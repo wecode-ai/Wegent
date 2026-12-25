@@ -205,7 +205,6 @@ async fn remove_assignment(
         let data=json!({"event_type":"assignment","action":"unassign","assignment_event_id":assignment_id,"target_type":meta.target_type,"target_id":meta.target_id,"target_name":meta.target_name,"workflow_step":meta.workflow_step,"notify":false,"trigger":"manual"});
         store::insert(tx,"comment",json!({"cloud_project_id":project,"loop_item_id":item_id,"created_by_user_id":user.id,"updated_by_user_id":user.id,"status":"active","metadata":data})).await.map_err(assignment_write_error)?;
         let schema=LoopNodeSchema::load(tx).await.map_err(assignment_write_error)?;
-        journal::refresh_index(tx,&schema,item_id).await.map_err(assignment_write_error)?;
         project_latest(tx,&schema,item_id).await.map_err(assignment_write_error)?;
         let recipients=change_recipients_for_item_on(&mut &mut *tx,item_id,project,item.entity.version+1,i64::from(item.entity.created_by_user_id.unwrap_or_default()),i64::from(user.id)).await.map_err(assignment_write_error)?;
         Ok(Completion::Commit(recipients))
@@ -220,7 +219,7 @@ async fn remove_assignment(
 }
 
 async fn project_latest(tx: &mut Tx, schema: &LoopNodeSchema, id: &str) -> MysqlResult<()> {
-    let last:Option<(String,String)>=tx.fetch_optional("SELECT e.metadata->>'$.target_type',e.metadata->>'$.target_id' FROM loop_items a JOIN loop_items e ON e.id=a.loop_item_id WHERE a.resource_type='assignment_index' AND a.parent_id=? ORDER BY a.sort_order DESC LIMIT 1",(id,)).await?;
+    let last = journal::refresh_index(tx, schema, id).await?;
     let mut user = schema.unset("assignee_user_id", "0").to_string();
     let mut team = schema.unset("assignee_team_id", "0").to_string();
     let mut agent = String::new();
@@ -245,4 +244,54 @@ async fn project_latest(tx: &mut Tx, schema: &LoopNodeSchema, id: &str) -> Mysql
     }
     tx.execute(format!("UPDATE loop_items SET assignee_user_id={user},assignee_agent_id=?,assignee_team_id={team},version=version+1,updated_at=now() WHERE id=?"),(agent,id)).await?;
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires disposable WEGENT_TEST_MYSQL_ADDRESS"]
+async fn unassign_projects_the_remaining_recipient_or_clears_the_issue() -> anyhow::Result<()> {
+    use crate::migrations::mysql_tests::{isolated, seed_collaboration};
+
+    isolated(async |mysql| {
+        seed_collaboration(mysql).await?;
+        mysql
+            .with_transaction(async |tx| {
+                let schema = LoopNodeSchema::load(tx).await?;
+                let agent = json!({"id":"agent-a", "cloud_project_id":"1001"});
+                store::insert(tx, "chat_agent", agent).await?;
+                let recipients = [
+                    ("10", "user", "8"),
+                    ("11", "agent", "agent-a"),
+                    ("12", "agent", "agent-b"),
+                ];
+                for (id, kind, target) in recipients {
+                    let comment = json!({
+                        "id":id, "cloud_project_id":"1001", "loop_item_id":"root",
+                        "metadata":{"event_type":"assignment", "action":"assign",
+                                    "target_type":kind, "target_id":target}
+                    });
+                    store::insert(tx, "comment", comment).await?;
+                }
+                for (removed, user, agent) in [("12", 0, "agent-a"), ("11", 8, ""), ("10", 0, "")] {
+                    let comment = json!({
+                        "cloud_project_id":"1001", "loop_item_id":"root",
+                        "metadata":{"event_type":"assignment", "action":"unassign",
+                                    "assignment_event_id":removed}
+                    });
+                    store::insert(tx, "comment", comment).await?;
+                    project_latest(tx, &schema, "root").await?;
+                    let saved: (i64, String, i64) = tx
+                        .fetch_one(
+                            "SELECT COALESCE(assignee_user_id,0), assignee_agent_id,
+                                COALESCE(assignee_team_id,0) FROM loop_items WHERE id='root'",
+                            (),
+                        )
+                        .await?;
+                    assert_eq!(saved, (user, agent.to_owned(), 0));
+                }
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    })
+    .await
 }

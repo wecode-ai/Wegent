@@ -15,7 +15,10 @@ export interface IssueRunSettingsDraft extends WorkspaceStandInSettings {
   personalModel?: boolean
 }
 
-export function selectedIssueOffers(offers: IssueAgentOffers, draft: IssueRunSettingsDraft) {
+export function selectedIssueOffers(
+  offers: IssueAgentOffers,
+  draft: Pick<IssueRunSettingsDraft, 'personalDevice' | 'personalModel'>
+) {
   return {
     offered_device: draft.personalDevice ? undefined : offers.offered_device,
     offered_model: draft.personalModel ? undefined : offers.offered_model,

@@ -27,7 +27,7 @@ fn connection_changed() -> AppIpcError {
     AppIpcError::new("cloud_unavailable", "Runtime connection changed")
 }
 
-fn same_credential(original: &ConnectionConfig, current: &ConnectionConfig) -> bool {
+pub(super) fn same_credential(original: &ConnectionConfig, current: &ConnectionConfig) -> bool {
     original.backend_url == current.backend_url
         && original.auth_token == current.auth_token
         && original
@@ -313,9 +313,24 @@ impl RuntimeWorkRpcHandler {
         path: &str,
         body: Option<&Value>,
     ) -> Result<reqwest::Response, AppIpcError> {
+        let mut request = Self::runtime_request_builder(connection, method, path)?;
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        request
+            .send()
+            .await
+            .map_err(|error| AppIpcError::new("cloud_unavailable", error.to_string()))
+    }
+
+    pub(super) fn runtime_request_builder(
+        connection: &ConnectionConfig,
+        method: reqwest::Method,
+        path: &str,
+    ) -> Result<reqwest::RequestBuilder, AppIpcError> {
         let client = crate::agents::backend_url::backend_http_client()
             .map_err(|error| AppIpcError::new("cloud_unavailable", error.to_string()))?;
-        let mut request = client
+        Ok(client
             .request(
                 method,
                 crate::agents::runtime_capabilities::api_url(
@@ -325,14 +340,7 @@ impl RuntimeWorkRpcHandler {
                 .map_err(|error| AppIpcError::new("invalid_configuration", error))?,
             )
             .bearer_auth(&connection.auth_token)
-            .timeout(Duration::from_secs(10));
-        if let Some(body) = body {
-            request = request.json(body);
-        }
-        request
-            .send()
-            .await
-            .map_err(|error| AppIpcError::new("cloud_unavailable", error.to_string()))
+            .timeout(Duration::from_secs(10)))
     }
 
     pub(super) async fn runtime_http(

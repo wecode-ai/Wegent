@@ -48,7 +48,8 @@ export function createIndependentIssueDraft(
   const initialProjectId = share?.projectPreference?.read() ?? delegation?.initialProjectId ?? ''
   const initial = issue ? undefined : delegation?.initialAssignee
   const human = initial?.kind === 'human' && initial.id !== userId ? initial : undefined
-  const target = initial && initial.kind !== 'human' ? initial : undefined
+  const target =
+    initial && initial.kind !== 'human' ? { kind: initial.kind, id: initial.id } : undefined
   let autoAssign = Boolean(share && !issue)
   const owner = issue?.creator_id ?? userId
   const draft: IndependentIssueInput = issue

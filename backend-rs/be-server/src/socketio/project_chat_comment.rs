@@ -45,6 +45,7 @@ pub(super) async fn enqueue_root(
         .unwrap_or_default();
     let human_request_id = human_request.and_then(Value::as_str);
     let mut new_response = false;
+    let mut resumed = None;
     let result = state.mysql.with_transaction(async |tx| {
         let Some(issue) = store::locked(tx, "task", task_id).await? else {
             return Ok(Err(ack_error("SCOPE_NOT_FOUND", "The project issue is unavailable")));
@@ -60,7 +61,8 @@ pub(super) async fn enqueue_root(
         let Some(ref trigger) = messages::lock_comment_trigger(tx, project_id, task_id, trigger_id, user_id).await? else {
             return Ok(Err(ack_error("SCOPE_NOT_FOUND", "The saved comment was not found")));
         };
-        if trigger.metadata()["execution_dispatch"] == "comment_only" {
+        let metadata = trigger.metadata();
+        if metadata["execution_dispatch"] == "comment_only" {
             return Ok(Ok(None));
         }
         let existing: Option<MessageRow> = tx.fetch_optional(
@@ -72,6 +74,9 @@ pub(super) async fn enqueue_root(
         if let Some(row) = existing {
             return Ok(Ok(Some(messages::receipt_for_row_on(tx, user_id, row).await?)));
         }
+        let mentioned: BTreeSet<&str> = metadata["mentions"].as_array().into_iter().flatten()
+            .filter(|mention| mention["type"] == "agent")
+            .filter_map(|mention| mention["id"].as_str()).collect();
         let mut original = None;
         if !trigger.reply_to_message_id.is_empty() {
             let root = if trigger.thread_root_message_id.is_empty() {
@@ -100,6 +105,21 @@ pub(super) async fn enqueue_root(
             ).await?;
             if let Some(bound) = bound {
                 if bound.metadata()["externalInvocation"] == true && human_request_id.is_none() {
+                    // Only an explicit mention on this agent's own A2A reply
+                    // can send a follow-up. Ordinary discussion stays local.
+                    if bound.metadata()["a2a"].is_object() && !mentioned.is_empty() {
+                        if mentioned.len() != 1 || !mentioned.contains(bound.agent_id.as_str()) || !attachment_ids.is_empty() {
+                            return Ok(Err(ack_error("INVALID_MESSAGE", "Mention the original A2A agent with a text reply")));
+                        }
+                        let Some(id) = crate::external_agents::resume(tx, &bound, trigger, user_id).await? else {
+                            return Ok(Err(ack_error("INVALID_MESSAGE", "A2A task is unavailable or no longer waiting for this reply")));
+                        };
+                        if bound.status == "pending" {
+                            resumed = Some(bound.id);
+                        }
+                        new_response = true;
+                        return Ok(Ok(Some(messages::message_receipt_on(tx, user_id, id).await?)));
+                    }
                     mark_comment_only(tx, trigger.id).await?;
                     return Ok(Ok(None));
                 }
@@ -175,10 +195,6 @@ pub(super) async fn enqueue_root(
             assigner = authority;
             human_update = metadata;
         }
-        let metadata = trigger.metadata();
-        let mentioned: BTreeSet<&str> = metadata["mentions"].as_array().into_iter().flatten()
-            .filter(|mention| mention["type"] == "agent")
-            .filter_map(|mention| mention["id"].as_str()).collect();
         if original.is_none() && mentioned.len() > 1 {
             return Ok(Err(ack_error("INVALID_MESSAGE", "A comment can start one agent session")));
         }
@@ -197,6 +213,9 @@ pub(super) async fn enqueue_root(
         if config["runtime"] == "external" {
             if original.is_some() || mentioned.first().copied() != Some(agent_id) {
                 return Ok(Err(ack_error("INVALID_MESSAGE", "Mention the external agent to start a new invocation")));
+            }
+            if config["external_transport"] == "a2a" && !attachment_ids.is_empty() {
+                return Ok(Err(ack_error("INVALID_MESSAGE", "This A2A service accepts text only")));
             }
             let id = crate::external_agents::enqueue(tx, &agent, trigger, user_id).await?;
             new_response = true;
@@ -333,6 +352,9 @@ pub(super) async fn enqueue_root(
     let Some((row, view)) = result else {
         return Ok((Vec::new(), false));
     };
+    if let Some(id) = resumed {
+        crate::external_agents::publish(state, id).await;
+    }
     if new_response && row.metadata()["externalInvocation"] == true {
         use crate::external_agents::socket::{NAMESPACE, WORK_AVAILABLE, room};
         let room = room(&row.agent_id);

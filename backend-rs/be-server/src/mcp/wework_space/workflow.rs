@@ -693,6 +693,7 @@ impl Manager {
             project,
             issue,
             &batch.metadata,
+            &self.intent["origin_context"],
         )
         .await
         .map_err(internal)?

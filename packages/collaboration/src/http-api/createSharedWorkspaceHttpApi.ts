@@ -29,10 +29,8 @@ import type {
   SharedWorkspaceGitRepositoriesApi,
   SharedWorkspaceProjectsApi,
   WorkspaceProjectAgent,
-  ProjectAssistantDispatchInput,
-  ProjectAssistantDispatchResult,
-  ProjectAssistantRosterEntry,
-  ProjectAssistantRosterInput,
+  ProjectMemberDispatchInput,
+  ProjectMemberDispatchResult,
   AssistantParticipation,
   AssistantParticipationWorkroom,
   SharedWorkspaceApi,
@@ -65,9 +63,7 @@ export interface SharedWorkspaceHttpApi {
     | "createCollaborationGroup"
     | "updateCollaborationGroup"
     | "removeCollaborationGroup"
-    | "listAssistantRoster"
-    | "saveAssistantRosterEntry"
-    | "createAssistantDispatch"
+    | "createMemberDispatch"
     | "backfillAssistantParticipations"
     | "listExecutionEnvironments"
     | "addExecutionEnvironment"
@@ -713,21 +709,16 @@ export function createSharedWorkspaceHttpApi(
         );
         invalidateExecutionEnvironments();
       },
-      listAssistantRoster(projectId) {
-        return transport.get<ProjectAssistantRosterEntry[]>(
-          `/v1/cloud-projects/${encoded(projectId)}/assistant-roster`,
-        );
-      },
-      saveAssistantRosterEntry(projectId, input: ProjectAssistantRosterInput) {
-        return transport.post<ProjectAssistantRosterEntry>(
-          `/v1/cloud-projects/${encoded(projectId)}/assistant-roster`,
-          input,
-        );
-      },
-      createAssistantDispatch(projectId, input: ProjectAssistantDispatchInput) {
-        return transport.post<ProjectAssistantDispatchResult>(
+      createMemberDispatch(projectId, input: ProjectMemberDispatchInput) {
+        return transport.post<ProjectMemberDispatchResult>(
           `/v1/cloud-projects/${encoded(projectId)}/assistant-dispatches`,
-          input,
+          {
+            intentId: input.intentId,
+            goal: input.goal,
+            recipientType: "user",
+            confirmationState: input.confirmationState,
+            assignments: input.assignments.map(({ userId, brief }) => ({ userId, brief })),
+          },
         );
       },
       backfillAssistantParticipations(projectId, input) {

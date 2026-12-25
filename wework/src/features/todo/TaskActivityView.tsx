@@ -28,6 +28,7 @@ import { issueActivityRole } from './issueActivityRole'
 import {
   IssueActivityFeed,
   IssueActivityItems,
+  issueActivitySender,
   IssueActivityThread,
   IssueActivityTimelineRows,
 } from '@wegent/collaboration'
@@ -82,6 +83,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     checkVisibleRead,
     cancellation,
     cancellingMessageId,
+    cancelExternalTask,
     cardReplyLabel,
     chatCurrentUserId,
     client,
@@ -324,7 +326,11 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                     setExecutionDetail({
                       address,
                       messageId: message.messageId,
-                      senderName: message.sender.name,
+                      senderName: issueActivitySender(
+                        message,
+                        activityTranslate('activity.delegated_by_assistant'),
+                        memberNames
+                      ).label,
                       runId:
                         typeof message.metadata.run_id === 'string'
                           ? message.metadata.run_id
@@ -335,6 +341,8 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                     })
                 : undefined
         }
+        cancelExternalTask={cancelExternalTask}
+        viewerUserId={activeUserId}
         onStopExecution={address ? () => void stopRuntimeTask(message) : undefined}
         stopping={cancellingMessageId === message.messageId}
       />
@@ -609,7 +617,13 @@ function TaskActivityContent(props: TaskActivityViewProps) {
               {replyTarget ? (
                 <IssueReplyContext
                   kind={replyContextKind}
-                  name={replyTarget.root.sender.name}
+                  name={
+                    issueActivitySender(
+                      replyTarget.root,
+                      activityTranslate('activity.delegated_by_assistant'),
+                      memberNames
+                    ).label
+                  }
                   content={replyTarget.root.content}
                   taskTitle={replyHumanDispatch?.taskTitle}
                   onCancel={() => setReplyTarget(null)}

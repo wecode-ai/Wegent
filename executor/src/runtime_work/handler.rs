@@ -123,6 +123,7 @@ impl RestoreStartupGate {
     }
 }
 
+mod a2a;
 #[path = "handler/providers/acp/acp_providers.rs"]
 mod acp_providers;
 #[path = "handler/providers/acp/acp_sessions.rs"]

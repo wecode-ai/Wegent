@@ -11,14 +11,14 @@ pub(super) enum ArrangementScope<'a> {
 
 const SCOPED_SNAPSHOT_PREFIX: &str = "scoped:";
 
-fn active(run: &AutomationRun) -> bool {
+pub(super) fn active(run: &AutomationRun) -> bool {
     matches!(
         run.status,
         AutomationRunStatus::Pending | AutomationRunStatus::Running
     )
 }
 
-fn memory_review(automation: &Automation) -> bool {
+pub(super) fn memory_review(automation: &Automation) -> bool {
     automation.task_request["standInOwner"]["roleId"] == "@primary"
         && automation.task_request["standInCalendar"]["template"]
             == crate::runtime_work::automations::MEMORY_REVIEW_TEMPLATE
@@ -26,7 +26,7 @@ fn memory_review(automation: &Automation) -> bool {
 
 #[cfg(test)]
 #[path = "stand_in_arrangements_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 const ARRANGEMENT_RUN_COMMAND_PREFIX: &str = "arrangement-run:";
 

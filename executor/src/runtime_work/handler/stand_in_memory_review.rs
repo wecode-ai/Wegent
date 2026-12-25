@@ -146,7 +146,7 @@ impl RuntimeWorkRpcHandler {
                         .any(|role| {
                             role["enabled"] == true
                                 && role["selfLearningEnabled"] == true
-                                && role["executionDeviceId"] == self.device_id
+                                && self.stand_in_role_runs_here(role)
                         }))
             {
                 continue;
