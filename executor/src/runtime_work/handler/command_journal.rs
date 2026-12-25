@@ -1187,9 +1187,8 @@ impl RuntimeWorkRpcHandler {
             && still_owns_reservation
             && turn.request.extra.get(stand_in_subagents::RESUME_MARKER)
                 == Some(&Value::Bool(true));
-        if cancelled_resume {
-            self.settle_unlaunched_resume(&turn.local_task_id);
-        }
+        let settlement =
+            cancelled_resume.then(|| self.settle_unlaunched_resume(&turn.local_task_id));
         if let Ok(Some(id)) = command_id(turn) {
             let previous = {
                 let mut commands = self
@@ -1220,8 +1219,18 @@ impl RuntimeWorkRpcHandler {
         }
         self.finish_owned_scheduled_turn_locked(&turn.local_task_id, owner, operation)
             .await;
-        if cancelled_resume {
-            emit_runtime_work_changed(&self.event_tx, &self.device_id, &turn.local_task_id);
+        match settlement {
+            Some(Ok(projection)) => {
+                if let Some(projection) = projection {
+                    self.project_cancelled_resume(&turn.local_task_id, projection);
+                }
+                emit_runtime_work_changed(&self.event_tx, &self.device_id, &turn.local_task_id);
+            }
+            Some(Err(())) => log_executor_event(
+                "cancelled subagent resume settlement persistence failed",
+                &[("task_id", turn.local_task_id.clone())],
+            ),
+            None => {}
         }
         self.wake_message_sequence(&turn.local_task_id);
     }

@@ -228,7 +228,7 @@ impl NativeSubagentCompletion {
 impl RuntimeWorkRpcHandler {
     // The queue lock and reservation check in finish_prepared_command fence successors.
     // A restored queue or a parent change during setup can leave an unbound admission.
-    pub(super) fn settle_unlaunched_resume(&self, task: &str) {
+    pub(super) fn settle_unlaunched_resume(&self, task: &str) -> Result<Option<(String, i64)>, ()> {
         let pending = |link: &RuntimeTaskLink| {
             link.interaction_status.is_none()
                 && native_execution_state(link).is_some_and(|state| {
@@ -239,12 +239,40 @@ impl RuntimeWorkRpcHandler {
                             && state.turn_id.is_none())
                 })
         };
-        if self.store.read_loaded_task(task, pending) == Some(true) {
-            self.store.update_task_without_snapshot(task, |link| {
+        if self.store.read_loaded_task(task, pending) != Some(true) {
+            return Ok(None);
+        }
+        let observed_at = super::robot_queue_rpc::next_runtime_status_observation();
+        let mut projection = None;
+        self.store
+            .update_task_without_snapshot(task, |link| {
                 if pending(link) {
                     crate::runtime_work::lifecycle::settle_native_execution(link, "cancelled");
+                    projection = link
+                        .execution_state
+                        .as_ref()
+                        .map(|state| (state.revision.clone(), observed_at));
                 }
-            });
+            })
+            .ok_or(())?;
+        Ok(projection)
+    }
+
+    pub(super) fn project_cancelled_resume(
+        &self,
+        task: &str,
+        (revision, observed_at): (String, i64),
+    ) {
+        // Releasing capacity can admit a successor before this projection runs.
+        let status = self.store.read_loaded_task(task, |link| {
+            let state = link.execution_state.as_ref()?;
+            if state.revision != revision || link.status != "cancelled" {
+                return None;
+            }
+            self.runtime_link_issue_execution_status(link)
+        });
+        if let Some(Some(status)) = status {
+            self.project_bound_task_status(task, status, observed_at);
         }
     }
 
