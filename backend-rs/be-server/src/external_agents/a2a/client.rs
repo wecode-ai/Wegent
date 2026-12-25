@@ -140,6 +140,10 @@ async fn exchange(
 }
 
 impl Endpoint {
+    pub(super) fn approved(&self, origins: &str) -> bool {
+        approved_url(&self.url, origins).is_some()
+    }
+
     pub(super) async fn invoke(
         &self,
         origins: &str,

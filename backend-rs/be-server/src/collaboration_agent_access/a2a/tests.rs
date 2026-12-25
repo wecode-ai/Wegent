@@ -121,6 +121,10 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
 
 pub(in crate::collaboration_agent_access) async fn verify(state: &AppState) -> anyhow::Result<()> {
     seed(state).await?;
+    assert_eq!(
+        registry::source_page(state, 7, 0).await.unwrap(),
+        json!({"items":[{"knowledgeBaseId":91001,"name":"shared"}],"nextCursor":null})
+    );
     let members = async || directory::page(state, 7, Some(81001), 0).await.unwrap();
     assert!(directory::page(state, 8, Some(81001), 0).await.is_err());
     assert!(members().await["items"][0]["address"].is_null());
@@ -146,6 +150,10 @@ pub(in crate::collaboration_agent_access) async fn verify(state: &AppState) -> a
     verify_batch(state, address).await?;
     state.mysql.execute("UPDATE resource_members SET status='rejected' WHERE resource_type='KnowledgeBase' AND resource_id=91001", ()).await?;
     assert_eq!(
+        registry::source_page(state, 7, 0).await.unwrap()["items"],
+        json!([])
+    );
+    assert_eq!(
         ask(state, address).await.unwrap_err().status(),
         StatusCode::NOT_FOUND
     );
@@ -155,6 +163,40 @@ pub(in crate::collaboration_agent_access) async fn verify(state: &AppState) -> a
         directory::require_targets(state, 7, 81001, &Targets::from([(8, address)]))
             .await
             .is_err()
+    );
+    verify_source_paging(state).await?;
+    crate::external_agents::a2a::verify_directory(state).await
+}
+
+async fn verify_source_paging(state: &AppState) -> anyhow::Result<()> {
+    // An unreadable page must not expose names or hide later direct shares.
+    state
+        .mysql
+        .execute(
+            "INSERT INTO kinds(id,user_id,kind,name,namespace,is_active,json,created_at,updated_at)
+         WITH RECURSIVE seq AS (SELECT 1 n UNION ALL SELECT n+1 FROM seq WHERE n<65)
+         SELECT 92000+n,8,'KnowledgeBase',CONCAT('base-',n),'default',TRUE,
+             CASE n
+                 WHEN 1 THEN JSON_OBJECT('spec',JSON_OBJECT('ksReplica',JSON_OBJECT('nativeHidden',TRUE)))
+                 WHEN 2 THEN JSON_OBJECT()
+                 ELSE JSON_OBJECT('spec',JSON_OBJECT('directAccessRequirement','edit','name','Design')) END,
+             NOW(),NOW() FROM seq",
+            (),
+        )
+        .await?;
+    state.mysql.execute(
+        "INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,`role`,status,
+             invited_by_user_id,requested_at,created_at,updated_at)
+         SELECT IF(id=92065,'KNOWLEDGE_BASE','KnowledgeBase'),id,'user','7',
+             CASE id WHEN 92002 THEN 'RestrictedAnalyst' WHEN 92065 THEN 'Developer' ELSE 'Reporter' END,
+             'approved',8,NOW(),NOW(),NOW() FROM kinds WHERE id BETWEEN 92001 AND 92065 ORDER BY id", ()
+    ).await?;
+    let page = registry::source_page(state, 7, 0).await.unwrap();
+    assert_eq!(page["items"], json!([]));
+    let after = directory::positive_id(page["nextCursor"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        registry::source_page(state, 7, after).await.unwrap(),
+        json!({"items":[{"knowledgeBaseId":92065,"name":"Design"}],"nextCursor":null})
     );
     Ok(())
 }

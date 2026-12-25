@@ -6555,6 +6555,26 @@
     "connect": "连接云端后查看通知"
   },
   "standIn": {
+    "external": {
+      "title": "授权外发",
+      "help": "仅对本条消息生效。助理可以将下方原文发给选定的外部服务。确认后仍可在发送前移除授权。",
+      "project": "云项目",
+      "service": "外部服务",
+      "text": "允许外发的原文",
+      "choose_project": "选择云项目",
+      "choose_service": "选择外部服务",
+      "no_projects": "暂无可用的云项目",
+      "previous": "上一页",
+      "next": "下一页",
+      "empty_page": "本页没有可用服务",
+      "no_services": "此项目没有可用的外部 A2A 服务",
+      "projects_error": "云项目加载失败。",
+      "services_error": "外部服务加载失败。",
+      "too_long": "外发原文不能超过 16 KB。",
+      "confirm": "确认并附上授权",
+      "summary": "本次外发授权",
+      "remove": "移除外发授权"
+    },
     "entry": {
       "back": "返回我的助理",
       "linkTitle": "无法打开这个助理链接",

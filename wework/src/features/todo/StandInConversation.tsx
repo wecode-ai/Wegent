@@ -59,9 +59,11 @@ import type { collectStandInOverview } from './standInWork'
 import { StandInActivityResult } from './StandInHandoff'
 import { StandInDelegatedWork } from './StandInDelegatedWork'
 import { StandInDelegationPopover, type StandInDelegationTasks } from './StandInDelegationPopover'
+import type { ExternalProjectDirectory } from './standInExternalApproval'
 import { useStandInConversationModel } from './useStandInConversationModel'
 
 export function StandInConversation({
+  externalProjects,
   api,
   userId,
   deviceId,
@@ -90,6 +92,7 @@ export function StandInConversation({
   stoppedActions,
   readOnly: deviceReadOnly = false,
 }: {
+  externalProjects?: ExternalProjectDirectory
   api: StandInExecutorApi
   userId: number
   deviceId: string
@@ -507,6 +510,7 @@ export function StandInConversation({
         }
         isAssistantView
         isDefaultAssistant={isPrimaryConversation}
+        externalProjects={isPrimaryConversation ? externalProjects : undefined}
         markReadWhenActive
         nativeConversation
         allowExecutionToolSwitch={scope === 'collaboration' || isPrimaryConversation}

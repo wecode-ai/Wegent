@@ -118,11 +118,7 @@ From **Teams**, edit or delete a team. Its assistants remain available individua
 
 In your private assistant chat, try “Find an agent familiar with Rust to review this patch, then ask for a minimal counterexample.” You can also ask an engineering agent to consult architecture and test agents separately. Your assistant matches the request to agents you can use. Check progress, follow up or request cancellation in the original conversation.
 
-You can ask the assistant to draft an external target. Check the project, registered recipient and exact text. To send, explicitly approve it in your current message and include the complete object on its own line. This example allows only `Check staging v1` to reach the registered `release` service in project 42. Substitute the actual values and keep the quotation marks around the project ID.
-
-```json
-{"kind":"external","projectId":"42","agentId":"release","approvedText":"Check staging v1"}
-```
+For an external inquiry, click **Authorize external delivery** in your primary assistant’s private chat. Choose a cloud project and service, enter the exact text you want to share and click **Attach authorization**. Review or remove the authorization before sending. It applies to this message only. Confirm again for any follow-up that requires another delivery.
 
 Complete any approvals the app requests. After cancellation, check whether the service has already acted.
 

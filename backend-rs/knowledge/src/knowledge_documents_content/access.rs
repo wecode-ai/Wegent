@@ -307,17 +307,17 @@ where
     let requirement = kb_crd
         .spec
         .as_ref()
-        .and_then(|spec| spec.direct_access_requirement.as_deref())
-        .unwrap_or("read");
-    let effective_role = highest_role(&roles);
-    match requirement {
-        "read" => Ok(has_access),
-        "edit" => Ok(has_access
-            && (is_creator
-                || effective_role
-                    .as_deref()
-                    .is_some_and(|role| has_permission(role, "Developer")))),
-        _ => Ok(false),
+        .and_then(|spec| spec.direct_access_requirement.as_deref());
+    // A creator already contributes the Owner role above.
+    Ok(has_access && meets_direct_access_requirement(requirement, highest_role(&roles).as_deref()))
+}
+
+/// Apply only after establishing access and excluding explicit denials.
+pub fn meets_direct_access_requirement(requirement: Option<&str>, role: Option<&str>) -> bool {
+    match requirement.unwrap_or("read") {
+        "read" => true,
+        "edit" => role.is_some_and(|role| has_permission(role, "Developer")),
+        _ => false,
     }
 }
 

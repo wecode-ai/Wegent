@@ -35,6 +35,39 @@ pub(super) fn require_binding(
     Ok(())
 }
 
+// A model should not have to transcribe a long opaque server id to resume
+// a pending request. Keep this receipt scoped exactly like its message id.
+pub(super) fn remember_pending(
+    store: &LocalTaskStore,
+    scope: &str,
+    request: &Value,
+    id: &Value,
+) -> Result<(), AppIpcError> {
+    let receipt = binding("pending", &json!(message_id(scope, request)));
+    if !store
+        .claim_board_operation(&receipt, scope, id)
+        .map_err(settings_error)?
+        && pending_id(store, scope, request)? != *id
+    {
+        return Err(denied("A2A request id is already bound to another task"));
+    }
+    Ok(())
+}
+
+pub(super) fn pending_id(
+    store: &LocalTaskStore,
+    scope: &str,
+    request: &Value,
+) -> Result<Value, AppIpcError> {
+    store
+        .claimed_board_operation(
+            &binding("pending", &json!(message_id(scope, request))),
+            scope,
+        )
+        .map_err(settings_error)?
+        .ok_or_else(|| denied("Unknown pending A2A request in this conversation"))
+}
+
 pub(super) fn remember(
     store: &LocalTaskStore,
     scope: &str,

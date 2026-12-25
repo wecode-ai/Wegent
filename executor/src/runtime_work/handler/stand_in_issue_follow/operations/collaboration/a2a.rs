@@ -71,19 +71,24 @@ fn positive_id(value: &Value) -> Result<&str, AppIpcError> {
 }
 
 fn directory_path(args: &Value) -> Result<String, AppIpcError> {
-    let mut query = url::form_urlencoded::Serializer::new(String::new());
-    for (key, value) in args
+    let fields = args
         .as_object()
-        .ok_or_else(|| invalid("Invalid directory query"))?
-    {
+        .ok_or_else(|| invalid("Invalid directory query"))?;
+    let options =
+        usize::from(fields.contains_key("after")) + usize::from(fields.contains_key("query"));
+    if fields.len() > 1 + options {
+        return Err(invalid("Choose only one directory scope per request"));
+    }
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    for (key, value) in fields {
         let value = match key.as_str() {
+            "query" if text(value) => continue,
+            "query" => return Err(invalid("Use a nonempty directory search string")),
             "groupId" | "after" => positive_id(value)?,
-            "groups" if value == true && args.get("groupId").is_none() => "true",
-            _ => {
-                return Err(invalid(
-                    "Choose groups=true, a groupId or neither, plus an optional cursor",
-                ))
-            }
+            "groups" | "sources" if value == true => "true",
+            _ => return Err(invalid(
+                "Choose groups=true, groupId, sources=true or no scope, plus an optional cursor",
+            )),
         };
         query.append_pair(key, value);
     }
@@ -93,6 +98,108 @@ fn directory_path(args: &Value) -> Result<String, AppIpcError> {
     } else {
         format!("{DIRECTORY}?{query}")
     })
+}
+
+// Match only visible card text on the authorized page. A page with no hits
+// can still have a continuation, so keep the server's cursor verbatim.
+fn filter_directory_items(items: &mut Vec<Value>, query: &Value) {
+    let Some(query) = query.as_str() else {
+        return;
+    };
+    let query = query.trim().to_lowercase();
+    items.retain(|item| {
+        ["name", "description"].iter().any(|field| {
+            item[*field]
+                .as_str()
+                .is_some_and(|text| text.to_lowercase().contains(&query))
+        })
+    });
+}
+
+// Include local calendar boundaries on report cards. Recompute the offset
+// at each midnight so daylight-saving changes do not shift a reporting day.
+fn report_calendar(now: DateTime<chrono::Local>) -> Option<Value> {
+    use chrono::{Days, Local, TimeZone, Weekday};
+    let monday = now.date_naive().week(Weekday::Mon).first_day();
+    let boundary = |date: chrono::NaiveDate| {
+        let start = date.and_hms_opt(0, 0, 0)?;
+        Some(Local.from_local_datetime(&start).earliest()?.to_rfc3339())
+    };
+    let start = boundary(monday)?;
+    Some(json!({
+        "localTime":now.to_rfc3339(),
+        "previousWeek":{"start":boundary(monday.checked_sub_days(Days::new(7))?)?,"end":start},
+        "currentWeek":{"start":start,"end":boundary(monday.checked_add_days(Days::new(7))?)?}
+    }))
+}
+
+// Project only delivery fields into targets. Names and descriptions are display
+// data, and unavailable members never receive an addressable target.
+fn directory_cards(args: &Value, mut page: Value) -> Result<Value, AppIpcError> {
+    let items = page
+        .get_mut("items")
+        .and_then(Value::as_array_mut)
+        .filter(|items| items.len() <= 64)
+        .ok_or_else(|| invalid("Invalid directory page"))?;
+    filter_directory_items(items, &args["query"]);
+    let groups = args["groups"] == true;
+    let sources = args["sources"] == true;
+    let group = args.get("groupId");
+    for item in items {
+        if groups {
+            let group_id = positive_id(&item["groupId"])?;
+            item["actions"] = json!({"find_agents":{"groupId":group_id}});
+        } else if sources {
+            let source = json!({"knowledgeBaseId":item["knowledgeBaseId"]});
+            if !valid_source(&source) {
+                return Err(invalid("Invalid directory source"));
+            }
+            item["source"] = source;
+        } else if let Some(group_id) = group {
+            if key(&item["address"]) && positive_id(&item["userId"]).is_ok() {
+                item["target"] = json!({"kind":"assistant","groupId":group_id,
+                    "userId":item["userId"],"address":item["address"]});
+            }
+        } else if item["kind"] == "agent" {
+            let target =
+                json!({"kind":"agent","teamId":item["teamId"],"instanceId":item["instanceId"]});
+            target_id(&target)?;
+            item["target"] = target;
+        }
+    }
+    let mut actions = json!({});
+    if let Some(shared) = page.get("sharedSources") {
+        if let Some(cursor) = shared["nextCursor"].as_str() {
+            actions["find_agents"] = json!({"sources":true,"after":cursor});
+        }
+    } else if groups || group.is_some() {
+        actions["find_agents"] = json!({"sources":true});
+    }
+    if !groups && !sources && group.is_none() {
+        actions["find_agents"] = json!({"groups":true});
+        page["scope"] = json!("Roles only. Groups and group members are listed separately.");
+    }
+    if !groups {
+        actions["send_agent_message"] = json!({"required":["requestId","message","targets"],
+            "optional":["peers","contextId"],
+            "targets":"Direct recipients of the message. For coordinated work, only the lead agent.",
+            "peers":"Contributors the lead may consult, not direct recipients. Omit when contacting members directly."});
+        if sources || group.is_some() {
+            actions["send_agent_message"]["assistantTargetRequired"] = json!({
+                "kind":"assistant","groupId":"decimal string","userId":"decimal string",
+                "address":"from member target",
+                "start":"RFC3339 inclusive","end":"RFC3339 exclusive, at most 31 days",
+                "source":{"oneOf":[{"knowledgeBaseId":"integer"},{"repository":"org/repo"}]}
+            });
+        }
+    }
+    if let Some(calendar) = group.and_then(|_| report_calendar(chrono::Local::now())) {
+        page["calendar"] = calendar;
+    }
+    page["directory"] = json!({"tool":"find_agents","byRole":{},"groups":{"groups":true},
+        "sharedKnowledgeBases":{"sources":true},"optionalFilter":"query"});
+    page["actions"] = actions;
+    Ok(page)
 }
 
 fn valid_source(source: &Value) -> bool {
@@ -176,6 +283,14 @@ fn validate_targets(args: &Value) -> Result<(), AppIpcError> {
     if !peers.is_empty() && (targets.len() != 1 || targets[0]["kind"] != "agent") {
         return Err(invalid(
             "Only one agent can receive a list of authorized peers",
+        ));
+    }
+    if targets
+        .iter()
+        .any(|t| t["kind"] == "external" && t["approvedText"] != args["message"])
+    {
+        return Err(invalid(
+            "Direct external delivery requires message identical to approvedText. For a colleague consulting the service, address the colleague as the sole target and include the approved service in peers.",
         ));
     }
     let mut seen = BTreeSet::new();
@@ -367,7 +482,33 @@ fn task_response(request: &Value, mut response: Value, sent: &Value) -> Result<V
     {
         return Err(invalid("Missing or mismatched A2A task"));
     }
-    Ok(response["result"]["task"].take())
+    // Annotate only the local tool result. The wire artifact remains unchanged.
+    let mut task = response["result"]["task"].take();
+    if task["artifacts"][0]["parts"][0]["data"]["results"]
+        .as_array()
+        .is_some_and(|results| {
+            results.iter().any(|r| {
+                r["kind"] == "assistant"
+                    || r["delegations"].as_array().is_some_and(|replies| {
+                        replies.iter().any(|reply| reply["kind"] == "assistant")
+                    })
+            })
+        })
+    {
+        task["evidenceScope"] = json!({
+            "assistantItems":"Selected published references, not personal statements or confirmation of completeness.",
+            "emptySelection":"No matching reference selected. Does not establish inactivity or the absence of other work.",
+            "coverage":"Each member covers only their own published work within the requested source and dates. Unavailable members are unknown."
+        });
+    }
+    Ok(task)
+}
+
+fn read_unavailable() -> AppIpcError {
+    AppIpcError::new(
+        "a2a_read_unavailable",
+        "Read failed. Use get_agent_task with the same task id. Do not resend.",
+    )
 }
 
 async fn submit(
@@ -382,18 +523,73 @@ async fn submit(
             .json(request)
             .send()
             .await
-            .map_err(|_| {
-                AppIpcError::new(
+            .map_err(|_| match request["method"].as_str() {
+                Some("GetTask") => read_unavailable(),
+                Some("CancelTask") => AppIpcError::new(
+                    "cloud_unavailable",
+                    "Cancellation uncertain. Check the same task id.",
+                ),
+                _ => AppIpcError::new(
                     "cloud_unavailable",
                     "A2A delivery uncertain. Retry only with the same requestId.",
-                )
+                ),
             })?;
+    if request["method"] == "GetTask" && matches!(response.status().as_u16(), 502..=504) {
+        return Err(read_unavailable());
+    }
     let response =
         RuntimeWorkRpcHandler::read_runtime_response(Method::POST, ENDPOINT, response).await?;
     task_response(request, response, sent)
 }
 
+fn pending(task: &Value) -> bool {
+    matches!(
+        task["status"]["state"].as_str(),
+        Some("TASK_STATE_SUBMITTED" | "TASK_STATE_WORKING")
+    )
+}
+
 impl RuntimeWorkRpcHandler {
+    async fn refresh_accepted_task<F: std::future::Future<Output = Result<(), AppIpcError>>>(
+        authorize: impl Fn() -> F,
+        connection: &ConnectionConfig,
+        name: &str,
+        args: &Value,
+        mut result: Value,
+    ) -> Result<Value, AppIpcError> {
+        // Only refresh the accepted task. Never repeat delivery on a slow recipient.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let delays: &[u64] = if name == "get_agent_task" {
+            &[2000, 4000, 6000, 7000]
+        } else {
+            &[500, 1000, 2000, 4000, 4000, 4000, 4000]
+        };
+        for &delay in delays {
+            if !pending(&result) {
+                break;
+            }
+            let refresh = async {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                authorize().await?;
+                let request = rpc("GetTask", json!({"id":result["id"]}));
+                submit(connection, &request, args).await
+            };
+            let Ok(updated) = tokio::time::timeout_at(deadline, refresh).await else {
+                break;
+            };
+            let updated = match updated {
+                Err(error) if error.code == "a2a_read_unavailable" => break,
+                other => other?,
+            };
+            if updated["contextId"] != result["contextId"] {
+                return Err(invalid("A2A task context changed"));
+            }
+            result = updated;
+        }
+
+        Ok(result)
+    }
+
     pub(super) async fn agent_operation(
         &self,
         store: &LocalTaskStore,
@@ -405,51 +601,62 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let authorize = || self.require_agent_chat(store, identity, command, connection);
         authorize().await?;
-        let result = if name == "find_agents" {
-            Self::runtime_http_on(connection, Method::GET, &directory_path(args)?, None).await?
-        } else if name == "send_agent_message" {
-            let scope = self.agent_scope(identity, connection)?;
+        if name == "find_agents" {
+            let page = Self::runtime_http_on(connection, Method::GET, &directory_path(args)?, None)
+                .await?;
+            authorize().await?;
+            return directory_cards(args, page);
+        }
+        let scope = self.agent_scope(identity, connection)?;
+        let mut result = if name == "send_agent_message" {
             let request = send_request(args, &self.device_id, &scope)?;
             if let Some(id) = args.get("contextId") {
                 scope::require_binding(store, &scope, "contextId", id)?;
             }
             self.require_external_approval(identity, command, args)?;
-            let mut task = submit(connection, &request, args).await?;
+            let task = submit(connection, &request, args).await?;
             scope::remember(store, &scope, &task)?;
-            // Only refresh the accepted task. Never repeat delivery on a slow recipient.
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-            for delay in [500, 1000, 2000, 4000, 4000, 4000, 4000] {
-                if !matches!(
-                    task["status"]["state"].as_str(),
-                    Some("TASK_STATE_SUBMITTED" | "TASK_STATE_WORKING")
-                ) {
-                    break;
-                }
-                let refresh = async {
-                    tokio::time::sleep(Duration::from_millis(delay)).await;
-                    authorize().await?;
-                    let request = rpc("GetTask", json!({"id":task["id"]}));
-                    submit(connection, &request, args).await
-                };
-                let Ok(updated) = tokio::time::timeout_at(deadline, refresh).await else {
-                    break;
-                };
-                let updated = updated?;
-                if updated["contextId"] != task["contextId"] {
-                    return Err(invalid("A2A task context changed"));
-                }
-                task = updated;
-            }
             task
         } else {
-            let request = task_request(name, args)?;
-            let scope = self.agent_scope(identity, connection)?;
-            scope::require_binding(store, &scope, "id", &args["id"])?;
+            let request = if name == "get_agent_task"
+                && key(&args["requestId"])
+                && args.as_object().is_some_and(|fields| fields.len() == 1)
+            {
+                let id = scope::pending_id(store, &scope, &args["requestId"])?;
+                task_request(name, &json!({"id":id}))?
+            } else {
+                task_request(name, args)?
+            };
+            scope::require_binding(store, &scope, "id", &request["params"]["id"])?;
             let task = submit(connection, &request, args).await?;
             scope::require_binding(store, &scope, "contextId", &task["contextId"])?;
             task
         };
+        if matches!(name, "send_agent_message" | "get_agent_task") {
+            result = Self::refresh_accepted_task(authorize, connection, name, args, result).await?;
+        }
         authorize().await?;
+        if self.agent_scope(identity, connection)? != scope {
+            return Err(denied("A2A conversation changed during the request"));
+        }
+        if name != "cancel_agent_task" {
+            if pending(&result) {
+                let read = if let Some(request_id) = args.get("requestId") {
+                    if name == "send_agent_message" {
+                        scope::remember_pending(store, &scope, request_id, &result["id"])?;
+                    }
+                    json!({"requestId":request_id})
+                } else {
+                    json!({"id":result["id"]})
+                };
+                result["next"] = json!({"get_agent_task":read,"delivery":"Already accepted. Read this task until terminal. Do not resend."});
+            } else if result["status"]["state"] == "TASK_STATE_COMPLETED" {
+                result["followUp"] = json!({
+                    "contextId":result["contextId"],
+                    "routing":"Same targets and authorized peers, new requestId. External approvals do not carry over."
+                });
+            }
+        }
         Ok(result)
     }
 }

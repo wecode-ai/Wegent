@@ -6565,6 +6565,26 @@
     "connect": "Connect to the cloud to view notifications"
   },
   "standIn": {
+    "external": {
+      "title": "Authorize external delivery",
+      "help": "For this message only, your assistant may send the exact text below to the selected external service. You can remove this authorization before sending.",
+      "project": "Cloud project",
+      "service": "External service",
+      "text": "Exact text to share",
+      "choose_project": "Select a cloud project",
+      "choose_service": "Select an external service",
+      "no_projects": "No cloud projects available",
+      "previous": "Previous",
+      "next": "Next",
+      "empty_page": "No available services on this page",
+      "no_services": "No available external A2A services in this project",
+      "projects_error": "Could not load cloud projects.",
+      "services_error": "Could not load external services.",
+      "too_long": "The outgoing text must be 16 KB or less.",
+      "confirm": "Attach authorization",
+      "summary": "One-time external authorization",
+      "remove": "Remove external authorization"
+    },
     "entry": {
       "back": "Return to my assistant",
       "linkTitle": "This assistant link cannot open",

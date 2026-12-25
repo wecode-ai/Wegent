@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod client;
+mod directory;
+#[cfg(test)]
+pub(crate) use directory::verify_directory;
 mod protocol;
 
 use brz_http_server::StatusCode;
@@ -327,10 +330,23 @@ async fn save_on(
 #[cfg(test)]
 #[test]
 fn registered_cancel_action() {
-    let registered=brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>
-        .into_iter().flat_map(|entry|(entry.0.routes)())
-        .any(|route|route.path=="/api/v1/cloud-projects/:project_id/external-agents/:agent_id/invocations/:invocation_id/cancel" && route.methods&(1<<5)!=0);
-    assert!(registered);
+    for (path, method) in [
+        (
+            "/api/v1/cloud-projects/:project_id/external-agents/:agent_id/invocations/:invocation_id/cancel",
+            1 << 5,
+        ),
+        (
+            "/api/v1/cloud-projects/:project_id/external-agents/a2a",
+            1 << 1,
+        ),
+    ] {
+        assert!(
+            brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>
+                .into_iter()
+                .flat_map(|entry| (entry.0.routes)())
+                .any(|route| route.path == path && route.methods & method != 0)
+        );
+    }
 }
 
 // An interactive delegation uses the registered project binding and principal.
@@ -364,10 +380,14 @@ pub(crate) async fn recipient(
     .map_err(|_| unavailable())?;
     let endpoint = config.metadata.0["a2a"]
         .as_str()
-        .and_then(|encrypted| hook::unprotect(&state.auth.jwt_key, agent, encrypted))
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .and_then(|encrypted| registered_endpoint(state, agent, encrypted))
         .ok_or_else(unavailable)?;
     Ok((identity.name, endpoint))
+}
+
+fn registered_endpoint(state: &AppState, agent: &str, encrypted: &str) -> Option<Endpoint> {
+    let bytes = hook::unprotect(&state.auth.jwt_key, agent, encrypted)?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 pub(crate) async fn send_direct<F: std::future::Future<Output = Result<(), FastApiError>>>(

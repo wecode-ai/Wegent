@@ -97,6 +97,15 @@ impl Turn {
         self.recipient.kind == Kind::Agent && !self.finalize && !self.peers.is_empty()
     }
 
+    // A terminal reply can include arbitrary source code and quotes. Let
+    // the provider encode it as a single string, then validate it locally.
+    fn reply_schema(&self) -> Option<Value> {
+        (self.recipient.kind == Kind::Agent && !self.can_delegate()).then(|| {
+            json!({"type":"object","additionalProperties":false,
+                "properties":{"answer":{"type":"string"}},"required":["answer"]})
+        })
+    }
+
     fn prompt(&self) -> Result<(Value, String), AppIpcError> {
         let invalid = || AppIpcError::new("bad_request", "Invalid A2A turn");
         if self.task_id.is_empty()
@@ -241,7 +250,7 @@ impl RuntimeWorkRpcHandler {
             &upstream,
             &prompt,
             &instructions,
-            None,
+            turn.reply_schema().as_ref(),
             Duration::from_secs(60),
             |_| {},
         )
@@ -325,7 +334,9 @@ mod tests {
         ] {
             assert!(turn.response(invalid).is_err());
         }
+        assert!(turn.reply_schema().is_none());
         turn.finalize = true;
+        assert_eq!(turn.reply_schema().unwrap()["required"], json!(["answer"]));
         assert!(turn.response(call).is_err());
         assert_eq!(
             turn.response(r#"{"answer":"done"}"#).unwrap()["answer"],

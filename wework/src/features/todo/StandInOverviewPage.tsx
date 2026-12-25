@@ -40,6 +40,7 @@ import {
 import { createPortal } from 'react-dom'
 import { StandInReport } from './StandInReport'
 import { StandInHandoffSession } from './StandInHandoff'
+import type { ExternalProjectDirectory } from './standInExternalApproval'
 import { StandInConversation } from './StandInConversation'
 import { StandInDeviceSelect } from './StandInDeviceSelect'
 import { StandInSettingsError, StandInSettingsHeader } from './StandInSettingsLayout'
@@ -114,6 +115,7 @@ export function StandInOverviewPage({
   onSelectAssistantDevice,
   ...props
 }: Omit<SettingsProps, 'ref'> & {
+  projectDirectory?: Omit<ExternalProjectDirectory, 'projects'>
   onOpenTask?(address: RuntimeTaskAddress): Promise<void> | void
   initialPrimaryProfile?: boolean
   starterHome?: boolean
@@ -1175,6 +1177,9 @@ export function StandInOverviewPage({
             linkedConversationAvailable &&
             (team || shared || roleId || !resumeSetup) ? (
               <StandInConversation
+                externalProjects={
+                  props.projectDirectory && { ...props.projectDirectory, projects: props.projects }
+                }
                 findWork={team || shared ? undefined : findWork}
                 readOnly={stoppedConversation}
                 delegationPopover={

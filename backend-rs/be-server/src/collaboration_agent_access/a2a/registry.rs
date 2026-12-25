@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 struct Browse {
     group_id: Option<String>,
     groups: Option<bool>,
+    sources: Option<bool>,
     after: Option<String>,
 }
 
@@ -36,6 +37,7 @@ async fn cards(
     let Browse {
         group_id,
         groups,
+        sources,
         after,
     } = query.0;
     let cursor = after
@@ -43,11 +45,17 @@ async fn cards(
         .map(directory::positive_id)
         .transpose()?
         .unwrap_or(0);
+    if sources == Some(true) {
+        if group_id.is_some() || groups == Some(true) {
+            return Err(invalid());
+        }
+        return source_page(state, user.id, cursor).await;
+    }
     if group_id.is_some() || groups == Some(true) {
         if group_id.is_some() && groups == Some(true) {
             return Err(invalid());
         }
-        return directory::page(
+        let mut page = directory::page(
             state,
             user.id,
             group_id
@@ -56,9 +64,89 @@ async fn cards(
                 .transpose()?,
             cursor,
         )
-        .await;
+        .await?;
+        // Group addresses and knowledge base IDs are independent. Include
+        // one bounded source page after checking ownership, never per member.
+        if group_id.is_some() && cursor == 0 {
+            page["sharedSources"] = source_page(state, user.id, 0).await?;
+        }
+        return Ok(page);
     }
     agent_page(state, user.id, cursor).await
+}
+
+#[derive(FromMysqlRow)]
+struct SourceCard {
+    pos: i64,
+    id: Option<i32>,
+    name: Option<String>,
+    grant_role: String,
+    requirement: Option<String>,
+}
+
+impl SourceCard {
+    fn visible(self) -> Option<Value> {
+        use crate::knowledge_documents_content::access;
+        let role = if self.grant_role.is_empty() {
+            "Reporter"
+        } else {
+            &self.grant_role
+        };
+        if !access::has_permission(role, "Reporter")
+            || !access::meets_direct_access_requirement(self.requirement.as_deref(), Some(role))
+        {
+            return None;
+        }
+        Some(json!({"knowledgeBaseId":self.id?, "name":self.name?}))
+    }
+}
+
+// Discover only personal KBs explicitly shared with this account. Group KBs
+// need the full inherited ACL, including restricted analyst checks. Delivery
+// always resolves the selected source again under the complete KB policy.
+pub(super) async fn source_page(state: &AppState, actor: i32, cursor: i64) -> Result<Value> {
+    use crate::knowledge_bases_all_grouped::queries::hidden_replica_filter;
+    // Seek each resource spelling separately so the index's implicit id suffix
+    // orders each range. Advance even across a full page of ineligible grants.
+    let grants = |kind: &str| {
+        format!(
+            "(SELECT id,resource_id,resource_type,`role` FROM resource_members
+          FORCE INDEX(idx_resource_members_entity_lookup)
+          WHERE entity_type='user' AND entity_id='{actor}' AND status='approved'
+            AND resource_type='{kind}' AND id>{cursor} ORDER BY id LIMIT {LIMIT})"
+        )
+    };
+    // A simultaneous grant under both spellings makes the effective direct
+    // role ambiguous. Do not expose metadata for either grant in that case.
+    let sql = format!(
+        "SELECT g.id pos,g.`role` grant_role,kinds.id,
+            COALESCE(NULLIF(kinds.json->>'$.spec.name',''),kinds.name) name,
+            CAST(kinds.json->>'$.spec.directAccessRequirement' AS CHAR CHARACTER SET utf8mb4) requirement
+         FROM ({} UNION ALL {} ORDER BY id LIMIT {LIMIT}) g
+         LEFT JOIN resource_members other FORCE INDEX(uniq_resource_members_entity)
+            ON other.resource_type=IF(g.resource_type='KnowledgeBase','KNOWLEDGE_BASE','KnowledgeBase')
+            AND other.resource_id=g.resource_id AND other.entity_type='user'
+            AND other.entity_id='{actor}' AND other.status='approved'
+         LEFT JOIN kinds ON kinds.id=g.resource_id AND other.id IS NULL
+            AND kinds.kind='KnowledgeBase' AND kinds.is_active=TRUE AND kinds.user_id<>{actor}
+            AND CAST(kinds.namespace AS BINARY)='default' AND ({})
+         ORDER BY g.id",
+        grants("KnowledgeBase"),
+        grants("KNOWLEDGE_BASE"),
+        hidden_replica_filter()
+    );
+    let rows: Vec<SourceCard> = state
+        .mysql
+        .with_transaction(async |tx| tx.fetch_all(sql, ()).await)
+        .await
+        .map_err(internal_error)?;
+    let next = (rows.len() > PAGE).then(|| rows[PAGE - 1].pos.to_string());
+    let items: Vec<_> = rows
+        .into_iter()
+        .take(PAGE)
+        .filter_map(SourceCard::visible)
+        .collect();
+    Ok(json!({"items":items,"nextCursor":next}))
 }
 
 async fn agent_page(state: &AppState, actor: i32, cursor: i64) -> Result<Value> {
@@ -390,6 +478,7 @@ pub(in crate::collaboration_agent_access) async fn verify_card(
         Query(Browse {
             group_id: None,
             groups: None,
+            sources: None,
             after: None,
         }),
     )

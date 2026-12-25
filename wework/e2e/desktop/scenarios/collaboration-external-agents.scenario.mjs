@@ -388,6 +388,32 @@ export async function createDesktopScenario({ captureScreenshot, workbenchReadyT
       await wait('issue-reply-composer', { visible: false })
       assert.equal(hookRequests, 1, 'Replying to external output must not dispatch the Hook again')
       await capture('discussion-reply')
+
+      // Reuse the registered project services. Attaching and removing a grant
+      // in the owner's private chat must never dispatch the approved text.
+      await control.command('navigate', 'body', { value: '/stand-in' })
+      await click('stand-in-primary-open')
+      await click('stand-in-external-open')
+      await click('stand-in-external-refresh')
+      await click('stand-in-external-project')
+      await click('stand-in-external-project-option-' + project.id)
+      await click('stand-in-external-service')
+      await wait('stand-in-external-service-option-' + analysis.id, { text: analysis.name })
+      for (const other of [hookAgent, workerAgent]) {
+        assert.equal(
+          Number(await step('getElementCount', 'stand-in-external-service-option-' + other.id)),
+          0
+        )
+      }
+      await click('stand-in-external-service-option-' + analysis.id)
+      const inquiry = '明天几点可以发版？'
+      await fill('stand-in-external-text', inquiry)
+      await click('stand-in-external-confirm')
+      await wait('stand-in-external-summary', { text: inquiry })
+      await wait('stand-in-external-summary', { text: analysis.name })
+      await click('stand-in-external-remove')
+      await wait('stand-in-external-summary', { visible: false })
+      assert.deepEqual(calls, ['SendMessage', 'GetTask'])
     },
     async cleanup() {
       worker?.stop()

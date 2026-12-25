@@ -712,6 +712,11 @@ function AccountStandInWorkspace({
           }
           api={api}
           projects={projects}
+          projectDirectory={{
+            loading: view.loadingProjects,
+            error: Boolean(projectError),
+            refresh: workspaceSource.reloadProjects,
+          }}
           services={assistantServices}
           devices={devices}
           userId={ownerId}

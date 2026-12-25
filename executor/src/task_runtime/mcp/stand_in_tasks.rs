@@ -65,7 +65,7 @@ fn agent_target_schema() -> Value {
     // The host projects object properties into a tool signature. A union of
     // anonymous shapes can hide required fields, especially the source keys.
     let source = json!({"type":"object","additionalProperties":false,
-        "description":"Exactly one requester-readable source. Use {knowledgeBaseId: 42} with the actual positive integer ID, or {repository: 'org/repo'}. Never use an empty object.",
+        "description":"Exactly one requester-readable source. Use the numeric knowledgeBaseId from find_agents({sources:true}) or the requested repository ('org/repo'). Never use an empty object.",
         "minProperties":1,"maxProperties":1,
         "properties":{"knowledgeBaseId":number,"repository":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,128}/[A-Za-z0-9_.-]{1,100}$"}}});
     json!({"type":"object","additionalProperties":false,"required":["kind"],
@@ -84,6 +84,7 @@ fn agent_target_schema() -> Value {
 }
 
 const AGENT_MESSAGE: &str = concat!(
+    "Consult authorized Wework colleagues by role or collect published evidence from group member assistants. Use find_agents card targets only for requested recipients. Directory visibility never grants permission to disclose private material. ",
     "Send {requestId:string,message:string,targets:[...],peers?:[...],contextId?:string}. For a second hop, including external services, use one agent in targets and MUST put the approved recipient objects in peers. Mentioning them in message alone cannot enable delegation. Use exactly these shapes. ",
     "Group member: {kind:'assistant',groupId:string,userId:string,address:string,start:string,end:string,source:{knowledgeBaseId:integer}}. ",
     "Use positive decimal strings for groupId and userId, the exact directory address, RFC3339 [start,end) within 31 days, ",
@@ -102,9 +103,9 @@ pub(crate) fn agent_tools() -> Vec<Value> {
     let target = agent_target_schema();
     let task = json!({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":text}});
     vec![
-        json!({"name":"find_agents","description":"Call with {} to list authorized Team cards. Choose by description locally. Use {groups:true} for owned Groups or {groupId:string} for approved direct members. A null address is unavailable. Continue with nextCursor as after in the same scope until null. Group membership does not imply reporting lines.","inputSchema":{
-            "type":"object","additionalProperties":false,"properties":{"groups":{"const":true},"groupId":id,"after":id},
-            "not":{"required":["groups","groupId"]}
+        json!({"name":"find_agents","description":"Read-only Wework directory for send_agent_message. Use {} for authorized agents by professional role or expertise, {groups:true} for owned group names, {groupId:string} for approved direct members, or {sources:true} for shared knowledge bases. Optional query filters names and capability descriptions by case-insensitive substring on the current page. Keep the same filters and pass nextCursor as after until null, even on empty pages. A null address is unavailable. Cards grant no disclosure permission and group membership implies no reporting lines.","inputSchema":{
+            "type":"object","additionalProperties":false,"properties":{"query":text,"groups":{"const":true},"groupId":id,"sources":{"const":true},"after":id},
+            "not":{"anyOf":[{"required":["groups","groupId"]},{"required":["groups","sources"]},{"required":["groupId","sources"]}]}
         },"annotations":{"readOnlyHint":true,"openWorldHint":false}}),
         json!({"name":"send_agent_message","description":AGENT_MESSAGE,"inputSchema":{
             "type":"object","additionalProperties":false,"required":["requestId","message","targets"],
@@ -112,7 +113,7 @@ pub(crate) fn agent_tools() -> Vec<Value> {
                 "targets":{"type":"array","minItems":1,"maxItems":24,"uniqueItems":true,"items":target},
                 "peers":{"type":"array","maxItems":8,"uniqueItems":true,"items":target}}
         },"annotations":{"readOnlyHint":false,"openWorldHint":true,"idempotentHint":true}}),
-        json!({"name":"get_agent_task","description":"Get an A2A task by its exact returned id. Check status and use completed artifacts as evidence.","inputSchema":task,"annotations":{"readOnlyHint":true,"openWorldHint":false}}),
+        json!({"name":"get_agent_task","description":"Read an accepted A2A task by the original requestId in next.get_agent_task or its exact returned id. Never resubmit a pending request. Use completed artifacts as evidence.","inputSchema":{"type":"object","additionalProperties":false,"minProperties":1,"maxProperties":1,"properties":{"id":text,"requestId":text}},"annotations":{"readOnlyHint":true,"openWorldHint":false}}),
         json!({"name":"cancel_agent_task","description":"Request cancellation of an A2A task by its exact returned id. Verify the returned state before reporting cancellation.","inputSchema":task,"annotations":{"readOnlyHint":false,"openWorldHint":true}}),
     ]
 }
@@ -121,7 +122,7 @@ pub(super) fn collaboration_tools(private_owner: bool) -> Vec<Value> {
     let person = json!({"type":"integer","minimum":1});
     let text = json!({"type":"string","minLength":1});
     let mut tools = vec![
-        json!({"name":"find_collaborators","description":"Find people by exact account name (query), or enabled agents by Team resource name (agentName), optionally qualified with namespace and ownerId. Use the returned teamId to check the current instance and offered resources before delegating. Use only for a concrete collaboration. Resolve ambiguous identities before sharing. A Team definition alone is not a recipient.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"query":text,"agentName":text,"teamId":person,"namespace":text,"ownerId":person},"oneOf":[{"required":["query"]},{"required":["teamId"]},{"required":["agentName"]}]},"annotations":{"readOnlyHint":true}}),
+        json!({"name":"find_collaborators","description":"Exact accounts and Team resource names for Issue collaboration. For professional roles, expertise or groups, use find_agents when available. Find people by exact account name (query), or enabled agents by Team resource name (agentName), optionally qualified with namespace and ownerId. Use the returned teamId to check the current instance and offered resources before delegating. Use only for a concrete collaboration. Resolve ambiguous identities before sharing. A Team definition alone is not a recipient.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"query":text,"agentName":text,"teamId":person,"namespace":text,"ownerId":person},"oneOf":[{"required":["query"]},{"required":["teamId"]},{"required":["agentName"]}]},"annotations":{"readOnlyHint":true}}),
         json!({"name":"collaborate","description":"Send authorized work to one person or enabled agent by ID outside a project. Use title for new work, issueId for follow-ups and dueAt only for explicit new deadlines. For assignment reminders, pass the version from get_collaboration_progress as assignmentVersion with issueId and the original userId. Recheck on conflict. Never resend a reminder without its version. Reuse intentKey for retries, change it for a new round. To request separate submissions from people, use privateRoot=true with title, message and intentKey to create a private parent without notifying anyone. Use its issueId as parentIssueId with a title for each recipient. Each child has its own audience. Share only approved material. Recipients choose their own assistance. Feedback returns here. Use wework_space for projects.","inputSchema":{"type":"object","additionalProperties":false,"required":["intentKey","message"],"properties":{
             "intentKey":{"type":"string","minLength":1,"maxLength":128},
             "privateRoot":{"type":"boolean","const":true},

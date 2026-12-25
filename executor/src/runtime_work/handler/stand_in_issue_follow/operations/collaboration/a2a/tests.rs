@@ -27,6 +27,71 @@ fn reply(request: &Value) -> Value {
 }
 
 #[test]
+fn directory_targets_preserve_membership_and_require_a_window_and_source() {
+    let page = |args: Value, items: Value| {
+        directory_cards(&args, json!({"items":items,"nextCursor":"9"})).unwrap()
+    };
+    let groups = page(json!({"groups":true}), json!([{"groupId":"42","name":"A"}]));
+    let members = page(
+        groups["items"][0]["actions"]["find_agents"].clone(),
+        json!([{"userId":"8","name":"A","address":"addr-8"},
+            {"userId":"9","name":"B","address":null}]),
+    );
+    assert_eq!(members["nextCursor"], "9");
+    assert!(members["items"][1].get("target").is_none());
+    let sources = page(
+        groups["actions"]["find_agents"].clone(),
+        json!([{"name":"Docs","knowledgeBaseId":11}]),
+    );
+    let mut target = members["items"][0]["target"].clone();
+    assert!(target_id(&target).is_err());
+    target["start"] = member(8)["start"].clone();
+    target["end"] = member(8)["end"].clone();
+    target["source"] = sources["items"][0]["source"].clone();
+    assert_eq!(target["groupId"], "42");
+    assert_eq!(target_id(&target).unwrap(), "assistant:8");
+    let agents = page(
+        json!({}),
+        json!([{"kind":"agent","name":"A","description":"A","teamId":3,"instanceId":"agent-3"}]),
+    );
+    assert_eq!(target_id(&agents["items"][0]["target"]).unwrap(), "team:3");
+}
+
+#[test]
+fn directory_search_is_local_to_authorized_names_and_descriptions() {
+    let query = json!({"query":" rust "});
+    assert_eq!(directory_path(&query).unwrap(), DIRECTORY);
+    let cards = json!({"items":[
+        {"kind":"agent","name":"Review","description":"Rust","teamId":1,"instanceId":"a"},
+        {"kind":"agent","name":"Review","description":"UI","teamId":2,"instanceId":"rust"}
+    ],"nextCursor":"7"});
+    let filtered = directory_cards(&query, cards).unwrap();
+    assert_eq!(filtered["items"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["items"][0]["target"]["teamId"], 1);
+    let groups = json!({"groups":true,"query":"设计","after":"7"});
+    assert_eq!(
+        directory_path(&groups).unwrap(),
+        format!("{DIRECTORY}?groups=true&after=7")
+    );
+    let page = json!({"items":[{"name":"设计组","groupId":"4"}],"nextCursor":"8"});
+    assert_eq!(
+        directory_cards(&groups, page.clone()).unwrap()["items"][0]["groupId"],
+        "4"
+    );
+    let empty = directory_cards(&json!({"groups":true,"query":"Ops"}), page).unwrap();
+    assert_eq!(empty["items"], json!([]));
+    assert_eq!(empty["nextCursor"], "8");
+    for args in [
+        json!({"query":" "}),
+        json!({"query":1}),
+        json!({"query":"x","scope":"groups"}),
+        json!({"query":"x","groups":true,"sources":true}),
+    ] {
+        assert!(directory_path(&args).is_err());
+    }
+}
+
+#[test]
 fn only_one_bounded_batch_of_distinct_members_and_one_source_per_member_are_allowed() {
     assert_eq!(directory_path(&json!({})).unwrap(), DIRECTORY);
     assert_eq!(
@@ -37,6 +102,13 @@ fn only_one_bounded_batch_of_distinct_members_and_one_source_per_member_are_allo
         directory_path(&json!({"groupId":"42","after":"9"})).unwrap(),
         format!("{DIRECTORY}?groupId=42&after=9")
     );
+    assert_eq!(
+        directory_path(&json!({"sources":true,"after":"9"})).unwrap(),
+        format!("{DIRECTORY}?sources=true&after=9")
+    );
+    assert!(directory_path(&json!({"sources":false})).is_err());
+    assert!(directory_path(&json!({"sources":true,"groups":true})).is_err());
+    assert!(directory_path(&json!({"sources":true,"groupId":"42"})).is_err());
     assert!(directory_path(&json!({"groupId":"042"})).is_err());
     assert!(directory_path(&json!({"groups":true,"groupId":"42"})).is_err());
     let mut valid = args();
@@ -88,6 +160,10 @@ fn one_agent_can_receive_only_distinct_authorized_peer_candidates() {
     let agent = json!({"kind":"agent","teamId":11,"instanceId":"current"});
     let external = json!({"kind":"external","projectId":"2555111228124673123","agentId":"release","approvedText":"Check release"});
     let mut args = args();
+    args["targets"] = json!([external]);
+    assert!(send_request(&args, "mac", "chat").is_err());
+    args["message"] = external["approvedText"].clone();
+    assert!(send_request(&args, "mac", "chat").is_ok());
     args["targets"] = json!([agent]);
     args["peers"] = json!([external, member(8)]);
     let sent = send_request(&args, "mac", "chat").unwrap();
@@ -287,8 +363,10 @@ async fn private_owner_can_read_under_review_until_the_assistant_is_disabled() {
     scoped.runtime_handle["origin"]["conversationScope"] = json!("collaboration");
     handler.upsert_local_task(scoped);
     let path = handler.task_store_path.clone();
+    use axum::response::IntoResponse;
+    let interrupt = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let router = Router::new().route(&format!("/api{ENDPOINT}"),
-            post(|headers:HeaderMap, Json(body):Json<Value>| async move {
+            post(move |headers:HeaderMap, Json(body):Json<Value>| { let interrupt=interrupt.clone(); async move {
                 assert_eq!(headers["a2a-version"], "1.0");
                 assert_eq!(headers["authorization"], "Bearer test");
                 assert!(Uuid::parse_str(body["id"].as_str().unwrap()).is_ok());
@@ -301,12 +379,15 @@ async fn private_owner_can_read_under_review_until_the_assistant_is_disabled() {
                         "params":{"message":{"messageId":message_id,"role":"ROLE_USER",
                             "parts":[{"text":args["message"]},{"data":{"deviceId":"mac","targets":args["targets"]}}]}}}));
                     return Json(json!({"jsonrpc":"2.0","id":body["id"],"result":{"task":{
-                        "id":"report","contextId":"thread","status":{"state":"TASK_STATE_SUBMITTED"}}}}));
+                        "id":"report","contextId":"thread","status":{"state":"TASK_STATE_SUBMITTED"}}}})).into_response();
                 }
                 assert_eq!(body["method"],"GetTask");
                 assert_eq!(body["params"],json!({"id":"report"}));
-                Json(reply(&body))
-            }))
+                if interrupt.swap(false,std::sync::atomic::Ordering::Relaxed) {
+                    return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                Json(reply(&body)).into_response()
+            }}))
             .route(&format!("/api{DIRECTORY}"), get(move || async move {
                 let store = LocalTaskStore::open(path.as_ref()).unwrap();
                 let mut settings = store.personal_stand_in(7,"mac").unwrap();
@@ -341,10 +422,29 @@ async fn private_owner_can_read_under_review_until_the_assistant_is_disabled() {
     );
     let mut first = args();
     first.as_object_mut().unwrap().remove("contextId");
+    let pending = call("send_agent_message", first).await.unwrap();
+    let resume = &pending["next"]["get_agent_task"];
+    assert_eq!(*resume, json!({"requestId":"first-report"}));
     assert_eq!(
-        call("send_agent_message", first).await.unwrap()["artifacts"][0]["parts"][0]["data"]
+        call("get_agent_task", resume.clone()).await.unwrap()["artifacts"][0]["parts"][0]["data"]
             ["results"],
         results()
+    );
+    let scope = handler
+        .agent_scope(
+            &identity,
+            handler.backend_connection.lock().unwrap().as_ref().unwrap(),
+        )
+        .unwrap();
+    assert!(scope::pending_id(&store, "unrelated", &json!("first-report")).is_err());
+    assert!(
+        scope::remember_pending(&store, &scope, &json!("first-report"), &json!("other")).is_err()
+    );
+    assert_eq!(
+        call("get_agent_task", json!({"requestId":"first-report"}))
+            .await
+            .unwrap()["id"],
+        "report"
     );
     let get = json!({"id":"report"});
     assert_eq!(
