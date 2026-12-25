@@ -69,7 +69,7 @@ mod binding_session;
 mod body;
 mod confirmation;
 
-pub use binding_session::{pending_binding_index, pending_binding_key};
+pub use binding_session::{pending_binding_index, pending_binding_key, pending_binding_start_keys};
 pub use confirmation::{BindingConfirmation, ConfirmedBinding, confirm_developer_binding};
 
 use body::{BindingInput, UpdateRequest};

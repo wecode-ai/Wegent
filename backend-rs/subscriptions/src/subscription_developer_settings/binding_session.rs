@@ -26,7 +26,7 @@ mod store;
 
 use request::{CancelRequest, StartRequest};
 use store::PendingKeys;
-pub use store::{pending_binding_index, pending_binding_key};
+pub use store::{pending_binding_index, pending_binding_key, pending_binding_start_keys};
 
 #[derive(Default, Deserialize)]
 struct BindingQuery {
@@ -135,6 +135,7 @@ async fn start(
         pending["subscription_id"] = json!(id);
     }
     let pending = pending.to_string();
+    acquire_mutation(&keys, &session).await?;
     let mut publishing = false;
     let result = state
         .mysql
@@ -151,19 +152,13 @@ async fn start(
             // Serialize publication and the persisted session with all callback and
             // cancel writers. A failed commit restores Redis only if we still own it.
             publishing = true;
-            keys.start(&pending).await?;
+            keys.start(&session, &pending).await?;
             Ok(Ok(change))
         })
         .await;
-    let change = match result {
-        Ok(outcome) => outcome.map_err(bad_request)?,
-        Err(error) => {
-            if publishing {
-                keys.restore(&pending).await;
-            }
-            return Err(internal_error(error));
-        }
-    };
+    let rollback = (result.is_err() && publishing).then_some(pending.as_str());
+    keys.finish_start(&session, rollback).await;
+    let change = result.map_err(internal_error)?.map_err(bad_request)?;
     change.invalidate(state, user, subscription).await;
     let mut response = response("waiting", subscription, request.channel, change.snapshot);
     response["session_id"] = json!(session);
@@ -205,6 +200,35 @@ async fn cancel(
 ) -> Result<Value, FastApiError> {
     let redis = state.redis.as_ref().ok_or_else(FastApiError::unhandled)?;
     let keys = PendingKeys::new(redis, user, request.channel);
+    let token = new_session_id()?;
+    acquire_mutation(&keys, &token).await?;
+    let result = cancel_current(state, &keys, user, subscription, &request).await;
+    keys.finish_cancel(&token).await;
+    let (applied, change) = result?;
+    change.invalidate(state, user, subscription).await;
+    let mut response = response("cancelled", subscription, request.channel, change.snapshot);
+    response["applied"] = json!(applied);
+    Ok(response)
+}
+
+async fn acquire_mutation(keys: &PendingKeys<'_>, token: &str) -> Result<(), FastApiError> {
+    if keys.acquire_mutation(token).await.map_err(internal_error)? {
+        Ok(())
+    } else {
+        Err(FastApiError::detail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Another notification binding update is in progress",
+        ))
+    }
+}
+
+async fn cancel_current(
+    state: &SubscriptionState,
+    keys: &PendingKeys<'_>,
+    user: i64,
+    subscription: Option<i64>,
+    request: &CancelRequest,
+) -> Result<(bool, Change), FastApiError> {
     let (applied, delete, change) = state
         .mysql
         .with_transaction(async |tx| {
@@ -227,7 +251,7 @@ async fn cancel(
                 Err(error) => return Ok(Err(error)),
             };
             Ok(Ok(cancel_subscription(
-                tx, user, id, row, &pending, &request,
+                tx, user, id, row, &pending, request,
             )
             .await?))
         })
@@ -244,10 +268,7 @@ async fn cancel(
         }
         (_, None) => applied,
     };
-    change.invalidate(state, user, subscription).await;
-    let mut response = response("cancelled", subscription, request.channel, change.snapshot);
-    response["applied"] = json!(applied);
-    Ok(response)
+    Ok((applied, change))
 }
 
 async fn cancel_subscription(

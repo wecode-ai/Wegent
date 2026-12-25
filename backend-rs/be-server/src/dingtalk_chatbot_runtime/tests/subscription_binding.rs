@@ -59,6 +59,21 @@ async fn group_callback_commits_and_confirms_only_the_current_binding() -> Resul
             redis.get::<_, String>(index.as_str()).await?,
             Some(key.clone())
         );
+        let replacement = json!({
+            "user_id": USER, "channel_id": CHANNEL, "session_id": "replacement",
+            "bind_group": true, "bind_private": false,
+        })
+        .to_string();
+        redis
+            .set_ex(key.as_str(), 600, replacement.as_str())
+            .await?;
+        // The delivery that failed its address write still belongs to the
+        // original session and cannot confirm an intervening replacement.
+        assert_no_webhook(callback(&runtime, &inbox, &delivery_id).await?);
+        assert_eq!(
+            redis.get::<_, String>(key.as_str()).await?,
+            Some(replacement)
+        );
         for (channel, session, fail_snapshot) in [
             (CHANNEL + 1, "current", false),
             (CHANNEL, "old", false),
@@ -228,8 +243,8 @@ async fn group_callback_commits_and_confirms_only_the_current_binding() -> Resul
         Ok(())
     })
     .await;
-    let undo = format!("{index}:undo");
-    redis.del_many([index, key, undo]).await?;
+    let [undo, lease] = wegent_subscriptions::pending_binding_start_keys(&index);
+    redis.del_many([index, key, undo, lease]).await?;
     result
 }
 
@@ -260,14 +275,20 @@ async fn exercise_http_binding(
     assert_eq!(cancelled["applied"], true);
 
     // The unscoped URL also accepts an existing subscription ID as a query parameter.
-    let earlier = http
-        .post(
-            &format!("{draft_start}?subscription_id={SUBSCRIPTION}"),
-            &request,
-        )
-        .await?;
-    assert_eq!(earlier["subscription_id"], SUBSCRIPTION);
-    let later = http.post(&start, &request).await?;
+    let query_start = format!("{draft_start}?subscription_id={SUBSCRIPTION}");
+    let (scoped, query) = tokio::join!(
+        http.post(&start, &request),
+        http.post(&query_start, &request)
+    );
+    let (scoped, query) = (scoped?, query?);
+    assert_eq!(query["subscription_id"], SUBSCRIPTION);
+    let revision = |value: &Value| value["channel_binding_revision"].as_i64().unwrap();
+    let (earlier, later) = if revision(&scoped) < revision(&query) {
+        (scoped, query)
+    } else {
+        (query, scoped)
+    };
+    assert_eq!(revision(&later), revision(&earlier) + 1);
     assert_ne!(earlier["session_id"], later["session_id"]);
     let stale = http
         .post(
@@ -309,6 +330,8 @@ async fn exercise_http_binding(
     assert!(redis.get::<_, String>(key.as_str()).await?.is_none());
     assert!(redis.get::<_, String>(index.as_str()).await?.is_none());
 
+    let unbound_delivery = wegent_database_migrations::test_support::uuid();
+    assert_no_webhook(callback(runtime, inbox, &unbound_delivery).await?);
     let mut subscriber = redis.subscribe("socketio").await?;
     let waiting = http.post(&start, &request).await?;
     let revision = waiting["channel_binding_revision"]
@@ -320,6 +343,7 @@ async fn exercise_http_binding(
     let session = waiting["session_id"]
         .as_str()
         .context("HTTP start did not return a session")?;
+    assert_no_webhook(callback(runtime, inbox, &unbound_delivery).await?);
     let Json(before): Json<Value> = mysql
         .fetch_one("SELECT json FROM kinds WHERE id=?", (SUBSCRIPTION,))
         .await?;
