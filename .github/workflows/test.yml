@@ -403,6 +403,9 @@ jobs:
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-backend-rs \
             loop_tasks::external_shadow::mysql_tests::automation_reads_its_external_issue_before_replication --exact \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/automation-issue-mysql.log
+          bash ../.github/scripts/run-rust-ignored-test.sh wegent-backend-rs \
+            loop_tasks::external_shadow::mysql_tests::external_creation_dispatches_one_manager_and_replays_the_provider_receipt --exact \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/automation-group-mysql.log
 
       - name: Verify batched project roster permission compatibility with MySQL
         working-directory: backend-rs

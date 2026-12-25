@@ -1,3 +1,4 @@
+import { issueGroupLabel } from '../issueGroupLabel'
 import { useRef, useState, type ReactNode } from 'react'
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '../controls/Popover'
 import { Checkbox } from '../controls/Checkbox'
@@ -590,6 +591,12 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       labels={priorityLabels}
     />
   )
+  const ownerLabel =
+    item?.assignee_group_id && !assigneeChanged && assigneeTarget === `group:${item.assignee_group_id}`
+      ? issueGroupLabel(item, {
+          leader: item.coordination?.leader?.name,
+        })
+      : null
   const assigneeValue = (
     <>
       {isAgentAssignee(assigneeTarget) ? (
@@ -604,12 +611,15 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         <CircleUserRound aria-hidden="true" size={16} />
       )}
       <strong
+        title={ownerLabel ?? undefined}
         className={cn(
           'font-normal',
+          ownerLabel && 'min-w-0 truncate',
           workspacePanel && 'desktop-issue-property-label min-w-0 truncate'
         )}
       >
-        {assigneeName ??
+        {ownerLabel ??
+          assigneeName ??
           (workspacePanel ? t('todo.assignee', '负责人') : t('todo.unassigned', '未指派'))}
       </strong>
       {item && !assigneeChanged && !workspacePanel

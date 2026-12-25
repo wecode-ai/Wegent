@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createRemoteManagerCancellation } from '../modules/remote-manager-cancellation.mjs'
+import { blockingQuestion } from '../modules/collaboration-blocking-question.mjs'
 
 import {
   assistantMessage,
@@ -397,6 +398,7 @@ export async function createDesktopScenario({
   let managerRuns = 0
   let managerReplyRequests = 0
   let managerRootCommentPosted = false
+  let pendingQuestion
   const deliveryEvidencePath = join(workspacePath, `delivery-evidence-${process.pid}.txt`)
   const deliveryEvidenceText = `${MARKER} delivery evidence`
   const cancellation = createRemoteManagerCancellation()
@@ -471,6 +473,10 @@ export async function createDesktopScenario({
 
       const requestRole = collaborationRequestRole(body)
       assert.ok(requestRole, '协作调度请求没有携带明确的 manager/member 请求上下文')
+      if (pendingQuestion) {
+        writeEvents(response, responseId, await pendingQuestion.events(body, requestRole))
+        return true
+      }
       if (requestRole === 'manager' && requestText.includes(cancellation.title)) {
         cancellation.hold(request, response)
         return true
@@ -1263,6 +1269,30 @@ export async function createDesktopScenario({
       )
       await captureScreenshot(control, 'remote-group-coordinate-06-member-reply.png', 'body')
 
+      await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
+      await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
+      const questionIssue = await createIssue(
+        control,
+        request,
+        project.id,
+        uiTimeoutMs,
+        '执行成员向用户提问后继续原派工'
+      )
+      pendingQuestion = blockingQuestion({
+        request,
+        projectId: project.id,
+        issueId: questionIssue.id,
+        memberId: collectorAgentId,
+        user: await request('/api/users/me'),
+      })
+      await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
+      await pendingQuestion.verify(async (card, answer) => {
+        await control.command('waitFor', scoped(`[data-testid="${card}"]`), {
+          timeoutMs: uiTimeoutMs,
+        })
+        await replyToActivity(control, card, answer)
+      }, modelResponseTimeoutMs)
+      pendingQuestion = undefined
       await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
       await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
       const stopIssue = await createIssue(

@@ -14,7 +14,7 @@ pub(crate) use automation::{BoardComment, board_comment, stage_board_comment, va
 mod automation_journal;
 mod collaboration;
 mod delete;
-pub(crate) use collaboration::{manager_session, next_manager};
+pub(crate) use collaboration::{MemberReply, manager_session, next_manager};
 mod external;
 mod mentions;
 mod push;
