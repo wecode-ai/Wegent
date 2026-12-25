@@ -181,7 +181,9 @@ async fn human_progress<M: Mysql>(
     }
     let ids = vec!["?"; params.len() - 2].join(",");
     // Read the Issue's deliveries once across all bindings, including users
-    // who continued the same assignment on another device.
+    // who continued the same assignment on another device. JSON_UNQUOTE carries
+    // a binary flag through DISTINCT. Convert only the returned ID to text so
+    // matching and ranking still use the original case-sensitive IDs.
     params.push(issue.to_owned());
     let sql = format!(
         "WITH bindings AS (
@@ -197,7 +199,7 @@ async fn human_progress<M: Mysql>(
             FROM loop_items d JOIN bindings b ON b.id=d.source_task_binding_id
             WHERE d.loop_item_id=? AND d.resource_type='delivery' AND d.status='delivered'
          )
-         SELECT active.assignment, ranked.id
+         SELECT CAST(active.assignment AS CHAR CHARACTER SET utf8mb4), ranked.id
          FROM (SELECT DISTINCT assignment FROM bindings) active
          LEFT JOIN ranked ON ranked.assignment=active.assignment AND ranked.position_in_batch=1"
     );
