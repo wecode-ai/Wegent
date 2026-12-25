@@ -176,10 +176,7 @@ fn desktop_cancellation_uses_current_connection_for_cloud_bound_task() {
                 "/api/v1/runtime-tasks/cloud-context",
                 axum::routing::get(
                     |uri: axum::http::Uri, headers: axum::http::HeaderMap| async move {
-                        assert_eq!(
-                            uri.query(),
-                            Some("device_id=control-test-device&task_id=task")
-                        );
+                        assert_eq!(uri.query(), Some("device_id=app-record-83&task_id=task"));
                         match headers[axum::http::header::AUTHORIZATION].to_str().unwrap() {
                             "Bearer denied-session" => {
                                 (axum::http::StatusCode::FORBIDDEN, axum::Json(json!({})))
@@ -200,7 +197,8 @@ fn desktop_cancellation_uses_current_connection_for_cloud_bound_task() {
                 &format!("http://{address}/stale-environment"),
             );
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false")
+                .with_backend_device_route(Arc::new(Mutex::new(Some("app-record-83".into()))));
             let mut link = seed(&handler, "task");
             link.runtime_handle["cloudProjectId"] = json!("project");
             link.runtime_handle["executionRequest"]["backend_url"] =
