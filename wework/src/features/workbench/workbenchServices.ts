@@ -255,12 +255,6 @@ export interface WorkbenchServices {
   imSessionApi?: ReturnType<typeof createImSessionApi>
   runtimeWorkApi?: ReturnType<typeof createRuntimeWorkApi> &
     Partial<RuntimeBackgroundTerminalsApi & RuntimeMcpAppsApi> & {
-      openPlatformTask?: (
-        deviceId: string,
-        platformTaskId: number,
-        expectedApiBaseUrl: string,
-        expectedUserId: number
-      ) => Promise<{ taskId: string }>
       getRuntimeTask?: ExecutorClient['runtime']['getRuntimeTask']
     }
   readProjectRuntimeTaskSnapshot?: ReturnType<typeof createProjectRuntimeTaskSnapshotReader>

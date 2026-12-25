@@ -4,6 +4,8 @@ sidebar_position: 2
 
 # Interface navigation and feature locations
 
+In a task reply or initial assistant setup, choose **How to connect** when the [cross-device tip](./tasks.md#delegate-to-another-computer) appears.
+
 On macOS, hold `⌘` briefly to reveal numbers with the `⌘` symbol at the trailing time position of each row in the left sidebar (on Windows, hold `Ctrl` to reveal `Ctrl+` numbers); task titles stay in place, and quick modifier taps do not reveal numbers. Press `⌘1` through `⌘9` to open the corresponding task. Use `⌘⇧1` through `⌘⇧9` to select a top tab by position, or `⌘⇧[` and `⌘⇧]` to move to the previous or next available tab. Positions start at 1 and follow the displayed order.
 
 To continue a task when a connected resource changes, describe the condition in the **task composer**. AI subscribes through tools; the source and wait state appear above the composer. Select **Wait condition** on the same row for details. When a Git connection needs attention, the same row offers Git hosting settings for the local device. **Retry sync** appears on supported online devices when automatic recovery is unavailable. The left task sidebar also shows event status. Goals can wait too. See [Ask AI to wait for connection events](./tasks.md#connection-event-waits).
@@ -20,7 +22,7 @@ paths also open previews. See [Mobile file previews](./mobile-file-preview.md) f
 
 Mobile project and conversation management: **Wework ▾ → New project / Archived conversations**; project row **… → Pin, Rename, Archive all chats, Remove**; conversation row **swipe left → Archive** and **long-press → Pin, Rename, Copy ID, Archive**. Removing a project preserves files and conversations. Permanent deletion requires confirmation in Archived conversations. See [Wework Mobile](./mobile.md).
 
-For desktop continuation from a web device task or an Issue activity task card, see [Continue a device task in Wework](./tasks.md#platform-task-continuation).
+[Web links for cloud projects and Issues](./projects.md#project-controls) · [Device overview and model and device management](./tasks.md#device-overview)
 
 ## Know the interface
 
@@ -80,6 +82,7 @@ For clone authentication failures, execution-environment device errors or Git au
 | Open navigation in a narrow window | Collaboration → Collaboration navigation at the top | Choose My work, Projects, Agents or a group. Choosing a destination closes the navigation and keeps your draft. See [Personal collaboration home](./projects.md#personal-collaboration-home). |
 | Browse my issues | Collaboration → My work → Needs my action / Created by me / Participating | Selecting My work expands the three lists of independent and project issues. See [Independent issues](./projects.md#independent-issues). |
 | Find and delegate to agents | Collaboration → Agents → Discover / Shared with me → Select a card (use View all beside a category heading for more agents) | Depending on your access, select Delegate once, Invite to project or Manage. See [Delegating to agents](./projects.md#workspace-resource-controls). |
+| Connect apps for shared agents | Collaboration → Agents → Shared with me → Details → Manage my connections | Available when connected and allowed to delegate. See [Projects](./projects.md#workspace-resource-controls). |
 | Delegate to a lead agent | Collaboration → New issue → Assignee → Agents | Select an agent and review its collaborators and their roles. See [New issues](./projects.md#independent-issues). |
 | Create or edit an agent | Collaboration → Agents → New agent, or I maintain → Select a card | Sign in to create a cloud agent. See [Manage an agent](./projects.md#agent-management). |
 | Configure project collaborators | Project settings → Project members → New agent or Edit → Assistants → Collaborators | Choose a default assignee. Agent editors can set the run model and save the role. See [Manage an agent](./projects.md#agent-management). |

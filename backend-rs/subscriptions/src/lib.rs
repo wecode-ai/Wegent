@@ -23,6 +23,9 @@ mod market_subscriptions;
 mod subscription;
 mod subscription_create;
 mod subscription_developer_settings;
+pub use subscription_developer_settings::{
+    BindingConfirmation, ConfirmedBinding, confirm_developer_binding,
+};
 mod subscription_discover;
 mod subscription_executions;
 pub use subscription_executions::{ExecutionRow, render_execution_detail};

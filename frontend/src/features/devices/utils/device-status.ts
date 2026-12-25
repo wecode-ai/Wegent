@@ -32,6 +32,6 @@ export function getStatusColor(status: DeviceStatus | string): string {
  * @param device - Device info object
  * @returns true if the device's bind_shell is 'openclaw'
  */
-export function isOpenClawDevice(device: DeviceInfo): boolean {
+export function isOpenClawDevice(device: Pick<DeviceInfo, 'bind_shell'>): boolean {
   return device.bind_shell === 'openclaw'
 }

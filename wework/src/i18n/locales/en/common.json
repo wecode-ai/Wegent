@@ -1,4 +1,13 @@
 {
+  "discovery": {
+    "learn": "How to connect",
+    "collapse": "Show less",
+    "dismiss": "Dismiss tip",
+    "multi_device": {
+      "label": "I can send tasks to your other computers.",
+      "instructions": "Sign in to Wework with the same account on the other computer. In Settings → Personal → Cloud connection, turn on “Allow remote access to tasks on this computer”. Keep it online, then ask me to run tests on that computer."
+    }
+  },
   "operation_errors": {
     "sign_in": "Your account could not be verified. Check your account details and sign in again.",
     "authorize": "This connector needs authorization. Reconnect your account in connector settings and try again.",
@@ -634,9 +643,6 @@
     "task_activity_transcript_execution_unknown": "The execution state could not be confirmed. Retry or open the task page.",
     "task_activity_transcript_execution_continues": "The task is still running. Retry later or open its task page.",
     "task_activity_backend_task": "Wegent task #{{id}}",
-    "task_activity_connection_mismatch": "Select the Wegent connection and account that own this task.",
-    "task_activity_continue_failed": "Could not open this task in Wework.",
-    "task_activity_continue_in_wework": "Continue in Wework",
     "task_activity_open_in_task_page": "Open in task page",
     "task_activity_execution_run": "Run",
     "task_activity_execution_model": "Model",
@@ -778,6 +784,7 @@
     "search_open": "Open",
     "search_clear": "Clear",
     "search_projects": "Search projects",
+    "manage_devices": "Manage devices",
     "search_projects_and_devices": "Search projects or devices",
     "project_device_no_results": "No matching projects or devices",
     "search_loading": "Searching",
@@ -1737,6 +1744,7 @@
     "model_version": "Model",
     "no_models": "No models available",
     "no_models_guidance": "Sign in to Codex or add a custom model in Model settings. Sign in to Wegent to sync cloud models.",
+    "manage_models": "Manage models",
     "no_models_add_custom": "Open model settings",
     "no_models_login_cloud": "Sign in and sync cloud models",
     "default_model": "Default",
@@ -3314,6 +3322,7 @@
     "plugins_managed_login_pending_retry": "The cloud connection is not ready. Retry the connection.",
     "plugins_local_browser_start_failed": "Could not start browser authorization",
     "plugins_local_browser_retry": "Authorize again",
+    "connector_config_description": "Sign in and authorize in your browser. Return here to check your connection and save the service.",
     "connector_auth_description": "After you finish logging in, the current task continues automatically. You do not need to type “continue” in chat.",
     "wework_authorize_missing_session": "Authorization session ID is missing",
     "wework_authorize_success": "Authorization succeeded. Return to the Wework app to continue.",
@@ -5549,8 +5558,10 @@
     "copied": "Copied",
     "subscribe": "Subscribe",
     "copy_link": "Copy link",
+    "open_web_link": "Open in browser",
+    "open_web_failed": "Could not open. Try again.",
     "copy_web_link": "Copy web link",
-    "copy_web_link_failed": "Copy failed, try again",
+    "copy_failed": "Copy failed, try again",
     "created_by": "Created by {{name}}",
     "issue_updated_at": "Updated {{time}}",
     "issue_created_at_inline": "Created {{time}}",

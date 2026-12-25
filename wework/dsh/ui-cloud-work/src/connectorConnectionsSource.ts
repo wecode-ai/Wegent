@@ -2,47 +2,15 @@ import {
   authorizeWegentConnector,
   connectorAuthorizationErrorMessage,
   listWegentConnectorApps,
-  listWegentInstalledConnectorApps,
   notifyConnectorAuthorizationChanged,
   refreshWegentConnector,
   type WegentConnectorApp,
-  type WegentInstalledConnectorApp,
 } from '@/api/cloud/connectorApps'
 import { openConnectorAuthorizationWindow } from '@/lib/connector-authorization-window'
 import type { useTranslation } from '@/hooks/useTranslation'
-export type ConnectorConnectionRow = WegentInstalledConnectorApp & {
-  name: string
-  auth_type: WegentConnectorApp['auth_type']
-}
-
 export interface ConnectorConnectionsProps {
   apiBaseUrl: string | null
   token: string | null
-}
-
-function mergeConnectorRows(
-  catalog: WegentConnectorApp[],
-  installed: WegentInstalledConnectorApp[]
-): ConnectorConnectionRow[] {
-  const installedBySlug = new Map(installed.map(app => [app.slug, app]))
-  return catalog.map(app => {
-    const installedApp = installedBySlug.get(app.slug)
-    return {
-      id: app.slug,
-      slug: app.slug,
-      name: app.name,
-      description: app.description,
-      icon_url: app.icon_url,
-      auth_type: app.auth_type,
-      runtime_name: installedApp?.runtime_name ?? null,
-      enabled: installedApp?.enabled ?? true,
-      callable: installedApp?.callable ?? false,
-      tool_loading_mode:
-        (installedApp?.tool_loading_mode ?? app.tool_loading_mode) === 'lazy' ? 'lazy' : 'static',
-      connection: installedApp?.connection ?? app.connection,
-      tool_summaries: installedApp?.tool_summaries ?? [],
-    }
-  })
 }
 
 type ConnectionAction = 'refresh' | 'authorize'
@@ -50,7 +18,7 @@ type ConnectionAction = 'refresh' | 'authorize'
 /** Catalog reads and authorization receipts are fenced by one settings account owner. */
 export function createConnectorConnectionsSource({ apiBaseUrl, token }: ConnectorConnectionsProps) {
   let snapshot = {
-    apps: [] as ConnectorConnectionRow[],
+    apps: [] as WegentConnectorApp[],
     loading: Boolean(apiBaseUrl && token),
     error: null as string | null,
     pending: null as { slug: string; action: ConnectionAction } | null,
@@ -65,18 +33,21 @@ export function createConnectorConnectionsSource({ apiBaseUrl, token }: Connecto
     listeners.forEach(listener => listener())
   }
   const active = () => listeners.size > 0
-  async function load() {
+  async function load(slug?: string) {
     if (!apiBaseUrl || !token || !active() || !translator) return
     const revision = ++readRevision
     const generation = epoch
     const t = translator
     const current = () => active() && generation === epoch && revision === readRevision
     try {
-      const [installed, catalog] = await Promise.all([
-        listWegentInstalledConnectorApps(apiBaseUrl, token),
-        listWegentConnectorApps(apiBaseUrl, token),
-      ])
-      if (current()) publish({ apps: mergeConnectorRows(catalog, installed.apps), error: null })
+      const catalog = await listWegentConnectorApps(apiBaseUrl, token, undefined, slug)
+      if (!current()) return
+      const apps = slug
+        ? snapshot.apps.flatMap(app =>
+            app.slug === slug ? catalog.filter(item => item.slug === slug) : [app]
+          )
+        : catalog
+      publish({ apps, error: null })
     } catch {
       if (current()) publish({ error: t('workbench.connector_connections_load_failed') })
     } finally {
@@ -100,13 +71,13 @@ export function createConnectorConnectionsSource({ apiBaseUrl, token }: Connecto
         })
       }
     },
-    retry: load,
+    retry: () => load(),
     cancelAuthorization() {
       if (snapshot.pending?.action !== 'authorize') return
       actionRevision++
       publish({ pending: null })
     },
-    async updateConnection(app: ConnectorConnectionRow, action: ConnectionAction) {
+    async updateConnection(app: WegentConnectorApp, action: ConnectionAction) {
       if (!apiBaseUrl || !token || !active() || !translator || snapshot.pending) return
       const generation = epoch
       const revision = ++actionRevision
@@ -117,7 +88,7 @@ export function createConnectorConnectionsSource({ apiBaseUrl, token }: Connecto
         if (action === 'refresh') {
           await refreshWegentConnector(apiBaseUrl, token, app.slug)
           if (!current()) return
-          notifyConnectorAuthorizationChanged()
+          notifyConnectorAuthorizationChanged(app.slug)
         } else {
           await authorizeWegentConnector(
             apiBaseUrl,
@@ -127,7 +98,7 @@ export function createConnectorConnectionsSource({ apiBaseUrl, token }: Connecto
             { isCurrent: current }
           )
         }
-        if (current()) void load()
+        if (current()) await load(app.slug)
       } catch (cause) {
         if (!current() || (cause as { name?: string } | null)?.name === 'AbortError') return
         publish({

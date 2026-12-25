@@ -48,7 +48,7 @@ export const controlMenuTriggerDensity: Record<ControlDensity, string> = {
 export const composerActionDensity = controlActionDensity.dense
 export const composerIconActionDensity = controlIconActionDensity.dense
 
-export const composerContextAction = `${composerActionDensity} inline-flex min-w-0 items-center gap-1.5 rounded-full border-0 bg-transparent px-2.5 text-sm font-normal leading-[18px] text-text-primary outline-none transition-colors enabled:hover:bg-text-primary/[0.06] aria-expanded:bg-text-primary/[0.08] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/40 [&_svg]:shrink-0 [&_svg]:text-text-secondary`
+export const composerContextAction = `${composerActionDensity} inline-flex min-w-0 items-center gap-1.5 rounded-full border-0 bg-transparent px-2 text-sm font-normal leading-[18px] text-text-primary outline-none transition-colors enabled:hover:bg-text-primary/[0.06] aria-expanded:bg-text-primary/[0.08] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/40 [&_svg]:shrink-0 [&_svg]:text-text-secondary`
 
 export type SelectionTriggerAppearance = ControlAppearance | 'composer' | 'property' | 'chip'
 

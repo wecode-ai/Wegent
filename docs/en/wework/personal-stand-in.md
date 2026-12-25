@@ -4,6 +4,8 @@ sidebar_position: 12
 
 # My assistants
 
+During initial assistant setup, if only this computer is available, choose **How to connect** below the device picker to see [cross-device instructions](./tasks.md#delegate-to-another-computer). This leaves the assistant’s execution device unchanged.
+
 In the Chinese interface, the **My assistants** entry is labeled **我的助理**.
 
 Select **My assistants** in the Wework sidebar. In the desktop app, you can also open it from the sidebar while on **Plugins** or **Applications**. With the [Collaboration experience preview](./collaboration-experience.md) on, it opens the new assistant center. Turn the preview off to use the original assistant page. Existing assistant configuration, sources, and work history carry across.
@@ -74,7 +76,9 @@ Open **Left sidebar → My assistants**, then select an assistant. Your messages
 
 The desktop prompt above the composer offers **Notification settings**, **Don't show again**, and **Dismiss for now**. Notification settings opens the OS notification settings on macOS and Windows and the bell's unified Wework settings. Allow OS notifications and check the system channel under **Stand-in alerts**. On Linux, enable notifications manually in your desktop environment. Opening settings does not establish that permission was granted. Temporary dismissal lasts for the app session; permanent dismissal is account-scoped on this device and hides only the prompt, without disabling notifications. You can always use **Top-right bell → Notification settings → Stand-in alerts**.
 
-The number beside **My assistants** in the sidebar shows the total number of unread AI messages. Open it to see each conversation’s unread count next to the assistant’s name. Counts above 99 display **99+**. When a count changes, screen readers can announce the assistant’s name and the full count. Viewing a conversation in the foreground clears only that assistant’s count. Background and hidden windows leave messages unread.
+The number beside **My assistants** in the sidebar counts unread messages in your current direct chats with assistants. It excludes previous sessions and separate collaboration chats. Open **My assistants** to see each conversation’s unread count next to the assistant’s name. Counts above 99 display **99+**. When a count changes, screen readers can announce the assistant’s name and the full count. Viewing a conversation in the foreground clears only that assistant’s count. Background and hidden windows leave messages unread.
+
+To find assistant notifications from collaboration chats, open **Title bar bell → Stand-in alerts**.
 
 A completed stand-in turn generates at most one desktop notification showing its final reply. Primary notifications use the title **My assistants** and open the corresponding device, account and identity conversation. Accounts do not share counts. Messages remain in the conversation and notification center even when OS delivery is blocked.
 

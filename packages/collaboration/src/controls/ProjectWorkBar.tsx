@@ -23,7 +23,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useMemo, useRef, useState, type ReactNode, type ReactElement } from 'react'
 import { ComposerContextButton } from '../composer/ComposerContextButton'
-import { useFocusRequest } from '../dom-events'
+import { useFocusRequest, useHorizontalScrollFade } from '../dom-events'
 import type { CollaborationTranslate } from '../i18n'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { Button as ControlButton } from '../markdown/Button'
@@ -136,7 +136,9 @@ export function ProjectWorkBar({
   endContext,
 }: ProjectWorkBarProps) {
   const portalTheme = useCollaborationPortalTheme()
+  const [barElement, setBarElement] = useState<HTMLDivElement | null>(null)
   const [containerElement, setContainerElement] = useState<HTMLDivElement | null>(null)
+  useHorizontalScrollFade(barElement)
   const menuRef = useRef<HTMLDivElement>(null)
   const [triggerElement, setTriggerElement] = useState<HTMLButtonElement | null>(null)
   const [handledOpenSignals, setHandledOpenSignals] = useState<{
@@ -752,16 +754,17 @@ export function ProjectWorkBar({
       }}
     >
       <div
+        ref={setBarElement}
         data-testid="project-work-bar"
         className={cn(
-          'project-work-bar flex min-h-[56px] w-full min-w-0 flex-wrap items-center gap-2 px-6',
+          'project-work-bar flex min-h-[56px] w-full min-w-0 flex-nowrap items-center gap-1 overflow-x-auto overflow-y-hidden scrollbar-none px-6',
           className
         )}
       >
         {showProjectSelector ? (
           <div
             ref={setContainerElement}
-            className={cn('relative min-w-0 max-w-full', !isMobile && 'max-w-[18rem] shrink')}
+            className={cn('relative min-w-0 max-w-full', !isMobile && 'max-w-[11rem] shrink-0')}
           >
             {isMobile ? (
               open && (
@@ -848,13 +851,13 @@ export function ProjectWorkBar({
                 </ControlButton>
               )
             ) : currentProject ? (
-              <div className="flex h-11 w-full min-w-0 items-center rounded-full md:h-7">
-                {showClearButton ? (
+              showClearButton ? (
+                <div className="flex h-11 w-full min-w-0 items-center rounded-full md:h-7">
                   <ComposerContextButton
                     data-testid="clear-project-button"
                     onClick={handleClearProject}
                     aria-label={menuLabels?.clear ?? t('workbench.no_project', '不使用项目')}
-                    className="group w-11 shrink-0 justify-center px-0 md:w-7"
+                    className="group ml-1 h-11 w-11 shrink-0 justify-center px-0 md:h-6 md:min-h-6 md:w-6"
                   >
                     <ProjectFolderIcon
                       project={currentProject}
@@ -862,22 +865,52 @@ export function ProjectWorkBar({
                     />
                     <X className="hidden h-4 w-4 group-hover:block group-focus-visible:block" />
                   </ComposerContextButton>
-                ) : (
-                  <span className="flex h-11 w-11 shrink-0 items-center justify-center text-text-secondary md:h-7 md:w-7">
-                    <ProjectFolderIcon project={currentProject} className="h-4 w-4" />
-                  </span>
-                )}
-                {renderTrigger(
+                  {renderTrigger(
+                    <ComposerContextButton
+                      ref={setTriggerElement}
+                      type="button"
+                      data-testid="project-work-button"
+                      onClick={isMobile ? handleToggleMenu : undefined}
+                      className="min-w-0 flex-1 pl-1 pr-2"
+                      aria-expanded={open}
+                      aria-label={projectWorkTriggerAriaLabel}
+                    >
+                      <Tooltip label={selectedProjectLabel} disabled={open} onlyWhenTruncated>
+                        <span className="min-w-0 truncate">{selectedProjectLabel}</span>
+                      </Tooltip>
+                      {pendingWorkspaceSelection ? (
+                        <>
+                          <span className="text-text-muted">·</span>
+                          <span className="shrink-0 text-text-secondary">
+                            {t('workbench.select_workspace', '选择工作区')}
+                          </span>
+                        </>
+                      ) : null}
+                      <ChevronDown
+                        className={cn(
+                          'h-4 w-4 shrink-0 transition-transform motion-reduce:transition-none',
+                          open && 'rotate-180'
+                        )}
+                        aria-hidden="true"
+                      />
+                    </ComposerContextButton>
+                  )}
+                </div>
+              ) : (
+                renderTrigger(
                   <ComposerContextButton
                     ref={setTriggerElement}
                     type="button"
                     data-testid="project-work-button"
                     onClick={isMobile ? handleToggleMenu : undefined}
-                    className="w-full px-1.5"
+                    className="w-full"
                     aria-expanded={open}
                     aria-label={projectWorkTriggerAriaLabel}
                   >
-                    <span className="min-w-0 truncate">{selectedProjectLabel}</span>
+                    <ProjectFolderIcon project={currentProject} className="h-4 w-4 shrink-0" />
+                    <Tooltip label={selectedProjectLabel} disabled={open} onlyWhenTruncated>
+                      <span className="min-w-0 truncate">{selectedProjectLabel}</span>
+                    </Tooltip>
                     {pendingWorkspaceSelection ? (
                       <>
                         <span className="text-text-muted">·</span>
@@ -894,8 +927,8 @@ export function ProjectWorkBar({
                       aria-hidden="true"
                     />
                   </ComposerContextButton>
-                )}
-              </div>
+                )
+              )
             ) : (
               renderTrigger(
                 <ComposerContextButton
@@ -926,7 +959,7 @@ export function ProjectWorkBar({
         {selectedWorkspaceIsRemote && selectedWorkspaceDeviceIp && (
           <div
             data-testid="project-work-remote-status"
-            className="ml-auto flex min-w-0 items-center gap-2 text-sm font-medium leading-[18px] text-text-primary"
+            className="ml-auto flex shrink-0 items-center gap-2 text-sm font-medium leading-[18px] text-text-primary"
           >
             <span className="truncate">{selectedWorkspaceDeviceIp}</span>
             <span

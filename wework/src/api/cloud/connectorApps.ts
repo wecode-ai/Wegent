@@ -24,6 +24,7 @@ export interface WegentConnectorConnection {
 }
 
 export interface WegentConnectorApp {
+  oauth_resource_sha256?: string
   id: number
   slug: string
   name: string
@@ -113,8 +114,15 @@ export function connectorAuthorizationErrorMessage(
 
 export const CONNECTOR_AUTHORIZATION_CHANGED_EVENT = 'wegent:connector-authorization-changed'
 
-export function notifyConnectorAuthorizationChanged(): void {
-  window.dispatchEvent(new CustomEvent(CONNECTOR_AUTHORIZATION_CHANGED_EVENT))
+export interface ConnectorAuthorizationChange {
+  slug?: string
+  sync?: Promise<boolean>
+}
+
+export function notifyConnectorAuthorizationChanged(slug?: string) {
+  const detail: ConnectorAuthorizationChange = { slug }
+  window.dispatchEvent(new CustomEvent(CONNECTOR_AUTHORIZATION_CHANGED_EVENT, { detail }))
+  return detail.sync
 }
 
 function client(apiBaseUrl: string, token: string) {
@@ -137,11 +145,29 @@ export function issueWegentConnectorToken(
   )
 }
 
+export function registerPersonalMcp(
+  apiBaseUrl: string,
+  token: string,
+  url: string,
+  signal: AbortSignal
+) {
+  return client(apiBaseUrl, token).post<WegentConnectorApp>(
+    '/connector-apps/personal',
+    { url },
+    { signal }
+  )
+}
+
 export function listWegentConnectorApps(
   apiBaseUrl: string,
-  token: string
+  token: string,
+  signal?: AbortSignal,
+  slug?: string
 ): Promise<WegentConnectorApp[]> {
-  return client(apiBaseUrl, token).get<WegentConnectorApp[]>('/connector-apps')
+  return client(apiBaseUrl, token).get<WegentConnectorApp[]>('/connector-apps', {
+    signal,
+    headers: slug ? { 'X-Connector-App': slug } : undefined,
+  })
 }
 
 /** Discover only the selected application's tools. Never expose the runtime
@@ -199,10 +225,13 @@ export async function projectConnectorReader(
 export function listWegentInstalledConnectorApps(
   apiBaseUrl: string,
   token: string,
-  options: { compact?: boolean } = {}
+  options: { loading: 'compact' | 'cached'; slug?: string }
 ): Promise<WegentInstalledConnectorResponse> {
   return client(apiBaseUrl, token).get<WegentInstalledConnectorResponse>('/apps/installed', {
-    headers: options.compact ? { 'X-Connector-Loading': 'compact' } : undefined,
+    headers: {
+      'X-Connector-Loading': options.loading,
+      ...(options.slug ? { 'X-Connector-App': options.slug } : {}),
+    },
   })
 }
 
@@ -268,9 +297,16 @@ export async function waitForConnectorToolCatalog(
   const intervalMs = options.intervalMs ?? 500
   for (;;) {
     try {
-      const catalog = await listWegentInstalledConnectorApps(apiBaseUrl, token)
+      const catalog = await listWegentInstalledConnectorApps(apiBaseUrl, token, {
+        slug,
+        loading: 'compact',
+      })
       const app = catalog.apps.find(item => item.slug === slug)
-      if (app && (app.tool_summaries?.length ?? 0) > 0) return true
+      if (
+        app?.callable &&
+        (app.tool_loading_mode === 'lazy' || (app.tool_summaries?.length ?? 0) > 0)
+      )
+        return true
     } catch {
       // A transient catalog read is retried until the deadline.
     }
@@ -300,6 +336,7 @@ export async function authorizeWegentConnector(
      * Returning false stops waiting for this attempt, so a signed-out or
      * unmounted caller cannot act on a result for the old account.
      */
+    onSync?: (sync: Promise<boolean> | undefined) => void
     isCurrent?: () => boolean
   } = {}
 ): Promise<WegentConnectorConnection> {
@@ -348,7 +385,8 @@ export async function authorizeWegentConnector(
       }
       if (result.connection.status === 'connected') attempt.succeed()
       else attempt.fail('confirm')
-      notifyConnectorAuthorizationChanged()
+      const sync = notifyConnectorAuthorizationChanged(slug)
+      options.onSync?.(sync)
       return result.connection
     }
     attempt.fail('confirm')

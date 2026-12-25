@@ -309,6 +309,22 @@ export function useEscapeKey(
   }, [enabled, scope]);
 }
 
+/** Apply an explicit focus request during commit, before a closing layer restores focus. */
+export function useCommitFocusRequest(
+  target: RefObject<HTMLElement | null>,
+  request?: string | number | object,
+  {
+    enabled = true,
+    preventScroll = false,
+  }: { enabled?: boolean; preventScroll?: boolean } = {},
+): void {
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    const node = target.current;
+    if (node?.isConnected) node.focus({ preventScroll });
+  }, [target, request, enabled, preventScroll]);
+}
+
 /** Apply an explicit UI focus request after commit, cancelling a deferred focus when replaced. */
 export function useFocusRequest(
   target: RefObject<HTMLElement | null>,
@@ -1289,4 +1305,83 @@ export function useConversationFrameProbeOwner(
   readState: () => Readonly<ConversationFrameProbeState>,
 ): void {
   useEffect(() => () => stopConversationFrameProbe(readState), [readState]);
+}
+
+const HORIZONTAL_SCROLL_MAX_FADE_PX = 16;
+const HORIZONTAL_SCROLL_OVERFLOW_TOLERANCE_PX = 1;
+
+/** Track horizontal overflow and edge fade distances for single-row scroll strips. */
+export function useHorizontalScrollFade(
+  element: HTMLElement | null,
+  enabled = true,
+): void {
+  useEffect(() => {
+    if (!enabled || !element) return;
+    const update = () => {
+      const maximum = Math.max(0, element.scrollWidth - element.clientWidth);
+      const overflowing =
+        element.clientWidth > 0 &&
+        maximum > HORIZONTAL_SCROLL_OVERFLOW_TOLERANCE_PX;
+      const start = overflowing
+        ? Math.max(0, Math.min(maximum, Math.abs(element.scrollLeft)))
+        : 0;
+      const end = overflowing ? maximum - start : 0;
+      element.style.setProperty(
+        "--horizontal-scroll-fade-start",
+        `${Math.min(HORIZONTAL_SCROLL_MAX_FADE_PX, start)}px`,
+      );
+      element.style.setProperty(
+        "--horizontal-scroll-fade-end",
+        `${Math.min(HORIZONTAL_SCROLL_MAX_FADE_PX, end)}px`,
+      );
+      element.toggleAttribute("data-horizontal-scroll-overflow", overflowing);
+    };
+
+    let resizeObserver: ResizeObserver | null = null;
+    const observed = new Set<Element>();
+    const syncObservedChildren = () => {
+      if (!resizeObserver) return;
+      const current = new Set<Element>([element]);
+      for (const child of element.children) current.add(child);
+      for (const node of observed) {
+        if (!current.has(node)) {
+          resizeObserver.unobserve(node);
+          observed.delete(node);
+        }
+      }
+      for (const node of current) {
+        if (!observed.has(node)) {
+          resizeObserver.observe(node);
+          observed.add(node);
+        }
+      }
+    };
+
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(update);
+      syncObservedChildren();
+    }
+
+    let mutationObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== "undefined") {
+      mutationObserver = new MutationObserver(() => {
+        syncObservedChildren();
+        update();
+      });
+      mutationObserver.observe(element, { childList: true });
+    }
+
+    element.addEventListener("scroll", update, { passive: true });
+    update();
+
+    return () => {
+      resizeObserver?.disconnect();
+      observed.clear();
+      mutationObserver?.disconnect();
+      element.removeEventListener("scroll", update);
+      element.removeAttribute("data-horizontal-scroll-overflow");
+      element.style.removeProperty("--horizontal-scroll-fade-start");
+      element.style.removeProperty("--horizontal-scroll-fade-end");
+    };
+  }, [element, enabled]);
 }

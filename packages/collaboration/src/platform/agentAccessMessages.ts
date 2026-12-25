@@ -23,7 +23,7 @@ export const agentAccessMessages = {
     selectedHint: '管理员、维护者和获授权的用户可委托事项。项目只配置设备和模型。',
     clearHint: '保存后将清空指定对象名单，包括项目授权。',
     rules:
-      '委托时，使用者只需补充你未提供的设备或模型。提供的资源仅供该对象通过此智能体使用，不会自动转给项目。项目邀请规则单独保存。移除一条授权不影响其他授权。',
+      '委托时，使用者只需补充你未提供的设备或模型。提供的资源仅供该对象通过此智能体使用，不会自动转给项目。项目邀请规则单独保存。移除一条授权不影响其他授权。分享前请检查 MCP 配置，固定凭据可能随智能体使用。个人连接按服务要求另行授权。',
     createHint:
       '项目邀请默认需要你确认，创建后可设置自动加入。默认只共享智能体。添加对象后可分别提供个人设备和模型。保存到组时，还可选择有权共享的组资源。',
     project: '项目',
@@ -103,7 +103,7 @@ export const agentAccessMessages = {
       'Authorized users can delegate work. Project grants only provide devices and models.',
     clearHint: 'Saving clears the recipient list, including project grants.',
     rules:
-      'When delegating, recipients supply only the device or model you have not provided. Resources you provide are for this agent only. Project invitation rules are saved separately. Other grants remain in effect when one is removed.',
+      'When delegating, recipients supply only the device or model you have not provided. Resources you provide are for this agent only. Project invitation rules are saved separately. Other grants remain in effect when one is removed. Review MCP settings before sharing. Shared runs may reuse fixed credentials. Personal connections require separate authorization when requested by the service.',
     createHint:
       'Project invitations require approval by default. Configure automatic acceptance after creation. Only the agent is shared by default. Choose your devices and models per recipient. For agents saved in a group, you can also offer group resources you have permission to share.',
     project: 'Project',
