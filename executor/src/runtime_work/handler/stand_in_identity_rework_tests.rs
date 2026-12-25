@@ -64,10 +64,28 @@ async fn direct_reply_requires_the_owned_native_turn_and_complete_followup_revie
         "executionRequest":{"user_id":7,"standInSchedule":{"id":review.id,"version":review.version,"runId":run.id}}
     }),..Default::default()});
     let args = json!({"taskId":"primary"});
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: "a-ordinary".into(),
+        runtime: "chat".into(),
+        created_at: sent - 25,
+        updated_at: sent + 500,
+        runtime_handle: json!({"executionRequest":{"user_id":7}}),
+        ..Default::default()
+    });
+    let inventory = handler
+        .memory_progress_operation(&reviewer, "list_memory_sources", &json!({}))
+        .await
+        .unwrap();
+    assert_eq!(inventory["items"][0]["taskId"], "primary");
+    assert_eq!(inventory["items"][0]["trainingEligible"], true);
+    assert_eq!(inventory["items"][1]["taskId"], "a-ordinary");
+    assert!(inventory["items"][1]["trainingEligible"].is_null());
     let page = handler
         .memory_progress_operation(&reviewer, "next_memory_page", &args)
         .await
         .unwrap();
+    assert_eq!(page["roleId"], "@primary");
+    assert_eq!(page["trainingEligible"], true);
     let reference = |id: &str, excerpt: &str| json!({"id":id,"excerpt":excerpt,"readArguments":page["readArguments"]});
     let mut case = json!({"taskId":"primary","kind":"correction","content":"Check which entry is needed.",
         "scene":reference("question","Send the link"),"actual":reference("visible-answer","Public site"),

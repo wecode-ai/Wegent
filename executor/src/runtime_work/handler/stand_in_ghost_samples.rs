@@ -198,3 +198,47 @@ fn remove_incident(pool: &mut Vec<(usize, Value)>, index: usize) -> Value {
     pool.retain(|(other, _)| *other != incident);
     chosen
 }
+
+impl RuntimeWorkRpcHandler {
+    pub(super) fn select_stand_in_training(
+        store: &LocalTaskStore,
+        settings: &Value,
+        role: &Value,
+    ) -> Result<TrainingSelection, AppIpcError> {
+        let (user, version, role_id, device) = Self::training_identity(settings, role)?;
+        let Some((cases, sampling)) = store
+            .ghost_training_pool(
+                user,
+                device,
+                (role_id != "@primary").then_some(role_id),
+                version,
+            )
+            .map_err(settings_error)?
+        else {
+            return Ok(TrainingSelection::AlreadyEvaluated);
+        };
+        let Some(samples) = Samples::select(cases) else {
+            return Ok(TrainingSelection::Insufficient);
+        };
+        let evidence = samples.evidence();
+        if store
+            .has_ghost_evidence_decision(
+                user,
+                device,
+                (role_id != "@primary").then_some(role_id),
+                version,
+                &evidence,
+            )
+            .map_err(settings_error)?
+        {
+            return Ok(TrainingSelection::AlreadyEvaluated);
+        }
+        Ok(TrainingSelection::Ready(Box::new((
+            samples,
+            SelectedEvidence {
+                cases: evidence,
+                sampling,
+            },
+        ))))
+    }
+}
