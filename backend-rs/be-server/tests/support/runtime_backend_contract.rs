@@ -156,7 +156,7 @@ pub async fn verify(base: &str, mysql: &MysqlService) {
         403
     );
     verify_share_recipient(base, mysql).await;
-    verify_personal_assignment(base, mysql).await;
+    verify_personal_assignment(base, mysql, connector_token).await;
 }
 
 async fn verify_share_recipient(base: &str, mysql: &MysqlService) {
@@ -208,7 +208,64 @@ async fn verify_share_recipient(base: &str, mysql: &MysqlService) {
     );
 }
 
-async fn verify_personal_assignment(base: &str, mysql: &MysqlService) {
+fn comment_poll(after: Option<i64>) -> serde_json::Value {
+    json!({"comments":{"sources":[{"kind":"issue","id":"contract-personal-issue","after":after}],"limit":10}})
+}
+
+async fn comment_baseline(base: &str, connector_token: &str) -> i64 {
+    let expired_session = token(7, -300);
+    for key in [
+        None,
+        Some("wg-invalid"),
+        Some(expired_session.as_str()),
+        Some(EXPIRED_KEY),
+        Some(connector_token),
+    ] {
+        let (status, _) = request_path(base, "POST", EVENTS, key, Some(comment_poll(None))).await;
+        assert_eq!(status, 401);
+    }
+    let (status, baseline) = request_path(
+        base,
+        "POST",
+        EVENTS,
+        Some(DEVICE_KEY),
+        Some(comment_poll(None)),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let source = &baseline["comments"]["sources"][0];
+    assert_eq!(source["events"], json!([]));
+    assert_eq!(source["cursor"], 0);
+    assert_eq!(source["issueStatus"], "pending");
+
+    source["cursor"].as_i64().unwrap()
+}
+
+async fn verify_comment_delivery(base: &str, cursor: i64) {
+    let session = token(7, 300);
+    let mut poll = comment_poll(Some(cursor));
+    poll["after"] = json!(0);
+    for key in [session.as_str(), DEVICE_KEY, OTHER_KEY] {
+        let (status, page) =
+            request_path(base, "POST", EVENTS, Some(key), Some(poll.clone())).await;
+        assert_eq!(status, 200);
+        let source = &page["comments"]["sources"][0];
+        if key == OTHER_KEY {
+            assert_eq!(page["events"], json!([]));
+            assert_eq!(source["error"], "source_removed");
+            assert_eq!(source["events"], json!([]));
+            assert_eq!(source["cursor"], cursor);
+        } else {
+            assert_eq!(page["events"][0]["payload"]["itemId"], "issue-1");
+            assert_eq!(source["events"].as_array().unwrap().len(), 1);
+            assert_eq!(source["events"][0]["body"], "Verified");
+            assert_eq!(source["cursor"], cursor + 1);
+        }
+    }
+}
+
+async fn verify_personal_assignment(base: &str, mysql: &MysqlService, connector_token: &str) {
+    let cursor = comment_baseline(base, connector_token).await;
     let address = json!({
         "assignment_id":"current", "device_id":"contract-device", "task_id":"contract-task"
     });
@@ -242,6 +299,8 @@ async fn verify_personal_assignment(base: &str, mysql: &MysqlService) {
         .await
         .unwrap();
     assert_eq!(count, 1, "Retry must publish one reply");
+
+    verify_comment_delivery(base, cursor).await;
 
     mysql
         .execute(

@@ -1,8 +1,22 @@
+import { fork } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
 import { once } from 'node:events'
 import path from 'node:path'
 import chokidar from 'chokidar'
 import { developmentBuildInputs } from './development-build-inputs.mjs'
+
+// Vite and its native plugins retain build state even after bundle.close().
+// Wait for process exit so no generation overlaps the next or outlives publication.
+export async function buildDevelopmentApp(root, output) {
+  const child = fork(new URL('../dev-wework-app-build.mjs', import.meta.url), [output], {
+    cwd: root,
+    env: { ...process.env, VITE_APP_BASE_PATH: '/wework/app/' },
+    execArgv: [],
+    windowsHide: true,
+  })
+  const [code, signal] = await once(child, 'exit')
+  if (code !== 0) throw new Error(`Wework Vite build failed (${signal ?? 'exit ' + code})`)
+}
 
 export function watchDevelopmentDirectory(
   directory,

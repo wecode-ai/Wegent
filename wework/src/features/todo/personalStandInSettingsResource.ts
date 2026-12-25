@@ -1,4 +1,5 @@
 import {
+  assistantInitiative,
   primaryWithConnectionMode,
   type PersonalStandInSettings,
   type StandInRole,
@@ -45,6 +46,7 @@ export function standInSettingsForChat(
     primary: primaryWithConnectionMode(settings.primary, {
       prompt: '',
       preferences: '',
+      ...(!settings.primary && { initiative: assistantInitiative() }),
       ...settings.primary,
       enabled: true,
       model,

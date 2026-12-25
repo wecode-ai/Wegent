@@ -20,7 +20,7 @@ export function WorktreeBranchSelector({
   const current = currentBranch?.trim() || ''
   const selected = selectedBranch?.trim() || current
   return (
-    <div className="min-w-0 max-w-72 shrink">
+    <div className="min-w-[6.5rem] max-w-72 shrink">
       <BranchPicker
         mobileSheet
         composer

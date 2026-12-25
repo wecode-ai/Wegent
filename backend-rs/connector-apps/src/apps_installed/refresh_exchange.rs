@@ -31,7 +31,14 @@ pub(super) async fn request_tokens(
     form: &[(&str, &str)],
 ) -> Result<TokenGrant, RefreshError> {
     let exchange = TokenExchangeLog::new(connector, endpoint, form);
-    let response = match send_token_request(endpoint, form, connector != GITHUB_SLUG).await {
+    let response = match send_token_request(
+        endpoint,
+        form,
+        connector != GITHUB_SLUG,
+        crate::oauth::personal::custom(connector),
+    )
+    .await
+    {
         Ok(response) => response,
         Err(stage) => {
             exchange.failure(None, None, stage, None);
@@ -147,6 +154,7 @@ async fn send_token_request(
     endpoint: &str,
     form: &[(&str, &str)],
     dynamic: bool,
+    custom: bool,
 ) -> Result<Response, &'static str> {
     use brz_http::reqwest::redirect::Policy;
 
@@ -175,12 +183,18 @@ async fn send_token_request(
     } else {
         Policy::none()
     };
-    let client = HttpClient::builder()
-        .connect_timeout(REFRESH_TIMEOUT)
-        .read_timeout(REFRESH_TIMEOUT)
-        .configure(|builder| builder.redirect(policy))
-        .build()
-        .map_err(|_| "build_client")?;
+    let client = if custom {
+        crate::oauth::personal::client(endpoint)
+            .await
+            .map_err(|_| "build_client")?
+    } else {
+        HttpClient::builder()
+            .connect_timeout(REFRESH_TIMEOUT)
+            .read_timeout(REFRESH_TIMEOUT)
+            .configure(|builder| builder.redirect(policy))
+            .build()
+            .map_err(|_| "build_client")?
+    };
     // Keep the grant out of slow logs while preserving the caller context.
     let request = client
         .with_context(&brz_ctx::Context::current())

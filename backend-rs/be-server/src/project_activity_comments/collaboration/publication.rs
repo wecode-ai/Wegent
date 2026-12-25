@@ -365,6 +365,7 @@ mod tests {
             id: "agent".into(),
             name: "Display".into(),
             activity: None,
+            has_public_output: false,
         };
         let manager = metadata(&identity, &author, &[], None);
         assert_eq!(manager["manager_runtime_task_id"], "session");

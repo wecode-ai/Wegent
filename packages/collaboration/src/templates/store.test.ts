@@ -18,6 +18,18 @@ import {
 import { templateIdentity, type CollaborationTemplateRemote, type TemplateRecord } from './types'
 
 describe('scoped template store', () => {
+  it('retries only the requested draft and leaves other offline copies pending', async () => {
+    const storage = templateStorage()
+    const offline = openTemplateStore(storage)
+    const first = await offline.save(personal('first'), 7)
+    const other = await offline.save(personal('other'), 7)
+    const online = openTemplateStore(storage, remote())
+    await online.synchronize(templateIdentity(first))
+    expect(online.getRecord(templateIdentity(first))?.pendingSync).toBe(false)
+    expect(online.getRecord(templateIdentity(other))?.pendingSync).toBe(true)
+    expect(online.getSyncState().canSynchronize).toBe(true)
+  })
+
   it('retains the entire v1 library if quota runs out midway through migration', async () => {
     const storage = templateStorage()
     const scope = 'backend:7'

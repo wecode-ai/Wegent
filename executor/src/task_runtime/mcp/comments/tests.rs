@@ -80,6 +80,7 @@ async fn backend_comment_tools_use_the_visible_issue_activity() {
                 json!([{"type": "user", "id": "52", "label": "Reviewer"}])
             );
             if body["collaboration"].is_object() {
+                assert_eq!(body["reply_to_comment_id"], "start-of-current-turn");
                 let mut first = first_publication.lock().unwrap();
                 if let Some(original) = first.as_ref() {
                     assert_eq!(original, &body);
@@ -185,6 +186,7 @@ async fn backend_comment_tools_use_the_visible_issue_activity() {
         &json!({
             "item_id": "ISSUE-1",
             "body": "Review report",
+            "reply_to_comment_id": "start-of-current-turn",
             "mentions": [{"type": "user", "id": "52", "label": "Reviewer"}],
             "collaboration": {"dispatch_id": "forged-dispatch"}
         }),

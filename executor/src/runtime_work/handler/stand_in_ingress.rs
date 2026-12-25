@@ -328,6 +328,15 @@ impl RuntimeWorkRpcHandler {
                 "Missing connection checkpoint",
             )
         })?;
+        if let Some(gap) = page.get("coverageGap").filter(|gap| gap.is_object()) {
+            if gaps.last() != Some(gap) {
+                gaps.push(gap.clone());
+                if gaps.len() > 20 {
+                    let excess = gaps.len() - 20;
+                    gaps.drain(0..excess);
+                }
+            }
+        }
         validate_collection_version(store, user, &self.device_id, settings_version)?;
         let mut next = json!({"checkpoint":checkpoint});
         if !gaps.is_empty() {
@@ -819,8 +828,10 @@ pub(super) fn git_message_is_echo(
 
 // Keep existing intake policy separate from generic subscription initialization receipts.
 pub(super) fn source_accepts_message(source: &Value, message: &Value) -> bool {
-    if source_provider(source) == crate::task_runtime::personal_stand_in::EMAIL_PROVIDER
-        || (source_provider(source).starts_with(super::super::git_connections::PACKAGE)
+    let provider = source_provider(source);
+    if provider == crate::task_runtime::personal_stand_in::EMAIL_PROVIDER
+        || crate::runtime_work::connection_host::uses_ordered_activation(provider)
+        || (provider.starts_with(super::super::git_connections::PACKAGE)
             && super::super::git_connections::uses_webhook(source))
     {
         let boundary = &source["boundary"];
@@ -898,6 +909,41 @@ mod ordered_email_tests {
         assert!(!source_accepts_message(&source, &message));
         source.as_object_mut().unwrap().remove("boundary");
         assert!(!source_accepts_message(&source, &message));
+    }
+
+    #[test]
+    fn dynamic_ordered_activation_provider_uses_boundary_gate() {
+        let _lock = crate::test_env::lock();
+        let manifest = json!({
+            "name": "@example/ordered-mail",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {},
+                    "providers": [{
+                        "id": "inbox",
+                        "uses": [],
+                        "channel": "email",
+                        "activationMode": "ordered"
+                    }]
+                }
+            }
+        });
+        crate::runtime_work::connection_host::set_managed_manifests(vec![manifest]);
+        let source = json!({
+            "providerId": "@example/ordered-mail/inbox",
+            "boundary": {"partition": "p1", "sequence": 10},
+            "enabledAfter": "2026-11-04T00:00:00.500Z"
+        });
+        assert!(source_accepts_message(
+            &source,
+            &json!({"at": "2026-11-04T00:00:00Z", "position": {"partition": "p1", "sequence": 11}})
+        ));
+        assert!(!source_accepts_message(
+            &source,
+            &json!({"at": "2026-11-04T00:00:01Z", "position": {"partition": "p1", "sequence": 10}})
+        ));
+        crate::runtime_work::connection_host::clear_account_manifests();
     }
 }
 

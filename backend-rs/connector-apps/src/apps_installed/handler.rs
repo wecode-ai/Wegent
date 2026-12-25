@@ -126,29 +126,40 @@ fn authentication_failure(
 async fn installed_apps(
     #[inject(state)] state: &Arc<ConnectorState>,
     #[auth] user: RuntimeAccount,
+    #[header("x-connector-app")] scope: Option<&str>,
     #[header("x-connector-loading")] loading: Option<&str>,
     #[header("x-request-id")] request_id: Option<crate::LogRequestId<'_>>,
 ) -> Result<super::models::InstalledResponse, crate::http_compat::FastApiError> {
-    crate::with_request_id(request_id, apps(state, &*user, loading == Some("compact"))).await
+    crate::with_request_id(
+        request_id,
+        crate::apps_installed::coordination::scope(state, apps(state, &*user, scope, loading)),
+    )
+    .await
 }
 
 /// Handler body for `GET /api/apps/installed`.
 async fn apps<U>(
     state: &Arc<ConnectorState>,
     user: &U,
-    compact: bool,
+    scope: Option<&str>,
+    loading: Option<&str>,
 ) -> Result<super::models::InstalledResponse, crate::http_compat::FastApiError>
 where
     U: service::AppUser + Sync + ?Sized,
 {
-    let rows = db::list_connector_app_kinds(&state.mysql)
+    let rows = db::scoped_catalog(&state.mysql, scope, user.user_id())
         .await
         .map_err(|error| {
             tracing::error!(%error, "connector app catalog read failed");
             internal_error()
         })?;
     let apps: Vec<ConnectorApp> = rows.iter().map(service::row_to_app).collect();
-    service::installed_apps(&state.mysql, &apps, user, compact)
+    let inventory = match loading {
+        Some("compact") => service::Inventory::Compact,
+        Some("cached") => service::Inventory::Cached,
+        _ => service::Inventory::Live,
+    };
+    service::installed_apps(&state.mysql, &apps, user, inventory)
         .await
         .map_err(|error| {
             tracing::error!(%error, "installed apps projection failed");

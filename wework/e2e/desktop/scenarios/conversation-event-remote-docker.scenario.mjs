@@ -27,7 +27,7 @@ const PROVIDER = '@test/connection-source/records'
 
 // Backend, device routing, Docker, DSH, MCP and native sessions are real; only the model is simulated.
 export function createDesktopScenario(options) {
-  const base = createBridgeScenario(options)
+  const base = createBridgeScenario(options, { includeListProvider: false })
   const { resultDir, workspacePath, uiTimeoutMs, workbenchReadyTimeoutMs, captureScreenshot } =
     options
   const model = createConversationEventModel({ markerPrefix: MARKER, providerId: PROVIDER })

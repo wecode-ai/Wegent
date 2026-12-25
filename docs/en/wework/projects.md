@@ -90,6 +90,10 @@ Select a card under **I maintain** to edit an agent. Creation and editing share 
 
 - In **Basic profile**, enter a name, category and public description. Owners can also configure instructions, skills and tools. New agents have no fixed device or model. You can offer resources separately to each recipient. After saving, select **Delegate work** if available.
 - Expand **Skills and tools** and select **Bind to Agent**. Under **MCP services**, select **Add service** and enter a name and HTTP or HTTPS URL. To add several services, choose **JSON configuration**. Select **Apply** and save the agent. Edit or remove existing services individually.
+- The provider determines authentication requirements. For HTTPS URLs without user information, a query or a fragment, the editor reads public OAuth resource metadata automatically without signing in or sending configured headers. OAuth support does not establish account authorization. Advanced settings display ordinary header values and mask common credential fields. JSON shows the raw configuration. Missing metadata or a cross-origin restriction does not establish anonymous access.
+- In a connected WeWork client, an address without custom headers can match a single visible OAuth app. Choose **Use this app → OAuth Authorization**, approve in the browser, then return and save. You can also save first and reopen the service later. Disconnecting affects every agent using your connection. Recipients can authorize their own account under **Collaboration → Agents → Shared with me → Agent details → Manage my connections**.
+- If there is no matching app and the public HTTPS service supports OAuth discovery and dynamic client registration, choose **Add to my apps** and authorize your account. Sharing the agent passes only the service reference. Each recipient authorizes independently. Keep secrets out of the URL. Contact an administrator if the provider requires a pre-registered client.
+- For organization apps, use the corresponding connector and sign in when prompted. For custom services, expand **Advanced · Request headers** if required. Review the destination and fixed credentials before sharing because shared runs may reuse those credentials. Send Wegent task identity only to trusted services. The service checks the actual permissions.
 - Open the agent details and select **Manage → Assistants**. This agent leads the work and appears at the root of the tree. It can work alone or delegate parts of an issue to collaborators before delivering the result. If the agent has no project or existing workspace binding, select **Invite to project** and choose a project you manage. Then configure the collaborators for that project on the agent page.
 - If you can manage roles, select **Add collaborator** under **Collaborators**. Enter a **Role name** and **Deliverables**. Choose a colleague or another agent as the default assignee, or keep **Unassigned**. Select **Add collaborator** for a new role or **Save role** when editing one. Confirming removal also clears related stage assignments.
 - **Projects and versions** shows linked workspaces and the current version. If authorized, you can also invite the agent to a project here.
@@ -446,6 +450,18 @@ Local projects can adopt a team stored on this device while offline. Grant a wor
 
 In **Project settings → Project members**, open **More** next to the agent. For a shared agent, **Remove from project** removes the project link and keeps the source agent. For a project-owned agent, **Delete** removes the project configuration after confirmation. Both actions keep existing tasks and run history. Reassign or remove the agent’s roles as project leader, assistant or stage executor first. You cannot delete the system-managed current device agent.
 
+<a id="working-methods"></a>
+
+#### Review working methods with AI
+
+Project managers can see current responsibilities under **Project settings → Project members → Working methods**. Select **Review with AI** to review the project. For an editable agent that has not been archived, select **Adjust** next to a specific responsibility or choose **More → Adjust working methods with AI**. **Edit** still opens the configuration editor.
+
+Each action opens a new **Ask AI** conversation in the project. Review or rewrite the draft and send it. AI inspects the current assignments, even in a new project with no Issues. Check the source, responsible agent and scope, or suggest another approach. Check access permissions if a source cannot be read.
+
+Compare the proposed change with the original practice before confirming. Check the tool's save and readback results. Changes apply to the project and leave the source template and past Issues intact. Use **Conversation history** to resume a previous discussion.
+
+Applying a template records its name, version and initial responsibilities. After a change, compare the current responsibility with its original wording in Project members. Older projects without this information show only current responsibilities.
+
 <a id="agent-capabilities"></a>
 
 ### Agent capabilities and disabled state
@@ -636,6 +652,10 @@ After saving an automatic rule, you can return directly to Basic information wit
 Project automation uses devices authorized for the project. Configure the required device and model before enabling the rule. Using your device for a manual run does not add it to the project device pool.
 
 Opening a template under **Configuration sharing → Choose template** shows its details within the same dialog. Choose **Back to templates** to continue browsing. **Confirm collaboration configuration → Customize members** switches between the role summary and editing form. Use **Save to My templates** to retain the current configuration or **Export configuration (YAML)** to download it.
+
+The dialog closes after saving. Check the sync status under **Save as collaboration template**. Local copies remain available offline. If synchronization fails, select **Retry sync** without saving a second copy.
+
+Saving keeps the template private. To share it, open **Collaboration → Projects → Templates → My templates**, view your synced template, and select **Publish to marketplace**. Review the content before choosing **Publish template**.
 
 Use **Project settings → Run settings → Project setup** to add repositories and setup commands. Projects can use a blank working directory without a repository. Selecting a repository or entering its Git URL fills in its name and directory. Expand **Advanced options** to customize the name, directory or branch. Setup steps are optional.
 

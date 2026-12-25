@@ -129,7 +129,6 @@ export function createStandInCloudPeerClient({
         readCloudAssistant,
         readPrimaryDevice,
         setPrimaryDevice,
-        stop,
         observeDevice,
         sendChat,
         localPrimaryThreadId,
@@ -294,6 +293,11 @@ export function createStandInCloudPeerClient({
         await control.command('navigate', 'body', { value: '/stand-in' })
         await reloadMainWindow(control)
         await control.command('waitFor', testId('stand-in-instance-stopping'))
+        await control.command(
+          'waitFor',
+          `${testId('stand-in-instance-stopping')} ${testId('stand-in-instance-retry-stop')}:disabled`,
+          { visible: true }
+        )
         const pending = (await readCloudAssistant()).assistant?.stopIntents?.find(
           intent => intent.deviceId === CLOUD_DEVICE_ID
         )
@@ -320,12 +324,29 @@ export function createStandInCloudPeerClient({
               .catch(() => {})
             throw error
           })
+        await peerControl.command(
+          'waitFor',
+          `${testId('stand-in-instance-stopping')} ${testId('stand-in-instance-retry-stop')}:disabled`,
+          { visible: true }
+        )
         await cloud.restartCloudExecutor()
         await observeDevice(control, CLOUD_DEVICE_ID, '在线')
         await control.command('waitFor', testId('stand-in-instance-stopping'))
+        await control.command(
+          'waitFor',
+          `${testId('stand-in-instance-stopping')} ${testId('stand-in-instance-retry-stop')}:not(:disabled)`,
+          { timeoutMs: uiTimeoutMs }
+        )
         await observeDevice(peerControl, CLOUD_DEVICE_ID, '在线', 'peer')
         await peerControl.command('waitFor', testId('stand-in-instance-stopping'))
-        await stop(peerControl)
+        await peerControl.command(
+          'clickWhenEnabled',
+          `${testId('stand-in-instance-stopping')} ${testId('stand-in-instance-retry-stop')}`,
+          { timeoutMs: uiTimeoutMs }
+        )
+        await peerControl.command('waitFor', testId('stand-in-instance-stopped'), {
+          timeoutMs: uiTimeoutMs,
+        })
         await reloadMainWindow(control)
         await control.command('waitFor', testId('stand-in-instance-stopped'))
         await until(

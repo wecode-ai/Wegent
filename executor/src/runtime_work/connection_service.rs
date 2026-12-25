@@ -328,6 +328,7 @@ pub(super) async fn run_delivery(
     let command = delivery.command(executable, data, owner, worker)?;
     match worker {
         Worker::Reader => {
+            super::connection_host::set_static_manifests(delivery.providers.clone());
             let server = server
                 .clone()
                 .with_connection_read_only()

@@ -94,6 +94,31 @@ pub(crate) async fn complete_executor_failure<M: Mysql, R: Redis>(
     } else {
         Some(Value::Object(collect::failure_details(message, code)))
     };
+    settle_executor_failure(
+        mysql,
+        tables,
+        ctx,
+        task_id,
+        subtask_id,
+        (message, code),
+        result,
+    )
+    .await
+    .ok()
+    .flatten()
+}
+
+/// A durable dispatch must distinguish failed storage from an already settled
+/// turn. Pre-dispatch failures have no streaming content to collect.
+pub(crate) async fn settle_executor_failure<M: Mysql, R: Redis>(
+    mysql: &M,
+    tables: Tables,
+    ctx: Option<&Completion<'_, M, R>>,
+    task_id: i64,
+    subtask_id: i64,
+    (message, code): (&str, &str),
+    result: Option<Value>,
+) -> MysqlResult<Option<Value>> {
     let (task_table, subtask_table) = resolve_tables(
         ctx.and_then(|ctx| ctx.app),
         ctx.map_or(tables, |ctx| ctx.tables),
@@ -102,9 +127,8 @@ pub(crate) async fn complete_executor_failure<M: Mysql, R: Redis>(
     .await
     .inspect_err(|error| {
         tracing::warn!(%error, task_id, subtask_id, "executor failure table read failed");
-    })
-    .ok()?;
-    let (row, metrics_message, labels) = persist::persist_executor_failure(
+    })?;
+    let Some((row, metrics_message, labels)) = persist::persist_executor_failure(
         mysql,
         &task_table,
         &subtask_table,
@@ -116,8 +140,10 @@ pub(crate) async fn complete_executor_failure<M: Mysql, R: Redis>(
     .await
     .inspect_err(
         |error| tracing::warn!(%error, task_id, subtask_id, "executor failure transaction failed"),
-    )
-    .ok()??;
+    )?
+    else {
+        return Ok(None);
+    };
     metrics::record(
         &row,
         "FAILED",
@@ -151,7 +177,7 @@ pub(crate) async fn complete_executor_failure<M: Mysql, R: Redis>(
         )
         .await;
     }
-    result
+    Ok(result)
 }
 
 /// The deployment inputs one completion flow renders.

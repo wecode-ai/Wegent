@@ -6840,7 +6840,12 @@ fn configure_managed_mcp_server(
         }
     }
     append_managed_mcp_config(server_name, config, &mut launch.config_overrides);
-    if stand_in_approval::uses_source_reviewer(request) && !external_work::applies(request) {
+    // Board tasks do not pass through the external-work reviewer overrides.
+    let project_inquiry = server_name == crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME
+        && collaboration::is_project_collaboration_agent(request);
+    if (stand_in_approval::uses_source_reviewer(request) || project_inquiry)
+        && !external_work::applies(request)
+    {
         let mode = stand_in_approval::managed_server_approval_mode(
             server_name,
             stand_in_approval::native_reviewer(request),

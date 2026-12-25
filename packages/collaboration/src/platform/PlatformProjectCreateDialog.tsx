@@ -4,7 +4,11 @@
 import { templateMessages } from '../templates/messages'
 import { materializeTemplateAgents } from '../templates/agents'
 import type { CollaborationTemplate } from '../templates/types'
-import { prepareTemplateProject, configureTemplateProject } from '../templates/projectConfiguration'
+import {
+  prepareTemplateProject,
+  configureTemplateProject,
+  templateSource,
+} from '../templates/projectConfiguration'
 import { ensureWorkspaceEnvironmentSharing } from '../execution-environment/ensureWorkspaceEnvironmentSharing'
 import { type PlatformMessages } from './platformMessages'
 import { type CollaborationLocale } from '../i18n'
@@ -279,6 +283,9 @@ export function renderPlatformProjectCreateDialog({
                 }
                 const createdGroup = await api.projects.createCollaborationGroup(project.id, {
                   name: groupDraft.name,
+                  ...(selection.template && {
+                    templateSource: templateSource(selection.template),
+                  }),
                   description: groupDraft.description,
                   instructions: groupDraft.instructions,
                   leader,

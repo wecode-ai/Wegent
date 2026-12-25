@@ -14,6 +14,9 @@ export interface ConnectionDescriptor {
   collectionModes: ['poll']
   /** Staged providers acknowledge only committedCheckpoint while draining pages. */
   collectionPagination?: 'durable' | 'staged'
+  channel?: 'email' | 'message' | 'git'
+  activationMode?: 'ordered' | 'time'
+  resourceSelection?: 'search' | 'list'
   resourceKinds: string[]
   resourceLabels: Record<string, string>
   /** Public discovery parameters encoded in listResources.query as a JSON object. */
@@ -55,6 +58,7 @@ export interface ConnectionDescriptor {
   /** Read contract for existing tools without readOnlyHint; explicit false always wins. */
   mcpReadTools?: Record<string, Array<{ server: string; tool: string }>>
   cliReadTools?: Record<string, ConnectionCliDeclaration>
+  cliActionTools?: Record<string, ConnectionCliActionDeclaration>
   authTarget?: { pluginKey: string; connectorSlug: string }
 }
 
@@ -152,6 +156,7 @@ export interface ConnectionPage {
     data: Record<string, unknown>
     errorCode?: string
   }>
+  coverageGap?: Record<string, unknown>
 }
 
 export interface ConnectionAvailability {
@@ -210,11 +215,41 @@ export interface ConnectionContext {
   }
   cli: {
     describe(dependency: string): Promise<{ pluginKey: string; connectorSlug: string }>
+    listAccounts(dependency: string): Promise<{ accounts: string[] }>
     callTool(
       dependency: string,
-      input: { tool: string; arguments?: Record<string, string> }
+      input: { tool: string; accountId?: string; arguments?: Record<string, string> }
+    ): Promise<unknown>
+    callActionTool(
+      dependency: string,
+      input: {
+        actionToken: string
+        tool: string
+        accountId?: string
+        arguments?: Record<string, string>
+        inputFiles?: Record<string, string>
+      }
     ): Promise<unknown>
   }
+}
+
+export type ConnectionCliActionDeclaration = (
+  | { connectorSlug: string; toolId?: never }
+  | { toolId: string; connectorSlug?: never }
+) & {
+  outputArgs: string[]
+  actions: Record<
+    string,
+    Record<
+      string,
+      {
+        command: string[]
+        parameters: Record<string, string>
+        inputFiles?: Record<string, { flag: string }>
+        allowDashValues?: string[]
+      }
+    >
+  >
 }
 
 export type ConnectionCliDeclaration = (
@@ -260,7 +295,12 @@ export interface ConnectionProvider {
   /** Only the authorized host invokes actions; declarations are not execution grants. */
   executeAction?(
     context: ConnectionContext,
-    input: { action: string; source: ConnectionSource; [key: string]: unknown }
+    input: {
+      action: string
+      source: ConnectionSource
+      actionToken?: string
+      [key: string]: unknown
+    }
   ): Promise<unknown>
   readSource?(
     context: ConnectionContext,

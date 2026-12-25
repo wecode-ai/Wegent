@@ -59,7 +59,12 @@ pub(super) struct Prepared {
     device_id: Option<String>,
 }
 
-pub(super) async fn build(state: &AppState, mysql: &MysqlService, plan: &Plan) -> Result<Prepared> {
+/// Reject permanent model configuration failures while keeping read failures retryable.
+pub(super) async fn build(
+    state: &AppState,
+    mysql: &MysqlService,
+    plan: &Plan,
+) -> Result<Option<Prepared>> {
     let user_id = plan.user_id;
     let task_owner_user_id = plan.owner_user_id.unwrap_or(user_id);
     let user = crate::user_reader::user_entity_by_id(mysql, user_id)
@@ -109,7 +114,7 @@ pub(super) async fn build(state: &AppState, mysql: &MysqlService, plan: &Plan) -
         subtask_bot_resolved: true,
         attachment_ids: &plan.attachment_ids,
     };
-    let mut request = crate::responses::create::request::build_chat_execution_request(
+    let mut request = match crate::responses::create::request::build_chat_execution_request(
         state,
         &input,
         false,
@@ -119,7 +124,18 @@ pub(super) async fn build(state: &AppState, mysql: &MysqlService, plan: &Plan) -
         None,
     )
     .await
-    .map_err(|error| anyhow!("DingTalk executor request failed: {error:?}"))?;
+    {
+        Ok(request) => request,
+        Err(error)
+            if matches!(
+                error.detail_reason(),
+                Some(resolution::MODEL_NOT_FOUND | resolution::INVALID_MODEL_BINDING)
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(anyhow!("DingTalk executor request failed: {error:?}")),
+    };
     let web_message = turn.created_at.map(|created_at| {
         json!({
             "subtask_id": plan.user_subtask_id,
@@ -147,12 +163,12 @@ pub(super) async fn build(state: &AppState, mysql: &MysqlService, plan: &Plan) -
             }
         }
     }
-    Ok(Prepared {
+    Ok(Some(Prepared {
         request,
         task_owner_user_id,
         web_message,
         device_id: plan.device_id.clone(),
-    })
+    }))
 }
 
 /// Device turns carry the original images inline. The durable plan stores only

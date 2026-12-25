@@ -23,6 +23,7 @@
 //!    markdown object is read (2 MiB bound) to supply `result`.
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 use crate::ProjectState;
 use crate::board_snapshot::repository::has_permission;
@@ -122,6 +123,90 @@ pub async fn manager_round_outcomes<M: Mysql>(
     batch_progress(mysql, project, issue, batch, true).await
 }
 
+// Load only the latest attempt per accepted assignment in this bounded batch.
+async fn agent_progress<M: Mysql>(
+    mysql: &M,
+    project: &str,
+    issue: &str,
+    entries: &[Value],
+    include_evidence: bool,
+) -> MysqlResult<HashMap<i64, (i64, String, Value)>> {
+    let ids = entries
+        .iter()
+        .filter_map(|entry| entry["execution_id"].as_i64())
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>();
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let evidence = if include_evidence {
+        "JSON_OBJECT('result',JSON_UNQUOTE(JSON_EXTRACT(e.execution_payload,'$.assignment_result')),'error',e.error_message)"
+    } else {
+        "JSON_OBJECT()"
+    };
+    let sql = format!(
+        "SELECT original.id, e.id, e.status, {evidence}
+         FROM loop_item_executions original
+         JOIN loop_item_executions e ON e.id=(
+            SELECT attempt.id FROM loop_item_executions attempt
+            WHERE attempt.execution_scope=original.execution_scope
+              AND attempt.cloud_project_id=original.cloud_project_id
+              AND attempt.loop_item_id=original.loop_item_id
+            ORDER BY attempt.id DESC LIMIT 1)
+         WHERE original.cloud_project_id=? AND original.loop_item_id=? AND original.id IN ({})",
+        ids.join(",")
+    );
+    let rows: Vec<(i64, i64, String, Json<Value>)> = mysql.fetch_all(sql, (project, issue)).await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, latest, status, Json(data))| (id, (latest, status, data)))
+        .collect())
+}
+
+// One row per human assignment with an active binding.
+async fn human_progress<M: Mysql>(
+    mysql: &M,
+    project: &str,
+    issue: &str,
+    entries: &[Value],
+) -> MysqlResult<HashMap<String, Option<String>>> {
+    let mut params = vec![project.to_owned(), issue.to_owned()];
+    params.extend(
+        entries
+            .iter()
+            .filter_map(|entry| entry["human_assignment_id"].as_str().map(str::to_owned)),
+    );
+    if params.len() == 2 {
+        return Ok(HashMap::new());
+    }
+    let ids = vec!["?"; params.len() - 2].join(",");
+    // Read the Issue's deliveries once across all bindings, including users
+    // who continued the same assignment on another device. JSON_UNQUOTE carries
+    // a binary flag through DISTINCT. Convert only the returned ID to text so
+    // matching and ranking still use the original case-sensitive IDs.
+    params.push(issue.to_owned());
+    let sql = format!(
+        "WITH bindings AS (
+            SELECT b.id, JSON_UNQUOTE(JSON_EXTRACT(b.metadata,'$.human_assignment_id')) AS assignment
+            FROM loop_items b
+            WHERE b.cloud_project_id=? AND b.loop_item_id=? AND b.resource_type='execution'
+              AND (b.unlinked_at IS NULL OR b.unlinked_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))
+              AND JSON_UNQUOTE(JSON_EXTRACT(b.metadata,'$.human_assignment_id')) IN ({ids})
+         ), ranked AS (
+            SELECT b.assignment, d.id, ROW_NUMBER() OVER (
+                PARTITION BY b.assignment ORDER BY d.delivered_at DESC, d.created_at DESC, d.id DESC
+            ) AS position_in_batch
+            FROM loop_items d JOIN bindings b ON b.id=d.source_task_binding_id
+            WHERE d.loop_item_id=? AND d.resource_type='delivery' AND d.status='delivered'
+         )
+         SELECT CAST(active.assignment AS CHAR CHARACTER SET utf8mb4), ranked.id
+         FROM (SELECT DISTINCT assignment FROM bindings) active
+         LEFT JOIN ranked ON ranked.assignment=active.assignment AND ranked.position_in_batch=1"
+    );
+    let rows: Vec<(String, Option<String>)> = mysql.fetch_all(sql, params).await?;
+    Ok(rows.into_iter().collect())
+}
+
 async fn batch_progress<M: Mysql>(
     mysql: &M,
     project: &str,
@@ -138,12 +223,13 @@ async fn batch_progress<M: Mysql>(
     };
     let mut progress = Vec::new();
     let mut waiting = false;
-    let mut bindings = None;
-    for entry in metadata["dispatch_assignments"]
+    let entries = metadata["dispatch_assignments"]
         .as_array()
-        .into_iter()
-        .flatten()
-    {
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let agents = agent_progress(mysql, project, issue, entries, include_evidence).await?;
+    let humans = human_progress(mysql, project, issue, entries).await?;
+    for entry in entries {
         let assignee = entry
             .get("assignee_id")
             .or_else(|| entry.get("human_user_id"));
@@ -152,28 +238,30 @@ async fn batch_progress<M: Mysql>(
             "assigneeId":assignee.map(|id| id.as_str().map(str::to_owned).unwrap_or_else(|| id.to_string())).unwrap_or_default()
         });
         let status = if let Some(id) = entry["execution_id"].as_i64() {
-            item["executionId"] = json!(id);
-            mysql.fetch_optional::<_, _, (String, Json<Value>)>(
-                "SELECT e.status,JSON_OBJECT('result',IF(?,JSON_UNQUOTE(JSON_EXTRACT(e.execution_payload,'$.assignment_result')),NULL),'error',IF(?,e.error_message,NULL)) FROM loop_item_executions original JOIN loop_item_executions e ON e.execution_scope=original.execution_scope AND e.cloud_project_id=original.cloud_project_id AND e.loop_item_id=original.loop_item_id WHERE original.id=? AND original.cloud_project_id=? AND original.loop_item_id=? ORDER BY e.id DESC LIMIT 1",
-                (include_evidence, include_evidence, id, project, issue)
-            ).await?.map(|(status, Json(evidence))| {
+            if let Some((latest, status, evidence)) = agents.get(&id) {
+                item["executionId"] = json!(latest);
                 if include_evidence {
                     item["result"] = evidence["result"].clone();
                     item["error"] = evidence["error"].clone();
                 }
-                status
-            }).unwrap_or_else(|| "unavailable".into())
+                status.clone()
+            } else {
+                item["executionId"] = json!(id);
+                "unavailable".into()
+            }
         } else if let Some(id) = entry["human_assignment_id"].as_str() {
             item["humanAssignmentId"] = json!(id);
-            if bindings.is_none() {
-                bindings = Some(execution_bindings(mysql, project, issue).await?);
+            match humans.get(id) {
+                Some(Some(delivery)) => {
+                    if include_evidence {
+                        item["deliveryId"] = json!(delivery);
+                    }
+                    "completed"
+                }
+                Some(None) => "running",
+                None => "queued",
             }
-            let (binding, delivery) =
-                human_work(mysql, bindings.as_deref().unwrap_or_default(), issue, id).await?;
-            if include_evidence && let Some(delivery) = &delivery {
-                item["deliveryId"] = json!(delivery.id);
-            }
-            human_status(binding, delivery.as_ref()).to_owned()
+            .to_owned()
         } else {
             entry["status"].as_str().unwrap_or("unavailable").to_owned()
         };

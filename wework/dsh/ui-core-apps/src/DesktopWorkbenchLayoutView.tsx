@@ -223,10 +223,7 @@ export function DesktopWorkbenchLayoutView({
       imNotificationSettings={imNotificationSettings}
       unreadRuntimeTaskKeys={taskReminders.unreadTaskKeys}
       unreadKeySource={taskReminders.unreadKeySource}
-      standInUnreadCount={[...(taskReminders.unreadMessageCounts?.values() ?? [])].reduce(
-        (sum, count) => sum + count,
-        0
-      )}
+      standInUnreadCount={taskReminders.standInUnreadCount}
       preferredDeviceId={
         state.standaloneDeviceId ?? state.user?.preferences?.default_execution_target
       }
