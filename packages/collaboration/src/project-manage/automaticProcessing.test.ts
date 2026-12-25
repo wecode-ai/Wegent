@@ -220,6 +220,16 @@ describe('automatic processing drafts', () => {
       tags: ['verify', 'interviews'],
     })
     expect(rule.eventConfig.tags).toEqual(['proof', 'interviews'])
+    const created = { ...rule, eventType: 'task.created' as const }
+    const edit = draftFromRule(created)
+    expect(automationPatch({ ...edit, tag: 'verify' }, created).eventConfig).toEqual({
+      ...rule.eventConfig,
+      tags: ['verify', 'interviews'],
+    })
+    expect(automationPatch({ ...edit, tag: '' }, created).eventConfig).toEqual({
+      ...rule.eventConfig,
+      tags: ['interviews'],
+    })
   })
 
   it('retains compatible task filters without moving handoffs or status conditions to other triggers', () => {

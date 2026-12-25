@@ -777,6 +777,7 @@ async fn app_ipc_manages_local_projects_and_nested_todos() {
                 "project_id": project_id,
                 "todo": {
                     "title": "Child",
+                    "tags": ["intake"],
                     "parent_id": parent_id
                 }
             }),
@@ -790,6 +791,21 @@ async fn app_ipc_manages_local_projects_and_nested_todos() {
         .unwrap();
     assert_eq!(todos.as_array().unwrap().len(), 2);
     assert_eq!(child["parent_id"], parent["id"]);
+    let listed = todos
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == child["id"])
+        .unwrap();
+    assert_eq!(listed["tags"], json!(["intake"]));
+    let detail = server
+        .dispatch(
+            "todos.get",
+            json!({"project_id":project_id,"task_id":child["id"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(detail["tags"], listed["tags"]);
 
     let read_child = server
         .dispatch(

@@ -137,7 +137,7 @@ pub enum ConnectorCredentialError {
 
 /// Reads an active grant for callers that use the stored access token without refreshing it.
 pub async fn connected_access_token(
-    mysql: &brz_mysql::MysqlService,
+    mysql: &impl brz_mysql::Mysql,
     slug: &str,
     user_id: i64,
 ) -> Result<String, ConnectorCredentialError> {

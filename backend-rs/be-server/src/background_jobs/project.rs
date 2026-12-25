@@ -5,6 +5,8 @@
 
 #[path = "project_completion.rs"]
 pub(crate) mod completion;
+#[path = "project_runs.rs"]
+mod runs;
 
 pub(crate) use wegent_project_coordination::project_store as store;
 
