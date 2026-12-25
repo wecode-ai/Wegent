@@ -36,8 +36,14 @@ pub struct FastApiError {
 #[derive(Debug, serde::Serialize)]
 #[serde(untagged)]
 enum ErrorBody {
-    Detail { detail: String },
-    Validation { detail: brz_json::RawJson },
+    Detail {
+        detail: String,
+        #[serde(skip)]
+        reason: Option<&'static str>,
+    },
+    Validation {
+        detail: brz_json::RawJson,
+    },
     Custom(brz_json::RawJson),
     Unhandled(UnhandledErrorBody),
 }
@@ -51,9 +57,17 @@ struct UnhandledErrorBody {
 }
 
 impl FastApiError {
+    /// Stable internal classification, omitted from FastAPI response bodies.
+    pub fn detail_reason(&self) -> Option<&'static str> {
+        match &self.body {
+            ErrorBody::Detail { reason, .. } => *reason,
+            _ => None,
+        }
+    }
+
     pub fn detail_message(&self) -> Option<&str> {
         match &self.body {
-            ErrorBody::Detail { detail } => Some(detail),
+            ErrorBody::Detail { detail, .. } => Some(detail),
             ErrorBody::Validation { .. } | ErrorBody::Custom(_) | ErrorBody::Unhandled(_) => None,
         }
     }
@@ -61,10 +75,20 @@ impl FastApiError {
     /// `<status> {"detail": <message>}` — the default FastAPI error body.
     #[must_use]
     pub fn detail(status: StatusCode, message: impl Into<String>) -> Self {
+        Self::detail_with_reason(status, message, None)
+    }
+
+    #[must_use]
+    pub fn detail_with_reason(
+        status: StatusCode,
+        message: impl Into<String>,
+        reason: Option<&'static str>,
+    ) -> Self {
         Self {
             status,
             body: ErrorBody::Detail {
                 detail: message.into(),
+                reason,
             },
             headers: Vec::new(),
         }
@@ -79,6 +103,7 @@ impl FastApiError {
             status: StatusCode::UNAUTHORIZED,
             body: ErrorBody::Detail {
                 detail: message.into(),
+                reason: None,
             },
             headers: vec![("www-authenticate", "Bearer".to_string())],
         }
@@ -188,7 +213,7 @@ impl FastApiError {
     #[must_use]
     pub fn validation_detail(&self) -> String {
         match &self.body {
-            ErrorBody::Detail { detail } => {
+            ErrorBody::Detail { detail, .. } => {
                 serde_json::to_string(detail).expect("string serializes")
             }
             ErrorBody::Validation { detail } => detail.get().to_owned(),

@@ -168,7 +168,9 @@ impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> NativeDingTalkChat
         let remove = match store::indexed(&self.primary_mysql, inbox.channel_id(), id).await? {
             store::IndexedDelivery::Absent => true,
             store::IndexedDelivery::Uncertain => false,
-            store::IndexedDelivery::Ready(mut delivery) => self.advance(&mut delivery).await?,
+            store::IndexedDelivery::Ready(mut delivery) => {
+                self.advance(inbox, &mut delivery).await?
+            }
         };
         if remove {
             inbox.remove_native_delivery(id).await?;
@@ -176,13 +178,84 @@ impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> NativeDingTalkChat
         Ok(())
     }
 
-    async fn advance(&self, intent: &mut store::Delivery) -> Result<bool> {
+    // Claim the failure before writing task state. If interrupted, recovery only
+    // finishes settlement and cannot rebuild or dispatch this turn again.
+    async fn finish_model_failure(
+        &self,
+        inbox: &CardActionInbox,
+        intent: &mut store::Delivery,
+    ) -> Result<bool> {
+        use crate::internal_callback::{completion, tables};
+        use wegent_execution_completion::{
+            collect::failure_details, persist::persist_executor_failure,
+        };
+        use wegent_execution_preparation::resolution::MODEL_NOT_FOUND;
+
+        let plan = &intent.plan;
+        let (tasks, subtasks) =
+            completion::resolve_tables(Some(&self.state), tables(&self.state), plan.task_id)
+                .await?;
+        let message = "Configured model not found";
+        let result = serde_json::Value::Object(failure_details(message, MODEL_NOT_FOUND));
+        // The guarded transaction leaves cancelled, superseded and already
+        // settled turns untouched. Storage failures keep the index recoverable.
+        persist_executor_failure(
+            &self.primary_mysql,
+            &tasks,
+            &subtasks,
+            plan.task_id,
+            plan.assistant_id,
+            Some(&result),
+            message,
+        )
+        .await?;
+        if let Some(event_id) = &plan.card_event_id
+            && inbox
+                .with_claim(event_id, async || {
+                    if let Some(mut record) = inbox.load(event_id).await? {
+                        record.state =
+                            wegent_channel_streaming::dingtalk_card_inbox::CardActionState::Failed;
+                        inbox.save(&record).await?;
+                    }
+                    Ok(())
+                })
+                .await?
+                .is_none()
+        {
+            return Ok(false);
+        }
+        intent
+            .advance(&self.primary_mysql, store::Progress::Failed)
+            .await
+    }
+
+    async fn advance(&self, inbox: &CardActionInbox, intent: &mut store::Delivery) -> Result<bool> {
+        if intent.phase() == store::Phase::ModelNotFound {
+            return self.finish_model_failure(inbox, intent).await;
+        }
         let (client_id, _, text_only) = self.active_policy(intent.plan.channel_id).await?;
         anyhow::ensure!(
             client_id == intent.plan.client_id,
             "DingTalk app changed since acceptance"
         );
-        let request = execution::build(&self.state, &self.primary_mysql, &intent.plan).await?;
+        let Some(request) =
+            execution::build(&self.state, &self.primary_mysql, &intent.plan).await?
+        else {
+            if !intent
+                .advance(&self.primary_mysql, store::Progress::ModelNotFound)
+                .await?
+            {
+                return Ok(false);
+            }
+            tracing::warn!(
+                channel_id = intent.plan.channel_id,
+                task_id = intent.plan.task_id,
+                subtask_id = intent.plan.assistant_id,
+                reason = "model_not_found",
+                "DingTalk delivery rejected before dispatch"
+            );
+            return self.finish_model_failure(inbox, intent).await;
+        };
         if intent.phase() == store::Phase::Pending && text_only {
             intent
                 .plan

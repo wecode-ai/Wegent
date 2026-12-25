@@ -637,6 +637,8 @@ impl From<brz_mysql::MysqlError> for ModelResolutionError {
     }
 }
 
+pub const MODEL_NOT_FOUND: &str = "model_not_found";
+
 /// `get_model_config_for_bot`'s two `ValueError` raises
 /// (`app/services/chat/config/model_resolver.py:785-787`), which the endpoint
 /// renders as `400 {"detail": ...}`:
@@ -654,7 +656,11 @@ pub fn flat_model_config_error(
         Some(name) => format!("Model {name} not found"),
         None => format!("Bot {bot_name} has no model configured"),
     };
-    crate::http_compat::FastApiError::detail(brz_http_server::StatusCode::BAD_REQUEST, message)
+    crate::http_compat::FastApiError::detail_with_reason(
+        brz_http_server::StatusCode::BAD_REQUEST,
+        message,
+        model_name.map(|_| MODEL_NOT_FOUND),
+    )
 }
 
 /// `_resolve_model_for_bot` for the callers that carry no task-level override.

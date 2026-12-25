@@ -28,6 +28,10 @@ fn an_unresolved_model_is_a_400_with_the_source_message() {
     // `get_model_config_for_bot`: `model_name` with no Model raises
     // `Model {model_name} not found`.
     let error = flat_model_config_error(Some("sample-model（国内）"), "示例机器人");
+    assert_eq!(
+        error.body_json(),
+        json!({"detail": "Model sample-model（国内） not found"})
+    );
     assert_eq!(error.status(), brz_http_server::StatusCode::BAD_REQUEST);
     assert_eq!(
         error.detail_message(),
@@ -675,11 +679,16 @@ async fn a_new_git_chat_without_a_repository_url_fails_before_dispatch() {
 
 #[tokio::test]
 async fn an_invalid_flat_model_fails_before_reading_skills_or_shell() {
-    for (model_ref, message) in [
-        (Value::Null, "Bot analysis-bot has no model configured"),
+    for (model_ref, message, reason) in [
+        (
+            Value::Null,
+            "Bot analysis-bot has no model configured",
+            None,
+        ),
         (
             json!({"name":"missing-model"}),
             "Model missing-model not found",
+            Some("model_not_found"),
         ),
     ] {
         let (team, mut bot) = chat_agent();
@@ -701,6 +710,7 @@ async fn an_invalid_flat_model_fails_before_reading_skills_or_shell() {
 
         assert_eq!(error.status(), brz_http_server::StatusCode::BAD_REQUEST);
         assert_eq!(error.detail_message(), Some(message));
+        assert_eq!(error.detail_reason(), reason);
         for query in fixture.queries() {
             assert!(
                 !["'Skill'", "'SkillBinding'", "'Shell'"]
