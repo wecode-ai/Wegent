@@ -56,13 +56,13 @@ When Markdown code blocks preserve unwrapped lines, they must show a horizontal 
 
 ## Data Transfer
 
-For local workspaces, directory listing, text reads, and binary chunk reads access the disk directly in the Wework Electron main process instead of traversing executor IPC. Text reads are capped at 256 KiB, while `read_local_workspace_file_chunk` reads binary files in 1 MiB chunks. Unknown extensions inspect the first chunk; when the content is binary, that chunk must be reused during assembly instead of being read again. Project-space cloud files are already downloaded as a `Blob`, so unknown types inspect only the first 64 KiB. Every workspace request includes the workspace root and performs canonical-path validation in Rust, rejecting escapes through symlinks or relative paths. The frontend assembles binary chunks into a `File` for the viewer.
+Each desktop preview gets a unique wework-preview URL after device resolution. Electron validates the canonical path, regular file and version, then reads up to 512 KiB at a time. Closing the port revokes the URL. Sandboxed HTML and media use the URL directly. Text pages use byte ranges. Viewers requiring a complete file consume a browser-backed Blob.
 
 Workspaces opened through remote devices continue to use the device-side workspace API. The frontend still validates response paths, file names, and chunk offsets, and must not use the local native command as a fallback for a failed remote read.
 
-The local native command `read_local_workspace_text_file` returns `editable` and `revision`; remote devices use the executor IPC command `workspace_read_text_file`. Only untruncated files that decode as UTF-8 can enter edit mode; binary files, text larger than 256 KiB, and decode failures remain preview-only.
+The executor returns a prefix of up to 256 KiB, editability and revision through workspace_read_text_file. Additional pages load through the preview URL. Only complete UTF-8 text can be edited.
 
-`workspace_read_text_file` always tries UTF-8 first. When that fails, it displays the file as GBK/GB18030 only if the content has no NUL bytes, decodes completely as GB18030, and encoding detection identifies Chinese (or the text is just a few common Chinese characters). Other encodings keep the lossy UTF-8 display. GBK/GB18030 files are read-only because saving supports only UTF-8. When text is cut at 256 KiB, the incomplete trailing character is dropped. Content probing for unknown extensions and the full HTML preview beyond 256 KiB still support only UTF-8.
+`workspace_read_text_file` always tries UTF-8 first. When that fails, it displays the file as GBK/GB18030 only if the content has no NUL bytes, decodes completely as GB18030, and encoding detection identifies Chinese (or the text is just a few common Chinese characters). Other encodings keep the lossy UTF-8 display. GBK/GB18030 files are read-only because saving supports only UTF-8. When text is cut at 256 KiB, the incomplete trailing character is dropped.
 
 Saving still uses the Rust executor's `workspace_write_text_file` capability because writes retain the task-workspace concurrency check and atomic replacement semantics. The IPC payload carries the file content, file name, and the `revision` returned by the read command. Before writing, the executor rereads the file on disk and compares the SHA-256 revision. If another process changed the file, saving fails and the frontend must block the overwrite and offer reload. Writes must stay inside the same workspace root and replace the target through a same-directory temporary file. Files opened through remote devices remain preview-only.
 
@@ -75,14 +75,12 @@ For a right panel that appears long after the link is selected, inspect these st
 1. `message_link_click` to `filesystem_stat_end`: determine whether the target is a file or directory before opening the right panel.
 2. `open_file_request_queued` to `open_file_request_effect`: move the request from workbench state into the file panel.
 3. `parent_tree_start` to `parent_tree_end`: read the parent directory and resolve the target entry.
-4. `file_chunk_start` to `file_chunk_end`: read one binary chunk.
-5. `base64_decode_end` and `file_constructed`: decode chunks, copy bytes, and construct the browser `File` in the renderer.
-6. `binary_preview_state_queued` to `binary_preview_committed`: let React receive and commit the binary preview state.
-7. `file_viewer_react_commit`: record the Flyfish Viewer React commit duration and viewer type.
+4. `binary_preview_state_queued` to `binary_preview_committed`: let React receive and commit the binary preview state.
+5. `file_viewer_react_commit`: record the Flyfish Viewer React commit duration and viewer type.
 
 After each important stage, a zero-delay timer measures renderer event-queue latency in `renderer_queue_probe.lagMs`; delays of at least 50 ms include `blocked: true`. If the preceding stage has completed but this probe runs much later, synchronous JavaScript, layout, painting, or another renderer long task is blocking the queue. `preview_loading_clear_skipped` means that a later file request replaced the current request and should be investigated as a request race rather than an unfinished single read.
 
-When a read traverses executor App IPC, `executor.log` records its `command_key`, handling duration, response size, and `queue_wait_ms`. A fast `app IPC request finished` followed by a large `app IPC response queued.queue_wait_ms` indicates backpressure in the response write queue. If the executor queues the response quickly but the frontend logs `file_chunk_end` much later, inspect IPC transport and renderer message consumption next.
+When a read traverses executor App IPC, `executor.log` records its `command_key`, handling duration, response size, and `queue_wait_ms`. A fast `app IPC request finished` followed by a large `app IPC response queued.queue_wait_ms` indicates backpressure in the response write queue.
 
 ## Preview State Lifecycle
 

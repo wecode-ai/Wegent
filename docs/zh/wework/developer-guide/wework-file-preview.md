@@ -56,13 +56,13 @@ Markdown 代码块保持不换行时，必须显示不依赖操作系统覆盖�
 
 ## 数据传输
 
-本机工作区的目录枚举、文本读取和二进制分块读取由 Wework Electron 进程直接访问磁盘，不经过 executor IPC。文本最多读取 256 KiB，二进制通过 `read_local_workspace_file_chunk` 以 1 MiB 分块读取。未知扩展名使用首个分块探测内容；如果判定为二进制，首个分块必须直接复用于后续组装，不能重复读取。项目空间中的云文件已经下载为 `Blob`，未知类型只检查前 64 KiB。每个工作区请求都携带工作区根目录并在 Rust 侧执行规范化路径校验，拒绝通过符号链接或相对路径逃逸工作区。前端按顺序组装二进制分块为 `File` 后交给查看器。
+桌面工作区经设备解析后，为每次预览分配独立的 wework-preview 地址。Electron 主进程按需读取本机文件，校验规范路径、文件类型和版本，单次最多读取 512 KiB。地址只绑定到打开的文件，关闭端口即撤销。HTML 沙箱和音视频播放器直接使用地址，文本按字节范围翻页，需要完整文件的查看器使用浏览器生成的 Blob。
 
 通过远端设备打开工作区时仍使用设备侧 workspace API。前端继续校验响应路径、文件名和分块偏移，不能把本机原生命令作为远端读取失败时的回退路径。
 
-本机原生命令 `read_local_workspace_text_file` 会返回 `editable` 和 `revision`；远端设备对应使用 executor IPC 的 `workspace_read_text_file`。只有未截断且可按 UTF-8 解码的文本文件可以进入编辑模式；二进制、超出 256 KiB 的文本和解码失败的文件只能预览。
+执行器通过 workspace_read_text_file 返回最多 256 KiB 的文本、可编辑状态和版本。超出部分只读，通过同一个预览地址继续加载。只有完整的 UTF-8 文本可以编辑。
 
-`workspace_read_text_file` 始终优先按 UTF-8 解码。解码失败时，只有内容不含空字节、可完整按 GB18030 解码，并且编码检测判断为中文（或只有少量常用汉字）时，才按 GBK/GB18030 显示；其他编码保持 UTF-8 有损显示。GBK/GB18030 文件只读，因为保存只支持 UTF-8。文本在 256 KiB 处截断时，丢弃末尾不完整的字符。未知扩展名的内容探测和超过 256 KiB 的完整 HTML 预览仍只支持 UTF-8。
+`workspace_read_text_file` 始终优先按 UTF-8 解码。解码失败时，只有内容不含空字节、可完整按 GB18030 解码，并且编码检测判断为中文（或只有少量常用汉字）时，才按 GBK/GB18030 显示；其他编码保持 UTF-8 有损显示。GBK/GB18030 文件只读，因为保存只支持 UTF-8。文本在 256 KiB 处截断时，丢弃末尾不完整的字符。
 
 保存仍由 Rust executor 通过 `workspace_write_text_file` 实现，因为写入需要沿用任务工作区的并发修改检查和原子替换语义。IPC 载荷携带文件内容、文件名和读取时得到的 `revision`。executor 在写入前重新读取磁盘文件并比对 SHA-256 revision；如果文件已被外部修改，保存会失败，前端必须阻止覆盖并提示用户重新加载。写入必须限制在同一工作区根目录内，并通过同目录临时文件原子替换目标文件。通过远端设备打开的文件仍然只能预览。
 
@@ -75,14 +75,12 @@ Markdown 代码块保持不换行时，必须显示不依赖操作系统覆盖�
 1. `message_link_click` 到 `filesystem_stat_end`：在打开右侧面板前判断目标是文件还是目录。
 2. `open_file_request_queued` 到 `open_file_request_effect`：文件请求从工作台状态进入文件面板。
 3. `parent_tree_start` 到 `parent_tree_end`：读取父目录并确认目标条目。
-4. `file_chunk_start` 到 `file_chunk_end`：读取一个二进制分块。
-5. `base64_decode_end` 和 `file_constructed`：在 renderer 中解码分块、复制字节并构造浏览器 `File`。
-6. `binary_preview_state_queued` 到 `binary_preview_committed`：React 接收预览状态并提交二进制预览。
-7. `file_viewer_react_commit`：记录 Flyfish Viewer 的 React commit 耗时和查看器类型。
+4. `binary_preview_state_queued` 到 `binary_preview_committed`：React 接收预览状态并提交二进制预览。
+5. `file_viewer_react_commit`：记录 Flyfish Viewer 的 React commit 耗时和查看器类型。
 
 每个关键阶段后还会安排一个零延迟定时器，并通过 `renderer_queue_probe.lagMs` 测量 renderer 事件队列延迟；达到 50 ms 时记录 `blocked: true`。如果前一阶段已经结束，但该探针明显延后，说明同步 JavaScript、布局、绘制或其它 renderer 长任务正在阻塞队列。`preview_loading_clear_skipped` 表示当前请求已被后续文件请求替换，应按请求竞态排查，而不是把它解释为单次读取未结束。
 
-当读取经过 executor App IPC 时，`executor.log` 会为对应请求记录 `command_key`、处理耗时、响应字节数和 `queue_wait_ms`。`app IPC request finished` 很快但 `app IPC response queued.queue_wait_ms` 很大，表示响应写入队列存在背压；executor 已快速入队但前端的 `file_chunk_end` 明显延后，则继续检查 IPC 传输和 renderer 消息消费。
+当读取经过 executor App IPC 时，`executor.log` 会为对应请求记录 `command_key`、处理耗时、响应字节数和 `queue_wait_ms`。`app IPC request finished` 很快但 `app IPC response queued.queue_wait_ms` 很大，表示响应写入队列存在背压。
 
 ## 预览状态生命周期
 
