@@ -541,7 +541,7 @@ function refreshMarkers(notify: boolean) {
   const scroll = new MarkerScroll(markerLayer, previous, () => scheduleGeometry())
   const changes: Array<() => void> = []
   const place = (rects: Rect[], element: Element, anchor: Anchor, comment?: RuntimeComment) => {
-    const movement = scroll.movement(element, anchor.kind === 'text')
+    const movement = scroll.movement(element, anchor.kind === 'text', comment?.id)
     changes.push(() => drawMarker(rects, element, anchor, movement, comment))
   }
   if (draftAnchor?.kind === 'text') {
@@ -563,6 +563,7 @@ function refreshMarkers(notify: boolean) {
     if (anchor.kind === 'text') {
       const current = resolveTextAnchor(anchor, showMarkers)
       if (!current) {
+        if (showMarkers) scroll.waitForSlot(comment.id, previous)
         unresolved.push(comment.id)
         changes.push(() => removeMarker(comment.id))
         continue

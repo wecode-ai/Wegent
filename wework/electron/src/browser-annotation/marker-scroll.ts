@@ -249,13 +249,21 @@ export class MarkerScroll {
   private tree?: Edges
   private readonly shadowRoots = new Set<ShadowRoot>()
   private readonly assignments = new Map<Element, HTMLSlotElement | null>()
-  private readonly slots = new Map<HTMLSlotElement, Element>()
-  private readonly waiting = new Map<ShadowRoot, Map<string, Element>>()
+  private readonly targets = new Map<string, Element>()
+  private readonly slots = new Map<HTMLSlotElement, Set<Element>>()
+  private readonly waiting = new Map<ShadowRoot, Map<string, Set<Element>>>()
+  private readonly checked = new Set<Element>()
   private readonly onSlotChange = (event: Event) => {
     const slot = event.target as HTMLSlotElement
-    const member = this.slots.get(slot)
-    const waiting = this.waiting.get(event.currentTarget as ShadowRoot)?.get(slot.name)
-    if ((member && this.slotChanged(member)) || waiting?.assignedSlot === slot) this.reflow()
+    const root = event.currentTarget
+    const members =
+      root instanceof ShadowRoot
+        ? this.waiting.get(root)?.get(root.slotAssignment === 'manual' ? '' : slot.name)
+        : this.slots.get(slot)
+    if (!members) return
+    for (const member of members) {
+      if (this.slotChanged(member)) return this.reflow()
+    }
   }
   private readonly onScroll = (event: Event) => this.scroll(event.target)
   private observer?: IntersectionObserver
@@ -267,21 +275,35 @@ export class MarkerScroll {
     private readonly reflow: () => void
   ) {
     this.layers = previous?.layer === layer ? previous.layers : []
-    // A detached assignment can have no measurable range for a frame. Keep
-    // each missing target until it returns or the annotation layer changes.
-    if (previous?.layer === layer) {
-      for (const member of previous.assignments.keys()) {
-        if (member.assignedSlot) continue
-        const root = member.parentElement?.shadowRoot
-        if (!root || !member.isConnected) continue
+  }
+
+  // An unassigned text range has no geometry. Only follow paths of comments
+  // that are still present and unresolved, never an abandoned wrapper.
+  waitForSlot(id: string, previous: MarkerScroll | undefined) {
+    const target = previous?.targets.get(id)
+    if (!target?.isConnected) return
+    this.targets.set(id, target)
+    let member: Element | null = target
+    while (member && !this.checked.has(member)) {
+      this.checked.add(member)
+      const slot: HTMLSlotElement | null = member.assignedSlot
+      const root = member.parentElement?.shadowRoot
+      if (root && !slot) {
         this.assignments.set(member, null)
         let names = this.waiting.get(root)
         if (!names) {
           this.waiting.set(root, (names = new Map()))
           root.addEventListener('slotchange', this.onSlotChange)
         }
-        names.set(member.slot, member)
+        const manual = root.slotAssignment === 'manual'
+        const name = manual ? '' : member.slot
+        const members = names.get(name)
+        if (!members) names.set(name, new Set([member]))
+        else if (manual) members.add(member)
+        return
       }
+      const tree: Node | null = member.parentElement ? null : member.getRootNode()
+      member = slot ?? member.parentElement ?? (tree instanceof ShadowRoot ? tree.host : null)
     }
   }
 
@@ -375,10 +397,12 @@ export class MarkerScroll {
         this.assignments.set(element, slot)
         // A slot rename reassigns the whole named group. Individual light
         // DOM changes are checked by the page's attribute observer.
-        if (!this.slots.has(slot)) {
-          this.slots.set(slot, element)
+        const members = this.slots.get(slot)
+        if (!members) {
+          this.slots.set(slot, new Set([element]))
           slot.addEventListener('slotchange', this.onSlotChange)
-        }
+        } else if (element.parentElement?.shadowRoot?.slotAssignment === 'manual')
+          members.add(element)
       }
       const parent =
         slot ?? element.parentElement ?? (root instanceof ShadowRoot ? root.host : null)
@@ -416,8 +440,9 @@ export class MarkerScroll {
     return position
   }
 
-  movement(element: Element, contents: boolean): MarkerMovement {
+  movement(element: Element, contents: boolean, id?: string): MarkerMovement {
     const position = this.coordinates(element)
+    if (id && position.slotted) this.targets.set(id, element)
     const source = contents ? position.contents : position.box
     return source.movement
   }
