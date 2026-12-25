@@ -12,15 +12,18 @@ export function useWorkspaceTabPortalTargetId(baseId: string) {
 
 const portalTargets = new Map<string, HTMLElement>()
 const portalTargetListeners = new Map<string, Set<() => void>>()
+const detachingPortalTargets = new WeakSet<HTMLElement>()
 
 function notifyPortalTargetListeners(id: string) {
   portalTargetListeners.get(id)?.forEach(listener => listener())
 }
 
 export function getPortalTargetElement(id: string): HTMLElement | null {
-  return (
-    portalTargets.get(id) ?? (typeof document === 'undefined' ? null : document.getElementById(id))
-  )
+  const registered = portalTargets.get(id)
+  if (registered) return registered
+  if (typeof document === 'undefined') return null
+  const fallback = document.getElementById(id)
+  return fallback && !detachingPortalTargets.has(fallback) ? fallback : null
 }
 
 export function subscribeToPortalTargetIds(ids: readonly string[], listener: () => void) {
@@ -46,9 +49,11 @@ export function usePortalTargetRef(id: string) {
   return useCallback(
     (element: HTMLElement | null) => {
       if (!element) return
+      detachingPortalTargets.delete(element)
       portalTargets.set(id, element)
       notifyPortalTargetListeners(id)
       return () => {
+        detachingPortalTargets.add(element)
         if (portalTargets.get(id) === element) {
           portalTargets.delete(id)
           notifyPortalTargetListeners(id)
