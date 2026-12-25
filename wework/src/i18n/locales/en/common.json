@@ -6619,6 +6619,41 @@
     "connect": "Connect to the cloud to view notifications"
   },
   "standIn": {
+    "external": {
+      "title": "Authorize external delivery",
+      "help": "For this message only, your assistant may send the exact text below to the selected external service. You can remove this authorization before sending.",
+      "project": "Cloud project",
+      "service": "External service",
+      "text": "Exact text to share",
+      "choose_project": "Select a cloud project",
+      "choose_service": "Select an external service",
+      "no_projects": "No cloud projects available",
+      "previous": "Previous",
+      "next": "Next",
+      "empty_page": "No available services on this page",
+      "no_services": "No available external A2A services in this project",
+      "projects_error": "Could not load cloud projects.",
+      "services_error": "Could not load external services.",
+      "too_long": "The outgoing text must be 16 KB or less.",
+      "confirm": "Attach authorization",
+      "summary": "One-time external authorization",
+      "remove": "Remove external authorization"
+    },
+    "entry": {
+      "back": "Return to my assistant",
+      "linkTitle": "This assistant link cannot open",
+      "loadTitle": "The assistant could not load",
+      "errors": {
+        "missing_identity": "This link does not identify an assistant.",
+        "conflict": "The assistant and device in this link do not identify the same assistant.",
+        "not_found": "The assistant in this link is unavailable.",
+        "forbidden": "This link points to an assistant or device you cannot access.",
+        "ambiguous": "This link matches more than one assistant.",
+        "lookup_failed": "The assistant in this link could not be verified. Retry to check again.",
+        "unsupported": "This discussion or page is unavailable from the current assistant view."
+      }
+    },
+    "retry": "Retry",
     "handoff": {
       "details": "View details",
       "kept": "Kept in the work report without automatic reminders.",
@@ -7153,6 +7188,9 @@
       "ghost_private_preferences": "Private preferences",
       "ghost_private_preferences_placeholder": "For example, reply in English, start with the takeaway, then list action items.",
       "ghost_private_preferences_help": "Once saved, the assistant uses these preferences only in private chats with you.",
+      "group_visibility": "Show my default assistant to group owners",
+      "group_visibility_help": "Owners of groups you belong to can ask your default assistant about documents and pull requests they can already read. Private chats and other assistants stay hidden. Changes apply immediately.",
+      "group_visibility_failed": "Could not confirm your default assistant’s group visibility. Reload and try again.",
       "ghost_show_evidence": "View work examples and independent evaluation",
       "ghost_applies_to": "These instructions apply to this assistant’s future work, including connected sources.",
       "ghost_actual": "Actual assistant response",

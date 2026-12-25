@@ -48,7 +48,8 @@ import { WorkspaceProjectsHomeAdapter } from './web-adapter/WorkspaceProjectsHom
 import type { CollaborationAssignment, CollaborationIssue, CollaborationView } from './types'
 import { executeStandardCloudBoardMutation } from './project-board/useStandardCloudBoardController'
 import { useCollaborationWorkspaceController } from './workspace-controller'
-import { canEditCollaborationIssue } from './permissions'
+import { canDelegateIssueInProject, canEditCollaborationIssue } from './permissions'
+import { ProjectMemberDispatch } from './project-board/ProjectMemberDispatch'
 import { renderCollaborationAppCreateDialogs } from './collaborationAppCreateDialogs'
 import { ProjectIssueTable, useIssueAssignmentsByIssueId } from './platform'
 import { renderCollaborationAppSettings } from './collaborationAppSettings'
@@ -686,6 +687,22 @@ export function CollaborationApp({
               renderRightActions={({ actionRefs, showLabels }) => (
                 <>
                   {host.renderProjectHeaderAction?.(project)}
+                  {hasHeaderCreateAction &&
+                    project.project_store === 'backend' &&
+                    canDelegateIssueInProject(project) &&
+                    api.projects.createMemberDispatch && (
+                      <ProjectMemberDispatch
+                        key={JSON.stringify([project.id, project.current_user_id])}
+                        projectId={project.id}
+                        locale={locale}
+                        members={members}
+                        dispatch={api.projects.createMemberDispatch}
+                        onCreated={issueId => {
+                          openIssue({ projectId: project.id, issueId, view: host.location.view })
+                          void commands.loadProjectSnapshot(project.id, { invalidate: true })
+                        }}
+                      />
+                    )}
                   {hasHeaderCreateAction ? (
                     <ControlButton
                       variant="primary"

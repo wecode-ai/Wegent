@@ -630,11 +630,12 @@ function CollaborationPlatformAppContent({
           ownerOptions={host.workspaceOwnerOptions}
           messages={messages}
           onAddToWorkspace={bindRootResource}
+          agentInstances={host.agentInstances}
           onDelegateAgent={
             host.delegateIssue
-              ? agent => {
+              ? (agent, instanceId) => {
                   if (agent.team_id && agent.location !== 'local')
-                    host.delegateIssue?.({ kind: 'agent', id: agent.team_id })
+                    host.delegateIssue?.({ kind: 'agent', id: agent.team_id, ...(instanceId && { instanceId }) })
                 }
               : undefined
           }

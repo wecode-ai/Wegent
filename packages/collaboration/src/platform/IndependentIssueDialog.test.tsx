@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import { createIndependentIssueDraft } from './independentIssueDraft'
+import { IssueAgentConversation } from './IssueAgentConversation'
 import { IndependentIssueDialog } from './IndependentIssueDialog'
 import { IssueParticipantPicker } from './IssueParticipantPicker'
 import { createPersonalIssuesApi, type IndependentIssue } from './personalIssuesApi'
@@ -701,5 +702,122 @@ it('waits for project scope and ignores a late team roster after unlinking the d
     await act(async () => root.unmount())
     host.remove()
     vi.unstubAllGlobals()
+  }
+})
+
+it('preserves results across a server upgrade, confirms a new recipient and retries a lost reply safely', async () => {
+  const issue = {
+    id: 'shared-review',
+    status: 'pending',
+    metadata: {
+      resource_participants: [{ kind: 'agent', id: 21, team_id: 21, name: 'Review' }],
+    },
+  } as IndependentIssue
+  const post = vi.fn().mockRejectedValueOnce(new Error('Response lost')).mockResolvedValue({
+    status: 'completed',
+    instance_id: 'new',
+    run_id: 'work',
+    previous_receipt_id: 'old',
+    output: 'Done',
+  })
+  let upgraded = false
+  let bindingError: number | undefined
+  const api = createPersonalIssuesApi({
+    get: vi.fn(async path => {
+      if (path.endsWith('/runs/old?history=true'))
+        return {
+          status: 'completed',
+          instance_id: 'retired',
+          run_id: 'old',
+          output: 'Prior answer',
+        }
+      if (path.endsWith('/runs?history=true'))
+        return upgraded
+          ? { status: 'completed', instance_id: 'retired', run_id: 'old', output: 'Prior answer' }
+          : { status: 'completed', run_id: 'once', output: 'One-time answer' }
+      if (!path.endsWith('/binding')) throw new Error('Unknown request')
+      if (bindingError) throw Object.assign(new Error('Private details'), { status: bindingError })
+      if (!upgraded) return { binding: null }
+      return {
+        instance: { namespace: 'reviewers', owner_id: '7', instance_id: 'new' },
+        offered_device: { name: 'Shared computer', grant_id: '17' },
+        offered_model: { name: 'Shared model', grant_id: '22' },
+      }
+    }),
+    post,
+    patch: vi.fn(),
+    delete: vi.fn(),
+  })
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  const find = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+  const click = (id: string) => act(async () => find(id)!.click())
+  try {
+    await act(async () => {
+      root.render(
+        <IssueAgentConversation
+          issue={issue}
+          locale="en"
+          api={api}
+          host={{ models: { renderDialog: () => null }, devices: async () => [] }}
+        />
+      )
+    })
+    await click('issue-contact-agent-21')
+    expect(container.textContent).toContain('One-time answer')
+    expect(container.textContent).toContain('This server does not support ongoing collaboration')
+    expect(container.textContent).not.toContain('This agent is not accepting')
+    expect(find('issue-agent-message')).toBeNull()
+    for (const [status, feedback] of [
+      [403, 'You do not have permission'],
+      [404, 'Check your access and server version'],
+      [503, 'Check your connection'],
+    ] as const) {
+      bindingError = status
+      await click('issue-agent-reload')
+      expect(container.textContent).toContain(feedback)
+      expect(container.textContent).not.toContain('Private details')
+      expect(container.textContent).toContain('One-time answer')
+      expect(find('issue-agent-message')).toBeNull()
+    }
+    bindingError = undefined
+    upgraded = true
+    await click('issue-agent-reload')
+    expect(post).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('Prior answer')
+    expect(find('issue-agent-message')).toBeNull()
+    await click('issue-agent-confirm-recipient')
+    const input = find('issue-agent-message') as HTMLTextAreaElement
+    expect(input.value).toBe('')
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+        input,
+        'New request'
+      )
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await click('issue-agent-send')
+    expect(input.value).toBe('New request')
+    await click('issue-agent-send')
+    expect(container.textContent).toContain('Done')
+    expect(input.value).toBe('')
+    const body = post.mock.calls[0][1]
+    expect(body).toEqual({
+      instance_id: 'new',
+      message: 'New request',
+      request_id: expect.any(String),
+      device_grant_id: '17',
+      model_grant_id: '22',
+    })
+    expect(post.mock.calls[1][1]).toEqual(body)
+    await click('issue-agent-previous')
+    expect(find('issue-agent-result')?.textContent).toContain('Prior answer')
+    expect(find('issue-agent-result')?.textContent).not.toContain('Done')
+    await click('issue-agent-latest')
+    expect(find('issue-agent-result')?.textContent).toContain('Done')
+    expect(post).toHaveBeenCalledTimes(2)
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
   }
 })

@@ -169,6 +169,27 @@ async fn grants(
     project_id: i64,
     workspace_id: i64,
 ) -> MysqlResult<Vec<Grant>> {
+    grants_for(query, project_id, workspace_id, None).await
+}
+
+async fn grants_for(
+    query: &mut impl MysqlExecutor,
+    project_id: i64,
+    workspace_id: i64,
+    selected: Option<&HashSet<i32>>,
+) -> MysqlResult<Vec<Grant>> {
+    let selection = match selected {
+        None => String::new(),
+        Some(ids) if ids.is_empty() => return Ok(Vec::new()),
+        Some(ids) => {
+            let ids = ids
+                .iter()
+                .map(|id| format!("'{id}'"))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("resource_members.entity_id IN ({ids}) AND ")
+        }
+    };
     let columns = "resource_members.id AS resource_members_id, \
          resource_members.resource_type AS resource_members_resource_type, \
          resource_members.entity_id AS resource_members_entity_id, \
@@ -177,7 +198,7 @@ async fn grants(
         .fetch_all(
             format!(
                 "SELECT {columns} \nFROM resource_members \n\
-                 WHERE resource_members.entity_type = 'user' AND \
+                 WHERE resource_members.entity_type = 'user' AND {selection}\
                  (resource_members.resource_type = 'CloudProject' AND resource_members.resource_id = {project_id} \
                  OR resource_members.resource_type = 'Workspace' AND resource_members.resource_id = {workspace_id})"
             ),
@@ -207,6 +228,48 @@ async fn users(query: &mut impl MysqlExecutor, ids: &[i32]) -> MysqlResult<Vec<U
             (),
         )
         .await
+}
+
+#[derive(FromMysqlRow)]
+pub struct DispatchMember {
+    pub id: i32,
+    pub user_name: String,
+    pub preferences: Option<String>,
+}
+
+/// Resolve only the requested assignees using the roster's permission rules.
+/// A client may submit stale ids, including members removed after selection.
+pub async fn dispatch_members_on(
+    query: &mut impl MysqlExecutor,
+    project_id: i64,
+    workspace_id: Option<i64>,
+    membership_mode: &str,
+    selected: &HashSet<i32>,
+) -> MysqlResult<HashMap<i32, DispatchMember>> {
+    let Some(workspace) = workspace_kind_on(query, workspace_id).await? else {
+        return Ok(HashMap::new());
+    };
+    if workspace.kind != "CollaborationWorkspace" || !workspace.is_active {
+        return Ok(HashMap::new());
+    }
+    let grants = grants_for(query, project_id, workspace.id, Some(selected)).await?;
+    let mut ids = participant_order_for_role(
+        workspace.user_id,
+        &grants,
+        membership_mode == "inherit",
+        "Developer",
+    );
+    ids.retain(|id| selected.contains(id));
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids = ids.iter().map(i32::to_string).collect::<Vec<_>>().join(",");
+    // Lock the inbox owners in key order before allocation, even when two
+    // projects concurrently dispatch to the same set in opposite order.
+    let rows:Vec<DispatchMember> = query.fetch_all(format!(
+        "SELECT id,user_name,preferences FROM users WHERE id IN ({ids}) AND is_active IS true ORDER BY id FOR UPDATE"
+    ),()).await?;
+    Ok(rows.into_iter().map(|member| (member.id, member)).collect())
 }
 
 /// The active users with effective project membership at the required role.

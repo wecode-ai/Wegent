@@ -18,6 +18,7 @@ pub(crate) use input::parse_issue_datetime;
 mod mysql_tests;
 mod planning;
 mod repository;
+pub(super) use repository::first_assignment_rows;
 pub(crate) mod workflow;
 
 use std::sync::Arc;

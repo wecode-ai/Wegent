@@ -207,6 +207,47 @@ async fn human_progress<M: Mysql>(
     Ok(rows.into_iter().collect())
 }
 
+fn terminal(status: &str) -> bool {
+    matches!(status, "completed" | "failed" | "cancelled")
+}
+
+/// Check a locked assignment batch without loading member output or delivery content.
+pub async fn manager_round_finished<M: Mysql>(
+    mysql: &M,
+    project: &str,
+    issue: &str,
+    batch: &Value,
+    origin: &Value,
+) -> MysqlResult<bool> {
+    let Some(entries) = batch["dispatch_assignments"]
+        .as_array()
+        .filter(|v| !v.is_empty())
+    else {
+        return Ok(false);
+    };
+    let agents = agent_progress(mysql, project, issue, entries, false).await?;
+    let humans = human_progress(mysql, project, issue, entries).await?;
+    let device_managed =
+        origin["dispatch_protocol_version"].is_null() || origin["dispatch_protocol_version"] == 1;
+    Ok(entries.iter().all(|entry| {
+        if let Some(id) = entry["execution_id"].as_i64() {
+            agents
+                .get(&id)
+                .is_some_and(|(_, status, _)| terminal(status))
+        } else if let Some(id) = entry["human_assignment_id"].as_str() {
+            humans.get(id).is_some_and(Option::is_some)
+        } else {
+            // Device-managed agents report directly on the locked assignment.
+            // Never substitute inline status for a server execution or a human delivery.
+            device_managed
+                && entry["execution_id"].is_null()
+                && entry["human_assignment_id"].is_null()
+                && (entry["assignee_type"].is_null() || entry["assignee_type"] == "agent")
+                && entry["status"].as_str().is_some_and(terminal)
+        }
+    }))
+}
+
 async fn batch_progress<M: Mysql>(
     mysql: &M,
     project: &str,
@@ -222,17 +263,6 @@ async fn batch_progress<M: Mysql>(
         return Ok((true, Vec::new()));
     };
     assignment_outcomes(mysql, project, issue, &metadata, include_evidence).await
-}
-
-/// Check the already loaded batch without retrieving member results.
-pub async fn manager_round_finished<M: Mysql>(
-    mysql: &M,
-    project: &str,
-    issue: &str,
-    metadata: &Value,
-) -> MysqlResult<bool> {
-    let (waiting, _) = assignment_outcomes(mysql, project, issue, metadata, false).await?;
-    Ok(!waiting)
 }
 
 async fn assignment_outcomes<M: Mysql>(
@@ -286,7 +316,7 @@ async fn assignment_outcomes<M: Mysql>(
         } else {
             entry["status"].as_str().unwrap_or("unavailable").to_owned()
         };
-        waiting |= !matches!(status.as_str(), "completed" | "failed" | "cancelled");
+        waiting |= !terminal(&status);
         item["status"] = json!(status);
         progress.push(item);
     }

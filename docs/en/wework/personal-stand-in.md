@@ -10,6 +10,16 @@ In the Chinese interface, the **My assistants** entry is labeled **我的助理*
 
 Select **My assistants** in the Wework sidebar. In the desktop app, you can also open it from the sidebar while on **Plugins** or **Applications**.
 
+## Start collaboration from an assistant conversation
+
+Describe the recipient, expected outcome, and material you may share. For example, ask your assistant to check Friday’s release plan with a colleague and bring back their reply. Work goes to the colleague’s account. They can handle it personally or use their own assistant settings. Senders cannot select someone else’s private assistant.
+
+- Independent Issues need no project. Assistants can look up an exact account or find an enabled agent by resource name and scope. Resolve ambiguity before sharing. An agent needs a current instance address and authorized device and model resources.
+- For separate deliverables, ask your assistant to assign child Issues under an existing independent Issue and set a due date. For example, ask the engineering and QA leads for individual reports by Friday under the quarterly review. Each child has its own audience. Parent participants do not automatically gain access to other people’s reports. Check each response before compiling the summary. When sending an assignment reminder, the service checks the Issue version and assignee again. Review progress if the Issue has changed, been archived or been completed. You can still mention other participants in ordinary discussions.
+- Reference the original Issue to continue the same work. A follow-up to a person is visible to readers of the Issue discussion. Share only appropriate material. A private agent result comes back to the initiating conversation. Publishing it requires a separate decision.
+- The initiating conversation tracks feedback. Assignment confirms receipt only. If delivery is uncertain, check the original Issue before sending again. When the source requires human review, confirm the action through the Issue interface. Assistants processing connected messages also need independent Issues enabled in their reception scope.
+- Project work keeps its own team, agents and permissions. Assign work from the original Issue or contact a configured external agent in the discussion. Routine questions can be answered directly in chat.
+
 ## Ongoing Issue collaboration
 
 Assigning an Issue or mentioning a member wakes their enabled, project-connected stand-ins that match its tags and allow automatic handling.
@@ -103,6 +113,22 @@ From **Teams**, edit or delete a team. Its assistants remain available individua
 **Editing and rebinding.** Edit the name, lead, members and duties under **My assistants → Teams**. Adjust the description, stages and execution requirements under **Project agents → Edit roles**. If the source team gains a role or the project requests rebinding, the source team owner can reopen **Adopt my assistant team**, select the original team, map the missing agents or resolve a name conflict, and confirm again. This updates the existing assignment.
 
 **Offline use.** A local project can adopt a team stored on this device while offline. A role that references a workspace Agent requires an existing project grant for that Agent. A device-private Team runs through the selected project Agent. If this device has only a remote role’s name and device route, import the role onto this device and select the local role in your source team first. Saving a cloud project binding requires a cloud connection. When the device hosting a member must export its execution definition, that device must also be reachable. The export includes Bot prompts. [Project agents and collaborators](./projects.md#agent-capabilities)
+
+## Delegate to agents
+
+In your private assistant chat, try “Find an agent familiar with Rust to review this patch, then ask for a minimal counterexample.” You can also ask an engineering agent to consult architecture and test agents separately. Your assistant matches the request to agents you can use. Check progress, follow up or request cancellation in the original conversation.
+
+For an external inquiry, click **Authorize external delivery** in your primary assistant’s private chat. Choose a cloud project and service, enter the exact text you want to share and click **Attach authorization**. Review or remove the authorization before sending. It applies to this message only. Confirm again for any follow-up that requires another delivery.
+
+Complete any approvals the app requests. After cancellation, check whether the service has already acted.
+
+## Collect work from Group members
+
+In your primary assistant's private chat, ask “List last week's PRs in org/repo for the engineering Group I own, with links by member.” You can also specify a shared knowledge base you can read. The assistant finds each direct member's primary assistant and requests references automatically. Members do not need to create tasks or confirm each request.
+
+**Show my default assistant to group owners** is on by default. Turn it off under **My assistants → Default assistant → Assistant details → Manage assistant** or on the recovery page when your execution device is unavailable. Group owners can only request work they already have permission to read. Other assistants and private chats stay private. Work started in a private conversation appears only through independently published results.
+
+Disabled or hidden assistants, missing sources and GitHub indexing delays can leave gaps. An empty result does not imply a member did no work.
 
 <a id="assistant-sharing"></a>
 

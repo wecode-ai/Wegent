@@ -78,8 +78,11 @@ export interface PersonalAssistantDefinitionInput {
   settings?: PersonalAssistantDefinitionSettings
 }
 
+export type AssistantGroupVisibility = 'owners' | 'private'
+
 export type PersonalAssistantAccount = {
   revision: string
+  groupVisibility?: AssistantGroupVisibility
   retiredRoleIds: string[]
   definitions: PersonalAssistantDefinition[]
   stopIntents?: PersonalAssistantStopIntent[]
@@ -108,6 +111,9 @@ function readAssistantAccount(response: AccountResponse): PersonalAssistantAccou
     !reference?.name ||
     !reference.namespace ||
     typeof account.revision !== 'string' ||
+    (account.groupVisibility !== undefined &&
+      account.groupVisibility !== 'owners' &&
+      account.groupVisibility !== 'private') ||
     !Array.isArray(account.retiredRoleIds) ||
     !Array.isArray(account.definitions) ||
     account.definitions.some(
@@ -280,6 +286,15 @@ export function createPersonalAssistantAccountApi(client: HttpClient) {
       )
       if (!assistant) throw new Error('Personal assistant initialization returned no definition')
       publishIfLatest(mutationId, assistant)
+      return assistant
+    },
+    async updateGroupVisibility(revision: string, groupVisibility: AssistantGroupVisibility) {
+      const assistant = readAssistantAccount(
+        await client.patch<AccountResponse>('/v1/personal-assistant', { revision, groupVisibility })
+      )
+      if (!assistant || (assistant.groupVisibility ?? 'owners') !== groupVisibility)
+        throw new Error('Personal assistant group visibility was not confirmed')
+      // The account editor accepts this revision. No project roster or device changed.
       return assistant
     },
     async updateDefinitions(

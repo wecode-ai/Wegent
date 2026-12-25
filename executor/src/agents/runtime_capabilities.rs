@@ -570,7 +570,7 @@ fn inject_managed_wework_mcps(
         request,
         !crate::task_runtime::mcp::native_project_manager(request)?,
     )? {
-        let timeout = if name == crate::workbench_control::SERVER_NAME {
+        if name == crate::workbench_control::SERVER_NAME {
             match crate::task_runtime::mcp_http::retain_control_mcp_context(&config) {
                 Ok(lease) => control = lease,
                 Err(_) => {
@@ -578,10 +578,8 @@ fn inject_managed_wework_mcps(
                     continue;
                 }
             }
-            crate::workbench_control::read_budget::TOOL_TIMEOUT_SECONDS
-        } else {
-            crate::task_runtime::mcp::SPACE_MCP_TOOL_TIMEOUT_SECONDS
-        };
+        }
+        let timeout = crate::task_runtime::mcp::managed_tool_timeout_seconds(name);
         mcp_servers.insert(
             name.to_owned(),
             json!({

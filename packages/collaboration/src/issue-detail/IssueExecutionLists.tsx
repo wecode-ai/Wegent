@@ -182,6 +182,10 @@ export function IssueLinkedTasks({
     return counts
   }, [tasks, childProgress, taskExecutionStates])
   const shouldRenderEntries = compact.open
+  const canFilter =
+    childOnly && shouldRenderEntries && progress.done > 0 && progress.done < childItems.length
+  const [incompleteOnly, setIncompleteOnly] = useState(false)
+  if (incompleteOnly && !canFilter) setIncompleteOnly(false)
   const tasksByRecency = useMemo(
     () =>
       shouldRenderEntries
@@ -191,24 +195,29 @@ export function IssueLinkedTasks({
         : [],
     [shouldRenderEntries, tasks]
   )
-  const entries = useMemo<LinkedEntry[]>(() => {
-    if (!shouldRenderEntries) return []
+  const { entries, incomplete } = useMemo(() => {
+    const entries: LinkedEntry[] = []
+    const incomplete: LinkedEntry[] = []
+    if (!shouldRenderEntries) return { entries, incomplete }
     const activeIds = new Set<string>()
-    const active: LinkedEntry[] = []
     for (const task of tasks) {
       if (isExecutionActive(taskExecutionStates?.[String(task.id)]?.status)) {
         activeIds.add(String(task.id))
-        active.push({ kind: 'task', task })
+        entries.push({ kind: 'task', task })
       }
     }
-    return [
-      ...active,
-      ...childItems.map(child => ({ kind: 'child' as const, child })),
-      ...tasksByRecency
-        .filter(task => !activeIds.has(String(task.id)))
-        .map(task => ({ kind: 'task' as const, task })),
-    ]
-  }, [childItems, shouldRenderEntries, tasks, tasksByRecency, taskExecutionStates])
+    for (const child of childItems) {
+      const entry = { kind: 'child' as const, child }
+      entries.push(entry)
+      if (canFilter && child.status !== 'completed') incomplete.push(entry)
+    }
+    for (const task of tasksByRecency) {
+      if (!activeIds.has(String(task.id))) entries.push({ kind: 'task', task })
+    }
+    return { entries, incomplete }
+  }, [canFilter, childItems, shouldRenderEntries, tasks, tasksByRecency, taskExecutionStates])
+  const filtered = canFilter && incompleteOnly
+  const visibleEntries = filtered ? incomplete : entries
 
   return (
     <ExecutionListSection
@@ -220,7 +229,7 @@ export function IssueLinkedTasks({
             ? translate('todo.my_tasks', '我的任务')
             : translate('todo.current_running_task')
       }
-      count={tasks.length + childItems.length}
+      count={filtered ? incomplete.length : tasks.length + childItems.length}
       countLabel={childOnly ? progress.done + '/' + childItems.length : undefined}
       progress={
         (childOnly && childItems.length > 0) || tasks.length > 1
@@ -236,8 +245,23 @@ export function IssueLinkedTasks({
       countTestId={childOnly ? undefined : 'cloud-todo-execution-task-count'}
       translate={translate}
       actions={
-        linkedTaskAction || onCreateTask ? (
+        canFilter || linkedTaskAction || onCreateTask ? (
           <>
+            {canFilter ? (
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                data-testid="issue-children-filter-incomplete"
+                onClick={() => setIncompleteOnly(current => !current)}
+                className="task-detail-workspace-ghost-action"
+              >
+                {filtered
+                  ? translate('todo.sub_issues_clear_filter', '返回全部')
+                  : translate('todo.sub_issues_incomplete_only', '只看未完成（{{count}}）', {
+                      count: incomplete.length,
+                    })}
+              </ControlButton>
+            ) : null}
             {linkedTaskAction}
             {onCreateTask ? (
               <ControlButton
@@ -256,7 +280,7 @@ export function IssueLinkedTasks({
       }
     >
       {expanded =>
-        (expanded ? entries : entries.slice(0, PREVIEW_LIMIT)).map(entry => {
+        (expanded ? visibleEntries : visibleEntries.slice(0, PREVIEW_LIMIT)).map(entry => {
           if (entry.kind === 'child') {
             const { child } = entry
             const assignee =

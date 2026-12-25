@@ -157,8 +157,7 @@ async fn grant(app: &AppState, cmd: &PullCommand<'_>, r: &Round) -> MysqlResult<
             {
                 return Ok(None);
             }
-            let Some((batch, reply)) =
-                registered(app, tx, r, &dispatch.agent_id, &ctx["collaboration_group"]).await?
+            let Some((batch, reply)) = registered(app, tx, r, &dispatch.agent_id, &ctx).await?
             else {
                 return Ok(None);
             };
@@ -213,8 +212,9 @@ async fn registered(
     tx: &mut MysqlTransactionService,
     r: &Round,
     agent: &str,
-    group: &Value,
+    origin: &Value,
 ) -> MysqlResult<Option<(i64, Option<i64>)>> {
+    let group = &origin["collaboration_group"];
     let project = r.project_id.as_str();
     let issue = r.loop_item_id.as_str();
     let root_id = coordination_key("issue_coordination", &[project, issue, &r.dispatch_id]);
@@ -266,6 +266,7 @@ async fn registered(
         project,
         issue,
         &batch,
+        origin,
     )
     .await?;
     Ok(finished.then_some((id, batch["manager_reply_execution_id"].as_i64())))

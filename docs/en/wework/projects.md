@@ -26,6 +26,7 @@ On the Wegent website, use **Copy web link** in a cloud project or Issue header.
 
 Cloud project administrators can open **Project settings → Project members → Invite agent → Connect external agent**. Enter a name and select a connection type.
 
+- **A2A 1.0 (JSON-RPC)**. Enter the Agent Card URL and a bearer token if required. Saving verifies the endpoint and protocol. Mention the agent in an Issue to send text. The sender can mention it again in the same thread to provide input, or select **Cancel task** and wait for the service to confirm.
 - **HTTP hook and callback**. Enter the hook URL, select the HTTP method and body format, and adjust the template for the service. Presets cover JSON, XML, form data, and plain text. Keep the callback URL, callback credential, invocation ID, and delivery ID in the payload. Save, then mention the agent in an Issue to trigger it.
 - **WebSocket worker**. Save and copy the connection URL and the credential shown at creation. Start the Worker in the external system. Invocations queued while the Worker is offline are available for up to one day. A running Worker can continue the same reply after a short disconnect.
 
@@ -62,6 +63,15 @@ Select the arrow beside a group to expand or collapse its projects. The project 
 1. Open **Collaboration → Agents → Discover** and browse cloud agents you can access or search by name, public description or maintainer. Each category previews up to four agents, ranked by distinct tasks successfully executed in the last 30 days. Repeat runs count once. Counts may lag by about an hour. Select **View all** beside a category heading to see the rest. To manage local agents, switch to **I maintain**. **Shared with me** lists agents shared with you, your Wegent groups or everyone. Wework hides personal cloud agents that use runtimes the desktop editor does not support, such as Chat. Select both **Device included** and **Model included** to find agents that offer both resources to you. Access and availability are checked at run time.
 2. In **Discover** or **Shared with me**, select an agent card to view details. Depending on your permissions, you can **Delegate once**, **Invite to project** or **Manage**. When delegating, describe the outcome or select **Use example** to insert the agent’s first quick phrase and edit it. The project, collaborators and due date are optional. Start the task from the saved issue.
 3. For ongoing work, select **Invite to project**. The invitation page shows the selected agent at the top. Find and select a project, check the sharing scope, then select **Add to project**. If the project list fails to load, select **Retry**. Local agents can join local projects.
+
+#### Contact an agent in an independent issue
+
+<a id="agent-collaboration"></a>
+
+1. Open a saved cloud agent under **Collaboration → Agents → I maintain**. Check the owner or group under **Basic profile → Ongoing collaboration**. Authorized maintainers can select **Enable collaboration**. This takes effect immediately and preserves existing sharing, resource grants and project bindings.
+2. If you have delegation access, open the profile under **Discover** or **Shared with me**, check the scope and select **Contact agent**. Create an independent issue. Choose an online device and cloud model or use the resources offered to you, enter a message and select **Send**. Work begins when you send the message. **Delegate once** remains available separately.
+3. Reopen the independent issue in **My work** and select **Contact agent** to review the result and follow up. Use **Previous result** to step through your own requests to that agent in the issue, including one-time runs and failed attempts. Select **Latest result** to return. For older records, you can only follow links saved before the upgrade. Changing the instance, device, model or grant starts a fresh conversation. Work in a project uses that project's permissions.
+4. To retire the address, return to **Basic profile → Ongoing collaboration**, select **Disable collaboration** and confirm. Re-enabling creates a new address. Verify the new recipient before sharing anything. You can still delegate once on earlier servers. After the server upgrade, select **Refresh** to check the recipient and results without sending a message.
 
 #### Manage project invitations
 
@@ -210,6 +220,14 @@ To delete an imported personal template, open **Collaboration → Projects → T
 | Sync/publish                      | Sync pending local content; publishing requires reviewing its confirmation before submitting. Save, sync and publish differ; unavailability does not mean content became public |
 
 ## New Issue content and assignee
+
+### Track separate assignments
+
+To collect several reports, ask your assistant to create a private independent issue and a separate child for each confirmed recipient. Each person receives their own brief. Invitations to the parent do not extend to its children. Confirm the accounts first if department ownership is unclear.
+
+When you ask for progress in the original conversation, the assistant can check current status, assignee and due date in batches using the original child IDs. Retries, revisions and further delegation do not inflate this count. Inaccessible items are reported separately. Check the current assignee and permissions before sending a reminder.
+
+Expand **Sub-issues** on the parent. When some items are complete, select **Incomplete only** to find remaining work and **Back to all** to restore the list. A count of 3/5 means three of the five visible direct children are marked complete. Open each issue to verify the latest report. This list also includes direct children added later.
 
 <a id="personal-collaboration-home"></a>
 
@@ -543,6 +561,16 @@ The first time an empty project-space board is opened, Wework shows a collapsibl
 Each completed step is marked automatically, and the guide hides after all three steps are complete. Choose **Collapse** to reduce its footprint temporarily, or **Don't show again** to disable it for the current user and project space. Boards that already contain items do not interrupt users with this first-run guide.
 
 Empty columns also explain what belongs in each stage and name the creation action that is currently available. During a drag, the destination column describes the resulting status. The default **My tasks** board uses task terminology, while other project spaces continue to use issue terminology.
+
+<a id="member-dispatch"></a>
+
+### Assign to members
+
+Go to **Collaboration → Projects → select a cloud project → Board** and choose **Assign to members** beside the new issue button. Calendar and Gantt offer the same action. It is available to Developers and above in projects using the built-in issue service.
+
+Enter a shared goal and select eligible project members by name. Add individual briefs where needed. Empty briefs use the shared goal. Only include content appropriate to share under project permissions. Choose **Confirm assignment** to open the parent issue you own. Each recipient gets a child issue and controls whether their assistant handles it. A **via assistant** label identifies a delegated reply without revealing a private assistant name or implying personal approval.
+
+If delivery is uncertain, choose **Retry original request** in the same dialog to reconcile it. If the server version does not support member dispatch, assign individual issues directly.
 
 <a id="board-views"></a>
 

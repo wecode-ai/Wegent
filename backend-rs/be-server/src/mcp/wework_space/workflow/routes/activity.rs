@@ -171,19 +171,21 @@ async fn apply(
             && !same_runtime_device(board.state, owner, &run.runtime_device_id, r.device)
                 .await
                 .map_err(internal)?)
-        || !robot::authority::authorized_on(board.state, &mut &mut *tx, &run, Some(&issue))
-            .await
-            .map_err(internal)?
     {
         return Err(denied());
     }
+    let origin =
+        robot::authority::authorized_context_on(board.state, &mut &mut *tx, &run, Some(&issue))
+            .await
+            .map_err(internal)?
+            .ok_or_else(denied)?;
     let batch = coordination_key(
         "manager_assignment",
         &[&project, r.issue, r.dispatch, r.round],
     );
     let (card, mut data) = if r.manager {
         (
-            resume(tx, board, &issue, r, &batch, &run).await?,
+            resume(tx, board, &issue, r, &batch, &run, &origin).await?,
             Value::Null,
         )
     } else {
@@ -355,6 +357,7 @@ async fn resume(
     r: &Report<'_>,
     batch: &str,
     run: &robot::model::Execution,
+    origin: &Value,
 ) -> Result<Card, Error> {
     let root = coordination_key(
         "issue_coordination",
@@ -386,6 +389,7 @@ async fn resume(
             &issue.cloud_project_id,
             r.issue,
             data,
+            origin,
         )
         .await
         .map_err(internal)?

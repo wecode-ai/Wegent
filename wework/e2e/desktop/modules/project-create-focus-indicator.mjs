@@ -114,7 +114,7 @@ export async function assertProjectKeyboardFocus(
 }
 
 // The renderer keeps the actual field, parent and button instances throughout the interaction.
-function observeField(field, includeParent, previousId, nextPattern, paint) {
+function observeField(field, includeParent, previousId, nextPatterns, paint) {
   const surfaces = includeParent ? [field, field.parentElement] : [field]
   const normalButtonPaint = new WeakMap()
   return async (captureButtons = false) => {
@@ -124,13 +124,14 @@ function observeField(field, includeParent, previousId, nextPattern, paint) {
     const windowFocusedBefore = document.hasFocus()
     const active = document.activeElement
     const buttons =
-      captureButtons && (previousId || nextPattern)
+      captureButtons && (previousId || nextPatterns.length)
         ? Array.from(
-            document.querySelectorAll('button[data-testid], [role="button"][data-testid]')
+            document.querySelectorAll(':is(button, [role="button"], [role="switch"])[data-testid]')
           ).filter(
             button =>
               button !== active &&
-              (button.dataset.testid === previousId || nextPattern?.test(button.dataset.testid))
+              (button.dataset.testid === previousId ||
+                nextPatterns.some(pattern => pattern.test(button.dataset.testid)))
           )
         : []
     const observed = new Set([...surfaces, active, ...buttons])
@@ -174,8 +175,9 @@ function observeField(field, includeParent, previousId, nextPattern, paint) {
 export async function verifyProjectFieldFocus(
   control,
   fieldId,
-  { includeParent = false, scope = '', previousButtonId, nextButtonPattern } = {}
+  { includeParent = false, scope = '', previousButtonId, nextButtonPattern = [] } = {}
 ) {
+  const nextPatterns = [nextButtonPattern].flat()
   const field = `${scope} [data-testid="${fieldId}"]`.trim()
   await control.command('waitFor', field, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
   await control.command('scrollIntoView', field)
@@ -185,7 +187,7 @@ export async function verifyProjectFieldFocus(
     await control.command('focusMainWindow', 'body')
     const observer = await command('Runtime.evaluate', {
       expression: `(${observeField.toString()})(document.querySelector(${JSON.stringify(field)}),
-        ${includeParent}, ${JSON.stringify(previousButtonId)}, ${nextButtonPattern ?? 'null'}, ${readFocusPaint.toString()})`,
+        ${includeParent}, ${JSON.stringify(previousButtonId)}, [${nextPatterns.join(',')}], ${readFocusPaint.toString()})`,
     })
     assert.ok(!observer.exceptionDetails, observer.exceptionDetails?.exception?.description)
     assert.ok(observer.result.objectId, 'Expected a renderer observer for the field')
@@ -259,10 +261,10 @@ export async function verifyProjectFieldFocus(
       assert.ok(keyboard.activeFocusVisible, `Native Tab must visibly focus ${fieldId}`)
       assert.equal(keyboard.modality, 'keyboard')
       assert.equal(count(keyboard, away), 1, `Keyboard focus must be visible once on ${fieldId}`)
-      if (nextButtonPattern) {
-        await control.command('nativePress', field, { key: 'Tab' })
+      for (const pattern of nextPatterns) {
+        await control.command('nativePress', ':focus', { key: 'Tab' })
         const next = await readPaint()
-        assert.match(next.id, nextButtonPattern)
+        assert.match(next.id, pattern)
         assert.ok(next.activeFocusVisible, `Native Tab must visibly focus ${next.id}`)
         assert.equal(
           focusLayers(next.active, next.inactiveButton),
