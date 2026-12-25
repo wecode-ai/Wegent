@@ -1,3 +1,4 @@
+import { AssistantInitiative, type AssistantPlanning } from './AssistantInitiative'
 import { useReferencedTeamPrompt } from './useReferencedTeamPrompt'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { editedReferencedTeam } from './standInRoleDraft'
@@ -96,6 +97,7 @@ interface StandInPrimaryProfileProps {
   onSelectDevice(deviceId: string): void
   deviceReadOnly?: boolean
   inDrawer?: boolean
+  planning?: AssistantPlanning
   initialCalendar?: boolean
   onCalendarViewChange?(open: boolean): void
   onReload?(): void
@@ -131,6 +133,7 @@ function StandInPrimaryProfileEditor({
   onSelectDevice,
   deviceReadOnly = false,
   inDrawer = false,
+  planning,
   initialCalendar = false,
   onCalendarViewChange,
   onReload,
@@ -154,6 +157,7 @@ function StandInPrimaryProfileEditor({
   const defaultCollaboration = defaultRole.collaboration
   const usesSeparatePrompt = (primary: StandInIdentity) =>
     settings.cloudDefinitionRevision !== undefined ||
+    primary.initiative !== undefined ||
     primary.selfLearningEnabled !== undefined ||
     Boolean(primary.teamRef?.startsWith('LA-'))
   const separatePrompt = usesSeparatePrompt(saved)
@@ -173,6 +177,7 @@ function StandInPrimaryProfileEditor({
   }
   const original = normalizePrimary(saved)
   const [draft, setDraft] = useState(original)
+  const showResponsibilities = separatePrompt || draft.initiative !== undefined
   const [baseline, setBaseline] = useState(original)
   const [permissionEdit, setPermissionEdit] = useState<{
     before: StandInIdentity['taskPermissions']
@@ -242,6 +247,7 @@ function StandInPrimaryProfileEditor({
   const dirty = profileDirty || scheduleDirty || connectionDraftDirty
   const preserveLegacyInstructions =
     !separatePrompt &&
+    !draft.initiative &&
     (draft.selfLearningEnabled === true ||
       !dequal(draft.selfLearningModel, original.selfLearningModel)) &&
     draft.preferences === original.preferences
@@ -447,7 +453,7 @@ function StandInPrimaryProfileEditor({
               retry={{ testId: 'stand-in-primary-team-prompt-retry', onClick: teamPrompt.retry }}
             />
           )}
-          {separatePrompt && teamPrompt.ready && (
+          {showResponsibilities && teamPrompt.ready && (
             <label className="mb-4 grid gap-2">
               <span>{t('standIn.workspace.ghost_prompt')}</span>
               <ControlTextarea
@@ -463,10 +469,19 @@ function StandInPrimaryProfileEditor({
               />
             </label>
           )}
+          <div className="mb-4">
+            <AssistantInitiative
+              identity={draft}
+              prompt={teamPrompt.linked ? teamPrompt.prompt : draft.prompt}
+              planning={planning?.['@primary']}
+              disabled={blocked}
+              onChange={initiative => setDraft(current => ({ ...current, initiative }))}
+            />
+          </div>
           <label className="grid gap-2">
             <span>
               {t(
-                separatePrompt
+                showResponsibilities
                   ? 'standIn.workspace.ghost_private_preferences'
                   : 'standIn.workspace.profile_instructions'
               )}
@@ -477,7 +492,7 @@ function StandInPrimaryProfileEditor({
               disabled={blocked}
               onChange={event => setDraft({ ...draft, preferences: event.target.value })}
               placeholder={t(
-                separatePrompt
+                showResponsibilities
                   ? 'standIn.workspace.ghost_private_preferences_placeholder'
                   : 'standIn.workspace.profile_instructions_placeholder'
               )}
@@ -486,7 +501,7 @@ function StandInPrimaryProfileEditor({
             />
             <span className="text-xs text-text-secondary">
               {t(
-                separatePrompt
+                showResponsibilities
                   ? 'standIn.workspace.ghost_private_preferences_help'
                   : 'standIn.workspace.profile_instructions_help'
               )}

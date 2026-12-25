@@ -2,6 +2,7 @@ import {
   handleAssistantReviewRequest,
   verifyAssistantTeam,
 } from '../modules/verify-assistant-team.mjs'
+import { createPlanningAssessment } from '../modules/stand-in-planning-story.mjs'
 import { createDesktopScenario as createReview } from './stand-in-profile-with-review.scenario.mjs'
 import { createDesktopScenario as createSharedSettings } from './stand-in-shared-settings.scenario.mjs'
 import { withScheduleUpdate } from '../modules/stand-in-schedule-update.mjs'
@@ -16,6 +17,7 @@ export function createDesktopScenario(options) {
       expected: ['already started', 'Do not ask for a new trigger time'],
     }
   )
+  const assess = createPlanningAssessment()
   const sharedSettings = createSharedSettings(options)
   let cloud
   let assistantOwnerToken
@@ -28,7 +30,7 @@ export function createDesktopScenario(options) {
     },
     async handleHttp(req, res, url) {
       return (
-        (await handleAssistantReviewRequest(req, res, url)) ||
+        (await handleAssistantReviewRequest(req, res, url, assess)) ||
         scheduledContext.handleHttp(req, res, url)
       )
     },

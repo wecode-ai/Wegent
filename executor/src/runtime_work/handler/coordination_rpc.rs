@@ -305,7 +305,8 @@ impl RuntimeWorkRpcHandler {
                 id.to_owned(),
                 json!(LocalTaskStore::coordination_event_version(&raw)),
             );
-            let immediate = immediate_intake(&roles, event);
+            let immediate =
+                event["kind"] == "assistant_planning" || immediate_intake(&roles, event);
             let binding = match self
                 .coordination_binding(store, user, settings, event)
                 .await
@@ -516,10 +517,26 @@ impl RuntimeWorkRpcHandler {
                             "Assessment instructions are too long",
                         ));
                     }
+                    let mut prompt = prompt.to_owned();
+                    let mut roles = stand_in_identities(settings);
+                    let mut instructions = &settings["primary"]["preferences"];
+                    if selected
+                        .iter()
+                        .any(|event| event["kind"] == "assistant_planning")
+                    {
+                        prompt.push('\n');
+                        prompt.push_str(planning::INSTRUCTIONS);
+                        // Personal chat preferences never define planning responsibilities.
+                        instructions = &Value::Null;
+                        for role in &mut roles {
+                            role["sharedPreferences"] = Value::Null;
+                            role["preferences"] = Value::Null;
+                        }
+                    }
                     state["batchId"] = json!(id);
-                    state["snapshot"] = json!({"events":selected,"roles":stand_in_identities(settings),
+                    state["snapshot"] = json!({"events":selected,"roles":roles,
                         "works":self.coordination_works(store,user,settings).await?,
-                        "instructions":settings["primary"]["preferences"],"at":snapshot["now"]});
+                        "instructions":instructions,"at":snapshot["now"]});
                     (kind, json!({"eventIds":ids,"instructions":prompt}))
                 }
                 "continue_work" | "wait_for_work" => {

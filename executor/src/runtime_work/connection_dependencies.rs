@@ -237,16 +237,15 @@ pub(super) async fn scoped_inventory(
         }
         let declaration =
             super::connection_host::declared_dependency(provider, source, Some(alias))?;
-        if transport == "cli" && !declaration["cliReadTools"].is_object() {
+        let has_cli =
+            declaration["cliReadTools"].is_object() || declaration["cliActionTools"].is_object();
+        if transport == "cli" && !has_cli {
             return Err(failure(
                 "connection_dependency_denied",
                 "CLI access is not declared",
             ));
         }
-        if transport == "mcp"
-            && declaration["cliReadTools"].is_object()
-            && declaration["mcpRead"] != true
-        {
+        if transport == "mcp" && has_cli && declaration["mcpRead"] != true {
             return Err(failure(
                 "connection_dependency_denied",
                 "MCP access is not declared",
@@ -369,5 +368,112 @@ mod tests {
             .unwrap()
             .push(duplicate);
         assert!(installed_plugin_by_key(&installed, "plugin").is_err());
+    }
+
+    #[test]
+    fn action_only_cli_provider_resolves_cli_inventory_while_denying_mcp_and_cli_reads() {
+        let _lock = crate::test_env::lock();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let manifest = json!({
+                    "name": "@example/action-only",
+                    "wework": {
+                        "connections": {
+                            "apiVersion": 1,
+                            "dependencies": {
+                                "mailer": {
+                                    "kind": "codexPlugin",
+                                    "source": {"marketplaceId": "wework", "pluginId": "mailer@wework"}
+                                }
+                            },
+                            "providers": [{
+                                "id": "sender",
+                                "uses": ["mailer"],
+                                "actions": [{"id": "send_email", "resourceKinds": ["inbox"]}],
+                                "cliActionTools": {
+                                    "mailer": {
+                                        "connectorSlug": "mailer",
+                                        "outputArgs": ["--json"],
+                                        "actions": {
+                                            "send_email": {
+                                                "send": {"command": ["send"], "parameters": {"to": "--to"}}
+                                            }
+                                        }
+                                    }
+                                }
+                            }]
+                        }
+                    }
+                });
+                crate::runtime_work::connection_host::clear_account_manifests();
+                crate::runtime_work::connection_host::set_managed_manifests(vec![manifest]);
+                crate::runtime_work::connection_host::configure(json!({
+                    "url": "http://127.0.0.1:43210/wework/connections/v1/rpc",
+                    "token": "a".repeat(64)
+                }))
+                .unwrap();
+
+                let client = crate::agents::CodexAppServerClient::new("/bin/false");
+                let cli_refs = json!([{
+                    "providerId": "@example/action-only/sender",
+                    "alias": "mailer",
+                    "marketplaceId": "wework",
+                    "pluginId": "mailer@wework",
+                    "transport": "cli"
+                }]);
+                let cli_inv = scoped_inventory(&client, &cli_refs, None, async {
+                    Ok(json!({"marketplaces": []}))
+                })
+                .await
+                .unwrap();
+                assert_eq!(cli_inv, json!({"marketplaces": []}));
+
+                // MCP inventory must still be denied for an action-only CLI alias.
+                let mcp_refs = json!([{
+                    "providerId": "@example/action-only/sender",
+                    "alias": "mailer",
+                    "marketplaceId": "wework",
+                    "pluginId": "mailer@wework",
+                    "transport": "mcp"
+                }]);
+                let mcp_err = scoped_inventory(&client, &mcp_refs, None, async {
+                    Ok(json!({"marketplaces": []}))
+                })
+                .await
+                .unwrap_err();
+                assert_eq!(mcp_err.code, "connection_dependency_denied");
+
+                // CLI read operations must still be denied for an action-only alias (cliReadTools is null).
+                let decl = crate::runtime_work::connection_host::declared_dependency(
+                    "@example/action-only/sender",
+                    &json!({"marketplaceId": "wework", "pluginId": "mailer@wework"}),
+                    Some("mailer"),
+                )
+                .unwrap();
+                assert_eq!(decl["mcpRead"], false);
+                assert!(decl["cliReadTools"].is_null());
+                assert!(decl["cliActionTools"].is_object());
+                for op in ["callTool", "describe", "listAccounts"] {
+                    let cli_err = crate::runtime_work::connection_cli::request(
+                        json!({
+                            "providerId": "@example/action-only/sender",
+                            "dependencyAlias": "mailer",
+                            "source": {"marketplaceId": "wework", "pluginId": "mailer@wework"},
+                            "operation": op,
+                            "tool": "list",
+                            "arguments": {}
+                        }),
+                        decl["cliReadTools"].clone(),
+                        None,
+                    )
+                    .await
+                    .unwrap_err();
+                    assert_eq!(cli_err.code, "connection_tool_denied");
+                }
+                crate::runtime_work::connection_host::clear_account_manifests();
+            });
     }
 }

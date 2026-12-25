@@ -77,13 +77,14 @@ pub(super) fn update_processing_configuration(
     if !state["observedSince"].is_i64() {
         state["observedSince"] = json!(Utc::now().timestamp_millis());
     }
+    super::stand_in_planning::configure(connection, user, &mut state, after)?;
     state["batchId"] = Value::Null;
     state["snapshot"] = Value::Null;
     state["routerSnapshot"] = Value::Null;
     state["error"] = Value::Null;
     state["nextCheckAt"] = json!((Utc::now() + chrono::Duration::minutes(5)).to_rfc3339());
     write(connection, STATE, &state)?;
-    for mut action in super::stand_in_processing_queries::pending_actions(connection, user)?
+    for mut action in super::stand_in_processing_queries::pending_actions(connection, user, false)?
         .into_iter()
         .filter(|action| matches!(action["status"].as_str(), Some("pending" | "sending")))
     {
@@ -146,17 +147,47 @@ impl LocalTaskStore {
         &self,
         user: i64,
         identity: Value,
-        mut event: Value,
+        event: Value,
     ) -> Result<Value, TaskRuntimeError> {
         let mut guard = self.connection()?;
         let mut connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let saved = Self::enqueue_event_on(&mut connection, user, identity, event)?;
+        connection.commit()?;
+        Ok(saved)
+    }
+
+    pub fn enqueue_stand_in_work_states(
+        &self,
+        user: i64,
+        changes: &[(String, Value, Value)],
+    ) -> Result<(), TaskRuntimeError> {
+        let mut guard = self.connection()?;
+        let mut connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (task, signature, role) in changes {
+            Self::enqueue_event_on(
+                &mut connection,
+                user,
+                json!(["work-state", task, signature]),
+                json!({"kind":"work_state","taskId":task,"state":signature,"roleIds":[role]}),
+            )?;
+        }
+        connection.commit()?;
+        Ok(())
+    }
+
+    fn enqueue_event_on(
+        connection: &mut rusqlite::Transaction<'_>,
+        user: i64,
+        identity: Value,
+        mut event: Value,
+    ) -> Result<Value, TaskRuntimeError> {
         if event["kind"] == "connection" {
             Self::validate_connection_message_version(&event["message"])?;
         }
         let canonical = Self::canonical_connection_event_identity(&event);
         let id = stand_in_record_key("stand-in-event", &json!([user, identity]));
         let binding = json!({"source":event["source"],"at":event["message"]["at"],"position":event["message"]["position"]});
-        if let Some(existing) = get_item_from(&connection, &id, EVENT)? {
+        if let Some(existing) = get_item_from(connection, &id, EVENT)? {
             let mut existing = existing.metadata;
             if existing["userId"] == user
                 && existing["status"] == "pending"
@@ -169,10 +200,9 @@ impl LocalTaskStore {
                 let bindings = existing["sourceBindings"].as_array_mut().unwrap();
                 if !bindings.contains(&binding) {
                     bindings.push(binding);
-                    write(&connection, EVENT, &existing)?;
+                    write(connection, EVENT, &existing)?;
                 }
             }
-            connection.commit()?;
             return Ok(existing);
         }
         if canonical.as_ref() == Some(&identity) {
@@ -182,7 +212,7 @@ impl LocalTaskStore {
         event["userId"] = json!(user);
         event["status"] = json!("pending");
         event["createdAt"] = json!(now());
-        write(&connection, EVENT, &event)?;
+        write(connection, EVENT, &event)?;
         if event["kind"] == "connection" {
             for role in event["roleIds"]
                 .as_array()
@@ -191,7 +221,7 @@ impl LocalTaskStore {
                 .filter_map(Value::as_str)
             {
                 super::stand_in_telemetry::connection_received(
-                    &mut connection,
+                    connection,
                     user,
                     role,
                     &event["source"],
@@ -199,7 +229,6 @@ impl LocalTaskStore {
                 );
             }
         }
-        connection.commit()?;
         Ok(event)
     }
 
@@ -208,8 +237,29 @@ impl LocalTaskStore {
     }
 
     pub fn save_stand_in_event(&self, user: i64, event: &Value) -> Result<(), TaskRuntimeError> {
-        let connection = self.connection()?;
-        let existing = get_item_from(&connection, event["id"].as_str().unwrap_or_default(), EVENT)?;
+        let mut connection = self.connection()?;
+        let id = event["id"].as_str().unwrap_or_default();
+        if event["kind"] == "assistant_planning" {
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let stored = get_item_from(&tx, id, EVENT)?
+                .filter(|row| row.metadata["userId"] == user && event["userId"] == user)
+                .ok_or(TaskRuntimeError::TaskNotFound)?
+                .metadata;
+            if stored["status"] != "pending" {
+                return if stored == *event && event["status"] == "handled" {
+                    Ok(())
+                } else {
+                    Err(TaskRuntimeError::VersionConflict)
+                };
+            }
+            if event["status"] == "handled" {
+                super::stand_in_planning::complete(&tx, user, event)?;
+            }
+            write(&tx, EVENT, event)?;
+            tx.commit()?;
+            return Ok(());
+        }
+        let existing = get_item_from(&connection, id, EVENT)?;
         if event["userId"] != user || !existing.is_some_and(|row| row.metadata["userId"] == user) {
             return Err(TaskRuntimeError::TaskNotFound);
         }
@@ -374,7 +424,7 @@ impl LocalTaskStore {
             return Ok(existing.metadata);
         }
         if kind == "continue_work"
-            && super::stand_in_processing_queries::pending_actions(&connection, user)?
+            && super::stand_in_processing_queries::pending_actions(&connection, user, false)?
                 .iter()
                 .any(|action| {
                     matches!(action["status"].as_str(), Some("pending" | "sending"))
