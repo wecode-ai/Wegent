@@ -28,9 +28,7 @@ interface BrowserStateTimeline {
 const stateTimelines = new WeakMap<BrowserStatesMap, BrowserStateTimeline>()
 const stateVersions = new WeakMap<BrowserStatesMap, number>()
 
-export interface TabSearchInput {
-  current: BrowserStatesMap
-}
+export type TabSearchInput = { current: BrowserStatesMap }
 
 interface SearchRevision {
   version: symbol
@@ -49,9 +47,8 @@ export function tabSearchVersion(states: BrowserStatesMap, mode: SearchMode, exc
     revision = { version: Symbol() }
     revisions.set(states, revision)
   }
-  return revision.except && revision.except.key === exclude
-    ? revision.except.version
-    : revision.version
+  const { except, version } = revision
+  return except && except.key === exclude ? except.version : version
 }
 
 function searchableTab(
@@ -77,16 +74,20 @@ function sameSearchInput(
   after: RightWorkspaceBrowserState | undefined,
   mode: SearchMode
 ) {
-  if (!before || !after) return before === after
   const eligible = mode === 'mention' ? mentionableTab : searchableTab
-  if (!eligible(before)) return !eligible(after)
-  return (
-    eligible(after) &&
-    before.url === after.url &&
-    (before.customTitle || before.title) === (after.customTitle || after.title) &&
-    (mode === 'switch' ||
-      (before.nativeLabel === after.nativeLabel && before.documentId === after.documentId))
+  const a = eligible(before) ? before : undefined
+  const b = eligible(after) ? after : undefined
+  if (a === b) return true
+  if (
+    a &&
+    b &&
+    a.url === b.url &&
+    (a.customTitle || a.title) === (b.customTitle || b.title) &&
+    (mode === 'switch' || (a.nativeLabel === b.nativeLabel && a.documentId === b.documentId))
   )
+    return true
+  // Do not reparse a long URL on unrelated updates.
+  return mode === 'mention' && !(a && isMentionUrl(a.url)) && !(b && isMentionUrl(b.url))
 }
 
 /** Register the keys collected during workspace restoration without a second pass over the tabs. */
@@ -139,9 +140,10 @@ export function recordBrowserStatesDelta<T extends BrowserStatesMap>(
     const subscribers = timeline.subscribers[mode]
     for (const key of keys) {
       if (!revision && !subscribers.size) break
-      if (sameSearchInput(prev[key as BrowserTabKey], next[key as BrowserTabKey], mode)) continue
       const present = timeline.keys.has(key)
-      if (revision) {
+      const changed = !sameSearchInput(prev[key as BrowserTabKey], next[key as BrowserTabKey], mode)
+      if (!changed && present) continue
+      if (changed && revision) {
         // Only the most recently changed tab can have changed alone since a prior snapshot.
         // Keep its previous version for menus that exclude it, while still indexing the change.
         const except: SearchRevision['except'] =
@@ -596,8 +598,12 @@ export class IncrementalTabIndex<K extends string, T> {
   }
 }
 
+function isMentionUrl(url: string) {
+  return /^https?:\/\//i.test(url) && URL.canParse(url)
+}
+
 function parseMentionUrl(url: string) {
-  if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) return null
+  if (!isMentionUrl(url)) return null
   const parsed = new URL(url)
   return {
     url,
@@ -784,8 +790,7 @@ class TimelineSyncedIndex {
   recordChange(key: string, present: boolean, version: number) {
     // A tab opened and closed between searches must not stay queued indefinitely.
     if (!present && !this.known.has(key)) {
-      this.pendingKeys.delete(key)
-      this.compactedBefore = version
+      if (this.pendingKeys.delete(key)) this.compactedBefore = version
     } else {
       this.pendingKeys.set(key, version)
       if (present) this.closedKeys.delete(key)
@@ -905,10 +910,13 @@ export function createBrowserMentionIndex(
     const previous = lastRefs.get(key)
     if (previous?.tab === tab && previous?.category === category) return
     const entry = buildMentionEntry(tab, category, previous?.address)
-    if (!entry) index.remove(key)
-    else index.upsert(key, entry.signature, entry.build)
-    if (tab === undefined) lastRefs.delete(key)
-    else lastRefs.set(key, { tab, category, address: entry?.address })
+    if (!entry || !tab) {
+      index.remove(key)
+      lastRefs.delete(key)
+      return
+    }
+    index.upsert(key, entry.signature, entry.build)
+    lastRefs.set(key, { tab, category, address: entry.address })
   }
 
   const sync = (states: BrowserStatesMap, category: string, batchSize?: number) =>
@@ -945,7 +953,7 @@ export function createBrowserSwitchTabIndex<T extends string>(
   limit = BROWSER_SWITCH_LIMIT,
   index: TabIndex<T, { id: T; title: string; url: string }> = new IncrementalTabIndex()
 ): BrowserSwitchTabIndex<T> {
-  const lastRefs = new Map<T, { tab: RightWorkspaceBrowserState; url?: string }>()
+  const lastRefs = new Map<T, { tab: RightWorkspaceBrowserState; url: string }>()
   const tracker = new TimelineSyncedIndex(lastRefs, 'switch')
 
   const syncKey = (rawKey: string, state: RightWorkspaceBrowserState | undefined) => {
@@ -955,8 +963,7 @@ export function createBrowserSwitchTabIndex<T extends string>(
     if (previous?.tab === state) return
     if (!searchableTab(state)) {
       index.remove(key)
-      if (state === undefined) lastRefs.delete(key)
-      else lastRefs.set(key, { tab: state })
+      lastRefs.delete(key)
       return
     }
     const url =

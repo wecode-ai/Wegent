@@ -829,6 +829,23 @@ test.each(['mention', 'switch'] as const)(
         stop()
         stop = current.subscribe(published)
       }
+      const background = 'browser:3'
+      const row = {
+        ...states[key]!,
+        label: background,
+        nativeLabel: background,
+        documentId: background + '@doc',
+      }
+      for (const url of [null, mode === 'mention' ? 'file:///example.html' : null]) {
+        const original = states
+        for (const title of ['Background', 'Renamed']) {
+          const next = { ...states, [background]: { ...row, title, url } }
+          states = recordBrowserStatesDelta(states, next, [background])
+          expect(bind(states).getSnapshot()('page')).toMatchObject([{ title: 'Page' }])
+        }
+        states = recordBrowserStatesDelta(states, { ...original }, [background])
+        expect(bind(states).getSnapshot()('page')).toMatchObject([{ title: 'Page' }])
+      }
       expect(batches).toHaveLength(1)
       if (mode === 'mention') {
         expect(pending.getSnapshot()('')).toMatchObject([{ title: 'Page' }])

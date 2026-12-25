@@ -5,7 +5,7 @@ type Shift = {
   movement: MarkerMovement
   scope: PinScope
 }
-type Position = { box: Shift; contents: Shift; matrix?: DOMMatrixReadOnly; slotRoot?: Element }
+type Position = { box: Shift; contents: Shift; matrix?: DOMMatrixReadOnly; slot?: HTMLSlotElement }
 export type Marker = Point & { button: HTMLButtonElement }
 
 // Scroll offsets are local CSS pixels. Compose the linear parts in CSS order,
@@ -316,19 +316,23 @@ export class MarkerScroll {
       const ancestor = parent ? this.coordinates(parent) : undefined
       const matrix = viewportMatrix(style, ancestor?.matrix)
       const inherited = ancestor?.contents ?? this.scroller(window)
-      const slotRoot = slot ? element : ancestor?.slotRoot
+      const nearestSlot = slot ?? ancestor?.slot
       const positioned = style.position === 'absolute' || style.position === 'fixed'
       const htmlBox = positioned && element instanceof HTMLElement
       const block = htmlBox ? element.offsetParent : null
       const container = block ? this.coordinates(block) : undefined
       let box = inherited
-      if (htmlBox && (!slotRoot || container?.slotRoot === slotRoot)) {
-        // Scrollers between an out-of-flow box and its containing block don't
-        // move it. Only absolute boxes follow the page when there is no block.
-        box =
-          style.position === 'absolute'
-            ? (container?.contents ?? this.scroller(window))
-            : this.position(element, container?.contents.scope ?? new PinScope())
+      const crossesSlot = nearestSlot && nearestSlot !== container?.slot
+      if (htmlBox && style.position === 'absolute') {
+        // Intervening scrollers do not move an absolute box. Even if a slot
+        // hides its containing block, both sides may share the same movement.
+        box = container?.contents ?? this.scroller(window)
+        if (crossesSlot) {
+          const projected = this.coordinates(nearestSlot).contents
+          if (projected !== box) box = this.position(element, projected.scope)
+        }
+      } else if (htmlBox && !crossesSlot) {
+        box = this.position(element, container?.contents.scope ?? new PinScope())
       } else if (positioned || style.position === 'sticky') {
         // Slots can hide the containing block across a shadow boundary.
         box = this.position(element, inherited.scope)
@@ -337,7 +341,7 @@ export class MarkerScroll {
         element !== document.scrollingElement &&
         /auto|scroll|hidden/.test(style.overflowX + style.overflowY)
       const contents = scrollable ? this.scroller(element, box, matrix) : box
-      position = { box, matrix, contents, slotRoot }
+      position = { box, matrix, contents, slot: nearestSlot }
       this.positions.set(element, position)
     }
     return position
