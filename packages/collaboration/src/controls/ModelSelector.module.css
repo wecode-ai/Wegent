@@ -168,26 +168,25 @@
   overflow-y: auto;
 }
 
-/* Labels share the option text edge (the option recipe's 10px inline padding). */
 .sectionLabel,
 .groupLabel,
 .subgroupLabel {
-  padding: 4px 10px;
+  padding: 4px 8px;
   color: rgb(var(--color-text-secondary));
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
 }
 
 .groupLabel {
   padding-top: 12px;
 }
 
-.groupLabel[data-first='true'] {
-  padding-top: 8px;
-}
-
 .subgroupLabel {
   padding-top: 8px;
-  padding-bottom: 2px;
-  color: rgb(var(--color-text-muted));
+  padding-left: 16px;
+  font-size: 12px;
+  line-height: 16px;
 }
 
 .fastModeToggle {

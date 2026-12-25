@@ -59,7 +59,7 @@ export const HandoffModelOptions = memo(function HandoffModelOptions(
   const length = Math.min(count - first, VISIBLE_ROWS + 2 * OVERSCAN)
   return (
     <div
-      className="overflow-y-auto px-2"
+      className="overflow-y-auto px-1"
       style={{ maxHeight: ROW_HEIGHT * VISIBLE_ROWS }}
       onScroll={event => setTopRow(Math.floor(event.currentTarget.scrollTop / ROW_HEIGHT))}
     >
@@ -74,7 +74,7 @@ export const HandoffModelOptions = memo(function HandoffModelOptions(
               type="button"
               variant="unstyled"
               aria-pressed={item.checked}
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm hover:bg-muted"
+              className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm hover:bg-muted"
               onClick={() => {
                 item.onSelect()
                 props.close()

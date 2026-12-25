@@ -468,7 +468,7 @@ export function ModelSelector({
           }}
           className={[
             controlOption,
-            'group/model-row shrink-0',
+            'shrink-0',
             modelDisabled
               ? 'cursor-not-allowed text-text-muted hover:bg-transparent focus-visible:bg-transparent'
               : 'text-text-primary hover:bg-muted focus-visible:bg-muted',
@@ -498,8 +498,7 @@ export function ModelSelector({
             )}
           </span>
           {reasoningVariantCount > 1 ? (
-            // Every row repeats this hint, so reveal it only for the row in focus.
-            <span className="shrink-0 text-xs tabular-nums text-text-secondary opacity-0 transition-opacity duration-150 group-hover/model-row:opacity-100 group-focus-visible/model-row:opacity-100 group-data-[checked]/model-row:opacity-100 motion-reduce:transition-none">
+            <span className="shrink-0 text-xs text-text-secondary">
               {t(
                 'workbench.model_reasoning_variant_count',
                 reasoningVariantCount + ' reasoning levels',
@@ -594,7 +593,6 @@ export function ModelSelector({
       isVisible={parallelActive ? isVisibleParallelModel : undefined}
       renderPresets={parallelActive || !onSelectModelOption ? undefined : renderPowerPresetOptions}
       renderOptions={renderDesktopModelOptions}
-      compactLabels={Boolean(renderMenu)}
     />
   )
 
@@ -897,9 +895,7 @@ export function ModelSelector({
                           : undefined
                       }
                     >
-                      {/* The agent switcher already titles a host-rendered menu. */}
-                      {(!renderMenu || parallelActive) && (
-                      <div className={cn(styles.sectionLabel, 'text-sm')}>
+                      <div className={styles.sectionLabel}>
                         {parallelActive
                           ? t(
                               'workbench.parallel_models',
@@ -935,7 +931,6 @@ export function ModelSelector({
                           </div>
                         )}
                       </div>
-                      )}
                       {parallelActive ? (
                         <div
                           role="group"

@@ -1,7 +1,6 @@
 import { useMemo, type ReactNode } from 'react'
 import type { UnifiedModel } from '@wegent/chat-core/models'
 import type { CollaborationTranslate } from '../i18n'
-import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { isCloudModel } from './model-selector-utils'
 import { isCodexOfficialModel, type groupModelsByFamily } from './model-ui'
 import { isStandaloneHarnessModel } from './useModelSelectorControls'
@@ -23,15 +22,12 @@ export function ModelSelectorDesktopSources({
   isVisible,
   renderOptions,
   renderPresets,
-  compactLabels = false,
 }: {
   translate: CollaborationTranslate
   familyGroups: ModelGroups
   isVisible?: (model: UnifiedModel) => boolean
   renderOptions: RenderOptions
   renderPresets?: RenderOptions
-  /** Show headings only when they distinguish more than one visible list. */
-  compactLabels?: boolean
 }) {
   const { local, cloud, native, custom } = useMemo(
     () => ({
@@ -70,26 +66,17 @@ export function ModelSelectorDesktopSources({
       label: t('workbench.model_source_custom', '自定义模型'),
       groups: custom,
     },
-  ].flatMap(source => {
-    const groups = isVisible ? filterGroups(source.groups, isVisible) : source.groups
-    return groups.length ? [{ ...source, groups }] : []
-  })
-  const showSourceLabel = !compactLabels || sources.length > 1
-  return sources.map(({ id, label, groups }, index) => {
-    const showGroupLabel = id !== 'local-chatgpt' && (!compactLabels || groups.length > 1)
+  ]
+  return sources.map(({ id, label, groups }) => {
+    const visibleGroups = isVisible ? filterGroups(groups, isVisible) : groups
+    if (!visibleGroups.length) return null
     return (
       <div key={id} data-testid={`model-source-${id}`}>
-        {showSourceLabel && (
-          <div className={cn(styles.groupLabel, 'text-xs font-medium')} data-first={index === 0}>
-            {label}
-          </div>
-        )}
-        {renderPresets?.(groups.flatMap(group => group.models))}
-        {groups.map(({ config, models }) => (
+        <div className={styles.groupLabel}>{label}</div>
+        {renderPresets?.(visibleGroups.flatMap(group => group.models))}
+        {visibleGroups.map(({ config, models }) => (
           <div key={config.id} data-testid={`model-group-${config.id}`}>
-            {showGroupLabel && (
-              <div className={cn(styles.subgroupLabel, 'text-xs')}>{config.label}</div>
-            )}
+            {id !== 'local-chatgpt' && <div className={styles.subgroupLabel}>{config.label}</div>}
             {renderOptions(models)}
           </div>
         ))}
