@@ -57,6 +57,11 @@ describe('composer plugin assets', () => {
         })
       )
       .mockRejectedValueOnce(
+        Object.assign(new Error('too large'), {
+          code: 'runtime_rpc_response_too_large',
+        })
+      )
+      .mockRejectedValueOnce(
         Object.assign(new Error('unsupported'), { code: 'unsupported_method' })
       )
       .mockRejectedValueOnce(
@@ -74,6 +79,7 @@ describe('composer plugin assets', () => {
     expect(read).not.toHaveBeenCalled()
 
     await expect(resolve('/plugins/pdf/missing.png')).resolves.toBe('')
+    await expect(resolve('/plugins/pdf/oversized.png')).resolves.toBe('')
     await expect(resolve('/plugins/legacy/icon.svg')).resolves.toBe(
       'data:image/svg+xml;base64,PHN2Zy8+'
     )

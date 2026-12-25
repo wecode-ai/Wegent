@@ -52,7 +52,8 @@ export function createComposerPluginAssetReader(
           image => `data:${image.mimeType};base64,${image.bytesBase64}`,
           (error: unknown) => {
             const code = rpcErrorCode(error)
-            if (code === 'plugin_image_read_failed') return ''
+            if (code === 'plugin_image_read_failed' || code === 'runtime_rpc_response_too_large')
+              return ''
             if (code === 'unsupported_method') return readViaWorkspaceFile()
             throw error
           }
