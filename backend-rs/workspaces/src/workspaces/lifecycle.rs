@@ -148,7 +148,7 @@ async fn mutate(
 }
 
 async fn ensure_empty(tx: &mut impl MysqlTransaction, id: i64) -> Result<(), Error> {
-    let active:Option<i64>=tx.fetch_optional("SELECT 1 FROM resource_members m JOIN loop_items p ON p.id=CAST(m.resource_id AS CHAR)
+    let active:Option<i64>=tx.fetch_optional("SELECT 1 FROM resource_members m JOIN loop_items p ON p.id=CAST(m.resource_id AS CHAR CHARACTER SET ascii)
         WHERE m.resource_type='CloudProject' AND m.entity_type='workspace' AND m.entity_id=? AND m.status='approved'
         AND p.resource_type='project' AND p.status='active' LIMIT 1 FOR UPDATE",(id.to_string(),)).await.map_err(internal_error)?;
     if active.is_some() {

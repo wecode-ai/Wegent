@@ -97,6 +97,10 @@ impl ItemReadAccess {
         self.can_edit
     }
 
+    pub fn can_comment(&self) -> bool {
+        self.can_edit
+    }
+
     pub fn can_execute(&self) -> bool {
         self.can_edit && !self.invited_only
     }

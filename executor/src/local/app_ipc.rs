@@ -2874,12 +2874,15 @@ async fn handle_task_runtime_request(
             .map_err(task_runtime_error),
         "todos.list" => {
             let project_id = required_task_string(&params, "project_id")?;
-            serialize_task_value(
-                runtime
-                    .list_tasks(project_id)
-                    .await
-                    .map_err(task_runtime_error)?,
-            )
+            let tasks = runtime
+                .list_tasks(project_id)
+                .await
+                .map_err(task_runtime_error)?;
+            tasks
+                .iter()
+                .map(serialize_todo)
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::Array)
         }
         "todos.get" => {
             let project_id = required_task_string(&params, "project_id")?;
@@ -2888,7 +2891,7 @@ async fn handle_task_runtime_request(
                 .get_task(project_id, task_id)
                 .await
                 .map_err(task_runtime_error)?;
-            let mut value = serialize_task_value(&task)?;
+            let mut value = serialize_todo(&task)?;
             if let Some(agent) = params.get("comment_agent_id").and_then(Value::as_str) {
                 value["comment_model"] = runtime
                     .comment_model(&task, agent)
@@ -3741,6 +3744,24 @@ fn required_task_i64(params: &Value, key: &str) -> Result<i64, AppIpcError> {
         .get(key)
         .and_then(Value::as_i64)
         .ok_or_else(|| AppIpcError::new("bad_request", format!("{key} is required")))
+}
+
+// Local storage keeps tags in metadata. The Issue API also exposes them
+// on the record so list and detail consumers see the same labels.
+fn serialize_todo(task: &crate::task_runtime::LoopItem) -> Result<Value, AppIpcError> {
+    #[derive(serde::Serialize)]
+    struct Todo<'a> {
+        #[serde(flatten)]
+        task: &'a crate::task_runtime::LoopItem,
+        tags: &'a [Value],
+    }
+    serialize_task_value(Todo {
+        task,
+        tags: task.metadata["tags"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default(),
+    })
 }
 
 fn serialize_task_value(value: impl serde::Serialize) -> Result<Value, AppIpcError> {

@@ -3,7 +3,7 @@
 
 use super::{FastApiError, FlexibleUser, ProjectState, internal_error, require_loop_item_access};
 use crate::{auth::SessionUser, delivery_storage};
-use brz_http_server::{Binary, HttpResponse};
+use brz_http_server::HttpResponse;
 use brz_mysql::{FromMysqlRow, Mysql};
 
 #[derive(FromMysqlRow)]
@@ -45,7 +45,7 @@ async fn read_delivery_asset(
     #[inject(state)] state: &ProjectState,
     asset_id: &str,
     #[auth] user: SessionUser,
-) -> Result<HttpResponse<Binary>, FastApiError> {
+) -> Result<HttpResponse<delivery_storage::DownloadStream>, FastApiError> {
     let asset = delivered_asset(&state.mysql, asset_id, user.id).await?;
     delivery_storage::inline_content(
         &state.attachment_http,

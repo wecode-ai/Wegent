@@ -172,7 +172,7 @@ async fn load(
             serde_json::from_value(value).map_err(|_| FastApiError::internal())?;
         let item = issue_response_with_on(
             &mut &mut *tx,
-            &project,
+            project,
             role,
             actor,
             &issue,

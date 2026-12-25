@@ -237,8 +237,13 @@ pub(super) async fn authorize_http(
     .await
     .map_err(|_| denied())?;
     let runtime = cmd.runtime.as_ref().ok_or_else(denied)?;
-    let verified=runtime==&row.runtime_task_id || tx.fetch_optional::<_,_,(i32,)>("SELECT 1 FROM project_chat_messages WHERE project_id=? AND task_id=? AND agent_id=? AND runtime_task_id=? AND metadata->>'$.dispatch_id'=? AND metadata->>'$.activity_type'='manager_execution' AND status IN ('pending','streaming') LIMIT 1 FOR UPDATE",(issue.cloud_project_id.as_str(),issue.id.as_str(),agent.as_str(),runtime.as_str(),dispatch.as_str())).await.map_err(internal)?.is_some();
-    if !verified || runtime.is_empty() {
+    // The dispatch holds the parent task. The executor runs its first
+    // manager turn in the child conversation bound at claim time.
+    if row.runtime_task_id.is_empty() || runtime.is_empty() {
+        return Err(denied());
+    }
+    let verified=runtime==&row.conversation_id() || tx.fetch_optional::<_,_,(i32,)>("SELECT 1 FROM project_chat_messages WHERE project_id=? AND task_id=? AND agent_id=? AND runtime_task_id=? AND metadata->>'$.dispatch_id'=? AND metadata->>'$.activity_type'='manager_execution' AND status IN ('pending','streaming') LIMIT 1 FOR UPDATE",(issue.cloud_project_id.as_str(),issue.id.as_str(),agent.as_str(),runtime.as_str(),dispatch.as_str())).await.map_err(internal)?.is_some();
+    if !verified {
         return Err(denied());
     }
     let member = store::get_on(&mut &mut *tx, "chat_agent", agent)

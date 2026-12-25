@@ -243,6 +243,15 @@ struct Source {
     backend_task_id: Option<i64>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SourceAddress<'a> {
+    #[serde(alias = "device_id")]
+    device_id: &'a str,
+    #[serde(alias = "task_id")]
+    task_id: &'a str,
+}
+
 async fn source(
     tx: &mut impl MysqlTransaction,
     board: &Board<'_>,
@@ -253,8 +262,10 @@ async fn source(
     if task.is_null() {
         return Ok(None);
     }
-    let device = arg(task, "device_id");
-    let id = arg(task, "task_id");
+    let SourceAddress {
+        device_id: device,
+        task_id: id,
+    } = serde::Deserialize::deserialize(task).map_err(|_| invalid("Invalid source task"))?;
     if device.is_empty() || id.is_empty() {
         return Err(invalid("Invalid source task"));
     }
@@ -369,22 +380,26 @@ async fn finalize_delivery(
     if !args.is_object() {
         return Err(invalid("Invalid delivery"));
     }
-    let mut written = Vec::new();
+    let mut staged = board
+        .stage_manifest(delivery_id, &args)
+        .await
+        .map_err(|err| match err {
+            StageError::Invalid(msg) => invalid(msg),
+            StageError::Write(err) => failure(err),
+        })?;
     let result=transaction_outcome::run(&state.mysql,async |tx|{
         let issue=board.lock_issue(tx,true).await?;
         let row=board.locked_draft(tx,delivery_id).await?;
-        let assets:Vec<Asset>=tx.fetch_all(format!("{ASSETS} AND delivery_id=? ORDER BY relative_path"),(delivery_id,)).await.map_err(failure)?;
-        let results=snapshots::fulfillments(&args,&assets).map_err(invalid)?;
-        if let Some(id)=row.source_task_binding_id.as_deref().filter(|v|!v.is_empty() && *v!="0"){
-            let binding:Binding=tx.fetch_optional(format!("SELECT id,device_id,task_id,metadata FROM loop_items WHERE {LIVE} AND id=? FOR UPDATE"),(board.item,id)).await.map_err(failure)?.ok_or_else(unlinked)?;
-            board.bind_changes(tx,&binding,&results).await.map_err(failure)?;
-        }
-        let view=board.finalize(tx,row,&issue,&assets,results,&mut written).await.map_err(failure)?;
+        let assets:Vec<Asset>=tx.fetch_all(format!("{ASSETS} AND delivery_id=? ORDER BY relative_path,id FOR UPDATE"),(delivery_id,)).await.map_err(failure)?;
+        let binding=if let Some(id)=row.source_task_binding_id.as_deref().filter(|v|!v.is_empty() && *v!="0"){
+            Some(tx.fetch_optional(format!("SELECT id,device_id,task_id,metadata FROM loop_items WHERE {LIVE} AND id=? FOR UPDATE"),(board.item,id)).await.map_err(failure)?.ok_or_else(unlinked)?)
+        } else {None};
+        let view=board.finalize(tx,row,&issue,&assets,binding.as_ref(),&mut staged).await.map_err(failure)?;
         let recipients=change_recipients_for_item_on(&mut &mut *tx,board.item,board.project.to_owned(),issue.version+1,i64::from(issue.created_by_user_id.unwrap_or_default()),i64::from(user.id)).await.map_err(failure)?;
         Ok(Completion::Commit((view,recipients)))
     },HttpError::internal_detail).await;
     if result.is_err() {
-        cleanup(state, &written).await
+        staged.cleanup(state).await;
     }
     let (view, recipients) = result?;
     queue_item_changes(
@@ -467,4 +482,13 @@ async fn bind_change_request(
         "headBranch":value["head_branch"],"baseBranch":value["base_branch"],"headCommit":value["head_commit"],
         "instanceUrl":value["instance_url"],"repository":value["repository"],"boundAt":value["bound_at"],"lastConfirmedAt":value["last_confirmed_at"]}),
     )
+}
+
+#[test]
+fn delivery_source_decodes_executor_addresses_and_rejects_ambiguous_ids() {
+    let input = json!({"deviceId":"dev", "taskId":"task"});
+    let address: SourceAddress<'_> = serde::Deserialize::deserialize(&input).unwrap();
+    assert_eq!((address.device_id, address.task_id), ("dev", "task"));
+    let invalid = json!({"deviceId":"dev","device_id":"other","taskId":"task"});
+    assert!(<SourceAddress<'_> as serde::Deserialize>::deserialize(&invalid).is_err());
 }

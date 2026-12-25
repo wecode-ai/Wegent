@@ -11,6 +11,8 @@ use sha2::{Digest, Sha256};
 use wegent_project_coordination::project_store::new_uuid;
 mod changes;
 mod http_routes;
+mod manifest;
+use manifest::{StageError, StagedManifest};
 mod snapshots;
 
 pub(super) struct Board<'a> {
@@ -51,7 +53,7 @@ struct Delivery {
     markdown_object_key: String,
     chat_object_key: Option<String>,
 }
-#[derive(FromMysqlRow, serde::Serialize)]
+#[derive(FromMysqlRow, serde::Serialize, PartialEq)]
 struct Asset {
     #[serde(skip)]
     delivery_id: String,
@@ -76,6 +78,15 @@ const BINDING: &str = "SELECT id,device_id,task_id,metadata FROM loop_items WHER
 fn denied(reason: &str) -> MysqlError {
     MysqlError::InvalidQuery {
         reason: format!("delivery: {reason}"),
+    }
+}
+fn write_error(error: MysqlError) -> ToolResult<Value> {
+    match error {
+        MysqlError::InvalidQuery { reason } => reason
+            .strip_prefix("delivery: ")
+            .map(|message| json!({"error":message}))
+            .ok_or("Delivery write failed"),
+        e => Err(unavailable(e)),
     }
 }
 fn date(value: NaiveDateTime) -> String {
@@ -275,6 +286,15 @@ impl Board<'_> {
                 return Err(STORE);
             }
         }
+        let mut manifest = if name == "finalize_delivery" {
+            match self.stage_manifest(id, args).await {
+                Ok(staged) => Some(staged),
+                Err(StageError::Invalid(message)) => return write_error(denied(message)),
+                Err(StageError::Write(e)) => return write_error(e),
+            }
+        } else {
+            None
+        };
         let result = self.state.mysql.with_transaction(async |tx| {
             let issue: Issue = tx.fetch_optional(
                 "SELECT version,status,created_by_user_id,metadata FROM loop_items
@@ -288,7 +308,8 @@ impl Board<'_> {
                 return Ok((view,None))
             }
             let draft=self.draft(tx,id,&binding).await?;
-            let assets:Vec<Asset>=tx.fetch_all(format!("{ASSETS} AND delivery_id=? ORDER BY relative_path"),(id,)).await?;
+            let lock = if manifest.is_some() { " FOR UPDATE" } else { "" };
+            let assets:Vec<Asset>=tx.fetch_all(format!("{ASSETS} AND delivery_id=? ORDER BY relative_path,id{lock}"),(id,)).await?;
             match name{
                 "discard_delivery_draft"=>{
                     if draft.created_by_user_id!=self.user{return Err(denied("Only the creator can discard a draft"))}
@@ -301,9 +322,8 @@ impl Board<'_> {
                 }
                 "upload_delivery_asset"=>Ok((self.upload(tx,&draft,&assets,args,&mut written).await?,None)),
                 _=>{
-                    let results=snapshots::fulfillments(args,&assets).map_err(denied)?;
-                    self.bind_changes(tx,&binding,&results).await?;
-                    let view=self.finalize(tx,draft,&issue,&assets,results,&mut written).await?;
+                    let staged = manifest.as_mut().ok_or_else(|| denied(MISMATCH))?;
+                    let view=self.finalize(tx,draft,&issue,&assets,Some(&binding),staged).await?;
                     let recipients = change_recipients_for_item_on(
                     &mut &mut *tx,
                     self.item,
@@ -316,6 +336,11 @@ impl Board<'_> {
                 }
             }
         }).await;
+        if result.is_err()
+            && let Some(staged) = manifest
+        {
+            staged.cleanup(self.state).await;
+        }
         let cleanup = if result.is_err() { &written } else { &removed };
         delivery_update::cleanup(
             self.state,
@@ -324,13 +349,7 @@ impl Board<'_> {
         .await;
         let (view, changes) = match result {
             Ok(v) => v,
-            Err(MysqlError::InvalidQuery { reason }) => {
-                return reason
-                    .strip_prefix("delivery: ")
-                    .map(|message| json!({"error":message}))
-                    .ok_or("Delivery write failed");
-            }
-            Err(e) => return Err(unavailable(e)),
+            Err(e) => return write_error(e),
         };
         if let Some((recipients, wake)) = changes {
             queue_item_changes(
@@ -578,15 +597,16 @@ impl Board<'_> {
         row: Delivery,
         issue: &Issue,
         assets: &[Asset],
-        results: Vec<Value>,
-        written: &mut Vec<String>,
+        binding: Option<&Binding>,
+        manifest: &mut StagedManifest,
     ) -> MysqlResult<Value> {
-        let manifest = json!({"version":2,"deliveryId":row.id,"cloudProjectId":self.project,"loopItemId":self.item,"sourceTask":metadata(&row.source_task_snapshot),"markdown":"markdown.md","chat":row.chat().map(|_|"chat.json"),"files":assets.iter().map(|a|json!({"path":a.relative_path,"name":a.display_name,"size":a.size_bytes,"sha256":a.sha256,"contentType":a.content_type})).collect::<Vec<_>>(),"fulfillments":results});
-        let key = format!("{}/manifest.json", self.prefix(&row.id));
-        self.put(written, key.clone(), manifest.to_string().as_bytes())
-            .await?;
+        manifest.verify(&row, assets)?;
+        if let Some(binding) = binding {
+            self.bind_changes(tx, binding, &manifest.results).await?;
+        }
+        let key = manifest.key.as_str();
         let mut meta = metadata(&row.metadata);
-        meta["fulfillments"] = Value::Array(results);
+        meta["fulfillments"] = Value::Array(std::mem::take(&mut manifest.results));
         if arg(&meta, "delivery_correlation_id").is_empty() {
             meta["delivery_correlation_id"] = json!(new_uuid())
         }

@@ -9,7 +9,7 @@ use super::{
     invalid_path, normalize_cloud_path, parse_file_id, parse_project_id, role_for_priority,
 };
 use crate::{auth::SessionUser, cloud_projects::project_permission_statement, project_store};
-use brz_http_server::{Binary, HttpResponse, Multipart, Response, Upload};
+use brz_http_server::{HttpResponse, Multipart, Response, Upload};
 use brz_mysql::{FromMysqlRow, Mysql, MysqlTransaction, RequestMysql};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -58,7 +58,7 @@ async fn content(
     http: &brz_http::RequestHttp<'_>,
     id: &str,
     user: i32,
-) -> ApiResult<HttpResponse<Binary>> {
+) -> ApiResult<HttpResponse<delivery_storage::DownloadStream>> {
     let row:Stored=mysql.fetch_optional("SELECT cloud_project_id,name,kind,object_key,content_type FROM loop_items WHERE id=? AND resource_type='file'",(parse_file_id(id)?.to_string(),)).await.map_err(internal_error)?.ok_or_else(cloud_file_not_found)?;
     let project =
         super::project_number(Some(&row.cloud_project_id)).ok_or_else(cloud_project_not_found)?;
@@ -76,16 +76,21 @@ async fn content(
     delivery_storage::inline_content(http, &key, &row.name, row.content_type.as_deref()).await
 }
 
-async fn writer(tx: &mut impl MysqlTransaction, project: i64, user: i32) -> ApiResult<String> {
-    let row:Option<(Option<String>,)>=tx.fetch_optional("SELECT storage_prefix FROM loop_items WHERE id=? AND resource_type='project' FOR UPDATE",(project.to_string(),)).await.map_err(internal_error)?;
-    let (prefix,) = row.ok_or_else(cloud_project_not_found)?;
+async fn writer(tx: &mut impl MysqlTransaction, project: i64, user: i32) -> ApiResult<()> {
+    let row: Option<(i64,)> = tx
+        .fetch_optional(
+            "SELECT 1 FROM loop_items WHERE id=? AND resource_type='project' FOR UPDATE",
+            (project.to_string(),),
+        )
+        .await
+        .map_err(internal_error)?;
+    row.ok_or_else(cloud_project_not_found)?;
     check(
         tx.fetch_optional(project_permission_statement(user, project), ())
             .await
             .map_err(internal_error)?,
         "Developer",
-    )?;
-    Ok(prefix.unwrap_or_default())
+    )
 }
 
 async fn response(tx: &mut impl MysqlTransaction, id: &str) -> ApiResult<CloudFileResponse> {
@@ -167,7 +172,8 @@ async fn create(
 ) -> ApiResult<Response> {
     let project = parse_project_id(project)?;
     validate_lengths(&input.path)?;
-    let mut values = json!({"cloud_project_id":project.to_string(),"name":input.path.rsplit('/').next(),"path":input.path,
+    let id = project_store::id();
+    let mut values = json!({"id":id,"cloud_project_id":project.to_string(),"name":input.path.rsplit('/').next(),"path":input.path,
             "kind":"folder","description":input.description,"created_by_user_id":user,"updated_by_user_id":user});
     let mut staged = None;
     if let Some(upload) = input.upload {
@@ -208,10 +214,7 @@ async fn create(
         delivery_storage::write_attachment(http, &key, &upload.bytes, mime)
             .await
             .map_err(|_| storage_error())?;
-        staged = Some(tree::Object {
-            path: input.path.clone(),
-            key,
-        });
+        staged = Some(tree::Object { id, key });
     }
     let outcome=transaction_outcome::run(
         mysql,
@@ -277,7 +280,7 @@ async fn read_file(
     #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
     file_id: &str,
     #[auth] user: SessionUser,
-) -> ApiResult<HttpResponse<Binary>> {
+) -> ApiResult<HttpResponse<delivery_storage::DownloadStream>> {
     content(&mysql, &http, file_id, user.id).await
 }
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/folders",group = project_coordination)]
@@ -339,7 +342,7 @@ async fn read_file_alias(
     #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
     file_id: &str,
     #[auth] user: SessionUser,
-) -> ApiResult<HttpResponse<Binary>> {
+) -> ApiResult<HttpResponse<delivery_storage::DownloadStream>> {
     content(&mysql, &http, file_id, user.id).await
 }
 #[brz_http_server::post("/api/v1/projects/:project_id/folders",group = project_coordination)]

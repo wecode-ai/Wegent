@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use wegent_backend_persistence::transaction_outcome::{self, Completion};
 use wegent_identity::flexible_auth::FlexibleUser;
 use wegent_project_coordination::loop_item_executions::{
-    recheck_workspace_scope, workspace_project_ids,
+    recheck_workspace_device, workspace_project_ids,
 };
 use wegent_python_compat::json_compat::python_truthy;
 
@@ -135,12 +135,14 @@ async fn revoke(
         let active=if remove{"AND is_active=1"}else{""};
         let sql=format!("SELECT user_id,name,json FROM kinds WHERE id=? AND kind='Device' AND namespace='default' {active} FOR UPDATE");
         let target:Target=tx.fetch_optional(sql,(device,)).await.map_err(internal_error)?.ok_or_else(||FastApiError::not_found(msg))?;
+        let device_owner = target.user_id;
         let owned=&target.json.0["spec"]["workspaceOwnerId"];
+        let aliases = device_aliases(tx,device,device_owner).await?;
         if remove{
             let grant:Option<(i64,Option<i32>)>=tx.fetch_optional("SELECT id,invited_by_user_id FROM resource_members WHERE resource_type='Device' AND resource_id=? AND entity_type='workspace' AND entity_id=? AND status='approved' FOR UPDATE",(device,workspace.to_string())).await.map_err(internal_error)?;
             let (id,inviter)=grant.ok_or_else(||FastApiError::not_found(msg))?;
             if inviter!=Some(actor)||python_truthy(owned){check_locked_role(tx,workspace,owner,actor,"Maintainer").await?;}
-            legacy(tx,workspace,device,target.user_id).await?;
+            legacy(tx,workspace,device,device_owner,&aliases).await?;
             tx.execute("DELETE FROM resource_members WHERE id=?",(id,)).await.map_err(internal_error)?;
         }
         let runner=if !remove||python_truthy(owned){
@@ -148,7 +150,7 @@ async fn revoke(
             tx.execute("UPDATE kinds SET json=JSON_REMOVE(json,'$.spec.runnerCredentialHash'),is_active=0,updated_at=NOW() WHERE id=?",(device,)).await.map_err(internal_error)?;
             Some(target)
         }else{None};
-        let pending=recheck_workspace_scope(tx,&state.project,workspace,actor,None).await.map_err(internal_error)?;
+        let pending=recheck_workspace_device(tx,&state.project,workspace,actor,device_owner,&aliases).await.map_err(internal_error)?;
         Ok(Completion::Commit((runner,pending)))
     },FastApiError::internal).await?;
     let published = pending.publish(&state.project).await;
@@ -163,13 +165,11 @@ async fn revoke(
     Ok(Response::empty(StatusCode::NO_CONTENT))
 }
 
-async fn legacy(
+async fn device_aliases(
     tx: &mut impl MysqlTransaction,
-    workspace: i64,
     device: i64,
     owner: i32,
-) -> Result<(), FastApiError> {
-    use wegent_backend_persistence::sql_support::quote_sql_literal as quote;
+) -> Result<Vec<String>, FastApiError> {
     use wegent_device_identity::{
         DeviceKindRow, KINDS_DEVICE_QUERY, device_identity_ids, resolve_device_alias,
     };
@@ -178,18 +178,31 @@ async fn legacy(
         .await
         .map_err(internal_error)?;
     let Some(row) = devices.iter().find(|row| row.id == device) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
-    let aliases = device_identity_ids(row)
+    Ok(device_identity_ids(row)
         .into_iter()
         .filter(|id| resolve_device_alias(&devices, id).is_some_and(|r| r.id == device))
-        .map(|id| quote(&id))
-        .collect::<Vec<_>>();
+        .collect())
+}
+
+async fn legacy(
+    tx: &mut impl MysqlTransaction,
+    workspace: i64,
+    device: i64,
+    owner: i32,
+    aliases: &[String],
+) -> Result<(), FastApiError> {
+    use wegent_backend_persistence::sql_support::quote_sql_literal as quote;
     if aliases.is_empty() {
         return Ok(());
     }
     let projects = workspace_project_ids(workspace);
-    let aliases = aliases.join(",");
+    let aliases = aliases
+        .iter()
+        .map(|id| quote(id))
+        .collect::<Vec<_>>()
+        .join(",");
     let sql=format!("UPDATE loop_items p JOIN (SELECT DISTINCT a.cloud_project_id AS id FROM loop_items a
       WHERE a.resource_type='chat_agent' AND a.status='active' AND a.created_by_user_id={owner}
       AND a.device_id IN ({aliases}) AND (a.deleted_at IS NULL OR a.deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))

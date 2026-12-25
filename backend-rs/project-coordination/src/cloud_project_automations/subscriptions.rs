@@ -71,10 +71,10 @@ impl Hook {
             .iter()
             .find(|d| d.source_type == source)
             .unwrap_or_else(|| catalog::SOURCES.last().unwrap());
-        let mode = match text(&meta["collection_mode"]).map(str::trim) {
-            Some(m @ ("poll" | "internal" | "hybrid")) => m,
-            _ => "webhook",
-        };
+        let mode = text(&meta["collection_mode"])
+            .map(str::trim)
+            .filter(|mode| matches!(*mode, "poll" | "internal" | "hybrid"))
+            .unwrap_or("webhook");
         let r = &meta["resource"];
         let url = self
             .public_id

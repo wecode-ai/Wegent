@@ -27,6 +27,10 @@ enum Change<'a> {
 }
 
 #[brz_http_server::patch("/api/v1/cloud-projects/:project_id/incoming-hooks/:hook_id",group = project_coordination)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The route macro extracts each path parameter and header separately"
+)]
 async fn patch(
     #[inject(state)] state: &ProjectState,
     #[inject(mysql)] mysql: RequestMysql<'_>,

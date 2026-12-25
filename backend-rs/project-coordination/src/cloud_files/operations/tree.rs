@@ -114,17 +114,11 @@ async fn entries(
 }
 
 pub(super) struct Object {
-    pub path: String,
+    pub id: String,
     pub key: String,
 }
-#[derive(Default)]
-struct Effects {
-    old: Vec<Object>,
-    new: Vec<Object>,
-}
-
-// Object keys are unique to the write. Check references after an ambiguous
-// commit before deleting any staged object, including case-only moves.
+// A committed upload can move before cleanup observes the write. Only the
+// immutable file ID and object key identify that upload across renames.
 pub(super) async fn cleanup(
     mysql: &RequestMysql<'_>,
     http: &brz_http::RequestHttp<'_>,
@@ -133,13 +127,13 @@ pub(super) async fn cleanup(
 ) -> ApiResult<()> {
     let mut failed = false;
     for batch in objects.chunks(128) {
-        let paths = batch
+        let ids = batch
             .iter()
-            .map(|o| quote(&o.path))
+            .map(|o| quote(&o.id))
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!(
-            "SELECT object_key FROM loop_items WHERE cloud_project_id=? AND resource_type='file' AND path IN ({paths}) AND object_key IS NOT NULL"
+            "SELECT object_key FROM loop_items WHERE cloud_project_id=? AND resource_type='file' AND id IN ({ids}) AND object_key IS NOT NULL FOR UPDATE"
         );
         let live: Vec<(String,)> = mysql
             .fetch_all(sql, (project,))
@@ -161,61 +155,27 @@ pub(super) async fn cleanup(
     Ok(())
 }
 
-async fn copy_batch(
-    http: &brz_http::RequestHttp<'_>,
-    batch: &[(&Entry, String, Option<String>)],
-    effects: &mut Effects,
-) -> ApiResult<()> {
-    let mut calls = Vec::new();
-    for (entry, path, key) in batch {
-        if let (Some(source), Some(key)) = (&entry.object_key, key) {
-            effects.new.push(Object {
-                path: path.clone(),
-                key: key.clone(),
-            });
-            calls.push(delivery_storage::copy_object(http, source, key));
-        }
-    }
-    let mut requests = stream::iter(calls).buffer_unordered(4);
-    let mut failed = false;
-    while let Some(result) = requests.next().await {
-        failed |= result.is_err();
-    }
-    if failed {
-        return Err(storage_error());
-    }
-    Ok(())
-}
-
+// Paths belong to the project tree. Moving an entry never changes its blob.
 async fn relocate(
     tx: &mut impl MysqlTransaction,
-    http: &brz_http::RequestHttp<'_>,
     project: &str,
-    prefix: &str,
     rows: &[Entry],
     target: &str,
     actor: i32,
-    effects: &mut Effects,
 ) -> ApiResult<()> {
     let root = &rows[0];
     let moving: HashSet<_> = rows.iter().map(|r| r.id.as_str()).collect();
-    let prefix = format!("{prefix}/{}", crate::project_store::new_uuid());
     for batch in rows.chunks(256) {
         let mut replacements = Vec::with_capacity(batch.len());
         for entry in batch {
             let suffix = entry.path.strip_prefix(&root.path).ok_or_else(conflict)?;
             let path = format!("{target}{suffix}");
             super::validate_lengths(&path)?;
-            let key = entry
-                .object_key
-                .as_deref()
-                .filter(|k| !k.is_empty())
-                .map(|_| format!("{prefix}/shared/{path}"));
-            replacements.push((entry, path, key));
+            replacements.push((entry, path));
         }
         let paths = replacements
             .iter()
-            .map(|(_, p, _)| quote(p))
+            .map(|(_, p)| quote(p))
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!(
@@ -228,27 +188,23 @@ async fn relocate(
         if collisions.iter().any(|(id,)| !moving.contains(id.as_str())) {
             return Err(conflict());
         }
-        copy_batch(http, &replacements, effects).await?;
         let batch = &replacements;
         let ids = batch
             .iter()
-            .map(|(r, _, _)| quote(&r.id))
+            .map(|(r, _)| quote(&r.id))
             .collect::<Vec<_>>()
             .join(",");
         let updates = batch
             .iter()
-            .map(|(r, p, _)| format!("WHEN {} THEN {}", quote(&r.id), quote(p)))
+            .map(|(r, p)| format!("WHEN {} THEN {}", quote(&r.id), quote(p)))
             .collect::<Vec<_>>()
             .join(" ");
         let sql = format!(
             "UPDATE loop_items SET path=CASE id {updates} END, name=SUBSTRING_INDEX(path,'/',-1),
-          object_key=IF(object_key IS NULL OR object_key='',object_key,CONCAT(?,'/shared/',path)),
           version=version+1,updated_by_user_id=?,updated_at=NOW()
           WHERE cloud_project_id=? AND resource_type='file' AND id IN ({ids})"
         );
-        tx.execute(sql, (prefix.as_str(), actor, project))
-            .await
-            .map_err(db_error)?;
+        tx.execute(sql, (actor, project)).await.map_err(db_error)?;
     }
     Ok(())
 }
@@ -270,39 +226,31 @@ pub(super) async fn change(
         .map_err(internal_error)?;
     let (project,) = row.ok_or_else(cloud_file_not_found)?;
     let number = project.parse().map_err(|_| cloud_project_not_found())?;
-    let mut effects = Effects::default();
-    let result=transaction_outcome::run(mysql,async |tx|{
-        let prefix=writer(tx,number,actor).await?;
-        let rows=entries(tx,&project,&id,&action).await?;
-        effects.old=rows.iter().filter_map(|r|r.object_key.as_ref().filter(|s|!s.is_empty()).map(|key|Object{path:r.path.clone(),key:key.clone()})).collect();
-        let body=match &action{
-            Action::Move{path,..}=>{
-                if prefix.is_empty() && rows.iter().any(|r|r.object_key.as_deref().is_some_and(|s|!s.is_empty())){return Err(storage_error())}
-                if !rows.is_empty(){relocate(tx,http,&project,&prefix,&rows,path,actor,&mut effects).await?;}
-                Some(response(tx,&id).await?)
+    let (body, stale) = transaction_outcome::run(mysql, async |tx| {
+        writer(tx, number, actor).await?;
+        let rows = entries(tx, &project, &id, &action).await?;
+        match &action {
+            Action::Move { path, .. } => {
+                if !rows.is_empty() {
+                    relocate(tx, &project, &rows, path, actor).await?;
+                }
+                Ok(Completion::Commit((Some(response(tx, &id).await?), Vec::new())))
             }
-            Action::Delete{..}=>{
+            Action::Delete { .. } => {
                 for batch in rows.chunks(256){
                     let ids=batch.iter().map(|r|quote(&r.id)).collect::<Vec<_>>().join(",");
                     tx.execute(format!("DELETE FROM loop_items WHERE cloud_project_id=? AND resource_type='file' AND id IN ({ids})"),(project.as_str(),)).await.map_err(internal_error)?;
                 }
-                None
+                let stale = rows.into_iter().filter_map(|entry| {
+                    let key = entry.object_key.filter(|s| !s.is_empty())?;
+                    Some(Object { id:entry.id, key })
+                }).collect();
+                Ok(Completion::Commit((None, stale)))
             }
-        };
-        Ok(Completion::Commit(body))
-    },FastApiError::internal).await;
-    let stale = if result.is_ok() {
-        &effects.old
-    } else {
-        &effects.new
-    };
-    if let Err(error) = cleanup(mysql, http, &project, stale).await {
-        tracing::error!("Cloud file object cleanup failed");
-        if result.is_ok() {
-            return Err(error);
         }
-    }
-    match result? {
+    }, FastApiError::internal).await?;
+    cleanup(mysql, http, &project, &stale).await?;
+    match body {
         None => Ok(Response::empty(StatusCode::NO_CONTENT)),
         Some(value) => Ok(Response::owned_bytes(
             StatusCode::OK,

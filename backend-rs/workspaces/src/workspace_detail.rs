@@ -175,7 +175,7 @@ async fn navigation_context(
         .mysql
         .fetch_optional(
             format!(
-                "SELECT k.name, NULLIF(k.json->>'$.metadata.publicId','null'),
+                "SELECT k.name, CAST(NULLIF(k.json->>'$.metadata.publicId','null') AS CHAR CHARACTER SET utf8mb4),
             (k.user_id=? OR EXISTS (SELECT 1 FROM resource_members WHERE resource_type='Workspace'
              AND resource_id=k.id AND entity_type='user' AND entity_id=? AND status='approved'
              AND `role` IN {VALID_WORKSPACE_MEMBER_ROLES}))

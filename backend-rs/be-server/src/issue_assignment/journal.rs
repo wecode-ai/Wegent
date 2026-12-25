@@ -314,6 +314,8 @@ pub(super) async fn refresh_index(
         (),
     )
     .await?;
+    // Markers have no target comment. Let LoopNodeSchema supply NULL on
+    // foreign-key schemas and the required sentinel on legacy schemas.
     let mut rows = vec![BTreeMap::from([
         (
             "id",
@@ -321,8 +323,7 @@ pub(super) async fn refresh_index(
         ),
         ("resource_type", "'assignment_index'".into()),
         ("parent_id", parent_id.clone()),
-        ("loop_item_id", "''".into()),
-        ("sort_order", "0".into()),
+        ("version", "2".into()),
     ])];
     for (position, event) in active_events(&comments).into_iter().enumerate() {
         rows.push(BTreeMap::from([
@@ -333,6 +334,7 @@ pub(super) async fn refresh_index(
             ("resource_type", "'assignment_index'".into()),
             ("parent_id", parent_id.clone()),
             ("loop_item_id", quote_sql_literal(&event.comment.id)),
+            ("version", "2".into()),
             ("sort_order", position.to_string()),
         ]));
     }

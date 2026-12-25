@@ -22,8 +22,8 @@ pub use wegent_backend_persistence::transaction_view::TransactionView;
 pub(crate) mod revocation;
 pub use revocation::{
     CancellationPublication, ExecutionCancellations, PendingCancellations, REVOCATION_NOTE_PREFIX,
-    SweepAuthority, cancel_archived, recheck_workspace_scope, refresh_cancellations,
-    revoke_workspace_work, sweep_revoked_work, workspace_project_ids,
+    SweepAuthority, cancel_archived, recheck_workspace_device, recheck_workspace_scope,
+    refresh_cancellations, revoke_workspace_work, sweep_revoked_work, workspace_project_ids,
 };
 pub(crate) use revocation::{recheck_updated_project, revoke_unauthorized_project_work};
 #[cfg(feature = "test-support")]

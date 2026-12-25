@@ -134,7 +134,7 @@ async fn validate(
         AND a.entity_id=? AND a.status='approved')) OR (x.kind='human' AND NOT EXISTS(SELECT 1 FROM users u
         WHERE u.id=CAST(x.ident AS UNSIGNED) AND x.ident REGEXP '^[0-9]+$' AND u.is_active=1 AND (u.id=? OR EXISTS(
         SELECT 1 FROM resource_members h WHERE h.resource_type='Workspace' AND h.resource_id=? AND h.entity_type='user'
-        AND h.entity_id=CAST(u.id AS CHAR) AND h.status='approved' AND h.`role` IN ('Owner','Maintainer','Developer'))))) LIMIT 1",
+        AND h.entity_id=CAST(u.id AS CHAR CHARACTER SET ascii) AND h.status='approved' AND h.`role` IN ('Owner','Maintainer','Developer'))))) LIMIT 1",
         (payload,workspace.to_string(),owner,workspace)).await.map_err(internal_error)?;
     match invalid_kind.as_deref() {
         Some("agent") => Err(invalid("Agent is not available in this Workspace")),

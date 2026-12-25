@@ -198,52 +198,6 @@ fn signed_request(
     body: Option<&[u8]>,
     content_type: Option<&str>,
 ) -> Result<brz_http::RequestBuilder, StorageError> {
-    signed_object_request(client, config, method, uri, body, content_type, None)
-}
-
-/// CopyObject may report an error inside a successful HTTP response.
-pub async fn copy_object(
-    client: &impl MinioHttp,
-    config: &MinioConfig,
-    source: &str,
-    target: &str,
-) -> Result<(), StorageError> {
-    let source = format!("/{}/{}", config.bucket, encode_object_path(source));
-    let target = format!("/{}/{}", config.bucket, encode_object_path(target));
-    let response = signed_object_request(
-        client,
-        config,
-        Method::PUT,
-        &target,
-        None,
-        None,
-        Some(&source),
-    )?
-    .send()
-    .await
-    .map_err(|_| StorageError::Unavailable)?;
-    if !response.status().is_success() {
-        return Err(StorageError::Unavailable);
-    }
-    let xml = response
-        .text()
-        .await
-        .map_err(|_| StorageError::Unavailable)?;
-    if !xml.contains("<CopyObjectResult") || !xml.contains("<ETag>") {
-        return Err(StorageError::Unavailable);
-    }
-    Ok(())
-}
-
-fn signed_object_request(
-    client: &impl MinioHttp,
-    config: &MinioConfig,
-    method: Method,
-    uri: &str,
-    body: Option<&[u8]>,
-    content_type: Option<&str>,
-    copy_source: Option<&str>,
-) -> Result<brz_http::RequestBuilder, StorageError> {
     let host = config.host();
     let url = format!("{}://{host}{uri}", config.scheme());
     let date = s3_signing::amz_timestamp_now();
@@ -263,7 +217,6 @@ fn signed_object_request(
         ("x-amz-content-sha256", hash.as_str()),
         ("x-amz-date", date.as_str()),
     ];
-    signed_headers.extend(copy_source.map(|value| ("x-amz-copy-source", value)));
     signed_headers.extend(content_type.map(|value| ("content-type", value)));
     signed_headers.extend(length.as_deref().map(|value| ("content-length", value)));
     signed_headers.extend(md5.as_deref().map(|value| ("content-md5", value)));

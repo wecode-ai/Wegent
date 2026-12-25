@@ -265,13 +265,14 @@ pub async fn get_object(
     get_object_limited(client, config, key, usize::MAX).await
 }
 
-/// Read an object without buffering past the caller's byte budget.
-pub async fn get_object_limited(
+/// Validate the object and declared length without consuming the body.
+/// Callers must also enforce the limit while reading chunked responses.
+pub async fn open_object(
     client: &impl MinioHttp,
     config: &MinioConfig,
     key: &str,
     limit: usize,
-) -> Result<Vec<u8>, StorageError> {
+) -> Result<brz_http::Response, StorageError> {
     let host = config.host();
     let uri = format!("/{}/{}", config.bucket, encode_object_path(key));
     let url = format!("{}://{host}{uri}", config.scheme());
@@ -294,7 +295,7 @@ pub async fn get_object_limited(
         .header("x-amz-content-sha256", signed.content_sha256)
         .header("x-amz-date", signed.amz_date)
         .header("user-agent", "MinIO (Linux; x86_64) minio-py/7.2.20");
-    let mut response = request
+    let response = request
         .send()
         .await
         .map_err(|_| StorageError::Unavailable)?;
@@ -311,6 +312,17 @@ pub async fn get_object_limited(
     {
         return Err(StorageError::TooLarge);
     }
+    Ok(response)
+}
+
+/// Read an object without buffering past the caller's byte budget.
+pub async fn get_object_limited(
+    client: &impl MinioHttp,
+    config: &MinioConfig,
+    key: &str,
+    limit: usize,
+) -> Result<Vec<u8>, StorageError> {
+    let mut response = open_object(client, config, key, limit).await?;
     let mut body = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -445,7 +457,6 @@ pub async fn delete_object(
 }
 
 pub use crate::encode_object_path;
-pub use crate::minio_multipart::copy_object;
 
 /// Build the process-lifetime storage HTTP client (the source builds one
 /// `Minio` client per backend instance sharing urllib3 pools). This is also the

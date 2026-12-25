@@ -84,7 +84,7 @@ async fn remove_grants(
     tx.execute("DELETE direct FROM resource_members direct
         JOIN resource_members link ON link.resource_type='CloudProject' AND link.resource_id=direct.resource_id
           AND link.entity_type='workspace' AND link.entity_id=? AND link.status='approved'
-        JOIN loop_items p ON p.id=CAST(link.resource_id AS CHAR) AND p.resource_type='project'
+        JOIN loop_items p ON p.id=CAST(link.resource_id AS CHAR CHARACTER SET ascii) AND p.resource_type='project'
         LEFT JOIN resource_members other ON other.resource_type='CloudProject' AND other.resource_id=link.resource_id
           AND other.entity_type='workspace' AND other.status='approved' AND other.entity_id<>link.entity_id
         WHERE direct.resource_type='CloudProject' AND direct.entity_type='user' AND direct.entity_id=? AND other.id IS NULL",

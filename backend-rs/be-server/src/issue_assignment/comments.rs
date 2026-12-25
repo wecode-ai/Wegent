@@ -65,6 +65,9 @@ async fn add(
         if !issue.can_view_detail {
             return Err(mismatch());
         }
+        if !issue.permissions.comment {
+            return Err(HttpError::insufficient_permission().into_fastapi());
+        }
         let comment = post_external_comment(http, &state.auth.jwt_key, &project, id, body).await?;
         return Ok((Some(issue), comment));
     }
@@ -74,6 +77,9 @@ async fn add(
         if target.is_some_and(|p|project!=&p.to_string()){return Err(mismatch());}
         let access=repository::require_access(&mut &mut *tx,&item,user.id,None).await?;
         if access.provider()!="local"{return Err(mismatch());}
+        if !access.can_comment() {
+            return Err(HttpError::insufficient_permission().into_fastapi());
+        }
         let comment=store::insert(tx,"comment",json!({"cloud_project_id":project,"loop_item_id":id,"description":body,"created_by_user_id":user.id,"updated_by_user_id":user.id,"status":"active"})).await.map_err(assignment_write_error)?;
         let before=item.metadata.clone();
         update_change_request_source(&mut item.metadata,&format!("comment:{comment}"),body);

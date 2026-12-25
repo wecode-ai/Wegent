@@ -443,7 +443,7 @@ async fn bind_runtime(
         if execution_device.is_empty() {
             canonical_device
         } else {
-            &execution_device
+            execution_device
         },
     );
     if let Some((id, item)) = existing {

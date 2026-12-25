@@ -91,13 +91,11 @@ fn normalize(mut body: Value, creating: bool) -> Result<Value, FastApiError> {
     if let Some(options) = body
         .get("model_options")
         .filter(|v| creating || !v.is_null())
-    {
-        if !options
+        && !options
             .as_object()
             .is_some_and(|map| map.values().all(Value::is_string))
-        {
-            return Err(invalid("Invalid model options"));
-        }
+    {
+        return Err(invalid("Invalid model options"));
     }
     Ok(body)
 }
