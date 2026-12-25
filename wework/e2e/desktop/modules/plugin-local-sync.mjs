@@ -534,18 +534,35 @@ async function verifySharingRevocation(context) {
   const originalRule = apiProxy.rule
   apiProxy.pauseDeviceDelivery(true)
   try {
-    const first = await invoke(shared.install)
-    assert.equal(first.localCompleted, true)
-    const id = Number(first.operation.plugin.metadata.labels.id)
-    await verifyReceiptRevocation({
-      cloud,
-      apiProxy,
-      userId,
-      id,
-      invoke,
-      slug: shared.slug,
-      revoke: shared.revoke,
-    })
+    // A background scan can otherwise take the lease before the targeted receipt.
+    // Pause only full plans, then forward them before testing recovery via full sync.
+    const scans = []
+    assert.equal(apiProxy.jsonRule, null)
+    apiProxy.jsonRule = {
+      matches: entry => entry.method === 'POST' && entry.path === '/api/plugins/local-sync',
+      select: body =>
+        body.targeted === false
+          ? { fault: 'pause-request', ready: entry => scans.push(entry) }
+          : null,
+    }
+    let id
+    try {
+      const first = await invoke(shared.install)
+      assert.equal(first.localCompleted, true)
+      id = Number(first.operation.plugin.metadata.labels.id)
+      await verifyReceiptRevocation({
+        cloud,
+        apiProxy,
+        userId,
+        id,
+        invoke,
+        slug: shared.slug,
+        revoke: shared.revoke,
+      })
+    } finally {
+      apiProxy.jsonRule = null
+      for (const scan of scans) scan.release()
+    }
     await shared.grant()
     await verifyInstallRevocation({ ...context, id }, shared)
     evidence.push({
