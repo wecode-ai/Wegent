@@ -1,4 +1,4 @@
-import { AppBridge, type McpUiDisplayMode } from '@modelcontextprotocol/ext-apps/app-bridge'
+import type { AppBridge, McpUiDisplayMode } from '@modelcontextprotocol/ext-apps/app-bridge'
 import { dequal } from 'dequal'
 import type { ToolBlock } from '@wegent/chat-core/runtime-conversation'
 import type { McpAppResult, McpAppResource } from '@/api/mcpApps'
@@ -11,8 +11,10 @@ import { appDisplayModes, appHostContext } from './hostContext'
 import { openAppNavigation } from './appNavigation'
 import { record, type AppDocument, type SessionAppDescriptor } from './mcpAppDocument'
 
+export type FrameDocument = AppDocument & { AppBridge: typeof AppBridge }
+
 interface FrameInput {
-  document: AppDocument
+  document: FrameDocument
   descriptor: SessionAppDescriptor
   block: ToolBlock
   mode: McpUiDisplayMode
@@ -62,7 +64,7 @@ export function createMcpAppFramePort(host: FrameHost, wheelToken: string) {
     const assertCurrent = () => {
       if (!current()) throw new Error('MCP App has been closed')
     }
-    const app = new AppBridge(
+    const app = new initial.document.AppBridge(
       null,
       { name: 'Wework', version: '1.0.0' },
       {

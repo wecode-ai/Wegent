@@ -1966,7 +1966,7 @@ async fn restart_reconciliation_leaves_queued_worktree_idle_without_failure() {
     let source = root.join("source");
     let managed_root = root.join("workspace").join("worktrees");
     let index_path = root.join("runtime-work").join("index.json");
-    let queue_path = root.join("runtime-work").join("turn-queue.json");
+    let queue_path = handler.turn_queue_path.clone();
     initialize_test_repository(&source);
     handler
         .worktrees
@@ -2095,24 +2095,66 @@ pub(super) fn saved_role_team(handler: &RuntimeWorkRpcHandler, id: &str) -> Valu
 
 pub(super) fn isolated_runtime_work_handler(label: &str) -> (RuntimeWorkRpcHandler, PathBuf) {
     let root = temp_runtime_work_index_path(label).with_extension("directory");
-    let runtime_work_dir = root.join("runtime-work");
-    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    handler.codex_app_server =
-        CodexAppServerClient::isolated_for_test("/bin/false", root.join("codex"));
-    handler.transcript_test_workers = Some(Arc::new(tokio::sync::Semaphore::new(2)));
-    handler.store = RuntimeWorkStore::new(runtime_work_dir.join("index.json"));
-    handler.worktrees = WorktreeManager::new(runtime_work_dir.join("worktrees.json"));
-    handler.turn_queue_path = Arc::new(runtime_work_dir.join("turn-queue.json"));
-    handler.task_store_path = Arc::new(root.join("tasks.sqlite"));
-    handler.automation_store =
-        crate::runtime_work::automations::AutomationStore::new(root.join("automations.json"));
-    handler
-        .turn_scheduler
-        .lock()
-        .expect("runtime turn scheduler lock should not be poisoned")
-        .queued_turns
-        .clear();
+    let handler = isolated_runtime_work_handler_at(&root);
     (handler, root)
+}
+
+fn isolated_runtime_work_handler_at(root: &Path) -> RuntimeWorkRpcHandler {
+    isolated_runtime_work_handler_for_device(root, "device-1")
+}
+
+pub(super) fn isolated_runtime_work_handler_for_device(
+    root: &Path,
+    device_id: &str,
+) -> RuntimeWorkRpcHandler {
+    // Recovery runs during construction. Never load another test's process-wide executor home.
+    let runtime_work_dir = root.join("runtime-work");
+    let resources = RuntimeWorkResources {
+        device_id: device_id.to_owned(),
+        codex_app_server: CodexAppServerClient::isolated_for_test("/bin/false", root.join("codex")),
+        runtime_settings: RuntimeSettings::default(),
+        store: RuntimeWorkStore::new(runtime_work_dir.join("index.json")),
+        worktrees: WorktreeManager::new(runtime_work_dir.join("worktrees.json")),
+        turn_queue_path: runtime_work_dir.join(turn_queue_store::FILE_NAME),
+        automation_store: AutomationStore::new(root.join("automations.json")),
+        task_store_path: root.join("tasks.sqlite"),
+        hook_service: HookService::new(
+            crate::hooks::registry::HookRegistryStore::new(root.to_owned()),
+            root.join("codex"),
+        ),
+    };
+    let mut handler =
+        RuntimeWorkRpcHandler::from_resources(resources, None, Arc::new(Mutex::new(None)), None);
+    handler.transcript_test_workers = Some(Arc::new(tokio::sync::Semaphore::new(2)));
+    handler
+}
+
+#[tokio::test]
+async fn queue_restore_failure_is_scoped_to_the_unreadable_queue() {
+    let broken = tempfile::tempdir().unwrap();
+    let healthy = tempfile::tempdir().unwrap();
+    let path = broken
+        .path()
+        .join("runtime-work")
+        .join(turn_queue_store::FILE_NAME);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, b"invalid database").unwrap();
+    let blocked = isolated_runtime_work_handler_at(broken.path());
+    let handler = isolated_runtime_work_handler_at(healthy.path());
+    let turn = SpawnTurnRequest::new("queued".into(), "codex".into(), ExecutionRequest::default());
+    handler
+        .persist_turn_queue(VecDeque::from([turn]), None, &[])
+        .await
+        .unwrap();
+    let error = blocked
+        .persist_turn_queue(VecDeque::new(), None, &[])
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "runtime_queue_failed");
+    assert_eq!(fs::read(path).unwrap(), b"invalid database");
+    drop(handler);
+    let restored = isolated_runtime_work_handler_at(healthy.path());
+    assert!(restored.is_queued_local_task("queued"));
 }
 
 fn next_content_event(

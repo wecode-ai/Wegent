@@ -698,6 +698,27 @@ export function createDesktopScenario({
           text: `${PROMPT}_COMPLETE`,
           timeoutMs: uiTimeoutMs,
         })
+        // Verify PrivateDiscussionPane registers its remote conversation device for feedback export.
+        await click(control, '[data-testid="topnav-feedback-button"]')
+        await click(control, '[data-testid="task-feedback-manual-button"]')
+        await control.command('waitFor', '[data-testid="task-feedback-remote-device-select"]', {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        assert.equal(
+          await control.command(
+            'getAttribute',
+            '[data-testid="task-feedback-remote-device-select"]',
+            { value: 'data-value' }
+          ),
+          CLOUD_DEVICE_ID,
+          'Remote private discussion pane must auto-preselect its conversation cloud device'
+        )
+        await click(control, '[data-testid="task-feedback-close-button"]')
+        await control.command('waitFor', '[data-testid="task-feedback-dialog-overlay"]', {
+          visible: false,
+          timeoutMs: uiTimeoutMs,
+        })
         await control.command('fill', PRIVATE_INPUT, { value: DRAFT })
         await click(control, testId('collaboration-exp-conclusion-open'))
         await control.command('fill', testId('collaboration-exp-conclusion-text'), {

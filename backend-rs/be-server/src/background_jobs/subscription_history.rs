@@ -34,10 +34,8 @@ pub(super) async fn initialize(
         .as_ref()
         .context("Subscription history requires Redis")?;
     let key = format!("chat:history:{task}");
-    if let Some(cached) = redis.get::<_, RedisBytes>(&key).await?
-        && serde_json::from_slice::<Vec<Value>>(cached.as_ref())
-            .is_ok_and(|history| !history.is_empty())
-    {
+    let cached = redis.get::<_, RedisBytes>(&key).await?;
+    if has_history(cached.as_deref()) {
         return Ok(None);
     }
     // Cold cache: reuse rows refreshed for memory and load the remaining window.
@@ -57,23 +55,13 @@ pub(super) async fn initialize(
     }
     entries.sort_by_key(|entry| entry.0);
     let messages = rebuild(entries, 0);
-    if !messages.is_empty() {
-        let limit = super::model::setting("CHAT_HISTORY_MAX_MESSAGES", 50) as usize;
-        let start = if limit == 0 {
-            0
-        } else {
-            messages.len().saturating_sub(limit)
-        };
-        redis
-            .set_with(
-                &key,
-                serde_json::to_string(&messages[start..])?,
-                SetOptions::default().with_expiration(SetExpiration::Seconds(
-                    super::model::setting("CHAT_HISTORY_EXPIRE_SECONDS", 7200),
-                )),
-            )
-            .await?;
-    }
+    let limit = super::model::setting("CHAT_HISTORY_MAX_MESSAGES", 50) as usize;
+    let start = if limit == 0 {
+        0
+    } else {
+        messages.len().saturating_sub(limit)
+    };
+    write_rebuilt_history(redis, &key, cached.as_deref(), &messages[start..]).await?;
     Ok(Some(messages))
 }
 
@@ -89,10 +77,8 @@ pub(crate) async fn initialize_from_subtasks<R: brz_redis::Redis>(
         return Ok(());
     }
     let key = format!("chat:history:{task_id}");
-    if let Some(cached) = redis.get::<_, RedisBytes>(&key).await?
-        && serde_json::from_slice::<Vec<Value>>(cached.as_ref())
-            .is_ok_and(|history| !history.is_empty())
-    {
+    let cached = redis.get::<_, RedisBytes>(&key).await?;
+    if has_history(cached.as_deref()) {
         return Ok(());
     }
     entries.sort_by_key(|entry| entry.0);
@@ -100,22 +86,95 @@ pub(crate) async fn initialize_from_subtasks<R: brz_redis::Redis>(
         entries,
         super::model::setting("CHAT_HISTORY_MAX_MESSAGES", 50) as usize,
     );
-    if !messages.is_empty() {
+    write_rebuilt_history(redis, &key, cached.as_deref(), &messages).await
+}
+
+fn has_history(cached: Option<&[u8]>) -> bool {
+    cached.is_some_and(|value| {
+        serde_json::from_slice::<Vec<Value>>(value).is_ok_and(|history| !history.is_empty())
+    })
+}
+
+async fn write_rebuilt_history<R: Redis>(
+    redis: &R,
+    key: &str,
+    cached: Option<&[u8]>,
+    messages: &[Value],
+) -> Result<()> {
+    if messages.is_empty() {
+        return Ok(());
+    }
+    let value = serde_json::to_string(messages)?;
+    let ttl = super::model::setting("CHAT_HISTORY_EXPIRE_SECONDS", 7200);
+    if let Some(cached) = cached {
+        // Repair the observed value or an expired key, preserving any newer writer.
+        let seconds = ttl.to_string();
+        let _: i64 = redis
+            .eval(
+                "local current = redis.call('GET', KEYS[1]); \
+                 if current then \
+                     if current ~= ARGV[1] then return 0 end \
+                 else \
+                     redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]) \
+                     return 1 \
+                 end \
+                 redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]) \
+                 return 1",
+                [key],
+                [cached, value.as_bytes(), seconds.as_bytes()],
+            )
+            .await?;
+    } else {
         redis
             .set_with(
-                &key,
-                serde_json::to_string(&messages)?,
-                SetOptions::default().with_expiration(SetExpiration::Seconds(
-                    super::model::setting("CHAT_HISTORY_EXPIRE_SECONDS", 7200),
-                )),
+                key,
+                value,
+                SetOptions::default()
+                    .with_expiration(SetExpiration::Seconds(ttl))
+                    .if_absent(),
             )
             .await?;
     }
     Ok(())
 }
 
+pub(crate) fn group_history_limit() -> i64 {
+    match super::model::setting("CHAT_HISTORY_MAX_MESSAGES", 50) {
+        0 => i64::MAX,
+        limit => i64::try_from(limit).unwrap_or(i64::MAX),
+    }
+}
+
+/// A group send may revisit the same conversation on every human message.
+/// Only read MySQL on a cold cache, and exclude the message just committed.
+pub(crate) async fn initialize_group_turn(
+    app: &AppState,
+    task: i64,
+    owner: i64,
+    before: i64,
+    limit: i64,
+) -> Result<()> {
+    let Some(redis) = app.redis.as_ref() else {
+        return Ok(());
+    };
+    let key = format!("chat:history:{task}");
+    let cached = redis.get::<_, RedisBytes>(&key).await?;
+    if has_history(cached.as_deref()) {
+        return Ok(());
+    }
+    let entries = app
+        .mysql
+        .with_transaction(async |tx| {
+            load_entries(app.task_store.as_ref(), tx, task, owner, before, limit).await
+        })
+        .await?;
+    // load_entries already orders the window. Compare against the value
+    // observed before the database read so a concurrent append wins.
+    let messages = rebuild(entries, limit as usize);
+    write_rebuilt_history(redis, &key, cached.as_deref(), &messages).await
+}
+
 /// Read only the completed history window needed for a cold cache.
-#[cfg(test)]
 pub(super) async fn load_entries(
     store: &dyn crate::task_store::TaskStore,
     sql: &mut dyn crate::request_sql::RequestSql,
@@ -123,7 +182,7 @@ pub(super) async fn load_entries(
     user: i64,
     before: i64,
     limit: i64,
-) -> Result<Vec<Entry>> {
+) -> brz_mysql::MysqlResult<Vec<Entry>> {
     let rows = store
         .list_subtasks_history_window_on(
             sql,

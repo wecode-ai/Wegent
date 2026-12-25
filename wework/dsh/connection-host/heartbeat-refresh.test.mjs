@@ -382,11 +382,9 @@ test('steady-state 5s heartbeat avoids redundant inventory RPCs and deduplicates
     assert.equal(rpcCounts.managedList, 2)
 
     // Verify fallback path without heartbeat revision fields still skips steady-state 5s polls within 30s.
-    t.mock.timers.reset()
-    includeHeartbeatRevisions = false
-    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100_000 })
-    // Re-register with a fresh host instance to observe plain { success: true } heartbeat behavior cleanly.
+    // Keep one clock so disposing the old host clears its timers in the queue that owns them.
     for (const dispose of cleanups.splice(0).reverse()) dispose()
+    includeHeartbeatRevisions = false
     rpcCounts.hostPoll = 0
     rpcCounts.managedList = 0
     rpcCounts.accountList = 0

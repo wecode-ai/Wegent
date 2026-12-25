@@ -36,8 +36,12 @@ export class HistoryAccount {
     readonly prefix: string
   ) {}
 
+  get modelName(): string {
+    return `${this.prefix}-model`
+  }
+
   async initialize(): Promise<void> {
-    const modelName = `${this.prefix}-model`
+    const modelName = this.modelName
     checked(
       await this.api.post('/api/v1/namespaces/default/models', {
         kind: 'Model',
@@ -75,12 +79,17 @@ export class HistoryAccount {
     return this.teamWithModes(label, HISTORY_MODES)
   }
 
-  async teamWithModes(label: string, modes: readonly HistoryMode[]): Promise<HistoryTeam> {
+  async teamWithModes(
+    label: string,
+    modes: readonly HistoryMode[],
+    workflowMode?: 'solo' | 'pipeline'
+  ): Promise<HistoryTeam> {
     const team = checked(
       await this.api.post<HistoryTeam>('/api/teams', {
         name: `${this.prefix}-${label}`,
         namespace: 'default',
         bots: [{ bot_id: this.botId, role: 'worker', bot_prompt: '' }],
+        ...(workflowMode ? { workflow: { mode: workflowMode } } : {}),
         bind_mode: [...modes],
         requires_workspace: false,
       }),

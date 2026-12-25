@@ -9,7 +9,7 @@ import { readEmbeddedBrowserDownloadSnapshot } from '@/lib/embedded-browser-down
 import type { BrowserSessionModel } from './workspaceBrowserSessionTypes'
 
 export function createBrowserDownloads(model: BrowserSessionModel) {
-  const unreadDownloads = new Set<string>()
+  let unreadDownloads = new Set<string>()
   const markDownloadRead = (id: string) => {
     if (unreadDownloads.delete(id)) model.set('unreadDownloadCount', unreadDownloads.size)
   }
@@ -98,13 +98,24 @@ export function createBrowserDownloads(model: BrowserSessionModel) {
       })
     }
   }
-  const clearDownloadHistory = (revision: number) => {
+  const clearDownloadHistory = (revision: number, retained: ReadonlySet<string>) => {
     if (revision <= snapshotRevision) return
     snapshotRevision = revision
     pendingEvents = undefined
-    model.set('downloads', current => current.filter(isLiveDownload))
-    model.set('downloadPeek', null)
-    markDownloadsRead()
+    model.set('downloads', current =>
+      current.filter(item => isLiveDownload(item) || retained.has(item.id))
+    )
+    const peek = model.state.downloadPeek
+    if (peek && !retained.has(peek.id)) model.set('downloadPeek', null)
+    if (unreadDownloads.size) {
+      const smaller = unreadDownloads.size < retained.size ? unreadDownloads : retained
+      const keepUnread = new Set<string>()
+      for (const id of smaller) {
+        if (unreadDownloads.has(id) && retained.has(id)) keepUnread.add(id)
+      }
+      unreadDownloads = keepUnread
+      model.set('unreadDownloadCount', unreadDownloads.size)
+    }
     if (model.options.active && model.state.downloadsOpen) void refreshDownloads()
     else model.set('downloadsLoading', false)
   }

@@ -1,4 +1,5 @@
 import { standInPolicy, standInProjectTags, type StandInRole } from '@/api/personalStandIn'
+import { useActivePaneDiagnostics } from '@/components/layout/activePaneDiagnostics'
 import { formatNotificationTime } from '@/features/notifications/notificationTime'
 import { resolveStandInProposal } from '@/features/todo/resolveStandInProposal'
 import { StandInProposalCard } from '@/features/todo/StandInProposalCard'
@@ -10,7 +11,7 @@ import type { RuntimeTaskAddress } from '@/types/api'
 import { issueNeedsUser, pendingIssueHumanRequests } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowRight, Check, Circle, CircleHelp, LoaderCircle } from 'lucide-react'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   selectAssistantDecisions,
   selectAssistantSummary,
@@ -52,6 +53,17 @@ export function AssistantHome({
     error: sourceError,
     refresh,
   } = useExperienceTeamState(active, projects)
+  const activeAssistantDeviceId = source.settings?.executionDeviceId ?? source.deviceId ?? null
+  const feedbackDiagnostics = useMemo(
+    () => ({
+      hasActiveTask: false,
+      deviceId: activeAssistantDeviceId,
+      taskId: null,
+      getTaskContext: () => Promise.resolve({}),
+    }),
+    [activeAssistantDeviceId]
+  )
+  useActivePaneDiagnostics(active && Boolean(activeAssistantDeviceId), feedbackDiagnostics)
   const [localPanel, setLocalPanel] = useState<AssistantHomePanel>(null)
   const currentPanel = panel === undefined ? localPanel : panel
   const recovering = composerOverride !== undefined
