@@ -134,10 +134,10 @@ async fn dispatch(
         if let Err(error) = create::seam::dispatch_chat_turn(
             app,
             &mut request,
-            data.subscription.user_id,
             &request_id,
             None,
             Some(device),
+            data.subscription.user_id,
         )
         .await
         {
