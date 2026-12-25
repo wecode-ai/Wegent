@@ -25,6 +25,7 @@ export function useRuntimeComposerCatalog(
   const scope = address && 'scope' in address ? address.scope : undefined
   const workspacePath = address && 'scope' in address ? address.workspacePath : null
   const readCatalog = services?.composerCatalogApi?.readCatalog
+  const readPluginImage = services?.composerCatalogApi?.readPluginImage
   const readChunk = services?.deviceApi?.readWorkspaceFileChunk
   return useMemo(() => {
     if (import.meta.env.VITE_WEWORK_E2E === 'true') {
@@ -70,11 +71,15 @@ export function useRuntimeComposerCatalog(
         ? { deviceId, scope, workspacePath, ...(runtime ? { runtime } : {}) }
         : { deviceId, taskId: taskId!, ...(runtime ? { runtime } : {}) },
       translate,
-      createComposerPluginAssetReader(async (reference, mimeType) => {
-        if (!readChunk) throw new Error('Workspace file reader is unavailable')
-        const bytes = await readWorkspaceFileBytes(reference, readChunk)
-        return new Blob([bytes], { type: mimeType })
-      }, deviceId)
+      createComposerPluginAssetReader(
+        async (reference, mimeType) => {
+          if (!readChunk) throw new Error('Workspace file reader is unavailable')
+          const bytes = await readWorkspaceFileBytes(reference, readChunk)
+          return new Blob([bytes], { type: mimeType })
+        },
+        deviceId,
+        readPluginImage
+      )
     )
     return {
       ...binding,
@@ -82,5 +87,15 @@ export function useRuntimeComposerCatalog(
       listSkills: source.listSkills,
       nativeCommandsStore,
     }
-  }, [deviceId, taskId, scope, workspacePath, runtime, readCatalog, readChunk, translate])
+  }, [
+    deviceId,
+    taskId,
+    scope,
+    workspacePath,
+    runtime,
+    readCatalog,
+    readPluginImage,
+    readChunk,
+    translate,
+  ])
 }

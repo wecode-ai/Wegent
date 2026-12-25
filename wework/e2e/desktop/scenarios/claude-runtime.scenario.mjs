@@ -317,8 +317,9 @@ async function selectClaudeRuntime(control, modelLabel, timeoutMs) {
     }
   )
   await control.command(
-    'click',
-    `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} [data-testid="workbench-harness-model-selector"]`
+    'clickWhenEnabled',
+    `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} [data-testid="workbench-harness-model-selector"]`,
+    { timeoutMs, visible: true }
   )
   await control.command(
     'clickDescendantInElementWithText',

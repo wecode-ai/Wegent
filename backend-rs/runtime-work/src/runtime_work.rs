@@ -12,7 +12,7 @@
 //!    `executor:latest_version` lookups;
 //! 2. `_list_online_runtime_workspaces` fans `runtime.tasks.list` out to every
 //!    online/busy device through `runtime_rpc_service.call`: resolve the owned
-//!    device route (`resolve_owned_device_alias` in a fresh session plus the
+//!    device routes (one owner-scoped alias query plus each device’s
 //!    strict Redis online read), reject App devices
 //!    (`remote_control_is_enabled`), then publish the Socket.IO Redis-adapter
 //!    `runtime:rpc` emit and await its acknowledgement (30 s timeout plus the
@@ -39,7 +39,9 @@ use wegent_socket_events::callback_sequencer::is_role_verification_method;
 
 use crate::RuntimeWorkState;
 use crate::auth::SessionUser;
-use crate::device_identity::{DeviceType as RouteDeviceType, resolve_runtime_route_identity};
+use crate::device_identity::{
+    DeviceType as RouteDeviceType, RuntimeRouteIdentity, owned_runtime_routes,
+};
 use crate::device_online_state::read_online_state;
 use crate::devices::{DeviceItem, list_all_devices};
 use crate::http_compat::FastApiError;
@@ -134,8 +136,24 @@ pub(crate) async fn list_runtime_work(
             !device.device_id().is_empty() && matches!(device.status(), "online" | "busy")
         })
         .collect();
+    let ids = online_devices
+        .iter()
+        .map(|device| device.device_id().to_owned())
+        .collect();
+    let routes = owned_runtime_routes(&state.devices.mysql, numeric_user_id, ids)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error,user_id,"runtime route identity read failed");
+            HashMap::new()
+        });
     let results = futures_util::future::join_all(online_devices.iter().map(|device| {
-        list_runtime_workspaces_for_device(state, numeric_user_id, device, pending_only)
+        list_runtime_workspaces_for_device(
+            state,
+            numeric_user_id,
+            device,
+            routes.get(device.device_id()),
+            pending_only,
+        )
     }))
     .await;
 
@@ -224,22 +242,10 @@ async fn list_runtime_workspaces_for_device(
     state: &RuntimeWorkState,
     user_id: i64,
     device: &DeviceItem,
+    identity: Option<&RuntimeRouteIdentity>,
     pending_only: bool,
 ) -> Result<Vec<WorkspaceEntry>, String> {
-    let identity = match resolve_runtime_route_identity(
-        &state.devices.mysql,
-        user_id,
-        device.device_id(),
-    )
-    .await
-    {
-        Ok(Some(identity)) => identity,
-        Ok(None) => return Err("device_not_found".to_string()),
-        Err(error) => {
-            tracing::warn!(%error, user_id, device_id = device.device_id(), "runtime route identity read failed");
-            return Err("device_not_found".to_string());
-        }
-    };
+    let identity = identity.ok_or_else(|| "device_not_found".to_owned())?;
     let online = match read_online_state::<Value>(
         state.devices.redis.as_ref(),
         user_id,

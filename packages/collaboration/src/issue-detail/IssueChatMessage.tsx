@@ -1,4 +1,4 @@
-import { usePlatformTaskContinuation } from '../platform-task-continuation'
+import { CopyWebLink } from '../WebLinkActions'
 import { CollapsibleRoot, CollapsibleTrigger, CollapsiblePanel } from '../controls/Collapsible'
 import { Popover, PopoverContent, PopoverTrigger } from '../controls/Popover'
 import { controlPopup } from '../controls/recipes'
@@ -273,7 +273,6 @@ export function IssueChatMessage({
   showInlineExecutionStatus = false,
   agentRole,
   eventOnly = false,
-  platformTaskBindings,
   taskAiState,
   executionStatus,
   executionDeviceName,
@@ -301,7 +300,6 @@ export function IssueChatMessage({
   showInlineExecutionStatus?: boolean
   agentRole?: 'manager' | 'member'
   eventOnly?: boolean
-  platformTaskBindings?: ReadonlyMap<number, { task_user_id: number; device_id: string }>
   taskAiState?: IssueActivityAiState | null
   /** Presentation only; never changes comment lifecycle or content. */
   executionStatus?: string
@@ -344,12 +342,6 @@ export function IssueChatMessage({
   const isSucceeded =
     executionStatus === undefined ? message.status === 'completed' : displayStatus === 'succeeded'
   const backendExecution = isAgent ? backendTaskExecution(message) : null
-  const binding = platformTaskBindings?.get(Number(backendExecution?.taskId))
-  const continuationUrl = usePlatformTaskContinuation(
-    backendExecution?.taskId,
-    binding?.task_user_id,
-    binding?.device_id
-  )
   const extraMentions = useMemo<readonly CommentMentionTarget[] | undefined>(() => {
     const raw = message.metadata.mentions
     if (!Array.isArray(raw) || !raw.length) return undefined
@@ -605,15 +597,11 @@ export function IssueChatMessage({
               })}
             </span>
           </span>
-          {continuationUrl ? (
-            <a
-              href={continuationUrl}
-              data-testid={`cloud-task-activity-continue-in-wework-${message.messageId}`}
-              className="inline-flex shrink-0 items-center text-blue-600 hover:underline"
-            >
-              {t('activity.task_activity_continue_in_wework')}
-            </a>
-          ) : null}
+          <CopyWebLink
+            url={backendExecution.executionUrl}
+            testId={`task-copy-web-link-${message.messageId}`}
+            translate={t}
+          />
           <ControlButton
             variant="unstyled"
             type="button"

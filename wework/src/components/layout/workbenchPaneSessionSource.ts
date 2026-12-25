@@ -424,6 +424,10 @@ export function createWorkbenchPaneSessionSource(
       if (!isActive()) return Promise.resolve(undefined)
       return bind().commands.forceStartQueuedMessage(...args)
     },
+    retryQueuedMessage: (...args: Parameters<PaneCommands['retryQueuedMessage']>) => {
+      if (!isActive()) return
+      return bind().commands.retryQueuedMessage(...args)
+    },
     resumeQueuedMessages: (...args: Parameters<PaneCommands['resumeQueuedMessages']>) => {
       if (!isActive()) return
       return bind().commands.resumeQueuedMessages(...args)

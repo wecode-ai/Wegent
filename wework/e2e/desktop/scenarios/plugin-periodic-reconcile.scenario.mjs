@@ -496,6 +496,32 @@ export async function createDesktopScenario({
     })
   }
 
+  async function verifyUnchangedPeriodicSync(target) {
+    // Use the pre-upgrade request shape after a complete registration ACK.
+    // A dispatch would have to traverse this socket before HTTP completion.
+    const { capabilities } = target.observation
+    const start = capabilities.length
+    const result = await pluginApi(
+      cloud,
+      `/plugins/installed/sync-device?device_id=${encodeURIComponent(target.deviceRouteId)}&reconcile=true&trigger=periodic`,
+      'POST',
+      { signal: AbortSignal.timeout(10_000) }
+    )
+    const deliveries = capabilities.slice(start).filter(frame => frame.scope === 'plugins')
+    evidence.push({
+      case: 'unchanged-periodic-request-without-runtime-hints',
+      target: target.kind,
+      unchanged: result.unchanged,
+      deliveries,
+    })
+    assert.equal(result.deviceId, target.persistedDeviceId)
+    assert.equal(result.reconciled, true)
+    assert.equal(result.pendingCount, 0)
+    assert.equal(result.sync.success, true)
+    assert.equal(result.unchanged, true, 'The last successful cloud ACK was not reused')
+    assert.deepEqual(deliveries, [], 'Unchanged periodic sync dispatched a plugin snapshot')
+  }
+
   async function verifyRecovery(control) {
     const remoteDevice = await cloud.device(REMOTE_DOCKER_DEVICE_ID)
     assert.equal(
@@ -525,6 +551,7 @@ export async function createDesktopScenario({
     const cloudTarget = await configOnlyCloudTarget()
     builtinTarget = cloudTarget
     await verifyBuiltinRegistration(cloudTarget)
+    await verifyUnchangedPeriodicSync(cloudTarget)
     const local = await cloud.waitForConnectedAppDevice()
     const deviceRouteId = local.socket_device_id || local.execution_target_id
     assert.match(deviceRouteId, /^app-record-\d+$/, 'The App has no exact Runtime record route')

@@ -34,6 +34,7 @@ interface TemporaryChatDraftPort {
 export interface TemporaryChatSessionOptions {
   instanceId: string
   address: RuntimeTaskAddress | null
+  opening?: boolean
   initialAddress: RuntimeTaskAddress | null
   initialInput: string
   draft?: TemporaryChatDraftPort
@@ -181,7 +182,8 @@ export function createTemporaryChatSession() {
       addressKey(requested.address) === addressKey(options.address) ||
       (!requested.address &&
         createdOwner === observedOwner &&
-        createdAddressKey === addressKey(options.address))
+        // The confirmed address can arrive before React commits the provisional rename.
+        (options.opening === true || createdAddressKey === addressKey(options.address)))
     )
   }
   function releaseViewed() {
@@ -397,13 +399,15 @@ export function createTemporaryChatSession() {
     if (!options) return
     const requested = options
     updateViewed()
-    requested.queue.reconcileGuidance(
-      new Set(
-        state.messages
-          .filter(message => message.role === 'user' && message.runtimeGuidance)
-          .map(message => message.id)
+    if (requested.queue.getSnapshot().some(message => message.deliveryMode === 'guidance')) {
+      requested.queue.reconcileGuidance(
+        new Set(
+          state.messages
+            .filter(message => message.role === 'user' && message.runtimeGuidance)
+            .map(message => message.id)
+        )
       )
-    )
+    }
     const scoped = requested.historySource
       ? selectPrivateHistory(state.turns, requested.historySource, state.acceptedSourceMessageIds)
       : { available: true, messages: state.messages, turns: state.turns }
@@ -443,7 +447,7 @@ export function createTemporaryChatSession() {
       set('replaceDraftKey', current => current + 1)
       requested.onDraftRequestConsumed?.(requested.draftRequest.id)
     }
-    if (requested.address && requested.active && !requested.readOnly) {
+    if (requested.address && !requested.opening && requested.active && !requested.readOnly) {
       const lifecycle = requested.lifecycleStore.getTask(requested.address)
       const busy =
         state.sending ||
@@ -547,7 +551,11 @@ export function createTemporaryChatSession() {
                         historyError: null,
                         historyLoadingMoreBefore: false,
                         pendingTerminalTurnId: null,
-                        error: null,
+                        // A rejected optimistic open returns to the same draft with its send error.
+                        error:
+                          options?.opening && !identity && ownerKey(requested) === observedOwner
+                            ? state.error
+                            : null,
                         sending: false,
                         acceptedSourceMessageIds: [],
                         hiddenRequestUserInputIds: new Set<string>(),

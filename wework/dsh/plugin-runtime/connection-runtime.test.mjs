@@ -143,6 +143,12 @@ test('runs providers with injected read capabilities without an Executor or mode
     assert.deepEqual(registration.observationOnlyProviders, [
       { providerId: source.providerId, resourceKinds: ['folder'] },
     ])
+    assert.deepEqual(registration.providers, [
+      {
+        providerId: source.providerId,
+        actions: [],
+      },
+    ])
     assert.deepEqual(registration.dependencyReferences, [
       {
         providerId: source.providerId,

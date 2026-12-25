@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Subscription sends inspect form candidates, never the whole conversation.
+//! Group and subscription sends inspect only potential pending forms.
 
 use brz_mysql::Json;
 use serde_json::{Value, json};
@@ -14,6 +14,7 @@ use crate::sql_support::StatementArg;
 pub(super) async fn pending_form_on(
     sql: &mut dyn RequestSql,
     table: &str,
+    route: RouteKey,
     task_id: i64,
 ) -> Result<Option<PendingInteractiveForm>, anyhow::Error> {
     let mut after: Option<(Option<i64>, i64)> = None;
@@ -29,9 +30,7 @@ pub(super) async fn pending_form_on(
             table,
             after.map(|position| position.0),
         );
-        let rows = sql
-            .fetch_all_rows(RouteKey::Task(task_id as u64), &statement, arguments)
-            .await?;
+        let rows = sql.fetch_all_rows(route, &statement, arguments).await?;
         if rows.is_empty() {
             return Ok(None);
         }
@@ -105,7 +104,7 @@ mod tests {
                 (columns, rows)
             })
             .await;
-            let pending = pending_form_on(&mut &fixture.mysql, "subtasks", 42)
+            let pending = pending_form_on(&mut &fixture.mysql, "subtasks", RouteKey::Task(42), 42)
                 .await
                 .expect("form candidates decode");
             assert!(pending.is_some());

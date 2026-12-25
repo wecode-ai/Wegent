@@ -1,3 +1,4 @@
+import { catalogRecord, catalogString } from './codex-composer-catalog'
 import type { InstalledPlugin } from './installed-plugin-types'
 import {
   decodeRuntimeComposerSnapshot,
@@ -7,6 +8,11 @@ import type { CloudRuntimeIpcClient } from './runtime-ipc'
 import type { RuntimeWorkspaceSearchResponse } from './runtime-workspace-search'
 
 export { decodeRuntimeSkills } from './runtime-composer-catalog'
+
+export interface RuntimeComposerPluginImage {
+  mimeType: string
+  bytesBase64: string
+}
 
 export function createRuntimeComposerApi(
   ipc: Pick<CloudRuntimeIpcClient, 'request'>,
@@ -55,6 +61,23 @@ export function createRuntimeComposerApi(
         unavailableSources: [
           ...new Set([...(snapshot.unavailableSources ?? []), 'cloud-installed-plugins']),
         ],
+      }
+    },
+    readPluginImage: async (
+      deviceId: string,
+      path: string
+    ): Promise<RuntimeComposerPluginImage> => {
+      if (!deviceId.trim() || !path.trim())
+        throw new Error('Plugin image device and path are required')
+      const response = await ipc.request<unknown>(
+        'runtime.composer.plugin_image.read',
+        { path },
+        deviceId
+      )
+      const image = catalogRecord(response)
+      return {
+        mimeType: catalogString(image.mimeType),
+        bytesBase64: catalogString(image.bytesBase64),
       }
     },
     searchWorkspaceEntries: (

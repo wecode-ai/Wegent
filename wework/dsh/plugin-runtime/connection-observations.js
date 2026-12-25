@@ -41,7 +41,14 @@ export async function collectObservation(
   const events = []
   let checkpoint = input.checkpoint
   let resourceStates
-  const progress = () => ({ events, nextCheckpoint: checkpoint, hasMore: true, resourceStates })
+  let coverageGap
+  const progress = () => ({
+    events,
+    nextCheckpoint: checkpoint,
+    hasMore: true,
+    resourceStates,
+    ...(coverageGap !== undefined ? { coverageGap } : {}),
+  })
   const interrupted = error => ({
     ...progress(),
     errorCode: error.code ?? 'connection_collect_failed',
@@ -74,12 +81,21 @@ export async function collectObservation(
     events.push(...result.events)
     checkpoint = result.nextCheckpoint
     resourceStates = result.resourceStates ?? resourceStates
+    if (
+      result.coverageGap !== undefined &&
+      result.coverageGap !== null &&
+      typeof result.coverageGap === 'object' &&
+      !Array.isArray(result.coverageGap)
+    ) {
+      coverageGap = result.coverageGap
+    }
     if (!result.hasMore || events.length >= 1000)
       return {
         events,
         nextCheckpoint: checkpoint,
         hasMore: result.hasMore,
         resourceStates,
+        ...(coverageGap !== undefined ? { coverageGap } : {}),
         ...(Number.isSafeInteger(result.nextPollAt) ? { nextPollAt: result.nextPollAt } : {}),
       }
     publishProgress?.(interrupted)

@@ -1,8 +1,9 @@
+import { Button as ControlButton } from '../markdown/Button'
 import { createModelSelectorPopover } from './modelSelectorPopover'
 import { controlOption } from './recipes'
 import { keepFocus } from '@ui-sdk/core'
 import { Popover, PopoverContent } from './Popover'
-import { Check, Cloud } from 'lucide-react'
+import { Check, Cloud, Settings } from 'lucide-react'
 import {
   useCallback,
   useId,
@@ -72,6 +73,7 @@ const MAIN_MENU_WIDTH = 320
 export type ModelSelectorHostProps = {
   translate: CollaborationTranslate
   isMobile: boolean
+  hideProviderWhenClosed?: boolean
   persistentModeEnabled?: boolean
   shortcut?: string | null
   onOpenCloudConnections?: () => void
@@ -103,6 +105,7 @@ export function ModelSelector({
   models,
   getModelOptionId,
   selectedModel,
+  hideProviderWhenClosed = false,
   selectedModelOptions: receivedOptions,
   parallelSelection,
   nextTurn = false,
@@ -273,11 +276,13 @@ export function ModelSelector({
   const desktopMenuWrapperRef = useRef<HTMLDivElement>(null)
 
   const emptyModelLabel = t('workbench.no_models', 'No models available')
+  const hideProvider = hideProviderWhenClosed && !open
   const selectedModelLabel = selectedModel
     ? getSelectedModelDisplayLabel(
         selectedModel,
         selectedModelOptions,
         (key, fallback) => t(key, fallback),
+        !hideProvider,
       )
     : familyGroups.length === 0
       ? (emptyTriggerLabel ?? emptyModelLabel)
@@ -341,13 +346,17 @@ export function ModelSelector({
           model: selectedModelLabel,
         })
       : selectedModelLabel)
-  const buttonAriaLabel = [
+  const tooltipLabel = [
     buttonLabelOverride ?? t('workbench.model_selector', 'Model selector'),
     selectedModel ? buttonLabel : null,
     fastModeState.enabled ? t('workbench.speed_fast', '快速') : null,
   ]
     .filter(Boolean)
     .join(', ')
+  const buttonAriaLabel =
+    hideProvider && !parallelLabel && selectedModelSourceLabel
+      ? `${tooltipLabel}, ${selectedModelSourceLabel}`
+      : tooltipLabel
 
   const normalizedMobileQuery = mobileQuery.trim().toLowerCase()
   const resolveControlLabel = useCallback(
@@ -767,7 +776,7 @@ export function ModelSelector({
                 transformOrigin: 'var(--transform-origin)',
               }}
               className={cn(
-                'w-full shrink-0 overflow-hidden rounded-2xl bg-popover',
+                'w-full shrink-0 overflow-y-auto rounded-2xl bg-popover',
                 styles.mainMenu,
               )}
             >
@@ -966,6 +975,18 @@ export function ModelSelector({
                     }}
                   />
                 )}
+              {desktopModels.length > 0 && onOpenModelSettings && (
+                <ControlButton
+                  type="button"
+                  variant="unstyled"
+                  data-testid="model-selector-manage"
+                  className={controlOption}
+                  onClick={openModelSettings}
+                >
+                  <Settings aria-hidden className="size-4" />
+                  {t('workbench.manage_models', 'Manage models')}
+                </ControlButton>
+              )}
             </div>
           </PopoverContent>
         )}
@@ -988,12 +1009,16 @@ export function ModelSelector({
           highlightedLabel={isMobile ? undefined : highlightedLabel}
           shortcut={modelSelectorShortcut}
           ariaLabel={buttonAriaLabel}
-          tooltipLabel={buttonAriaLabel}
+          tooltipLabel={tooltipLabel}
           modelProviderId={modelProviderId(selectedModel)}
           buttonClassName={buttonClassName}
           buttonTestId={buttonTestId}
           maxClosedWidth={maxClosedWidth}
-          openWidth={open && !isMobile && menuAlign === 'end' ? openTriggerWidth : undefined}
+          openWidth={
+            open && !isMobile && menuAlign === 'end' && !hideProviderWhenClosed
+              ? openTriggerWidth
+              : undefined
+          }
           onToggle={() => {
             if (disabled) return
             if (open) {

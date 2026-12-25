@@ -64,6 +64,8 @@ struct AutomationState {
     stand_in_memory_initialized: std::collections::HashSet<i64>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pending_memory_evaluations: BTreeMap<i64, BTreeSet<String>>,
+    #[serde(skip)]
+    evaluation_cursors: BTreeMap<i64, String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -766,6 +768,12 @@ impl AutomationStore {
             }
             return Err(error);
         }
+        let AutomationState {
+            calendar_index,
+            runs,
+            ..
+        } = &mut *state;
+        calendar_index.update_active_run(&runs[position].run);
         Ok(())
     }
 }

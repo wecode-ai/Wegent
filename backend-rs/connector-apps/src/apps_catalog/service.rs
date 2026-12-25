@@ -6,6 +6,8 @@
 use std::collections::HashMap;
 
 use brz_mysql::{Mysql, MysqlResult};
+use sha2::{Digest, Sha256};
+use url::Url;
 
 use crate::apps_installed::connection::{self, ConnectorConnection};
 use crate::apps_installed::db;
@@ -74,5 +76,43 @@ fn user_response(app: &ConnectorApp, stored: Option<&ConnectorConnection>) -> Co
         keywords: app.keywords.clone(),
         connection,
         can_refresh,
+        oauth_resource_sha256: if app.auth_type == "oauth2" && app.transport == "streamable-http" {
+            resource_digest(&app.mcp_url)
+        } else {
+            None
+        },
+    }
+}
+
+fn resource_digest(address: &str) -> Option<String> {
+    let url = Url::parse(address).ok()?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    Some(format!("{:x}", Sha256::digest(url.as_str().as_bytes())))
+}
+
+#[test]
+fn match_only_canonical_public_resources() {
+    assert_eq!(
+        resource_digest("https://EXAMPLE.org:443/mcp"),
+        resource_digest("https://example.org/mcp")
+    );
+    assert_ne!(
+        resource_digest("https://example.org/mcp"),
+        resource_digest("https://example.org/other")
+    );
+    for url in [
+        "http://example.org",
+        "https://example.org/?key=private",
+        "https://name@example.org",
+        "https://example.org/#secret",
+    ] {
+        assert!(resource_digest(url).is_none());
     }
 }

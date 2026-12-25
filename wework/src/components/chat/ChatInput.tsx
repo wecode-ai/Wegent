@@ -90,7 +90,10 @@ import { ConversationEventContext } from './composer/ConversationEventContext'
 import { ProjectChatComposer } from './composer/ProjectChatComposer'
 import { TaskPlanProgress } from './composer/TaskPlanProgress'
 import type { ComposerCloudMentionCandidate } from './composer/composerMentionCandidates'
-import type { ComposerExternalMentionCandidate } from './composer/composerTextareaTypes'
+import type {
+  ComposerExternalMentionCandidate,
+  ComposerExternalMentionSource,
+} from './composer/composerTextareaTypes'
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
@@ -253,6 +256,7 @@ export interface ChatInputProps {
   codeComments?: CodeCommentContext[]
   onCancelQueuedMessage?: (id: string) => void
   onForceStartQueuedMessage?: (id: string) => void
+  onRetryQueuedMessage?: (id: string) => void
   onSendQueuedAsGuidance?: (id: string) => void
   onInterruptAndSendQueuedMessage?: (id: string) => void
   onEditQueuedMessage?: (id: string) => void
@@ -270,7 +274,7 @@ export interface ChatInputProps {
   workspaceTarget?: WorkspaceTarget | null
   workspaceFileApi?: WorkspaceFileApi
   cloudMentionCandidates?: ComposerCloudMentionCandidate[]
-  externalMentionCandidates?: ComposerExternalMentionCandidate[]
+  externalMentionCandidates?: ComposerExternalMentionSource
   mentionScope?: 'all' | 'external'
   cloudProjectCandidates?: ComposerCloudMentionCandidate[]
   cloudSpaceEnabled?: boolean
@@ -408,6 +412,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     codeComments = [],
     onCancelQueuedMessage,
     onForceStartQueuedMessage,
+    onRetryQueuedMessage,
     onSendQueuedAsGuidance,
     onInterruptAndSendQueuedMessage,
     onEditQueuedMessage,
@@ -931,6 +936,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   }
 
   const composerProps = {
+    hasConversationContext: controls.hasConversationContext,
     runtimeTokenMetricsAddress,
     presentation,
     value: activeQueuedEdit?.value ?? value,
@@ -1007,6 +1013,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     inlineGuidanceIds: inlineGuidanceMessageIds,
     onCancelQueuedMessage,
     onForceStartQueuedMessage,
+    onRetryQueuedMessage,
     onSendQueuedAsGuidance,
     onInterruptAndSendQueuedMessage,
     onEditQueuedMessage: onEditQueuedMessage ? handleEditQueuedMessage : undefined,

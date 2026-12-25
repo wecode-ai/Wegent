@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """
-Celery application configuration for Subscription Scheduler.
+Celery application configuration for knowledge jobs and Code Wiki plans.
 
 This module configures Celery for distributed task execution,
 separating trigger from execution to enable parallel processing
@@ -32,7 +32,6 @@ from celery.signals import (
     after_setup_task_logger,
     task_postrun,
     task_prerun,
-    worker_init,
     worker_process_init,
     worker_shutdown,
     worker_shutting_down,
@@ -93,9 +92,6 @@ celery_app = Celery(
         "app.tasks.knowledge_tasks",
         "app.tasks.external_document_sync_tasks",
         "app.tasks.dingtalk_auto_sync_tasks",
-        "app.tasks.robot_queue_tasks",
-        "app.tasks.project_automation_tasks",
-        "app.tasks.video_tasks",
     ],
 )
 
@@ -145,22 +141,6 @@ celery_app.conf.update(
 
 
 # Configure Celery logging to use the same format as backend (with request_id)
-# Rust owns these periodic jobs. Stale Beat messages must not run a second
-# scanner. Keep event-driven workers used by the remaining Python endpoints.
-_RUST_PERIODIC_TASKS = (
-    "app.tasks.robot_queue_tasks.scan_robot_queue",
-    "app.tasks.project_automation_tasks.check_due_project_automations",
-    "app.tasks.project_automation_tasks.check_pending_project_incoming_events",
-    "app.tasks.project_automation_tasks.check_due_project_event_subscriptions",
-)
-
-
-@worker_init.connect
-def retire_rust_periodic_tasks(sender, **kwargs):
-    """Remove retired tasks after discovery, before building consumer strategies."""
-    if sender.app is celery_app:
-        for name in _RUST_PERIODIC_TASKS:
-            sender.app.tasks.pop(name, None)
 
 
 def _apply_backend_format(logger: logging.Logger) -> None:
@@ -213,16 +193,6 @@ def setup_celery_task_logger(logger, *args, **kwargs):
     and write to the rotating log file.
     """
     _apply_backend_format(logger)
-
-
-@worker_process_init.connect
-def register_subscription_completion_handlers(*args, **kwargs):
-    """Keep subscription completion handling active in standalone workers."""
-    from app.tasks.subscription_tasks import (
-        _ensure_subscription_task_event_handlers_registered,
-    )
-
-    _ensure_subscription_task_event_handlers_registered()
 
 
 @worker_process_init.connect

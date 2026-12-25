@@ -123,6 +123,7 @@ test('every registered checkpoint retains a real module and a CI execution owner
     ...catalog.ci.core_segments,
     ...catalog.ci.cloud_segments,
     ...catalog.ci.formal_release_segments,
+    ...catalog.ci.macos_segments,
     ...UPGRADE_CHECKPOINTS,
   ])
   for (const id of catalog.DESKTOP_CHECKPOINTS) {
@@ -320,7 +321,10 @@ test('Connector fixture and OAuth checkpoint edits select only their existing cl
 test('embedded browser helper edits select the actual browser checkpoints', () => {
   for (const path of [
     'wework/e2e/desktop/modules/browser-full-control.mjs',
+    'wework/e2e/desktop/scenarios/browser-annotation-regression.mjs',
     'wework/e2e/desktop/scenarios/browser-chrome-focus.mjs',
+    'wework/e2e/desktop/scenarios/browser-document-exports.mjs',
+    'wework/e2e/desktop/scenarios/browser-profile-boundaries.mjs',
     'wework/e2e/desktop/scenarios/browser-video-settings-regression.mjs',
   ]) {
     const result = classified(path)

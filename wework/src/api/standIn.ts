@@ -1,3 +1,4 @@
+import type { InitiativePolicy } from '@wegent/collaboration/automation'
 import type { StandInShareApi } from './personalStandIn'
 import {
   enableStandInConnectionDependencies,
@@ -49,6 +50,10 @@ export interface ConnectionProviderDescriptor {
   id: string
   packageName?: string
   displayName: string
+  channel?: 'email' | 'message' | 'git'
+  activationMode?: 'ordered' | 'time'
+  resourceSelection?: 'search' | 'list'
+  actions?: Array<{ id: string; resourceKinds: string[] }>
   resourceKinds: string[]
   allResourceLabel?: string
   allResourceKinds?: string[]
@@ -145,6 +150,7 @@ export interface StandInSourceError {
 }
 
 export interface StandInProcessingStatus {
+  planning?: Record<string, { lastReviewAt?: string; nextReviewAt?: string }>
   awaitingUser?: boolean
   taskId?: string
   pendingCount: number
@@ -420,6 +426,7 @@ export interface ProjectCoordinatorTarget {
 }
 
 export interface ProjectCoordinationBinding {
+  initiative?: InitiativePolicy
   enabled: boolean
   userId: number
   deviceId: string
@@ -430,6 +437,7 @@ export interface ProjectCoordinationBinding {
 }
 
 export interface ProjectCoordinationUpdate {
+  initiative?: InitiativePolicy
   enabled: boolean
   expectedGeneration: string | null
   takeover?: boolean
@@ -441,6 +449,16 @@ export interface ProjectCoordinationState {
   canStop: boolean
 }
 export interface ProjectCoordinationProcessing {
+  lastReviewAt?: string | null
+  nextReviewAt?: string | null
+  lastReview?: {
+    kind: 'idle' | 'schedule_review' | 'propose_issue' | 'request_acceptance' | 'create_issue'
+    reason: string
+    title?: string
+    description?: string
+    acceptance?: string
+    issueId?: string
+  } | null
   contextId: string
   lastCheckAt: string | null
   nextCheckAt: string | null
@@ -849,15 +867,17 @@ export interface StandInExecutorApi {
   ): Promise<{ items: RuntimeTaskSummary[] }>
   catalog(
     deviceId: string,
-    options?: { includeCodex?: boolean; inventoryOnly?: boolean }
+    options?: { includeCodex?: boolean; inventoryOnly?: boolean; billingOnly?: boolean }
   ): Promise<{
     models: RunnerModel[]
+    antigravity_app_key?: boolean
     provider_instances?: {
       id: string
       label: string
       runtime: RunnerModel['runtime']
       available: boolean
       managed_model_available?: boolean
+      use_for_new_chats?: boolean
     }[]
     runtimes?: RunnerModel['runtime'][]
     errors?: string[]

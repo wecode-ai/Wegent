@@ -61,6 +61,9 @@ test('preserves the idle window without exporting the gap before the task', () =
       { ...event, ph: 'X', name: 'RunTask', ts: 2, dur: 3, tdur: 2 },
       { ...event, ph: 'I', name: 'wework-profile:idle-end', ts: 8 },
       { ...event, ph: 'X', name: 'RunTask', ts: 9, dur: 2 },
+      { ...event, ph: 'I', name: 'wework-profile:single-task-input', ts: 12 },
+      { ...event, ph: 'X', name: 'MajorGC', ts: 13, dur: 1 },
+      { ...event, ph: 'I', name: 'wework-profile:turn-started', ts: 14 },
       { ...event, ph: 'I', name: 'wework-profile:single-task-start', ts: 15 },
       { ...event, ph: 'X', name: 'RunTask', ts: 16, dur: 2 },
       { ...event, ph: 'I', name: 'wework-profile:single-task-end', ts: 25 },
@@ -68,9 +71,11 @@ test('preserves the idle window without exporting the gap before the task', () =
   }
   const result = formatRendererThreadTiming(trace, [10])
   expect(result.idleWindowUs).toEqual({ start: 1, end: 8 })
+  expect(result.singleTaskWindowUs).toEqual({ start: 15, end: 25 })
   expect(result.traceEvents.filter(({ ph }) => ph === 'X')).toEqual([
     trace.traceEvents[1],
     trace.traceEvents[5],
+    trace.traceEvents[8],
   ])
 })
 
@@ -716,19 +721,15 @@ test('retains CPU counters and only packaged renderer asset locations', () => {
   expect(JSON.stringify(result)).not.toContain('127.0.0.1')
 })
 
-test('separates executor CPU from multiple renderers regardless of ps row order', () => {
-  const rows = [
-    '30 1:00.25 0:50.00 0:10.25',
-    '20 0:02.00 0:01.50 0:00.50',
-    '10 0:01.50 0:01.00 0:00.50',
-  ]
+test('separates executor CPU from multiple renderers regardless of sample order', () => {
+  const rows = ['30 50000000000 10250000123', '20 1500000000 500000000', '10 1000000000 500000000']
   expect(parseCpuCounters(rows.join('\n'), [10, 20], 30)).toEqual({
     seconds: 3.5,
     userSeconds: 2.5,
     systemSeconds: 1,
-    executorSeconds: 60.25,
+    executorSeconds: 60.250000123,
     executorUserSeconds: 50,
-    executorSystemSeconds: 10.25,
+    executorSystemSeconds: 10.250000123,
   })
   expect(() => parseCpuCounters(rows.slice(1).join('\n'), [10, 20], 30)).toThrow(
     'Missing CPU sample for PID(s): 30'
@@ -864,6 +865,8 @@ test('keeps delivery timing for measured event sequences and excludes unrelated 
     startedAt: 3,
     endedAt: 4,
     sliceStartedAt: 2,
+    eventsEndedAt: 4.2,
+    diagnosticsEndedAt: 4.5,
     sliceEndedAt: 5,
     microtaskAt: 6,
   }

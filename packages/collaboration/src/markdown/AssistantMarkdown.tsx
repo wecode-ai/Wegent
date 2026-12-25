@@ -136,6 +136,28 @@ const mathSyntax = /[$<\\]|```|~~~/
 
 type MarkdownPositionedNode = { position?: { start?: { line?: number } } }
 
+type ListItemProps = { children?: ReactNode } & ExtraProps
+
+// A loose Markdown list wraps text in a paragraph between two line breaks.
+// Only reuse that exact shape or a tight list's literal text. Inline markup,
+// annotations and nested lists must always reach React.
+function listParagraphText(node: Element | undefined) {
+  if (node?.children.length !== 3) return
+  const [start, paragraph, end] = node.children
+  if (start.type !== 'text' || start.value !== '\n' || end.type !== 'text' || end.value !== '\n')
+    return
+  if (paragraph.type !== 'element' || paragraph.tagName !== 'p' || paragraph.children.length !== 1)
+    return
+  const text = paragraph.children[0]
+  if (text.type === 'text') return text.value
+}
+
+function sameListText(previous: ListItemProps, next: ListItemProps) {
+  if (typeof previous.children === 'string') return previous.children === next.children
+  const text = listParagraphText(previous.node)
+  return text !== undefined && text === listParagraphText(next.node)
+}
+
 function sourceLineData(
   node: MarkdownPositionedNode | undefined,
   enabled: boolean
@@ -380,14 +402,19 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
           {children}
         </ol>
       ),
-      li: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <li
-          data-scroll-anchor
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={`min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'} ${variant === 'process' ? '' : 'pl-1'}`}
-        >
-          {children}
-        </li>
+      li: memo(
+        function MarkdownListItem({ children, node }: ListItemProps) {
+          return (
+            <li
+              data-scroll-anchor
+              {...sourceLineData(node, sourceLineAnchors)}
+              className={`min-w-0 break-words ${variant === 'user' ? 'leading-5' : 'leading-6'} ${variant === 'process' ? '' : 'pl-1'}`}
+            >
+              {children}
+            </li>
+          )
+        },
+        sourceLineAnchors ? undefined : sameListText
       ),
       strong: ({ children }: { children?: ReactNode }) => (
         <strong className={variant === 'document' ? 'font-semibold' : 'font-medium'}>
@@ -762,7 +789,7 @@ function AssistantMarkdownLink({
   const linkContent = (
     <MarkdownLinkScope.Provider value={true}>{children}</MarkdownLinkScope.Provider>
   )
-  const target: MarkdownLinkTarget = citation ?? classifyMarkdownLink(href)
+  const target: MarkdownLinkTarget = citation ?? classifyMarkdownLink(href, 'open')
   const icon =
     target.kind === 'file' ? (
       target.isDirectory ? (

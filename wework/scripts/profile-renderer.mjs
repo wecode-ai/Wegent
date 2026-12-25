@@ -59,6 +59,7 @@ import { resolveRendererSingleTaskHotspots } from './renderer-profile-turns.mjs'
 import { measureBoundRefresh, seedIssueHistory } from './profile-renderer-bound-refresh.mjs'
 import {
   concurrentPercent,
+  buildCpuSampler,
   cpuPercent,
   cpuSnapshot,
   peakTenSecondCpuWindow,
@@ -140,6 +141,7 @@ const rendererTimingEvents = new Set([
 const rendererTimingMarkers = new Set([
   'wework-profile:idle-start',
   'wework-profile:idle-end',
+  'wework-profile:single-task-input',
   'wework-profile:single-task-start',
   'wework-profile:single-task-end',
   'wework-profile:turn-started',
@@ -201,7 +203,11 @@ export function formatRendererThreadTiming(
   )
   const start = markers.find(({ name }) => name === 'wework-profile:single-task-start')?.ts
   const end = markers.findLast(({ name }) => name === 'wework-profile:single-task-end')?.ts
-  const turnStart = markers.find(({ name }) => name === 'wework-profile:turn-started')?.ts
+  // Preserve activity between input and the first turn update without extending the CPU window.
+  const turnStart = markers.find(
+    ({ name }) =>
+      name === 'wework-profile:single-task-input' || name === 'wework-profile:turn-started'
+  )?.ts
   const turnEnd = markers.findLast(({ name }) => name === 'wework-profile:turn-settled')?.ts
   const idleStart = markers.find(({ name }) => name === 'wework-profile:idle-start')?.ts
   const idleEnd = markers.findLast(({ name }) => name === 'wework-profile:idle-end')?.ts
@@ -816,6 +822,10 @@ export function readTurnDeliveryTimings(log, updates) {
         startedAt,
         endedAt,
         sliceStartedAt,
+        ...(Number.isFinite(entry.eventsEndedAt) && { eventsEndedAt: entry.eventsEndedAt }),
+        ...(Number.isFinite(entry.diagnosticsEndedAt) && {
+          diagnosticsEndedAt: entry.diagnosticsEndedAt,
+        }),
         sliceEndedAt,
         microtaskAt,
       })
@@ -1848,6 +1858,12 @@ export function createDesktopScenario({
         const executorPid = await currentExecutorPid(control)
         assert.ok(executorPid, 'The isolated executor did not report its PID')
         sampleCpu = () => cpuSnapshot(pids, executorPid)
+        const prepareRendererHeap = async () => {
+          await command('HeapProfiler.collectGarbage')
+          await evaluate(
+            'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))'
+          )
+        }
         const readAnimations = () =>
           evaluate(`(${readRendererAnimations.toString()})()`).catch(() => ({ unavailable: true }))
         if (capture && threadTiming)
@@ -1860,10 +1876,7 @@ export function createDesktopScenario({
         try {
           // Finish trace setup before collecting warmup garbage. Its variable startup cost
           // otherwise shifts the idle window into V8's delayed memory-reduction cycle.
-          await command('HeapProfiler.collectGarbage')
-          await evaluate(
-            'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))'
-          )
+          await prepareRendererHeap()
           idleStartMetrics = await readRendererMetrics?.()
           await mark('idle-start')
           idleStart = await sampleCpu()
@@ -2011,8 +2024,12 @@ export function createDesktopScenario({
           )
           readSingleTaskRendererMetrics = readRendererMetrics
           markSingleTask = mark
+          // Isolate the turn from the preceding idle profile's delayed V8 collection.
+          // Finish setup before tracing input, delivery and settlement, including all in-turn GC.
+          await prepareRendererHeap()
         }
         await singleTaskTrace?.start()
+        if (enforceBudgets) await mark('single-task-input')
 
         const controller = new AbortController()
         const collect = async () => {
@@ -2455,6 +2472,7 @@ async function main() {
     stdio: 'inherit',
     env: {
       ...process.env,
+      WEWORK_PROFILE_CPU_SAMPLER: await buildCpuSampler(),
       WEWORK_E2E_APP_BIN: app,
       WEWORK_E2E_EXECUTOR_BIN: executor,
       WEWORK_E2E_DESKTOP_SCENARIO_ONLY: 'true',

@@ -2512,18 +2512,6 @@ export function createRuntimeWorkApiFromIpc(
 
   return {
     prepareRuntimeModel,
-    openPlatformTask(
-      deviceId: string,
-      platformTaskId: number,
-      expectedApiBaseUrl: string,
-      expectedUserId: number
-    ) {
-      const request = { deviceId, platformTaskId, expectedApiBaseUrl, expectedUserId }
-      return requestWithLocalDevice<{ taskId: string }, typeof request>(
-        'runtime.tasks.open_platform_task',
-        request
-      )
-    },
     async getRuntimeTask(
       address: RuntimeTaskAddress,
       options?: { signal?: AbortSignal }
@@ -4588,6 +4576,12 @@ export function createLocalAppServices(
       if (!localWorkspace && address.deviceId !== deviceId)
         throw new Error(`executor-not-local:${address.deviceId}`)
       return localCatalog.readCatalog({ ...address, deviceId }, forceRefresh)
+    },
+    async readPluginImage(targetDeviceId, path) {
+      const deviceId = await getLocalDeviceId()
+      if (targetDeviceId !== LOCAL_DEVICE_ID && targetDeviceId !== deviceId)
+        throw new Error(`executor-not-local:${targetDeviceId}`)
+      return localCatalog.readPluginImage(deviceId, path)
     },
   }
 

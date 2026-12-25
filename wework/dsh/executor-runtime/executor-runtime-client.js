@@ -3,6 +3,8 @@ import { EventEmitter } from 'node:events'
 import { LocalEndpointTransport } from './local-endpoint-transport.js'
 import { isCancellableRuntimeRead } from './read-cancellation.js'
 
+// Bound the identity handoff below the renderer's slow-start warning.
+const RECONNECT_GRACE_MS = 3_000
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
 export class ExecutorRuntimeError extends Error {
   constructor(code, message, retryable = false, details = {}, retryAfterMs, providerCode) {
@@ -24,6 +26,7 @@ export class ExecutorRuntimeClient extends EventEmitter {
     this.transport = options.transport
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
     this.pending = new Map()
+    this.reconnect = null
     this.description = null
     this.negotiationPromise = null
     this.started = false
@@ -85,6 +88,7 @@ export class ExecutorRuntimeClient extends EventEmitter {
 
   async stop() {
     this.started = false
+    this.reconnect?.finish()
     this.backgroundAttach = false
     this.description = null
     this.negotiationPromise = null
@@ -92,7 +96,10 @@ export class ExecutorRuntimeClient extends EventEmitter {
     await this.transport.stop()
   }
 
-  describe() {
+  describe({ waitForReconnect = false } = {}) {
+    if (waitForReconnect && this.reconnect) {
+      return this.reconnect.promise.then(() => this.describe())
+    }
     if (!this.description || !this.started) {
       throw new ExecutorRuntimeError('runtime_not_ready', 'Executor runtime is not ready', true)
     }
@@ -248,6 +255,20 @@ export class ExecutorRuntimeClient extends EventEmitter {
   }
 
   handleDisconnect() {
+    // Share one window per lost connection. Never queue or replay mutations.
+    if (this.started && !this.reconnect) {
+      const { promise, resolve } = Promise.withResolvers()
+      const finish = () => {
+        clearTimeout(timer)
+        this.off('ready', finish)
+        this.reconnect = null
+        resolve()
+      }
+      const timer = setTimeout(finish, RECONNECT_GRACE_MS)
+      timer.unref()
+      this.once('ready', finish)
+      this.reconnect = { promise, finish }
+    }
     this.description = null
     this.negotiationPromise = null
     this.failPending(

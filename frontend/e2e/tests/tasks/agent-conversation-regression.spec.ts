@@ -31,9 +31,11 @@ import {
 import {
   deleteBotCapabilityFixtures,
   createGroupBotCapability,
+  createClaudeCoordinateTeam,
   groupBotProbe,
   verifyGroupBotProbe,
 } from '../../utils/group-bot-capabilities'
+import { modelToolDefinitions } from '../../utils/model-tool-discovery'
 import { ADMIN_USER, REGULAR_USER } from '../../config/test-users'
 import { createApiClient } from '../../utils/api-client'
 import { startLocalCodexDevice } from '../../utils/artifact-device-fixture'
@@ -303,7 +305,7 @@ with SessionLocal() as db:
   }) => {
     const title = `${TEST_PREFIX}-history`
     const seedHistory = (taskId: number, segment: string, count: number) =>
-      runIsolatedDatabasePython('tests/e2e/seed_task_history.py', {
+      runIsolatedDatabasePython('../backend-rs/tests/e2e/seed_task_history.py', {
         task_id: taskId,
         team_id: chatShellTeam.id,
         title,
@@ -1895,12 +1897,12 @@ with SessionLocal() as db:
     ).toBe(true)
   })
 
-  test('ordinary device task exposes its own Wework continuation link', async ({
+  test('ordinary device task stays on the web and offers device management', async ({
     page,
     request,
   }, testInfo) => {
     await waitForWeworkDeviceOnline(request)
-    const prompt = makeContextToken('open_in_wework')
+    const prompt = makeContextToken('device_web_task')
     await configureTaskPagePreferences(page, deviceTeam.id, 'task')
     await page.goto('/devices', { waitUntil: 'domcontentloaded' })
     await page.getByTestId(`start-device-chat-${DEVICE_ID}`).click()
@@ -1914,24 +1916,12 @@ with SessionLocal() as db:
     await expect(page).toHaveURL(
       url => url.pathname === '/devices/chat' && url.searchParams.get('taskId') === String(taskId)
     )
-    const open = page.getByTestId('continue-platform-task-in-wework')
-    await expect(open).toBeVisible()
-    const owner = await getCurrentUser(request)
-    const config = await request.get(new URL('/runtime-config', page.url()).href)
-    expect(config.ok()).toBe(true)
-    const { publicApiUrl, apiUrl } = await config.json()
-    const backend = new URL(publicApiUrl || apiUrl || '/api', page.url())
-    const href = new URL((await open.getAttribute('href'))!)
-    expect(href.protocol).toBe('wework:')
-    expect(href.host).toBe('platform-tasks')
-    const segments = href.pathname.slice(1).split('/')
-    expect(segments.slice(1)).toEqual([String(owner.id), String(taskId)])
-    const target = new URL(decodeURIComponent(segments[0]))
-    expect(target.origin).toBe(backend.origin)
-    expect(target.pathname).toMatch(/\/api$/)
-    await open.scrollIntoViewIfNeeded()
-    await expect(open).toBeInViewport()
-    await testInfo.attach('ordinary-device-task-continuation', {
+    await expect(page.getByTestId('task-copy-web-link')).toBeVisible()
+    await page.getByTestId('device-overview').click()
+    await expect(page.getByTestId('device-overview-manage')).toHaveAttribute('href', '/devices')
+    await page.keyboard.press('Escape')
+    await expect(page.locator('a[href^="wework://platform-tasks/"]')).toHaveCount(0)
+    await testInfo.attach('ordinary-device-task-web', {
       body: await page.screenshot(),
       contentType: 'image/png',
     })
@@ -2366,6 +2356,182 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
       await device.close()
     }
   })
+
+  for (const target of ['managed', 'local'] as const) {
+    test(`${target} ClaudeCode subscription uses each Bot's MCP and preload`, async ({
+      request,
+    }) => {
+      const api = createApiClient(request, API_BASE_URL, token)
+      const name = makeContextToken(target).toLowerCase().replaceAll('_', '-')
+      const cleanup: string[] = []
+      const skills: number[] = []
+      const audit = coordinateAuditPath(name)
+      const deviceId = target === 'local' ? TRADITIONAL_DEVICE_ID : undefined
+      let subscriptionId: number | undefined
+      let completedExecutionId: number | undefined
+      let taskId: number | undefined
+      try {
+        const { teamId, leader, worker } = await createClaudeCoordinateTeam(
+          api,
+          name,
+          CLAUDE_SHELL_NAME,
+          deviceId ? DEVICE_CLAUDE_MODEL_NAME : CLAUDE_MODEL_NAME,
+          (deviceId ? LOCAL_CLAUDE_MODEL_SERVER_URL : CLAUDE_MODEL_SERVER_URL) + audit,
+          cleanup,
+          skills
+        )
+        const prompt = 'Delegate the verification for ' + name
+        const assignment = 'Verify the calculation for ' + name
+        const child = 'Verified by worker ' + name
+        const final = 'Subscription verification complete ' + name
+        const leaderTool = 'mcp__' + leader.serverId + '__' + leader.tool
+        const workerTool = 'mcp__' + worker.serverId + '__' + worker.tool
+        await configureToolScenario(request, worker.prompt, [
+          { toolCalls: [{ toolName: workerTool, arguments: { code: '6 * 14' } }] },
+          { responseContent: child },
+        ])
+        await configureToolScenario(request, prompt, [
+          {
+            toolCalls: [
+              {
+                toolName: 'Bash',
+                arguments: { command: `cat "$CLAUDE_CONFIG_DIR/skills/${leader.name}/SKILL.md"` },
+              },
+            ],
+          },
+          {
+            toolCalls: [
+              {
+                toolName: leaderTool,
+                arguments: { owner: 'group', repo: 'release', issue_number: 84 },
+              },
+            ],
+          },
+          {
+            toolCalls: [
+              {
+                toolName: 'Agent',
+                arguments: {
+                  description: 'Verify with the worker',
+                  subagent_type: worker.agent,
+                  prompt: assignment,
+                  run_in_background: false,
+                },
+              },
+            ],
+          },
+          {
+            toolCalls: [{ toolName: 'StructuredOutput', arguments: { final_report: final } }],
+          },
+          { responseContent: 'Structured report submitted.' },
+        ])
+        const created = await api.post<{ id: number }>('/api/subscriptions', {
+          display_name: name,
+          team_id: teamId,
+          trigger_type: 'cron',
+          trigger_config: { expression: '0 9 * * *', timezone: 'UTC' },
+          prompt_template: prompt,
+          execution_target: { type: target, device_id: deviceId },
+          enabled: false,
+        })
+        expect(created.status, JSON.stringify(created.data)).toBe(201)
+        subscriptionId = created.data!.id
+        const started = await request.post(
+          `${API_BASE_URL}/api/subscriptions/${subscriptionId}/trigger`,
+          {
+            headers: authHeaders(),
+          }
+        )
+        expect(started.ok(), await started.text()).toBe(true)
+        const { id: executionId } = (await started.json()) as { id: number }
+        await expect
+          .poll(
+            async () => {
+              const run = await request.get(
+                `${API_BASE_URL}/api/subscriptions/executions/${executionId}`,
+                {
+                  headers: authHeaders(),
+                }
+              )
+              expect(run.ok(), await run.text()).toBe(true)
+              taskId = (await run.json()).task_id
+              return taskId ?? 0
+            },
+            {
+              timeout: 20_000,
+              message: 'The subscription trigger creates a task for the chosen target',
+            }
+          )
+          .toBeGreaterThan(0)
+        await waitForBackendTerminal(request, taskId!, 45_000)
+        await expect
+          .poll(
+            async () => {
+              const run = await api.get<{ status: string }>(
+                `/api/subscriptions/executions/${executionId}`
+              )
+              expect(run.status).toBe(200)
+              return run.data?.status
+            },
+            { timeout: 10_000, message: 'The scheduler records the completed subscription run' }
+          )
+          .toBe('COMPLETED')
+        completedExecutionId = executionId
+        const detail = await api.get('/api/tasks/' + taskId)
+        expect(detail.data).toMatchObject({
+          status: 'COMPLETED',
+          subtasks: expect.arrayContaining([
+            expect.objectContaining({
+              role: 'ASSISTANT',
+              executor_name: deviceId
+                ? 'device-' + deviceId
+                : expect.stringMatching(/^wegent-task-/),
+              status: 'COMPLETED',
+              result: expect.objectContaining({
+                final_report: final,
+                value: expect.stringContaining(final),
+              }),
+            }),
+          ]),
+        })
+        const bodies = (await loadCapturedModelRequests(request)).map(c => c.body)
+        const parent = bodies.filter(body => JSON.stringify(body).includes(prompt))
+        const member = bodies.filter(body => {
+          const text = JSON.stringify(body)
+          return text.includes(assignment) && text.includes(worker.prompt) && !text.includes(prompt)
+        })
+        expect(JSON.stringify(parent)).toContain(child)
+        expect(JSON.stringify(parent)).toContain(leader.marker)
+        expect(JSON.stringify(member)).toContain(worker.marker)
+        expect(JSON.stringify(member)).not.toContain(leader.marker)
+        expect(
+          parent.flatMap(modelToolDefinitions).some(tool => tool.name.includes(worker.serverId))
+        ).toBe(false)
+        expect(
+          member.flatMap(modelToolDefinitions).some(tool => tool.name.includes(leader.serverId))
+        ).toBe(false)
+        const leaderReceipt = botMcpReceipt(parent, leader.result)
+        const workerReceipt = botMcpReceipt(member, worker.result)
+        const calls = await request.get(MOCK_MODEL_SERVER_URL + audit)
+        expect(await calls.json()).toEqual([
+          { tool: leader.tool, receipt: 'MCP_RECEIPT:' + leaderReceipt },
+          { tool: worker.tool, receipt: 'MCP_RECEIPT:' + workerReceipt },
+        ])
+      } finally {
+        if (completedExecutionId) {
+          // Subscription tasks are outside the normal conversation deletion API.
+          const removed = await api.delete('/api/subscriptions/executions/' + completedExecutionId)
+          expect.soft(removed.status).toBe(204)
+        }
+        if (subscriptionId) {
+          const removed = await api.delete('/api/subscriptions/' + subscriptionId)
+          expect.soft([204, 404]).toContain(removed.status)
+        }
+        await deleteBotCapabilityFixtures(api, cleanup, skills)
+        expect((await request.delete(MOCK_MODEL_SERVER_URL + audit)).ok()).toBe(true)
+      }
+    })
+  }
 
   test('traditional executor Responses stream completes and inherits its device', async ({
     request,

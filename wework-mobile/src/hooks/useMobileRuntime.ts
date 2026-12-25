@@ -1,3 +1,4 @@
+import { useMobileFollowUp } from './mobileFollowUp'
 import { useProjectActions } from './useProjectActions'
 import { worktreeWorkspaceDeviceId } from '../../../packages/chat-core/src/worktree-availability'
 import { recordMobileDiagnosticFailure } from '@/services/mobileDiagnostics'
@@ -70,7 +71,8 @@ const readFailureRecorded = () => {}
 export function useMobileRuntime(
   config: RuntimeSessionConfig | null,
   userId: number,
-  localOptions?: MobileLocalRuntimeOptions
+  localOptions?: MobileLocalRuntimeOptions,
+  followUpPreference: 'queue' | 'guide' = 'queue'
 ): MobileRuntimeState {
   const deviceInventoryRef = useRef<DeviceInfo[]>([])
   const { api, stream, cache, local, cloudConnection, predictions } = useMobileRuntimeSession(
@@ -456,7 +458,25 @@ export function useMobileRuntime(
     setTaskRunningByKey(lifecycle.snapshot())
   }, [lifecycle])
 
+  const { followUp, onIdle } = useMobileFollowUp({
+    api,
+    lifecycle,
+    publish: publishTaskLifecycle,
+    dispatch: dispatchToAddress,
+    address: currentAddress,
+    current: currentAddressRef,
+    task: currentTask,
+    selection: modelSelection,
+    preference: followUpPreference,
+    running: currentTaskRunning,
+    backendIdentity,
+    ownsLocal: device => Boolean(local?.ownsDevice(device)),
+    localScope: local?.accountScope,
+    readMessages,
+  })
+
   useRuntimeLifecycleEvents({
+    onIdle,
     stream,
     lifecycle,
     currentAddressRef,
@@ -827,10 +847,7 @@ export function useMobileRuntime(
     devicesRef,
     selectedWorkspace,
     selectedDeviceId,
-    setError,
-    currentTaskRunning ? currentAddress : null,
-    currentTask?.runtime,
-    modelSelection
+    setError
   )
 
   const projectActions = useProjectActions({
@@ -972,6 +989,7 @@ export function useMobileRuntime(
     respondToUserInput: userInput.respondToUserInput,
     skipUserInput: userInput.skipUserInput,
     ...resources,
+    followUp,
     replyPrediction,
     createProject,
     ...projectActions,

@@ -20,6 +20,10 @@ import {
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { verifyAcpCollaboration } from '../modules/local-issue-dispatch.mjs'
+import {
+  createAntigravityScopedEventFixture,
+  verifyAntigravityScopedEvents,
+} from '../modules/antigravity-scoped-events.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { testId, until } from '../modules/plugin-regression-fixture.mjs'
@@ -333,11 +337,12 @@ export function createDesktopScenario({
       verify: result => assert.ok(result),
     },
   ]
-  const modelFixture = createAntigravityModelFixture(workspacePath, [
-    devices,
-    ...desktopToolChecks,
-    ...externalFiles,
-  ])
+  const scopedEvents = createAntigravityScopedEventFixture(externalPath)
+  const modelFixture = createAntigravityModelFixture(
+    workspacePath,
+    [devices, ...desktopToolChecks, ...externalFiles],
+    scopedEvents
+  )
   let modelProxy
   let cloud
   return {
@@ -651,6 +656,39 @@ export function createDesktopScenario({
       assert.equal(readHandle(taskId)?.executorSession?.sessionId, handle.executorSession.sessionId)
       await assert.rejects(access(artifact), { code: 'ENOENT' })
       await capture('antigravity-03-native-session-resumed.png')
+      const sidePanel = testId('right-workspace-chat-panel')
+      const sideInput = sidePanel + ' ' + testId('chat-message-input')
+      const sideReply = `ANTIGRAVITY_SIDE_CHAT_${nonce}`
+      await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, {
+        key: process.platform === 'darwin' ? 'Meta+Alt+S' : 'Control+Alt+S',
+      })
+      await control.command('waitFor', sideInput, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command(
+        'waitFor',
+        `${sidePanel} ${MODEL_PICKER}[data-model-provider-id="${PROVIDER}"]`,
+        {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        }
+      )
+      await control.command('fill', sideInput, { value: replyPrompt(sideReply) })
+      await control.command('press', sideInput, { key: 'Enter' })
+      await control.command('waitFor', sidePanel + ' ' + ASSISTANT, {
+        text: sideReply,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', sidePanel + ' ' + STOP, {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.ok(modelFixture.receivedModel(sideReply, model.model_id))
+      const mainAfterSideChat = currentRuntimeTaskFromDebugSnapshot(
+        JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+      )
+      assert.equal(mainAfterSideChat?.taskId, taskId)
+      assert.equal(readHandle(taskId)?.executorSession?.sessionId, handle.executorSession.sessionId)
+      await control.command('clickWhenEnabled', testId('toggle-right-workspace-panel-button'))
+      await control.command('waitFor', sidePanel, { visible: false, timeoutMs: uiTimeoutMs })
       const row = testId('runtime-local-task-row-' + taskId)
       await control.command('hover', row)
       await control.command('clickWhenEnabled', testId('runtime-local-task-archive-' + taskId))
@@ -1047,6 +1085,27 @@ export function createDesktopScenario({
           'The selected Antigravity model did not reach the upstream for ' + marker
         )
       }
+
+      await verifyAntigravityScopedEvents({
+        control,
+        rpc,
+        deviceId,
+        userId,
+        providerId: PROVIDER,
+        modelId: model.model_id,
+        executorHome,
+        workspacePath,
+        externalPath,
+        agentIssueTaskId,
+        policyIssueTaskId: issueTaskBinding.task_id,
+        assistantTaskId: assistantTask.taskId,
+        nonce,
+        modelFixture,
+        scopedFixture: scopedEvents,
+        restartDesktopApp,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+      })
 
       // Verify native sign-in expiration on a real Antigravity CLI turn, isolated login startup,
       // and full state recovery after reconnecting credentials.

@@ -33,6 +33,7 @@ test = true
 
 [features]
 default = []
+antigravity-desktop-e2e = ["wegent-model-proxy/test-support"]
 dev-reload = ["dep:ctrlc", "dep:notify"]
 
 [workspace]
@@ -77,6 +78,7 @@ regex = "1.11"
 futures-util = "0.3"
 flate2 = "1.0"
 getrandom = "0.3"
+hashlink = "0.9"
 httpdate = "1"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 ignore = "0.4"
@@ -102,6 +104,9 @@ url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 zip = { version = "0.6", default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
 
 [dev-dependencies]
 wegent-model-proxy = { path = "crates/model-proxy", features = ["test-support"] }

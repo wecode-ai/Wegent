@@ -6,11 +6,15 @@ export function finalizeBlocks(
   status: 'done' | 'error'
 ): ChatProcessingBlock[] | undefined {
   return blocks?.map(block =>
-    block.type === 'subagent' || block.type === 'tool'
-      ? (settleWorkbenchProcessingBlock(block, status) as typeof block)
-      : isTerminalBlockStatus(block.status)
-        ? block
-        : { ...block, status, completedAt: block.completedAt ?? Date.now() }
+    block.type === 'tool' &&
+    block.toolName === 'conversation_guidance' &&
+    isActiveStatus(block.status)
+      ? { ...block, status: 'error', completedAt: Date.now() }
+      : block.type === 'subagent' || block.type === 'tool'
+        ? (settleWorkbenchProcessingBlock(block, status) as typeof block)
+        : isTerminalBlockStatus(block.status)
+          ? block
+          : { ...block, status, completedAt: block.completedAt ?? Date.now() }
   )
 }
 

@@ -5,12 +5,24 @@ set -euo pipefail
 
 # Share loopback with the test's database, gateway and dynamically bound mocks.
 # Only pass application settings, never CI credentials.
-image=$(cat "$(dirname "$0")/legacy-image.txt")
+image_file="$(dirname "$0")/legacy-image.txt"
+image=$(<"$image_file")
 name=${1:?container name required}
 port=${2:?port required}
 network=host
-if [[ -f /.dockerenv ]]; then network="container:$(hostname)"; fi
 args=()
+if [[ -f /.dockerenv ]]; then
+    network="container:$(hostname)"
+    # Parallel checkpoints share one Docker daemon. Only the cold pull needs
+    # serialization, so release the lock before starting individual backends.
+    if ! docker image inspect "$image" >/dev/null 2>&1; then
+        # Bound both the lock wait and download below the runner's six-minute silence limit.
+        timeout 5m flock -x "$image_file" bash -c '
+            docker image inspect "$1" >/dev/null 2>&1 || docker pull "$1"
+        ' legacy-pull "$image"
+    fi
+    args+=(--pull=never)
+fi
 for key in DATABASE_URL REDIS_URL SECRET_KEY ALGORITHM ENVIRONMENT INTERNAL_SERVICE_TOKEN \
     BACKEND_INTERNAL_URL WEGENT_BACKEND_PUBLIC_URL CONNECTOR_OAUTH_REDIRECT_URI \
     GIT_TOKEN_AES_KEY GIT_TOKEN_AES_IV FRONTEND_URL CHAT_SHELL_URL CHAT_SHELL_TOKEN \
@@ -21,10 +33,15 @@ for key in DATABASE_URL REDIS_URL SECRET_KEY ALGORITHM ENVIRONMENT INTERNAL_SERV
     CLOUD_DEVICE_RESTART_BASE_URL CLOUD_DEVICE_RESTART_TOKEN KNOWLEDGE_RUNTIME_URL; do
     if [[ -n "${!key+x}" ]]; then args+=(-e "$key"); fi
 done
+entrypoint=$(cat "$(dirname "$0")/../../docker/backend-python-legacy/serve.py")
+if [[ ${E2E_MCP_CATALOG:-0} == 1 ]]; then
+    catalog=$(cat "$(dirname "$0")/../../backend-rs/tests/e2e/mcp_marketplace_extension.py")
+    entrypoint="$catalog"$'\n'"$entrypoint"
+fi
 docker run -d --name "$name" --network "$network" "${args[@]}" \
     -e PORT="$port" -e LEGACY_API_ONLY=true -e SCHEDULED_TASKS_ENABLED=false \
     -e EMBEDDED_CELERY_ENABLED=false -e DB_AUTO_MIGRATE=false "$image" \
-    python3 -c "$(cat "$(dirname "$0")/../../docker/backend-python-legacy/serve.py")"
+    python3 -c "$entrypoint"
 for ((i=0; i<90; i++)); do
     # Desktop creates the first user after startup. /api/ready requires a nonempty users table.
     if curl -fs "http://127.0.0.1:$port/api/health" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"healthy"'; then exit 0; fi

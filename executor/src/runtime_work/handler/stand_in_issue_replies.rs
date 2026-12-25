@@ -96,15 +96,7 @@ impl RuntimeWorkRpcHandler {
             serde_json::to_value(store.get_task(project, issue_id).map_err(settings_error)?)
                 .unwrap()
         } else {
-            let path = super::stand_in_issue_training::issue_path(&["v1", "loop-items", issue_id])?;
-            let response = self.get_cloud_issue_as(user, &path).await?;
-            if response.status() == reqwest::StatusCode::NOT_FOUND {
-                return Err(AppIpcError::new(
-                    "not_found",
-                    "Issue is no longer available",
-                ));
-            }
-            Self::read_runtime_response(reqwest::Method::GET, &path, response).await?
+            self.read_cloud_project_issue(user, issue_id).await?
         };
         if issue["cloud_project_id"] != project {
             return Err(AppIpcError::new(
@@ -113,6 +105,28 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         Ok(issue)
+    }
+
+    pub(super) async fn read_cloud_project_issue(
+        &self,
+        user: i64,
+        issue_id: &str,
+    ) -> Result<Value, AppIpcError> {
+        let path = super::stand_in_issue_training::issue_path(&["v1", "loop-items", issue_id])?;
+        let response = self.get_cloud_issue_as(user, &path).await?;
+        if response.status() == reqwest::StatusCode::FORBIDDEN {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Issue access was revoked",
+            ));
+        }
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(AppIpcError::new(
+                "not_found",
+                "Issue is no longer available",
+            ));
+        }
+        Self::read_runtime_response(reqwest::Method::GET, &path, response).await
     }
 
     pub(super) async fn get_cloud_issue_as(
@@ -232,8 +246,8 @@ impl RuntimeWorkRpcHandler {
         if notification.method != "turn/started" && notification.method != "item/completed" {
             return;
         }
-        if self.store.read_task(task, |link| {
-            is_public_issue_origin(&link.runtime_handle["origin"])
+        let Some((true, stand_in)) = self.store.read_task(task, |link| {
+            let eligible = is_public_issue_origin(&link.runtime_handle["origin"])
                 && !super::super::util::stored_private_discussion(&link.runtime_handle)
                 && crate::runtime_work::lifecycle::native_execution_state(link).is_none_or(
                     |state| {
@@ -242,11 +256,14 @@ impl RuntimeWorkRpcHandler {
                             && (notification.method != "turn/started"
                                 || state.native_sequence == message.sequence())
                     },
-                )
-        }) != Some(true)
-        {
+                );
+            (
+                eligible,
+                link.runtime_handle["origin"]["initiatedBy"] == "stand_in",
+            )
+        }) else {
             return;
-        }
+        };
         if notification.method == "turn/started" {
             let trigger_comment_id = self
                 .active_local_executions
@@ -313,6 +330,11 @@ impl RuntimeWorkRpcHandler {
         else {
             return;
         };
+        let text = if stand_in {
+            super::stand_in_outcome::Outcome::public_body(text)
+        } else {
+            text
+        };
         if text.trim().is_empty() {
             return;
         }
@@ -325,6 +347,8 @@ impl RuntimeWorkRpcHandler {
             let origin = &public_turn["origin"];
             if !is_public_issue_origin(origin)
                 || !is_public_issue_origin(&link.runtime_handle["origin"])
+                || (origin["initiatedBy"] == "stand_in") != stand_in
+                || (link.runtime_handle["origin"]["initiatedBy"] == "stand_in") != stand_in
                 || link.thread_id.as_deref() != Some(&thread)
                 || link.runtime_handle["lastTurnId"].as_str() != Some(&turn)
                 || public_turn["thread"] != thread

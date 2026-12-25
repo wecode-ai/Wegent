@@ -282,6 +282,7 @@ export interface PersonalTeamAdoptionInput {
 }
 
 export interface CollaborationGroupCreateInput {
+  templateSource?: { name: string; version: string }
   name: string;
   description?: string;
   instructions?: string;
@@ -307,7 +308,7 @@ export interface CollaborationGroupCreateInput {
   };
 }
 
-export interface CollaborationGroupUpdateInput extends Partial<CollaborationGroupCreateInput> {
+export interface CollaborationGroupUpdateInput extends Partial<Omit<CollaborationGroupCreateInput, 'templateSource'>> {
   version: number;
 }
 
@@ -1220,9 +1221,20 @@ export interface SharedWorkspaceRuntimeApi extends RuntimeConversationClient {
   quickPhrases?: ReturnType<
     typeof import("@wegent/chat-core/composer-quick-phrases").createQuickPhrasePreferencesStore
   >;
-  composer?: ReturnType<
-    typeof import("@wegent/chat-core/runtime-composer-api").createRuntimeComposerApi
-  >;
+  composer?: Omit<
+    ReturnType<
+      typeof import("@wegent/chat-core/runtime-composer-api").createRuntimeComposerApi
+    >,
+    "readPluginImage"
+  > &
+    Partial<
+      Pick<
+        ReturnType<
+          typeof import("@wegent/chat-core/runtime-composer-api").createRuntimeComposerApi
+        >,
+        "readPluginImage"
+      >
+    >;
   executeCommand: import("@wegent/chat-core/runtime-file-changes").RuntimeFileChangesPort["executeCommand"];
   fileChangesFromError(cause: unknown): unknown;
   listDevices(): Promise<

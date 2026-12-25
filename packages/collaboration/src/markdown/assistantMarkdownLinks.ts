@@ -104,14 +104,19 @@ export function transformMarkdownUrl(url: string, key: string): string | undefin
   if (key !== 'href') return url
   const decodedPath = decodeMarkdownFilePath(url)
   if (UNSAFE_LINK_PROTOCOL.test(decodedPath.replace(URL_CONTROL_CHARACTERS, ''))) return undefined
-  if (isWindowsDriveAbsolutePath(decodedPath)) return decodedPath
+  // Keep encoded hashes distinct from line fragments until the file link is classified.
+  const fileHref = decodedPath.includes('#L') ? url : decodedPath
+  if (isWindowsDriveAbsolutePath(decodedPath)) return fileHref
 
   const protocol = decodedPath.match(/^([a-z][a-z0-9+.-]*):/i)?.[1]
   if (protocol) return MARKDOWN_LINK_PROTOCOLS.has(protocol.toLowerCase()) ? url : undefined
-  return decodedPath
+  return fileHref
 }
 
-export function classifyMarkdownLink(href?: string): MarkdownLinkTarget {
+export function classifyMarkdownLink(
+  href?: string,
+  purpose: 'reference' | 'open' = 'reference'
+): MarkdownLinkTarget {
   const trimmedHref = href?.trim()
   const value =
     trimmedHref?.startsWith('<') && trimmedHref.endsWith('>')
@@ -143,19 +148,25 @@ export function classifyMarkdownLink(href?: string): MarkdownLinkTarget {
       return { kind: 'none' }
     }
   }
-  if (value.startsWith('file://')) {
-    return {
-      kind: 'file',
-      ...splitMarkdownFileLineSuffix(localPathFromMarkdownImageSrc(value)),
-    }
-  }
-  const decodedPath = decodeMarkdownFilePath(value)
-  if (/^[a-z][a-z0-9+.-]*:/i.test(value) && !isWindowsDriveAbsolutePath(decodedPath)) {
+  const isFileUrl = value.startsWith('file://')
+  // A source line link should navigate without promoting the file to a conversation output.
+  const lines = purpose === 'open' ? value.match(/#L([1-9]\d*)(?:-L?([1-9]\d*))?$/) : null
+  const destination = lines ? value.slice(0, lines.index) : value
+  const path = isFileUrl
+    ? localPathFromMarkdownImageSrc(destination)
+    : normalizeMarkdownDrivePath(decodeMarkdownFilePath(destination))
+  if (!isFileUrl && /^[a-z][a-z0-9+.-]*:/i.test(value) && !isWindowsDriveAbsolutePath(path)) {
     return { kind: 'external' }
   }
+  if (!lines) return { kind: 'file', ...splitMarkdownFileLineSuffix(path) }
+
+  const lineStart = Number(lines[1])
+  const lineEnd = Number(lines[2])
   return {
     kind: 'file',
-    ...splitMarkdownFileLineSuffix(normalizeMarkdownDrivePath(decodedPath)),
+    path,
+    lineStart: Number.isSafeInteger(lineStart) ? lineStart : undefined,
+    lineEnd: Number.isSafeInteger(lineEnd) && lineEnd >= lineStart ? lineEnd : undefined,
   }
 }
 

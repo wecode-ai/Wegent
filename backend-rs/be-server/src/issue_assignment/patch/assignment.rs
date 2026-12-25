@@ -120,7 +120,6 @@ pub(super) async fn personal(
         if let Some(user) = human {
             let status = body["status"].as_str().or(item.entity.status.as_deref());
             let notify = body["notify_assignee"] != false
-                && user != actor
                 && item.metadata["archived"] != true
                 && status != Some("completed");
             let id = assignments::record_manual_human(tx, &row, actor, user, notify, false)
@@ -273,7 +272,7 @@ pub(super) async fn combined(
             actor,
             effects: effects.ok_or_else(FastApiError::internal)?,
         };
-        finish_assignment(state, id, saved, false, true).await
+        finish_assignment(state, id, saved, true).await
     } else {
         let previous = initial.entity.assignee_user_id;
         let result = general_edit(state, id, &actor, version, edit, initial).await?;

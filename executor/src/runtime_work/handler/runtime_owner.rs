@@ -583,6 +583,19 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    pub(super) async fn revalidate_queued_source_owner(
+        &self,
+        user: i64,
+    ) -> Result<(), AppIpcError> {
+        if let Some(connection) = self.backend_connection_snapshot()? {
+            let identity = self.resolve_connection_owner(&connection, false).await?;
+            if identity.as_ref().and_then(|owner| owner["id"].as_i64()) != Some(user) {
+                return Err(super::stand_in_role_delegation::denied());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn verify_runtime_user(&self, config: &Value) -> Result<(), AppIpcError> {
         let connection = self.require_runtime_connection()?;
         let user = self.connected_runtime_user(&connection).await?;

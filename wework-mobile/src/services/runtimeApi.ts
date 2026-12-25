@@ -602,10 +602,7 @@ export class RuntimeApi {
   cancelTask(address: RuntimeTaskAddress): Promise<RuntimeTaskCancelResponse> {
     if (this.local?.runtime.ownsDevice(address.deviceId))
       return this.local.runtime.request('runtime.tasks.cancel', { ...address })
-    return this.request('/runtime-work/cancel', {
-      method: 'POST',
-      body: JSON.stringify(address),
-    })
+    return this.remoteMessages.cancelTask(address)
   }
 
   respondToUserInput(
@@ -614,13 +611,10 @@ export class RuntimeApi {
   ): Promise<RuntimeSendResponse> {
     if (this.local?.runtime.ownsDevice(address.deviceId))
       return this.local.respondToUserInput(address, response)
-    return this.request('/runtime-work/send', {
-      method: 'POST',
-      body: JSON.stringify({
-        address,
-        message: requestUserInputResponseText(response),
-        requestUserInputResponse: response,
-      }),
+    return this.remoteMessages.sendRuntimeMessage({
+      address,
+      message: requestUserInputResponseText(response),
+      requestUserInputResponse: response,
     })
   }
 

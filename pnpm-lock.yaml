@@ -850,6 +850,9 @@ importers:
       mermaid:
         specifier: 11.15.0
         version: 11.15.0(patch_hash=4942cd6c7680950e5d9b659c31069ee65bbe8a3a8274d1be4669202e1cc30a1e)
+      parse5:
+        specifier: 8.0.1
+        version: 8.0.1
       plantuml-encoder:
         specifier: 1.4.0
         version: 1.4.0
@@ -898,6 +901,9 @@ importers:
       remark-parse:
         specifier: ^11.0.0
         version: 11.0.0
+      saxes:
+        specifier: 6.0.0
+        version: 6.0.0
       semver:
         specifier: 7.8.5
         version: 7.8.5

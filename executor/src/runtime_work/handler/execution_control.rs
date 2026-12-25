@@ -248,6 +248,7 @@ impl RuntimeWorkRpcHandler {
     ) -> (u64, Option<RuntimeTaskLink>) {
         let execution_id = self.next_execution_id.fetch_add(1, Ordering::Relaxed);
         let control = ActiveLocalExecution {
+            delegation: None,
             platform_task,
             execution_id,
             request: None,
@@ -279,9 +280,13 @@ impl RuntimeWorkRpcHandler {
         let link = self.store.update_task(&local_task_id, |link| {
             crate::runtime_work::lifecycle::begin_native_request(link);
             apply_local_execution_state(link, true, None);
-            let started_at = now_ms().max(link.updated_at.max(link.recency_at).saturating_add(1));
-            link.updated_at = started_at;
-            link.recency_at = started_at;
+            // The ordering timestamp can be ahead of the wall clock on rapid
+            // follow-ups. Time the run with the same clock used at completion.
+            let started_at = now_ms();
+            let activity_at =
+                started_at.max(link.updated_at.max(link.recency_at).saturating_add(1));
+            link.updated_at = activity_at;
+            link.recency_at = activity_at;
             crate::runtime_work::stand_in_report::start(link, started_at);
             link.completed_at = None;
         });
@@ -597,36 +602,6 @@ impl RuntimeWorkRpcHandler {
                 false
             },
         )
-    }
-
-    pub(super) fn fail_local_task_execution_start(
-        &self,
-        local_task_id: &str,
-        error: &AppIpcError,
-        owner: Option<ReservationOwner>,
-    ) {
-        if self
-            .with_reservation_owner(local_task_id, owner, || {
-                self.retain_failed_runtime_task(local_task_id, error);
-            })
-            .is_none()
-        {
-            return;
-        }
-        log_executor_event(
-            "runtime work turn start failed",
-            &[
-                ("local_task_id", local_task_id.to_owned()),
-                ("error", error.message.clone()),
-            ],
-        );
-        let handler = self.clone();
-        let local_task_id = local_task_id.to_owned();
-        tokio::spawn(async move {
-            handler
-                .finish_owned_scheduled_turn(&local_task_id, owner)
-                .await;
-        });
     }
 
     pub(super) fn record_active_codex_turn(
@@ -980,6 +955,9 @@ impl RuntimeWorkRpcHandler {
         mut update: impl FnMut(&mut RuntimeTaskLink) -> bool,
     ) -> bool {
         let mut completion = StandInCompletion::default();
+        let delegation = active
+            .get_mut(local_task_id)
+            .and_then(|turn| turn.delegation.take());
         if self
             .store
             .settle_task(
@@ -987,7 +965,12 @@ impl RuntimeWorkRpcHandler {
                 |link| {
                     let clear_messages = update(link);
                     (clear_messages, {
-                        completion = StandInCompletion::record(link, status, true, outcome);
+                        completion = StandInCompletion::record(
+                            link,
+                            status,
+                            true,
+                            outcome.with_receipt(link, delegation.as_deref()),
+                        );
                         completion.role_receipt()
                     })
                 },
@@ -1002,9 +985,7 @@ impl RuntimeWorkRpcHandler {
         }
         self.project_persisted_task_status_now(local_task_id);
         if completion.requires_notification() {
-            if let Some(link) = self.local_task_link(local_task_id) {
-                self.notify_stand_in_completion(&link, completion);
-            }
+            self.notify_stand_in_completion(local_task_id, completion);
         }
         if status != "running" {
             self.schedule_worktree_prune();

@@ -17,6 +17,7 @@ import { PersonalHome } from './PersonalHome'
 import type { CollaborationPlatformHostAdapter } from './types'
 import { PersonalIssueErrors } from './PersonalIssueErrors'
 import { PersonalIssueList } from './PersonalIssueList'
+import { CollaborationCollapsedSidebarControl } from './CollaborationSidebarControl'
 import { usePersonalIssueSources, type UnassignedIssueSource } from './usePersonalIssueSources'
 import { usePersonalHomeIssues, type PersonalHomeIssueOrder } from './usePersonalHomeIssues'
 import type { SubscribePersonalIssueChanges } from './personalHomeIssuesSource'
@@ -236,7 +237,12 @@ export function PersonalIssuesView({
           >
             <div className="mx-auto w-full max-w-6xl">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h1 className="text-heading-md font-medium">{t(`personalIssues.${scope}`)}</h1>
+                <div className="flex min-w-0 items-center gap-2">
+                  <CollaborationCollapsedSidebarControl />
+                  <h1 className="truncate text-heading-md font-medium">
+                    {t(`personalIssues.${scope}`)}
+                  </h1>
+                </div>
                 {independent?.create ? (
                   <ControlButton
                     variant="primary"

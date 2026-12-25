@@ -276,7 +276,6 @@ test("Platform E2E preparation overlaps builds and consumes successful same-run 
   }
   for (const name of [
     "Run Executor Manager resilience E2E tests",
-    "Verify retired artifact revision against real MySQL",
     "Run Responses device cancellation E2E",
     "Run cloud model gateway Goal recovery E2E",
     "Run Codex task token refresh E2E",
@@ -342,9 +341,9 @@ test("Platform E2E preparation overlaps builds and consumes successful same-run 
     const migration = names.indexOf("Run database migrations");
     const backendDownload = names.indexOf("Download Backend Rust E2E runtime");
     assert.ok(
-      migration >= 0 &&
-        migration < backendDownload &&
-        backendDownload < names.indexOf(firstUse),
+      backendDownload >= 0 &&
+        backendDownload < migration &&
+        migration < names.indexOf(firstUse),
     );
     const env = consumer.steps[backendDownload].env;
     assert.equal(env.ACTIONS_ARTIFACT_JOB, backend.name);
@@ -522,13 +521,7 @@ test("Backend deduplication requires a successful same-head guard and appends it
   const files = job.env.BACKEND_GUARD_TESTS.trim().split(/\s+/);
   assert.deepEqual(files, [
     "tests/test_collaboration_permission_guard.py",
-    "tests/api/test_collaboration_permission_contract.py",
-    "tests/api/test_collaboration_permission_resources.py",
-    "tests/api/test_loop_item_reorder_permissions.py",
-    "tests/api/test_workspace_shared_agents.py",
-    "tests/models/test_collaboration_permission_compatibility.py",
-    "tests/test_startup_migration_failure.py",
-    "tests/services/test_runner_routing.py",
+    "tests/test_health_probe_routing.py",
   ]);
   const directory = mkdtempSync(join(tmpdir(), "backend-test-dedup-"));
   try {
@@ -936,7 +929,9 @@ test("eight platform runners execute every browser and provider shard once", () 
   }
   assert(matrix.include.every((row) => row.shardTotal === 8));
   const contracts = steps.filter((step) => /^Verify .*MySQL/.test(step.name));
-  assert.equal(contracts.length, 6);
+  assert.deepEqual(contracts.map((step) => step.name), [
+    "Verify DingTalk sync MySQL transaction rollback",
+  ]);
   for (const step of contracts) {
     const assigned = matrix.include.filter((matrix) =>
       runInNewContext(step.if, { matrix }),
@@ -1339,7 +1334,7 @@ if (command === 'uv' && process.env.TEST_MODE === 'temporary-socket-server') {
           "run",
           "--no-sync",
           "python",
-          "tests/e2e/attachment_upload_replica.py",
+          "../backend-rs/tests/e2e/attachment_upload_replica.py",
         ]);
       }
     } finally {

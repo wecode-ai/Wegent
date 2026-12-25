@@ -10,6 +10,7 @@ import { createTemplatePageNavigation, templatePageDetail } from './templatePage
 import { browserTemplatePersistence, CollaborationTemplateStore } from './store'
 import { builtinCollaborationTemplates } from './builtins'
 import type { CollaborationTemplateRemote, TemplatePersistence, TemplateRecord } from './types'
+import { remote } from './templateStoreFixtures'
 import { TemplateDialog } from './TemplateDialog'
 
 let root: Root
@@ -26,22 +27,6 @@ afterEach(async () => {
   container.remove()
   vi.restoreAllMocks()
 })
-
-function remote(): CollaborationTemplateRemote {
-  return {
-    discover: vi.fn(async () => ({
-      items: [],
-      hasMore: false,
-      nextCursor: null,
-    })),
-    list: vi.fn(async () => []),
-    get: vi.fn(),
-    save: vi.fn(),
-    install: vi.fn(),
-    publish: vi.fn(),
-    delete: vi.fn(),
-  }
-}
 
 function pageStore(
   remote?: CollaborationTemplateRemote,

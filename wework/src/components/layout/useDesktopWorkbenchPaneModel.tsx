@@ -13,10 +13,12 @@ import {
   conversationExecutionTool,
   conversationExecutionToolLabel,
   conversationExecutionTools,
+  conversationPickerIds,
   conversationToolSetup,
   modelForNewChatToolSwitch,
   type ConversationExecutionTool,
 } from '@/features/workbench/runtimeModelSelection'
+import { useAntigravityBillingPicker } from '@/features/workbench/antigravityBillingPicker'
 import { useConversationToolCatalog } from '@/features/workbench/useConversationToolSelection'
 import type { CloudIssueAddress } from '@wegent/collaboration/weworkLinks'
 import { useDesktopPaneConnectionEvents } from './useDesktopPaneConnectionEvents'
@@ -247,8 +249,23 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
           if (!paneContext.paneActive) props.onFocusPane?.(paneContext.paneId, props.pane)
           if (action === 'close') {
             panelActions.navigateRightWorkspace(() => void panelActions.closeRightPanelTab(tab))
-          } else {
+          } else if (action === 'toggle') {
             panelActions.toggleRightPanel()
+          } else if (action === 'new-tab') {
+            panelActions.navigateRightWorkspace(() => browserActions.selectBrowserView(tab))
+          } else if (action === 'reopen-tab') {
+            panelActions.navigateRightWorkspace(() => panelActions.reopenClosedBrowserTab())
+          } else if (action === 'select-tab-last') {
+            const target = paneLayout.effectiveRightPanelTabs.at(-1)
+            if (target) {
+              panelActions.navigateRightWorkspace(() => panelActions.selectRightPanelTab(target))
+            }
+          } else if (action.startsWith('select-tab-')) {
+            const index = Number.parseInt(action.slice('select-tab-'.length), 10) - 1
+            const target = index >= 0 ? paneLayout.effectiveRightPanelTabs[index] : undefined
+            if (target) {
+              panelActions.navigateRightWorkspace(() => panelActions.selectRightPanelTab(target))
+            }
           }
         },
         loadSmartPreview: browserActions.loadSmartAppDevelopmentPreview,
@@ -390,7 +407,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const deviceIdForTools =
     paneContext.currentRuntimeTask?.deviceId ?? workspaceTargets.activeDeviceId
   const paneModelDeviceId = paneContext.paneModelDeviceId
-  const usesWorkbenchModelCatalog = paneContext.usesWorkbenchModelCatalog
   const paneDeviceModels = paneContext.paneProjectChat.models
   const paneModelProviderInstances = paneContext.paneProjectChat.modelProviderInstances
   const paneModelCatalogLoading = Boolean(paneContext.paneProjectChat.modelDeviceCatalogLoading)
@@ -431,6 +447,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const currentRuntime =
     paneContext.runtimeTaskSummary?.runtime ?? paneContext.currentRuntimeTask?.runtime
   const currentProvider = findRuntimeProvider(currentRuntime)
+  const canSwitchTools = !paneContext.currentRuntimeTask
   const conversationToolCatalog = useConversationToolCatalog(
     deviceIdForTools,
     paneContext.services.standInApi?.catalog,
@@ -439,11 +456,10 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       (toolMenuOpen ||
         (paneContext.paneActive &&
           paneContext.paneVisible &&
-          (!paneContext.currentRuntimeTask ||
-            Boolean(currentProvider?.capabilities.isInstanceBound))))
+          (canSwitchTools || Boolean(currentProvider?.capabilities.isInstanceBound)))),
+    canSwitchTools
   )
   const providerInstances = paneModelProviderInstances ?? conversationToolCatalog.instances
-  const canSwitchTools = !paneContext.currentRuntimeTask
   const { toolIndex, hasPreferredConversationTool } = useMemo(() => {
     const tools = conversationExecutionTools(
       paneDeviceModels,
@@ -496,12 +512,30 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     paneContext.currentRuntimeTask,
     paneContext.runtimeTaskSummary
   )
-  const selectedToolId = boundToolId ?? draftToolId
+  const {
+    selectedToolId: pickerId,
+    modelToolId,
+    unavailable,
+  } = useMemo(
+    () =>
+      conversationPickerIds(
+        toolIndex,
+        draftToolId,
+        paneContext.paneModelChat.selectedModel,
+        modelTool?.id,
+        canSwitchTools
+      ),
+    [toolIndex, draftToolId, paneContext.paneModelChat.selectedModel, modelTool?.id, canSwitchTools]
+  )
+  const selectedToolId = boundToolId ?? pickerId
   const conversationTool = selectedToolId ? toolIndex.get(selectedToolId) : undefined
   const unavailableDraftTool =
     !paneContext.currentRuntimeTask &&
-    conversationTool?.available === false &&
-    !nativeFallbackRuntimes.has(conversationTool.runtime)
+    Boolean(selectedToolId) &&
+    (unavailable ||
+      !conversationTool ||
+      (conversationTool.available === false &&
+        !nativeFallbackRuntimes.has(conversationTool.runtime)))
   const chooseConversationTool = (tool: ConversationExecutionTool) => {
     setNewChatLauncher(
       !tool.preferredModel && nativeFallbackRuntimes.has(tool.runtime)
@@ -510,9 +544,14 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     )
     panelState.setCentralHarnessError(null)
     setToolChoice({ scope: paneContext.paneSession.scopeKey, id: tool.id })
-    if (tool.id !== modelTool?.id && tool.preferredModel) {
+    if (tool.id !== modelToolId && tool.preferredModel) {
       paneContext.paneModelChat.setSelectedModel(
-        modelForNewChatToolSwitch(ownershipKey, paneContext.paneModelChat.selectedModel, tool)
+        modelForNewChatToolSwitch(
+          ownershipKey,
+          paneContext.paneModelChat.selectedModel,
+          tool,
+          modelToolId
+        )
       )
     }
   }
@@ -754,7 +793,11 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       ) : undefined,
     [paneModelCatalogError, paneModelCatalogLoading, paneModelDeviceId, refreshPaneModels]
   )
-  const projectChatWithModelSelectorSignal = useMemo<ProjectChatControls>(
+  const retryBillingCatalog =
+    boundToolId && conversationToolCatalog.failed
+      ? conversationToolCatalog.refreshInventory
+      : undefined
+  const composerControls = useMemo<ProjectChatControls>(
     () => ({
       ...paneContext.paneModelChat,
       models: paneDeviceModels,
@@ -763,7 +806,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
             models: unavailableDraftTool ? [] : (conversationTool?.models ?? []),
             selectedModel: unavailableDraftTool
               ? null
-              : modelTool?.id === selectedToolId
+              : modelToolId === selectedToolId
                 ? paneContext.paneModelChat.selectedModel
                 : fallbackSelectedModel,
           }
@@ -789,11 +832,8 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
           }
         : undefined,
       onModelSelectorOpenChange: (open, closeReason) => {
-        if (usesWorkbenchModelCatalog) {
-          paneContext.paneModelChat.onModelSelectorOpenChange?.(open, closeReason)
-        } else if (open) {
-          refreshPaneModels?.()
-        }
+        if (open) retryBillingCatalog?.()
+        paneContext.paneModelChat.onModelSelectorOpenChange?.(open, closeReason)
         if (!open && closeReason !== 'selection') panelSession.clearPendingModelRetry()
       },
       onRefineTrialPrompt: paneContext.refinePluginTrialPrompt,
@@ -801,15 +841,13 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     [
       paneContext.paneModelChat,
       paneDeviceModels,
-      modelTool?.id,
+      modelToolId,
       selectedToolId,
       fallbackSelectedModel,
       conversationTool?.models,
       unavailableDraftTool,
       remoteModelEmptyState,
       remoteModelCatalogNotice,
-      usesWorkbenchModelCatalog,
-      refreshPaneModels,
       paneContext.paneSession.scopeKey,
       paneContext.paneSession.attachments,
       paneContext.paneSession.uploadingFiles,
@@ -820,8 +858,19 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       paneContext.refinePluginTrialPrompt,
       modelSelectorOpenSignal,
       retryFailedMessageAfterModelSelect,
+      retryBillingCatalog,
       panelSession,
     ]
+  )
+  const projectChatWithModelSelectorSignal = useAntigravityBillingPicker(
+    composerControls,
+    toolIndex,
+    boundToolId,
+    paneContext.currentRuntimeTask,
+    paneContext.runtimeTaskSummary?.runtimeHandle ?? paneContext.currentRuntimeTask?.runtimeHandle,
+    paneDeviceModels,
+    conversationToolCatalog.useAppKey,
+    conversationToolCatalog.billingReady
   )
   const branchNameApi = paneContext.services?.branchNameApi
   const composerWorkspaceDeviceId = workspaceTargets.composerWorkspaceTarget?.deviceId
@@ -972,6 +1021,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       panelSession.resources.smartAppDevelopmentPreviewRequestsRef,
     temporaryChatInitialInputsRef: panelSession.resources.temporaryChatInitialInputsRef,
     removeRightPanelTab: panelSession.removeRightPanelTab,
+    removeBrowserTabs: panelSession.removeBrowserTabs,
     setRightPanelOpen: panelState.setRightPanelOpen,
     setRightPanelExpanded: panelState.setRightPanelExpanded,
     setRightPanelView: panelState.setRightPanelView,
@@ -981,7 +1031,8 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     setRightPanelExtensionTabs: panelState.setRightPanelExtensionTabs,
     setTemporaryChatAddresses: panelState.setTemporaryChatAddresses,
     setFileTabs: panelState.setFileTabs,
-    setBrowserStates: panelState.setBrowserStates,
+    popClosedBrowserTab: panelState.popClosedBrowserTab,
+    toggleBrowserTabPinned: panelState.toggleBrowserTabPinned,
     draftStore: paneContext.paneSession.draftStore,
     draftScope: paneContext.paneSession.scopeKey,
     onDraftEdit: paneContext.paneSession.onDraftEdit,
@@ -1001,11 +1052,19 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     paneMessages: terminalMessages,
     updateBrowserState: browserActions.updateBrowserState,
     syncActiveEmbeddedBrowserLabel: browserActions.syncActiveEmbeddedBrowserLabel,
+    openBrowserTab: browserActions.openBrowserTab,
     closeSmartAppDevelopmentPreviewBrowser: browserActions.closeSmartAppDevelopmentPreviewBrowser,
     loadSmartAppDevelopmentPreview: browserActions.loadSmartAppDevelopmentPreview,
   })
 
   const { openRightPanelTab, closeRightPanelTab, navigateRightWorkspace } = panelActions
+  const closePanelTab = useCallback<typeof closeRightPanelTab>(
+    (tab, closedNativeLabel) => {
+      if (tab === 'work-item') setIssueSelection(null)
+      return closeRightPanelTab(tab, closedNativeLabel)
+    },
+    [closeRightPanelTab]
+  )
   const openCloudIssue = useCallback(
     (issue: CloudIssueAddress) => {
       navigateRightWorkspace(() => {
@@ -1085,6 +1144,8 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     onNavigate: panelActions.navigateRightWorkspace,
     onSelectReview: fileActions.selectReviewView,
     onSelectBrowser: browserActions.selectBrowserView,
+    onReopenBrowserTab:
+      panelSnapshot.closedBrowserTabs.length > 0 ? panelActions.reopenClosedBrowserTab : undefined,
     onToggleBrowserPanel: () => {
       const { rightPanelOpen, rightPanelView } = panelState.getSnapshot()
       if (rightPanelOpen) panelActions.toggleRightPanel()
@@ -1168,10 +1229,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       (draftEditorOverride ?? !hasPendingQuestion)
         ? panelActions.addSelectionToConversation
         : undefined,
-    closeRightPanelTab: (tab: Parameters<typeof closeRightPanelTab>[0]) => {
-      if (tab === 'work-item') setIssueSelection(null)
-      return closeRightPanelTab(tab)
-    },
+    closeRightPanelTab: closePanelTab,
     openCloudIssue,
     referencedCloudIssue,
     ...paneContext,
@@ -1210,7 +1268,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       (canSwitchTools &&
         activeNewChatLauncher === 'conversation' &&
         selectedToolId &&
-        (!conversationTool?.preferredModel || modelTool?.id !== selectedToolId))
+        (!conversationTool?.preferredModel || modelToolId !== selectedToolId))
     ),
     ...browserActions,
     ...fileActions,

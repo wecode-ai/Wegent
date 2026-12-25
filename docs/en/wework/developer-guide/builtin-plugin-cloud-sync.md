@@ -20,13 +20,23 @@ Change the plugin manifest version whenever package content changes. The publish
 
 ## Automatic installation and updates
 
-After successful registration and on the existing roughly 10–12 minute reconciliation cycle, cloud or remote Runtimes call the ordinary `POST /api/plugins/installed/sync-device?reconcile=true` endpoint. After authentication and exact Device binding resolution, Backend reconciles builtin account intent before preparing and sending the plugin snapshot. Already deployed Runtimes with this periodic sync automatically install and update builtins without recreating devices or making a separate builtin request. Backend reuses the resolved Device primary key and route identity, checking account ownership, kind, namespace and cloud device type through the existing Runtime authentication. Caller-supplied device types are not trusted. `POST /api/plugins/builtin/reconcile` remains available for explicit diagnostics and idempotence checks.
+After successful registration and on the existing roughly 10–12 minute reconciliation cycle, cloud or remote Runtimes call the ordinary `POST /api/plugins/installed/sync-device?reconcile=true` endpoint. After authentication and exact Device binding resolution, Backend reconciles builtin account intent and sends a plugin snapshot when full reconciliation is required. Already deployed Runtimes with this periodic sync automatically install and update builtins without recreating devices or making a separate builtin request. Backend reuses the resolved Device primary key and route identity, checking account ownership, kind, namespace and cloud device type through the existing Runtime authentication. Caller-supplied device types are not trusted. `POST /api/plugins/builtin/reconcile` remains available for explicit diagnostics and idempotence checks.
 
 Only exact official built-ins qualify: platform ownership, official namespace, and a name from the default marketplace declaration. Missing historical account installations are created. Inactive or uninstalled records preserve the user's opt-out. Only active installations with `updatePolicy=auto` advance versions, preserving `enabled`, component state, and other settings. Manual update choices remain unchanged. Existing write leases and revision fences coordinate concurrent devices.
 
 The server records `spec.sourcePayload.builtinCloud=true`. These installations are projected only to cloud/remote devices, including complete snapshots, deltas, registration preparation, local pull, and removal queues. Desktop bundled resources and cloud releases are associated by official identity to avoid duplicate loading and cards. User-created plugins with the same name remain independent.
 
 When no device receipts exist and the requested device alias is unresolved, account installation queries retain the desired account inventory with an empty `status.devices`. This neither reports an actual device installation nor authorizes delivery. Resolved app/local targets still exclude cloud built-ins.
+
+### Unchanged periodic requests
+
+Only automatic reconciliation with `trigger=periodic` can reuse a successful full snapshot receipt. After authentication, device alias resolution and builtin policy checks, Backend compares the desired account revision, device binding, dispatch generation and plugin access state. A hit returns `unchanged: true` without allocating a generation or publishing a plugin RPC. Registration, manual sync and independent skill or MCP sync keep their existing behavior.
+
+Only receipts for complete v2 snapshots qualify. The policy query reads up to 33 installation records. Accounts with more than 32 installations, dynamic grants or unverifiable installation state use full reconciliation.
+
+Older Runtimes may omit health hints. New Runtimes read the applied snapshot from the Manifest for the current backend, account and device. They send `healthy` on periodic requests and include `applied_revision` when healthy. An invalid local receipt or a missing runtime directory triggers full reconciliation. The rotating probe reads no package content. Full audits and pre-execution checks detect deeper corruption. The first periodic request after the receipt reaches 24 hours triggers a full audit.
+
+Aggregate hits, miss reasons and forced repairs from `plugin_periodic_reconcile` over a common time window. Count publish attempts including retries with `plugin_sync_rpc_publish`. Compare `plugin_reconcile_http.http_elapsed_ms` with `plugin_sync_rpc_ack.ack_elapsed_ms` separately. Correlate these with per-pod occurrences of `runtime:rpc queue is full; the call is dropped`. This shared queue also handles other RPCs.
 
 ## History cache and mixed-version writers
 

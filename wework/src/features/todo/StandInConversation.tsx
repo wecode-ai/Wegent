@@ -9,6 +9,7 @@ import {
   sameConversationActiveModelState,
   type ConversationActiveModelState,
 } from '@/components/layout/workspace-panels/conversationModelControls'
+import { useActiveDeviceDiagnostics } from '@/components/layout/activePaneDiagnostics'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -117,6 +118,7 @@ export function StandInConversation({
   roleStopped?: boolean
   stoppedActions?: ReactNode
 }) {
+  useActiveDeviceDiagnostics(active, deviceId)
   const [recordOpened] = useState(createStandInOpenedReceipt)
   const openedIdentity = roleId ? 'role' : 'primary'
   const readOnly = deviceReadOnly || Boolean(roleStopped)
@@ -233,7 +235,10 @@ export function StandInConversation({
     active && !readOnly && hasComposerModel,
     isSharedConversation
       ? { conversationKey: identityTaskId, selection: persistedModelSelection }
-      : undefined
+      : undefined,
+    address || !showModelSelector
+      ? (persistedModelSelection?.options?.providerInstanceId ?? settings?.model?.provider ?? null)
+      : null
   )
   const baseConversationModelControls =
     !showModelSelector && modelControls.unavailable

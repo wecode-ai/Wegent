@@ -20,7 +20,7 @@ const MAX_LIFETIME: Duration = Duration::from_secs(3600);
 /// source configures, so the target keeps that horizon rather than the
 /// driver default `MysqlServiceOptions::default()` applies (3s), which killed
 /// legitimate multi-second statements with `MysqlError::QueryTimedOut`.
-const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Source `DB_POOL_TIMEOUT` (`app/core/config.py`), applied as
 /// `pool_timeout=settings.DB_POOL_TIMEOUT` in `app/db/session.py`.
 ///
