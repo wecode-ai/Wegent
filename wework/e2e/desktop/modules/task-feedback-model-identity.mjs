@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { openAssistantDashboard } from './collaboration-exp-assistant-entry.mjs'
 import { ACTIVE_WORKBENCH_SELECTOR, CLOUD_PUBLIC_MODEL_NAME, fetchJson } from './shared.mjs'
 import { extractZipFixture } from './zip-fixtures.mjs'
 
@@ -380,7 +379,7 @@ export async function assertCloudSurfaceFeedbackPreselection(
     timeoutMs: uiTimeoutMs,
   })
 
-  // 2. Collaboration AssistantHome bound to a cloud execution device strictly preselects it.
+  // 2. The active assistant bound to a cloud execution device strictly preselects it.
   const { assistant } = await fetchJson(`${cloud.backendUrl}/api/v1/personal-assistant`, {
     method: 'POST',
     headers: {
@@ -420,31 +419,29 @@ export async function assertCloudSurfaceFeedbackPreselection(
     'Fixture personal assistant must bind to the cloud device'
   )
 
-  await control.command('setAppPreferences', 'body', {
-    value: JSON.stringify({ collaborationExperienceEnabled: true }),
-  })
-  try {
-    await control.command('navigate', 'body', { value: '/stand-in' })
-    await openAssistantDashboard(control)
-    await control.command('clickWhenEnabled', '[data-testid="topnav-feedback-button"]')
-    await control.command('clickWhenEnabled', '[data-testid="task-feedback-manual-button"]')
-    await control.command('waitFor', REMOTE_SELECT, { visible: true, timeoutMs: uiTimeoutMs })
-    assert.equal(
-      await control.command('getAttribute', REMOTE_SELECT, { value: 'data-value' }),
-      deviceId,
-      'Collaboration AssistantHome must strictly auto-preselect its bound cloud execution device'
-    )
-    await control.command('clickWhenEnabled', '[data-testid="task-feedback-close-button"]')
-    await control.command('waitFor', '[data-testid="task-feedback-dialog-overlay"]', {
-      visible: false,
+  await control.command('navigate', 'body', { value: '/stand-in' })
+  await control.command(
+    'waitFor',
+    '[data-testid="stand-in-conversation"] [data-testid="chat-message-input"]',
+    {
+      visible: true,
       timeoutMs: uiTimeoutMs,
-    })
-  } finally {
-    await control.command('setAppPreferences', 'body', {
-      value: JSON.stringify({ collaborationExperienceEnabled: false }),
-    })
-  }
+    }
+  )
+  await control.command('clickWhenEnabled', '[data-testid="topnav-feedback-button"]')
+  await control.command('clickWhenEnabled', '[data-testid="task-feedback-manual-button"]')
+  await control.command('waitFor', REMOTE_SELECT, { visible: true, timeoutMs: uiTimeoutMs })
+  assert.equal(
+    await control.command('getAttribute', REMOTE_SELECT, { value: 'data-value' }),
+    deviceId,
+    'The active assistant must strictly auto-preselect its bound cloud execution device'
+  )
+  await control.command('clickWhenEnabled', '[data-testid="task-feedback-close-button"]')
+  await control.command('waitFor', '[data-testid="task-feedback-dialog-overlay"]', {
+    visible: false,
+    timeoutMs: uiTimeoutMs,
+  })
   console.log(
-    '[desktop-e2e] PASS cloud surface feedback preselection: new-task draft and collaboration AssistantHome'
+    '[desktop-e2e] PASS cloud surface feedback preselection: new-task draft and active assistant'
   )
 }

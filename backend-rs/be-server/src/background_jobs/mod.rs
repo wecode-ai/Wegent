@@ -82,6 +82,15 @@ pub(crate) fn register_public_jobs(
     Ok(())
 }
 
+/// Register collaboration workers owned by the standalone server.
+pub fn register_standalone_jobs(
+    registry: &mut BackgroundJobRegistry,
+    state: Arc<crate::AppState>,
+) -> anyhow::Result<()> {
+    register_managed_issues(registry, state.clone())?;
+    crate::external_agents::register_jobs(registry, state)
+}
+
 #[allow(dead_code)]
 fn register_native_jobs(
     registry: &mut BackgroundJobRegistry,
@@ -91,7 +100,6 @@ fn register_native_jobs(
     cleanup::register_native(registry, state.clone())?;
     device::register_native(registry, state.clone())?;
     project::register_workbench(registry, state.clone())?;
-    crate::external_agents::register_jobs(registry, state.clone())?;
     Ok(())
 }
 
@@ -134,9 +142,10 @@ async fn cutover_keeps_queue_refresh_and_migrated_jobs_only() -> anyhow::Result<
         assert_eq!(shared.len(), shared_count + if enabled { 2 } else { 0 });
         assert_eq!(shared.contains(&"runtime_observation_collectors"), enabled);
         assert_eq!(shared.contains(&"runtime_observation_deliveries"), enabled);
-        register_managed_issues(&mut registry, state.clone())?;
+        register_standalone_jobs(&mut registry, state.clone())?;
         let standalone = registry.registered_names().collect::<Vec<_>>();
-        assert_eq!(standalone.len(), shared_count + if enabled { 4 } else { 2 });
+        assert_eq!(standalone.len(), shared_count + if enabled { 5 } else { 3 });
+        assert!(standalone.contains(&"external_agent_delivery"));
         assert!(standalone.contains(&"wegent.managed_issue.scan"));
         assert!(standalone.contains(&"wegent.managed_issue.execute"));
         assert_eq!(

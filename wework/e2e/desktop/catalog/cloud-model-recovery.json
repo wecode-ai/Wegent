@@ -31,7 +31,7 @@
     "backend-rs/src/socketio/device_runtime_questions.rs",
     "backend/app/services/im/runtime_questions.py",
     "wework/dsh/ui-feedback/**",
-    "wework/dsh/ui-collaboration-exp/src/assistant/AssistantHome.tsx",
+    "wework/src/features/todo/StandInConversation.tsx",
     "wework/e2e/desktop/modules/task-feedback-model-identity.mjs",
     "wework/electron/src/main.ts",
     "wework/electron/src/host/electron-capabilities.ts",

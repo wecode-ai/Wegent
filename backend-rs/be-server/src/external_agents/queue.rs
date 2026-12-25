@@ -393,17 +393,21 @@ async fn send_hook(
     Ok(())
 }
 
+const EXPIRED: &str = "External agent did not finish within the delivery window.";
 pub(crate) const DELIVERY_JOB: &str = "external_agent_delivery";
 
 pub(crate) fn register_jobs(
     registry: &mut BackgroundJobRegistry,
     state: Arc<AppState>,
 ) -> anyhow::Result<()> {
+    let cursor = Arc::new(tokio::sync::Mutex::new(String::new()));
     registry.register(DELIVERY_JOB, move |_, _| {
         let state = state.clone();
+        let cursor = cursor.clone();
         async move {
-            dispatch_hooks(&state).await?;
-            expire(&state).await?;
+            let (delivery, cleanup) = tokio::join!(dispatch_hooks(&state), expire(&state, &cursor));
+            delivery?;
+            cleanup?;
             Ok(json!({}))
         }
     })?;
@@ -411,11 +415,23 @@ pub(crate) fn register_jobs(
 }
 
 async fn dispatch_hooks(state: &AppState) -> anyhow::Result<()> {
-    let ids: Vec<(String,)> = state.mysql.fetch_all(
-        format!("SELECT id FROM loop_items WHERE status='external_hook_pending' AND resource_type='external_invocation'
-         AND created_at > ({DATABASE_NOW_SQL})-INTERVAL 1 DAY ORDER BY id LIMIT 8"), (),
-    ).await?;
-    for (id,) in ids {
+    let ids: Vec<(String, i64)> = state
+        .mysql
+        .fetch_all(
+            format!(
+                "SELECT id, IF(created_at <= ({DATABASE_NOW_SQL})-INTERVAL 1 DAY,1,0)
+            FROM loop_items FORCE INDEX(idx_loop_items_status)
+            WHERE status='external_hook_pending' AND resource_type='external_invocation'
+            ORDER BY id LIMIT 8"
+            ),
+            (),
+        )
+        .await?;
+    // Finish every claimed delivery even when another transaction fails.
+    let deliveries = ids.into_iter().map(|(id, expired)| async move {
+        if expired == 1 {
+            return fail(state, &id, "", EXPIRED).await;
+        }
         let claim = state
             .mysql
             .with_transaction(async |tx| claim_on(tx, &id, true).await)
@@ -432,29 +448,56 @@ async fn dispatch_hooks(state: &AppState) -> anyhow::Result<()> {
             )
             .await?;
         }
+        Ok(())
+    });
+    for result in futures_util::future::join_all(deliveries).await {
+        result?;
     }
     Ok(())
 }
 
-async fn expire(state: &AppState) -> anyhow::Result<()> {
-    let expired: Vec<(String, String)> = state.mysql.fetch_all(
-        format!("SELECT id,COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.deliveryId')),'')
-         FROM loop_items WHERE resource_type='external_invocation'
-         AND status IN ('external_worker_pending','external_worker_leased','external_hook_pending','external_hook_sent')
-         AND created_at < ({DATABASE_NOW_SQL})-INTERVAL 1 DAY LIMIT 32"), (),
+async fn expire(state: &AppState, cursor: &tokio::sync::Mutex<String>) -> anyhow::Result<()> {
+    use crate::sql_support::{StatementArg, placeholders};
+
+    // Page by the resource-type index and its primary-key suffix. Filtering by age
+    // before LIMIT would rescan all live invocations on every scheduler tick.
+    const PAGE: usize = 32;
+    let mut after = cursor.lock().await;
+    let rows: Vec<(String, Option<String>, i64)> = state.mysql.fetch_all(
+        format!("SELECT id,
+            IF(status IN ('external_worker_pending','external_worker_leased','external_hook_pending','external_hook_sent')
+               AND created_at < ({DATABASE_NOW_SQL})-INTERVAL 1 DAY,
+               COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.deliveryId')),''),NULL),
+            IF(status='external_finished' AND created_at < ({DATABASE_NOW_SQL})-INTERVAL 2 DAY,1,0)
+            FROM loop_items FORCE INDEX(ix_loop_items_resource_type)
+            WHERE resource_type='external_invocation' AND id>? ORDER BY id LIMIT {PAGE}"),
+        (after.as_str(),),
     ).await?;
-    for (id, delivery) in expired {
-        fail(
-            state,
-            &id,
-            &delivery,
-            "External agent did not finish within the delivery window.",
-        )
-        .await?;
+    let mut finished = Vec::new();
+    for (id, delivery, purge) in &rows {
+        if let Some(delivery) = delivery {
+            fail(state, id, delivery, EXPIRED).await?;
+        } else if *purge == 1 {
+            finished.push(StatementArg::Str(id.clone()));
+        }
     }
-    state.mysql.execute(
-        format!("DELETE FROM loop_items WHERE resource_type='external_invocation' AND status='external_finished'
-         AND created_at < ({DATABASE_NOW_SQL})-INTERVAL 2 DAY LIMIT 32"), (),
-    ).await?;
+    if !finished.is_empty() {
+        state
+            .mysql
+            .execute(
+                format!(
+                    "DELETE FROM loop_items WHERE resource_type='external_invocation'
+                AND status='external_finished' AND id IN ({})",
+                    placeholders(finished.len())
+                ),
+                finished,
+            )
+            .await?;
+    }
+    *after = rows
+        .last()
+        .filter(|_| rows.len() == PAGE)
+        .map(|row| row.0.clone())
+        .unwrap_or_default();
     Ok(())
 }
