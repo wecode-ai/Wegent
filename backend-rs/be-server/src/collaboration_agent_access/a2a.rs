@@ -104,6 +104,8 @@ struct Route {
     targets: Vec<Target>,
     #[serde(default)]
     peers: Vec<Target>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    require_all_peers: bool,
 }
 
 #[derive(Deserialize)]
@@ -137,6 +139,7 @@ impl Message {
             || route.device_id.len() > 256
             || !(1..=super::PAGE_SIZE).contains(&route.targets.len())
             || route.peers.len() > 8
+            || (route.require_all_peers && route.peers.is_empty())
             || (!route.peers.is_empty()
                 && !matches!(route.targets.as_slice(), [Target::Agent { .. }]))
         {

@@ -72,7 +72,17 @@ async fn cards(
         }
         return Ok(page);
     }
-    agent_page(state, user.id, cursor).await
+    if cursor != 0 {
+        return agent_page(state, user.id, cursor).await;
+    }
+    // Show both kinds of directory entries on first discovery. Groups have
+    // their own cursor. Never prefetch members, addresses or sources here.
+    let (mut page, groups) = tokio::try_join!(
+        agent_page(state, user.id, 0),
+        directory::page(state, user.id, None, 0),
+    )?;
+    page["ownedGroups"] = groups;
+    Ok(page)
 }
 
 #[derive(FromMysqlRow)]

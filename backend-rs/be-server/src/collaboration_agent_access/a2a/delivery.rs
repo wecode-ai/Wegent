@@ -118,9 +118,13 @@ impl Batch<'_> {
         } else {
             &[]
         };
+        let require_all = self.route.require_all_peers && !peers.is_empty();
         let mut payload = json!({"taskId":id,"recipient":{"kind":kind,"name":recipient.name,"instructions":instructions},
             "message":message,"history":history,"references":recipient.items,"peers":peers,
             "replies":replies,"finalize":!replies.is_empty()});
+        if require_all {
+            payload["requireAllPeers"] = json!(true);
+        }
         let resolve = || async {
             crate::device_identity::resolve_runtime_route_identity(
                 &self.state.mysql,
@@ -242,12 +246,20 @@ impl Batch<'_> {
     async fn execute(&self, index: usize, message: &str) -> Result<Value> {
         let first = self.invoke(index, message, &[]).await?;
         let Some(calls) = first.get("calls") else {
+            if self.route.require_all_peers {
+                return Err(failed());
+            }
             return self.project(index, &first);
         };
         let calls = calls
             .as_array()
             .filter(|v| !v.is_empty() && v.len() <= self.route.peers.len())
             .ok_or_else(failed)?;
+        // Validate the complete plan before invoking any recipient. delegate
+        // checks uniqueness and bounds before starting the parallel calls.
+        if self.route.require_all_peers && calls.len() != self.route.peers.len() {
+            return Err(failed());
+        }
         let delegated = self.delegate(calls).await?;
         self.recheck().await?;
         let replies = delegated

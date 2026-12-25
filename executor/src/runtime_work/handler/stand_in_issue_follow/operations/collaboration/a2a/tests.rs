@@ -64,10 +64,24 @@ fn directory_search_is_local_to_authorized_names_and_descriptions() {
     let cards = json!({"items":[
         {"kind":"agent","name":"Review","description":"Rust","teamId":1,"instanceId":"a"},
         {"kind":"agent","name":"Review","description":"UI","teamId":2,"instanceId":"rust"}
-    ],"nextCursor":"7"});
+    ],"nextCursor":"7","ownedGroups":{"items":[
+        {"name":"Rust","groupId":"4"},{"name":"UI","groupId":"5"}
+    ],"nextCursor":"9"}});
     let filtered = directory_cards(&query, cards).unwrap();
     assert_eq!(filtered["items"].as_array().unwrap().len(), 1);
     assert_eq!(filtered["items"][0]["target"]["teamId"], 1);
+    assert_eq!(
+        filtered["ownedGroups"]["items"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        filtered["ownedGroups"]["items"][0]["actions"]["find_agents"],
+        json!({"groupId":"4"})
+    );
+    assert_eq!(
+        filtered["actions"]["find_agents"],
+        json!({"groups":true,"after":"9","query":" rust "})
+    );
     let groups = json!({"groups":true,"query":"设计","after":"7"});
     assert_eq!(
         directory_path(&groups).unwrap(),
@@ -181,7 +195,17 @@ fn one_agent_can_receive_only_distinct_authorized_peer_candidates() {
         "answer":"Report","delegations":[results()[0]]
     }]);
     assert!(task_response(&sent, response.clone(), &args).is_ok());
+    let mut required = args.clone();
+    required["requireAllPeers"] = json!(true);
+    let required_request = send_request(&required, "mac", "chat").unwrap();
+    assert_eq!(
+        required_request["params"]["message"]["parts"][1]["data"]["requireAllPeers"],
+        true
+    );
+    assert!(task_response(&sent, response.clone(), &required).is_err());
     let peer_reply = json!({"kind":"external","name":"Release","projectId":"2555111228124673123","agentId":"release","answer":"Ready"});
+    response.pointer_mut(path).unwrap()[0]["delegations"] = json!([peer_reply, results()[0]]);
+    assert!(task_response(&sent, response.clone(), &required).is_ok());
     response.pointer_mut(path).unwrap()[0]["delegations"] = json!([peer_reply]);
     assert!(task_response(&sent, response.clone(), &args).is_ok());
     response.pointer_mut(path).unwrap()[0]["delegations"][0]["projectId"] =
@@ -446,6 +470,19 @@ async fn private_owner_can_read_under_review_until_the_assistant_is_disabled() {
             .unwrap()["id"],
         "report"
     );
+    let joint = json!({"id":"joint","contextId":"discussion"});
+    let required = json!({"targets":[{"kind":"agent","teamId":11,"instanceId":"current"}],
+        "peers":[{"kind":"external","projectId":"4","agentId":"service","approvedText":"this turn only"}],
+        "requireAllPeers":true});
+    scope::remember(&store, &scope, &joint, &required).unwrap();
+    let saved = scope::require_binding(&store, &scope, "id", &joint["id"]).unwrap();
+    assert_eq!(saved["requireAllPeers"], true);
+    assert_eq!(saved["contextId"], joint["contextId"]);
+    assert_eq!(
+        saved["peers"],
+        json!([{"kind":"external","projectId":"4","agentId":"service"}])
+    );
+    assert!(scope::require_binding(&store, "unrelated", "id", &joint["id"]).is_err());
     let get = json!({"id":"report"});
     assert_eq!(
         call("get_agent_task", get.clone()).await.unwrap()["contextId"],

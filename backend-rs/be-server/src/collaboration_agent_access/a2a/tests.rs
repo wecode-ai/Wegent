@@ -38,6 +38,15 @@ fn only_structured_read_requests_are_accepted() {
                 |route| route.path == "/api/v1/collaboration-agents/a2a" && route.methods == 1 << 5
             )
     );
+    let mut coordinated = request("address");
+    let route = &mut coordinated["params"]["message"]["parts"][1]["data"];
+    route["requireAllPeers"] = json!(true);
+    assert!(parse(coordinated.clone()).is_err());
+    let route = &mut coordinated["params"]["message"]["parts"][1]["data"];
+    route["peers"] = route["targets"].take();
+    route["targets"] = json!([{"kind":"agent","teamId":1,"instanceId":"instance"}]);
+    assert!(parse(coordinated).is_ok());
+
     for (path, value) in [
         (
             "/params/message",

@@ -22,17 +22,12 @@ pub(super) fn require_binding(
     scope: &str,
     field: &str,
     id: &Value,
-) -> Result<(), AppIpcError> {
-    if store
+) -> Result<Value, AppIpcError> {
+    store
         .claimed_board_operation(&binding(field, id), scope)
         .map_err(settings_error)?
-        != Some(Value::Bool(true))
-    {
-        return Err(denied(
-            "This A2A reference does not belong to this conversation",
-        ));
-    }
-    Ok(())
+        .filter(|stored| stored == true || (field == "id" && stored["requireAllPeers"] == true))
+        .ok_or_else(|| denied("This A2A reference does not belong to this conversation"))
 }
 
 // A model should not have to transcribe a long opaque server id to resume
@@ -68,18 +63,45 @@ pub(super) fn pending_id(
         .ok_or_else(|| denied("Unknown pending A2A request in this conversation"))
 }
 
+// Store just the identities needed by valid_result. In particular the
+// external approval is not reusable and must not be copied to a receipt.
+fn receipt_identity(target: &Value) -> Value {
+    match target["kind"].as_str() {
+        Some("assistant") => json!({"kind":"assistant","groupId":target["groupId"],
+            "userId":target["userId"],"address":target["address"]}),
+        Some("external") => json!({"kind":"external","projectId":target["projectId"],
+            "agentId":target["agentId"]}),
+        _ => json!({"kind":"agent","teamId":target["teamId"],"instanceId":target["instanceId"]}),
+    }
+}
+
 pub(super) fn remember(
     store: &LocalTaskStore,
     scope: &str,
     task: &Value,
+    args: &Value,
 ) -> Result<(), AppIpcError> {
-    for field in ["id", "contextId"] {
+    let mut receipt = Value::Bool(true);
+    if args["requireAllPeers"] == true {
+        let identities = |field: &str| {
+            args[field]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(receipt_identity)
+                .collect::<Vec<_>>()
+        };
+        receipt = json!({"targets":identities("targets"), "peers":identities("peers"),
+            "requireAllPeers":true, "contextId":task["contextId"]});
+    }
+    for (field, value) in [("id", receipt), ("contextId", Value::Bool(true))] {
         let id = &task[field];
         if !store
-            .claim_board_operation(&binding(field, id), scope, &Value::Bool(true))
+            .claim_board_operation(&binding(field, id), scope, &value)
             .map_err(settings_error)?
+            && require_binding(store, scope, field, id)? != value
         {
-            require_binding(store, scope, field, id)?;
+            return Err(denied("A2A receipt binding changed"));
         }
     }
     Ok(())
