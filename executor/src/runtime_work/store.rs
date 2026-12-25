@@ -29,6 +29,7 @@ use super::util::normalize_workspace_path;
 mod indexed_tasks;
 pub(super) mod segment_retention;
 use indexed_tasks::IndexedTasks;
+mod assistant_work;
 mod history_tasks;
 use history_tasks::HistoryTasks;
 mod background_commands;
@@ -172,6 +173,8 @@ struct RuntimeWorkIndex {
     workspace_blockers: BTreeMap<String, usize>,
     #[serde(skip)]
     history_tasks: HistoryTasks<i64>,
+    #[serde(skip)]
+    assistant_work: assistant_work::AssistantWork,
     workspace_last_unlinked: HashMap<String, i64>,
     #[serde(skip)]
     role_children: HistoryTasks<RoleChildKey>,
@@ -463,6 +466,7 @@ impl RuntimeWorkIndex {
             task.runtime_handle.get(SESSIONS_KEY),
         );
         let history_position = history_tasks::position(&task);
+        let work = assistant_work::position(&task);
         let assistant = active_assistant(&task);
         let previous = if let Some(child) = native_child {
             let previous = self
@@ -474,6 +478,11 @@ impl RuntimeWorkIndex {
             self.tasks.insert(id.clone(), task)
         };
         self.update_active_assistant(&id, previous.as_ref().and_then(active_assistant), assistant);
+        self.assistant_work.update(
+            &id,
+            previous.as_ref().and_then(assistant_work::position),
+            work,
+        );
         self.history_tasks.update(
             &id,
             previous.as_ref().and_then(history_tasks::position),
@@ -523,6 +532,8 @@ impl RuntimeWorkIndex {
         self.segment_retention.remove(id);
         let task = self.tasks.remove(id)?;
         self.update_active_assistant(id, active_assistant(&task), None);
+        self.assistant_work
+            .update(id, assistant_work::position(&task), None);
         self.history_tasks
             .update(id, history_tasks::position(&task), None);
         self.background_commands.forget(id);
@@ -642,6 +653,7 @@ impl RuntimeWorkIndex {
         self.role_children = HistoryTasks::default();
         self.assignment_tasks.clear();
         self.history_tasks = HistoryTasks::default();
+        self.assistant_work = assistant_work::AssistantWork::default();
         self.pending_assignment_states.clear();
         self.native_tasks.clear();
         self.closed_catalog_threads.clear();
@@ -665,6 +677,8 @@ impl RuntimeWorkIndex {
                     .or_default()
                     .insert(id.clone());
             }
+            self.assistant_work
+                .update(id, None, assistant_work::position(task));
             self.history_tasks
                 .update(id, None, history_tasks::position(task));
             let (workspaces, blocker) = task_workspace(task);
@@ -3731,6 +3745,7 @@ impl RuntimeWorkStore {
         let previous = self.sqlite.is_some().then(|| task.clone());
         let previous_workspace = task_workspace(task);
         let previous_history_position = history_tasks::position(task);
+        let previous_work = assistant_work::position(task);
         let previous_assistant = active_assistant(task);
         let previous_role_child = RoleChildKey::position(task);
         let previous_assignment = AssignmentTaskKey::from_task(task);
@@ -3777,6 +3792,7 @@ impl RuntimeWorkStore {
         let updated = snapshot(task);
         let workspace = task_workspace(task);
         let history_position = history_tasks::position(task);
+        let work = assistant_work::position(task);
         let assistant = active_assistant(task);
         let role_child = RoleChildKey::position(task);
         let assignment = AssignmentTaskKey::from_task(task);
@@ -3800,6 +3816,9 @@ impl RuntimeWorkStore {
             let ids = presentation_ids(task);
             index.replace_legacy_presentation_ids(local_task_id, ids);
         }
+        index
+            .assistant_work
+            .update(local_task_id, previous_work, work);
         index.update_active_assistant(local_task_id, previous_assistant, assistant);
         index.update_supervised_task(local_task_id, supervised);
         index.update_issue_publications(local_task_id, pending_publication);

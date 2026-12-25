@@ -24,6 +24,8 @@ const call = (body, id, name, args) =>
     toolCallId: id,
   }).events
 
+export { call as standInToolCall }
+
 function latestUserText(body) {
   if (typeof body.input === 'string') return body.input
   const message = (Array.isArray(body.input) ? body.input : [])

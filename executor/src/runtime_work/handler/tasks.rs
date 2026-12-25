@@ -2675,6 +2675,16 @@ impl RuntimeWorkRpcHandler {
                 settles_async_questions.then(|| self.current_async_question_seq(&local_task_id));
             let permission_source = if !activity
                 && !from_event
+                && owner_input
+                && matches!(owner_message, Some(OwnerMessage::Direct))
+                && !super::automatic_turns::is_automatic_input(&request)
+                && existing_link
+                    .as_ref()
+                    .is_some_and(|link| link.runtime_handle["origin"]["type"] == "stand_in_task")
+            {
+                StandInPermissionSource::OwnerTurn
+            } else if !activity
+                && !from_event
                 && (role_uses_saved_permissions || (owner_input && runtime == "acp"))
             {
                 StandInPermissionSource::SavedTask

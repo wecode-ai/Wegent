@@ -2406,21 +2406,56 @@ mod tests {
 
     #[tokio::test]
     async fn completion_outbox_retains_native_and_preparation_start_failure_after_restart() {
-        for native_start in [false, true] {
+        for (runtime, code) in [
+            ("codex", "model_unavailable"),
+            ("acp", "invalid_provider_binding"),
+            ("claude_code", "invalid_model_configuration"),
+        ] {
             let (_root, mut handler, path) = completion_fixture();
-            let error = AppIpcError::new("model_unavailable", "Cannot start the configured model");
-            if native_start {
-                handler.fail_local_task_execution_start("child", &error, None);
-            } else {
+            if runtime == "codex" {
+                let error = AppIpcError::new(code, "Cannot start the configured model");
                 handler.retain_failed_runtime_task("child", &error);
+            } else {
+                handler.store.update_task("child", |link| {
+                    link.runtime = runtime.into();
+                    link.runtime_handle["lastTurnId"] = json!("previous-turn");
+                });
+                let mut request = ExecutionRequest {
+                    subtask_id: "next-turn".into(),
+                    stand_in_task_permissions: (runtime == "claude_code").then(Default::default),
+                    ..Default::default()
+                };
+                request
+                    .extra
+                    .insert("runtime_command_id".into(), json!("initial-command"));
+                request
+                    .extra
+                    .insert("client_user_message_id".into(), json!("owner-followup"));
+                let turn = SpawnTurnRequest::new("child".into(), runtime.into(), request);
+                assert!(handler
+                    .prepare_provider_session(
+                        turn,
+                        providers::SessionContext {
+                            restore_startup: None,
+                            execution_context: Ok(None),
+                            portable_input: None,
+                            direct_private_owner: false,
+                            restored_bot_grants: false,
+                            has_task_link: true,
+                            permission_revision: None,
+                        }
+                    )
+                    .is_none());
+                let link = handler.local_task_link("child").unwrap();
+                let failure = &link.runtime_handle["startupFailure"];
+                assert_eq!(failure["clientUserMessageId"], "owner-followup");
+                assert_eq!(failure["subtaskId"], "next-turn");
+                assert_eq!(failure["code"], code);
             }
             handler.store = RuntimeWorkStore::new(path);
             let reloaded = handler.local_task_link("child").unwrap();
             assert_eq!(reloaded.runtime_handle["standInResult"]["status"], "failed");
-            assert_eq!(
-                reloaded.runtime_handle["standInResult"]["errorCode"],
-                "model_unavailable"
-            );
+            assert_eq!(reloaded.runtime_handle["standInResult"]["errorCode"], code);
             assert!(reloaded.runtime_handle["lastErrorCode"].is_null());
             let delivery = handler.stand_in_result_delivery(&reloaded).unwrap();
             assert!(delivery["message"]

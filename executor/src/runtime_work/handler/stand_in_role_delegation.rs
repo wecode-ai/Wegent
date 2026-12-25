@@ -22,6 +22,7 @@ mod branches;
 mod continuation;
 mod coordination;
 mod dynamic;
+mod issue_launch;
 mod issue_scope;
 use continuation::role_dependencies;
 pub(super) use continuation::RoleContinuationAdmission;
@@ -29,6 +30,7 @@ pub(super) use coordination::{
     coordination_is_current, formal_coordination_assignment, issue_coordination_scope,
     validate_coordination_assignment,
 };
+use issue_launch::IssueRoleCheck;
 pub(super) use issue_scope::retain_issue_coordination_grant;
 mod remote;
 
@@ -38,6 +40,7 @@ pub(super) const ISSUE_GRANT: &str = "issueDelegationGrant";
 const ROLE_RELAY_TIMEOUT_MS: u64 = 45_000;
 
 pub(super) struct VerifiedIssueRoleLaunch {
+    check: IssueRoleCheck,
     pub(super) user: i64,
     connection: Option<ConnectionConfig>,
     intent: Value,
@@ -302,19 +305,15 @@ impl RuntimeWorkRpcHandler {
         user: i64,
         device: Option<&str>,
     ) -> Result<(Value, bool), AppIpcError> {
-        let origin = &actor.runtime_handle["origin"];
-        let source_role = self.validate_issue_delegation_source(actor, settings, user)?;
-        let cross_device = source_role["channelTaskPolicy"]["issue"]["crossDevice"] != false;
-        if !cross_device && device.is_some_and(|device| !self.stand_in_device_runs_here(device)) {
-            return Err(issue_channel_denied());
-        }
-        let (issue, _config) = self
-            .validated_issue_followup(store, user, &source_role, origin, true, false)
-            .await?;
-        if origin["projectStore"] == "cloud" && issue["permissions"]["execute"] != true {
-            return Err(denied());
-        }
-        Ok((issue, cross_device))
+        self.check_issue_source(
+            store,
+            actor,
+            settings,
+            user,
+            device,
+            IssueRoleCheck::Delegation,
+        )
+        .await
     }
 
     pub(super) async fn authorize_issue_task_execution(
@@ -339,23 +338,7 @@ impl RuntimeWorkRpcHandler {
         settings: &Value,
         user: i64,
     ) -> Result<Value, AppIpcError> {
-        let origin = &actor.runtime_handle["origin"];
-        if !supports_issue_role_delegation(origin)
-            || origin["runtimeTaskId"] != actor.local_task_id
-            || !owned_role_task(actor, user, &self.device_id)
-            || !settings["lifecycle"]["status"].is_null()
-            || !self.is_bound_issue_conversation(actor, user)
-        {
-            return Err(denied());
-        }
-        stand_in_identities(settings)
-            .into_iter()
-            .find(|role| {
-                role["id"] == origin["standInId"]
-                    && role["enabled"] == true
-                    && self.stand_in_role_runs_here(role)
-            })
-            .ok_or_else(denied)
+        self.checked_issue_role(actor, settings, user, IssueRoleCheck::Delegation)
     }
 
     pub(super) fn has_current_stand_in_owner_request(&self, actor: &RuntimeTaskLink) -> bool {
@@ -667,6 +650,7 @@ impl RuntimeWorkRpcHandler {
                     intent,
                     role_issue_budget(None),
                     intent["sourceRoute"].is_string(),
+                    IssueRoleCheck::Delegation,
                 )
             })
         });
@@ -716,7 +700,13 @@ impl RuntimeWorkRpcHandler {
         intent[ISSUE_GRANT] = grant.clone();
         let remote = target.is_none_or(|device| !self.stand_in_device_runs_here(device));
         match self
-            .revalidate_issue_grant_within(actor, &intent, role_issue_budget(None), remote)
+            .revalidate_issue_grant_within(
+                actor,
+                &intent,
+                role_issue_budget(None),
+                remote,
+                IssueRoleCheck::Delegation,
+            )
             .await
         {
             Ok(()) => Ok(true),
@@ -775,6 +765,7 @@ impl RuntimeWorkRpcHandler {
         intent: &Value,
         budget: ReadBudget,
         require_cross_device: bool,
+        check: IssueRoleCheck,
     ) -> Result<(), AppIpcError> {
         let Some(grant) = intent.get(ISSUE_GRANT) else {
             return Ok(());
@@ -799,7 +790,14 @@ impl RuntimeWorkRpcHandler {
             .read(
                 &actor.local_task_id,
                 "verify_delegated_issue",
-                self.verify_role_issue_parent(&store, actor, &row, budget, require_cross_device),
+                self.verify_role_issue_parent(
+                    &store,
+                    actor,
+                    &row,
+                    budget,
+                    require_cross_device,
+                    check,
+                ),
             )
             .await
     }
@@ -853,7 +851,26 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn verify_saved_issue_role_launch(
         &self,
+        turn: &SpawnTurnRequest,
+    ) -> Result<VerifiedIssueRoleLaunch, AppIpcError> {
+        self.verify_saved_issue_role(&turn.local_task_id, IssueRoleCheck::for_turn(turn))
+            .await
+    }
+
+    pub(super) async fn verify_saved_issue_role_for_ci(
+        &self,
         task_id: &str,
+    ) -> Result<(), AppIpcError> {
+        // Event delivery never inherits the owner's permission to continue a conversation.
+        self.verify_saved_issue_role(task_id, IssueRoleCheck::Delegation)
+            .await?;
+        Ok(())
+    }
+
+    async fn verify_saved_issue_role(
+        &self,
+        task_id: &str,
+        check: IssueRoleCheck,
     ) -> Result<VerifiedIssueRoleLaunch, AppIpcError> {
         let store = self
             .issue_store_pool
@@ -875,10 +892,11 @@ impl RuntimeWorkRpcHandler {
             .read(
                 task_id,
                 "verify_saved_issue_role_launch",
-                self.verify_role_issue_parent(&store, &actor, &row, budget, false),
+                self.verify_role_issue_parent(&store, &actor, &row, budget, false, check),
             )
             .await?;
         Ok(VerifiedIssueRoleLaunch {
+            check,
             user,
             connection,
             intent: row["intent"].clone(),
@@ -911,7 +929,9 @@ impl RuntimeWorkRpcHandler {
             let parent = required(&proof.intent, "sourceTaskId")?;
             let current_scope = self
                 .store
-                .read_task(parent, |link| coordination_is_current(link, &current))
+                .read_task(parent, |link| {
+                    proof.check.matches_coordination(link, &current)
+                })
                 .unwrap_or(false);
             if !current_scope {
                 return Err(denied());
@@ -930,7 +950,7 @@ impl RuntimeWorkRpcHandler {
             if matches!(root.status.as_str(), "archived" | "cancelled") {
                 return Err(denied());
             }
-            self.validate_issue_delegation_source(&root, &settings, proof.user)?;
+            self.checked_issue_role(&root, &settings, proof.user, proof.check)?;
         }
         if !self.stand_in_device_runs_here(target)
             || !stand_in_identities(&settings).iter().any(|role| {
@@ -954,6 +974,7 @@ impl RuntimeWorkRpcHandler {
         row: &Value,
         budget: ReadBudget,
         require_cross_device: bool,
+        check: IssueRoleCheck,
     ) -> Result<(), AppIpcError> {
         let parent = &row["intent"];
         let grant = &parent[ISSUE_GRANT];
@@ -974,6 +995,7 @@ impl RuntimeWorkRpcHandler {
                         "resumeExistingTask":parent["followupRequestId"].is_string(),
                         "issueGrantTimeoutMs":budget.remaining().as_millis() as u64,
                         "requireIssueCrossDevice":require_cross_device,
+                        "ownerContinuation":check == IssueRoleCheck::OwnerContinuation,
                     }),
                 )
                 .await;
@@ -982,10 +1004,13 @@ impl RuntimeWorkRpcHandler {
             if verified["issueChannelCrossDeviceAllowed"] == false {
                 return Err(issue_channel_denied());
             }
-            if verified["verified"] != true
-                || verified["roleGrantAuthorized"] != true
-                || self.backend_connection_snapshot()?.as_ref() != Some(connection)
-            {
+            let authorized = match check {
+                IssueRoleCheck::OwnerContinuation => verified["ownerContinuationVerified"] == true,
+                IssueRoleCheck::Delegation => {
+                    verified["verified"] == true && verified["roleGrantAuthorized"] == true
+                }
+            };
+            if !authorized || self.backend_connection_snapshot()?.as_ref() != Some(connection) {
                 return Err(denied());
             }
             return Ok(());
@@ -994,7 +1019,7 @@ impl RuntimeWorkRpcHandler {
             .store
             .read_task(source, RuntimeTaskLink::shell_execution_snapshot)
             .ok_or_else(denied)?;
-        if !coordination_is_current(&original, row) {
+        if !check.matches_coordination(&original, row) {
             return Err(denied());
         }
         if supports_issue_role_delegation(&original.runtime_handle["origin"]) {
@@ -1007,9 +1032,9 @@ impl RuntimeWorkRpcHandler {
                 .read_personal_stand_in(user, &self.device_id)
                 .map_err(super::stand_in::settings_error)?;
             let (issue, allowed) = self
-                .validate_issue_task_source(store, &original, &settings, user, None)
+                .check_issue_source(store, &original, &settings, user, None, check)
                 .await?;
-            coordination::validate_role_assignment(&original, &issue, row)?;
+            check.validate_role_assignment(&original, &issue, row)?;
             if require_cross_device && !allowed {
                 return Err(issue_channel_denied());
             }
@@ -1027,7 +1052,7 @@ impl RuntimeWorkRpcHandler {
             {
                 return Err(denied());
             }
-            self.validate_issue_delegation_source(&current, &current_settings, user)?;
+            self.checked_issue_role(&current, &current_settings, user, check)?;
             return Ok(());
         }
         let parent_depth = original.runtime_handle["origin"]["roleDelegation"]["ancestors"]
@@ -1046,6 +1071,7 @@ impl RuntimeWorkRpcHandler {
             parent,
             budget,
             require_cross_device,
+            check,
         ))
         .await
     }
@@ -2571,6 +2597,7 @@ mod tests {
         });
         handler.store.try_upsert_task(link).unwrap();
         let proof = VerifiedIssueRoleLaunch {
+            check: IssueRoleCheck::Delegation,
             user: 7,
             connection: Some(connection),
             intent,

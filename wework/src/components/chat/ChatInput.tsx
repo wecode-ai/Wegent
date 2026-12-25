@@ -253,6 +253,7 @@ export interface ChatInputProps {
   codeComments?: CodeCommentContext[]
   onCancelQueuedMessage?: (id: string) => void
   onForceStartQueuedMessage?: (id: string) => void
+  onRetryQueuedMessage?: (id: string) => void
   onSendQueuedAsGuidance?: (id: string) => void
   onInterruptAndSendQueuedMessage?: (id: string) => void
   onEditQueuedMessage?: (id: string) => void
@@ -408,6 +409,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     codeComments = [],
     onCancelQueuedMessage,
     onForceStartQueuedMessage,
+    onRetryQueuedMessage,
     onSendQueuedAsGuidance,
     onInterruptAndSendQueuedMessage,
     onEditQueuedMessage,
@@ -1008,6 +1010,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     inlineGuidanceIds: inlineGuidanceMessageIds,
     onCancelQueuedMessage,
     onForceStartQueuedMessage,
+    onRetryQueuedMessage,
     onSendQueuedAsGuidance,
     onInterruptAndSendQueuedMessage,
     onEditQueuedMessage: onEditQueuedMessage ? handleEditQueuedMessage : undefined,

@@ -85,6 +85,7 @@ import {
   rollbackRejectedRuntimeConversationTurn,
   isInterruptedGuidance,
   runtimeAddressDebug,
+  createQueuedMessageId,
   summarizeWorkbenchMessages,
   debugRuntimePaneMessageFlow,
   isEditableLastUserMessage,
@@ -864,7 +865,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
       const answerIsUserMessage = options.appendUserMessage || asyncQuestion
       if (answerIsUserMessage) {
         const answerMessage: RuntimePaneQueuedMessage = {
-          id: `queued-runtime-pane-${crypto.randomUUID()}`,
+          id: createQueuedMessageId(),
           content: message,
           ...(attachments.length ? { attachments: persistAttachmentReferences(attachments) } : {}),
           status: 'queued',

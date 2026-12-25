@@ -322,7 +322,7 @@ impl RuntimeWorkRpcHandler {
                 return Err(denied());
             }
             if intent.get(roles::ISSUE_GRANT).is_some() {
-                self.verify_saved_issue_role_launch(&context.task_id)
+                self.verify_saved_issue_role_for_ci(&context.task_id)
                     .await?;
             }
         } else if link.runtime_handle["executionRequest"]["standInDelegation"]["sourceMessageId"]

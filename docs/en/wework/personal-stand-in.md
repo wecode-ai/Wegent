@@ -4,6 +4,8 @@ sidebar_position: 12
 
 # My assistants
 
+During initial assistant setup, if only this computer is available, choose **How to connect** below the device picker to see [cross-device instructions](./tasks.md#delegate-to-another-computer). This leaves the assistant’s execution device unchanged.
+
 In the Chinese interface, the **My assistants** entry is labeled **我的助理**.
 
 Select **My assistants** in the Wework sidebar. In the desktop app, you can also open it from the sidebar while on **Plugins** or **Applications**. With the [Collaboration experience preview](./collaboration-experience.md) on, it opens the new assistant center. Turn the preview off to use the original assistant page. Existing assistant configuration, sources, and work history carry across.
@@ -74,7 +76,9 @@ Open **Left sidebar → My assistants**, then select an assistant. Your messages
 
 The desktop prompt above the composer offers **Notification settings**, **Don't show again**, and **Dismiss for now**. Notification settings opens the OS notification settings on macOS and Windows and the bell's unified Wework settings. Allow OS notifications and check the system channel under **Stand-in alerts**. On Linux, enable notifications manually in your desktop environment. Opening settings does not establish that permission was granted. Temporary dismissal lasts for the app session; permanent dismissal is account-scoped on this device and hides only the prompt, without disabling notifications. You can always use **Top-right bell → Notification settings → Stand-in alerts**.
 
-The number beside **My assistants** in the sidebar shows the total number of unread AI messages. Open it to see each conversation’s unread count next to the assistant’s name. Counts above 99 display **99+**. When a count changes, screen readers can announce the assistant’s name and the full count. Viewing a conversation in the foreground clears only that assistant’s count. Background and hidden windows leave messages unread.
+The number beside **My assistants** in the sidebar counts unread messages in your current direct chats with assistants. It excludes previous sessions and separate collaboration chats. Open **My assistants** to see each conversation’s unread count next to the assistant’s name. Counts above 99 display **99+**. When a count changes, screen readers can announce the assistant’s name and the full count. Viewing a conversation in the foreground clears only that assistant’s count. Background and hidden windows leave messages unread.
+
+To find assistant notifications from collaboration chats, open **Title bar bell → Stand-in alerts**.
 
 A completed stand-in turn generates at most one desktop notification showing its final reply. Primary notifications use the title **My assistants** and open the corresponding device, account and identity conversation. Accounts do not share counts. Messages remain in the conversation and notification center even when OS delivery is blocked.
 
@@ -195,6 +199,10 @@ New messages enter the selected stand-in’s persistent conversation. When Codex
 Select **Execution environment** in the default assistant settings to open its page. View the device and choose the local project, workspace and model. Back returns to the main settings and keeps your draft. Saved settings apply to the default working directory and model for new work and to the model for new stand-in chat turns.
 
 Open **Assistant details → Manage assistant** to edit responsibilities and work sources for each assistant. If the default assistant's settings show **Private preferences**, describe how you'd like it to communicate with you. For example, ask it to reply in English, start with the takeaway, then list action items. After you select **Save settings**, the assistant uses these preferences only in private chats with you. For work from external sources such as DingTalk groups, it follows **Assistant responsibilities**. You can edit or clear preferences and save again at any time.
+
+Choose **Left sidebar → My assistants → Select an assistant → Assistant details → Manage assistant → Work mode**. **On demand** handles requests and connected sources without scheduled planning. **Suggest** reviews progress and waits for your decision. **Act** can start or continue tasks within existing permissions and still waits for required approvals. New assistants default to Act. Existing assistants without a mode keep their on-demand behavior.
+
+Enter a goal under **Assistant responsibilities**, such as “Review the delivery plan and follow up on deadlines.” Private preferences do not supply planning goals. Set the **Planning interval (minutes)** for Suggest or Act and the **Maximum concurrent tasks** for Act. Select **Save settings**. Planning requires an enabled assistant and nonempty responsibilities. After a review, return to **Work mode** to see the last and next review times. To stop scheduled planning, select **On demand** and save. Work mode is stored on the execution device. When you switch devices, check the work mode and planning interval on the new device.
 
 Select **Assistant details → Manage assistant** to open the selected assistant’s manual settings. To make changes through chat, select **Go to conversation** in the settings panel to return to that assistant’s conversation with an editable example appended to the composer. Describe the responsibilities or intake scope you want to change. The confirmation card appears directly in that conversation with the affected roles, source scopes, and handling policies. The card stays at the time of the proposal as later messages arrive. Prompt comparisons show changed lines, with + for additions and − for deletions. Choose **Confirm and apply** to save and activate the changes. After success, the conversation shows **Settings applied** and the actual changes; failure retains the card and an error. A group's addition to a role updates that role's connections, not the primary identity's source scope; switch to that role's settings to inspect it. **Assistant details → Pending settings** opens the same proposal. Closing that dialog neither accepts nor rejects it, and the conversation card remains available. Continue discussing to revise it, or choose **Dismiss**. A stale proposal cannot overwrite newer settings.
 
@@ -337,6 +345,10 @@ For GitHub and GitLab, after signing in, select **Add a receive scope**, then ch
 
 After verifying a mailbox, select **Add a receive scope** and choose an inbox. New mail starts arriving after you save assistant settings.
 
+<a id="stand-in-list-resource-selection"></a>
+
+Connection providers using `list` resource selection automatically load available resources when you open their source details after authorization, without showing a keyword search box. For multi-kind providers, switching the resource kind clears previous results and automatically reloads resources for the selected kind. If initial loading or pagination (**Load more**) fails, a **Retry** button appears beside the error message and preserves the failed pagination cursor so already-loaded entries are retained.
+
 <a id="dingtalk-delegation"></a>
 
 ### Connect DingTalk
@@ -474,6 +486,12 @@ Enable **Settings → General → Experimental features**, then open **Talk to l
 | Enable leader auto-handling | Enable for a supported agent lead/device; shared project events retain existing permissions and confirmations                                                             |
 | Take over / Stop            | Review the old member/device and confirm takeover. Its previous binding stops future dispatch; existing work retains its execution lifecycle. Stop does not delete Issues |
 | Check now                   | When handled by you, trigger a check and inspect status or respond in the linked Issue; a completed check does not mean all work is complete                              |
+
+Describe the goal and acceptance criteria in the project description. Open **Talk to lead → Work mode**, choose the scope, then select **Enable leader auto-handling**. New activations default to autonomous work, including existing unassigned Issues. Automatic Issue creation starts off. Teams already handling events without a work mode keep that behavior.
+
+- **Suggest** shows proposed work, rationale and acceptance criteria, leaving assignment to you. **Act** lets the lead dispatch suitable unassigned Issues. If you allow automatic creation, use **Open Issue** after creation to check execution and approval status.
+- For an active lead, select **Save settings** after changing the mode, interval or concurrency limit. When taking over another device, review the new scope in the confirmation. The lead uses only shared information and follows existing permissions and approvals.
+- **Plan now** requests a review. The panel shows the latest decision and next review time. Respond to clarification requests in the linked Issue. Stopping blocks further dispatch and keeps the Issues.
 
 Publication shares only the content you enter, not private chat or memories. If no commentable Issue is available, create/select an accessible Issue in the project. Pending permission checks/submission may disable controls; changing devices cannot bypass permissions.
 

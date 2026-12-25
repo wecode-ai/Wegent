@@ -1446,6 +1446,7 @@ impl RuntimeWorkRpcHandler {
         backend_connection: Option<Arc<Mutex<Option<ConnectionConfig>>>>,
         backend_device_route: Option<Arc<Mutex<Option<String>>>>,
     ) -> Self {
+        super::connection_host::ensure_channel_resolver_registered();
         let has_backend = backend_connection.is_some();
         let handler = Self::with_optional_event_sender(
             device_id,

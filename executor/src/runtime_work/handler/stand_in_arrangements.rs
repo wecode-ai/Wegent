@@ -578,16 +578,18 @@ impl RuntimeWorkRpcHandler {
                     account: Some(account),
                     source: None,
                 };
-                self.create_task_with_initial_permissions(
+                Box::pin(self.create_task_with_initial_permissions(
                     payload,
                     super::tasks::TaskStartInput::Other,
                     Some(grant),
                     None,
-                )
+                ))
                 .await
             }
-            ConversationMode::Independent => self.create_task(payload).await,
-            ConversationMode::ContinueThread => self.send_message_from_event(payload).await,
+            ConversationMode::Independent => Box::pin(self.create_task(payload)).await,
+            ConversationMode::ContinueThread => {
+                Box::pin(self.send_message_from_event(payload)).await
+            }
         }
     }
 }

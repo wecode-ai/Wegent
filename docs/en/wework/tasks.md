@@ -4,6 +4,14 @@ sidebar_position: 4
 
 # Working with AI
 
+<a id="delegate-to-another-computer"></a>
+
+## Delegate to another computer
+
+When AI checks devices in a desktop task and only this computer is connected, **How to connect** may appear below the reply. Sign in to Wework with the same account on the other computer and [enable remote access](./devices.md). Keep it online, then ask AI to run a task there, for example “Run the tests on my office computer.” Expanding or dismissing the tip does not send tasks or change permissions.
+
+The tip appears once per task. Tasks and assistant setup share a limit of three impressions per account on this computer, at least 14 days apart or 30 days after dismissal.
+
 <a id="task-controls"></a>
 
 <a id="device-overview"></a>
@@ -31,6 +39,8 @@ When a red error notice appears above the task composer, select **Dismiss notice
 | Goals and Persistent mode        | **+ → Goal** always opens the goal editor. Selecting `/goal` opens the same editor when the setting is off or no compatible model is available.                                                                                                                                                                                                                                                                                                                                                                                                                               | With the setting on and a compatible model available, select `/goal` or `/persistent` to activate Persistent mode. If the current model lacks support, choose from compatible models first. Existing goals stay intact.                                                                                                                                                                                                     |
 | Voice                            | Microphone → record → stop and transcribe → review → send                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | First prepare a model and OS microphone access                                                                                                                                                                                                                                                                                                                                                                              |
 | Queue, guide and pause           | Use the running-task send actions; pause to interrupt the current reply                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Message queues, execution queues and persistent goals are separate                                                                                                                                                                                                                                                                                                                                                          |
+
+If a queued message fails to send, the row above the task composer shows the reason. Resolve the problem and select **Retry** on that row to queue the original text and attachments again. This keeps your current draft and lets the active reply finish.
 
 ### Edit the last message in a local Claude Code conversation
 

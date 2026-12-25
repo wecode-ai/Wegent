@@ -78,42 +78,72 @@ pub(in crate::runtime_work::handler) fn validate_coordination_assignment(
     Ok(())
 }
 
-pub(super) fn validate_role_assignment(
-    actor: &RuntimeTaskLink,
-    issue: &Value,
-    request: &Value,
-) -> Result<(), AppIpcError> {
-    let grant = &request["intent"][ISSUE_GRANT]["coordination"];
-    if !grant.is_null() {
-        let current =
-            issue_coordination_scope(&actor.runtime_handle["origin"]).ok_or_else(denied)?;
-        if grant["scope"] != current {
-            return Err(denied());
-        }
-    }
-    if !grant.is_null()
-        || request["preparedCoordination"].is_object()
-        || request["coordinatedResult"].is_object()
-    {
-        validate_coordination_assignment(actor, issue)?;
-    }
-    Ok(())
-}
-
 pub(in crate::runtime_work::handler) fn coordination_is_current(
     actor: &RuntimeTaskLink,
     request: &Value,
 ) -> bool {
-    if let Some(action) = request.get("coordinatedResult") {
-        return action["receipt"].is_string()
-            && issue_coordination_scope(&actor.runtime_handle["origin"]).as_ref()
-                == Some(&action["scope"]);
+    IssueRoleCheck::Delegation.matches_coordination(actor, request)
+}
+
+impl IssueRoleCheck {
+    pub(super) fn validate_role_assignment(
+        self,
+        actor: &RuntimeTaskLink,
+        issue: &Value,
+        request: &Value,
+    ) -> Result<(), AppIpcError> {
+        let origin = &actor.runtime_handle["origin"];
+        let grant = &request["intent"][ISSUE_GRANT]["coordination"];
+        if !grant.is_null() && !self.matches_coordination_scope(origin, &grant["scope"]) {
+            return Err(denied());
+        }
+        if !self.manual_project(origin)
+            && (!grant.is_null()
+                || request["preparedCoordination"].is_object()
+                || request["coordinatedResult"].is_object())
+        {
+            validate_coordination_assignment(actor, issue)?;
+        }
+        Ok(())
     }
-    let plan = &request["preparedCoordination"];
-    plan.is_null()
-        || (plan["activatedReceipt"].is_string()
-            && issue_coordination_scope(&actor.runtime_handle["origin"]).as_ref()
-                == Some(&plan["scope"]))
+
+    pub(super) fn matches_coordination(self, actor: &RuntimeTaskLink, request: &Value) -> bool {
+        let scope = if let Some(action) = request.get("coordinatedResult") {
+            if !action["receipt"].is_string() {
+                return false;
+            }
+            &action["scope"]
+        } else {
+            let plan = &request["preparedCoordination"];
+            if plan.is_null() {
+                return true;
+            }
+            if !plan["activatedReceipt"].is_string() {
+                return false;
+            }
+            &plan["scope"]
+        };
+        self.matches_coordination_scope(&actor.runtime_handle["origin"], scope)
+    }
+
+    fn matches_coordination_scope(self, origin: &Value, scope: &Value) -> bool {
+        if !self.manual_project(origin) {
+            return issue_coordination_scope(origin).as_ref() == Some(scope);
+        }
+        // A direct message preserves the binding but does not exercise assignment authority.
+        supports_issue_role_delegation(origin)
+            && [
+                "userId",
+                "deviceId",
+                "runtimeTaskId",
+                "projectStore",
+                "cloudProjectId",
+                "loopItemId",
+                "standInId",
+            ]
+            .iter()
+            .all(|field| origin[*field] == scope[*field])
+    }
 }
 
 fn selectable_plan(record: &Value, expected_attempt: u64) -> Option<&Value> {
@@ -858,13 +888,30 @@ mod tests {
         let mut issue = json!({"assignee_user_id":7,"metadata":{"assignment_history":[{}]}});
         assert!(validate_coordination_assignment(&actor, &issue).is_ok());
         let direct = json!({"intent":intent});
-        assert!(validate_role_assignment(&actor, &issue, &direct).is_ok());
+        assert!(IssueRoleCheck::Delegation
+            .validate_role_assignment(&actor, &issue, &direct)
+            .is_ok());
         let mut reassigned = actor.clone();
         reassigned.runtime_handle["origin"]["coordinationAssignmentId"] = json!("issue-2");
         issue["metadata"]["assignment_history"] = json!([{}, {}]);
         assert!(validate_coordination_assignment(&reassigned, &issue).is_ok());
-        assert!(validate_role_assignment(&reassigned, &issue, &direct).is_err());
+        assert!(IssueRoleCheck::Delegation
+            .validate_role_assignment(&reassigned, &issue, &direct)
+            .is_err());
+        assert!(IssueRoleCheck::OwnerContinuation
+            .validate_role_assignment(&reassigned, &issue, &direct)
+            .is_ok());
+        reassigned.runtime_handle["origin"]["loopItemId"] = json!("unrelated");
+        assert!(IssueRoleCheck::OwnerContinuation
+            .validate_role_assignment(&reassigned, &issue, &direct)
+            .is_err());
         assert!(validate_coordination_assignment(&actor, &issue).is_err());
+        let mut row = json!({"coordinatedResult":{"scope":scope,"receipt":"result"}});
+        row["coordinatedResult"]["scope"]["humanAssignmentId"] = json!("previous");
+        assert!(!coordination_is_current(&actor, &row));
+        assert!(IssueRoleCheck::OwnerContinuation.matches_coordination(&actor, &row));
+        row["coordinatedResult"]["scope"]["loopItemId"] = json!("unrelated");
+        assert!(!IssueRoleCheck::OwnerContinuation.matches_coordination(&actor, &row));
         let root = tempfile::tempdir().unwrap();
         let _guard = crate::test_env::lock();
         let _home = crate::runtime_work::handler::tests::ScalarEnv::set(

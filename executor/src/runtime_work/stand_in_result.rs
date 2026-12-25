@@ -76,6 +76,11 @@ pub(super) enum PendingAt {
 pub(super) fn pending_updated_at(task: &RuntimeTaskLink) -> Option<PendingAt> {
     let origin = &task.runtime_handle["origin"];
     let result = &task.runtime_handle["standInResult"];
+    // Responsibility reviews have no parent conversation. Their completion goes
+    // through the coordinator work-state event, never through the reply queue.
+    if origin["planningEvent"].is_string() && origin["sourceTaskId"].is_null() {
+        return None;
+    }
     if (result["reportOnly"] == true && !result["followUpAt"].is_i64())
         || task.status == "archived"
         || task.interaction_status.is_some()

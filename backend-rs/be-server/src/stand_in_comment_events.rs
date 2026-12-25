@@ -237,9 +237,16 @@ fn args<'a>(ids: impl Iterator<Item = &'a String>) -> Vec<StatementArg> {
     ids.map(|id| StatementArg::Str(id.clone())).collect()
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Activation {
+    Baseline,
+    Replay,
+}
+
 async fn read_streams(
     tx: &mut impl MysqlExecutor,
     query: &CommentEventRequest,
+    activation: Activation,
 ) -> MysqlResult<(
     BTreeMap<String, i64>,
     BTreeMap<String, Vec<Event>>,
@@ -293,24 +300,26 @@ async fn read_streams(
             .await?;
         baselines.extend(rows.into_iter().map(|row| (row.id, row.event_cursor)));
     }
-    for (source, stream) in query.sources.iter().zip(&streams) {
-        if source.after.is_none()
-            && let Some(cursor) = baselines.get(stream)
-        {
-            cursors.insert(stream.clone(), *cursor);
-        }
-    }
     let mut selects = Vec::new();
     let mut arguments = Vec::new();
     // The heads and events share one repeatable-read snapshot. A caught-up
     // consumer has no event rows to fetch, but query_on still checks access.
     for (source, stream) in query.sources.iter().zip(streams) {
+        // A migrated coordinator must consume its first page in this snapshot:
+        // baseline zero is indistinguishable from a not-yet-started cursor.
+        let after = match (activation, baselines.get(&stream)) {
+            (Activation::Replay, Some(&cursor)) => Some(cursor),
+            (Activation::Baseline, Some(&cursor)) => {
+                cursors.insert(stream.clone(), cursor);
+                None
+            }
+            (_, None) => source.after,
+        };
         if let Some(comment) = &source.comment {
             selects.push("(SELECT parent_id AS stream, CAST(sort_order AS SIGNED) AS sequence, metadata, created_at FROM loop_items WHERE id=? AND resource_type='stand_in_comment_event')");
             arguments.push(StatementArg::Str(event_id(&stream, comment)));
-        } else if let Some(after) = source
-            .after
-            .filter(|after| *after < cursors.get(&stream).copied().unwrap_or(0))
+        } else if let Some(after) =
+            after.filter(|after| *after < cursors.get(&stream).copied().unwrap_or(0))
         {
             selects.push(
                 "(SELECT parent_id AS stream, CAST(sort_order AS SIGNED) AS sequence, metadata, created_at
@@ -337,7 +346,7 @@ async fn read_streams(
     Ok((cursors, events, gaps))
 }
 
-async fn read_messages(
+pub(super) async fn read_messages(
     tx: &mut impl MysqlExecutor,
     ids: &BTreeSet<String>,
 ) -> MysqlResult<BTreeMap<String, MessageRow>> {
@@ -628,10 +637,25 @@ pub(super) async fn query_on(
     if let Some(discovery) = &query.discover {
         return discover_issues(tx, user, discovery, query.limit).await;
     }
+    Ok(
+        query_with_messages_on(tx, user, query, Activation::Baseline)
+            .await?
+            .0,
+    )
+}
+
+/// Only rendered events have passed stream authorization. Point refreshes must
+/// still verify the project, Issue identity and visibility of each message.
+pub(super) async fn query_with_messages_on(
+    tx: &mut impl MysqlExecutor,
+    user: i32,
+    query: &CommentEventRequest,
+    activation: Activation,
+) -> MysqlResult<(Value, BTreeMap<String, MessageRow>)> {
     if query.sources.is_empty() {
-        return Ok(json!({"sources":[]}));
+        return Ok((json!({"sources":[]}), BTreeMap::new()));
     }
-    let (cursors, mut raw_events, gaps) = read_streams(tx, query).await?;
+    let (cursors, mut raw_events, gaps) = read_streams(tx, query, activation).await?;
     let comment_ids = raw_events
         .values()
         .flatten()
@@ -736,7 +760,7 @@ pub(super) async fn query_on(
         }
         pages.push(page);
     }
-    Ok(json!({"sources":pages}))
+    Ok((json!({"sources":pages}), messages))
 }
 
 #[cfg(test)]

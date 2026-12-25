@@ -1,6 +1,7 @@
 //! Actual transaction/queue persistence; resource admission is covered separately.
 use super::*;
 use brz_mysql::MysqlService;
+use wegent_project_coordination::project_group_access::authorize_on;
 
 async fn issue(mysql: &MysqlService, id: &str) -> store::Node {
     mysql.execute("INSERT INTO loop_items (id,resource_type,cloud_project_id,title,status,metadata,version,created_by_user_id) VALUES (?,'task','1001','Shared work','inbox',JSON_OBJECT(),1,7)",(id,)).await.unwrap();
@@ -120,6 +121,20 @@ pub(crate) async fn verify_dispatch_transactions(mysql: &MysqlService) {
         })
         .await
         .unwrap();
+    // The group definition stays unchanged when its leader loses project access.
+    mysql
+        .with_transaction(async |tx| {
+            let mut query = &mut *tx;
+            authorize_on(&mut query, &project.id, "101", 7).await.unwrap();
+            tx.execute("UPDATE loop_items SET status='inactive' WHERE id='leader' AND cloud_project_id='1001'", ()).await?;
+            let mut query = &mut *tx;
+            assert!(authorize_on(&mut query, &project.id, "101", 7).await.is_err());
+            tx.execute("UPDATE loop_items SET status='active' WHERE id='leader' AND cloud_project_id='1001'", ()).await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
     for statement in [
         "UPDATE resource_members SET status='rejected' WHERE resource_type='CollaborationGroup' AND resource_id=101",
         "UPDATE resource_members SET status='rejected' WHERE resource_type='Device' AND resource_id=41 AND entity_type='project'",

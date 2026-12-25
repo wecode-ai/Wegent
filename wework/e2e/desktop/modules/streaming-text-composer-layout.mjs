@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { customToolCall, toolOutputText } from './response-protocol.mjs'
 import {
   ACTIVE_WORKBENCH_SELECTOR,
@@ -15,8 +17,161 @@ import {
   sse,
   streamingEvents,
   textDeltaEvents,
+  waitForProjectBranch,
   waitForRuntimePaneReadyToSend,
 } from './streaming-text-fixture.mjs'
+
+const execFileAsync = promisify(execFile)
+const LONG_WORK_BAR_BRANCH = 'feature/composer-work-bar-single-line-overflow-regression'
+const WORK_BAR_SELECTOR = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="project-work-bar"]`
+const WORK_BAR_CONTROL_SELECTORS = [
+  `${WORK_BAR_SELECTOR} [data-testid="project-work-button"]`,
+  `${WORK_BAR_SELECTOR} [data-testid="project-space-context-pill"]`,
+  `${WORK_BAR_SELECTOR} [data-testid="workbench-harness-selector"]`,
+  `${WORK_BAR_SELECTOR} [data-testid="execution-mode-button"]`,
+  `${WORK_BAR_SELECTOR} [data-testid="project-branch-button"]`,
+]
+
+async function readWorkBarState(control) {
+  const [bar] = JSON.parse(
+    await control.command('getElementMetrics', WORK_BAR_SELECTOR, {
+      value: JSON.stringify({ attributeNames: ['data-horizontal-scroll-overflow'] }),
+    })
+  )
+  assert.ok(bar, 'The composer work bar was not rendered')
+  const style = property =>
+    control.command('getComputedStyleValue', WORK_BAR_SELECTOR, { value: property })
+  return {
+    ...bar,
+    overflowAttr: bar.attributes['data-horizontal-scroll-overflow'],
+    mask: await style('mask-image'),
+    fadeStart: Number.parseFloat(await style('--horizontal-scroll-fade-start')),
+    fadeEnd: Number.parseFloat(await style('--horizontal-scroll-fade-end')),
+  }
+}
+
+async function waitForWorkBarState(control, timeoutMs, predicate, description) {
+  const deadline = Date.now() + timeoutMs
+  let observed
+  while (Date.now() < deadline) {
+    observed = await readWorkBarState(control)
+    if (predicate(observed)) return observed
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  throw new Error(`${description}: ${JSON.stringify(observed)}`)
+}
+
+async function verifySingleLineWorkBar(control, workspacePath, uiTimeoutMs) {
+  const { stdout: branchOutput } = await execFileAsync('git', [
+    '-C',
+    workspacePath,
+    'rev-parse',
+    '--abbrev-ref',
+    'HEAD',
+  ])
+  const originalBranch = branchOutput.trim()
+  const branchButton = `${WORK_BAR_SELECTOR} [data-testid="project-branch-button"]`
+  let createdLongBranch = false
+  try {
+    await waitForProjectBranch(control, uiTimeoutMs)
+    await control.command('click', branchButton)
+    await control.command('clickWhenEnabled', '[data-testid="project-open-new-branch-button"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('fill', '[data-testid="project-new-branch-input"]', {
+      value: LONG_WORK_BAR_BRANCH,
+    })
+    await control.command('clickWhenEnabled', '[data-testid="project-confirm-new-branch-button"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    createdLongBranch = true
+    await control.command('waitFor', branchButton, {
+      text: LONG_WORK_BAR_BRANCH,
+      timeoutMs: uiTimeoutMs,
+    })
+
+    await control.command('setMainWindowSize', 'body', {
+      value: JSON.stringify({ width: 540, height: 900 }),
+    })
+
+    const initial = await waitForWorkBarState(
+      control,
+      uiTimeoutMs,
+      state =>
+        state.viewportWidth <= 560 &&
+        state.scrollWidth > state.clientWidth + 1 &&
+        state.overflowAttr !== null &&
+        state.mask.includes('linear-gradient') &&
+        state.fadeStart === 0 &&
+        state.fadeEnd > 0,
+      'A narrow window with a long branch name must overflow horizontally with a trailing fade'
+    )
+    assert.ok(
+      initial.height <= 64,
+      `The composer work bar wrapped beyond a single row: ${JSON.stringify(initial)}`
+    )
+
+    const controlMetrics = []
+    for (const selector of WORK_BAR_CONTROL_SELECTORS) {
+      const matches = JSON.parse(await control.command('getElementMetrics', selector))
+      if (matches.length > 0) controlMetrics.push({ selector, ...matches[0] })
+    }
+    assert.ok(
+      controlMetrics.length >= 3,
+      `Expected project, execution mode, and branch controls in the work bar: ${JSON.stringify(controlMetrics)}`
+    )
+    const [baseline] = controlMetrics
+    for (const item of controlMetrics) {
+      assert.ok(
+        Math.abs(item.top - baseline.top) <= 2 &&
+          Math.abs(item.bottom - baseline.bottom) <= 2 &&
+          Math.abs(item.height - baseline.height) <= 2,
+        `Work bar controls did not stay aligned on one row: ${JSON.stringify({ baseline, item })}`
+      )
+    }
+
+    const [branchLabel] = JSON.parse(
+      await control.command('getElementMetrics', `${branchButton} span`)
+    )
+    assert.ok(
+      branchLabel && branchLabel.scrollWidth > branchLabel.clientWidth + 1,
+      `The long branch label did not truncate in the narrow work bar: ${JSON.stringify(branchLabel)}`
+    )
+
+    await control.command('scrollIntoView', branchButton)
+    await waitForWorkBarState(
+      control,
+      uiTimeoutMs,
+      state =>
+        state.scrollLeft > 0 &&
+        state.overflowAttr !== null &&
+        state.mask.includes('linear-gradient') &&
+        state.fadeStart > 0,
+      'Scrolling the overflowing work bar must advance scrollLeft and fade the hidden leading edge'
+    )
+
+    await control.command('hover', branchButton)
+    await control.command('waitFor', '[role="tooltip"]', {
+      text: LONG_WORK_BAR_BRANCH,
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('pointerLeave', branchButton)
+  } finally {
+    await control.command('setMainWindowSize', 'body', {
+      value: JSON.stringify({ width: 1440, height: 900 }),
+    })
+    await waitForWorkBarState(
+      control,
+      uiTimeoutMs,
+      state => state.viewportWidth >= 1400,
+      'The workbench window did not restore after verifying the single-line work bar'
+    )
+    if (createdLongBranch && originalBranch && originalBranch !== LONG_WORK_BAR_BRANCH) {
+      await execFileAsync('git', ['-C', workspacePath, 'checkout', originalBranch])
+      await execFileAsync('git', ['-C', workspacePath, 'branch', '-D', LONG_WORK_BAR_BRANCH])
+    }
+  }
+}
 
 const PROMPT = 'WEWORK_COMPOSER_LAYOUT_REGRESSION'
 const CALL = 'composer-layout-write-file'
@@ -84,6 +239,7 @@ export function createComposerLayoutChecks({ workspacePath, resultDir, uiTimeout
       let sample
       try {
         await openNewChatWithE2EModel(control, uiTimeoutMs)
+        await verifySingleLineWorkBar(control, workspacePath, uiTimeoutMs)
         await control.command('fill', COMPOSER_SELECTOR, { value: PROMPT })
         await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
         await control.command('waitFor', ACTIVE_WORKBENCH_SELECTOR, { text: READY })

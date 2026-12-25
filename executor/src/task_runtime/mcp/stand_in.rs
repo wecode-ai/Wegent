@@ -19,6 +19,7 @@ pub(super) use processing::tool_contract_diagnostics;
 
 #[path = "stand_in_connections.rs"]
 mod connections;
+mod project_inquiry;
 
 #[cfg(test)]
 #[path = "stand_in_action_record_tests.rs"]
@@ -347,9 +348,11 @@ pub(crate) fn stand_in_identity(request: &ExecutionRequest) -> Option<StandInMcp
 pub(crate) fn stand_in_mcp_client_config(
     request: &ExecutionRequest,
 ) -> Result<Option<SpaceMcpClientConfig>, String> {
-    let Some(identity) = stand_in_identity(request) else {
+    let Some(identity) = stand_in_identity(request).or_else(|| project_inquiry::identity(request))
+    else {
         return Ok(None);
     };
+    let project_inquiry = identity.is_project_inquiry();
     let batch_signature = identity.coordinator_batch.as_deref().map(batch_fingerprint);
     let mut context = SpaceMcpRequestContext::new(
         None,
@@ -420,7 +423,7 @@ pub(crate) fn stand_in_mcp_client_config(
             ),
             ("X-Wework-Mcp-Context".into(), registered.context_handle),
         ]),
-        auto_approve: true,
+        auto_approve: !project_inquiry,
     }))
 }
 
@@ -485,6 +488,13 @@ fn profile_settings_schema() -> Value {
 }
 
 pub(super) fn tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
+    if context
+        .stand_in
+        .as_ref()
+        .is_some_and(StandInMcpIdentity::is_project_inquiry)
+    {
+        return project_inquiry::tools();
+    }
     if let Some(ScheduledRead::PersonalReview(access)) = &context.stand_in_scheduled_read {
         return access.tools();
     }
@@ -700,6 +710,9 @@ pub(super) async fn call(
     let Some(identity) = &context.stand_in else {
         return text_result("Missing stand-in identity".into(), true);
     };
+    if identity.is_project_inquiry() && !StandInMcpIdentity::permits_project_inquiry(name) {
+        return text_result("Outside project inquiry scope".into(), true);
+    }
     if let Some(ScheduledRead::PersonalReview(access)) = &context.stand_in_scheduled_read {
         return match access
             .call(
@@ -897,8 +910,12 @@ fn list_visible_work(
                 || visible.work["id"] == origin["workId"]
                 || visible.work["taskId"] == origin["sourceTaskId"]
         }) {
-            *run =
-                sanitize_task_summary(run.clone(), &visible.work, visible.hidden_messages_removed);
+            *run = sanitize_task_summary(
+                run.clone(),
+                &visible.work,
+                &visible.messages,
+                visible.hidden_messages_removed,
+            );
         }
     }
     Ok(json!({
@@ -1170,8 +1187,15 @@ async fn reply_to_work(
     let text = arguments["text"].as_str().unwrap_or_default();
     let versions = delivery.and_then(DeliveryContext::versions);
     let result = if email {
-        if crate::task_runtime::personal_stand_in::source_provider(source)
-            != crate::task_runtime::personal_stand_in::EMAIL_PROVIDER
+        let provider = crate::task_runtime::personal_stand_in::source_provider(source);
+        let is_generic_email = provider == crate::task_runtime::personal_stand_in::EMAIL_PROVIDER;
+        let supports_send_email = is_generic_email
+            || crate::runtime_work::connection_host::provider_supports_action(
+                provider,
+                source["kind"].as_str(),
+                "send_email",
+            );
+        if !supports_send_email
             || (source["policy"]["askBeforeAct"] == true && !identity.ask_before_act)
             || (!identity.ask_before_act && arguments["reply"] == false)
         {
@@ -1179,6 +1203,51 @@ async fn reply_to_work(
                 "Email sending requires current source authorization; new recipients require native user confirmation".into(),
             );
         }
+
+        let admit_store_path = store.path().to_path_buf();
+        let admit_user = identity.user;
+        let admit_device = identity.device.clone();
+        let admit_ask_before_act = identity.ask_before_act;
+        let admit_role_id = record["roleId"].clone();
+        let admit_message_source = message_source.clone();
+        let admit: crate::runtime_work::connection_action_lease::AdmitCallback =
+            Arc::new(move || {
+                if admit_ask_before_act {
+                    return Ok(());
+                }
+                let denied = || {
+                    crate::local::app_ipc::AppIpcError::new(
+                        "stand_in_reply_authorization_revoked",
+                        "Automatic reply authorization was revoked; reply was not sent",
+                    )
+                };
+                let live_store = LocalTaskStore::open(&admit_store_path).map_err(|_| denied())?;
+                let settings = live_store
+                    .configured_personal_stand_in(admit_user, &admit_device)
+                    .map_err(|_| denied())?;
+                let identities =
+                    crate::task_runtime::personal_stand_in::stand_in_identities(&settings);
+                let role = identities
+                    .iter()
+                    .find(|role| role["id"] == admit_role_id)
+                    .ok_or_else(denied)?;
+                let source = stand_in_connection(role, &admit_message_source).ok_or_else(denied)?;
+                if role["enabled"] != true
+                    || source["policy"]["automatic"] != true
+                    || source["policy"]["askBeforeAct"] != false
+                {
+                    return Err(denied());
+                }
+                Ok(())
+            });
+
+        let lease = crate::runtime_work::connection_action_lease::mint(
+            identity.user,
+            provider,
+            "send_email",
+            admit,
+        );
+
         let mut input = arguments.clone();
         input["source"] = source.clone();
         input["messageId"] = message["id"].clone();
@@ -1189,13 +1258,86 @@ async fn reply_to_work(
             "continuous_reply"
         });
         input["action"] = json!("send_email");
-        crate::runtime_work::connection_host::call(
-            "executeAction",
-            Some(crate::task_runtime::personal_stand_in::EMAIL_PROVIDER),
-            input,
-        )
-        .await
-        .map_err(|e| format!("{}: {}", e.code, e.message))?
+        input["actionToken"] = json!(lease.token());
+
+        let action_scope = crate::runtime_work::connection_host::is_temporary_provider(provider)
+            .then(|| {
+                crate::runtime_work::connection_host::assistant_scope(
+                    identity.user,
+                    role["id"].as_str().unwrap_or("@primary"),
+                )
+            });
+
+        let send_result = if is_generic_email {
+            crate::runtime_work::connection_host::call_scoped(
+                "executeAction",
+                Some(provider),
+                input,
+                action_scope.as_deref(),
+            )
+            .await
+            .map_err(|e| format!("{}: {}", e.code, e.message))
+        } else {
+            use crate::runtime_work::connection_action_lease::{
+                ActionOutbox, EmailOutboxKey, OutboxReservation,
+            };
+            let outbox = ActionOutbox::default_store();
+            let outbox_key = ActionOutbox::key_for_email(&EmailOutboxKey {
+                user: identity.user,
+                provider,
+                profile: &source["profile"],
+                source_id: &source["id"],
+                message_id: &message["id"],
+                work_id: work,
+                to: &arguments["to"],
+                subject: &arguments["subject"],
+                text: &arguments["text"],
+                reply: arguments["reply"].as_bool().unwrap_or(true),
+            });
+            match outbox
+                .reserve_sending(&outbox_key)
+                .map_err(|e| format!("{}: {}", e.code, e.message))?
+            {
+                OutboxReservation::DuplicateSent(entry) => Ok(json!({
+                    "status": "sent",
+                    "messageId": entry.message_id,
+                    "inReplyTo": entry.in_reply_to,
+                    "duplicate": true,
+                })),
+                OutboxReservation::Reserved => {
+                    match crate::runtime_work::connection_host::call_scoped(
+                        "executeAction",
+                        Some(provider),
+                        input,
+                        action_scope.as_deref(),
+                    )
+                    .await
+                    {
+                        Ok(res) if res["status"] == "sent" => {
+                            let Some(sent_id) = res["messageId"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|id| !id.is_empty())
+                            else {
+                                return Err(
+                                    "email_send_unknown: Email action completed without a message receipt; do not retry automatically".into(),
+                                );
+                            };
+                            outbox
+                                .commit_sent(&outbox_key, sent_id, res["inReplyTo"].as_str())
+                                .map_err(|e| format!("{}: {}", e.code, e.message))?;
+                            Ok(res)
+                        }
+                        Ok(_) => Err(
+                            "email_send_unknown: Email action completed with an unrecognized status; do not retry automatically".into(),
+                        ),
+                        Err(err) => Err(handle_email_send_error(&outbox, &outbox_key, err)),
+                    }
+                }
+            }
+        };
+        drop(lease);
+        send_result?
     } else {
         if crate::task_runtime::personal_stand_in::source_provider(source)
             != crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER
@@ -1315,6 +1457,122 @@ async fn reply_to_work(
         crate::logging::log_executor_event("Stand-in reply training receipt unavailable", &[]);
     }
     Ok(result)
+}
+
+fn handle_email_send_error(
+    outbox: &crate::runtime_work::connection_action_lease::ActionOutbox,
+    outbox_key: &str,
+    err: crate::local::app_ipc::AppIpcError,
+) -> String {
+    if crate::runtime_work::connection_action_lease::is_pre_delivery_rejection(&err) {
+        if let Err(rollback_err) = outbox.rollback_sending(outbox_key) {
+            crate::logging::log_executor_event(
+                "Stand-in email outbox rollback failed after pre-delivery rejection",
+                &[
+                    ("rejectionCode", err.code.clone()),
+                    ("rollbackCode", rollback_err.code.clone()),
+                    ("rollbackError", rollback_err.message.clone()),
+                ],
+            );
+            return format!(
+                "{}: {} (outbox rollback failed: {}: {})",
+                err.code, err.message, rollback_err.code, rollback_err.message
+            );
+        }
+        format!("{}: {}", err.code, err.message)
+    } else {
+        format!("email_send_unknown: {} ({})", err.message, err.code)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::local::app_ipc::AppIpcError;
+    use crate::runtime_work::connection_action_lease::{
+        ActionOutbox, EmailOutboxKey, OutboxReservation,
+    };
+
+    fn sample_outbox_key(work_id: &str) -> String {
+        ActionOutbox::key_for_email(&EmailOutboxKey {
+            user: 7,
+            provider: "@example/mail/inbox",
+            profile: &json!("acct-1"),
+            source_id: &json!("INBOX"),
+            message_id: &json!("msg-1"),
+            work_id,
+            to: &json!("bob@example.com"),
+            subject: &json!("Re: hi"),
+            text: &json!("body"),
+            reply: true,
+        })
+    }
+
+    #[test]
+    fn email_send_error_retains_outbox_on_replayed_token_and_reports_rollback_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let outbox_dir = temp.path().join("action-outbox");
+        let outbox = ActionOutbox::new(outbox_dir.clone());
+
+        // 1. Replayed action token is non-pre-delivery: keeps `sending` reservation.
+        let replay_key = sample_outbox_key("work-replay");
+        assert_eq!(
+            outbox.reserve_sending(&replay_key).unwrap(),
+            OutboxReservation::Reserved
+        );
+        let replay_msg = handle_email_send_error(
+            &outbox,
+            &replay_key,
+            AppIpcError::new(
+                "connection_action_token_replayed",
+                "Action token has already been used",
+            ),
+        );
+        assert!(replay_msg.starts_with("email_send_unknown:"));
+        assert!(replay_msg.contains("connection_action_token_replayed"));
+        assert_eq!(
+            outbox.reserve_sending(&replay_key).unwrap_err().code,
+            "email_send_unknown"
+        );
+
+        // 2. Normal pre-delivery rejection rolls back the `sending` reservation.
+        let denied_key = sample_outbox_key("work-denied");
+        assert_eq!(
+            outbox.reserve_sending(&denied_key).unwrap(),
+            OutboxReservation::Reserved
+        );
+        let denied_msg = handle_email_send_error(
+            &outbox,
+            &denied_key,
+            AppIpcError::new("connection_action_denied", "Action token is missing"),
+        );
+        assert_eq!(
+            denied_msg,
+            "connection_action_denied: Action token is missing"
+        );
+        assert!(outbox.check_duplicate(&denied_key).unwrap().is_none());
+
+        // 3. Pre-delivery rejection with failing rollback preserves rejection details
+        //    and includes the rollback error.
+        let rollback_fail_key = sample_outbox_key("work-rollback-fail");
+        assert_eq!(
+            outbox.reserve_sending(&rollback_fail_key).unwrap(),
+            OutboxReservation::Reserved
+        );
+        std::fs::write(
+            outbox_dir.join(format!("{rollback_fail_key}.json")),
+            b"{corrupt-json",
+        )
+        .unwrap();
+        let rollback_msg = handle_email_send_error(
+            &outbox,
+            &rollback_fail_key,
+            AppIpcError::new("connection_action_denied", "Action token is missing"),
+        );
+        assert!(rollback_msg.starts_with("connection_action_denied: Action token is missing"));
+        assert!(rollback_msg.contains("outbox rollback failed:"));
+        assert!(rollback_msg.contains("email_send_unknown"));
+    }
 }
 
 #[cfg(test)]
