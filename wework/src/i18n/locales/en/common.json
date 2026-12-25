@@ -4975,6 +4975,8 @@
     "feedback_group_full_task_description": "Includes your verbatim conversation and the window contents, which may expose business discussions, code, or anything on screen. Include only after review",
     "feedback_runtime_logs": "Runtime logs",
     "feedback_runtime_logs_description": "Runtime records. Tokens, secrets, and your home directory are automatically masked",
+    "feedback_remote_device_label": "Include remote device logs",
+    "feedback_remote_device_local_only": "Local logs only",
     "feedback_task_info": "Task information",
     "feedback_task_info_description": "Verbatim conversation history, device, and runtime state. Free text cannot be fully redacted, so do not include anything you would not share",
     "feedback_task_info_preview_description": "Verbatim conversation history, cannot be fully redacted",

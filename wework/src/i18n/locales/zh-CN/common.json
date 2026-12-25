@@ -4965,6 +4965,8 @@
     "feedback_group_full_task_description": "包含你的对话原文和窗口画面，可能泄露业务讨论、代码或屏幕上显示的任何内容，确认后再提供",
     "feedback_runtime_logs": "运行日志",
     "feedback_runtime_logs_description": "运行记录。已自动屏蔽密码、令牌，并以 ~ 替代个人目录",
+    "feedback_remote_device_label": "附带远端设备日志",
+    "feedback_remote_device_local_only": "仅本机日志",
     "feedback_task_info": "任务信息",
     "feedback_task_info_description": "完整对话记录原文、设备与运行状态。自由文本无法完全脱敏，请勿包含不愿公开的内容",
     "feedback_task_info_preview_description": "对话记录原文，无法完全脱敏",

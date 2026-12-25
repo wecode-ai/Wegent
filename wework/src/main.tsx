@@ -14,6 +14,10 @@ import { WorkbenchErrorBoundary } from '@/components/common/WorkbenchErrorBounda
 import { WorkbenchErrorPage } from '@/components/common/WorkbenchErrorPage'
 import { installAppLogging } from './lib/app-logging'
 import { installDebugPanelLogCapture } from './lib/debugPanel'
+import {
+  installRuntimeErrorDiagnosticsCapture,
+  recordRuntimeErrorDiagnostic,
+} from './lib/feedbackDiagnostics'
 import { installDeveloperCommandMenu } from './lib/developerCommandMenu'
 import {
   installApplicationMenuLanguageSync,
@@ -66,6 +70,7 @@ declare global {
 const isSystemDragPanel = isDesktopRuntime() && window.location.pathname.endsWith('/system-drag')
 if (!isSystemDragPanel) {
   installDebugPanelLogCapture()
+  installRuntimeErrorDiagnosticsCapture()
   installAppLogging()
   installFrontendRecoveryBridge()
   installDesktopExtensions()
@@ -114,6 +119,7 @@ async function mountApp(container: HTMLElement, context: Context | null): Promis
 }
 
 function reportRendererFailure(error: unknown): void {
+  recordRuntimeErrorDiagnostic('error-boundary', error)
   logRendererStartupStep('renderer-startup', 'failed', {
     errorType: error instanceof Error ? error.name : typeof error,
   })

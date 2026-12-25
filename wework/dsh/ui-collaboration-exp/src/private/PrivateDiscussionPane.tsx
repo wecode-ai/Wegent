@@ -1,3 +1,4 @@
+import { useActivePaneDiagnostics } from '@/components/layout/activePaneDiagnostics'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { useCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
@@ -82,6 +83,16 @@ function PrivateDiscussionContent(props: PrivateDiscussionPaneProps & { accountK
   ])
   const conclusionKey = `conclusion:${scopeKey}:${sourceNodeId ?? ''}`
   const discussionKey = `discussion:${scopeKey}`
+  const feedbackDiagnostics = useMemo(
+    () => ({
+      hasActiveTask: false,
+      deviceId: conversation.address.deviceId || null,
+      taskId: conversation.address.taskId || null,
+      getTaskContext: () => Promise.resolve({}),
+    }),
+    [conversation.address.deviceId, conversation.address.taskId]
+  )
+  useActivePaneDiagnostics(active && Boolean(conversation.address.deviceId), feedbackDiagnostics)
   const discussionDraft = useExperienceDraftInput({
     accountKey: props.accountKey,
     scopeKey,

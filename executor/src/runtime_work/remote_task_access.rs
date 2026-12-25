@@ -361,6 +361,9 @@ mod tests {
         assert!(existing_reader
             .authorize("runtime.tasks.send", None)
             .is_ok());
+        assert!(existing_reader
+            .authorize("runtime.diagnostics.tail_logs", None)
+            .is_err());
         assert!(!b.enabled());
         assert!(RemoteTaskAccess::new(a.path.clone()).enabled());
         a.update(json!({"enabled": false})).unwrap();

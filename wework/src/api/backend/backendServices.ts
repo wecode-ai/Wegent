@@ -264,6 +264,13 @@ export function createBackendWorkbenchServices(
       (method, payload, deviceId) => composerRuntimeIpc.request(method, payload, deviceId),
       cloudPluginApi
     ),
+    tailRemoteDeviceLogs: (deviceId, requestOptions) =>
+      composerRuntimeIpc.request(
+        'runtime.diagnostics.tail_logs',
+        { maxBytes: requestOptions?.maxBytes ?? 512 * 1024 },
+        deviceId,
+        requestOptions?.timeoutMs ?? 6000
+      ),
     composerCatalogApi: createRuntimeComposerApi(composerRuntimeIpc, deviceId =>
       cloudPluginApi.listInstalledPlugins(deviceId).then(response => response.items)
     ),
