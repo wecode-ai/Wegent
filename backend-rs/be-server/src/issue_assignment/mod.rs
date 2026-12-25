@@ -18,7 +18,7 @@ mod initial;
 mod journal;
 pub(crate) use journal::record_round_owner;
 mod manager;
-pub(crate) use manager::Manager;
+pub(crate) use manager::{Manager, complete_manager_dispatch, require_dispatch_devices};
 pub(crate) mod notification;
 mod patch;
 mod position;

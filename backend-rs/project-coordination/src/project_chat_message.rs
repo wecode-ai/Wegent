@@ -395,6 +395,31 @@ pub fn runtime_activity_key(
     )
 }
 
+/// Only the original manager execution owns the conversation key. Round
+/// summaries, planning turns and comment continuations have their own keys.
+pub async fn manager_activity_on(
+    tx: &mut impl MysqlTransaction,
+    project: &str,
+    issue: &str,
+    execution: i64,
+    device: &str,
+    conversation: &str,
+) -> brz_mysql::MysqlResult<Option<Message>> {
+    let Some(key) = runtime_activity_key(device, conversation, "") else {
+        return Ok(None);
+    };
+    tx.fetch_optional(
+        format!(
+            "SELECT {MESSAGE_COLUMNS} FROM project_chat_messages \
+                 WHERE runtime_activity_key=? AND project_id=? AND task_id=? \
+                 AND sender_type='agent' AND metadata->>'$.execution_id'=? AND {} FOR UPDATE",
+            store::LIVE
+        ),
+        (key, project, issue, execution.to_string()),
+    )
+    .await
+}
+
 pub async fn settle_human_reply(
     tx: &mut impl MysqlTransaction,
     mut issue: store::Node,

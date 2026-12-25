@@ -19,7 +19,8 @@ pub(super) struct Command {
     turn: Option<String>,
     round: Option<String>,
     runner: Value,
-    execution: Option<i64>,
+    execution: Option<crate::issue_assignment::Manager>,
+    decision: bool,
 }
 
 fn normalize(body: &mut Value) -> Result<(), Error> {
@@ -91,9 +92,15 @@ async fn submit(
         turn: optional(&body, "manager_turn_id", 255)?,
         round: optional(&body, "round_id", 128)?,
         runner: body["runner_selection"].clone(),
-        execution: identity
-            .as_ref()
-            .and_then(|v| v.device_manager_execution_id),
+        execution: identity.as_ref().and_then(|v| {
+            v.device_manager_execution_id
+                .map(|execution| crate::issue_assignment::Manager {
+                    execution,
+                    task: Some(v.task_id),
+                    batch: Some(v.subtask_id),
+                })
+        }),
+        decision: !batch,
     };
     let name = if batch {
         body["plan"] = json!({"round_id":command.round,"items":body["items"].take()});
@@ -131,7 +138,7 @@ async fn submit(
     } else {
         None
     };
-    let (result, wake, notices, messages) = run(
+    let (result, effects) = run(
         &state.mysql,
         async move |tx| {
             let actor = flexible_user_in_transaction(tx, principal)
@@ -151,20 +158,7 @@ async fn submit(
         Error::internal,
     )
     .await?;
-    for message in messages {
-        crate::project_activity_comments::publish_project_message(
-            state,
-            &project.to_string(),
-            &message,
-        )
-        .await;
-    }
-    for notice in notices {
-        notifications::deliver(state, notice).await;
-    }
-    for id in wake {
-        robot::wake_after_enqueue(state, id).await;
-    }
+    effects.publish(state, project).await;
     Ok(if batch {
         result
     } else {
@@ -208,6 +202,7 @@ pub(super) async fn authorize_http(
             dispatch,
             group,
             execution: 0,
+            device: None,
             intent: json!({"origin_context":{"dispatch_protocol_version":2,"runner_selection":cmd.runner}}),
             first: turn.clone(),
             has_device_turn: false,
@@ -216,11 +211,16 @@ pub(super) async fn authorize_http(
         });
     };
     let row = dispatch_execution(tx, issue, &dispatch).await?;
-    let context = row.context();
+    let intent = row.intent();
+    let context = &intent["origin_context"];
+    let reply = cmd
+        .execution
+        .as_ref()
+        .filter(|signed| signed.execution != row.id);
     if row.agent_id != *agent
-        || row.executor_owner_user_id != i64::from(user.id)
+        || (reply.is_none() && row.executor_owner_user_id != i64::from(user.id))
         || row.execution_environment == "wegent"
-        || cmd.execution.is_some_and(|v| v != row.id)
+        || (reply.is_some() && !cmd.decision)
         || context["manager_agent_id"] != *agent
         || !robot::authority::authorized_on(board.state, &mut &mut *tx, &row, Some(issue))
             .await
@@ -240,13 +240,47 @@ pub(super) async fn authorize_http(
     let runtime = cmd.runtime.as_ref().ok_or_else(denied)?;
     // The dispatch holds the parent task. The executor runs its first
     // manager turn in the child conversation bound at claim time.
-    if row.runtime_task_id.is_empty() || runtime.is_empty() {
+    if row.runtime_task_id.is_empty() || row.runtime_device_id.is_empty() || runtime.is_empty() {
         return Err(denied());
     }
-    let verified=runtime==&row.conversation_id() || tx.fetch_optional::<_,_,(i32,)>("SELECT 1 FROM project_chat_messages WHERE project_id=? AND task_id=? AND agent_id=? AND runtime_task_id=? AND metadata->>'$.dispatch_id'=? AND metadata->>'$.activity_type'='manager_execution' AND status IN ('pending','streaming') LIMIT 1 FOR UPDATE",(issue.cloud_project_id.as_str(),issue.id.as_str(),agent.as_str(),runtime.as_str(),dispatch.as_str())).await.map_err(internal)?.is_some();
-    if !verified {
-        return Err(denied());
-    }
+    let conversation_device = if runtime == &row.conversation_id() {
+        row.runtime_device_id.clone()
+    } else {
+        // A resumed turn can use a different alias of the same device. Keep the
+        // device/task pair verified together by the assignment-status handler.
+        let (device,): (String,) = tx.fetch_optional(
+            format!("SELECT runtime_device_id FROM project_chat_messages \
+                     WHERE project_id=? AND task_id=? AND agent_id=? AND runtime_task_id=? \
+                     AND metadata->>'$.dispatch_id'=? AND metadata->>'$.activity_type'='manager_execution' \
+                     AND status IN ('pending','streaming') AND {} ORDER BY id DESC LIMIT 1 FOR UPDATE", store::LIVE),
+            (issue.cloud_project_id.as_str(), issue.id.as_str(), agent.as_str(), runtime.as_str(), dispatch.as_str()),
+        ).await.map_err(internal)?.ok_or_else(denied)?;
+        device
+    };
+    let reply = match reply {
+        Some(signed) => Some(DecisionReply {
+            execution: signed.execution,
+            comment: Box::pin(signed.decision_trigger(
+                tx,
+                board,
+                &row,
+                issue,
+                (&conversation_device, runtime),
+                cmd.turn.as_deref().ok_or_else(denied)?,
+            ))
+            .await?,
+        }),
+        None => {
+            crate::issue_assignment::require_dispatch_devices(
+                tx,
+                board.state,
+                &row,
+                &[&conversation_device],
+            )
+            .await?;
+            None
+        }
+    };
     let member = store::get_on(&mut &mut *tx, "chat_agent", agent)
         .await
         .map_err(internal)?
@@ -262,11 +296,16 @@ pub(super) async fn authorize_http(
         dispatch,
         group,
         execution: row.id,
-        intent: row.intent(),
+        intent,
         turn: runtime.clone(),
         first: cmd.turn.clone().unwrap_or_else(|| runtime.clone()),
         has_device_turn: cmd.turn.is_some(),
         live: matches!(row.status.as_str(), "claimed" | "running" | "completed"),
+        device: Some(Box::new(DeviceManager {
+            conversation_device,
+            dispatch: row,
+            reply,
+        })),
     })
 }
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/executions/batch")]
