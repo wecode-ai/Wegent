@@ -122,9 +122,9 @@ it("shows performance and usage without duplicating context occupancy", async ()
   expect(popover?.textContent).toContain("最近一次");
   expect(popover?.textContent).toContain("最近 2 次调用");
   const details = query("runtime-token-metrics-details")!;
-  expect(details.parentElement?.hasAttribute("open")).toBe(false);
+  expect(details.getAttribute("aria-expanded")).toBe("false");
   await act(async () => details.click());
-  expect(details.parentElement?.hasAttribute("open")).toBe(true);
+  expect(details.getAttribute("aria-expanded")).toBe("true");
   expect(popover?.textContent).toContain("输出速度");
   expect(popover?.textContent).toContain("32 tok/s");
   expect(popover?.textContent).toContain("平均首字等待");

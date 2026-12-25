@@ -11,6 +11,12 @@ import {
   type RuntimeTokenMetricsSnapshot,
 } from "@wegent/chat-core/runtime-token-metrics";
 import { Activity, ChevronDown } from "lucide-react";
+import { TextField } from "../controls/TextField";
+import {
+  CollapsibleRoot,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "../controls/Collapsible";
 import { controlPopup } from "../controls/recipes";
 import {
   Popover,
@@ -225,7 +231,8 @@ function SpeedHistory({ translate: t }: Presentation) {
         />
       </svg>
       {last > 0 && (
-        <input
+        <TextField
+          appearance="plain"
           type="range"
           min={0}
           max={last}
@@ -233,7 +240,7 @@ function SpeedHistory({ translate: t }: Presentation) {
           aria-label={label}
           aria-valuetext={readout}
           data-testid="runtime-token-metrics-history"
-          className="absolute inset-0 m-0 h-full w-full cursor-crosshair opacity-0"
+          className="absolute inset-0 m-0 h-full w-full cursor-crosshair border-0 p-0 opacity-0"
           onChange={(event) => setSelected(event.currentTarget.valueAsNumber)}
           onPointerMove={(event) => {
             const { left, width } = event.currentTarget.getBoundingClientRect();
@@ -342,10 +349,10 @@ function MetricsDetails({ translate: t }: Presentation) {
           />
         )}
       </dl>
-      <details className="group border-t border-border pb-1">
-        <summary
+      <CollapsibleRoot className="border-t border-border pb-1">
+        <CollapsibleTrigger
           data-testid="runtime-token-metrics-details"
-          className="flex min-h-11 cursor-pointer list-none items-center justify-between focus-visible:underline md:min-h-9"
+          className="group flex min-h-11 cursor-pointer items-center justify-between text-xs focus-visible:underline md:min-h-9 [&>.collapsible-chevron]:hidden"
         >
           <span data-testid="runtime-token-metrics-completed-calls">
             {t(
@@ -355,67 +362,69 @@ function MetricsDetails({ translate: t }: Presentation) {
             )}
           </span>
           <span className="flex items-center gap-1 text-text-primary">
-            <span className="group-open:hidden">
+            <span className="group-aria-expanded:hidden">
               {t("workbench.runtime_token_metrics_usage", "Details")}
             </span>
-            <span className="hidden group-open:inline">
+            <span className="hidden group-aria-expanded:inline">
               {t("workbench.runtime_token_metrics_collapse", "Collapse")}
             </span>
-            <ChevronDown size={14} className="group-open:rotate-180" />
+            <ChevronDown size={14} className="group-aria-expanded:rotate-180" />
           </span>
-        </summary>
-        <dl className="mb-3 flex items-end justify-between gap-2">
-          {snapshot.averageTimeToFirstTokenMs !== null && (
-            <Metric
-              label={t(
-                "workbench.runtime_token_metrics_average_first_token",
-                "Average first token wait",
-              )}
-              value={formatLatency(snapshot.averageTimeToFirstTokenMs, t)}
-            />
-          )}
-          {usage && (
-            <>
+        </CollapsibleTrigger>
+        <CollapsiblePanel>
+          <dl className="mb-3 flex items-end justify-between gap-2">
+            {snapshot.averageTimeToFirstTokenMs !== null && (
               <Metric
                 label={t(
-                  "workbench.runtime_token_metrics_cache_read",
-                  "Cache read",
+                  "workbench.runtime_token_metrics_average_first_token",
+                  "Average first token wait",
                 )}
-                value={formatTokens(usage.cachedInputTokens)}
+                value={formatLatency(snapshot.averageTimeToFirstTokenMs, t)}
               />
-              <Metric
-                label={t(
-                  "workbench.runtime_token_metrics_uncached_input",
-                  "Uncached input",
-                )}
-                value={formatTokens(usage.uncachedInputTokens)}
-              />
-            </>
-          )}
-        </dl>
-        {speed !== null && (
-          <div
-            data-testid="runtime-token-metrics-note"
-            className="mt-3 space-y-0.5 text-xs leading-4 text-text-secondary"
-          >
-            <p>
-              {t(
-                "workbench.runtime_token_metrics_speed_note",
-                "Output speed (measured) excludes first-token wait, tool execution, and idle time.",
-              )}
-            </p>
-            {fallbackCalls > 0 && (
-              <p data-testid="runtime-token-metrics-fallback-note">
+            )}
+            {usage && (
+              <>
+                <Metric
+                  label={t(
+                    "workbench.runtime_token_metrics_cache_read",
+                    "Cache read",
+                  )}
+                  value={formatTokens(usage.cachedInputTokens)}
+                />
+                <Metric
+                  label={t(
+                    "workbench.runtime_token_metrics_uncached_input",
+                    "Uncached input",
+                  )}
+                  value={formatTokens(usage.uncachedInputTokens)}
+                />
+              </>
+            )}
+          </dl>
+          {speed !== null && (
+            <div
+              data-testid="runtime-token-metrics-note"
+              className="mt-3 space-y-0.5 text-xs leading-4 text-text-secondary"
+            >
+              <p>
                 {t(
-                  "workbench.runtime_token_metrics_speed_fallback_note",
-                  "{{count}} call(s) used full request time.",
-                  { count: fallbackCalls },
+                  "workbench.runtime_token_metrics_speed_note",
+                  "Output speed (measured) excludes first-token wait, tool execution, and idle time.",
                 )}
               </p>
-            )}
-          </div>
-        )}
-      </details>
+              {fallbackCalls > 0 && (
+                <p data-testid="runtime-token-metrics-fallback-note">
+                  {t(
+                    "workbench.runtime_token_metrics_speed_fallback_note",
+                    "{{count}} call(s) used full request time.",
+                    { count: fallbackCalls },
+                  )}
+                </p>
+              )}
+            </div>
+          )}
+        </CollapsiblePanel>
+      </CollapsibleRoot>
     </div>
   );
 }
