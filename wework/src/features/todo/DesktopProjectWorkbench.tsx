@@ -8,6 +8,7 @@ import {
 import {
   IssueWorkbenchScope,
   createWorkbenchClient,
+  leaveWorkbench,
   notifyWorkbenchIssue,
   ProjectWorkbenchHost,
   WorkbenchMemberPicker,
@@ -292,7 +293,7 @@ function CloudWorkbench(
                     { projectStore: project.project_store, projectId: related.cloud_project_id },
                     related.id
                   )
-                  if (target) setLocation(target)
+                  if (target) leaveWorkbench(projectId, () => setLocation(target))
                 },
                 onClose: () => setIssue(null),
               }}

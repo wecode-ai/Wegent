@@ -1,11 +1,13 @@
+import { ChildIssueStatus } from './ChildIssueStatus'
 import type { issueHierarchy } from './issueHierarchy'
 import { ChevronDown, ChevronRight, GitBranch, Plus } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
-import type { CollaborationIssue } from '../types'
+import type { CollaborationIssue, CollaborationProject } from '../types'
 
 export function IssueHierarchySummary({
+  project,
   parentItem: parent,
   childItems: children,
   childProgress,
@@ -15,6 +17,7 @@ export function IssueHierarchySummary({
   unlinkChild,
   translate: t,
 }: ReturnType<typeof issueHierarchy> & {
+  project?: CollaborationProject
   onOpen(item: CollaborationIssue): void
   onAddChild?: () => void
   linkChild?: ReactNode
@@ -125,7 +128,7 @@ export function IssueHierarchySummary({
                       {child.assignee_agent_name ?? child.assignee_team_name ?? child.assignee_name}
                     </span>
                     <span className="shrink-0 text-xs text-text-muted">
-                      {t(`todo.status_${child.status}`, child.status)}
+                      <ChildIssueStatus child={child} project={project} translate={t} />
                     </span>
                     <ChevronRight className="h-3.5 w-3.5 shrink-0 text-text-muted" />
                   </ControlButton>

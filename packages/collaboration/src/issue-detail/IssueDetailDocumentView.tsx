@@ -1,3 +1,4 @@
+import { ChildIssueStatus } from './ChildIssueStatus'
 import { IssueWorkbenchPanel } from '../project-workbench/IssueWorkbenchPanel'
 import { useContext } from 'react'
 import { IssueDescriptionLoadContext, IssueDescriptionLoadNotice } from './IssueDescriptionLoad'
@@ -52,7 +53,6 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     item,
     isAITableEdit,
     project,
-    statusOptions,
     fieldSaves,
     editingContent,
     title,
@@ -615,6 +615,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
         {!workspacePanel && item && props.onOpenRelatedIssue ? (
           <IssueHierarchySummary
             parentItem={parentItem}
+            project={project}
             childItems={childItems}
             childProgress={model.childProgress}
             linkChild={model.linkChild}
@@ -796,7 +797,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                         </span>
                         <span className="min-w-0 flex-1 truncate">{child.title}</span>
                         <span className="shrink-0 text-xs text-text-secondary">
-                          {statusOptions.find(option => option.id === child.status)?.name}
+                          <ChildIssueStatus child={child} project={project} translate={t} />
                         </span>
                       </div>
                     ))}

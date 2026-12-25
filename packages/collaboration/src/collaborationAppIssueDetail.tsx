@@ -8,6 +8,7 @@ import type {
   CollaborationAppProps,
   CollaborationIssueDetailRenderContext,
 } from './collaborationAppTypes'
+import { IssueStatusProjects } from './issue-detail/ChildIssueStatus'
 import { IssueDetail } from './IssueDetail'
 import { canEditCollaborationIssue } from './permissions'
 import type { CollaborationAssignment, CollaborationIssue, CollaborationLocation } from './types'
@@ -85,7 +86,7 @@ export function renderCollaborationAppIssueDetail(input: DetailInput) {
     onCreateTask: onCreateTask ? () => onCreateTask(project, issue) : undefined,
     onDelete: canEdit && input.onDelete ? () => input.onDelete?.(issue) : undefined,
   }
-  return input.renderIssueDetail ? (
+  const detail = input.renderIssueDetail ? (
     input.renderIssueDetail(context)
   ) : (
     <IssueDetail
@@ -111,4 +112,5 @@ export function renderCollaborationAppIssueDetail(input: DetailInput) {
       onError={() => commands.reportError(messages.saveFailed)}
     />
   )
+  return <IssueStatusProjects projects={state.projects}>{detail}</IssueStatusProjects>
 }

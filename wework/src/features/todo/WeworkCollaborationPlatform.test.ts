@@ -11,6 +11,7 @@ import { RunnerSelectionHost } from '@wegent/collaboration'
 import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { DEFAULT_WORK_ITEM_PROJECT_ID, type DeliveryApi } from '@/api/deliveries'
+import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
 import { ApiError } from '@/api/http'
 import { createLocalProjectChatAgentApi } from '@/api/local/localDelivery'
 import { createLocalDeliveryApi, projectRecords } from './WeworkCollaborationPlatform.testFixtures'
@@ -2846,8 +2847,10 @@ describe('Wework collaboration workspace API', () => {
     expect(listCloudIssues).not.toHaveBeenCalled()
   })
 
-  it('does not route local Issue lookup failures to the cloud API', async () => {
-    const localFailure = new ApiError('Local Issue storage is unavailable', 500)
+  it.each([
+    new ApiError('Local Issue storage is unavailable', 500),
+    new DshExecutorTransportError('runtime_unavailable', 'Local task not found', true),
+  ])('does not route local Issue lookup failures to the cloud API: %s', async localFailure => {
     const localDeliveryApi = {
       ...createLocalDeliveryApi(),
       getLoopItem: vi.fn().mockRejectedValue(localFailure),
@@ -2868,7 +2871,10 @@ describe('Wework collaboration workspace API', () => {
     expect(getCloudIssue).not.toHaveBeenCalled()
   })
 
-  it('uses the cloud API when a local Issue lookup reports not found', async () => {
+  it.each([
+    new ApiError('Issue not found', 404),
+    new DshExecutorTransportError('not_found', 'task not found'),
+  ])('uses the cloud API when a local Issue lookup reports not found: %s', async missing => {
     const cloudIssue = {
       id: 'cloud-issue',
       cloud_project_id: 'cloud-project',
@@ -2876,7 +2882,7 @@ describe('Wework collaboration workspace API', () => {
     }
     const localDeliveryApi = {
       ...createLocalDeliveryApi(),
-      getLoopItem: vi.fn().mockRejectedValue(new Error('Local task not found')),
+      getLoopItem: vi.fn().mockRejectedValue(missing),
     } as unknown as DeliveryApi
     const getCloudIssue = vi.fn().mockResolvedValue(cloudIssue)
     const api = createWeworkPlatformApi(

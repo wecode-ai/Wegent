@@ -1,8 +1,9 @@
+import { ChildIssueStatus } from './ChildIssueStatus'
 import { ChevronRight, Plus } from 'lucide-react'
 import { useId, useMemo, useState, type ReactNode } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
-import type { CollaborationIssue, CollaborationStatus } from '../types'
+import type { CollaborationIssue, CollaborationProject } from '../types'
 import type {
   SharedIssueDetailDelivery,
   SharedIssueDetailDeliveryDetail,
@@ -134,7 +135,7 @@ export function IssueLinkedTasks({
   childProgress,
   compact,
   childItems,
-  statusOptions,
+  project,
   statusDotClasses,
   taskExecutionStates,
   deviceNamesById,
@@ -152,7 +153,7 @@ export function IssueLinkedTasks({
   tasks: SharedIssueDetailTaskBinding[]
   compact: CompactPanel
   childItems: CollaborationIssue[]
-  statusOptions: CollaborationStatus[]
+  project?: CollaborationProject
   statusDotClasses: Readonly<Record<string, string>>
   taskExecutionStates?: Readonly<Record<string, SharedIssueDetailTaskExecutionState>>
   deviceNamesById?: Readonly<Record<string, string>>
@@ -263,8 +264,6 @@ export function IssueLinkedTasks({
             const { child } = entry
             const assignee =
               child.assignee_agent_name ?? child.assignee_team_name ?? child.assignee_name
-            const status =
-              statusOptions.find(option => option.id === child.status)?.name ?? child.status
             const canOpen = Boolean(onOpenChildTask) && child.can_view_detail !== false
             return (
               <div key={child.id} className="flex min-w-0 items-center">
@@ -285,7 +284,7 @@ export function IssueLinkedTasks({
                     </span>
                     <span className="mt-0.5 block truncate text-xs text-text-muted">
                       {child.project_name && `${child.project_name} · ${child.id} · `}
-                      {status}
+                      <ChildIssueStatus child={child} project={project} translate={translate} />
                       {assignee ? ` · ${assignee}` : ''}
                     </span>
                   </span>

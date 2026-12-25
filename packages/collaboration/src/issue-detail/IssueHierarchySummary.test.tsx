@@ -3,9 +3,10 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
 import { IssueHierarchySummary } from './IssueHierarchySummary'
+import { IssueStatusProjects } from './ChildIssueStatus'
 import { issueHierarchy } from './issueHierarchy'
 import { createCollaborationTranslator } from '../i18n'
-import type { CollaborationIssue } from '../types'
+import type { CollaborationIssue, CollaborationProject } from '../types'
 
 const issue = (id: string, parent_id: string | null, status = 'in_progress') =>
   ({
@@ -29,10 +30,13 @@ describe('IssueHierarchySummary', () => {
     const visible = {
       ...foreign,
       id: 'linked',
+      status: 'status-7',
       title: 'Linked child',
       can_view_detail: true,
       project_name: 'Beta',
     }
+    const project = (id: string, name: string) =>
+      ({ id, board_config: { statuses: [{ id: visible.status, name }] } }) as CollaborationProject
     item.related_issues = [
       visible,
       { ...hidden, cloud_project_id: 'other' },
@@ -44,16 +48,28 @@ describe('IssueHierarchySummary', () => {
     try {
       act(() =>
         root.render(
-          <IssueHierarchySummary
-            {...issueHierarchy(item, [parent, item, child, hidden, foreign, issue('moved', null)])}
-            onOpen={onOpen}
-            onAddChild={onAddChild}
-            translate={t}
-          />
+          <IssueStatusProjects projects={[project('other', '等待验收')]}>
+            <IssueHierarchySummary
+              {...issueHierarchy(item, [
+                parent,
+                item,
+                child,
+                hidden,
+                foreign,
+                issue('moved', null),
+              ])}
+              project={project('project', '等待开发')}
+              onOpen={onOpen}
+              onAddChild={onAddChild}
+              translate={t}
+            />
+          </IssueStatusProjects>
         )
       )
       expect(container.textContent).toContain('1/2 已完成')
       expect(container.textContent).toContain('Beta · Linked child')
+      expect(container.textContent).toContain('等待验收')
+      expect(container.textContent).not.toContain('等待开发')
       act(() =>
         container
           .querySelector<HTMLButtonElement>('[data-testid="issue-hierarchy-child-linked"]')!
