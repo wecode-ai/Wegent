@@ -19,6 +19,12 @@ To use your own DeepSeek API key, open **Settings → Personal → Models → Ad
 
 If the initial privacy prompt appears, read the collection notice and choose **Allow sharing** or **Don't share**. Change this later under **Settings → General → Privacy**. Declining sharing does not prevent ordinary local tasks; enabling it is not a prerequisite for work.
 
+<a id="home-tips"></a>
+
+## Home tips
+
+Select **New task** in the sidebar. The tip above the main composer is selected by date. Choose **Next tip** to cycle through chat, collaboration, plugin and settings tips. New tips ship with app updates. Your draft stays intact. Tips are hidden in pop-out windows and existing conversations.
+
 ## Run your first task
 
 1. Select **New task** in the sidebar.

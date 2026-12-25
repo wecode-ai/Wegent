@@ -130,6 +130,11 @@ export function createPlatformCreationState(
         }
       )
   }
+  const reportProjectStart = (source: CollaborationDomain) => {
+    const report = input?.host.onProjectCreationStep
+    report?.(source, 'project_started')
+    if (snapshot.projectTemplate) report?.(source, 'template_selected')
+  }
   const openWorkspaceProjectCreator = (
     workspaceId: string | null,
     opener: HTMLElement | null = null
@@ -160,6 +165,7 @@ export function createPlatformCreationState(
       projectDialogOpen: true,
       projectDialogOpener: opener,
     })
+    reportProjectStart(location)
     loadResources()
   }
   const startStandaloneProjectCreation = (
@@ -323,6 +329,7 @@ export function createPlatformCreationState(
           projectWorkspaceId: workspace.id,
           projectDialogOpen: true,
         })
+        reportProjectStart(workspace.location)
         loadResources()
         return
       }

@@ -123,6 +123,7 @@ export function useTaskActivityController({
   project,
   task,
   currentUserId,
+  onCommentPersisted,
   onTaskRead,
   onTaskUpdated,
   projectChatAgentApi,
@@ -1074,6 +1075,7 @@ export function useTaskActivityController({
         })
         persisted = true
         if (!isCurrent()) return { ok: true, persisted: true }
+        onCommentPersisted?.()
         activity.receiveMessages([message])
         void persistConversationAttachments(reply.attachments ?? [])
         await onStartHumanTaskFromReply({
@@ -1101,6 +1103,7 @@ export function useTaskActivityController({
         models: availableModels,
         onPersisted: () => {
           if (!isCurrent()) return
+          onCommentPersisted?.()
           followCard(card.root.messageId)
           void persistConversationAttachments(reply.attachments ?? [])
         },
@@ -1182,6 +1185,7 @@ export function useTaskActivityController({
       })
       persisted = true
       if (!isCurrent()) return true
+      onCommentPersisted?.()
       followCard(message.messageId)
       activity.receiveMessages([message])
       setNewCommentDraft('')

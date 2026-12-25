@@ -49,6 +49,8 @@ import {
   fixedWorkspaceWindowLabel,
   saveFixedWorkspaceTabs,
 } from './fixedWorkspaceTabs'
+import { telemetryFeatureForLocation } from '@/telemetry/routes'
+import { WorkspaceTabText } from './CollaborationTabExposure'
 import { WORKSPACE_TAB_LIST_ID, type WorkspaceTab, type WorkspaceTabKind } from './workspaceTabs'
 import { useWorkspaceTabs, useWorkspaceTabsSession } from './workspaceTabsContextValue'
 import {
@@ -134,7 +136,15 @@ function WorkspaceTabButton({
 }: WorkspaceTabButtonProps & { interactions?: ReturnType<typeof useRuntimeInteractions> }) {
   const { t } = useTranslation('common')
   const { selectTab, closeTab } = useWorkspaceTabs()
-  const pendingTab = tab.contentRoute.split('?', 1)[0] === INTERACTIONS_PATH
+  const [path, search = ''] = tab.contentRoute.split('?', 2)
+  const pendingTab = path === INTERACTIONS_PATH
+  const collaboration = useMemo(
+    () =>
+      tab.kind === 'board' &&
+      path === '/todo' &&
+      telemetryFeatureForLocation(path, search) === 'collaboration',
+    [path, search, tab.kind]
+  )
   const pendingCount =
     interactions &&
     (!interactions.projectItemsSupported || interactions.pendingProjectCount != null)
@@ -247,9 +257,22 @@ function WorkspaceTabButton({
         >
           {tabKindIcon(tab, unavailable)}
           <span className={cn('flex min-w-0 items-center', active && 'font-medium')}>
-            <span className="truncate">{label}</span>
+            <WorkspaceTabText
+              className="truncate"
+              exposure={collaboration ? 'entry_visible' : undefined}
+            >
+              {label}
+            </WorkspaceTabText>
             {(pendingCount ?? issueAssignmentCount) !== null && (
-              <span
+              <WorkspaceTabText
+                exposure={
+                  collaboration &&
+                  pendingCount === null &&
+                  issueAssignmentCount != null &&
+                  Number.parseInt(String(issueAssignmentCount), 10) > 0
+                    ? 'assignment_visible'
+                    : undefined
+                }
                 data-testid={
                   pendingCount !== null
                     ? `workspace-tab-pending-count-${tab.id}`
@@ -258,7 +281,7 @@ function WorkspaceTabButton({
                 className="ml-1.5 shrink-0 rounded-full bg-text-primary/[0.07] px-1.5 text-xs font-normal tabular-nums text-text-secondary"
               >
                 {pendingCount ?? issueAssignmentCount}
-              </span>
+              </WorkspaceTabText>
             )}
           </span>
           {tab.fixed ? (

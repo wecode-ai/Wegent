@@ -427,13 +427,14 @@ export function createIndependentIssueDialogState(
         () => readUnlinkedIssue(id)
       )
     },
-    sendComment(value: string, mentionedUsers: number[] = []) {
+    sendComment(value: string, mentionedUsers: number[] = [], onPersisted?: () => void) {
       const issue = snapshot.issue
       const body = value.trim()
       if (!issue || !body) return Promise.resolve(false)
       return run(async current => {
         await api.comment(issue.id, body, mentionedUsers)
         if (!current()) return
+        onPersisted?.()
         const issueVersion = ++issueReadVersion
         const row = await readIssue(issue.id, () => current() && issueVersion === issueReadVersion)
         if (row && current()) notify(observer => observer.onSaved(row))
