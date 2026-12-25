@@ -1,5 +1,5 @@
 import { ChevronRight, Plus } from 'lucide-react'
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { useId, useMemo, useState, type ReactNode } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
 import type { CollaborationIssue, CollaborationStatus } from '../types'
@@ -185,9 +185,7 @@ export function IssueLinkedTasks({
   const canFilter =
     childOnly && shouldRenderEntries && progress.done > 0 && progress.done < childItems.length
   const [incompleteOnly, setIncompleteOnly] = useState(false)
-  useEffect(() => {
-    if (!canFilter && incompleteOnly) setIncompleteOnly(false)
-  }, [canFilter, incompleteOnly])
+  if (incompleteOnly && !canFilter) setIncompleteOnly(false)
   const tasksByRecency = useMemo(
     () =>
       shouldRenderEntries
