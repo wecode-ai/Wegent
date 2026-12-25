@@ -12,12 +12,18 @@ Wework 的插件能力兼容 Codex plugin、skill 和 app 机制。插件页负�
 
 - 顶部展示插件市场、已安装插件和搜索入口。
 - 右上角刷新按钮重新读取当前市场。
-- 右上角创建入口进入 Codex plugin creator 风格的创建页。
-- 管理入口进入已安装插件、skill 和 app 的启停与卸载视图。
+- 右上角创建菜单提供创建插件和添加 MCP 服务器等入口。
+- 管理入口用于管理已安装插件、技能、应用和本机自定义 MCP 服务器。
 
 插件市场不是本地模式和云端模式的二选一能力。Wework 默认展示 Codex app-server 返回的 OpenAI 官方市场，并允许用户添加多个命名市场；自定义市场可以来自 GitHub 仓库、远程地址或本地 `marketplace.json`/目录。没有可用市场时展示欢迎页，引导用户添加自定义市场或进入管理页。
 
 Codex 插件运行配置位于“设置 → 集成 → 插件”，当前提供远端 Apps / Connectors 开关。设置区不再提供独立的工作树管理页，也不再提供将 Claude 和 Codex 技能目录迁移为共享软链接的操作面板；工作树生命周期由会话流程管理，技能与插件内容由插件页和 Codex app-server 管理。
+
+### 自定义 MCP 服务器
+
+创建菜单和管理页的 MCP 标签共用[自定义 MCP 编辑器](../plugins-and-skills.md#custom-mcp)。服务器保存在本机 Codex 的用户配置中，独立于插件安装和云端同步。Executor 从 `config/read` 的用户配置层提取列表摘要或指定服务器的详情，排除由宿主管理的服务器。新增时按名称检查占用情况。
+
+写入时，Executor 根据服务器名称构造单个 TOML 键路径，通过 `config/batchWrite` 携带 `expectedVersion` 和 `reloadUserConfig: true` 提交修改。遇到版本冲突时需要重新加载配置，以免覆盖其他编辑。
 
 ### Codex 插件与 Wework 插件的边界
 

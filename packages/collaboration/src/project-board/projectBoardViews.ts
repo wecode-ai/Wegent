@@ -76,6 +76,19 @@ export function matchesBoardView(
     : tags.every(tag => item.tags.includes(tag))
 }
 
+/** A saved view can omit whole lanes. Only cards with a lane can be navigable parents. */
+export function boardViewMembership(view: SavedBoardView) {
+  const statuses = new Set<string>()
+  const tags = new Set<string>()
+  for (const column of view.columns) {
+    if (column.type === 'unmatched') return () => true
+    if (column.type === 'status') statuses.add(column.value)
+    else tags.add(column.value)
+  }
+  return (item: Pick<CollaborationIssue, 'status' | 'tags'>) =>
+    statuses.has(item.status) || item.tags.some(tag => tags.has(tag))
+}
+
 export function savedBoardColumns(
   view: SavedBoardView,
   statuses: readonly CollaborationStatus[],
