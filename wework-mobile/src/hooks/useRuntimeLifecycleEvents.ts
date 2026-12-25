@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from 'react'
+import { useEffect, useReducer, type RefObject } from 'react'
 import {
   asRecord,
   eventBase,
@@ -49,6 +49,9 @@ export function useRuntimeLifecycleEvents({
   publishTaskLifecycle,
   reloadTranscript,
 }: RuntimeLifecycleEventsOptions) {
+  // A turn can arrive after optimistic send already marked the task running.
+  // Refresh only the current composer without rebuilding the conversation list.
+  const [, refreshCurrentTurn] = useReducer((version: number) => version + 1, 0)
   useEffect(
     () =>
       stream.subscribeLifecycle((address, event) => {
@@ -101,8 +104,15 @@ export function useRuntimeLifecycleEvents({
             }
           }
           const started = lifecycle.executorStarted(address, turn)
-          if (started) clearMobileTaskOutcome(address)
-          if (started || previous !== lifecycle.activeTurn(key)) publishTaskLifecycle()
+          if (started) {
+            clearMobileTaskOutcome(address)
+            publishTaskLifecycle()
+          } else if (
+            previous !== lifecycle.activeTurn(key) &&
+            sameRuntimeAddress(current, address)
+          ) {
+            refreshCurrentTurn()
+          }
         }
         if (terminal) {
           recordMobileTaskOutcome(address, event.name)

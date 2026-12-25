@@ -15,6 +15,7 @@ import type {
 } from '@/types/runtime'
 import type { ChatAction } from '@/domain/chatReducer'
 import { attachmentFallbackMessage } from './runtimeUserMessage'
+import { isPhoneLocalDeviceId } from './phoneDeviceId'
 import { runtimeTaskKey, type RuntimeTaskLifecycleProjection } from './runtimeTaskLifecycle'
 
 type Mode = 'queue' | 'guide' | 'interrupt'
@@ -198,12 +199,15 @@ export class FollowUpQueue {
     const { api, lifecycle, publish, dispatch } = this.host
     const address = this.address
     const attachmentIds = message.attachments?.map(file => file.id) ?? []
+    const files = isPhoneLocalDeviceId(address.deviceId)
+      ? { attachmentIds, localAttachments: message.attachments }
+      : { attachmentIds }
     const correction = message.guidanceCorrection
     let turnId: string | undefined
     if (mode === 'guide') {
       const subtaskId = lifecycle.activeSubtaskId(address)
       const revision = this.revision
-      const result = await api.guideTask(address, message.content, message.id, attachmentIds)
+      const result = await api.guideTask(address, message.content, message.id, files)
       if (result.accepted === false || result.success === false)
         throw deliveryError(mode, result.error || '引导未被执行器接受', result.code)
       if (!this.busy || revision !== this.revision || lifecycle.isOtherTurn(address, subtaskId))
@@ -229,7 +233,7 @@ export class FollowUpQueue {
             ? attachmentFallbackMessage(message.attachments)
             : message.content
         const result = await api.sendMessage(address, content, message.id, selection, {
-          attachmentIds,
+          ...files,
           ...(mode === 'interrupt' ? { interrupt: true } : {}),
           ...(correction ? { guidanceCorrection: correction } : {}),
         })

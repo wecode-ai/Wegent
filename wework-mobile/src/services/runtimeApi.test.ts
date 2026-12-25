@@ -187,7 +187,7 @@ describe('RuntimeApi', () => {
       { modelName: 'model', modelType: 'public', options: {} },
       { attachmentIds: [3], queueIfBusy: true }
     )
-    await api.guideTask(address, 'now', 'g', [4])
+    await api.guideTask(address, 'now', 'g', { attachmentIds: [4] })
     expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)))).toMatchObject([
       { address, queueIfBusy: true, attachmentIds: [3], clientUserMessageId: 'q' },
       { address, attachmentIds: [4], clientGuidanceId: 'g' },
@@ -213,7 +213,7 @@ describe('RuntimeApi', () => {
       address,
       guidanceCorrection,
     })
-    expect(() => api.guideTask(address, 'now', 'g', [-1])).toThrow('其他设备')
+    expect(() => api.guideTask(address, 'now', 'g', { attachmentIds: [-1] })).toThrow('其他设备')
   })
 
   it('invalidates only personal desktop consent on a rejected remote send', async () => {

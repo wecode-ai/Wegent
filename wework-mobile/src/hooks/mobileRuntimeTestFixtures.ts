@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   streamCreated: vi.fn(),
   updateAccessToken: vi.fn(),
   writeCache: vi.fn(),
+  preview: vi.fn(),
   lifecycleSubscribe: vi.fn(),
   conversationSubscribe: vi.fn(),
   subscribeReady: vi.fn(),
@@ -65,7 +66,7 @@ vi.mock('@/services/runtimeCache', () => ({
       }
     }
     revokeDevice = vi.fn()
-    preview = () => undefined
+    preview = mocks.preview
     write = mocks.writeCache
   },
 }))
@@ -204,6 +205,7 @@ export function resetMobileRuntimeMocks() {
   mocks.streamInventory.mockClear()
   mocks.updateAccessToken.mockClear()
   mocks.writeCache.mockReset().mockResolvedValue(undefined)
+  mocks.preview.mockReset()
   mocks.lifecycleSubscribe.mockClear()
   mocks.conversationSubscribe.mockClear()
   mocks.subscribeReady.mockReset().mockResolvedValue(undefined)

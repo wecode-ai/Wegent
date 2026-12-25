@@ -80,6 +80,7 @@ import type {
   RuntimeCreateRequest,
   RuntimeCreateResponse,
   RuntimeAttachment,
+  RuntimeAttachmentInput,
   RuntimeInstalledPlugin,
   RuntimeUploadAsset,
   RuntimeSendOptions,
@@ -119,6 +120,11 @@ function remoteAccessDisabled(message: unknown) {
     message === 'Remote control is disabled for this app device' ||
     message === 'Remote task access is disabled on this computer or does not allow this operation'
   )
+}
+
+function assertNoLocalAttachments(input: RuntimeAttachmentInput) {
+  if (input.localAttachments !== undefined)
+    throw new Error('本机附件不能发送到其他设备，请重新添加附件')
 }
 
 export class RuntimeApiError extends Error {
@@ -273,6 +279,7 @@ export class RuntimeApi {
 
   createConversation(data: RuntimeCreateRequest): Promise<RuntimeCreateResponse> {
     if (this.local?.runtime.ownsDevice(data.deviceId)) return this.local.createConversation(data)
+    assertNoLocalAttachments(data)
     if (data.attachmentIds?.some(id => id <= 0))
       throw new Error('本机附件不能发送到其他设备，请重新添加附件')
     return this.observeConsent(
@@ -690,6 +697,7 @@ export class RuntimeApi {
   ): Promise<RuntimeSendResponse> {
     if (this.local?.runtime.ownsDevice(address.deviceId))
       return this.local.sendMessage(address, message, clientUserMessageId, modelSelection, options)
+    assertNoLocalAttachments(options)
     return this.observeConsent(
       address,
       this.remoteMessages.sendMessage(
@@ -728,20 +736,21 @@ export class RuntimeApi {
     address: RuntimeTaskAddress,
     message: string,
     clientGuidanceId: string,
-    attachmentIds: number[] = []
+    files: RuntimeAttachmentInput = {}
   ): Promise<RuntimeGuidanceResponse> {
-    if (this.local?.runtime.ownsDevice(address.deviceId))
+    if (this.local?.runtime.ownsDevice(address.deviceId)) {
+      const attachments = this.local.resolveAttachments(address.deviceId, files)
       return this.local.runtime.request('runtime.tasks.guidance', {
         address,
         message,
         clientGuidanceId,
-        ...(attachmentIds.length
-          ? { attachments: this.local.resolveAttachments(attachmentIds) }
-          : {}),
+        ...(attachments.length ? { attachments } : {}),
       })
+    }
+    assertNoLocalAttachments(files)
     return this.observeConsent(
       address,
-      this.remoteMessages.guideTask(address, message, clientGuidanceId, attachmentIds)
+      this.remoteMessages.guideTask(address, message, clientGuidanceId, files.attachmentIds)
     )
   }
 
@@ -1006,11 +1015,17 @@ export class RuntimeApi {
     deviceId: string,
     roleId: string,
     message: string,
-    { attachmentIds, ...options }: Record<string, unknown> & { attachmentIds: number[] }
+    {
+      attachmentIds,
+      localAttachments,
+      ...options
+    }: Record<string, unknown> & RuntimeAttachmentInput
   ) {
-    if (attachmentIds.length && !this.local?.runtime.ownsDevice(deviceId))
+    const local = this.local?.runtime.ownsDevice(deviceId) ? this.local : null
+    if ((attachmentIds?.length || localAttachments?.length) && !local)
       throw new Error('该执行器的助理首条消息不支持云端附件，请先发送文字创建会话。')
-    const attachments = this.local?.resolveAttachments(attachmentIds) ?? []
+    const attachments =
+      local?.resolveAttachments(deviceId, { attachmentIds, localAttachments }) ?? []
     return this.requestRuntime<RuntimeTaskAddress>(
       'runtime.stand_in.conversation',
       {

@@ -733,15 +733,7 @@ impl RuntimeWorkRpcHandler {
             return;
         };
         self.store
-            .update_task_without_snapshot(local_task_id, |link| {
-                if !link.running
-                    && link.completed_at.is_none()
-                    && link.updated_at > thread_updated_at
-                {
-                    link.updated_at = thread_updated_at;
-                    link.completed_at = Some(thread_updated_at);
-                }
-            });
+            .repair_legacy_activity_time(local_task_id, thread_updated_at);
     }
 
     #[cfg(test)]

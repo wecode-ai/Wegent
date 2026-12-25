@@ -93,6 +93,7 @@ export function AssistantConversationScreen(props: Props) {
             : {}),
           clientUserMessageId: randomUUID(),
           attachmentIds: options.attachmentIds,
+          localAttachments: options.attachments,
         }
       )
       if (address.deviceId !== assistant.deviceId || !address.taskId)

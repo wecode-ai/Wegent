@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
+import { FollowUpQueue, FollowUpRegistry, pendingMessage } from '@/domain/followUpQueue'
+import { localRuntimeFileReference } from '@/domain/localRuntimeFiles'
+import { RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
+import type { Attachment, RuntimeAttachment } from '@/types/runtime'
 import {
   LocalRuntime,
   type LocalRuntimeEvent,
@@ -485,6 +489,24 @@ describe('phone-local runtime ownership and lifecycle', () => {
 })
 
 describe('phone-local PC protocol adapter', () => {
+  function draftFile(file: RuntimeAttachment): Attachment {
+    return {
+      id: file.id,
+      filename: file.filename,
+      file_size: file.fileSize,
+      mime_type: file.mimeType,
+      file_extension: '.txt',
+      status: 'ready',
+      created_at: new Date().toISOString(),
+      local_path: file.localPath,
+      workspace_file: file.workspaceFile,
+    }
+  }
+
+  function files(...uploads: RuntimeAttachment[]) {
+    return { attachmentIds: uploads.map(file => file.id), localAttachments: uploads.map(draftFile) }
+  }
+
   async function setup() {
     const fixtureValue = fixture()
     await fixtureValue.runtime.initialize()
@@ -656,21 +678,21 @@ describe('phone-local PC protocol adapter', () => {
       }))
       const slow = deferred<Awaited<ReturnType<NativeLocalRuntime['importFileAsync']>>>()
       native.importFileAsync.mockReturnValueOnce(slow.promise)
-      const staged = deferred<number>()
+      const staged = deferred<RuntimeAttachment>()
       const publish = vi.fn()
       const pending = uploadAttachmentBatch(
         assets,
         controller.signal,
         async asset => {
           const attachment = await api.uploadAttachment(asset, deviceId)
-          if (asset.name === 'second.txt') staged.resolve(attachment.id)
+          if (asset.name === 'second.txt') staged.resolve(attachment)
           return attachment
         },
         publish
       )
       const second = await staged.promise
       expect(native.finishImports).not.toHaveBeenCalled()
-      expect(() => local.resolveAttachments([second])).toThrow('另一台设备')
+      expect(() => local.resolveAttachments(deviceId, files(second))).toThrow('另一台设备')
       if (outcome === 'switch') {
         controller.abort()
         expect(native.finishImports).toHaveBeenCalledExactlyOnceWith(scope, ['note'], false)
@@ -680,8 +702,8 @@ describe('phone-local PC protocol adapter', () => {
       if (outcome === 'success') {
         await pending
         expect(native.finishImports).toHaveBeenCalledExactlyOnceWith(scope, ['note', 'first'], true)
-        const ids = publish.mock.calls[0]![0].map((item: { id: number }) => item.id)
-        expect(local.resolveAttachments(ids).map(file => file.filename)).toEqual([
+        const batch = files(...publish.mock.calls[0]![0])
+        expect(local.resolveAttachments(deviceId, batch).map(file => file.filename)).toEqual([
           'first.txt',
           'second.txt',
         ])
@@ -692,7 +714,7 @@ describe('phone-local PC protocol adapter', () => {
           [scope, ['note'], false],
           ...(outcome === 'switch' ? [[scope, ['first'], false]] : []),
         ])
-        expect(() => local.resolveAttachments([second])).toThrow('另一台设备')
+        expect(() => local.resolveAttachments(deviceId, files(second))).toThrow('另一台设备')
       }
     }
   )
@@ -712,10 +734,17 @@ describe('phone-local PC protocol adapter', () => {
       [scope, ['note'], true],
       [scope, ['cancelled'], false],
     ])
-    expect(local.resolveAttachments([accepted.id])[0]?.local_path).toBe(
+    expect(local.resolveAttachments(deviceId, files(accepted))[0]?.local_path).toBe(
       '/root/attachments/1/note.txt'
     )
-    expect(() => local.resolveAttachments([accepted.id - 1])).toThrow('另一台设备')
+    const cancelledPath = '/root/imports/cancelled-document.txt'
+    const cancelled = files({
+      ...accepted,
+      id: accepted.id - 1,
+      localPath: cancelledPath,
+      workspaceFile: localRuntimeFileReference(deviceId, cancelledPath),
+    })
+    expect(() => local.resolveAttachments(deviceId, cancelled)).toThrow('另一台设备')
   })
 
   it('does not register a stale import if the native environment stopped before acceptance', async () => {
@@ -727,8 +756,63 @@ describe('phone-local PC protocol adapter', () => {
         deviceId
       )
     ).rejects.toThrow('执行环境已变化')
-    expect(() => local.resolveAttachments([-1])).toThrow('另一台设备')
+    const path = '/root/attachments/1/note.txt'
+    const stale = files({
+      id: -1,
+      filename: 'note.txt',
+      fileSize: 12,
+      mimeType: 'text/plain',
+      localPath: path,
+      workspaceFile: localRuntimeFileReference(deviceId, path),
+    })
+    expect(() => local.resolveAttachments(deviceId, stale)).toThrow('另一台设备')
   })
+
+  it.each(['guide', 'queue'] as const)(
+    'rejects a restored %s attachment when a new import reused its ID',
+    async mode => {
+      const asset = { uri: 'file:///note.txt', name: 'note.txt', mimeType: 'text/plain' }
+      const before = await setup()
+      const original = draftFile(await before.api.uploadAttachment(asset, deviceId))
+      const { api, native } = await setup()
+      native.importFileAsync.mockResolvedValueOnce({
+        importId: 'new',
+        path: '/root/attachments/2/note.txt',
+        size: original.file_size,
+      })
+      const current = draftFile(await api.uploadAttachment(asset, deviceId))
+      expect(current.id).toBe(original.id)
+      const address = { deviceId, taskId: 'original' }
+      const lifecycle = new RuntimeTaskLifecycleProjection()
+      const queue = new FollowUpQueue(
+        { api, lifecycle, dispatch: vi.fn(), publish: vi.fn() },
+        new FollowUpRegistry(),
+        address
+      )
+      if (mode === 'guide') lifecycle.executorStarted(address)
+      queue.observe(mode === 'guide')
+      const correct = (file: Attachment) => {
+        const message = pendingMessage('updated', 'correct', [file], {
+          modelName: create.modelId,
+          modelType: create.modelType,
+          options: create.modelOptions,
+        })
+        if (mode === 'queue') message.guidanceCorrection = { clientGuidanceId: 'old', content: '' }
+        return queue.direct(message, mode)
+      }
+      await expect(correct({ ...original, workspace_file: undefined })).rejects.toThrow('已过期')
+      expect(native.requestAsync).not.toHaveBeenCalled()
+      await expect(correct({ ...current, workspace_file: undefined })).resolves.toEqual({
+        sent: true,
+        guided: mode === 'guide',
+      })
+      const { method, params } = native.requestAsync.mock.calls[0]![0]
+      expect(method).toBe(mode === 'guide' ? 'runtime.tasks.guidance' : 'runtime.tasks.send')
+      expect(mode === 'guide' ? params : params.executionRequest).toMatchObject({
+        attachments: [{ local_path: current.local_path }],
+      })
+    }
+  )
 
   it('imports attachments into the guest filesystem and refuses cross-device attachment IDs', async () => {
     const { api, local, runtime, native } = await setup()
@@ -741,6 +825,7 @@ describe('phone-local PC protocol adapter', () => {
       const assistant = new RuntimeApi(null, undefined, undefined, stream, local)
       const start = (device: string, id: number) =>
         assistant.startAssistantConversation(7, device, '@primary', 'See note', {
+          ...files(attachment),
           attachmentIds: [id],
         })
       expect(() => start('remote', attachment.id)).toThrow('不支持云端附件')
@@ -765,7 +850,7 @@ describe('phone-local PC protocol adapter', () => {
     } finally {
       stream.dispose()
     }
-    await api.guideTask({ deviceId, taskId: 'task' }, 'See note', 'guide', [attachment.id])
+    await api.guideTask({ deviceId, taskId: 'task' }, 'See note', 'guide', files(attachment))
     expect(native.requestAsync).toHaveBeenCalledWith(
       expect.objectContaining({
         method: 'runtime.tasks.guidance',
@@ -779,14 +864,31 @@ describe('phone-local PC protocol adapter', () => {
       uri: 'file:///phone/note.txt',
       name: 'note.txt',
     })
-    await api.createConversation({ ...create, attachmentIds: [attachment.id] })
+    for (const invalid of [
+      { attachmentIds: [attachment.id] },
+      files({ ...attachment, localPath: undefined }),
+      { ...files(attachment), localAttachments: [draftFile({ ...attachment, id: -22 })] },
+      files({ ...attachment, workspaceFile: { ...attachment.workspaceFile!, device_id: 'other' } }),
+      files({ ...attachment, workspaceFile: { ...attachment.workspaceFile!, path: '/other' } }),
+    ]) {
+      await expect(api.createConversation({ ...create, ...invalid })).rejects.toThrow('已过期')
+    }
+    await api.createConversation({ ...create, ...files(attachment) })
     const params = (native.requestAsync.mock.calls.at(-1)![0] as { params: Record<string, any> })
       .params
     expect(params.executionRequest.attachments[0].local_path).toBe('/root/attachments/1/note.txt')
     expect(params.executionRequest.attachments[0].local_path).not.toContain('file://')
     expect(params).not.toHaveProperty('attachmentIds')
+    expect(params).not.toHaveProperty('localAttachments')
     expect(() =>
       api.createConversation({ ...create, deviceId: 'remote', attachmentIds: [attachment.id] })
+    ).toThrow('其他设备')
+    const remote = { deviceId: 'remote', taskId: 'task' }
+    const mixed = { ...files(attachment), attachmentIds: [42] }
+    expect(() => api.createConversation({ ...create, ...remote, ...mixed })).toThrow('其他设备')
+    expect(() => api.guideTask(remote, 'guide', 'g', mixed)).toThrow('其他设备')
+    expect(() =>
+      api.sendMessage(remote, 'send', 's', { modelName: 'model', options: {} }, mixed)
     ).toThrow('其他设备')
   })
 

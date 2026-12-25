@@ -2742,6 +2742,28 @@ impl RuntimeWorkStore {
             .record_shell_approval_scope(task_id, turn_id, account_scope)
     }
 
+    pub(super) fn repair_legacy_activity_time(&self, id: &str, thread_updated_at: i64) {
+        let needs_repair = |task: &RuntimeTaskLink| {
+            !task.running && task.completed_at.is_none() && task.updated_at > thread_updated_at
+        };
+        // Most transcript reads need no write. Recheck under the write lock in case a turn started.
+        if self.read_task(id, needs_repair) != Some(true) {
+            return;
+        }
+        self.update_task_indexed(
+            id,
+            |task, _| {
+                if needs_repair(task) {
+                    task.updated_at = thread_updated_at;
+                    task.completed_at = Some(thread_updated_at);
+                }
+            },
+            true,
+            TaskMutation::PreserveAttachments,
+            |_| (),
+        );
+    }
+
     pub(super) fn update_task_title(
         &self,
         id: &str,

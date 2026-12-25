@@ -664,7 +664,9 @@ describe('ChatComposer', () => {
       element('chat-send').props.onLongPress({ nativeEvent: { pageX: 20, pageY: 40 } })
     )
     await act(() => element('chat-guide').props.onPress())
-    expect(api.guideTask).toHaveBeenCalledExactlyOnceWith(target, '', expect.any(String), [41])
+    expect(api.guideTask).toHaveBeenCalledExactlyOnceWith(target, '', expect.any(String), {
+      attachmentIds: [41],
+    })
     expect(element('composer-attachment-preview-41')).toBeDefined()
     await act(() => element('chat-send').props.onPress())
     expect(element('follow-up-row-prediction-id').props.accessibilityLabel).toContain('photo.png')

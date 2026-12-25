@@ -1610,6 +1610,9 @@ fn attachment_index_survives_interleaved_terminal_output() {
     );
     let mut task = RuntimeTaskLink::new_pending("task".into(), ".".into(), "Task".into());
     task.thread_id = Some("thread".into());
+    task.running = false;
+    task.updated_at = 100;
+    task.completed_at = None;
     let mut messages = vec![json!({}); 300];
     messages.push(json!({"attachments":[{"id":1,"local_path":"image.png"}]}));
     task.runtime_handle = json!({
@@ -1656,6 +1659,18 @@ fn attachment_index_survives_interleaved_terminal_output() {
         .update_task_title("task", |title, _| *title = "renamed".into())
         .unwrap();
     assert_eq!(advance(), 0);
+    for timestamp in [90, 80] {
+        store.repair_legacy_activity_time("task", timestamp);
+        assert_eq!(
+            store.read_task("task", |task| task.completed_at),
+            Some(Some(90))
+        );
+        assert_eq!(
+            advance(),
+            0,
+            "activity repair must retain the attachment index"
+        );
+    }
     for turn in ["turn-a", "turn-b"] {
         store
             .update_native_prompt(

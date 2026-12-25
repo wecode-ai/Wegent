@@ -14,6 +14,7 @@ import {
   selectedOnlineDeviceId,
 } from '@/domain/deviceOrdering'
 import { attachmentFallbackMessage } from '@/domain/runtimeUserMessage'
+import { isPhoneLocalDeviceId } from '@/domain/phoneDeviceId'
 import { resolveMobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import {
   projectedRuntimeTaskRunning,
@@ -356,14 +357,14 @@ export function useMobileRuntime(
   )
 
   const subscribe = useCallback(
-    async (address: RuntimeTaskAddress, waitForConnection = true) => {
+    (address: RuntimeTaskAddress, waitForConnection = true) => {
       const revision = ++subscriptionRevision.current
       const current = () =>
         revision === subscriptionRevision.current &&
         sameRuntimeAddress(currentAddressRef.current, address)
       unsubscribeRef.current?.()
       unsubscribeRef.current = null
-      const unsubscribe = await stream.subscribe(
+      const connection = stream.subscribe(
         address,
         event => {
           if (!current()) return
@@ -379,18 +380,38 @@ export function useMobileRuntime(
           ),
         { waitForConnection }
       )
-      if (!current()) {
-        unsubscribe()
-        throw new Error('会话已切换')
-      }
-      unsubscribeRef.current = unsubscribe
+      const ready = connection.then(unsubscribe => {
+        if (!current()) {
+          unsubscribe()
+          throw new Error('会话已切换')
+        }
+        unsubscribeRef.current = unsubscribe
+      })
+      return { ready, current }
     },
     [dispatchMessages, reloadTranscript, stream]
   )
 
+  const subscribeAndRead = useCallback(
+    async (
+      address: RuntimeTaskAddress,
+      waitForConnection = !stream.isAppDevice(address.deviceId)
+    ) => {
+      const { ready, current } = subscribe(address, waitForConnection)
+      try {
+        await ready
+      } catch (cause) {
+        if (current()) failTranscript(address, cause)
+        return
+      }
+      if (current()) await reloadTranscript(address).catch(readFailureRecorded)
+    },
+    [failTranscript, reloadTranscript, stream, subscribe]
+  )
+
   transcriptRetry.current = async address => {
     if (sameRuntimeAddress(currentAddressRef.current, address) && !unsubscribeRef.current)
-      await subscribe(address, !stream.isAppDevice(address.deviceId))
+      return subscribeAndRead(address)
     await reloadTranscript(address)
   }
 
@@ -630,23 +651,9 @@ export function useMobileRuntime(
           candidate.workspacePath === item.address.workspacePath
       )
       setSelectedWorkspace(workspace ?? null)
-      try {
-        await subscribe(item.address, !stream.isAppDevice(item.address.deviceId))
-        await reloadTranscript(item.address)
-      } catch (cause) {
-        failTranscript(item.address, cause)
-      }
+      await subscribeAndRead(item.address)
     },
-    [
-      activateTranscript,
-      failTranscript,
-      local,
-      publishSelectedDevice,
-      reloadTranscript,
-      stream,
-      subscribe,
-      work,
-    ]
+    [activateTranscript, local, publishSelectedDevice, subscribeAndRead, work]
   )
 
   const startNewConversation = useCallback(
@@ -715,9 +722,12 @@ export function useMobileRuntime(
           clearMobileTaskOutcome(address)
           sendTransition = lifecycle.sendRequested(address)
           publishTaskLifecycle()
-          await subscribe(address)
+          await subscribe(address).ready
           const response = await api.sendMessage(address, message, userMessageId, modelSelection, {
             attachmentIds: options?.attachmentIds,
+            ...(isPhoneLocalDeviceId(address.deviceId)
+              ? { localAttachments: options?.attachments }
+              : {}),
             initialGoal,
           })
           if (!response.accepted) throw new Error(response.error || '发送未被执行器接受')
@@ -769,7 +779,7 @@ export function useMobileRuntime(
         clearMobileTaskOutcome(provisionalAddress)
         sendTransition = lifecycle.sendRequested(provisionalAddress)
         publishTaskLifecycle()
-        await subscribe(provisionalAddress)
+        await subscribe(provisionalAddress).ready
 
         const response = await api.createConversation({
           schemaVersion: 2,
@@ -785,6 +795,7 @@ export function useMobileRuntime(
           modelType: selectedModel.type,
           modelOptions: modelSelection.options ?? {},
           ...(options?.attachmentIds?.length ? { attachmentIds: options.attachmentIds } : {}),
+          ...(isPhoneLocalDeviceId(deviceId) ? { localAttachments: options?.attachments } : {}),
           ...(initialGoal ? { initialGoal } : {}),
           ...(options?.executionMode === 'git_worktree'
             ? {
@@ -816,14 +827,7 @@ export function useMobileRuntime(
           currentAddressRef.current = resolvedAddress
           setCurrentAddress(resolvedAddress)
           activateTranscript(resolvedAddress)
-          if (response.taskId !== taskId) {
-            try {
-              await subscribe(resolvedAddress)
-              await reloadTranscript(resolvedAddress)
-            } catch (cause) {
-              failTranscript(resolvedAddress, cause)
-            }
-          }
+          if (response.taskId !== taskId) await subscribeAndRead(resolvedAddress, true)
         }
         void reloadWork(resolvedAddress.deviceId).catch(readFailureRecorded)
         dispatchToAddress(resolvedAddress, { type: 'user-delivered', id: userMessageId })
@@ -872,8 +876,7 @@ export function useMobileRuntime(
       activateTranscript,
       lifecycle,
       publishTaskLifecycle,
-      failTranscript,
-      reloadTranscript,
+      subscribeAndRead,
       reloadWork,
       renameTranscript,
       selectedDeviceId,
