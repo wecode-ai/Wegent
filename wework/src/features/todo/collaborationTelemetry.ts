@@ -3,7 +3,11 @@ import type {
   CollaborationPlatformLocation,
   SharedWorkspaceApi,
 } from '@wegent/collaboration'
-import type { IndependentIssueInput, PersonalIssuesApi } from '@/api/personalIssues'
+import type {
+  IndependentIssue,
+  IndependentIssueInput,
+  PersonalIssuesApi,
+} from '@/api/personalIssues'
 import type { ProjectSpaceDetailServices } from '@/features/workbench/workbenchServices'
 import { trackBusinessEvent } from '@/telemetry/businessEvents'
 import type { AnalyticsEventMap } from '@/telemetry/events'
@@ -70,11 +74,36 @@ export function createCollaborationVisit() {
 }
 
 type Step = AnalyticsEventMap['collaboration_funnel']['step']
-type Handoff<T> = boolean | ((result: T) => boolean)
+type Handoff<T> = false | 'unconfirmed' | ((result: T) => boolean)
 
 // The draft keeps direct users (excluding its owner) separate from agent/group grants.
-function invitesOther(actor: number | undefined, input: IndependentIssueInput) {
-  return isPeerAccount(actor, input.assignee_id) || isPeerAccount(actor, input.participants[0])
+function invitation(actor: number | undefined, input: IndependentIssueInput) {
+  const peer =
+    isPeerAccount(actor, input.assignee_id) || isPeerAccount(actor, input.participants[0])
+  // Share and project-creation responses identify the issue, not its recipients.
+  return peer && ('unconfirmed' as const)
+}
+
+function personalInvitation(
+  actor: number | undefined,
+  input: IndependentIssueInput
+): Handoff<IndependentIssue> {
+  const target = input.assignee_id
+  if (isPeerAccount(actor, target)) return result => result.assignee_id === target
+  const participant = input.participants[0]
+  if (!isPeerAccount(actor, participant)) return false
+  return result => {
+    const direct = result.metadata?.direct_participants
+    if (!direct?.length || result.creator_id === participant) return false
+    if (direct.length === 1) return direct[0] === participant
+    // The response has no participant ordering guarantee. The people index
+    // proves a direct invitation only when there are no indirect recipients.
+    return (
+      direct.length === result.metadata.participants?.length &&
+      result.people != null &&
+      Object.hasOwn(result.people, participant)
+    )
+  }
 }
 
 function assignment(
@@ -84,7 +113,11 @@ function assignment(
   return isPeerAccount(actor, target) && (issue => issue.assignee_user_id === target)
 }
 
-function reportStatus(actor: number | undefined, status: string, issue: CollaborationIssue) {
+function reportStatus(
+  actor: number | undefined,
+  status: string,
+  issue: Pick<CollaborationIssue, 'status' | 'created_by_user_id' | 'status_history'>
+) {
   const last = issue?.status_history?.at(-1)
   if (
     !issue ||
@@ -119,7 +152,8 @@ function observe(source: Store) {
           if (source !== 'cloud') return
           if (handoff) {
             const unconfirmed =
-              stage === 'succeeded' && (value == null || (handoff !== true && !handoff(value)))
+              stage === 'succeeded' &&
+              (value == null || handoff === 'unconfirmed' || !handoff(value))
             const step: Step = unconfirmed ? 'handoff_unconfirmed' : `handoff_${stage}`
             trackBusinessEvent('collaboration_funnel', { step, source })
           }
@@ -153,7 +187,31 @@ export function observeTaskSharing(api: PersonalIssuesApi, actor?: number): Pers
         : issue.participants.length || issue.resource_participants?.length
           ? 'task_share_invited'
           : 'task_share_private'
-      return observeAction(action, api.createShared, invitesOther(actor, issue))(...args)
+      return observeAction(action, api.createShared, invitation(actor, issue))(...args)
+    },
+  }
+}
+
+// Use only the exact revision the dialog edited. A 409 re-read can already
+// contain the requested status, and participant saves include unchanged fields.
+function personalRevision() {
+  type Revision = Pick<CollaborationIssue, 'id' | 'version' | 'status' | 'assignee_user_id'>
+  let current: Revision | undefined
+  return {
+    record<T>(request: Promise<T>, detail: (result: T) => Revision) {
+      void request.then(
+        result => {
+          const row = result && detail(result)
+          if (!row) return
+          const { id, version, status, assignee_user_id } = row
+          current = { id, version, status, assignee_user_id }
+        },
+        () => {}
+      )
+      return request
+    },
+    get(id: string, version?: number) {
+      return current?.id === id && current.version === version ? current : undefined
     },
   }
 }
@@ -162,18 +220,15 @@ export function observePersonalIssues(api: PersonalIssuesApi, actor?: number): P
   const observeAction = observe('cloud')
   return {
     ...api,
+    ...observePersonalEdits(api, actor),
     create(input) {
-      return observeAction('issue_create', api.create, invitesOther(actor, input))(input)
+      return observeAction('issue_create', api.create, personalInvitation(actor, input))(input)
     },
     createInProject(...args) {
-      return observeAction(
-        'issue_create',
-        api.createInProject,
-        invitesOther(actor, args[0])
-      )(...args)
+      return observeAction('issue_create', api.createInProject, invitation(actor, args[0]))(...args)
     },
     createShared(...args) {
-      return observeAction('issue_share', api.createShared, invitesOther(actor, args[2]))(...args)
+      return observeAction('issue_share', api.createShared, invitation(actor, args[2]))(...args)
     },
     addCollaborator(id, userId) {
       return observeAction(
@@ -182,18 +237,59 @@ export function observePersonalIssues(api: PersonalIssuesApi, actor?: number): P
         isPeerAccount(actor, userId) && (result => result.user_id === userId)
       )(id, userId)
     },
-    updateDetail(id, fields) {
-      const target = fields.assignee_user_id
-      const status = fields.status
-      if (!target && !status) return api.updateDetail(id, fields)
+    comment: observeAction('issue_comment', api.comment),
+  }
+}
+
+function observePersonalEdits(
+  api: PersonalIssuesApi,
+  actor?: number
+): Pick<PersonalIssuesApi, 'issueDetail' | 'updateWithParticipants' | 'updateDetail'> {
+  const revision = personalRevision()
+  const observeAction = observe('cloud')
+  return {
+    issueDetail(id) {
+      return revision.record(api.issueDetail(id), issue => issue)
+    },
+    updateWithParticipants(id, input) {
+      const previous = revision.get(id, input.version)
+      if (!previous) return api.updateWithParticipants(id, input)
+      const target = input.assignee_id !== previous.assignee_user_id ? input.assignee_id : null
+      const status = input.status !== previous.status ? input.status : undefined
+      if (!target && !status) return api.updateWithParticipants(id, input)
       return observeAction(
         target ? 'assign_human' : 'issue_update',
-        api.updateDetail,
+        api.updateWithParticipants,
         isPeerAccount(actor, target) && (result => result.assignee_id === target),
-        status ? result => reportStatus(actor, status, result.detail) : undefined
-      )(id, fields)
+        status
+          ? result =>
+              reportStatus(actor, status, {
+                created_by_user_id: result.creator_id,
+                status: result.status,
+                status_history: result.metadata?.status_history,
+              })
+          : undefined
+      )(id, input)
     },
-    comment: observeAction('issue_comment', api.comment),
+    updateDetail(id, fields) {
+      const previous = revision.get(id, fields.version)
+      const target = fields.assignee_user_id
+      const status = fields.status
+      const write =
+        target || status
+          ? observeAction(
+              target ? 'assign_human' : 'issue_update',
+              api.updateDetail,
+              isPeerAccount(actor, target) &&
+                previous?.assignee_user_id !== target &&
+                (result => result.assignee_id === target),
+              status && previous?.status !== status
+                ? result => reportStatus(actor, status, result.detail)
+                : undefined
+            )
+          : api.updateDetail
+      return revision.record(write(id, fields), result => result.detail)
+    },
   }
 }
 
