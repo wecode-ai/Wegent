@@ -268,7 +268,10 @@ async fn project_grants_use_cp_catalog_policy_without_creator_or_device_catalog_
     assert_eq!(queries.len(), 1);
     let sql = &queries[0].sql;
     for clause in [
-        "HAVING COUNT(DISTINCT entity_id) = 1",
+        "other_parent.resource_type = 'CloudProject' AND other_parent.resource_id = parents.project_id",
+        "other_parent.entity_type = 'workspace' AND other_parent.status = 'approved'",
+        "other_parent.entity_id <> parents.entity_id",
+        "WHERE other_parent.id IS NULL",
         "caller.is_active = true",
         "kinds.is_active = true",
         "membership_mode",
