@@ -1,6 +1,11 @@
 import { subscribeBusinessEvents } from '@/telemetry/businessEvents'
 import { telemetryFeatureForLocation } from '@/telemetry/routes'
-import { createCollaborationVisit, observeWorkspace } from './collaborationTelemetry'
+import type { PersonalIssuesApi } from '@/api/personalIssues'
+import {
+  createCollaborationVisit,
+  observeTaskSharing,
+  observeWorkspace,
+} from './collaborationTelemetry'
 import { initialLocation } from './weworkCollaborationRuntime'
 import { RunnerSelectionHost } from '@wegent/collaboration'
 import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
@@ -509,6 +514,59 @@ describe('Wework collaboration workspace API', () => {
           properties: { source: 'local', view: 'issue' },
         })
       )
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('separates task share destinations without collecting content or identities', async () => {
+    const events: unknown[] = []
+    const unsubscribe = subscribeBusinessEvents(event => events.push(event))
+    const api = observeTaskSharing({
+      comment: async () => ({ id: 'comment' }),
+      addCollaborator: vi.fn().mockResolvedValue({}),
+      createShared: async () => ({
+        id: 'private',
+        title: 'private',
+        project_id: null,
+        restricted: false,
+      }),
+    } as unknown as PersonalIssuesApi)
+    try {
+      for (const [projectId, participants, action] of [
+        [undefined, [], 'task_share_private'],
+        [undefined, [2], 'task_share_invited'],
+        ['project', [2], 'task_share_project'],
+      ] as const) {
+        await api.createShared(
+          'request',
+          { device_id: 'device', task_id: 'task', title: 'private' },
+          {
+            title: 'title',
+            description: 'private',
+            participants: [...participants],
+            assignee_id: null,
+            archived: false,
+            status: 'pending',
+            priority: 'medium',
+            due_at: null,
+          },
+          [],
+          projectId
+        )
+        await Promise.resolve()
+        expect(events.splice(0)).toEqual(
+          ['requested', 'succeeded'].map(stage => ({
+            name: 'collaboration_action',
+            properties: { source: 'cloud', action, stage },
+          }))
+        )
+      }
+      // The same dialog remains open on the new issue after a non-project share.
+      await api.comment('private', 'private')
+      await api.addCollaborator('private', 2)
+      await Promise.resolve()
+      expect(events).toEqual([])
     } finally {
       unsubscribe()
     }

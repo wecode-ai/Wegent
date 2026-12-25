@@ -91,6 +91,23 @@ function observe(source: Store) {
   }
 }
 
+export function observeTaskSharing(api: PersonalIssuesApi): PersonalIssuesApi {
+  const observeAction = observe('cloud')
+  return {
+    ...api,
+    createShared(...args) {
+      const [, source, issue, , projectId] = args
+      if (!source) return api.createShared(...args)
+      const action = projectId
+        ? 'task_share_project'
+        : issue.participants.length || issue.resource_participants?.length
+          ? 'task_share_invited'
+          : 'task_share_private'
+      return observeAction(action, api.createShared)(...args)
+    },
+  }
+}
+
 export function observePersonalIssues(api: PersonalIssuesApi): PersonalIssuesApi {
   const observeAction = observe('cloud')
   return {
