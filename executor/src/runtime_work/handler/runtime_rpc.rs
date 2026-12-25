@@ -504,6 +504,14 @@ impl RuntimeWorkRpcHandler {
                 .map(Value::take)
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
+            // Only a live Backend socket can supply the authorized recipient.
+            // General IPC dispatch and scoped task grants cannot initiate a turn.
+            if method == "runtime.a2a.turn" {
+                let (_, live) = socket
+                    .filter(|_| data.get("appTaskAccessScope").is_none())
+                    .ok_or_else(super::a2a::denied)?;
+                return self.a2a_turn(payload, live).await;
+            }
             for field in ["executionRequest", "execution_request"] {
                 if let Some(request) = payload.get_mut(field).and_then(Value::as_object_mut) {
                     request.remove(COMPILED_CONTINUATION_ACCOUNT);

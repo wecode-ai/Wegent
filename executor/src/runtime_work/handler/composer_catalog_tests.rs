@@ -290,14 +290,9 @@ async fn composer_catalog_surfaces_skill_read_errors() {
 
 #[tokio::test]
 async fn composer_catalog_rejects_missing_task_before_starting_the_app_server() {
-    let (events, _) = broadcast::channel(1);
-    let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
-        "device",
-        "/bin/false",
-        events,
-        None,
-        None,
-    );
+    let root = tempfile::tempdir().unwrap();
+    let handler =
+        super::super::tests::isolated_runtime_work_handler_for_device(root.path(), "device");
     let missing_id = handler
         .dispatch(
             "runtime.composer.catalog.read",

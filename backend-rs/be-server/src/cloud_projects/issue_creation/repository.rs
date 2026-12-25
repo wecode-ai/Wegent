@@ -193,71 +193,85 @@ pub(super) async fn insert_assignment(
     trigger: &str,
 ) -> MysqlResult<String> {
     let id = project_store::id();
+    let rows = first_assignment_rows(
+        project_id,
+        &issue.id,
+        issue.actor,
+        issue.assignee,
+        assignee_name,
+        &id,
+        notify,
+        trigger,
+    );
+    schema.insert_many(tx, rows).await?;
+    Ok(id)
+}
+
+/// Build the first assignment and its active index in the same transaction as
+/// the Issue. A fresh Issue has no existing receipt or superseded assignees.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::cloud_projects) fn first_assignment_rows(
+    project_id: &str,
+    issue_id: &str,
+    actor: i32,
+    assignee: i32,
+    assignee_name: &str,
+    id: &str,
+    notify: bool,
+    trigger: &str,
+) -> Vec<BTreeMap<&'static str, String>> {
     let mut event = json!({
         "event_type": "assignment",
         "action": "assign",
         "target_type": "human",
-        "target_id": issue.assignee.to_string(),
+        "target_id": assignee.to_string(),
         "target_name": assignee_name,
         "workflow_step": "",
         "notify": notify,
         "trigger": trigger,
         "receipt_tracking": true,
     });
-    schema
-        .insert(
-            tx,
-            BTreeMap::from([
-                ("id", literal(&id)),
-                ("resource_type", "'comment'".to_owned()),
-                ("cloud_project_id", literal(project_id)),
-                ("loop_item_id", literal(&issue.id)),
-                ("created_by_user_id", issue.actor.to_string()),
-                ("updated_by_user_id", issue.actor.to_string()),
-                ("status", "'active'".to_owned()),
-                ("metadata", json_literal(&event)),
-            ]),
-        )
-        .await?;
     if notify {
         let now = Utc::now();
         event["dispatch_receipt"] = json!({
             "projectId": project_id,
-            "issueId": issue.id,
-            "humanAssignmentId": wegent_project_coordination::loop_tasks::human_task_binding::direct_human_assignment_id(&issue.id, &id),
-            "ownerUserId": issue.assignee,
+            "issueId": issue_id,
+            "humanAssignmentId": wegent_project_coordination::loop_tasks::human_task_binding::direct_human_assignment_id(issue_id, id),
+            "ownerUserId": assignee,
             "state": "queued",
             "reasonCode": "awaiting_device_ack",
             "runtimeTaskId": null,
             "deliveryId": null,
             "updatedAt": wegent_python_compat::py_json::utc_isoformat(now),
         });
-        tx.execute(
-            format!(
-                "UPDATE loop_items SET metadata={}, updated_at=now() WHERE loop_items.id = {}",
-                json_literal(&event),
-                literal(&id)
-            ),
-            (),
-        )
-        .await?;
     }
+    let mut rows = vec![BTreeMap::from([
+        ("id", literal(id)),
+        ("resource_type", "'comment'".to_owned()),
+        ("cloud_project_id", literal(project_id)),
+        ("loop_item_id", literal(issue_id)),
+        ("created_by_user_id", actor.to_string()),
+        ("updated_by_user_id", actor.to_string()),
+        ("status", "'active'".to_owned()),
+        ("metadata", json_literal(&event)),
+    ])];
     for (namespace, key, assignment_id) in [
-        ("assignment-index", issue.id.as_str(), None),
-        ("active-assignment", id.as_str(), Some(id.as_str())),
+        ("assignment-index", issue_id, None),
+        ("active-assignment", id, Some(id)),
     ] {
         let index_id = format!("{:x}", Sha256::digest(format!("{namespace}:{key}")));
         let mut fields = BTreeMap::from([
             ("id", literal(&index_id)),
             ("resource_type", "'assignment_index'".to_owned()),
-            ("parent_id", literal(&issue.id)),
+            ("parent_id", literal(issue_id)),
         ]);
         if let Some(assignment_id) = assignment_id {
             fields.insert("loop_item_id", literal(assignment_id));
         }
-        schema.insert(tx, fields).await?;
+        rows.push(fields);
     }
-    Ok(id)
+
+    rows
 }
 
 pub(super) fn is_deleted(value: Option<NaiveDateTime>) -> bool {

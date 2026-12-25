@@ -48,12 +48,17 @@ async function readMainLog(electronUserDataDirectory) {
   return ''
 }
 
-async function openDeveloperCommandMenu(control, timeoutMs) {
+async function openDeveloperCommandMenu(control, timeoutMs, expectedLabel) {
   // The composer appears only after the task view finishes loading; pressing
   // the shortcut before that races the workbench startup.
   await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR, { timeoutMs })
   await control.command('nativePress', KEYBOARD_TARGET, { key: SHORTCUT_KEY })
-  await control.command('waitFor', TOGGLE_TESTID)
+  // The command mounts with a neutral label until the host preference read settles.
+  return control.command('waitFor', TOGGLE_TESTID, {
+    visible: true,
+    text: expectedLabel,
+    timeoutMs: Math.min(5000, timeoutMs),
+  })
 }
 
 async function clickWindowActivationToggle(control, timeoutMs) {
@@ -97,13 +102,6 @@ async function waitForStableActivationRecords(electronUserDataDirectory, timeout
   }
 }
 
-async function readToggleLabel(control, timeoutMs) {
-  await openDeveloperCommandMenu(control, timeoutMs)
-  const label = await control.command('getText', TOGGLE_TESTID)
-  await control.command('nativePress', MENU_KEYBOARD_TARGET, { key: 'Escape' })
-  return label
-}
-
 export function createDesktopScenario(options) {
   const { electronUserDataDirectory, restartDesktopApp, workbenchReadyTimeoutMs } = options
   assert.ok(electronUserDataDirectory, 'The diagnostics checkpoint needs the user data directory')
@@ -137,9 +135,11 @@ export function createDesktopScenario(options) {
       const english = (await control.command('getAttribute', 'html', { value: 'lang' })).startsWith(
         'en'
       )
-      const label = await readToggleLabel(control, timeoutMs)
+      const expectedLabel = english ? 'Disable Window Activation Logs' : '关闭窗口激活日志'
+      const label = await openDeveloperCommandMenu(control, timeoutMs, expectedLabel)
+      await control.command('nativePress', MENU_KEYBOARD_TARGET, { key: 'Escape' })
       assert.ok(
-        label.includes(english ? 'Disable' : '关闭'),
+        label.startsWith(expectedLabel),
         'The enabled toggle must offer to disable after a restart'
       )
       await waitForActivationRecord(

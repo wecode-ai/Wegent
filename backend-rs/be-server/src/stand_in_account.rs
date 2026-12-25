@@ -9,6 +9,7 @@ use wegent_protocol::StandInTaskPermissions;
 
 mod definition_settings;
 pub(crate) mod execution_placement;
+mod group_visibility;
 use definition_settings::DefinitionSettings;
 
 use crate::{
@@ -124,6 +125,7 @@ struct DefinitionChange {
 #[serde(untagged)]
 enum AccountChange {
     Definitions(DefinitionChange),
+    Visibility(group_visibility::Change),
     StopIntent(StopIntentUpdate),
 }
 
@@ -334,6 +336,15 @@ fn definition_generation(spec: &Value) -> MysqlResult<Option<u64>> {
         .transpose()
 }
 
+fn next_generation(spec: &Value) -> MysqlResult<u64> {
+    definition_generation(spec)?
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or_else(|| MysqlError::InvalidQuery {
+            reason: "Personal assistant definition generation exhausted".into(),
+        })
+}
+
 fn stored_task_permissions(value: &Value) -> MysqlResult<StandInTaskPermissions> {
     StandInTaskPermissions::deserialize(value).map_err(|_| MysqlError::InvalidQuery {
         reason: "Invalid personal assistant task permissions".into(),
@@ -341,6 +352,10 @@ fn stored_task_permissions(value: &Value) -> MysqlResult<StandInTaskPermissions>
 }
 
 fn view(rows: &[Row]) -> MysqlResult<Value> {
+    project_account(rows, None)
+}
+
+fn project_account(rows: &[Row], next_revision: Option<&mut String>) -> MysqlResult<Value> {
     let resources: HashMap<_, _> = rows
         .iter()
         .map(|row| ((row.kind.as_str(), row.name.as_str()), &row.document.0))
@@ -395,11 +410,27 @@ fn view(rows: &[Row]) -> MysqlResult<Value> {
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let revision_document = match definition_generation(spec)? {
-        Some(generation) => json!([definitions, retired, generation]),
-        None => json!([definitions, retired]),
+    // Preserve the existing [definitions, retired, generation?] revision format.
+    // A visibility edit changes only the generation, so encode the large fields once.
+    let mut encoded = serde_json::to_vec(&(&definitions, &retired)).map_err(|error| {
+        MysqlError::InvalidQuery {
+            reason: error.to_string(),
+        }
+    })?;
+    let prefix = encoded.len() - 1;
+    let mut revision_for = |generation: Option<u64>| {
+        encoded.truncate(prefix);
+        if let Some(n) = generation {
+            encoded.push(b',');
+            encoded.extend_from_slice(n.to_string().as_bytes());
+        }
+        encoded.push(b']');
+        crate::hex_sha256(&encoded)
     };
-    let revision = crate::hex_sha256(revision_document.to_string().as_bytes());
+    let revision = revision_for(definition_generation(spec)?);
+    if let Some(next) = next_revision {
+        *next = revision_for(Some(next_generation(spec)?));
+    }
     // Placement receipts and stop intents share the account lock. A new receipt
     // must appear in the next stop response without invalidating unrelated edits.
     for (definition, identity) in definitions.iter_mut().zip(identities) {
@@ -408,6 +439,7 @@ fn view(rows: &[Row]) -> MysqlResult<Value> {
         }
     }
     let mut result = json!({"assistant":{"defaultTeamRef":spec["defaultTeamRef"],"revision":revision,"definitions":definitions,"retiredRoleIds":retired}});
+    result["assistant"]["groupVisibility"] = json!(group_visibility::Visibility::from_spec(spec));
     let states = stop_intent_states(spec)?;
     if !states.is_empty() {
         let generations: BTreeMap<_, _> = states
@@ -810,6 +842,7 @@ async fn update(
 ) -> Result<Value, FastApiError> {
     let user = i64::from(user.id);
     match body {
+        AccountChange::Visibility(change) => group_visibility::update(state, user, change).await,
         AccountChange::Definitions(change) => update_definition(state, user, change).await,
         AccountChange::StopIntent(change) => {
             update_stop_intent(state, user, change.stop_intent).await
@@ -840,12 +873,14 @@ async fn update_definition(
     let outcome = replace_definitions(&state.mysql, user, body)
         .await
         .map_err(definition_storage_error)?;
-    outcome.ok_or_else(|| {
-        FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Assistant definition changed. Reload and try again.",
-        )
-    })
+    outcome.ok_or_else(definition_conflict)
+}
+
+fn definition_conflict() -> FastApiError {
+    FastApiError::detail(
+        StatusCode::CONFLICT,
+        "Assistant definition changed. Reload and try again.",
+    )
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1212,15 +1247,9 @@ async fn replace_definitions(
         let account = rows.iter_mut().find(|row| row.kind == ACCOUNT_KIND && row.name == DEFAULT_NAME)
             .ok_or(MysqlError::RowNotFound)?;
         let spec = &mut account.document.0["spec"];
-        let generation = definition_generation(spec)?
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or_else(|| MysqlError::InvalidQuery {
-                reason: "Personal assistant definition generation exhausted".into(),
-            })?;
+        spec["definitionGeneration"] = json!(next_generation(spec)?);
         spec["identities"] = json!(identities);
         spec["retiredRoleIds"] = json!(retired);
-        spec["definitionGeneration"] = json!(generation);
         update_document(tx, user, &account.document.0).await?;
         view(&tx.fetch_all(SELECT, (user, NAMESPACE)).await?).map(Some)
     }).await
@@ -1271,5 +1300,7 @@ async fn update_document(
 #[cfg(test)]
 #[path = "stand_in_account_tests.rs"]
 mod tests;
+#[cfg(test)]
+pub(crate) use group_visibility::verify_group_visibility;
 #[cfg(test)]
 pub(crate) use tests::verify_concurrent_initialization;

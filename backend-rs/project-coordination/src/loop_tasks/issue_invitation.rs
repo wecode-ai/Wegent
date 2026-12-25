@@ -7,7 +7,8 @@ pub const TEAM_INVITATION_SOURCE: &str = "team_invitation";
 
 pub fn collaborator_exists(issue_sql: &str, user_sql: &str) -> String {
     format!(
-        "EXISTS (SELECT 1 FROM loop_items invitation WHERE invitation.resource_type='collaborator'
+        "EXISTS (SELECT /*+ JOIN_INDEX(invitation idx_loop_items_user_type_item) */ 1
+         FROM loop_items invitation WHERE invitation.resource_type='collaborator'
          AND invitation.loop_item_id={issue_sql} AND invitation.user_id={user_sql})"
     )
 }

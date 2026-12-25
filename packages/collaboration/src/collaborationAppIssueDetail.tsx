@@ -8,6 +8,9 @@ import type {
   CollaborationAppProps,
   CollaborationIssueDetailRenderContext,
 } from './collaborationAppTypes'
+import { collaborationTestIds } from './testIds'
+import { IssueDescriptionLoadContext } from './issue-detail/IssueDescriptionLoad'
+import { InvitedIssuePanel } from './issue-detail/InvitedIssuePanel'
 import { IssueStatusProjects } from './issue-detail/ChildIssueStatus'
 import { IssueDetail } from './IssueDetail'
 import { canEditCollaborationIssue } from './permissions'
@@ -113,4 +116,56 @@ export function renderCollaborationAppIssueDetail(input: DetailInput) {
     />
   )
   return <IssueStatusProjects projects={state.projects}>{detail}</IssueStatusProjects>
+}
+
+export function renderInvitedIssueDetail({
+  api,
+  host,
+  state: { comments, assignments },
+  commands,
+  messages,
+  translate,
+  selectedIssue,
+  descriptionLoad,
+}: Pick<DetailInput, 'api' | 'host' | 'state' | 'commands' | 'messages' | 'translate'> & {
+  selectedIssue: CollaborationIssue
+  descriptionLoad: ComponentProps<typeof IssueDescriptionLoadContext.Provider>['value']
+}) {
+  return (
+    <InvitedIssuePanel
+      key={selectedIssue.id}
+      issue={selectedIssue}
+      requestedIssueId={host.location.issueId}
+      onViewed={host.onInvitedIssueViewed}
+      className="collaboration-app collaboration-app-project issue-drawer-workspace"
+      data-testid={collaborationTestIds.root}
+    >
+      <IssueDescriptionLoadContext.Provider value={descriptionLoad}>
+        <IssueDetail
+          api={api}
+          issue={selectedIssue}
+          allIssues={[selectedIssue]}
+          comments={comments}
+          assignments={assignments}
+          messages={messages}
+          translate={translate}
+          onClose={() => {
+            commands.clearSelectedIssue()
+            host.navigate({
+              ...host.location,
+              projectId: null,
+              issueId: null,
+            })
+          }}
+          onChange={commands.replaceIssue}
+          onRead={commands.confirmIssueRead}
+          onCommentsChange={next => commands.replaceComments(selectedIssue.id, next)}
+          onConflict={async () => {
+            await commands.loadSelectedIssue(selectedIssue.id)
+          }}
+          onError={() => commands.reportError(messages.loadFailed)}
+        />
+      </IssueDescriptionLoadContext.Provider>
+    </InvitedIssuePanel>
+  )
 }

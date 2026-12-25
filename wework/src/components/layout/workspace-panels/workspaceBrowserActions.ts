@@ -469,6 +469,14 @@ export function createBrowserActions(model: BrowserSessionModel) {
     model.runtime.findFocusOwned = false
     if (model.state.findOpen) model.actions.closeFindBar()
   }
+  // Guest focus notifications can lag behind native keyboard delivery.
+  // Use remembered ownership only when the host has no specific key target.
+  const ownsFindShortcut = (target: HTMLElement | null) => {
+    const surface = target && target !== document.body ? target : document.activeElement
+    return surface && surface !== document.body && surface !== document.documentElement
+      ? isEventInBrowserSurface(surface, model.dom.panel, model.options.label)
+      : model.runtime.findFocusOwned
+  }
   const handleWindowKeyDown = (event: KeyboardEvent): void => {
     if (
       !model.observed ||
@@ -510,12 +518,7 @@ export function createBrowserActions(model: BrowserSessionModel) {
         '[data-testid="workspace-browser-find-bar"]'
       )?.dataset.browserFindOwner
       if (focusedFindOwner && focusedFindOwner !== model.options.label) return
-      const ownsFind =
-        Boolean(model.options.expanded) ||
-        model.runtime.findFocusOwned ||
-        isEventInBrowserSurface(event.target, model.dom.panel, model.options.label) ||
-        isEventInBrowserSurface(document.activeElement, model.dom.panel, model.options.label)
-      if (!ownsFind) return
+      if (!model.options.expanded && !ownsFindShortcut(target)) return
       event.preventDefault()
       event.stopPropagation()
       model.actions.openFindBar()
@@ -531,12 +534,7 @@ export function createBrowserActions(model: BrowserSessionModel) {
         event.key === 'F3')
     if (!step && event.key !== 'Escape') return
     if (target?.closest('[role="menu"], [role="listbox"]')) return
-    if (
-      !model.runtime.findFocusOwned &&
-      !isEventInBrowserSurface(event.target, model.dom.panel, model.options.label) &&
-      !isEventInBrowserSurface(document.activeElement, model.dom.panel, model.options.label)
-    )
-      return
+    if (!ownsFindShortcut(target)) return
     event.preventDefault()
     event.stopPropagation()
     if (step) model.actions.stepFind(event.shiftKey ? -1 : 1)

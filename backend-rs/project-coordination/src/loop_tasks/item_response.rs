@@ -680,7 +680,15 @@ async fn response_values_in_context(
         execution_error: overlay
             .error
             .or_else(|| json_string(metadata.execution_error.as_ref())),
-        automation: json_object(metadata.automation.as_ref()),
+        automation: json_object(metadata.automation.as_ref()).map(|mut automation| {
+            // Historical member dispatches stored private routing in the shared Issue context.
+            if let Some(fields) = automation.as_object_mut() {
+                fields.remove("assistant_roster_entry_id");
+                fields.remove("assistant_endpoint_ref");
+                fields.remove("assistant_autonomy_policy");
+            }
+            automation
+        }),
         workflow: json_object(metadata.workflow.as_ref()).map(|workflow| workflow_view(&workflow)),
         execution_config: execution_config_view(metadata.execution_config.as_ref()),
         priority: item.priority.clone().unwrap_or_default(),

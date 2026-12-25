@@ -79,11 +79,13 @@ For clone authentication failures, execution-environment device errors or Git au
 | Link an Issue from another project as a sub-issue | Collaboration → Projects → open the parent Issue → description header → Link existing sub-issue | Available between native cloud projects or between native local projects on this device. You need to be able to view the parent and edit the child. See [Link, change, or remove a parent issue](./projects.md#link-sub-issues). |
 | Return to all projects | Collaboration → Open a project → Projects next to the project name | Return to the list of local and cloud projects. See [Project entry points](./projects.md#workspace-resource-controls). |
 | Pin or unpin a collaboration project | Collaboration → … on the project row → Pin project / Unpin project | Pinned projects appear near the top of the sidebar. See [Project entry points](./projects.md#workspace-resource-controls). |
+| Assign to members | Collaboration → Projects → cloud project → Board header → Assign to members | Developers and above using the built-in issue service. See [Assign to members](./projects.md#member-dispatch). |
 | Switch the base board and custom views | Collaboration → select project → view menu on the right of the board | The base board follows status order; the default custom view has a Default badge. See [Save and switch board views](./projects.md#board-views) |
 | Track issues and assistant tasks | Top tab bar → + → Collaboration → My work | Switch between Needs my action, Following and Completed. Find assistant tasks on the right. See [Personal collaboration home](./projects.md#personal-collaboration-home). |
 | Record an issue or create a task | Collaboration → My work → pencil button in the header | The composer starts collapsed. Collapsing it again retains your draft. See [Personal collaboration home](./projects.md#personal-collaboration-home). |
 | Open navigation in a narrow window | Collaboration → Collaboration navigation at the top | Choose My work, Projects, Agents or a group. Choosing a destination closes the navigation and keeps your draft. See [Personal collaboration home](./projects.md#personal-collaboration-home). |
 | Browse my issues | Collaboration → My work → Needs my action / Created by me / Participating | Selecting My work expands the three lists of independent and project issues. See [Independent issues](./projects.md#independent-issues). |
+| Enable collaboration and contact agents | Collaboration → Agents → I maintain → Basic profile, or agent details → Contact agent | Authorized maintainers can enable or disable collaboration. See [Following up in an independent issue](./projects.md#agent-collaboration). |
 | Find and delegate to agents | Collaboration → Agents → Discover / Shared with me → Select a card (use View all beside a category heading for more agents) | Depending on your access, select Delegate once, Invite to project or Manage. See [Delegating to agents](./projects.md#workspace-resource-controls). |
 | Connect apps for shared agents | Collaboration → Agents → Shared with me → Details → Manage my connections | Available when connected and allowed to delegate. See [Projects](./projects.md#workspace-resource-controls). |
 | Delegate to a lead agent | Collaboration → New issue → Assignee → Agents | Select an agent and review its collaborators and their roles. See [New issues](./projects.md#independent-issues). |
@@ -214,7 +216,7 @@ Choose the project Agent’s execution tool under **Project settings → Project
 
 In **Project settings → Project members**, select **More → Edit** beside the agent. Project managers can edit non-private project definitions. Shared source definitions retain their original permissions. Imported and manually created agents use the same entry. See [Agent configuration](./projects.md#agent-capabilities) for device conflicts.
 
-In cloud projects, use **Project settings → Project members → Invite agent → Connect external agent** to configure a hook or Worker. See [Connect an external agent](./projects.md#external-agents).
+In cloud projects, use **Project settings → Project members → Invite agent → Connect external agent** to configure A2A, a hook or a Worker. See [Connect an external agent](./projects.md#external-agents).
 
 ## Sidebar feature entries
 

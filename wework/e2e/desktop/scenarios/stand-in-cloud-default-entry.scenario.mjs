@@ -5,7 +5,6 @@ import { modelApplicationContextText } from '../modules/application-context-mode
 import { sendPrompt } from '../modules/conversation-navigation.mjs'
 import { conversationReferenceReadEvents } from '../modules/conversation-reference-model.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
-import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   assistantMessage,
   createSse,
@@ -37,7 +36,8 @@ const referenceSource = 'ASSISTANT_AT_REFERENCE_SOURCE'
 const referenceEvidence = 'ASSISTANT_AT_HISTORY_EVIDENCE'
 const referenceReadCall = 'read-assistant-reference'
 const primaryTask = 'stand-in-chat-1-primary'
-const composer = '[data-testid="stand-in-conversation"] [data-testid="chat-message-input"]'
+const assistantConversation = '[data-testid="stand-in-conversation"]'
+const composer = assistantConversation + ' [data-testid="chat-message-input"]'
 
 export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTimeoutMs }) {
   let cloud
@@ -119,7 +119,6 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         language: 'zh-CN',
       })
 
-      await ensureExperimentalFeaturesEnabled(control)
       await control.command('navigate', 'body', { value: '/stand-in' })
       const confirmMigration = '[data-testid="personal-assistant-account-migrate-confirm"]'
       await control.command('waitFor', confirmMigration, { timeoutMs: uiTimeoutMs })
@@ -196,7 +195,7 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
       await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]', {
         timeoutMs: uiTimeoutMs,
       })
-      await selectE2EModel(control, undefined, undefined, '[data-testid="stand-in-conversation"]')
+      await selectE2EModel(control, undefined, undefined, assistantConversation)
       await control.command('fill', composer, {
         value: `${conversationPrompt} @${referenceSource}`,
       })
@@ -205,7 +204,7 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
       await control.command('clickWhenEnabled', referenceOption, { timeoutMs: 3000 })
       await control.command(
         'waitFor',
-        '[data-testid="stand-in-conversation"] [data-testid^="conversation-chip-"]',
+        assistantConversation + ' [data-testid^="conversation-chip-"]',
         { text: referenceSource, timeoutMs: 3000 }
       )
       await control.command('pasteText', composer, { value: ' @' })
@@ -223,12 +222,12 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
       })
       await control.command(
         'clickWhenEnabled',
-        '[data-testid="stand-in-conversation"] [data-testid="send-message-button"]',
+        assistantConversation + ' [data-testid="send-message-button"]',
         {
           timeoutMs: uiTimeoutMs,
         }
       )
-      await control.command('waitFor', '[data-testid="stand-in-conversation"]', {
+      await control.command('waitFor', assistantConversation, {
         text: modelReply,
         timeoutMs: modelResponseTimeoutMs,
       })
@@ -275,10 +274,20 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
           }
         )
       }
+      const visibility = '[data-testid="stand-in-group-visibility"]'
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-overview-role-reviewer"]')
+      await openStandInSettings(control)
+      await control.command('waitFor', '[data-testid="stand-in-role-name"]')
+      assert.equal(await control.command('getElementCount', visibility), '0')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-close"]')
+      await control.command('waitFor', '[data-testid="stand-in-profile-panel"]', { visible: false })
       await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]', {
         timeoutMs: uiTimeoutMs,
       })
       await openStandInSettings(control)
+      await control.command('clickWhenEnabled', visibility + '[aria-checked="true"]')
+      await control.command('waitFor', visibility + '[aria-checked="false"]:enabled')
+      assert.equal((await readCloudAssistant()).groupVisibility, 'private')
       await control.command(
         'clickWhenEnabled',
         '[data-testid="stand-in-primary-execution-toggle"]',
@@ -297,7 +306,7 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         visible: false,
         timeoutMs: uiTimeoutMs,
       })
-      const peerConversation = '[data-testid="stand-in-conversation"]'
+      const peerConversation = assistantConversation
       await control.command('waitFor', peerConversation, { timeoutMs: uiTimeoutMs })
       await control.command('fill', peerConversation + ' [data-testid="chat-message-input"]', {
         value: peerPrompt,
@@ -412,6 +421,7 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         text: '已有对话和连接范围留在原设备',
         timeoutMs: uiTimeoutMs,
       })
+      await control.command('waitFor', visibility + '[aria-checked="false"]:enabled')
       assert.equal(
         (await readCloudAssistant()).definitions.find(role => role.roleId === '@primary').bot.spec
           .execution_policy.environment_id,
@@ -452,6 +462,12 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         threadOnA,
         'Device A must retain its original conversation'
       )
+      assert.equal(recovered.groupVisibility, 'private')
+      await openStandInSettings(control)
+      await control.command('clickWhenEnabled', visibility + '[aria-checked="false"]')
+      await control.command('waitFor', visibility + '[aria-checked="true"]:enabled')
+      assert.equal((await readCloudAssistant()).groupVisibility, 'owners')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-profile-close"]')
     },
   }
 }

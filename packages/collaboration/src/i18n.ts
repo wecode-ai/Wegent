@@ -1,3 +1,4 @@
+import { externalAgentMessages } from "./project-agent-config/externalAgentMessages";
 import { pluginTrialMessages } from "./composer/pluginTrialMessages";
 import { pluginPickerMessages } from "./composer/pluginPickerMessages";
 import { quickPhraseMessages } from "./composer/quickPhraseMessages";
@@ -899,6 +900,8 @@ const sharedMessages: Record<
     "todo.assignment_non_exclusive": "普通评论与 @ 分配都会进入同一时间线。",
     "todo.sub_issues": "子事项",
     "todo.sub_issues_short": "子事项",
+    "todo.sub_issues_incomplete_only": "只看未完成（{{count}}）",
+    "todo.sub_issues_clear_filter": "返回全部",
     "todo.no_collaborators": "暂无参与者",
     "todo.auto_joined": "自动加入",
     "todo.deliveries": "交付",
@@ -1664,6 +1667,8 @@ const sharedMessages: Record<
       "Comments and @ assignments appear in the same timeline.",
     "todo.sub_issues": "Sub-issues",
     "todo.sub_issues_short": "Sub-issue",
+    "todo.sub_issues_incomplete_only": "Incomplete only ({{count}})",
+    "todo.sub_issues_clear_filter": "Back to all",
     "todo.no_collaborators": "No participants",
     "todo.auto_joined": "Added automatically",
     "todo.deliveries": "Deliveries",
@@ -1797,6 +1802,7 @@ export function createCollaborationTranslator(
       queueMessages[locale][key] ??
       projectWorkMessages[locale][key] ??
       composerShellMessages[locale][key] ??
+      externalAgentMessages[locale][key] ??
       activityMessages[locale][key] ??
       conversationMessages[locale][conversationKey] ??
       conversationMessages[locale][key] ??

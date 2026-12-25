@@ -70,7 +70,7 @@ export function acceptsProjectChatMessage(
 
 type AuthorizedMessageSource = Pick<
   ProjectChatMessage,
-  'traceRef' | 'traceState' | 'runtimeAddress' | 'metadata'
+  'traceRef' | 'traceState' | 'runtimeAddress' | 'metadata' | 'sender' | 'actorUserId' | 'actorDisplayName'
 >
 
 function authorizedMessageSource(message: ProjectChatMessage): AuthorizedMessageSource {
@@ -80,6 +80,10 @@ function authorizedMessageSource(message: ProjectChatMessage): AuthorizedMessage
     if (typeof value === 'string') metadata[key] = value
   }
   return {
+    // Room broadcasts have public authorship. Restore only the current viewer's exact source.
+    sender: message.sender,
+    actorUserId: message.actorUserId,
+    actorDisplayName: message.actorDisplayName,
     traceRef: message.traceRef,
     traceState: message.traceState,
     runtimeAddress: message.runtimeAddress,

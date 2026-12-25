@@ -23,11 +23,9 @@ import { issuePriorityLabels } from './issue-detail/issueEditorSupport'
 import { saveProjectBoardViews } from './project-board/saveProjectBoardViews'
 import { RuntimeConfigurationProvider } from './runtime-profile/RuntimeConfigurationProvider'
 import { useMemo, useState } from 'react'
-import { InvitedIssuePanel } from './issue-detail/InvitedIssuePanel'
 
 import { collaborationMessages, createCollaborationTranslator } from './i18n'
 import { collaborationTestIds } from './testIds'
-import { IssueDetail } from './IssueDetail'
 import {
   IssueDescriptionLoadContext,
   IssueDescriptionLoadNotice,
@@ -48,7 +46,12 @@ import { WorkspaceProjectsHomeAdapter } from './web-adapter/WorkspaceProjectsHom
 import type { CollaborationAssignment, CollaborationIssue, CollaborationView } from './types'
 import { executeStandardCloudBoardMutation } from './project-board/useStandardCloudBoardController'
 import { useCollaborationWorkspaceController } from './workspace-controller'
-import { renderCollaborationAppIssueDetail } from './collaborationAppIssueDetail'
+import {
+  renderCollaborationAppIssueDetail,
+  renderInvitedIssueDetail,
+} from './collaborationAppIssueDetail'
+import { canDelegateIssueInProject } from './permissions'
+import { ProjectMemberDispatch } from './project-board/ProjectMemberDispatch'
 import { renderCollaborationAppCreateDialogs } from './collaborationAppCreateDialogs'
 import { ProjectIssueTable, useIssueAssignmentsByIssueId } from './platform'
 import { renderCollaborationAppSettings } from './collaborationAppSettings'
@@ -100,8 +103,6 @@ export function CollaborationApp({
     agents,
     selectedIssue,
     selectedIssueLoad,
-    comments,
-    assignments,
     taskBindings,
     loading,
     error,
@@ -416,43 +417,16 @@ export function CollaborationApp({
   }
 
   if (selectedIssue?.invited_only) {
-    return (
-      <InvitedIssuePanel
-        key={selectedIssue.id}
-        issue={selectedIssue}
-        requestedIssueId={host.location.issueId}
-        onViewed={host.onInvitedIssueViewed}
-        className="collaboration-app collaboration-app-project issue-drawer-workspace"
-        data-testid={collaborationTestIds.root}
-      >
-        <IssueDescriptionLoadContext.Provider value={descriptionLoad}>
-          <IssueDetail
-            api={api}
-            issue={selectedIssue}
-            allIssues={[selectedIssue]}
-            comments={comments}
-            assignments={assignments}
-            messages={messages}
-            translate={translate}
-            onClose={() => {
-              commands.clearSelectedIssue()
-              host.navigate({
-                ...host.location,
-                projectId: null,
-                issueId: null,
-              })
-            }}
-            onChange={commands.replaceIssue}
-            onRead={commands.confirmIssueRead}
-            onCommentsChange={next => commands.replaceComments(selectedIssue.id, next)}
-            onConflict={async () => {
-              await commands.loadSelectedIssue(selectedIssue.id)
-            }}
-            onError={() => commands.reportError(messages.loadFailed)}
-          />
-        </IssueDescriptionLoadContext.Provider>
-      </InvitedIssuePanel>
-    )
+    return renderInvitedIssueDetail({
+      api,
+      host,
+      state,
+      commands,
+      messages,
+      translate,
+      selectedIssue,
+      descriptionLoad,
+    })
   }
 
   if (loading) {
@@ -684,6 +658,22 @@ export function CollaborationApp({
               renderRightActions={({ actionRefs, showLabels }) => (
                 <>
                   {host.renderProjectHeaderAction?.(project)}
+                  {hasHeaderCreateAction &&
+                    project.project_store === 'backend' &&
+                    canDelegateIssueInProject(project) &&
+                    api.projects.createMemberDispatch && (
+                      <ProjectMemberDispatch
+                        key={JSON.stringify([project.id, project.current_user_id])}
+                        projectId={project.id}
+                        locale={locale}
+                        members={members}
+                        dispatch={api.projects.createMemberDispatch}
+                        onCreated={issueId => {
+                          openIssue({ projectId: project.id, issueId, view: host.location.view })
+                          void commands.loadProjectSnapshot(project.id, { invalidate: true })
+                        }}
+                      />
+                    )}
                   {hasHeaderCreateAction ? (
                     <ControlButton
                       variant="primary"

@@ -376,6 +376,7 @@ struct Issue {
     tags: Option<Json<Value>>,
     status_history: Option<Json<Value>>,
     assignee_user_id: Option<i64>,
+    assignment_id: Option<String>,
     independent_access: bool,
     related: bool,
     participant: bool,
@@ -410,6 +411,8 @@ async fn read_issues(
             CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.security_level')),'null')
                 AS CHAR CHARACTER SET utf8mb4) AS security_level,
             status, JSON_EXTRACT(metadata,'$.tags') AS tags, {status_history} AS status_history, assignee_user_id,
+            CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.assignment_id')),'null')
+                AS CHAR CHARACTER SET utf8mb4) AS assignment_id,
             {invitation} AS participant,
             COALESCE((created_by_user_id={user} OR {invitation}),false) AS independent_access,
             COALESCE(({related}),false) AS related
@@ -436,6 +439,13 @@ fn can_read(
     }
 }
 
+fn verified_stand_in_owner(row: &MessageRow, identity: &Value) -> Option<i64> {
+    if row.sender_type != "agent" || !identity["role_id"].is_string() {
+        return None;
+    }
+    identity["user_id"].as_i64().filter(|id| *id > 0)
+}
+
 fn stand_in(row: &MessageRow, viewer: i32) -> Value {
     let metadata = row.metadata();
     let identity = &metadata["stand_in"];
@@ -448,11 +458,12 @@ fn stand_in(row: &MessageRow, viewer: i32) -> Value {
     if owned_automation {
         return json!({"userId":row.sender_id,"deviceId":automation["device_id"],"taskId":automation["task_id"]});
     }
-    let mut result = if row.sender_type == "agent"
-        && identity["user_id"].as_i64().is_some_and(|id| id > 0)
-        && identity["role_id"].is_string()
-    {
-        json!({"userId":identity["user_id"].to_string(), "roleId":identity["role_id"]})
+    let mut result = if let Some(owner) = verified_stand_in_owner(row, identity) {
+        let mut author = json!({"userId":owner.to_string()});
+        if owner == i64::from(viewer) {
+            author["roleId"] = identity["role_id"].clone();
+        }
+        author
     } else if row.sender_type == "user"
         && row.sender_id == viewer.to_string()
         && (publication["verified"] == true || publication["source_verified"] == true)
@@ -481,7 +492,7 @@ fn render_event(
     viewer: i32,
 ) -> Value {
     let view = message_view(row);
-    let metadata = row.metadata();
+    let metadata = &view["metadata"];
     let mentions = metadata["mentions"].as_array().cloned().unwrap_or_default();
     let reply = parents
         .get(&row.reply_to_message_id)
@@ -495,6 +506,14 @@ fn render_event(
         Value::Null
     };
     let assistant = stand_in(row, viewer);
+    // An authenticated assignee publication is a directed answer only for the
+    // live assignment. Never use an assistant label or unverified mention.
+    let assignment = issue.assignment_id.as_ref().filter(|id| {
+        issue.project_id.is_none()
+            && metadata["stand_in"]["assignment_id"].as_str() == Some(id.as_str())
+            && verified_stand_in_owner(row, &metadata["stand_in"])
+                .is_some_and(|owner| issue.assignee_user_id == Some(owner))
+    });
     let tags = issue
         .tags
         .as_ref()
@@ -510,6 +529,7 @@ fn render_event(
         "sequence":event.sequence, "automationDepth":event.metadata.0["automationDepth"].as_i64().unwrap_or(4), "projectStore": if issue.project_id.is_some() {"cloud"} else {"independent"},
         "projectId":issue.project_id, "issueId":issue.id, "commentId":row.message_id,
         "issueStatus":issue.status, "issueTags":tags, "assigneeUserId":issue.assignee_user_id, "isParticipant":issue.participant,
+        "answerToAssignment":assignment,
         "replyToCommentId":view["replyToMessageId"], "generationSource":view["generationSource"],
         "publicationSource":view["publicationSource"], "actorUserId":actor,
         "mentions":mentions, "standIn":assistant, "replyToStandIn":reply_to,
