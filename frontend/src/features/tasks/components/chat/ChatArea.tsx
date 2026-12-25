@@ -2817,7 +2817,7 @@ function ChatAreaContent({
             (hasMessages
               ? `h-full overflow-x-hidden overflow-y-auto ${
                   isSplitViewOpen ? 'scrollbar-hide' : 'custom-scrollbar'
-                } [overflow-anchor:none]`
+                }`
               : 'overflow-y-hidden') +
             ' transition-opacity duration-200 ' +
             (hasMessages ? 'opacity-100' : 'opacity-0 pointer-events-none h-0')
