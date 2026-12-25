@@ -168,13 +168,19 @@ where
 
         {
             let _binding = self.plugin_sync_binding.lock_active()?;
-            if mode == "replace" || plugins_only || !plugin_specs.is_empty() {
-                if let Some(state) = manifest
+            // Legacy publication can change runtime settings before a later
+            // operation fails. Invalidate the disk receipt before publication.
+            let updates_plugins = mode == "replace" || plugins_only || !plugin_specs.is_empty();
+            if updates_plugins
+                && manifest
                     .get_mut("plugin_sync")
                     .and_then(Value::as_object_mut)
-                {
-                    state.remove("applied");
-                }
+                    .and_then(|state| state.remove("applied"))
+                    .is_some()
+            {
+                self.store
+                    .manifest
+                    .save_and_advance_revision(&mut manifest)?;
             }
             if mode == "replace" || plugins_only {
                 let desired_skills = skill_specs

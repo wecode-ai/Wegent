@@ -342,15 +342,22 @@ impl ManagedCapabilityManifest {
         &self,
         mut value: Value,
     ) -> Result<(), CapabilitySyncError> {
-        manifest_migration::prepare_save(&self.path, &mut value)?;
-        normalize_manifest(&mut value);
+        self.save_and_advance_revision(&mut value)
+    }
+
+    pub(super) fn save_and_advance_revision(
+        &self,
+        value: &mut Value,
+    ) -> Result<(), CapabilitySyncError> {
+        manifest_migration::prepare_save(&self.path, value)?;
+        normalize_manifest(value);
         let revision = value
             .get("revision")
             .and_then(Value::as_i64)
             .unwrap_or_default()
             + 1;
         value["revision"] = json!(revision);
-        write_plugin_manifest_atomic(&self.path, &value)
+        write_plugin_manifest_atomic(&self.path, value)
     }
 }
 
