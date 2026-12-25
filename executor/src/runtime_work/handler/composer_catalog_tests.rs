@@ -395,3 +395,33 @@ fn workspace_composer_catalog_rejects_mixed_scope_and_unavailable_paths() {
         assert_eq!(error.code, "missing_workspace");
     }
 }
+
+#[tokio::test]
+async fn composer_plugin_image_rejects_invalid_and_unregistered_paths() {
+    let (events, _) = broadcast::channel(1);
+    let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
+        "device",
+        "/bin/false",
+        events,
+        None,
+        None,
+    );
+    let bad_request = handler
+        .read_composer_plugin_image(json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(bad_request.code, "bad_request");
+
+    let dir = tempfile::tempdir().unwrap();
+    let outside_file = dir.path().join("outside.png");
+    std::fs::write(
+        &outside_file,
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01",
+    )
+    .unwrap();
+    let denied = handler
+        .read_composer_plugin_image(json!({"path": outside_file}))
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, "plugin_image_read_failed");
+}

@@ -867,6 +867,9 @@ impl RuntimeWorkRpcHandler {
             "runtime.composer.catalog.read" => {
                 boxed_rpc(move || async move { self.read_composer_catalog(payload).await })
             }
+            "runtime.composer.plugin_image.read" => {
+                boxed_rpc(move || async move { self.read_composer_plugin_image(payload).await })
+            }
             "runtime.workspace.search" => {
                 boxed_rpc(move || async move { self.search_workspace(payload).await })
             }
