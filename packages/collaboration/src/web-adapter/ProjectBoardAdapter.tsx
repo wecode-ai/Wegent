@@ -372,6 +372,7 @@ export function ProjectBoardAdapter({
     focusStorageKey: `collaboration-board-focus:${project.id}`,
     items: visibleIssues,
     hierarchyItems: allIssues,
+    hierarchyComplete: supportsOrder,
     onCurrentParentIdChange,
     supportsOrder,
     onMove: async (issue, _column, _beforeItemId, mutation) => {
@@ -417,9 +418,6 @@ export function ProjectBoardAdapter({
     translate,
   })
 
-  const layerCount = controller.filteredItems.filter(
-    issue => issue.parent_id === controller.currentParentId
-  ).length
   return (
     <div data-testid={collaborationTestIds.board} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <ProjectBoardBody<CollaborationIssue>
@@ -587,7 +585,7 @@ export function ProjectBoardAdapter({
         ]}
         isExternalBoard={false}
         isMyTasksBoard={false}
-        layerCount={layerCount}
+        layerCount={controller.layerCount}
         onBreadcrumbSelect={controller.setCurrentParentId}
         onSaveGlobalGroupBy={() => undefined}
         renderExternalGroupPicker={() => null}
@@ -758,7 +756,7 @@ export function ProjectBoardAdapter({
         }}
         renderSkeleton={() => null}
         rootUnitLabel={translate(
-          layerCount === 1 ? 'todo.board_issue_unit_one' : 'todo.board_issue_unit'
+          controller.layerCount === 1 ? 'todo.board_issue_unit_one' : 'todo.board_issue_unit'
         )}
         saveGlobalDisabled
         saveGlobalLabel=""

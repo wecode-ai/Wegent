@@ -81,7 +81,7 @@ fn local_sql(id: i64, offset: usize, limit: usize, visibility: Option<(i32, &str
         .map(|(uid, security)| visible_item_filter_sql(uid, security))
         .unwrap_or_default();
     format!(
-        "SELECT {TASK_ITEM_COLUMNS}, loop_items.deleted_at AS loop_items_deleted_at FROM loop_items LEFT OUTER JOIN loop_items AS loop_items_1 ON loop_items_1.id = loop_items.parent_id AND loop_items_1.resource_type IN ('task') \
+        "SELECT {TASK_ITEM_COLUMNS}, loop_items.deleted_at AS loop_items_deleted_at FROM loop_items LEFT OUTER JOIN loop_items AS loop_items_1 ON loop_items_1.id = loop_items.parent_id AND loop_items_1.cloud_project_id = loop_items.cloud_project_id AND loop_items_1.resource_type IN ('task') \
  WHERE loop_items.cloud_project_id = {id} AND NOT (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
  AND (loop_items.parent_id IS NULL OR loop_items.parent_id = '' OR loop_items_1.id IS NULL OR loop_items_1.deleted_at IS NULL OR loop_items_1.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01') OR loop_items_1.deleted_at != loop_items.deleted_at){filter} \
  AND loop_items.resource_type IN ('task') ORDER BY loop_items.deleted_at DESC, loop_items.id DESC LIMIT {offset}, {}",

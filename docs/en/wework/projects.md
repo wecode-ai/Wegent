@@ -584,10 +584,11 @@ all tags; switching projects or views resets it. Filtering does not change share
 
 The description area shows a loading message while it fetches the body. If loading fails, select “Retry” to fetch the body again. An editable Issue with a confirmed empty description shows “Add a description with background, goals, or requirements…”; click the description area to start writing. Read-only Issues show “No description yet”. Hints are never saved as description content.
 
-Issue details show status, priority, assignee, milestone (when supported), date range, tags, and participants below the title, alongside visibility and project context. When a run needs approval, **Execution status** shows “Awaiting approval”. Each linked task shows its own completion status under **Linked tasks**. Add or remove tags and participants directly; read-only Issues display existing values with editing disabled. Choose **All properties** in the same area to expand supplemental fields including creator, parent issue, and assignment details. Select **Parent issue** to search for a parent; choose **No parent issue** to remove the association. Choose **Collapse** to collapse these controls and remove them from the Tab sequence. Tags and participants remain visible. The top-right **Actions** menu provides archival when permitted. Narrow windows prioritize the detail dialog; closing it restores project navigation.
+Issue details show status, priority, assignee, milestone (when supported), date range, tags, and participants below the title, alongside visibility and project context. When a run needs approval, **Execution status** shows “Awaiting approval”. Each linked task shows its own completion status under **Linked tasks**. Add or remove tags and participants directly. Read-only Issues display existing values with property editing disabled. Choose **All properties** in the same area to expand supplemental fields including creator, [parent issue](#link-sub-issues), and assignment details. Choose **Collapse** to collapse these controls and remove them from the Tab sequence. Tags and participants remain visible. The top-right **Actions** menu provides archival when permitted. Narrow windows prioritize the detail dialog. Closing it restores project navigation.
 
-Tags, status, priority, assignee, parent, date range, and milestone save immediately
-for existing Issues. Press Enter or leave the title field to save a title change.
+Tags, status, priority, assignee, date range, and milestone save immediately
+for existing Issues. In native projects, parent changes save when you confirm.
+Press Enter or leave the title field to save a title change.
 Type in the milestone picker to search; choose **Not set** to remove its association.
 New Issue properties are still submitted together when creating the Issue.
 
@@ -596,11 +597,28 @@ description, and cancelling description editing does not revert saved properties
 Failures display an error and a retry action. Consecutive changes are saved in order;
 submitted changes continue to finish after leaving the detail view.
 
+<a id="link-sub-issues"></a>
+
+## Link, change, or remove a parent issue
+
+For example, you can track an existing acceptance test in the QA project under a release Issue in the Product project. Both Issues stay in their original projects and keep their existing access settings. You need to be able to view the parent and edit the child. Native cloud projects can link to other native cloud projects. Native local projects can link to other native local projects on the same device. Issues hosted by external providers do not support cross-project links.
+
+1. In **Collaboration → Projects**, open the Issue you want to use as the parent. Choose **Link existing sub-issue** in the description header. If the Issue does not exist yet, use **Create child Issue** to create one.
+2. Search by project name or key and choose the project containing the child. Search by title or ID and select the Issue. Use **Switch project** at the top of the list to choose another project. Read-only Issues and Issues already linked to this parent are disabled.
+3. Check the project, ID, and title of both Issues, then choose **Link issues**. Each Issue can have only one direct parent. If the Issue is marked **Has a parent**, choosing **Change parent issue** replaces the previous link. Choose **Cancel** to keep it.
+4. In the parent’s **Sub-issue** list, select a row to open the child in its project. Select the parent ID at the top of the child’s details to return. Details show only linked Issues you can view.
+
+You can also start from **All properties → Parent issue** on the child. The list opens in the current project. Choose **Switch project** to find an Issue elsewhere. Select a parent and confirm. When creating an Issue, the parent you select is saved when you submit the new Issue.
+
+To remove the link, select the **Unlink sub-issue** icon on the right of the child’s row in the parent’s **Sub-issue** list. Alternatively, on the child, choose **All properties → Parent issue → No parent issue**. Confirm with **Unlink**. Both Issues are kept.
+
+If saving fails, check your permissions. An Issue cannot have itself or one of its descendants as its parent. If someone else changed the parent, refresh the details and select again.
+
 ## Sub-issue progress on cards
 
 Issue cards with sub-issues show a progress ring and **Sub-issues 2/5**, meaning 2 of 5 direct sub-issues are completed. The ring turns green when all are complete. Select this control to enter the Issue's sub-issue board without opening its details.
 
-Progress counts direct sub-issues that the current user can view and that are not archived. It excludes deeper descendants and is independent of search, tag filters, and grouping. The control is hidden when no eligible sub-issues exist. Local and cloud projects share this presentation.
+Card progress counts only direct, unarchived sub-issues you can view in this project. Open the parent’s details to see sub-issues in other projects. Search, tag filters, and grouping do not affect the count. The control is hidden when no eligible sub-issues exist. Local and cloud projects share this presentation.
 
 Desktop regression: `pnpm --filter wework e2e:desktop --segment collaboration-parent-board`. The new progress checks share the existing parent-board CI checkpoint and desktop runtime.
 

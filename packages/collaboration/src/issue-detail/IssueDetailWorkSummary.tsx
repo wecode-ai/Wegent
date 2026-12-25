@@ -43,6 +43,11 @@ export function IssueDetailWorkSummary({
   const [opened, setOpened] = useState<'tasks' | 'children' | 'deliveries' | 'coordination' | null>(
     null
   )
+  const [lastLinked, setLastLinked] = useState(model.linkedChild)
+  if (lastLinked !== model.linkedChild) {
+    setLastLinked(model.linkedChild)
+    setOpened('children')
+  }
   const coordinationId = useId()
   const taskSummary = useMemo(() => {
     if (!props.hasTaskApproval && !props.taskExecutionStates) return
@@ -232,6 +237,7 @@ export function IssueDetailWorkSummary({
           statusOptions={statusOptions}
           statusDotClasses={columnDotClasses}
           onOpenChildTask={props.onOpenRelatedIssue ?? props.onOpenChildTask}
+          unlinkChild={model.unlinkChild}
           onCreateTask={addChild}
           createTaskLabel={t('todo.sub_issues_short', '子事项')}
           translate={t}

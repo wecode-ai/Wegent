@@ -145,6 +145,7 @@ export function IssueLinkedTasks({
   createTaskLabel,
   onOpenTaskConversation,
   onOpenChildTask,
+  unlinkChild,
   translate,
 }: {
   childProgress?: Readonly<Record<ProgressSegment['state'], number>>
@@ -162,6 +163,7 @@ export function IssueLinkedTasks({
   createTaskLabel?: string
   onOpenTaskConversation?: (task: SharedIssueDetailTaskBinding) => void
   onOpenChildTask?: (child: CollaborationIssue) => void
+  unlinkChild?: (child: CollaborationIssue) => ReactNode
   translate: CollaborationTranslate
 }) {
   const childOnly = childProgress !== undefined
@@ -265,29 +267,32 @@ export function IssueLinkedTasks({
               statusOptions.find(option => option.id === child.status)?.name ?? child.status
             const canOpen = Boolean(onOpenChildTask) && child.can_view_detail !== false
             return (
-              <ControlButton
-                variant="unstyled"
-                key={`child-${child.id}`}
-                type="button"
-                data-testid={`cloud-todo-open-child-task-${child.id}`}
-                disabled={!canOpen}
-                onClick={() => onOpenChildTask?.(child)}
-                className="task-detail-flat-task-row"
-              >
-                <span
-                  className={`task-detail-flat-task-dot ${statusDotClasses[child.status] ?? ''}`}
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium text-text-primary">
-                    {child.title}
+              <div key={child.id} className="flex min-w-0 items-center">
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid={`cloud-todo-open-child-task-${child.id}`}
+                  disabled={!canOpen}
+                  onClick={() => onOpenChildTask?.(child)}
+                  className="task-detail-flat-task-row min-w-0 flex-1"
+                >
+                  <span
+                    className={`task-detail-flat-task-dot ${statusDotClasses[child.status] ?? ''}`}
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium text-text-primary">
+                      {child.title}
+                    </span>
+                    <span className="mt-0.5 block truncate text-xs text-text-muted">
+                      {child.project_name && `${child.project_name} · ${child.id} · `}
+                      {status}
+                      {assignee ? ` · ${assignee}` : ''}
+                    </span>
                   </span>
-                  <span className="mt-0.5 block truncate text-xs text-text-muted">
-                    {status}
-                    {assignee ? ` · ${assignee}` : ''}
-                  </span>
-                </span>
-                {canOpen ? <ChevronRight className="h-4 w-4 shrink-0 text-text-muted" /> : null}
-              </ControlButton>
+                  {canOpen ? <ChevronRight className="h-4 w-4 shrink-0 text-text-muted" /> : null}
+                </ControlButton>
+                {unlinkChild?.(child)}
+              </div>
             )
           }
           const { task } = entry

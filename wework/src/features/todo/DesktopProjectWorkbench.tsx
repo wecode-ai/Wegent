@@ -29,6 +29,7 @@ import { toWeworkCloudProject } from './cloudTodoWorkspaceSupport'
 import { CloudTodoModal } from './CloudTodoModal'
 import { WeworkSharedProject } from './WeworkSharedProject'
 import { projectSpaceContentRoute, projectSpaceRouteParam } from './projectSpaceRoute'
+import { routeProjectLocation } from './weworkCollaborationRuntime'
 import type { WeworkSharedProjectProps } from './weworkCollaborationTypes'
 
 export function DesktopProjectWorkbench(props: WeworkSharedProjectProps) {
@@ -284,7 +285,15 @@ function CloudWorkbench(
                   setIssue(updated)
                   notifyWorkbenchIssue(client, updated.id, updated.version)
                 },
-                onOpenIssue: showIssue,
+                onOpenIssue: related => {
+                  if (related.cloud_project_id === project.id) return showIssue(related)
+                  if (!related.cloud_project_id || related.can_view_detail !== true) return
+                  const target = routeProjectLocation(
+                    { projectStore: project.project_store, projectId: related.cloud_project_id },
+                    related.id
+                  )
+                  if (target) setLocation(target)
+                },
                 onClose: () => setIssue(null),
               }}
             />

@@ -203,6 +203,51 @@ async fn direct_parent_reads_preserve_child_binding_and_reject_other_targets_and
         .unwrap();
     let stale = call(&runtime, &context, "get_board_item", args).await;
     assert_eq!(stale["isError"], true, "{stale}");
+
+    let other = runtime
+        .stand_in_store()
+        .create_project(serde_json::from_value(json!({"name":"Another board"})).unwrap())
+        .unwrap();
+    let external = runtime
+        .create_task(
+            &other.id,
+            serde_json::from_value(json!({"title":"Private requirements"})).unwrap(),
+        )
+        .await
+        .unwrap();
+    let item = runtime.get_task(&project.id, child).await.unwrap();
+    let mut manager = context.clone();
+    let grant = manager.grant.as_mut().unwrap();
+    grant.role = Some(SpaceContextRole::Manager);
+    grant.categories = HashSet::from([BoardToolCategory::Management]);
+    let denied = call(
+        &runtime,
+        &manager,
+        "update_board_item",
+        json!({"item_id":child,"item":{"version":item.version,"parent_id":external.id}}),
+    )
+    .await;
+    assert_eq!(denied["isError"], true, "{denied}");
+    runtime
+        .update_task(
+            &project.id,
+            child,
+            TaskUpdate {
+                version: item.version,
+                parent_id: Some(Some(external.id.clone())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let denied = call(
+        &runtime,
+        &context,
+        "get_board_item",
+        json!({"item_id":external.id}),
+    )
+    .await;
+    assert_eq!(denied["isError"], true, "{denied}");
 }
 
 #[tokio::test]

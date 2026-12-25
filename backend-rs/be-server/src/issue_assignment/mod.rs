@@ -13,6 +13,7 @@ mod events;
 pub(crate) use completion::board;
 mod content;
 mod external;
+pub(crate) mod hierarchy;
 pub(crate) mod inbox;
 mod initial;
 mod journal;
@@ -158,7 +159,7 @@ pub(crate) async fn write_board_item(
             http,
             item_id,
             wegent_identity::flexible_auth::FlexibleUser(user),
-            false,
+            patch::Caller::Board,
             body,
         )
         .await

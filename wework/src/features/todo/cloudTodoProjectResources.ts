@@ -5,7 +5,12 @@ import type { CloudLoopItem, CloudLoopItemAttachment } from '@/api/deliveries'
 import type { createCloudTodoWorkspaceState } from './cloudTodoWorkspaceState'
 import type { CloudTodoWorkspaceObservation } from './cloudTodoWorkspaceObservation'
 import { locateBoardItems } from './cloudTodoLocalBoard'
-import { projectSpaceKey, projectSpaceRef, sameProjectSpace } from './projectSpaceSelection'
+import {
+  isDefaultWorkItemProject,
+  projectSpaceKey,
+  projectSpaceRef,
+  sameProjectSpace,
+} from './projectSpaceSelection'
 type Observation = CloudTodoWorkspaceObservation
 export function createCloudTodoProjectResources(
   state: ReturnType<typeof createCloudTodoWorkspaceState>
@@ -173,10 +178,17 @@ export function createCloudTodoProjectResources(
       input.cloudApi,
       input.detailLoadError,
     ])
+    // Local board rows have the body, but only a detail read resolves other projects.
+    const needsRelations =
+      project?.location === 'local' &&
+      project.task_provider === 'local' &&
+      !isDefaultWorkItemProject(project) &&
+      selected?.related_issues === undefined
     if (
       !valid ||
       !selected ||
-      selected.detail_loaded !== false ||
+      selected.can_view_detail === false ||
+      (selected.detail_loaded !== false && !needsRelations) ||
       !project ||
       (project.location === 'cloud' ? !input.cloudApi : !input.itemApi)
     )
@@ -187,13 +199,14 @@ export function createCloudTodoProjectResources(
             if (!item) throw new Error('云端协作数据加载失败')
             return item as CloudLoopItem
           })
-        : input.itemApi!.getLoopItem(selected.id)
+        : input.itemApi!.getLoopItem(selected.id, project.id)
     void request
       .then(item => {
-        if (!valid()) return
+        if (!valid() || item.id !== selected.id || item.cloud_project_id !== project.id) return
+        if (selected.detail_loaded !== false && item.related_issues === undefined) return
         const located = { ...item, project_store: selected.project_store }
-        state.setSelectedItem(previous => (previous?.id === selected.id ? located : previous))
-        if (project.location === 'local')
+        state.setSelectedItem(previous => (previous === selected ? located : previous))
+        if (project.location === 'local' && !needsRelations)
           state.setItems(previous =>
             previous.map(candidate => (candidate.id === selected.id ? located : candidate))
           )

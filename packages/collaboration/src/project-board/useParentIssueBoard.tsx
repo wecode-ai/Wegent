@@ -60,10 +60,7 @@ export function useParentIssueBoard<T extends ParentBoardItem>({
           items,
           columns,
           currentParentId,
-          getColumnItems: (column, parentId) => {
-            const parent = items.find(
-              item => item.id === parentId && item.can_view_detail !== false
-            )
+          getColumnItems: (column, parentId, parent) => {
             const query = state.query.trim().toLocaleLowerCase()
             const parentMatches = query && parent?.title.toLocaleLowerCase().includes(query)
             return getColumnItems(column, parentMatches ? { ...state, query: '' } : state, parentId)

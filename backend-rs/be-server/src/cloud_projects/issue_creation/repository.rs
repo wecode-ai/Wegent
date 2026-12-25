@@ -74,31 +74,6 @@ pub(super) async fn lock_project(
     .await
 }
 
-#[derive(FromMysqlRow)]
-pub(super) struct Parent {
-    #[mysql(rename = "loop_items_cloud_project_id")]
-    pub(super) project_id: String,
-    #[mysql(rename = "loop_items_metadata")]
-    pub(super) metadata: Option<Json<Value>>,
-    #[mysql(rename = "loop_items_deleted_at")]
-    pub(super) deleted_at: Option<NaiveDateTime>,
-}
-
-pub(super) async fn parent(
-    tx: &mut impl MysqlTransaction,
-    id: &str,
-) -> MysqlResult<Option<Parent>> {
-    tx.fetch_optional(
-        format!(
-            "SELECT cloud_project_id AS loop_items_cloud_project_id, metadata AS loop_items_metadata, deleted_at AS loop_items_deleted_at FROM loop_items WHERE loop_items.id = {} \
-             AND loop_items.resource_type IN ('task')",
-            literal(id)
-        ),
-        (),
-    )
-    .await
-}
-
 pub(super) async fn existing_issue(
     tx: &mut impl MysqlTransaction,
     project_id: i64,

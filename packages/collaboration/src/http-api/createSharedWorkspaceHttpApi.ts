@@ -76,6 +76,7 @@ export interface SharedWorkspaceHttpApi {
   issues: Required<
     Pick<
       SharedWorkspaceApi["issues"],
+      | "list"
       | "submitRound"
       | "decideRound"
       | "listAssistantParticipations"
@@ -660,6 +661,19 @@ export function createSharedWorkspaceHttpApi(
       },
     },
     issues: {
+      async list(projectId, filters) {
+        const query = new URLSearchParams()
+        if (filters?.assigneeType) query.set('assignee_type', filters.assigneeType)
+        if (filters?.assigneeId != null) query.set('assignee_id', String(filters.assigneeId))
+        if (filters?.executionState) query.set('execution_state', filters.executionState)
+        if (filters?.hierarchy) query.set('hierarchy', 'true')
+        const suffix = query.size ? `?${query}` : ''
+        const path = `/v1/cloud-projects/${encoded(projectId)}/loop-items${suffix}`
+        const response = await transport.get<{ items: CollaborationIssue[] }>(
+          path, ...(filters?.signal ? [{ signal: filters.signal }] as const : [])
+        )
+        return response.items
+      },
       async submitRound(projectId, input) {
         await transport.post(`/v1/cloud-projects/${encoded(projectId)}/executions/batch`, input);
       },

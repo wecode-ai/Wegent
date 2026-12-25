@@ -43,9 +43,7 @@ use wegent_project_coordination::{
         item_response::{
             LoopItemResponse, ProjectFacts, isoformat, response_values_many_with_role,
         },
-        loop_repository::{
-            CommentRow, TaskItemFullRow, assignment_comments_query, is_related_item_on,
-        },
+        loop_repository::{CommentRow, TaskItemFullRow, assignment_comments_query},
     },
     project_issues::{
         ISSUE_NUMBER_LIMIT, issue_status_event, reserve_issue_numbers, update_change_request_source,
@@ -89,6 +87,7 @@ async fn create_once(
     transaction_outcome::run(
         &state.mysql,
         async |tx| {
+            let scoped = matches!(principal, Creator::Deferred(DeferredFlexibleUser::Task(_) | DeferredFlexibleUser::ApiKey { .. }));
             let user = match principal {
                 Creator::User(user) => user,
                 Creator::Deferred(principal) => {
@@ -155,6 +154,9 @@ async fn create_once(
                 } else {
                     "open"
                 };
+                if scoped {
+                    crate::issue_assignment::hierarchy::require_scope(&mut &mut *tx, &project_id.to_string(), input.parent_id.as_deref()).await?;
+                }
                 let result = write_issue(
                     state,
                     tx,
@@ -238,40 +240,13 @@ async fn write_issue(
     batch_schema: Option<&LoopNodeSchema>,
 ) -> brz_mysql::MysqlResult<Result<(Saved, Option<automation::Selection>), FastApiError>> {
     let parent_security = if let Some(parent_id) = input.parent_id.as_deref() {
-        let Some(parent) = (if batch_schema.is_some() {
-            batch::parent(tx, parent_id).await?
-        } else {
-            repository::parent(tx, parent_id).await?
-        }) else {
-            return Ok(Err(invalid("Parent TODO not found")));
-        };
-        if is_deleted(parent.deleted_at) {
-            return Ok(Err(invalid("Parent TODO not found")));
-        }
-        if parent.project_id != project_id.to_string() {
-            return Ok(Err(invalid("Parent TODO must belong to the same project")));
-        }
-        let Some(priority) = (if batch_schema.is_some() {
-            batch::access(tx, state, project_id, user.id)
-                .await?
-                .map(|r| r.priority)
-        } else {
-            project_priority_on(&mut &mut *tx, project_id, user.id).await?
-        }) else {
-            return Ok(Err(cloud_project_not_found()));
-        };
-        let security = parent
-            .metadata
-            .as_ref()
-            .and_then(|value| value.0["security_level"].as_str())
-            .filter(|value| matches!(*value, "open" | "related"))
-            .unwrap_or(default_security);
-        if security == "related"
-            && !role_at_least(priority, "Maintainer")
-            && !is_related_item_on(&mut &mut *tx, parent_id, user.id).await?
-        {
-            return Ok(Err(HttpError::todo_not_found().into()));
-        }
+        let security =
+            match crate::issue_assignment::hierarchy::require_parent(tx, user.id, parent_id, None)
+                .await
+            {
+                Ok(security) => security,
+                Err(error) => return Ok(Err(error)),
+            };
         if security == "related" {
             "related"
         } else {

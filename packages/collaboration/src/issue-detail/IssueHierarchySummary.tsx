@@ -1,31 +1,29 @@
+import type { issueHierarchy } from './issueHierarchy'
 import { ChevronDown, ChevronRight, GitBranch, Plus } from 'lucide-react'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import { Button as ControlButton } from '../markdown/Button'
 import type { CollaborationIssue } from '../types'
 
 export function IssueHierarchySummary({
-  item,
-  allItems,
+  parentItem: parent,
+  childItems: children,
+  childProgress,
   onOpen,
   onAddChild,
+  linkChild,
+  unlinkChild,
   translate: t,
-}: {
-  item: CollaborationIssue
-  allItems: readonly CollaborationIssue[]
+}: ReturnType<typeof issueHierarchy> & {
   onOpen(item: CollaborationIssue): void
   onAddChild?: () => void
+  linkChild?: ReactNode
+  unlinkChild?: (child: CollaborationIssue) => ReactNode
   translate: CollaborationTranslate
 }) {
   const [expanded, setExpanded] = useState(true)
-  const related = allItems.filter(
-    candidate =>
-      candidate.can_view_detail !== false && candidate.cloud_project_id === item.cloud_project_id
-  )
-  const parent = related.find(candidate => candidate.id === item.parent_id)
-  const children = related.filter(candidate => candidate.parent_id === item.id)
-  const completed = children.filter(child => child.status === 'completed').length
-  if (!parent && children.length === 0 && !onAddChild) return null
+  const completed = childProgress.done
+  if (!parent && children.length === 0 && !onAddChild && !linkChild) return null
   return (
     <section data-testid="issue-hierarchy-summary" className="mb-4 mt-6 space-y-2">
       {parent ? (
@@ -34,18 +32,20 @@ export function IssueHierarchySummary({
           type="button"
           data-testid="issue-parent-link"
           onClick={() => onOpen(parent)}
-          aria-label={parent.title}
+          aria-label={[parent.project_name, parent.title].filter(Boolean).join(' · ')}
           className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg px-1 py-1 text-left text-xs text-text-secondary hover:bg-muted max-md:min-h-11"
         >
           <GitBranch className="h-3.5 w-3.5 shrink-0" />
           <span className="shrink-0">{t('todo.parent_board_parent')}</span>
-          <span className="min-w-0 truncate">{parent.title}</span>
+          <span className="min-w-0 truncate">
+            {[parent.project_name, parent.title].filter(Boolean).join(' · ')}
+          </span>
           {parent.sequence_number > 0 ? (
             <span className="shrink-0 text-text-muted">#{parent.sequence_number}</span>
           ) : null}
         </ControlButton>
       ) : null}
-      {children.length || onAddChild ? (
+      {children.length || onAddChild || linkChild ? (
         <div>
           <div className="task-detail-workspace-section-head">
             {children.length > 0 ? (
@@ -94,6 +94,7 @@ export function IssueHierarchySummary({
                 </ControlButton>
               </div>
             ) : null}
+            {linkChild}
           </div>
           {expanded ? (
             <div
@@ -101,28 +102,35 @@ export function IssueHierarchySummary({
               className="max-h-56 overflow-y-auto overscroll-y-contain"
             >
               {children.map(child => (
-                <ControlButton
-                  variant="outline"
-                  size="sm"
-                  key={child.id}
-                  type="button"
-                  data-testid={`issue-hierarchy-child-${child.id}`}
-                  onClick={() => onOpen(child)}
-                  aria-label={child.title}
-                  className="flex min-h-9 w-full items-center gap-2 border-t border-border py-2 text-left text-sm hover:text-focus max-md:min-h-11"
-                >
-                  <span
-                    className={`h-2 w-2 shrink-0 rounded-full ${child.status === 'completed' ? 'bg-green-600' : child.status === 'in_progress' ? 'bg-text-primary' : 'bg-text-muted/40'}`}
-                  />
-                  <span className="min-w-0 flex-1 truncate">{child.title}</span>
-                  <span className="max-w-24 truncate text-xs text-text-muted">
-                    {child.assignee_agent_name ?? child.assignee_team_name ?? child.assignee_name}
-                  </span>
-                  <span className="shrink-0 text-xs text-text-muted">
-                    {t(`todo.status_${child.status}`, child.status)}
-                  </span>
-                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-text-muted" />
-                </ControlButton>
+                <div key={child.id} className="flex min-w-0 items-center">
+                  <ControlButton
+                    variant="outline"
+                    size="sm"
+                    type="button"
+                    data-testid={`issue-hierarchy-child-${child.id}`}
+                    onClick={() => onOpen(child)}
+                    aria-label={[child.project_name, child.title].filter(Boolean).join(' · ')}
+                    className="flex min-h-9 min-w-0 flex-1 items-center gap-2 border-t border-border py-2 text-left text-sm hover:text-focus max-md:min-h-11"
+                  >
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${child.status === 'completed' ? 'bg-green-600' : child.status === 'in_progress' ? 'bg-text-primary' : 'bg-text-muted/40'}`}
+                    />
+                    <span className="min-w-0 flex-1 truncate">
+                      {[child.project_name, child.title].filter(Boolean).join(' · ')}
+                    </span>
+                    {child.project_name && (
+                      <span className="shrink-0 text-xs text-text-muted">{child.id}</span>
+                    )}
+                    <span className="max-w-24 truncate text-xs text-text-muted">
+                      {child.assignee_agent_name ?? child.assignee_team_name ?? child.assignee_name}
+                    </span>
+                    <span className="shrink-0 text-xs text-text-muted">
+                      {t(`todo.status_${child.status}`, child.status)}
+                    </span>
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-text-muted" />
+                  </ControlButton>
+                  {unlinkChild?.(child)}
+                </div>
               ))}
             </div>
           ) : null}

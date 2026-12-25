@@ -139,6 +139,8 @@ export interface IssueCoordination {
 }
 
 export interface CollaborationIssue {
+  related_issues?: CollaborationIssue[];
+  project_name?: string;
   detail_loaded?: boolean;
   coordination?: IssueCoordination | null;
   resource_participants?: Array<{

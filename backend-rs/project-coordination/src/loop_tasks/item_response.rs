@@ -115,7 +115,7 @@ pub struct LoopItemDetailResponse {
     #[serde(flatten)]
     pub item: LoopItemResponse,
     pub edit_context: Option<Value>,
-    pub related_issues: Vec<LoopItemResponse>,
+    pub related_issues: Vec<RelatedIssue>,
 }
 
 /// `LoopItemPermissions` (`app.schemas.delivery`).
@@ -197,38 +197,9 @@ struct SingleItem<'a> {
     execution: Option<&'a ExecutionFullRow>,
 }
 
-/// `LoopItemService.detail_values`: the `response_values` body plus the
-/// related issues the caller can see. `role` is the access the detail guard
-/// already resolved; the projection reuses it instead of reading access again
-/// (the source passes the same `CloudProjectAccess` into `response_values`).
-pub async fn detail_values(
-    state: &LoopItemReads<'_>,
-    item: TaskItemFullRow,
-    current_user: &UserRow,
-    project: &ProjectFacts<'_>,
-    role: &str,
-) -> Result<LoopItemDetailResponse, HttpError> {
-    // Resolve the main issue and its relatives in a single read context.
-    let mut items = LoopItemRepository::new(state.mysql)
-        .related_task_items(&item)
-        .await
-        .map_err(HttpError::internal)?;
-    items.insert(0, item);
-    let mut responses = response_values_many_with_role(state, &items, current_user, project, role)
-        .await?
-        .into_iter();
-    let base = responses.next().ok_or_else(HttpError::internal_detail)?;
-    let related_issues = if base.can_view_detail {
-        responses.filter(|issue| issue.can_view_detail).collect()
-    } else {
-        Vec::new()
-    };
-    Ok(LoopItemDetailResponse {
-        item: base,
-        edit_context: None,
-        related_issues,
-    })
-}
+#[path = "issue_hierarchy.rs"]
+mod hierarchy;
+pub use hierarchy::{IssueSummary, RelatedIssue, detail_values};
 
 /// `_human_binding_items`' metadata guard
 /// (`app/services/collaboration_human_assignments.py:82-89`): a stored

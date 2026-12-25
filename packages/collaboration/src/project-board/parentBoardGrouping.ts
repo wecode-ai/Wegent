@@ -18,6 +18,34 @@ export interface ProjectBoardParentRow<T> {
   running: number
 }
 
+export function isBoardRoot(
+  parentId: string | null,
+  hierarchy?: ReadonlyMap<string, unknown>
+) {
+  return parentId === null || (hierarchy !== undefined && !hierarchy.has(parentId))
+}
+
+/**
+ * Preserve actual sibling groups for row drops and show children of foreign parents at the root.
+ * A paged source omits the hierarchy because a missing parent may be on another page.
+ */
+export function indexBoardLayers<T extends Pick<ParentBoardItem, 'parent_id'>>(
+  items: readonly T[],
+  hierarchy?: ReadonlyMap<string, unknown>
+) {
+  const layers = new Map<string | null, T[]>()
+  const add = (key: string | null, item: T) => {
+    const layer = layers.get(key)
+    if (layer) layer.push(item)
+    else layers.set(key, [item])
+  }
+  for (const item of items) {
+    add(item.parent_id, item)
+    if (item.parent_id !== null && isBoardRoot(item.parent_id, hierarchy)) add(null, item)
+  }
+  return layers
+}
+
 /** Group direct children without deriving progress from repeated tag projections. */
 export function projectBoardParentRows<T extends ParentBoardItem>({
   items,
@@ -28,28 +56,21 @@ export function projectBoardParentRows<T extends ParentBoardItem>({
   items: readonly T[]
   currentParentId: string | null
   columns: readonly ProjectBoardColumn[]
-  getColumnItems(column: ProjectBoardColumn, parentId: string | null): readonly T[]
+  getColumnItems(column: ProjectBoardColumn, parentId: string | null, parent?: T): readonly T[]
 }): ProjectBoardParentRow<T>[] {
   const visible = items.filter(item => item.can_view_detail !== false)
   const byId = new Map(visible.map(item => [item.id, item]))
-  const children = new Map<string | null, T[]>()
-  for (const item of visible) {
-    const siblings = children.get(item.parent_id) ?? []
-    siblings.push(item)
-    children.set(item.parent_id, siblings)
-  }
-  const layer = visible.filter(
-    item =>
-      item.parent_id === currentParentId ||
-      (currentParentId === null && item.parent_id !== null && !byId.has(item.parent_id))
-  )
+  const children = indexBoardLayers(visible, byId)
+  const layer = children.get(currentParentId) ?? []
   const result: ProjectBoardParentRow<T>[] = []
   const standalone = new Map<string | null, Set<string>>()
   const project = (parentId: string | null, allowed: Set<string>) =>
     new Map(
       columns.map(column => [
         column.key,
-        getColumnItems(column, parentId).filter(item => allowed.has(item.id)),
+        getColumnItems(column, parentId, parentId ? byId.get(parentId) : undefined).filter(item =>
+          allowed.has(item.id)
+        ),
       ])
     )
   for (const parent of layer) {

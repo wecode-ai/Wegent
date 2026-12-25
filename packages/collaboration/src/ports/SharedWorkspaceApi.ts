@@ -108,6 +108,8 @@ export interface WorkspaceMessageImportInput {
 }
 
 export interface WorkspaceIssueListFilters {
+  hierarchy?: boolean;
+  signal?: AbortSignal;
   assigneeType?: "user" | "agent" | "team";
   assigneeId?: string | number;
   executionState?: string;
@@ -558,6 +560,7 @@ export interface SharedWorkspaceProjectsApi {
   /** Identifies local project reads even when the list is empty or unavailable. */
   location?: "local" | "cloud";
   list(workspaceId?: string): Promise<CollaborationProject[]>;
+  listForIssueHierarchy?(): Promise<CollaborationProject[]>;
   get(projectId: string, signal?: AbortSignal): Promise<CollaborationProject>;
   create(input: WorkspaceProjectCreateInput): Promise<CollaborationProject>;
   update(

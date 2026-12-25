@@ -4,6 +4,7 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { hasTooManyTags } from "../tagging";
+import { indexBoardLayers, isBoardRoot } from './parentBoardGrouping'
 import { matchesBoardView, type SavedBoardView } from "./projectBoardViews";
 
 import {
@@ -28,6 +29,7 @@ export interface StandardCloudBoardItem {
   human_requests?: readonly import("../issueParticipation").IssueHumanRequest[];
   id: string;
   parent_id: string | null;
+  can_view_detail?: boolean
   cloud_project_id?: string | number;
   assignee_user_id?: number | null;
   assignee_name?: string | null;
@@ -268,7 +270,7 @@ export interface StandardCloudBoardFilterInput<
   column: ProjectBoardColumn;
   currentParentId: string | null;
   extensions: StandardCloudBoardHostExtensions<T>;
-  items: T[];
+  layers: ReadonlyMap<string | null, readonly T[]>
   state: Pick<
     ProjectBoardStatePort,
     "groupBy" | "groupFilter" | "query" | "getColumnSort"
@@ -308,15 +310,14 @@ export function filterStandardCloudBoardItems<
   column,
   currentParentId,
   extensions,
-  items,
+  layers,
   state,
 }: StandardCloudBoardFilterInput<T>): T[] {
   const query = state.query.trim().toLocaleLowerCase();
   const sortBy = state.getColumnSort(column.key);
-  return items
+  return (layers.get(currentParentId) ?? [])
     .filter(
       (item) =>
-        item.parent_id === currentParentId &&
         matchesStandardCloudBoardColumn(
           item,
           column,
@@ -332,17 +333,16 @@ export function filterStandardCloudBoardItems<
 
 export function buildStandardCloudBoardBreadcrumb<
   T extends StandardCloudBoardItem,
->(items: T[], currentParentId: string | null): T[] {
-  const byId = new Map(items.map((item) => [item.id, item]));
+>(byId: ReadonlyMap<string, T>, currentParentId: string | null): T[] {
   const path: T[] = [];
   const visited = new Set<string>();
   let current = currentParentId ? byId.get(currentParentId) : undefined;
   while (current && !visited.has(current.id)) {
-    path.unshift(current);
+    path.push(current)
     visited.add(current.id);
     current = current.parent_id ? byId.get(current.parent_id) : undefined;
   }
-  return path;
+  return path.reverse()
 }
 
 export interface StandardCloudBoardDrop {
@@ -364,6 +364,7 @@ export function resolveStandardCloudBoardDrop<
   items,
   sourceColumnKey,
   targetParentId,
+  projectHierarchy,
 }: {
   activeItemId: string;
   beforeItemId: string | null;
@@ -374,6 +375,7 @@ export function resolveStandardCloudBoardDrop<
   items: T[];
   sourceColumnKey: string;
   targetParentId?: string | null;
+  projectHierarchy?: ReadonlyMap<string, T>
 }): StandardCloudBoardDrop | null {
   const sourceColumn = columns.find((column) => column.key === sourceColumnKey);
   const column = columns.find((column) => column.key === columnDropKey);
@@ -394,11 +396,22 @@ export function resolveStandardCloudBoardDrop<
   if (
     beforeItemId &&
     (!target ||
-      target.parent_id !== item.parent_id ||
       target.cloud_project_id !== item.cloud_project_id ||
       !matchesStandardCloudBoardColumn(target, column, groupBy, extensions))
   )
     return null;
+  if (target && target.parent_id !== item.parent_id) {
+    // A flat root can mix sibling groups. A field change still applies, but
+    // the other group's card cannot serve as a persisted position anchor.
+    if (
+      targetParentId !== undefined ||
+      sourceColumn.key === column.key ||
+      !isBoardRoot(item.parent_id, projectHierarchy) ||
+      !isBoardRoot(target.parent_id, projectHierarchy)
+    )
+      return null
+    beforeItemId = null
+  }
   return {
     beforeItemId: beforeItemId === activeItemId ? null : beforeItemId,
     column,
@@ -420,6 +433,8 @@ export interface StandardCloudBoardControllerOptions<
   extensions: StandardCloudBoardHostExtensions<T>;
   items: T[];
   hierarchyItems?: T[];
+  /** Only a complete snapshot can distinguish a foreign parent from an unloaded page. */
+  hierarchyComplete?: boolean
   onCurrentParentIdChange?(parentId: string | null): void;
   tagLimitError: string;
   onMove(
@@ -754,6 +769,7 @@ export function useStandardCloudBoardController<
   extensions,
   items,
   hierarchyItems = items,
+  hierarchyComplete = false,
   onCurrentParentIdChange,
   onMove,
   supportsOrder = true,
@@ -800,12 +816,23 @@ export function useStandardCloudBoardController<
     () => createColumns(boardState.groupBy),
     [boardState.groupBy, createColumns],
   );
-  const currentParent =
-    hierarchyItems.find((item) => item.id === currentParentId) ?? null;
+  const byId = useMemo(() => {
+    const index = new Map<string, T>()
+    for (const item of hierarchyItems) {
+      if (item.can_view_detail !== false) index.set(item.id, item)
+    }
+    return index
+  }, [hierarchyItems])
+  const projectHierarchy = hierarchyComplete ? byId : undefined
+  const isRootItem = useCallback(
+    (item: T) => isBoardRoot(item.parent_id, projectHierarchy),
+    [projectHierarchy]
+  )
+  const currentParent = currentParentId ? (byId.get(currentParentId) ?? null) : null
   const breadcrumb = useMemo(
-    () => buildStandardCloudBoardBreadcrumb(hierarchyItems, currentParentId),
-    [currentParentId, hierarchyItems],
-  );
+    () => buildStandardCloudBoardBreadcrumb(byId, currentParentId),
+    [currentParentId, byId]
+  )
 
   const moveItem = useCallback(
     (
@@ -896,6 +923,7 @@ export function useStandardCloudBoardController<
         items,
         sourceColumnKey,
         targetParentId,
+        projectHierarchy,
       });
       if (drop)
         moveItem(
@@ -905,7 +933,7 @@ export function useStandardCloudBoardController<
           drop.sourceColumn,
         );
     },
-    [boardState.groupBy, columns, extensions, items, moveItem],
+    [boardState.groupBy, columns, extensions, items, moveItem, projectHierarchy],
   );
 
   const visibleItems = useMemo(
@@ -918,6 +946,10 @@ export function useStandardCloudBoardController<
       ),
     [items, view, tagFilter, currentUserId],
   );
+  const layers = useMemo(
+    () => indexBoardLayers(visibleItems, projectHierarchy),
+    [visibleItems, projectHierarchy]
+  )
   const getColumnItems = useCallback(
     (
       column: ProjectBoardColumn,
@@ -926,12 +958,12 @@ export function useStandardCloudBoardController<
     ) =>
       filterStandardCloudBoardItems({
         column,
-        currentParentId: parentId,
         extensions,
-        items: visibleItems,
+        currentParentId: parentId,
+        layers,
         state,
       }),
-    [currentParentId, extensions, visibleItems],
+    [currentParentId, extensions, layers],
   );
 
   return {
@@ -947,7 +979,8 @@ export function useStandardCloudBoardController<
     columns,
     currentParent,
     currentParentId,
-    filteredItems: visibleItems,
+    isRootItem,
+    layerCount: layers.get(currentParentId)?.length ?? 0,
     getColumnItems,
     moveItem,
     moveDroppedItem,

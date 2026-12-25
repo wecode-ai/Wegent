@@ -198,7 +198,7 @@ impl Board<'_> {
         let Some(schema) = schema else {
             return Ok(current);
         };
-        let item = repository::item_on(&mut &mut *tx, id, true)
+        let mut item = repository::item_on(&mut &mut *tx, id, true)
             .await
             .map_err(assignment_write_error)?
             .ok_or_else(HttpError::todo_not_found)?;
@@ -223,9 +223,13 @@ impl Board<'_> {
             return self.read(tx, id).await;
         }
         let request = transition_request.ok_or_else(FastApiError::internal)?;
+        let (fields, changed) =
+            apply_transition_fields(tx, &mut item, self.actor, &access, &request, Some(schema))
+                .await?;
         let previous = item.entity.status.as_deref().unwrap_or_default();
         if let Some((schema, pending)) =
-            transition(tx, &item, self.actor, &access, &request).await?
+            transition_with_fields(tx, &item, self.actor, &access, &request, fields, changed)
+                .await?
         {
             let updated = repository::refresh_on(&mut &mut *tx, id)
                 .await
@@ -292,7 +296,7 @@ impl Board<'_> {
         let request = Request::parse_patch(&body)?.ok_or_else(FastApiError::internal)?;
         let previous = item.entity.status.as_deref().unwrap_or_default();
         if let Some((schema, pending)) =
-            transition(tx, &item, self.actor, &access, &request).await?
+            transition_with_fields(tx, &item, self.actor, &access, &request, vec![], false).await?
         {
             let updated = repository::refresh_on(&mut &mut *tx, id)
                 .await

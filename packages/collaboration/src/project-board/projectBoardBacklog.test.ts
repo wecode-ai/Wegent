@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest'
+import { indexBoardLayers } from './parentBoardGrouping'
 import type { CollaborationIssue } from '../types'
 import { createCollaborationTranslator } from '../i18n'
 import {
@@ -127,11 +128,11 @@ describe('Backlog projection', () => {
         column: columns[0],
         currentParentId: null,
         extensions: { getSearchText: issue => issue.id },
-        items: [
+        layers: indexBoardLayers([
           item,
           { ...item, id: 'two', tags: ['design'] },
           { ...item, id: 'child', parent_id: 'one' },
-        ],
+        ]),
         state: {
           groupBy: 'status',
           groupFilter: 'backlog',

@@ -12,6 +12,7 @@ use wegent_project_coordination::loop_tasks::{
         ACTIVE_ASSIGNED_ISSUES_SQL, PARTICIPATING_ISSUES_SQL, collaborator_exists,
         invited_issue_ids_on,
     },
+    item_access::{NativeIssueProject, native_issue_projects_on},
     loop_repository::related_item_predicate_sql,
 };
 use wegent_project_coordination::project_chat_message::{
@@ -419,48 +420,9 @@ async fn read_issues(
     ).await
 }
 
-#[derive(FromMysqlRow)]
-struct Project {
-    id: String,
-    priority: i64,
-    default_security: Option<String>,
-}
-
-async fn read_projects(
-    tx: &mut impl MysqlExecutor,
-    user: i32,
-    ids: &BTreeSet<String>,
-) -> MysqlResult<BTreeMap<String, Project>> {
-    if ids.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    // Resolve current direct, inherited and public roles using the same CP
-    // permission query as the project list, in a single bounded batch.
-    let numeric = ids
-        .iter()
-        .filter_map(|id| id.parse::<i64>().ok())
-        .collect::<Vec<_>>();
-    if numeric.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let visible =
-        crate::cloud_projects::collaboration_access::access_sql_for_project_ids(user, &numeric);
-    let rows: Vec<Project> = tx.fetch_all(
-        format!("SELECT loop_items_id AS id, anon_1_priority AS priority,
-            CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(loop_items_metadata,'$.default_issue_security')),'null')
-                AS CHAR CHARACTER SET utf8mb4) AS default_security
-            FROM ({visible}) AS visible WHERE loop_items_id IN ({})
-            AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(loop_items_metadata,'$.task_provider')),'local') NOT IN ('github','gitlab','dingtalk_aitable')
-            AND (loop_items_deleted_at IS NULL OR loop_items_deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))",
-            placeholders(ids.len())),
-        args(ids.iter()),
-    ).await?;
-    Ok(rows.into_iter().map(|row| (row.id.clone(), row)).collect())
-}
-
 fn can_read(
     issue: &Issue,
-    projects: &BTreeMap<String, Project>,
+    projects: &BTreeMap<String, NativeIssueProject>,
     invited: &BTreeSet<String>,
 ) -> bool {
     match &issue.project_id {
@@ -468,11 +430,7 @@ fn can_read(
         Some(id) => {
             invited.contains(&issue.id)
                 || projects.get(id).is_some_and(|project| {
-                    let security = match issue.security_level.as_deref() {
-                        Some("open" | "related") => issue.security_level.as_deref(),
-                        _ => project.default_security.as_deref(),
-                    };
-                    project.priority <= 1 || security != Some("related") || issue.related
+                    project.can_read(issue.security_level.as_deref(), issue.related)
                 })
         }
     }
@@ -687,7 +645,7 @@ pub(super) async fn query_with_messages_on(
         .map(|source| source.id.clone())
         .chain(issues.iter().filter_map(|issue| issue.project_id.clone()))
         .collect();
-    let projects = read_projects(tx, user, &project_ids).await?;
+    let projects = native_issue_projects_on(tx, user, &project_ids).await?;
     let invited_ids = issues
         .iter()
         .filter(|issue| issue.project_id.is_some())

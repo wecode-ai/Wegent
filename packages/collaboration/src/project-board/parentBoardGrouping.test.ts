@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { projectBoardParentRows, type ParentBoardItem } from './parentBoardGrouping'
+import { indexBoardLayers, projectBoardParentRows, type ParentBoardItem } from './parentBoardGrouping'
 import { matchesStandardCloudBoardColumn } from './useStandardCloudBoardController'
 import type { ProjectBoardColumn } from './ProjectBoardBody'
 
@@ -53,6 +53,16 @@ function group(source = items, currentParentId: string | null = null, query = ''
 }
 
 describe('parent board grouping', () => {
+  it('projects foreign children only on complete boards while retaining their actual siblings', () => {
+    const foreignChild = item('foreign-child', 'other-project-parent', ['develop'])
+    const filtered = [items[1], foreignChild]
+    const layers = indexBoardLayers(filtered, new Map(items.map(issue => [issue.id, issue])))
+    expect(layers.get(null)).toEqual([foreignChild])
+    expect(layers.get('other-project-parent')).toEqual([foreignChild])
+    expect(layers.get('parent')).toEqual([items[1]])
+    expect(indexBoardLayers(filtered).get(null)).toBeUndefined()
+    expect(foreignChild.parent_id).toBe('other-project-parent')
+  })
   it('shows parallel direct children once in progress counts despite multi-tag copies', () => {
     const rows = group()
     expect(rows).toHaveLength(2)

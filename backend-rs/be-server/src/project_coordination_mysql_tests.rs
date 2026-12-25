@@ -562,3 +562,152 @@ async fn exact_project_agent_reads_retain_team_grants_and_legacy_identity_priori
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; explicitly run by backend Rust CI"]
+async fn cross_project_parents_require_independent_access_and_an_acyclic_path() {
+    use crate::issue_assignment::hierarchy::{require_parent, require_scope};
+    #[allow(dead_code)]
+    #[path = "../tests/support/assignments_fixture.rs"]
+    mod data;
+
+    with_schema(2, |mysql| async move {
+        data::seed(&mysql).await;
+        mysql.execute(
+            "INSERT INTO loop_items(id,resource_type,cloud_project_id,parent_id,description,metadata,status,created_at,updated_at)
+             VALUES ('1002','project',NULL,NULL,'',JSON_OBJECT('default_issue_security','related'),'active',NOW(),NOW()),
+                    ('other','task','1002',NULL,'',JSON_OBJECT(),'pending',NOW(),NOW()),
+                    ('child','task','1001','other','',JSON_OBJECT(),'pending',NOW(),NOW()),
+                    ('leaf','task','1002','child','',JSON_OBJECT('security_level','open'),'pending',NOW(),NOW())", (),
+        ).await.unwrap();
+        mysql.execute(
+            "INSERT INTO resource_members(id,resource_type,resource_id,entity_type,entity_id,user_id,role,status)
+             VALUES (4,'CloudProject',1002,'workspace','101',7,'Owner','approved'),
+                    (5,'CloudProject',1002,'user','8',7,'Developer','approved')", (),
+        ).await.unwrap();
+        mysql.with_transaction(async |tx| {
+            assert_eq!(require_parent(tx, 7, "other", None).await.unwrap(), "related");
+            let hidden = require_parent(tx, 8, "other", Some("issue-1")).await.unwrap_err();
+            assert_eq!(hidden.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let missing = require_parent(tx, 8, "missing", Some("issue-1")).await.unwrap_err();
+            assert_eq!(hidden.body_json(), missing.body_json());
+            assert_eq!(require_parent(tx, 8, "leaf", Some("issue-1")).await.unwrap(), "open");
+            assert_eq!(require_parent(tx, 7, "leaf", Some("other")).await.unwrap_err().status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(require_scope(&mut &mut *tx, "1001", Some("leaf")).await.is_err());
+            assert!(require_scope(&mut &mut *tx, "1002", Some("leaf")).await.is_ok());
+            Ok(())
+        }).await.unwrap();
+
+        mysql.execute(include_str!("../tests/fixtures/issue_executions.sql"), ()).await.unwrap();
+        Box::pin(verify_parent_update(&mysql)).await;
+        let children = hierarchy_detail(&mysql, 8, true).await;
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0]["id"], "leaf");
+        assert_eq!(children[0]["parent_id"], "child");
+        assert_eq!(children[0]["cloud_project_id"], "1002");
+        assert_eq!(children[0]["can_edit"], true);
+        assert!(!children[0].as_object().unwrap().contains_key("description"));
+        assert_eq!(hierarchy_detail(&mysql, 7, true).await.len(), 2);
+        assert!(hierarchy_detail(&mysql, 7, false).await.is_empty());
+        mysql.execute("UPDATE resource_members SET status='rejected' WHERE id=5", ()).await.unwrap();
+        assert!(hierarchy_detail(&mysql, 8, true).await.is_empty());
+
+        // A simultaneous move cannot commit using a stale ancestor snapshot.
+        mysql.with_transaction(async |tx| {
+            tx.execute("UPDATE loop_items SET parent_id='issue-1' WHERE id='other'", ()).await?;
+            mysql.with_transaction(async |other| {
+                assert_eq!(require_parent(other, 7, "leaf", Some("issue-1")).await.unwrap_err().status(), StatusCode::CONFLICT);
+                Ok(())
+            }).await
+        }).await.unwrap();
+    }).await;
+}
+
+async fn hierarchy_detail(
+    mysql: &MysqlService,
+    user: i32,
+    session: bool,
+) -> Vec<serde_json::Value> {
+    use wegent_identity::user_reader::PublicUserReader;
+    use wegent_project_coordination::{
+        LoopItemReads,
+        loop_tasks::{
+            item_access::require_item_access, item_response::detail_values,
+            loop_repository::LoopItemRepository,
+        },
+    };
+    let item = LoopItemRepository::new(mysql)
+        .get_task_item_entity("child")
+        .await
+        .unwrap()
+        .unwrap();
+    let actor = mysql
+        .fetch_one(
+            wegent_identity::auth::USER_BY_NAME_QUERY,
+            (format!("assignment-e2e-{user}"),),
+        )
+        .await
+        .unwrap();
+    let access = require_item_access(mysql, &item, user).await.unwrap();
+    let reads = LoopItemReads {
+        mysql,
+        user_reader: &PublicUserReader::new(mysql.clone()),
+    };
+    let detail = detail_values(
+        &reads,
+        item,
+        &actor,
+        &access.project_facts(1001, "private"),
+        access.role.as_deref(),
+        session,
+    )
+    .await
+    .unwrap();
+    detail
+        .related_issues
+        .into_iter()
+        .map(|issue| serde_json::to_value(issue).unwrap())
+        .collect()
+}
+
+async fn verify_parent_update(mysql: &MysqlService) {
+    let state = crate::app_test_support::app(mysql.clone());
+    let actor = mysql
+        .fetch_one(
+            wegent_identity::auth::USER_BY_NAME_QUERY,
+            ("assignment-e2e-7",),
+        )
+        .await
+        .unwrap();
+    let board = crate::issue_assignment::board::Board {
+        state: &state,
+        actor: &actor,
+        project: 1001,
+    };
+    mysql
+        .with_transaction(async |tx| {
+            let schema = crate::issue_write_schema::LoopNodeSchema::load(tx).await?;
+            let unlinked = board
+                .update(tx, "child", 1, &json!({"parent_id":null}), Some(&schema))
+                .await
+                .unwrap();
+            assert_eq!(unlinked.parent_id, None);
+            assert_eq!(unlinked.version, 2);
+            let linked = board
+                .update(
+                    tx,
+                    "child",
+                    2,
+                    &json!({"status":"pending","parent_id":"other"}),
+                    Some(&schema),
+                )
+                .await
+                .unwrap();
+            assert_eq!(linked.parent_id.as_deref(), Some("other"));
+            assert_eq!(linked.cloud_project_id, "1001");
+            assert_eq!(linked.version, 3);
+            Ok(())
+        })
+        .await
+        .unwrap();
+}

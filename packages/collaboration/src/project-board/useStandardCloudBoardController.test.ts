@@ -4,6 +4,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 
+import { indexBoardLayers } from './parentBoardGrouping'
 import type { ProjectBoardColumn } from './ProjectBoardBody'
 import {
   buildStandardCloudBoardBreadcrumb,
@@ -140,7 +141,7 @@ describe('standard cloud board controller', () => {
         column: column('pending'),
         currentParentId: null,
         extensions,
-        items: boardItems,
+        layers: indexBoardLayers(boardItems),
         state,
       }).map(item => item.id)
     expect(order([earlier, tied, later])).toEqual(['B', 'C', 'A'])
@@ -163,7 +164,7 @@ describe('standard cloud board controller', () => {
         column: column({ status: 'pending', assignee: '1', tag: 'frontend' }[groupBy]),
         currentParentId: null,
         extensions,
-        items: unordered,
+        layers: indexBoardLayers(unordered),
         state: {
           groupBy,
           groupFilter: '',
@@ -207,7 +208,7 @@ describe('standard cloud board controller', () => {
         column: column('0'),
         currentParentId: null,
         extensions,
-        items: [localItem],
+        layers: indexBoardLayers([localItem]),
         state: {
           groupBy: 'assignee',
           groupFilter: '',
@@ -221,7 +222,7 @@ describe('standard cloud board controller', () => {
         column: column(''),
         currentParentId: null,
         extensions,
-        items: [localItem],
+        layers: indexBoardLayers([localItem]),
         state: {
           groupBy: 'assignee',
           groupFilter: '',
@@ -232,7 +233,8 @@ describe('standard cloud board controller', () => {
     ).toEqual([])
   })
   it('builds a cycle-safe parent breadcrumb', () => {
-    expect(buildStandardCloudBoardBreadcrumb(items, 'child-a').map(item => item.id)).toEqual([
+    const byId = new Map(items.map(item => [item.id, item]))
+    expect(buildStandardCloudBoardBreadcrumb(byId, 'child-a').map(item => item.id)).toEqual([
       'parent',
       'child-a',
     ])
@@ -244,7 +246,7 @@ describe('standard cloud board controller', () => {
         column: column('pending'),
         currentParentId: 'parent',
         extensions,
-        items,
+        layers: indexBoardLayers(items),
         state: {
           groupBy: 'status',
           groupFilter: '',
