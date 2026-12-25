@@ -175,6 +175,8 @@ pub enum TaskRuntimeError {
     VersionConflict,
     #[error("Local automation history is being prepared. Retry the same request after indexing.")]
     AutomationHistoryIndexing,
+    #[error("Coordinator batch or tool is no longer available")]
+    StandInCoordinatorUnavailable,
     #[error("Review the existing default assistant proposal before proposing another change")]
     StandInProposalPending,
     #[error("Continuation requires a successful specialist turn and delivery of its result to the parent conversation")]
