@@ -233,8 +233,8 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
     /// The non-`default` group branch runs the same chain on `sql`: the group
     /// Team read, the namespace visibility fallback and the membership reads
     /// keep the source's transaction membership instead of splitting onto the
-    /// pool. Its native group-role pass stays on the pool (see
-    /// [`Self::team_share_permission_on`]).
+    /// pool. Use a transaction view for the store's entity and group-role
+    /// reads when the caller also owns the request transaction.
     pub async fn resolve_team_on(
         &self,
         sql: &mut dyn RequestSql,
@@ -520,9 +520,8 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
 
     /// [`team_share_permission`](Self::team_share_permission) on the caller's
     /// request SQL handle: the member row, the entity bindings and the active
-    /// Team read all run on `sql`. The native group-role pass keeps its pool
-    /// path; it only runs for non-`default` namespaces, which the create flow
-    /// does not resolve through this entry.
+    /// Team read all run on `sql`. Entity and group-role reads use the store's
+    /// MySQL handle, which can be a view of the same transaction.
     pub async fn team_share_permission_on(
         &self,
         sql: &mut dyn RequestSql,
@@ -615,7 +614,8 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
             let entries = &groups[entity_type.as_str()];
             let ids = entries.iter().map(|row| row.1.clone()).collect::<Vec<_>>();
             let matched = resolvers
-                .match_bindings(
+                .match_bindings_on(
+                    &mut &*self.mysql,
                     self.redis,
                     user_id,
                     &entity_type,

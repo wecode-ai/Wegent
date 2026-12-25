@@ -246,30 +246,27 @@ async fn resolve_create_scope(
             "previous_response_id must reference a pipeline task",
         ));
     }
-    let kinds_cache = KindCacheStore::new(
-        &state.mysql,
-        state.redis.as_ref(),
-        state.erp.as_ref(),
-        &state.entity_resolvers,
-    );
-    let team = match continuation
-        .as_ref()
-        .and_then(|previous| super::marketplace::bound_team_id(&previous.task_json))
-    {
-        Some(id) => {
-            kinds_cache
-                .resolve_bound_team_on(&mut *transaction, user_id, id)
-                .await
-        }
-        None => {
-            kinds_cache
-                .resolve_team_on(
-                    &mut *transaction,
-                    user_id,
-                    &model.namespace,
-                    &model.team_name,
-                )
-                .await
+    let team = {
+        let mysql = wegent_backend_persistence::transaction_view::TransactionView::new(
+            transaction,
+            &state.mysql,
+        );
+        let kinds = KindCacheStore::new(
+            &mysql,
+            state.redis.as_ref(),
+            state.erp.as_ref(),
+            &state.entity_resolvers,
+        );
+        match continuation
+            .as_ref()
+            .and_then(|previous| super::marketplace::bound_team_id(&previous.task_json))
+        {
+            Some(id) => kinds.resolve_bound_team_on(&mut &mysql, user_id, id).await,
+            None => {
+                kinds
+                    .resolve_team_on(&mut &mysql, user_id, &model.namespace, &model.team_name)
+                    .await
+            }
         }
     }
     .map_err(dependency)?;
@@ -356,6 +353,12 @@ async fn resolve_create_scope(
         .await?;
     }
 
+    let kinds_cache = KindCacheStore::new(
+        &state.mysql,
+        state.redis.as_ref(),
+        state.erp.as_ref(),
+        &state.entity_resolvers,
+    );
     // `create_response`'s model selection (`openapi_responses.py:594-672`)
     // runs before the task is created: an explicit `model_id` resolves that
     // Model, and without one every team member's Bot is read and validated.

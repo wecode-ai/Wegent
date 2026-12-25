@@ -131,6 +131,25 @@ pub(super) async fn verify(fixture: &Fixture) {
     let (status, granted) = create(CALLER_KEY, MODEL, Some(previous)).await;
     assert_eq!(status, 200, "{granted}");
     assert_eq!(granted["id"], previous);
+    complete_fixture_turn(mysql, id).await;
+
+    // An independent grant inherited through nested namespaces must authorize
+    // the pinned Team using the same single-connection transaction.
+    mysql
+        .execute(
+            "DELETE FROM resource_members WHERE resource_type='Team'
+             AND resource_id=101 AND entity_type='user' AND entity_id='7'",
+            (),
+        )
+        .await
+        .unwrap();
+    mysql.execute(
+        "INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,user_id,role,status,requested_at,created_at,updated_at)
+         VALUES ('Team',101,'namespace','302',0,'Reporter','approved',NOW(),NOW(),NOW())", (),
+    ).await.unwrap();
+    let (status, granted) = create(CALLER_KEY, MODEL, Some(previous)).await;
+    assert_eq!(status, 200, "{granted}");
+    assert_eq!(granted["id"], previous);
     confirm_bound_pipeline(mysql, &client, &url, id).await;
     let _ = stop.send(());
     server.await.unwrap();
