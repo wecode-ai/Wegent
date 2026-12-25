@@ -142,6 +142,9 @@ function boundedTrim(value: string, maxChars: number): string {
       return `${trimmedEnd}…`
     }
   }
+  if (tailScanEnd < value.length) {
+    return `${trimmedEnd}…`
+  }
   return trimmedEnd
 }
 

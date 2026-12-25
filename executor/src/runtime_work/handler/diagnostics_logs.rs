@@ -38,10 +38,41 @@ struct RedactionPatterns {
     prefixed_key: Regex,
     sensitive_header: Regex,
     email: Regex,
-    unix_home_delimited: Regex,
-    unix_home_token: Regex,
-    windows_home_delimited: Regex,
-    windows_home_token: Regex,
+    current_home: Option<Regex>,
+}
+
+fn compile_home_dir_redaction_pattern(home_path: &str) -> Option<Regex> {
+    let normalized = home_path.trim_end_matches(['/', '\\']);
+    if normalized.is_empty() {
+        return None;
+    }
+    if normalized.len() == 2
+        && normalized.as_bytes()[0].is_ascii_alphabetic()
+        && normalized.as_bytes()[1] == b':'
+    {
+        return None;
+    }
+    let is_windows = normalized.contains('\\')
+        || (normalized.len() >= 2
+            && normalized.as_bytes()[0].is_ascii_alphabetic()
+            && normalized.as_bytes()[1] == b':');
+    let segments: Vec<String> = normalized
+        .split(['/', '\\'])
+        .filter(|segment| !segment.is_empty())
+        .map(regex::escape)
+        .collect();
+    if segments.is_empty() {
+        return None;
+    }
+    let sep = if is_windows {
+        r"(?:\\+|/)"
+    } else {
+        r"(?:\\?/|\\+)"
+    };
+    let prefix = if is_windows { "" } else { sep };
+    let flags = if is_windows { "(?i)" } else { "" };
+    let pattern = format!("{flags}{prefix}{}($|[^A-Za-z0-9._-])", segments.join(sep));
+    Regex::new(&pattern).ok()
 }
 
 fn redaction_patterns() -> &'static RedactionPatterns {
@@ -82,22 +113,9 @@ fn redaction_patterns() -> &'static RedactionPatterns {
         .expect("sensitive_header regex"),
         email: Regex::new(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
             .expect("email regex"),
-        unix_home_delimited: Regex::new(
-            r#"/(?:Users|home)/[^\s/\\"':;,=()\[\]{}|?*<>]+(?:'[^\s/\\"':;,=()\[\]{}|?*<>]+)*(?: [^\s/\\"':;,=()\[\]{}|?*<>]+(?:'[^\s/\\"':;,=()\[\]{}|?*<>]+)*)*(/|\\"|["'<>]|\r|\n|$)"#,
-        )
-        .expect("unix_home_delimited regex"),
-        unix_home_token: Regex::new(
-            r#"/(?:Users|home)/[^\s/\\"':;,=()\[\]{}|?*<>]+(?:'[^\s/\\"':;,=()\[\]{}|?*<>]+)*"#,
-        )
-        .expect("unix_home_token regex"),
-        windows_home_delimited: Regex::new(
-            r#"(?i)[A-Z]:\\{1,8}Users\\{1,8}[^\s/\\"':;,=()\[\]{}|?*<>]+(?:'[^\s/\\"':;,=()\[\]{}|?*<>]+)*(?: [^\s/\\"':;,=()\[\]{}|?*<>]+(?:'[^\s/\\"':;,=()\[\]{}|?*<>]+)*)*(\\"|\\{1,8}|["'<>]|\r|\n|$)"#,
-        )
-        .expect("windows_home_delimited regex"),
-        windows_home_token: Regex::new(
-            r#"(?i)[A-Z]:\\{1,8}Users\\{1,8}[^\s/\\"':;,=()\[\]{}|?*<>]+(?:'[^\s/\\"':;,=()\[\]{}|?*<>]+)*"#,
-        )
-        .expect("windows_home_token regex"),
+        current_home: dirs::home_dir()
+            .and_then(|path| path.to_str().map(compile_home_dir_redaction_pattern))
+            .flatten(),
     })
 }
 
@@ -117,6 +135,10 @@ fn preserve_quote_replacement(captures: &Captures<'_>) -> String {
 }
 
 pub(crate) fn redact_diagnostic_text(content: &str) -> String {
+    redact_diagnostic_text_with_home_pattern(content, redaction_patterns().current_home.as_ref())
+}
+
+fn redact_diagnostic_text_with_home_pattern(content: &str, home_pattern: Option<&Regex>) -> String {
     let patterns = redaction_patterns();
     let value = patterns
         .authorization
@@ -140,10 +162,9 @@ pub(crate) fn redact_diagnostic_text(content: &str) -> String {
     let value = patterns.jwt.replace_all(&value, "[REDACTED_JWT]");
     let value = patterns.prefixed_key.replace_all(&value, "[REDACTED_KEY]");
     let value = patterns.email.replace_all(&value, "[REDACTED_EMAIL]");
-    let value = patterns.windows_home_delimited.replace_all(&value, "~${1}");
-    let value = patterns.windows_home_token.replace_all(&value, "~");
-    let value = patterns.unix_home_delimited.replace_all(&value, "~${1}");
-    let value = patterns.unix_home_token.replace_all(&value, "~");
+    if let Some(home_regex) = home_pattern {
+        return home_regex.replace_all(&value, "~${1}").into_owned();
+    }
     value.into_owned()
 }
 
@@ -475,15 +496,7 @@ mod tests {
             "error=\"token=\\\"escaped secret value\\\"\"\n",
             "error=\"{\\\"token\\\":\\\"escaped json secret\\\"}\"\n",
             "{\"access_token\":\"unclosed-partial-secret",
-            "\ncontact alice.smith@example.com at /home/alice/project and /Users/bob/work\n",
-            "space_unix=/Users/Alice Smith/repo and /home/Alice Smith/repo\n",
-            "apos_unix=/Users/O'Brien/repo apos_win=C:\\Users\\O'Brien\\repo\n",
-            "quoted_pair='/Users/alex' and '/home/bob/work'\n",
-            "bare_pair=at /home/alice and /Users/bob/work\n",
-            "win C:\\Users\\carol\\repo\n",
-            "space_win=C:\\Users\\Alice Smith\\repo\n",
-            "{\"home\":\"/Users/Alice Smith\",\"winHome\":\"C:\\\\Users\\\\Alice Smith\"}\n",
-            "{\"cwd\":\"C:\\\\Users\\\\Alice Smith\\\\repo\",\"apos\":\"C:\\\\Users\\\\O'Brien\\\\repo\",\"nested\":\"C:\\\\\\\\Users\\\\\\\\dave\\\\\\\\repo\",\"deep\":\"C:\\\\\\\\\\\\\\\\Users\\\\\\\\\\\\\\\\Alice Smith\\\\\\\\\\\\\\\\repo\"}\n",
+            "\ncontact alice.smith@example.com\n",
         );
         let redacted = redact_diagnostic_text(raw);
         for secret in [
@@ -515,15 +528,6 @@ mod tests {
             "unclosed-partial-secret",
             "secretcode",
             "alice.smith@example.com",
-            "/home/alice",
-            "/Users/bob",
-            "C:\\Users\\carol",
-            "carol",
-            "dave",
-            "Alice Smith",
-            "Smith",
-            "O'Brien",
-            "Brien",
         ] {
             assert!(
                 !redacted.contains(secret),
@@ -545,18 +549,78 @@ mod tests {
         assert!(redacted.contains("http://example.com/public@tag"));
         assert!(redacted.contains("[REDACTED]"));
         assert!(redacted.contains("[REDACTED_EMAIL]"));
-        assert!(redacted.contains("~/project"));
-        assert!(redacted.contains("~/work"));
-        assert!(redacted.contains("space_unix=~/repo and ~/repo"));
-        assert!(redacted.contains("apos_unix=~/repo apos_win=~\\repo"));
-        assert!(redacted.contains("quoted_pair='~' and '~/work'"));
-        assert!(redacted.contains("bare_pair=at ~ and ~/work"));
-        assert!(redacted.contains("win ~\\repo"));
-        assert!(redacted.contains("space_win=~\\repo"));
-        assert!(redacted.contains("{\"home\":\"~\",\"winHome\":\"~\"}"));
-        assert!(redacted.contains(
-            "{\"cwd\":\"~\\\\repo\",\"apos\":\"~\\\\repo\",\"nested\":\"~\\\\\\\\repo\",\"deep\":\"~\\\\\\\\\\\\\\\\repo\"}"
+
+        // Exact current-user home directory redaction: handles spaces, double spaces,
+        // apostrophes, punctuation delimiters, cross-platform slashes, and arbitrary JSON
+        // backslash escaping without swallowing trailing log text.
+        let win_space = compile_home_dir_redaction_pattern(r"C:\Users\Alice Smith\");
+        let win_out = redact_diagnostic_text_with_home_pattern(
+            concat!(
+                "err=C:\\Users\\Alice Smith: denied\n",
+                "PATH=C:\\Users\\Alice Smith;C:\\Windows\n",
+                "fwd=C:\\Users\\Alice Smith/repo\n",
+                "paren=(C:\\Users\\Alice Smith), next\n",
+                "case=c:\\users\\alice smith\\repo\n",
+                "{\"cwd\":\"C:\\\\Users\\\\Alice Smith\\\\repo\",\"nested\":\"C:\\\\\\\\Users\\\\\\\\Alice Smith\\\\\\\\repo\",\"deep\":\"C:\\\\\\\\\\\\\\\\Users\\\\\\\\\\\\\\\\Alice Smith\\\\\\\\\\\\\\\\repo\"}\n",
+            ),
+            win_space.as_ref(),
+        );
+        assert!(!win_out.contains("Alice Smith"));
+        assert!(!win_out.contains("alice smith"));
+        assert!(win_out.contains("err=~: denied"));
+        assert!(win_out.contains("PATH=~;C:\\Windows"));
+        assert!(win_out.contains("fwd=~/repo"));
+        assert!(win_out.contains("paren=(~), next"));
+        assert!(win_out.contains("case=~\\repo"));
+        assert!(win_out.contains(
+            "{\"cwd\":\"~\\\\repo\",\"nested\":\"~\\\\\\\\repo\",\"deep\":\"~\\\\\\\\\\\\\\\\repo\"}"
         ));
+
+        let win_double_space = compile_home_dir_redaction_pattern(r"C:\Users\Alice  Smith");
+        assert_eq!(
+            redact_diagnostic_text_with_home_pattern(
+                r"C:\Users\Alice  Smith\repo",
+                win_double_space.as_ref()
+            ),
+            r"~\repo"
+        );
+
+        let win_apos = compile_home_dir_redaction_pattern(r"C:\Users\O'Brien");
+        assert_eq!(
+            redact_diagnostic_text_with_home_pattern(
+                "C:\\Users\\O'Brien: denied C:\\Users\\O'Brien\\repo",
+                win_apos.as_ref()
+            ),
+            "~: denied ~\\repo"
+        );
+
+        let custom_unix = compile_home_dir_redaction_pattern("/opt/My Home/alice/");
+        assert_eq!(
+            redact_diagnostic_text_with_home_pattern(
+                "/opt/My Home/alice: denied (/opt/My Home/alice), next /opt/My Home/alice\\repo",
+                custom_unix.as_ref()
+            ),
+            "~: denied (~), next ~\\repo"
+        );
+
+        // Must never swallow normal log prose or sibling usernames after a home path.
+        let unix_alice = compile_home_dir_redaction_pattern("/home/alice");
+        assert_eq!(
+            redact_diagnostic_text_with_home_pattern(
+                "{\"msg\":\"open /home/alice failed\"} workspace /home/alice opened successfully /home/alice_other/repo",
+                unix_alice.as_ref()
+            ),
+            "{\"msg\":\"open ~ failed\"} workspace ~ opened successfully /home/alice_other/repo"
+        );
+
+        let win_alice = compile_home_dir_redaction_pattern(r"C:\Users\alice");
+        assert_eq!(
+            redact_diagnostic_text_with_home_pattern(
+                r"open C:\Users\alice failed to load C:\Users\alice_other\repo",
+                win_alice.as_ref()
+            ),
+            r"open ~ failed to load C:\Users\alice_other\repo"
+        );
     }
 
     #[test]

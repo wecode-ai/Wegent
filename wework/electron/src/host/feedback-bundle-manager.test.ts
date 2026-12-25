@@ -2,10 +2,11 @@
 
 import { FeedbackChannel } from './feedback-channel.js'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, test, vi } from 'vitest'
 import { FeedbackBundleManager, redact } from './feedback-bundle-manager.js'
+import { redactFeedbackText } from '../runtime/log-redaction.js'
 
 const tempDirs: string[] = []
 
@@ -146,10 +147,12 @@ describe('FeedbackBundleManager', () => {
     await mkdir(diagDir, { recursive: true })
     await mkdir(codexLogDir, { recursive: true })
 
+    const currentHome = homedir()
+    const expectedSep = currentHome.includes('\\') ? '\\' : '/'
     await writeFile(join(diagDir, 'summary.json'), '{"status":"ok","user":"alice@example.com"}\n')
     await writeFile(
       join(codexLogDir, 'codex.log'),
-      'Authorization: Bearer secret-codex-token\npath=/Users/alice/work\n'
+      `Authorization: Bearer secret-codex-token\npath=${join(currentHome, 'work')}\n`
     )
 
     const manyEvents = Array.from({ length: 1800 }, (_, index) => ({
@@ -188,7 +191,13 @@ describe('FeedbackBundleManager', () => {
         schemaVersion: 1,
         capturedAtUnixMs: Date.now(),
         droppedEventCount: 0,
-        events: [{ sequence: 1, source: 'window.error', message: 'boom at /Users/alice/app.ts' }],
+        events: [
+          {
+            sequence: 1,
+            source: 'window.error',
+            message: `boom at ${join(currentHome, 'app.ts')}`,
+          },
+        ],
       },
       remoteDeviceLogs: [
         {
@@ -200,8 +209,7 @@ describe('FeedbackBundleManager', () => {
           logs: [
             {
               name: '../executor.log',
-              content:
-                'token=raw-remote-secret email=bob@example.com path=/home/runner/work/project\n',
+              content: `token=raw-remote-secret email=bob@example.com path=${join(currentHome, 'work', 'project')}\n`,
               truncated: true,
               sourceBytes: 12345,
             },
@@ -222,7 +230,7 @@ describe('FeedbackBundleManager', () => {
       e => e.archivePath === 'logs/subprocesses/codex/codex.log'
     )
     expect(codexEntry?.content).toContain('[REDACTED]')
-    expect(codexEntry?.content).toContain('~/work')
+    expect(codexEntry?.content).toContain(`~${expectedSep}work`)
     expect(codexEntry?.content).not.toContain('secret-codex-token')
 
     const remoteEntry = preview.entries.find(
@@ -234,7 +242,7 @@ describe('FeedbackBundleManager', () => {
     expect(remoteEntry?.content).toContain('[truncated: remote log tail]')
     expect(remoteEntry?.content).not.toContain('raw-remote-secret')
     expect(remoteEntry?.content).not.toContain('bob@example.com')
-    expect(remoteEntry?.content).toContain('~/work/project')
+    expect(remoteEntry?.content).toContain(`~${expectedSep}work${expectedSep}project`)
     expect(
       preview.warnings.some(
         w => w.includes('Remote device cloud-dev-1:') && w.includes('[REDACTED_EMAIL]')
@@ -256,7 +264,9 @@ describe('FeedbackBundleManager', () => {
     const runtimeErrEntry = preview.entries.find(
       e => e.archivePath === 'logs/webview/runtime-errors.json'
     )
-    expect(runtimeErrEntry?.content).toContain('~/app.ts')
+    expect(JSON.parse(runtimeErrEntry!.content).events[0].message).toBe(
+      `boom at ~${expectedSep}app.ts`
+    )
     await manager.discard(preview.stagingId)
   })
 
@@ -287,14 +297,6 @@ describe('FeedbackBundleManager', () => {
       'error="{\\"x-api-key\\":\\"escaped-x-api-key-999\\"}"',
       '{"access_token":"unclosed-trailing-secret',
       'contact=dev@example.org',
-      'mac=/Users/alex/repo linux=/home/alex/repo win=C:\\Users\\alex\\repo',
-      'space_mac=/Users/Alice Smith/repo space_linux=/home/Alice Smith/repo',
-      "apos_mac=/Users/O'Brien/repo apos_win=C:\\Users\\O'Brien\\repo",
-      'space_win=C:\\Users\\Alice Smith\\repo',
-      "quoted_pair='/Users/alex' and '/home/bob/work'",
-      'bare_pair=at /home/alice and /Users/bob/work',
-      '{"home":"/Users/Alice Smith","winHome":"C:\\\\Users\\\\Alice Smith"}',
-      '{"cwd":"C:\\\\Users\\\\Alice Smith\\\\repo","apos":"C:\\\\Users\\\\O\'Brien\\\\repo","nested":"C:\\\\\\\\Users\\\\\\\\Alice Smith\\\\\\\\repo","deep":"C:\\\\\\\\\\\\\\\\Users\\\\\\\\\\\\\\\\Alice Smith\\\\\\\\\\\\\\\\repo"}',
     ].join('\n')
 
     const sanitized = redact(sample)
@@ -340,20 +342,67 @@ describe('FeedbackBundleManager', () => {
     expect(sanitized).toContain('http://example.com/public@tag')
     expect(sanitized).toContain('page=2')
     expect(sanitized).not.toContain('dev@example.org')
-    expect(sanitized).not.toContain('Alice Smith')
-    expect(sanitized).not.toContain('Smith')
-    expect(sanitized).not.toContain("O'Brien")
-    expect(sanitized).not.toContain('Brien')
-    expect(sanitized).toContain('mac=~/repo linux=~/repo win=~\\repo')
-    expect(sanitized).toContain('space_mac=~/repo space_linux=~/repo')
-    expect(sanitized).toContain('apos_mac=~/repo apos_win=~\\repo')
-    expect(sanitized).toContain('space_win=~\\repo')
-    expect(sanitized).toContain("quoted_pair='~' and '~/work'")
-    expect(sanitized).toContain('bare_pair=at ~ and ~/work')
-    expect(sanitized).toContain('{"home":"~","winHome":"~"}')
-    expect(sanitized).toContain(
-      '{"cwd":"~\\\\repo","apos":"~\\\\repo","nested":"~\\\\\\\\repo","deep":"~\\\\\\\\\\\\\\\\repo"}'
+
+    // Exact current-user home redaction across punctuation, spaces, apostrophes, and JSON escaping.
+    const winRedacted = redactFeedbackText(
+      [
+        'err=C:\\Users\\Alice Smith: denied',
+        'PATH=C:\\Users\\Alice Smith;C:\\Windows',
+        'fwd=C:\\Users\\Alice Smith/repo',
+        'paren=(C:\\Users\\Alice Smith), next',
+        'case=c:\\users\\alice smith\\repo',
+        '{"cwd":"C:\\\\Users\\\\Alice Smith\\\\repo","nested":"C:\\\\\\\\Users\\\\\\\\Alice Smith\\\\\\\\repo","deep":"C:\\\\\\\\\\\\\\\\Users\\\\\\\\\\\\\\\\Alice Smith\\\\\\\\\\\\\\\\repo"}',
+      ].join('\n'),
+      'C:\\Users\\Alice Smith\\'
     )
+    expect(winRedacted).not.toContain('Alice Smith')
+    expect(winRedacted).not.toContain('alice smith')
+    expect(winRedacted).toContain('err=~: denied')
+    expect(winRedacted).toContain('PATH=~;C:\\Windows')
+    expect(winRedacted).toContain('fwd=~/repo')
+    expect(winRedacted).toContain('paren=(~), next')
+    expect(winRedacted).toContain('case=~\\repo')
+    expect(winRedacted).toContain(
+      '{"cwd":"~\\\\repo","nested":"~\\\\\\\\repo","deep":"~\\\\\\\\\\\\\\\\repo"}'
+    )
+
+    expect(redactFeedbackText('C:\\Users\\Alice  Smith\\repo', 'C:\\Users\\Alice  Smith')).toBe(
+      '~\\repo'
+    )
+    expect(
+      redactFeedbackText(
+        "C:\\Users\\O'Brien: denied C:\\Users\\O'Brien\\repo",
+        "C:\\Users\\O'Brien"
+      )
+    ).toBe('~: denied ~\\repo')
+    expect(
+      redactFeedbackText(
+        '/opt/My Home/alice: denied (/opt/My Home/alice), next /opt/My Home/alice\\repo',
+        '/opt/My Home/alice/'
+      )
+    ).toBe('~: denied (~), next ~\\repo')
+
+    // Never swallow normal log text or sibling usernames after a home path.
+    expect(
+      redactFeedbackText(
+        '{"msg":"open /home/alice failed"} workspace /home/alice opened successfully /home/alice_other/repo',
+        '/home/alice'
+      )
+    ).toBe('{"msg":"open ~ failed"} workspace ~ opened successfully /home/alice_other/repo')
+    expect(
+      redactFeedbackText(
+        'open C:\\Users\\alice failed to load C:\\Users\\alice_other\\repo',
+        'C:\\Users\\alice'
+      )
+    ).toBe('open ~ failed to load C:\\Users\\alice_other\\repo')
+
+    // Linear-time behavior on a 5 MiB pathological input (no stack overflow or backtracking cliff).
+    const pathological = `/Users/${'a '.repeat(2_500_000)}`
+    const started = performance.now()
+    const perfResult = redactFeedbackText(pathological, '/Users/Alice Smith')
+    const elapsedMs = performance.now() - started
+    expect(perfResult.length).toBe(pathological.length)
+    expect(elapsedMs).toBeLessThan(500)
   })
 
   it('discards incomplete leading credential lines when tail truncation splits a line', async () => {

@@ -12,27 +12,24 @@ export const REDACTION_RULES = [
 ] as const
 
 const HOME_DIR = homedir()
-const HOME_DIR_ESCAPED = HOME_DIR.includes('\\') ? HOME_DIR.replaceAll('\\', '\\\\') : ''
-const HOME_DIR_DOUBLE_ESCAPED = HOME_DIR.includes('\\') ? HOME_DIR.replaceAll('\\', '\\\\\\\\') : ''
 
-function compileExactHomePattern(homePath: string): RegExp | null {
-  if (!homePath) return null
-  const escaped = homePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return new RegExp(`${escaped}(?=$|[\\s/\\\\"'<>])`, 'g')
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-const HOME_DIR_DOUBLE_ESCAPED_PATTERN = compileExactHomePattern(HOME_DIR_DOUBLE_ESCAPED)
-const HOME_DIR_ESCAPED_PATTERN = compileExactHomePattern(HOME_DIR_ESCAPED)
-const HOME_DIR_PATTERN = compileExactHomePattern(HOME_DIR)
+export function compileHomeDirRedactionPattern(homePath: string): RegExp | null {
+  const normalized = homePath.replace(/[/\\]+$/, '')
+  if (!normalized || /^[A-Za-z]:$/.test(normalized)) return null
+  const isWindows = normalized.includes('\\') || /^[A-Za-z]:/.test(normalized)
+  const segments = normalized.split(/[/\\]+/).filter(Boolean)
+  if (segments.length === 0) return null
+  const sep = isWindows ? '(?:\\\\+|\\/)' : '(?:\\\\?\\/|\\\\+)'
+  const prefix = isWindows ? '' : sep
+  const body = `${prefix}${segments.map(escapeRegExp).join(sep)}`
+  return new RegExp(`${body}(?=$|[^A-Za-z0-9._-])`, isWindows ? 'gi' : 'g')
+}
 
-const UNIX_HOME_DELIMITED_PATTERN =
-  /\/(?:Users|home)\/[^\s/\\"':;,=()[\]{}|?*<>]+(?:'[^\s/\\"':;,=()[\]{}|?*<>]+)*(?: [^\s/\\"':;,=()[\]{}|?*<>]+(?:'[^\s/\\"':;,=()[\]{}|?*<>]+)*)*(\/|\\"|["'<>]|\r|\n|$)/g
-const UNIX_HOME_TOKEN_PATTERN =
-  /\/(?:Users|home)\/[^\s/\\"':;,=()[\]{}|?*<>]+(?:'[^\s/\\"':;,=()[\]{}|?*<>]+)*/g
-const WINDOWS_HOME_DELIMITED_PATTERN =
-  /[A-Z]:\\{1,8}Users\\{1,8}[^\s/\\"':;,=()[\]{}|?*<>]+(?:'[^\s/\\"':;,=()[\]{}|?*<>]+)*(?: [^\s/\\"':;,=()[\]{}|?*<>]+(?:'[^\s/\\"':;,=()[\]{}|?*<>]+)*)*(\\"|\\{1,8}|["'<>]|\r|\n|$)/gi
-const WINDOWS_HOME_TOKEN_PATTERN =
-  /[A-Z]:\\{1,8}Users\\{1,8}[^\s/\\"':;,=()[\]{}|?*<>]+(?:'[^\s/\\"':;,=()[\]{}|?*<>]+)*/gi
+const HOME_DIR_PATTERN = compileHomeDirRedactionPattern(HOME_DIR)
 
 const EMAIL_PATTERN =
   /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}\b/g
@@ -108,32 +105,21 @@ export function redactSecrets(value: string): string {
     )
 }
 
-export function redactFeedbackText(content: string): string {
+export function redactFeedbackText(content: string, homeDirOverride?: string): string {
   if (!content) return content
   let redacted = redactSecrets(content)
   if (redacted.includes('@')) {
     redacted = redacted.replace(EMAIL_PATTERN, '[REDACTED_EMAIL]')
   }
-  // Exact current-user home replacements run before generic rules so non-standard
-  // home locations or usernames with spaces/special characters are fully matched first.
-  if (HOME_DIR_DOUBLE_ESCAPED_PATTERN && redacted.includes(HOME_DIR_DOUBLE_ESCAPED)) {
-    redacted = redacted.replace(HOME_DIR_DOUBLE_ESCAPED_PATTERN, '~')
-  }
-  if (HOME_DIR_ESCAPED_PATTERN && redacted.includes(HOME_DIR_ESCAPED)) {
-    redacted = redacted.replace(HOME_DIR_ESCAPED_PATTERN, '~')
-  }
-  if (HOME_DIR_PATTERN && redacted.includes(HOME_DIR)) {
-    redacted = redacted.replace(HOME_DIR_PATTERN, '~')
-  }
-  if (/\\users\\/i.test(redacted)) {
-    redacted = redacted
-      .replace(WINDOWS_HOME_DELIMITED_PATTERN, '~$1')
-      .replace(WINDOWS_HOME_TOKEN_PATTERN, '~')
-  }
-  if (redacted.includes('/Users/') || redacted.includes('/home/')) {
-    redacted = redacted
-      .replace(UNIX_HOME_DELIMITED_PATTERN, '~$1')
-      .replace(UNIX_HOME_TOKEN_PATTERN, '~')
+  // Redact only the exact OS home directory (with any slash/JSON backslash escaping)
+  // rather than guessing arbitrary usernames, so usernames with spaces/punctuation are
+  // fully removed without ever swallowing trailing log text.
+  const homePattern =
+    homeDirOverride !== undefined
+      ? compileHomeDirRedactionPattern(homeDirOverride)
+      : HOME_DIR_PATTERN
+  if (homePattern) {
+    redacted = redacted.replace(homePattern, '~')
   }
   return redacted
 }

@@ -113,7 +113,9 @@ export async function collectRuntimeLogs(
         finalContent = `${marker}${boundedBody}`
       }
       if (truncated) {
-        const budgetLabel = familyLimitedByTotal ? 'the total log budget' : 'the per-log budget'
+        const budgetLabel = familyLimitedByTotal
+          ? 'the total log budget'
+          : 'the per-family log budget'
         target.warnings.add(
           `${archivePath} exceeded ${budgetLabel} and was truncated to the latest ${formatByteLimit(remaining)}`
         )
@@ -130,12 +132,18 @@ export async function collectRuntimeLogs(
       totalRemaining = Math.max(0, totalRemaining - consumed)
     }
     if (omittedOlderCount > 0) {
-      const budgetDescription = familyLimitedByTotal
-        ? `total log budget (${formatByteLimit(initialFamilyBudget)} remaining)`
-        : `${formatByteLimit(familyBudget)} per-log tail budget`
-      target.warnings.add(
-        `Skipped ${omittedOlderCount} older rotated file(s) for ${group[0]?.fileName ?? 'log'} after reaching the ${budgetDescription}`
-      )
+      if (familyLimitedByTotal && initialFamilyBudget === 0) {
+        target.warnings.add(
+          `Skipped ${omittedOlderCount} file(s) for ${group[0]?.fileName ?? 'log'} after reaching the total log budget`
+        )
+      } else {
+        const budgetDescription = familyLimitedByTotal
+          ? `remaining total log budget (${formatByteLimit(initialFamilyBudget)})`
+          : `${formatByteLimit(familyBudget)} per-family tail budget`
+        target.warnings.add(
+          `Skipped ${omittedOlderCount} older rotated file(s) for ${group[0]?.fileName ?? 'log'} after reaching the ${budgetDescription}`
+        )
+      }
     }
   }
 }

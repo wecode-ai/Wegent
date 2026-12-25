@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { extractZipFixture } from './zip-fixtures.mjs'
 
@@ -40,6 +41,11 @@ export async function verifyLocalFeedbackDiagnosticsExport(
   const diagFilePath = join(diagDir, 'summary.json')
   const codexLogPath = join(codexLogDir, 'e2e-codex.log')
   const isWindows = process.platform === 'win32'
+  const currentHome = homedir()
+  const expectedSep = currentHome.includes('\\') ? '\\' : '/'
+  const homeRepoPath = join(currentHome, 'secret-repo')
+  const homeDiagRoot = join(currentHome, 'diag-root')
+  const homeCodexWork = join(currentHome, 'codex-work')
 
   let extractionDirectory = null
   try {
@@ -56,7 +62,7 @@ export async function verifyLocalFeedbackDiagnosticsExport(
       `jwt=${SYNTHETIC_JWT} key=${SYNTHETIC_OPENAI_KEY}`,
       `url=https://api.example.com/hook?access_token=${SYNTHETIC_QUERY_SECRET}&page=1`,
       `db=postgres://admin:pg-e2e-secret@db.local:5432/app`,
-      `contact=${SYNTHETIC_EMAIL} path=/Users/tester/secret-repo`,
+      `contact=${SYNTHETIC_EMAIL} path=${homeRepoPath}`,
       TAIL_MARKER,
     ].join('\n')
     await writeFile(oversizedPath, `${START_MARKER}\n${fillerChunk}${tailLines}\n`, 'utf8')
@@ -64,12 +70,12 @@ export async function verifyLocalFeedbackDiagnosticsExport(
     await writeFile(rotated2Path, 'ROTATED_TWO_SHOULD_BE_SKIPPED\n'.repeat(100), 'utf8')
     await writeFile(
       diagFilePath,
-      JSON.stringify({ status: 'ok', contact: SYNTHETIC_EMAIL, root: '/Users/tester/diag-root' }),
+      JSON.stringify({ status: 'ok', contact: SYNTHETIC_EMAIL, root: homeDiagRoot }),
       'utf8'
     )
     await writeFile(
       codexLogPath,
-      `Authorization: Bearer ${SYNTHETIC_BEARER}\nworkspace=/home/tester/codex-work\nCODEX_SUBPROCESS_MARKER\n`,
+      `Authorization: Bearer ${SYNTHETIC_BEARER}\nworkspace=${homeCodexWork}\nCODEX_SUBPROCESS_MARKER\n`,
       'utf8'
     )
 
@@ -184,7 +190,7 @@ export async function verifyLocalFeedbackDiagnosticsExport(
       SYNTHETIC_QUERY_SECRET,
       'pg-e2e-secret',
       SYNTHETIC_EMAIL,
-      '/Users/tester',
+      currentHome,
     ]) {
       assert.equal(
         exportedOversized.includes(secret),
@@ -193,7 +199,7 @@ export async function verifyLocalFeedbackDiagnosticsExport(
       )
     }
     assert.ok(exportedOversized.includes('page=1'))
-    assert.ok(exportedOversized.includes('~/secret-repo'))
+    assert.ok(exportedOversized.includes(`~${expectedSep}secret-repo`))
 
     await assert.rejects(stat(join(extractionDirectory, `logs/app/${OVERSIZED_ROTATED_2}`)), {
       code: 'ENOENT',
@@ -214,12 +220,12 @@ export async function verifyLocalFeedbackDiagnosticsExport(
     const exportedDiag = await readFile(join(extractionDirectory, ARCHIVE_DIAGNOSTIC), 'utf8')
     assert.equal(exportedDiag.includes(SYNTHETIC_EMAIL), false)
     assert.ok(exportedDiag.includes('[REDACTED_EMAIL]'))
-    assert.ok(exportedDiag.includes('~/diag-root'))
+    assert.equal(JSON.parse(exportedDiag).root, `~${expectedSep}diag-root`)
 
     const exportedSubprocess = await readFile(join(extractionDirectory, ARCHIVE_SUBPROCESS), 'utf8')
     assert.ok(exportedSubprocess.includes('CODEX_SUBPROCESS_MARKER'))
     assert.equal(exportedSubprocess.includes(SYNTHETIC_BEARER), false)
-    assert.ok(exportedSubprocess.includes('~/codex-work'))
+    assert.ok(exportedSubprocess.includes(`~${expectedSep}codex-work`))
 
     // Both webview diagnostics JSON files must be deterministically exported and redacted.
     const rawNetworkDiag = await readFile(
