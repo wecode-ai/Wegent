@@ -13,7 +13,14 @@ pub(super) fn read_plugin_archive(path: &Path) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|error| format!("Unable to read selected plugin ZIP: {error}"))
 }
 
-pub(super) fn extract_plugin_copy(package: &[u8], destination: &Path) -> Result<Value, String> {
+pub struct ArchiveContents {
+    pub has_scripts: bool,
+}
+
+pub fn extract_capability_archive(
+    package: &[u8],
+    destination: &Path,
+) -> Result<ArchiveContents, String> {
     reject_duplicate_zip_paths(package)?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(package))
         .map_err(|error| format!("Plugin package is not a valid ZIP: {error}"))?;
@@ -24,6 +31,7 @@ pub(super) fn extract_plugin_copy(package: &[u8], destination: &Path) -> Result<
     }
     let mut paths = HashSet::new();
     let mut expanded_size = 0_u64;
+    let mut has_scripts = false;
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
@@ -56,6 +64,11 @@ pub(super) fn extract_plugin_copy(package: &[u8], destination: &Path) -> Result<
                 .map_err(|error| format!("Failed to create {}: {error}", output.display()))?;
             continue;
         }
+        // Record script files during extraction, including those shipped next to SKILL.md.
+        has_scripts |= matches!(
+            relative.extension().and_then(|ext| ext.to_str()),
+            Some("py" | "sh" | "js" | "mjs" | "ps1" | "cmd" | "bat")
+        );
         if let Some(parent) = output.parent() {
             fs::create_dir_all(parent)
                 .map_err(|error| format!("Failed to create {}: {error}", parent.display()))?;
@@ -71,7 +84,18 @@ pub(super) fn extract_plugin_copy(package: &[u8], destination: &Path) -> Result<
         expanded_size = expanded_size
             .checked_add(copied)
             .ok_or_else(|| "Plugin expanded size overflow".to_owned())?;
+        #[cfg(unix)]
+        if let Some(mode) = entry.unix_mode() {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&output, fs::Permissions::from_mode(0o644 | (mode & 0o111)))
+                .map_err(|error| format!("Failed to set permissions for {normalized}: {error}"))?;
+        }
     }
+    Ok(ArchiveContents { has_scripts })
+}
+
+pub(super) fn extract_plugin_copy(package: &[u8], destination: &Path) -> Result<Value, String> {
+    extract_capability_archive(package, destination)?;
     let manifest_bytes = fs::read(destination.join(".codex-plugin/plugin.json"))
         .map_err(|_| "Local plugin copy is missing .codex-plugin/plugin.json".to_owned())?;
     let manifest = serde_json::from_slice::<Value>(&manifest_bytes)

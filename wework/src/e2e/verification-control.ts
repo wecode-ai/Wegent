@@ -440,6 +440,24 @@ export async function executeVerificationControlCommand(
       return { handled: true, value: await localConnectorAuth(command) }
     case 'clickAt':
       return { handled: true, value: clickAt(command, dependencies) }
+    case 'previewLargeSkillArchive': {
+      const { default: JSZip } = await import('jszip')
+      const { previewWegentSkill, discardSkillPreview } = await import('@/api/local/capabilities')
+      const archive = new JSZip()
+      archive.file('docs-e2e/SKILL.md', '---\ndescription: Verify archive preview\n---\nRead docs')
+      archive.file('docs-e2e/helper.py', new Uint8Array(2 * 1024 * 1024 + 1))
+      const blob = await archive.generateAsync({ type: 'blob', compression: 'STORE' })
+      const preview = await previewWegentSkill('文档技能', 42, blob)
+      try {
+        const value = JSON.stringify({
+          name: preview.skills[0]?.name,
+          scripts: preview.requirements?.scripts,
+        })
+        return { handled: true, value }
+      } finally {
+        await discardSkillPreview(preview.token)
+      }
+    }
     case 'seedLocalProject':
       return { handled: true, value: await seedLocalProject(command) }
     case 'readLocalProject':

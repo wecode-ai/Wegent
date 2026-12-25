@@ -11,6 +11,8 @@ import enLocalRuntime from './locales/en/localRuntime.json'
 import zhLocalRuntime from './locales/zh-CN/localRuntime.json'
 import enSites from './locales/en/sites.json'
 import zhSites from './locales/zh-CN/sites.json'
+import enCapabilities from './locales/en/capabilities.json'
+import zhCapabilities from './locales/zh-CN/capabilities.json'
 import enHooks from './locales/en/hooks.json'
 import zhHooks from './locales/zh-CN/hooks.json'
 import enCollaborationExp from './locales/en/collaborationExp.json'
@@ -37,6 +39,7 @@ i18n
         localRuntime: enLocalRuntime,
         sites: enSites,
         hooks: enHooks,
+        capabilities: enCapabilities,
         modelConnections: enModelConnections,
         collaborationExp: enCollaborationExp,
         ...(extensionI18nResources.en ?? {}),
@@ -51,6 +54,7 @@ i18n
         localRuntime: zhLocalRuntime,
         sites: zhSites,
         hooks: zhHooks,
+        capabilities: zhCapabilities,
         modelConnections: zhModelConnections,
         collaborationExp: zhCollaborationExp,
         ...(extensionI18nResources['zh-CN'] ?? {}),
@@ -66,6 +70,7 @@ i18n
       'localRuntime',
       'sites',
       'hooks',
+      'capabilities',
       'modelConnections',
       'collaborationExp',
       ...extensionNamespaces,

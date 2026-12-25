@@ -646,7 +646,8 @@ export function createElectronCapabilityRouter(
     attachments.begin(
       stringParam(params, 'filename'),
       requiredIntegerParam(params, 'size'),
-      optionalStringParam(params, 'uploadId')
+      optionalStringParam(params, 'uploadId'),
+      params.temporary === true
     )
   )
   router.register('attachment.append', params =>
