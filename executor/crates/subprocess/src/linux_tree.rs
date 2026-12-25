@@ -353,6 +353,29 @@ mod tests {
         use std::sync::mpsc;
         use std::time::Duration;
 
+        // Concurrent test threads exiting during /proc/<pid>/task enumeration can
+        // hide a live worker. Keep the one-shot scan in a stable thread group.
+        const ISOLATED: &str = "WEGENT_TEST_ISOLATED_CHILD_INDEX";
+        if std::env::var_os(ISOLATED).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                ])
+                .env(ISOLATED, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "isolated child index test failed: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            return;
+        }
+
         let (pid_tx, pid_rx) = mpsc::channel();
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let worker = std::thread::spawn(move || {
