@@ -51,6 +51,8 @@ pub(super) struct LockedProject {
     pub(super) key: String,
     #[mysql(rename = "loop_items_next_item_number")]
     pub(super) next_item_number: i64,
+    #[mysql(rename = "loop_items_version")]
+    pub(super) version: i64,
     #[mysql(rename = "loop_items_name")]
     pub(super) name: String,
 }
@@ -64,7 +66,7 @@ pub(super) async fn lock_project(
             "SELECT id AS loop_items_id, metadata AS loop_items_metadata,
                     COALESCE(project_key, '') AS loop_items_project_key,
                     {NEXT_ISSUE_NUMBER_SQL} AS loop_items_next_item_number,
-                    COALESCE(name, '') AS loop_items_name FROM loop_items
+                    version AS loop_items_version, COALESCE(name, '') AS loop_items_name FROM loop_items
              WHERE loop_items.id = '{project_id}' AND loop_items.resource_type = 'project' FOR UPDATE"
         ),
         (),

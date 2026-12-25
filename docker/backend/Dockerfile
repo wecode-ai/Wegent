@@ -12,9 +12,13 @@ COPY wework/electron/src/runtime/component-content-hash-runtime.mjs ./wework/ele
 COPY packages/smart-app-sdk ./packages/smart-app-sdk
 COPY docs ./docs
 COPY scripts/stage-cloud-builtin-plugins.mjs ./scripts/stage-cloud-builtin-plugins.mjs
+COPY scripts/stage-managed-connection-packages.mjs ./scripts/stage-managed-connection-packages.mjs
 ARG WEWORK_SOURCE_SHA
 ENV WEWORK_SOURCE_SHA=${WEWORK_SOURCE_SHA}
-RUN node scripts/stage-cloud-builtin-plugins.mjs
+RUN node scripts/stage-cloud-builtin-plugins.mjs \
+    && node scripts/stage-managed-connection-packages.mjs \
+        --source wework/dsh \
+        --out /app/backend-rs/init_data/managed-connection-packages
 
 FROM ghcr.io/wecode-ai/wegent-base-python3.12:latest AS rust-builder-base
 WORKDIR /app/backend-rs
@@ -100,6 +104,7 @@ RUN chmod 0755 /usr/local/bin/wegent-backend-rs /app/backend-rs/scripts/start-hy
 # - skills/: Skill packages (mermaid-diagram, wiki_submit, sandbox)
 COPY backend-rs/init_data /app/init_data
 COPY --from=builtin-plugin-builder /app/backend-rs/init_data/bundled-plugins /app/init_data/bundled-plugins
+COPY --from=builtin-plugin-builder /app/backend-rs/init_data/managed-connection-packages /app/init_data/managed-connection-packages
 
 # Create .env file (if it doesn't exist)
 RUN if [ ! -f .env ]; then cp .env.example .env; fi
@@ -109,7 +114,8 @@ ENV PORT=8000
 ENV GRACEFUL_SHUTDOWN_TIMEOUT=600
 ENV WEGENT_PYTHON_BACKEND_DIR=/app \
     WEGENT_PYTHON_RELOAD=false \
-    WEGENT_RS_BINARY_PATH=/usr/local/bin/wegent-backend-rs
+    WEGENT_RS_BINARY_PATH=/usr/local/bin/wegent-backend-rs \
+    WEGENT_MANAGED_CONNECTION_PACKAGES_DIR=/app/init_data/managed-connection-packages
 # Expose port
 EXPOSE ${PORT}
 

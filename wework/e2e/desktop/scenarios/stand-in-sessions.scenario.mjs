@@ -78,6 +78,38 @@ const SKILL_REVISION_FILE = '.wework-runtime-skill-sha256'
 const RETENTION_TRANSCRIPT_ID = 'stand-in-retention-checkpoint'
 const RETENTION_ENCRYPTION_KEY = Buffer.alloc(32, 17).toString('base64')
 
+// A virtualized row can mount before find has scrolled its highlighted range into view.
+async function waitForAssistantMatch(control, scroller, text, query, timeoutMs) {
+  let previousTop
+  await storyUntil(
+    async () => {
+      const [viewport] = JSON.parse(await control.command('getElementMetrics', scroller))
+      const { ranges } = JSON.parse(
+        await control.command(
+          'getConversationSearchHighlightMetrics',
+          CHAT + ' [data-testid="assistant-message-content"]',
+          { text }
+        )
+      )
+      return { viewport, ranges }
+    },
+    ({ viewport, ranges }) => {
+      const hit = ranges.find(
+        range =>
+          range.text === query &&
+          range.height > 0 &&
+          range.top >= viewport.top &&
+          range.bottom <= viewport.bottom
+      )
+      const settled = hit && hit.top === previousTop
+      previousTop = hit?.top
+      return settled
+    },
+    timeoutMs,
+    'The selected assistant search hit must be highlighted and stationary in the viewport'
+  )
+}
+
 async function exportRetentionSnapshot(rpc, taskId, nativeThreadId, sequence) {
   const exported = await rpc('runtime.tasks.transcript.export', {
     transcriptId: RETENTION_TRANSCRIPT_ID,
@@ -932,25 +964,12 @@ export function createDesktopScenario({
         'The older history action must be reachable at the top'
       )
       await control.command('fill', findInput, { value: '独立工作' })
-      await storyUntil(
-        async () =>
-          JSON.parse(
-            await control.command(
-              'getConversationSearchHighlightMetrics',
-              CHAT + ' [data-testid="assistant-message-content"]',
-              { text: '独立工作的结果已回到同一个助理入口。' }
-            )
-          ),
-        metrics =>
-          metrics.ranges.some(
-            range =>
-              range.text === '独立工作' &&
-              range.height > 0 &&
-              range.top >= opened.top &&
-              range.bottom <= opened.bottom
-          ),
-        uiTimeoutMs,
-        'The first search hit must highlight the visible reply without stepping'
+      await waitForAssistantMatch(
+        control,
+        scroller,
+        '独立工作的结果已回到同一个助理入口。',
+        '独立工作',
+        uiTimeoutMs
       )
       assert.match(
         (await control.command('getText', '[data-testid="conversation-find-count"]')).trim(),
@@ -1411,6 +1430,13 @@ export function createDesktopScenario({
         visible: true,
         timeoutMs: uiTimeoutMs,
       })
+      await waitForAssistantMatch(
+        control,
+        scrollArea,
+        SEGMENT_DECISION,
+        SEGMENT_SEARCH_TERM,
+        uiTimeoutMs
+      )
       await control.command('nativePress', findInput, { key: 'Escape' })
       await control.command('waitFor', findBar, { visible: false, timeoutMs: uiTimeoutMs })
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createPlanningStory } from '../modules/stand-in-planning-story.mjs'
 import { openStandInActivity, openStandInDetails } from '../modules/stand-in-profile-navigation.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
@@ -28,6 +29,7 @@ export function createDesktopScenario({
   modelResponseTimeoutMs,
   workspacePath,
 }) {
+  const planning = createPlanningStory({ captureScreenshot, modelResponseTimeoutMs })
   let assessments = 0
   let workTurns = 0
   let failAssessment = true
@@ -44,6 +46,8 @@ export function createDesktopScenario({
     assert.fail(`${label}: ${JSON.stringify(latest)}`)
   }
   return {
+    // Both stories select the local Executor catalog, without public model fixtures.
+    requiresCloudModels: false,
     async handleHttp(req, response, url) {
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
@@ -58,6 +62,7 @@ export function createDesktopScenario({
         )
         return true
       }
+      if (planning.handleModel(body, response)) return true
       const input = JSON.stringify(body.input ?? [])
       let events
       if (input.includes('Review this silent intake batch')) {
@@ -399,6 +404,7 @@ export function createDesktopScenario({
           text: 'ROUTER_NATIVE_WORK_COMPLETED',
         })
         await captureScreenshot(control, 'router-06-original-work-remains-authoritative.png')
+        await planning.verify(control, (method, params) => rpc(control, method, params))
         return { taskId, workTurns, assessments, failedRequests }
       } finally {
         const current = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })

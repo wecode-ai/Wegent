@@ -1006,7 +1006,11 @@ export function createDesktopScenario({
       }
       assert.equal(await control.command('getElementCount', executionDevice), '0')
       await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
-      await verifyCloudDingTalkConnection(control, uiTimeoutMs)
+      const managedPackagesEvidence = await verifyCloudDingTalkConnection(control, uiTimeoutMs, {
+        cloud,
+        remoteRpc,
+        resultDir,
+      })
       await openExecutionSettings()
       await control.command('clickWhenEnabled', executionDevice)
       await control.command('waitFor', '[role="listbox"] [role="option"]', {
@@ -1588,6 +1592,7 @@ export function createDesktopScenario({
           notificationUserMismatchGuarded: true,
           conversationalDeviceSwitchVerified: true,
           cloudEmailEvidence,
+          managedPackagesEvidence,
           retirementRecoveryEvidence,
         })
       )
