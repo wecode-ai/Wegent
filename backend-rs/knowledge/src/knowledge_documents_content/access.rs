@@ -573,7 +573,7 @@ mod tests {
         // The parent grants RestrictedAnalyst to namespace 42, where user 8 is a member.
         let db = MysqlRows::start_results(|sql| {
             let row = if sql.contains("FROM resource_members") {
-                if sql.contains("resource_members.resource_id IN (42)") {
+                if sql.contains("resource_id IN (42)") {
                     vec![
                         ("resource_members_resource_id", I64(42)),
                         ("resource_members_entity_type", Text("user".into())),
