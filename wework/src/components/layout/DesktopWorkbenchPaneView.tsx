@@ -264,6 +264,11 @@ export function DesktopWorkbenchPaneView({
     addSmartAppDevelopmentPlugin,
     selectRightPanelTab,
     closeRightPanelTab,
+    closedBrowserTabs,
+    reopenClosedBrowserTab,
+    togglePinBrowserTab,
+    closeOtherBrowserTabs,
+    closeBrowserTabsToRight,
     selectReviewView,
     selectFilesView,
     selectFileWorkspaceTarget,
@@ -596,6 +601,7 @@ export function DesktopWorkbenchPaneView({
                 browserAnnotationCommand={paneSession.browserAnnotationCommand}
                 reviewViewOptions={reviewViewOptions}
                 canOpenReview={Boolean(loadEnvironmentDiff && workspaceTarget)}
+                onAttachBrowserImage={paneSession.handleFileSelect}
                 onAddCodeComment={paneSession.addCodeComment}
                 onReplaceBrowserCodeComments={paneSession.replaceBrowserCodeComments}
                 onRemoveBrowserCodeComments={paneSession.removeBrowserCodeComments}
@@ -610,6 +616,11 @@ export function DesktopWorkbenchPaneView({
                 onSelectPlan={selectPlanView}
                 onSelectTab={selectRightPanelTab}
                 onCloseTab={closeRightPanelTab}
+                canReopenClosedBrowserTab={closedBrowserTabs.length > 0}
+                onReopenClosedBrowserTab={reopenClosedBrowserTab}
+                onTogglePinBrowserTab={togglePinBrowserTab}
+                onCloseOtherBrowserTabs={closeOtherBrowserTabs}
+                onCloseBrowserTabsToRight={closeBrowserTabsToRight}
                 onHarnessSessionExit={onLocalHarnessSessionExit}
                 onRefreshReview={reviewState.reloadDiff ? refreshReview : undefined}
                 onOpenWorkspaceFile={openWorkspaceFileFromMessage}

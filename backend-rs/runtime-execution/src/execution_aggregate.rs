@@ -18,7 +18,7 @@ use std::sync::LazyLock;
 
 use crate::sql_support::StatementArg;
 pub use wegent_project_coordination::project_execution::AUTHORIZATION_REVOKED;
-use wegent_project_coordination::project_execution::revoked_cancellation;
+use wegent_project_coordination::project_execution::{STALL_NOTE, revoked_cancellation};
 
 /// `CAPACITY_STATUSES`: the execution statuses that still accept events.
 pub const CAPACITY_STATUSES: &str = "'running', 'claimed', 'cancel_requested'";
@@ -106,6 +106,20 @@ pub struct ExecutionRow {
 }
 
 impl ExecutionRow {
+    /// Only a server-requested stop can replace the generic Runtime ACK.
+    pub(crate) fn stop_note(&self, status: &str) -> Option<&str> {
+        self.execution_note.as_deref().filter(|s| {
+            self.status_or_empty() == "cancel_requested"
+                && status == "cancelled"
+                && !s.trim().is_empty()
+                && !self.authorization_revoked()
+        })
+    }
+
+    pub(crate) fn stall_note(&self, status: &str) -> Option<&str> {
+        self.stop_note(status).filter(|s| *s == STALL_NOTE)
+    }
+
     pub fn status_or_empty(&self) -> &str {
         self.status.as_deref().unwrap_or("")
     }
@@ -149,7 +163,17 @@ pub async fn transition_terminal<T: MysqlTransaction>(
     observed_state: &str,
     now: NaiveDateTime,
 ) -> MysqlResult<u64> {
-    let error = if status == "failed" {
+    let note = row.stop_note(status).or(note);
+    // Only the fixed timeout message is safe to expose to the manager.
+    let stall = row.stall_note(status);
+    let reason = if stall.is_some() {
+        "stall_timeout"
+    } else {
+        reason
+    };
+    let error = if let Some(text) = stall {
+        text.to_owned()
+    } else if status == "failed" {
         error.chars().take(ERROR_LIMIT).collect::<String>()
     } else {
         String::new()

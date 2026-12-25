@@ -31,9 +31,13 @@
     "executor/src/runtime_work/handler/providers/acp/acp_providers.rs",
     "executor/src/runtime_work/handler/providers/acp/acp_sessions.rs",
     "executor/src/runtime_work/handler/providers/acp/acp_turns.rs",
+    "executor/src/runtime_work/handler/control/connection_events/session.rs",
+    "executor/src/runtime_work/handler/archives.rs",
     "packages/chat-core/src/providers/acp/permissions.ts",
     "wework/src/features/workbench/useConversationToolSelection.ts",
     "wework/e2e/desktop/scenarios/antigravity-runtime.scenario.mjs",
-    "wework/e2e/desktop/modules/antigravity-model-fixture.mjs"
+    "wework/e2e/desktop/modules/antigravity-model-fixture.mjs",
+    "wework/e2e/desktop/modules/antigravity-scoped-events.mjs",
+    "wework/e2e/desktop/modules/conversation-event-receipt.mjs"
   ]
 }

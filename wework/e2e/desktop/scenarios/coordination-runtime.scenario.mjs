@@ -262,6 +262,91 @@ export function createDesktopScenario({
         })
         await control.command('waitFor', '[data-testid="stand-in-processing-open-task"]')
         await captureScreenshot(control, 'router-04-assessment-failure-recovery-entry.png')
+        const language = await control.command('getAttribute', 'html', { value: 'lang' })
+        const pausedNotice = language?.startsWith('en')
+          ? 'The default assistant is paused and cannot run background checks.'
+          : '默认助理已暂停接收，无法执行后台检查。'
+        // Verify pausing hides the stale coordinator failure in both RPC and UI on a deterministic refresh.
+        await control.command('click', '[data-testid="stand-in-status-dialog-close"]')
+        const beforePause = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
+        await rpc(control, 'runtime.stand_in.personal.save', {
+          userId: USER,
+          settings: { ...beforePause, primary: { ...beforePause.primary, enabled: false } },
+        })
+        const pausedStatus = await rpc(control, 'runtime.stand_in.processing.status', {
+          userId: USER,
+        })
+        assert.equal(
+          pausedStatus.error,
+          null,
+          'Pausing the primary stand-in must hide stale coordinator failures from processing status'
+        )
+        await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
+        await control.command('waitFor', '[data-testid="stand-in-details-open"]', {
+          visible: false,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+        await control.command('clickWhenEnabled', `[data-testid="stand-in-overview-role-${ROLE}"]`)
+        await openStandInDetails(control)
+        await control.command('waitFor', '[data-testid="stand-in-status-open"]', {
+          visible: false,
+          timeoutMs: uiTimeoutMs,
+        })
+
+        // Re-enable and re-enter /stand-in so useStandInProcessingStatus starts a fresh 15s after-settle window
+        // immediately after loading coordination_stopped, eliminating any polling race before clicking check.
+        const pausedSettings = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
+        await rpc(control, 'runtime.stand_in.personal.save', {
+          userId: USER,
+          settings: { ...pausedSettings, primary: { ...pausedSettings.primary, enabled: true } },
+        })
+        const resumedStatus = await rpc(control, 'runtime.stand_in.processing.status', {
+          userId: USER,
+        })
+        assert.equal(resumedStatus.error?.code, 'coordination_stopped')
+        await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
+        await control.command('waitFor', '[data-testid="stand-in-details-open"]', {
+          visible: false,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+        await control.command('clickWhenEnabled', `[data-testid="stand-in-overview-role-${ROLE}"]`)
+        await openStandInDetails(control)
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-status-open"]', {
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', '[data-testid="stand-in-status-dialog"]')
+        await control.command('waitFor', '[data-testid="stand-in-processing-check"]', {
+          timeoutMs: uiTimeoutMs,
+        })
+        const beforeCheckPause = await rpc(control, 'runtime.stand_in.personal.get', {
+          userId: USER,
+        })
+        await rpc(control, 'runtime.stand_in.personal.save', {
+          userId: USER,
+          settings: {
+            ...beforeCheckPause,
+            primary: { ...beforeCheckPause.primary, enabled: false },
+          },
+        })
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-processing-check"]', {
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', '[data-testid="stand-in-processing-notice"]', {
+          text: pausedNotice,
+          timeoutMs: uiTimeoutMs,
+        })
+        const afterCheckPause = await rpc(control, 'runtime.stand_in.personal.get', {
+          userId: USER,
+        })
+        await rpc(control, 'runtime.stand_in.personal.save', {
+          userId: USER,
+          settings: {
+            ...afterCheckPause,
+            primary: { ...afterCheckPause.primary, enabled: true },
+          },
+        })
         failAssessment = false
         await control.command('click', '[data-testid="stand-in-processing-check"]')
         const isRecoveredAssessment = action =>

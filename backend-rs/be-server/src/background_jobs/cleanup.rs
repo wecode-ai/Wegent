@@ -9,12 +9,12 @@ use std::{
 use crate::sql_support::{StatementArg, render_source_text};
 use anyhow::{Context, Result};
 use brz_collections::BrzHashSet;
-use brz_mysql::{FromMysqlCol, Json, MysqlRow};
+use brz_mysql::{Json, MysqlRow};
 use brz_redis::{Redis, RedisBytes};
 use chrono::{Local, NaiveDateTime};
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
-use wegent_task_store::task_store_statements::{subtask_column_index, subtask_projection};
+use wegent_task_store::task_store_maintenance::EXECUTOR_COLUMNS;
 
 use super::{BackgroundJobRegistry, JobContext, with_lock_watchdog};
 use crate::{AppState, task_store_maintenance::MaintenanceScan};
@@ -142,13 +142,13 @@ struct Subtask {
 impl Subtask {
     fn read(row: MysqlRow) -> Result<Self> {
         Ok(Self {
-            id: row.get_at(subtask_column_index("id").unwrap())?,
-            task_id: row.get_at(subtask_column_index("task_id").unwrap())?,
-            status: row.get_at(subtask_column_index("status").unwrap())?,
-            namespace: column(&row, "executor_namespace")?.unwrap_or_default(),
-            executor: column(&row, "executor_name")?.unwrap_or_default(),
-            deleted: column::<bool>(&row, "executor_deleted_at")?.unwrap_or(false),
-            updated: row.get_at(subtask_column_index("updated_at").unwrap())?,
+            id: row.get_required("id")?,
+            task_id: row.get_required("task_id")?,
+            status: row.get_required("status")?,
+            namespace: row.get::<String>("executor_namespace")?.unwrap_or_default(),
+            executor: row.get::<String>("executor_name")?.unwrap_or_default(),
+            deleted: row.get::<bool>("executor_deleted_at")?.unwrap_or(false),
+            updated: row.get_required("updated_at")?,
         })
     }
 
@@ -161,10 +161,6 @@ impl Subtask {
             && !self.executor.starts_with("device-")
             && !self.deleted
     }
-}
-
-fn column<T: FromMysqlCol>(row: &MysqlRow, name: &str) -> Result<Option<T>> {
-    Ok(row.get_at::<Option<T>>(subtask_column_index(name).expect("mapped subtask field"))?)
 }
 
 struct Task {
@@ -387,10 +383,9 @@ impl Group {
 
 fn task_bindings(table: &str, task_id: i64) -> String {
     format!(
-        "SELECT {} \nFROM {table} \nWHERE {table}.task_id = {task_id} \
+        "SELECT {EXECUTOR_COLUMNS} \nFROM {table} \nWHERE {table}.task_id = {task_id} \
          AND {table}.executor_name IS NOT NULL AND {table}.executor_name != '' \
          AND {table}.executor_deleted_at = false",
-        subtask_projection(table),
     )
 }
 
@@ -413,9 +408,8 @@ fn shared_bindings(keys: &[(String, String)]) -> Result<String> {
         condition = format!("({condition})");
     }
     Ok(format!(
-        "SELECT {} \nFROM subtasks \nWHERE subtasks.executor_name IS NOT NULL \
+        "SELECT {EXECUTOR_COLUMNS} \nFROM subtasks \nWHERE subtasks.executor_name IS NOT NULL \
          AND subtasks.executor_name != '' AND subtasks.executor_deleted_at = false AND {condition}",
-        subtask_projection("subtasks"),
     ))
 }
 
@@ -732,9 +726,10 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_queries_select_mapped_bindings_in_first_seen_order() {
+    fn cleanup_queries_select_executor_bindings_in_first_seen_order() {
         let sql = task_bindings("subtasks_0004", 12);
-        assert!(sql.contains("subtasks_0004.id AS subtasks_0004_id"));
+        assert!(sql.contains("FROM subtasks_0004"));
+        assert!(!sql.contains("result"));
         assert!(sql.contains("WHERE subtasks_0004.task_id = 12"));
         assert!(!sql.contains("LIMIT"));
         let keys = vec![("second".into(), "a'b".into()), ("".into(), "x".into())];

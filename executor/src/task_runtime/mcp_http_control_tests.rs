@@ -119,9 +119,117 @@ fn conversation_transport_dispatches_the_current_turn_context() {
                 "origin".into(),
                 json!({"type":"connection_work","userId":7}),
             );
-            assert!(super::super::mcp::control_mcp_client_config(&request)
+            let scoped = super::super::mcp::control_mcp_client_config(&request)
                 .unwrap()
+                .expect("restricted connection_work should mount scoped connection events");
+            assert_ne!(scoped.headers["X-Wework-Mcp-Context"], *handle);
+            let scoped_init = client
+                .post(&scoped.url)
+                .bearer_auth(&endpoint.token)
+                .header(
+                    CONTEXT_HANDLE_HEADER,
+                    &scoped.headers["X-Wework-Mcp-Context"],
+                )
+                .json(&json!({"jsonrpc":"2.0","id":10,"method":"initialize","params":{}}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(scoped_init.status(), StatusCode::OK);
+            let scoped_session = scoped_init.headers()[MCP_SESSION_ID_HEADER]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let scoped_init_body = scoped_init.json::<Value>().await.unwrap();
+            assert_eq!(
+                scoped_init_body["result"]["instructions"],
+                crate::workbench_control::CONNECTION_EVENT_INSTRUCTIONS
+            );
+            assert!(scoped_init_body["result"]["capabilities"]
+                .get("resources")
                 .is_none());
+            let scoped_tools = client
+                .post(&scoped.url)
+                .bearer_auth(&endpoint.token)
+                .header(
+                    CONTEXT_HANDLE_HEADER,
+                    &scoped.headers["X-Wework-Mcp-Context"],
+                )
+                .header(MCP_SESSION_ID_HEADER, &scoped_session)
+                .json(&json!({"jsonrpc":"2.0","id":11,"method":"tools/list","params":{}}))
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            let names: Vec<&str> = scoped_tools["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|tool| tool["name"].as_str())
+                .collect();
+            assert_eq!(
+                names,
+                crate::workbench_control::SCOPED_CONNECTION_EVENT_OPERATIONS
+            );
+            let scoped_allowed = client
+                .post(&scoped.url)
+                .bearer_auth(&endpoint.token)
+                .header(
+                    CONTEXT_HANDLE_HEADER,
+                    &scoped.headers["X-Wework-Mcp-Context"],
+                )
+                .header(MCP_SESSION_ID_HEADER, &scoped_session)
+                .json(&json!({
+                    "jsonrpc":"2.0","id":12,"method":"tools/call",
+                    "params":{"name":"list_connection_event_providers","arguments":{}}
+                }))
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            assert_eq!(scoped_allowed["result"]["isError"], false);
+            let scoped_denied = client
+                .post(&scoped.url)
+                .bearer_auth(&endpoint.token)
+                .header(
+                    CONTEXT_HANDLE_HEADER,
+                    &scoped.headers["X-Wework-Mcp-Context"],
+                )
+                .header(MCP_SESSION_ID_HEADER, &scoped_session)
+                .json(&json!({
+                    "jsonrpc":"2.0","id":13,"method":"tools/call",
+                    "params":{"name":"get_control_context","arguments":{}}
+                }))
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            assert_eq!(scoped_denied["result"]["isError"], true);
+            assert!(scoped_denied["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("permission_denied"));
+            let scoped_resources = client
+                .post(&scoped.url)
+                .bearer_auth(&endpoint.token)
+                .header(
+                    CONTEXT_HANDLE_HEADER,
+                    &scoped.headers["X-Wework-Mcp-Context"],
+                )
+                .header(MCP_SESSION_ID_HEADER, &scoped_session)
+                .json(&json!({"jsonrpc":"2.0","id":14,"method":"resources/list","params":{}}))
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            assert_eq!(scoped_resources["error"]["code"], -32601);
         });
 }
 

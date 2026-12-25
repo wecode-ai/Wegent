@@ -37,6 +37,12 @@ export const BROWSER_DEVICE_PRESETS: BrowserDevicePreset[] = [
     width: 430,
     height: 932,
   },
+  {
+    id: 'galaxy-s24-ultra',
+    labelKey: 'workbench.browser_device_preset_galaxy_s24_ultra',
+    width: 412,
+    height: 915,
+  },
   { id: 'pixel-8', labelKey: 'workbench.browser_device_preset_pixel_8', width: 412, height: 915 },
   {
     id: 'ipad-mini',

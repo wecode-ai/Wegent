@@ -346,14 +346,15 @@ async fn a_restored_legacy_protected_opencode_turn_requires_explicit_retry() {
         .persist_turn_queue(std::collections::VecDeque::from([turn]), None, &[])
         .await
         .unwrap();
-    let restored = super::super::turns::read_runtime_turn_state(handler.turn_queue_path.as_ref())
-        .unwrap()
-        .commands
-        .remove(&super::super::command_journal::key("task", "task:create"))
-        .expect("the queued role command must survive persistence")
-        .turn;
+    let mut restored =
+        super::super::turns::read_runtime_turn_state(handler.turn_queue_path.as_ref())
+            .unwrap()
+            .commands
+            .remove(&super::super::command_journal::key("task", "task:create"))
+            .expect("the queued role command must survive persistence")
+            .turn;
     let error = handler
-        .prepare_acp_shell(restored, None, false, false)
+        .prepare_acp_shell(&mut restored, None, false, false)
         .err()
         .expect("a restored turn cannot inherit a new revision");
     assert_eq!(error.code, "protected_role_permission_refresh_required");
@@ -410,6 +411,38 @@ fn acp_private_primary_acceptance_requires_trusted_owner_and_keeps_restrictions(
         ..Default::default()
     });
     assert!(validate_acp_execution_policy(&request, true, false).is_err());
+
+    let mut event_wakeup = ExecutionRequest::default();
+    event_wakeup
+        .extra
+        .insert("resource_event_keys".into(), json!(["a".repeat(64)]));
+    assert!(validate_acp_execution_policy(&event_wakeup, false, false).is_ok());
+
+    let mut primary_event = ExecutionRequest {
+        stand_in_private_conversation: true,
+        ..Default::default()
+    };
+    primary_event.extra.insert(
+        "origin".into(),
+        json!({
+            "type": "stand_in_identity",
+            "initiatedBy": "stand_in_identity",
+            "askBeforeAct": true,
+            "userId": 7,
+        }),
+    );
+    primary_event
+        .extra
+        .insert("resource_event_keys".into(), json!(["a".repeat(64)]));
+    assert!(validate_acp_execution_policy(&primary_event, false, false).is_ok());
+    let mut automatic_event = primary_event.clone();
+    automatic_event
+        .extra
+        .insert("standInAutomatic".into(), json!(true));
+    assert!(validate_acp_execution_policy(&automatic_event, false, false).is_err());
+    let mut specialist_event = primary_event.clone();
+    specialist_event.extra.get_mut("origin").unwrap()["standInId"] = json!("specialist");
+    assert!(validate_acp_execution_policy(&specialist_event, false, false).is_err());
 }
 
 #[test]

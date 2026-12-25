@@ -47,7 +47,7 @@ impl RuntimeWorkRpcHandler {
                     .map_err(|_| {
                         AppIpcError::new("runtime_unavailable", "Issue verification is unavailable")
                     })?;
-                self.verify_saved_issue_role_launch(task).await?
+                self.verify_saved_issue_role_launch(turn).await?
             };
             let account = self.task_send_gate(&format!("stand-in-processing:{}", proof.user));
             let Ok(processing) = Arc::clone(&account).try_lock_owned() else {
