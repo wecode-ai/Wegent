@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
+import { mergeInstalledPluginSummaries } from '@wegent/chat-core/codex-installed-plugins'
 import {
   clearPluginMarketplaceCache,
   getPluginMarketplaceCache,
@@ -68,6 +69,68 @@ test('an unlinked account row protects only its own installation during revocati
   const old = market('7199', 44)
   expect(await reconcileMissingInstallations([retained, old], response, read)).toEqual([retained])
   expect(await reconcileMissingInstallations(refreshed, response, read)).toBe(refreshed)
+  expect(read).toHaveBeenCalledTimes(1)
+
+  // Different releases can coexist in the device cache under the same plugin ID.
+  old.spec.releaseId = 1
+  retained.spec.releaseId = 2
+  const fresh = market('7300', 44)
+  fresh.spec.releaseId = 3
+  const newer = market('7301', 44)
+  newer.spec.releaseId = 4
+  for (const pair of [
+    [old, retained],
+    [retained, old],
+  ]) {
+    const rows = [revoked, ...pair]
+    const mixed = { items: [], accountInstallations: [unlinked, old] }
+    expect(await reconcileMissingInstallations(rows, mixed, read)).toEqual(pair)
+    read.mockResolvedValueOnce({ items: [old, unlinked] })
+    expect(await reconcileMissingInstallations(rows, { items: [] }, read)).toEqual(pair)
+    const reinstalled = { items: [], accountInstallations: [fresh] }
+    expect(await reconcileMissingInstallations(rows, reinstalled, read)).toEqual([fresh])
+    const releases = { items: [], accountInstallations: [fresh, newer] }
+    expect(await reconcileMissingInstallations(rows, releases, read)).toEqual([fresh, newer])
+    const listing = item({ id: 44, name: 'same-name', installedPluginId: 7199 })
+    read.mockResolvedValueOnce({ items: [old] })
+    expect(await reconcileMissingInstallations(rows, { items: [listing] }, read)).toEqual([old])
+  }
+  expect(read).toHaveBeenCalledTimes(5)
+})
+
+test('numeric third-party catalog IDs cannot revoke or replace independent local installs', async () => {
+  const [external] = mergeInstalledPluginSummaries(
+    [
+      {
+        name: 'third-party',
+        plugins: [
+          {
+            id: 'tool@third-party',
+            name: 'tool',
+            remotePluginId: '43',
+            installed: true,
+            enabled: true,
+          },
+        ],
+      },
+    ],
+    [],
+    key => key
+  )
+  const read = vi.fn().mockResolvedValue({ items: [] })
+  const local = [external]
+  expect(await reconcileMissingInstallations(local, { items: [] }, read)).toBe(local)
+  expect(read).not.toHaveBeenCalled()
+  const cloud = installedItem('4819', 'wegent-market', 'tool').raw
+  cloud.spec.sourceProvider = 'user'
+  cloud.spec.source.type = 'marketplace'
+  cloud.spec.source.marketplace = 'wework-personal'
+  cloud.spec.source.catalogItemId = '43'
+  cloud.spec.pluginId = null
+  const cached = [cloud, external]
+  const active = { items: [], accountInstallations: [cloud] }
+  expect(await reconcileMissingInstallations(cached, active, read)).toBe(cached)
+  expect(await reconcileMissingInstallations(cached, { items: [] }, read)).toEqual(local)
   expect(read).toHaveBeenCalledTimes(1)
 })
 

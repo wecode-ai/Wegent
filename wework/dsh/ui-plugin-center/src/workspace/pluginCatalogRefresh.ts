@@ -10,6 +10,7 @@ import {
 } from '@/components/plugins/marketplaceCatalogMerge'
 
 import { marketplacePluginDistribution } from '@/components/plugins/pluginDistribution'
+import { isWegentCloudMarketplaceId } from '@/features/plugins/marketplaceIdentity'
 
 import { isCodexCatalogItem } from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
 import {
@@ -22,9 +23,18 @@ import type { PluginCatalogInput } from './pluginCatalogState'
 
 function managedPluginId(plugin: InstalledPlugin) {
   if (plugin?.spec?.origin === 'created' || plugin?.spec?.source?.type !== 'marketplace') return
-  const linked = isWegentManagedStorePlugin(plugin) ? linkedCloudPluginId(plugin) : null
-  // Older installations use catalogItemId with a missing or zero pluginId.
-  const id = Number(plugin.spec.pluginId) || linked || Number(plugin.spec.source.catalogItemId)
+  const managed = isWegentManagedStorePlugin(plugin)
+  let id = Number(plugin.spec.pluginId) || (managed ? linkedCloudPluginId(plugin) : null)
+  // A numeric catalog ID is only meaningful within its own marketplace.
+  if (!id) {
+    if (
+      !managed &&
+      plugin.spec.sourceProvider !== 'wegent' &&
+      !isWegentCloudMarketplaceId(plugin.spec.source.providerKey)
+    )
+      return
+    id = Number(plugin.spec.source.catalogItemId)
+  }
   if (Number.isSafeInteger(id) && id > 0) return id
 }
 
@@ -40,19 +50,25 @@ export async function reconcileMissingInstallations(
   },
   readAccount: () => Promise<{ items: InstalledPlugin[] }>
 ) {
-  const missing = new Map<number, number>()
+  const pluginIds = new Set<number>()
+  // Several cached releases can belong to one plugin. Match their installations separately.
+  const pendingInstalls = new Map<number, number>()
   for (const plugin of installed) {
     const id = managedPluginId(plugin)
-    if (id != null) missing.set(id, accountInstallId(plugin))
+    if (id == null) continue
+    pluginIds.add(id)
+    pendingInstalls.set(accountInstallId(plugin), id)
   }
-  if (!missing.size) return installed
+  if (!pluginIds.size) return installed
   if (!('accountInstallations' in response)) {
+    // The catalog can avoid a read, but one confirmed release cannot vouch for its aliases.
+    const confirmed = new Set<number>()
     for (const item of response.items) {
       const id = Number(item.id)
       // A device can be unmaterialized even when its account install is valid.
-      if (item.installedPluginId && Number(item.installedPluginId) === missing.get(id))
-        missing.delete(id)
-      if (!missing.size) return installed
+      if (item.installedPluginId && pendingInstalls.get(Number(item.installedPluginId)) === id)
+        confirmed.add(id)
+      if (confirmed.size === pluginIds.size) return installed
     }
   }
   const account =
@@ -62,32 +78,31 @@ export async function reconcileMissingInstallations(
           .then(result => result.items)
           .catch(() => null)
   if (!Array.isArray(account)) return installed
-  const replacements = new Map<number, InstalledPlugin>()
-  const unlinkedInstallIds = new Set<number>()
+  const replacements = new Map<number, InstalledPlugin[]>()
   for (const plugin of account) {
     if (plugin?.spec?.source?.type === 'upload') continue
     const id = managedPluginId(plugin)
-    if (id === undefined) {
-      // Only the server's row ID can identify this installation. Local aliases may be stale.
-      const labels = plugin?.metadata?.labels as Record<string, unknown> | undefined
-      const installId = Number(labels?.id)
-      if (Number.isSafeInteger(installId) && installId > 0) unlinkedInstallIds.add(installId)
-      continue
+    // Only the server's row ID can identify an installation. Local aliases may be stale.
+    const labels = plugin?.metadata?.labels as Record<string, unknown> | undefined
+    const current = Number(labels?.id)
+    if (!Number.isSafeInteger(current) || current <= 0) {
+      if (id !== undefined) pluginIds.delete(id)
+    } else if (id === undefined || pendingInstalls.get(current) === id) {
+      pendingInstalls.delete(current)
+    } else if (pluginIds.has(id)) {
+      const group = replacements.get(id)
+      if (group) group.push(plugin)
+      else replacements.set(id, [plugin])
     }
-    const current = accountInstallId(plugin)
-    if (current > 0 && missing.has(id) && missing.get(id) !== current) {
-      replacements.set(id, plugin)
-    } else {
-      missing.delete(id)
-    }
-    if (!missing.size) return installed
+    if (!pluginIds.size || !pendingInstalls.size) return installed
   }
   let changed = false
   const next = installed.flatMap(plugin => {
     const id = managedPluginId(plugin)
-    if (id === undefined || !missing.has(id)) return plugin
+    if (id === undefined || !pluginIds.has(id) || !pendingInstalls.has(accountInstallId(plugin)))
+      return plugin
     const replacement = replacements.get(id)
-    if (!replacement && unlinkedInstallIds.has(accountInstallId(plugin))) return plugin
+    if (replacement) replacements.delete(id)
     changed = true
     return replacement ?? []
   })
