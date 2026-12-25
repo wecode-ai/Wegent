@@ -315,7 +315,7 @@ export function createPluginManagementSource({
         deviceId: knownDeviceId,
         // The shared cache can paint first, but another client can change native membership.
         readLocal: () => localPluginApi.listInstalledPlugins({ refresh: true }),
-        readCloud: deviceId => cloudPluginApi.listInstalledPlugins(deviceId),
+        readCloud: cloudAvailable ? cloudPluginApi.listInstalledPlugins : undefined,
         isCurrent,
       })
     } catch (error) {
