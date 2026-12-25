@@ -1,4 +1,8 @@
-import { ensureLocalExecutorStarted, requestLocalExecutor } from '@/desktop/localExecutor'
+import {
+  ensureLocalExecutorStarted,
+  requestLocalExecutor,
+  waitForBundledPluginConfiguration,
+} from '@/desktop/localExecutor'
 import type { RuntimeProviderSettingsService, RuntimeTransportOption } from '../contracts'
 import { isCodexConfigConflict, readCodexConfig, writeCodexConfigValue } from './userConfig'
 
@@ -79,6 +83,7 @@ export async function saveLocalCodexTransport(transport: string) {
     await writeLocalCodexTransport(transport)
   } catch (error) {
     if (!isCodexConfigConflict(error)) throw error
+    await waitForBundledPluginConfiguration()
     await writeLocalCodexTransport(transport)
   }
 }
