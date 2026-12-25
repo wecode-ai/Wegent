@@ -614,15 +614,13 @@ describe('Wework collaboration workspace API', () => {
       await api.createShared('key', source, shared, [])
       createShared.mockRejectedValueOnce(new Error('private failure'))
       await expect(api.createShared('key', source, shared, [])).rejects.toThrow('private failure')
+      const original = { id: 'issue', version: 2, assignee_user_id: 1, status: 'pending' }
+      const stale = deferred<typeof original>()
       const saved = Promise.resolve({ id: 'issue', assignee_id: 2, status: 'pending' })
       const personal = observePersonalIssues(
         {
-          issueDetail: async () => ({
-            id: 'issue',
-            version: 1,
-            assignee_user_id: 1,
-            status: 'pending',
-          }),
+          issueDetail: () => stale.promise,
+          updateDetail: async () => ({ detail: { ...original, version: 3 } }),
           updateWithParticipants: () => saved,
           create: async () => ({
             creator_id: 1,
@@ -633,11 +631,15 @@ describe('Wework collaboration workspace API', () => {
         } as unknown as PersonalIssuesApi,
         1
       )
-      await personal.issueDetail('issue')
+      // A detail read started before a save can resolve after the saved revision.
+      const pendingRead = personal.issueDetail('issue')
+      await personal.updateDetail('issue', { version: 2, title: 'edited' })
+      stale.resolve(original)
+      await pendingRead
       const update = personal.updateWithParticipants('issue', {
         ...shared,
         assignee_id: 2,
-        version: 1,
+        version: 3,
       })
       expect(update).toBe(saved)
       await update

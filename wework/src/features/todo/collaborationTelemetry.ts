@@ -204,6 +204,7 @@ function personalRevision() {
           const row = result && detail(result)
           if (!row) return
           const { id, version, status, assignee_user_id } = row
+          if (current?.id === id && current.version > version) return
           current = { id, version, status, assignee_user_id }
         },
         () => {}
