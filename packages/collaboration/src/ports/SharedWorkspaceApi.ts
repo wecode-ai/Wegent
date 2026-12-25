@@ -282,6 +282,7 @@ export interface PersonalTeamAdoptionInput {
 }
 
 export interface CollaborationGroupCreateInput {
+  templateSource?: { name: string; version: string }
   name: string;
   description?: string;
   instructions?: string;
@@ -307,7 +308,7 @@ export interface CollaborationGroupCreateInput {
   };
 }
 
-export interface CollaborationGroupUpdateInput extends Partial<CollaborationGroupCreateInput> {
+export interface CollaborationGroupUpdateInput extends Partial<Omit<CollaborationGroupCreateInput, 'templateSource'>> {
   version: number;
 }
 

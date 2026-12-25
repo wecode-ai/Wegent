@@ -949,6 +949,11 @@
     "use_existing_folder": "使用现有文件夹",
     "new_project_chat": "问AI",
     "project_space_chat": {
+      "review_methods": "请根据项目当前分工，帮我看看有哪些工作方式值得调整。",
+      "review_agent": "我想调整「{{name}}」的工作方式，请先帮我梳理它的职责。",
+      "review_title": "调整工作方式 · {{name}}",
+      "review_hint": "直接发送，AI 会根据现有分工给出建议。你可以选一个，也可以补充自己的做法。确认后只修改这个项目。",
+      "review_placeholder": "补充你希望的做法，或追问调整会影响谁",
       "open": "问 AI",
       "resize": "调整问AI宽度",
       "conversation": "历史会话",

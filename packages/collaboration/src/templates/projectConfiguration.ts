@@ -166,6 +166,10 @@ export async function configureTemplateProject(
   })
 }
 
+export function templateSource({ spec }: CollaborationTemplate) {
+  return { name: spec.displayName, version: spec.version }
+}
+
 export async function applyProjectTemplate(
   api: SharedWorkspaceApi,
   projectId: string,
@@ -194,6 +198,7 @@ export async function applyProjectTemplate(
       raw =>
         api.projects.createCollaborationGroup!(projectId, {
           ...normalizeCollaborationGroupDraftForPersistence(raw),
+          templateSource: templateSource(document),
           coordinationMode: 'manager',
         }),
       partialMessage

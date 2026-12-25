@@ -450,6 +450,18 @@ Local projects can adopt a team stored on this device while offline. Grant a wor
 
 In **Project settings → Project members**, open **More** next to the agent. For a shared agent, **Remove from project** removes the project link and keeps the source agent. For a project-owned agent, **Delete** removes the project configuration after confirmation. Both actions keep existing tasks and run history. Reassign or remove the agent’s roles as project leader, assistant or stage executor first. You cannot delete the system-managed current device agent.
 
+<a id="working-methods"></a>
+
+#### Review working methods with AI
+
+Project managers can see current responsibilities under **Project settings → Project members → Working methods**. Select **Review with AI** to review the project. For an editable agent that has not been archived, select **Adjust** next to a specific responsibility or choose **More → Adjust working methods with AI**. **Edit** still opens the configuration editor.
+
+Each action opens a new **Ask AI** conversation in the project. Review or rewrite the draft and send it. AI inspects the current assignments, even in a new project with no Issues. Check the source, responsible agent and scope, or suggest another approach. Check access permissions if a source cannot be read.
+
+Compare the proposed change with the original practice before confirming. Check the tool's save and readback results. Changes apply to the project and leave the source template and past Issues intact. Use **Conversation history** to resume a previous discussion.
+
+Applying a template records its name, version and initial responsibilities. After a change, compare the current responsibility with its original wording in Project members. Older projects without this information show only current responsibilities.
+
 <a id="agent-capabilities"></a>
 
 ### Agent capabilities and disabled state
@@ -640,6 +652,10 @@ After saving an automatic rule, you can return directly to Basic information wit
 Project automation uses devices authorized for the project. Configure the required device and model before enabling the rule. Using your device for a manual run does not add it to the project device pool.
 
 Opening a template under **Configuration sharing → Choose template** shows its details within the same dialog. Choose **Back to templates** to continue browsing. **Confirm collaboration configuration → Customize members** switches between the role summary and editing form. Use **Save to My templates** to retain the current configuration or **Export configuration (YAML)** to download it.
+
+The dialog closes after saving. Check the sync status under **Save as collaboration template**. Local copies remain available offline. If synchronization fails, select **Retry sync** without saving a second copy.
+
+Saving keeps the template private. To share it, open **Collaboration → Projects → Templates → My templates**, view your synced template, and select **Publish to marketplace**. Review the content before choosing **Publish template**.
 
 Use **Project settings → Run settings → Project setup** to add repositories and setup commands. Projects can use a blank working directory without a repository. Selecting a repository or entering its Git URL fills in its name and directory. Expand **Advanced options** to customize the name, directory or branch. Setup steps are optional.
 

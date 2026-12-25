@@ -6,6 +6,7 @@ import { ApiError } from '@/api/http'
 import { createLocalProjectChatAgentApi } from '@/api/local/localDelivery'
 import { createLocalDeliveryApi, projectRecords } from './WeworkCollaborationPlatform.testFixtures'
 import { createPersonalHomeTaskDraftStore } from './personalHomeTaskDrafts'
+import { createWorkingMethodsRefresh } from './workingMethodsRefresh'
 import { createWeworkProjectSession, type ProjectSessionInput } from './weworkProjectSession'
 import {
   CloudConnectionContext,
@@ -1739,6 +1740,26 @@ describe('Wework collaboration workspace API', () => {
       screen.getByTestId(`collaboration-app-refresh-probe-${projectB.projectId}`)
     ).toHaveAttribute('data-refresh-key', '2')
   })
+
+  it.each(['failed', 'cancelled'] as const)(
+    'refreshes saved responsibilities once when a review ends as %s after a write',
+    outcome => {
+      const store = new RuntimeTaskLifecycleStore('review-' + outcome)
+      const review = createWorkingMethodsRefresh(store)
+      const address = { deviceId: 'local', taskId: 'review' }
+      const snapshots: string[] = []
+      let saved = 'original'
+      const stop = review.subscribeWorkingMethods(() => snapshots.push(saved))
+      review.onReviewAddress(address)
+      store.turnStarted(address, 'turn-1')
+      saved = 'updated'
+      expect(snapshots).toEqual([])
+      store.turnSettled(address, 'turn-1', outcome)
+      store.executorSettled(address)
+      stop()
+      expect(snapshots).toEqual(['updated'])
+    }
+  )
 
   it('does not refresh a local board for unrelated tasks or unchanged execution status', async () => {
     vi.useFakeTimers()
