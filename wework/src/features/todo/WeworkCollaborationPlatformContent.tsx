@@ -1,3 +1,8 @@
+import {
+  observeWorkspace,
+  observeProjectChat,
+  observePersonalIssues,
+} from './collaborationTelemetry'
 import type { WorkingMethodsReview } from './workingMethodsReview'
 import { leaveWorkbench } from '@wegent/collaboration/project-workbench'
 import type { InitialIssueAssignee } from '@wegent/collaboration/platform'
@@ -188,7 +193,11 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
     ? (props.focusedCommentRequestKey ?? props.focusedPersonalIssueId)
     : null
   const [appliedFocus, setAppliedFocus] = useState<{ scope: string; key: string | null }>()
-  const personalIssuesApi = useCloudIssueApis(cloudConnection)?.personal ?? null
+  const personal = useCloudIssueApis(cloudConnection)?.personal
+  const personalIssuesApi = useMemo(
+    () => (personal ? observePersonalIssues(personal) : null),
+    [personal]
+  )
   const templateScope = `${templateBackend}:${cloudConnection.user?.id ? 'account' : 'local'}:${templateOwnerId}`
   if (
     personalIssuesApi &&
@@ -278,7 +287,16 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
     },
     [templateScope]
   )
-  const api = props.services.sharedWorkspaceApi
+  const cloudApi = props.services.sharedWorkspaceApi
+  const api = useMemo(() => cloudApi && observeWorkspace(cloudApi, 'cloud'), [cloudApi])
+  const details = props.services.projectSpaceDetailServices
+  const observedDetails = useMemo(
+    () => ({
+      local: observeProjectChat(details?.local, 'local'),
+      cloud: observeProjectChat(details?.cloud, 'cloud'),
+    }),
+    [details]
+  )
   const locale = useMemo(() => (i18n.language.startsWith('zh') ? 'zh-CN' : 'en'), [i18n.language])
   const collaborationUserName =
     props.user.user_name.trim().toLowerCase() === 'local'
@@ -338,7 +356,7 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
       props.services.localProjectChatAgentApi,
     ]
   )
-  const localProjectApi = useMemo(
+  const localApi = useMemo(
     () =>
       createLocalWorkspaceApi(
         props.services.projectSpaceApis?.local,
@@ -357,8 +375,9 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
       locale,
     ]
   )
+  const localProjectApi = useMemo(() => localApi && observeWorkspace(localApi, 'local'), [localApi])
   const personalHomeTaskDrafts = props.homeDraft.personalHomeTaskDraftStore.get(templateScope, [
-    api,
+    cloudApi,
     props.services.projectSpaceApis?.local,
   ])
   const activeProject =
@@ -433,6 +452,9 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
   const navigationInput = useMemo(
     () => ({
       api: platformApi,
+      workspaceActive: props.workspaceActive,
+      issueSelection: independentIssueSelection,
+      issueLogin: cloudLoginIntent === 'issue',
       activeProject,
       focusedItemId: props.focusedItemId,
       focusedCommentId: props.focusedCommentId,
@@ -448,6 +470,9 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
       props.focusedCommentRequestKey,
       props.onActiveProjectChange,
       props.startupActive,
+      props.workspaceActive,
+      independentIssueSelection,
+      cloudLoginIntent,
     ]
   )
   const subscribeNavigation = useCallback(
@@ -539,9 +564,7 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
         }}
         projectCatalogApi={platformApi.projects}
         detailServices={
-          props.services.projectSpaceDetailServices?.[
-            context.project.project_store === 'local' ? 'local' : 'cloud'
-          ]
+          observedDetails[context.project.project_store === 'local' ? 'local' : 'cloud']
         }
         devices={props.devices}
         localProjects={props.localProjects}
@@ -919,9 +942,7 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
                 api={projectApi}
                 projectCatalogApi={platformApi?.projects}
                 detailServices={
-                  props.services.projectSpaceDetailServices?.[
-                    project.project_store === 'local' ? 'local' : 'cloud'
-                  ]
+                  observedDetails[project.project_store === 'local' ? 'local' : 'cloud']
                 }
                 devices={props.devices}
                 focusedCommentId={props.focusedCommentId}
