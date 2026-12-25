@@ -177,7 +177,11 @@ fn directory_cards(args: &Value, mut page: Value) -> Result<Value, AppIpcError> 
     }
     if !groups && !sources && group.is_none() {
         actions["find_agents"] = json!({"groups":true});
-        page["scope"] = json!("Roles only. Groups and group members are listed separately.");
+        page["scope"] = json!({
+            "directory":"Roles only. Groups and group members are listed separately.",
+            "direct":"Only the addressed agents can respond. They have no directory access.",
+            "coordinated":{"targets":"One lead agent","peers":"Required for the lead to contact anyone else, including group members.","groups":{"find_agents":{"groups":true}}}
+        });
     }
     if !groups {
         actions["send_agent_message"] = json!({"required":["requestId","message","targets"],
@@ -495,11 +499,17 @@ fn task_response(request: &Value, mut response: Value, sent: &Value) -> Result<V
             })
         })
     {
-        task["evidenceScope"] = json!({
+        let scope = json!({
+            "authority":"Only the published items are evidence. An agent answer is a synthesis. Facts missing from the items are unknown, even when a selection is nonempty.",
             "assistantItems":"Selected published references, not personal statements or confirmation of completeness.",
             "emptySelection":"No matching reference selected. Does not establish inactivity or the absence of other work.",
             "coverage":"Each member covers only their own published work within the requested source and dates. Unavailable members are unknown."
         });
+        // Surface the limits before a potentially long summary, even if the
+        // client clips the artifact. Keep the original references intact.
+        if let Some(fields) = task.as_object_mut() {
+            fields.shift_insert(0, "evidenceScope".into(), scope);
+        }
     }
     Ok(task)
 }
@@ -534,6 +544,17 @@ async fn submit(
                     "A2A delivery uncertain. Retry only with the same requestId.",
                 ),
             })?;
+    // A continuation is bound to the entire route. Preserve the server's
+    // opaque 404: neither recipient existence nor the mismatch is disclosed.
+    if response.status().as_u16() == 404
+        && request["method"] == "SendMessage"
+        && sent.get("contextId").is_some()
+    {
+        return Err(AppIpcError::new(
+            "not_found",
+            "Recipient or context unavailable. A context is valid only for unchanged targets and peers. A different authorized route requires a new requestId without contextId.",
+        ));
+    }
     if request["method"] == "GetTask" && matches!(response.status().as_u16(), 502..=504) {
         return Err(read_unavailable());
     }
@@ -551,6 +572,7 @@ fn pending(task: &Value) -> bool {
 
 impl RuntimeWorkRpcHandler {
     async fn refresh_accepted_task<F: std::future::Future<Output = Result<(), AppIpcError>>>(
+        start: tokio::time::Instant,
         authorize: impl Fn() -> F,
         connection: &ConnectionConfig,
         name: &str,
@@ -558,18 +580,31 @@ impl RuntimeWorkRpcHandler {
         mut result: Value,
     ) -> Result<Value, AppIpcError> {
         // Only refresh the accepted task. Never repeat delivery on a slow recipient.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        let delays: &[u64] = if name == "get_agent_task" {
-            &[2000, 4000, 6000, 7000]
+        // Coordinated requests can require a lead, parallel peer calls and a
+        // synthesis. Keep the same read budget with a longer final backoff.
+        let coordinated = args["peers"]
+            .as_array()
+            .is_some_and(|peers| !peers.is_empty());
+        let deadline = start + Duration::from_secs(if coordinated { 28 } else { 20 });
+        // Schedule from entry so authorization and transport latency do
+        // not accumulate between reads. Leave time to return a pending receipt.
+        let offsets_ms: &[u64] = if name == "get_agent_task" {
+            &[2000, 6000, 12000, 19000]
+        } else if coordinated {
+            &[500, 2000, 5000, 9000, 14000, 20000, 26000]
         } else {
-            &[500, 1000, 2000, 4000, 4000, 4000, 4000]
+            &[500, 1500, 3500, 7500, 11500, 15500, 19500]
         };
-        for &delay in delays {
+        for &offset in offsets_ms {
             if !pending(&result) {
                 break;
             }
+            let at = start + Duration::from_millis(offset);
+            if at <= tokio::time::Instant::now() {
+                continue;
+            }
             let refresh = async {
-                tokio::time::sleep(Duration::from_millis(delay)).await;
+                tokio::time::sleep_until(at).await;
                 authorize().await?;
                 let request = rpc("GetTask", json!({"id":result["id"]}));
                 submit(connection, &request, args).await
@@ -599,6 +634,7 @@ impl RuntimeWorkRpcHandler {
         name: &str,
         args: &Value,
     ) -> Result<Value, AppIpcError> {
+        let start = tokio::time::Instant::now();
         let authorize = || self.require_agent_chat(store, identity, command, connection);
         authorize().await?;
         if name == "find_agents" {
@@ -633,7 +669,8 @@ impl RuntimeWorkRpcHandler {
             task
         };
         if matches!(name, "send_agent_message" | "get_agent_task") {
-            result = Self::refresh_accepted_task(authorize, connection, name, args, result).await?;
+            result = Self::refresh_accepted_task(start, authorize, connection, name, args, result)
+                .await?;
         }
         authorize().await?;
         if self.agent_scope(identity, connection)? != scope {
@@ -651,10 +688,22 @@ impl RuntimeWorkRpcHandler {
                 };
                 result["next"] = json!({"get_agent_task":read,"delivery":"Already accepted. Read this task until terminal. Do not resend."});
             } else if result["status"]["state"] == "TASK_STATE_COMPLETED" {
-                result["followUp"] = json!({
-                    "contextId":result["contextId"],
-                    "routing":"Same targets and authorized peers, new requestId. External approvals do not carry over."
+                // Keep the continuation visible before large, possibly clipped artifacts.
+                let results = &result["artifacts"][0]["parts"][0]["data"]["results"];
+                let direct_only = results.as_array().is_some_and(|rows| {
+                    matches!(rows.as_slice(), [row] if row["kind"] == "agent"
+                        && row["delegations"].as_array().is_none_or(Vec::is_empty))
                 });
+                let mut follow_up = json!({
+                    "contextId":result["contextId"],
+                    "routing":"This context is bound to unchanged targets and peers. A different authorized route has no contextId. Each new message needs a new requestId. External approvals do not carry over."
+                });
+                if direct_only {
+                    follow_up["delivery"] = json!("Direct reply only. No other agent or group member was contacted. Coordinated requests require explicit peers from find_agents.");
+                }
+                if let Some(fields) = result.as_object_mut() {
+                    fields.shift_insert(0, "followUp".into(), follow_up);
+                }
             }
         }
         Ok(result)

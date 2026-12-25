@@ -251,7 +251,9 @@ impl RuntimeWorkRpcHandler {
             &prompt,
             &instructions,
             turn.reply_schema().as_ref(),
-            Duration::from_secs(60),
+            // Synthesis consumes the peer replies and prior turn. Keep five
+            // seconds of the 80s route budget for dispatch and revalidation.
+            Duration::from_secs(if turn.finalize { 75 } else { 60 }),
             |_| {},
         )
         .await
