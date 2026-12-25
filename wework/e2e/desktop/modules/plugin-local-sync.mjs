@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID } from './shared.mjs'
 import { personalPluginRequest, preparePersonalDraft } from './plugin-personal-sharing.mjs'
 import { holdInstalledPluginRow, holdPluginCoordinationFault } from './plugin-write-lease.mjs'
 import { verifyPluginDuplicateDelivery } from './plugin-duplicate-delivery.mjs'
@@ -387,7 +388,20 @@ async function publishSharedPlugin(cloud, userId) {
   return { slug, pluginId, install, revoke, grant }
 }
 
-async function verifyReceiptRevocation({ cloud, userId, id, invoke, slug, revoke }) {
+async function verifyReceiptRevocation({ cloud, apiProxy, userId, id, invoke, slug, revoke }) {
+  // The remote devices share this account's lease. Drain both initial
+  // acknowledgements first, while delivery to the desktop is paused.
+  await until(
+    () =>
+      cloud.queryDatabase(
+        `SELECT device_id FROM plugin_device_installations
+       WHERE user_id=%s AND installed_kind_id=%s AND device_id IN (%s,%s)
+       AND state='installed' AND actual_release_id=desired_release_id AND actual_release_id>0`,
+        [userId, id, CLOUD_DEVICE_ID, REMOTE_DOCKER_DEVICE_ID]
+      ),
+    rows => rows.length === 2,
+    'Remote device receipts did not finish before the sharing edit'
+  )
   const read = async () => {
     const [row] = await cloud.queryDatabase(
       `SELECT name, is_active, json->>'$.spec.revision' AS revision,
@@ -400,18 +414,31 @@ async function verifyReceiptRevocation({ cloud, userId, id, invoke, slug, revoke
   const before = await read()
   const observer = await holdPluginCoordinationFault(cloud, 'observe-lease', userId, before.name)
   try {
-    // The receipt owns the first lease. The editor must try the same lease
-    // before the receipt advances writeRevision without changing revision.
+    const start = apiProxy.requests.length
+    let offset
     const receipt = await revokeDuringWrite(
       cloud,
       id,
       userId,
       () => invoke({ installedPluginId: id }),
-      revoke,
+      async () => {
+        await observer.waitFor('lease-set', 2000)
+        const completion = apiProxy.requests
+          .slice(start)
+          .find(
+            entry => entry.method === 'POST' && entry.path === '/api/plugins/local-sync/complete'
+          )
+        assert.ok(
+          completion && !completion.status,
+          'The Native receipt must be blocked before revocation'
+        )
+        offset = observer.events.length
+        return revoke()
+      },
       () =>
         until(
-          () => observer.events.filter(event => event === 'lease-set').length,
-          count => count >= 2,
+          () => offset !== undefined && observer.events.includes('lease-set', offset),
+          Boolean,
           'Revocation did not contend with the device receipt',
           2000
         )
@@ -512,6 +539,7 @@ async function verifySharingRevocation(context) {
     const id = Number(first.operation.plugin.metadata.labels.id)
     await verifyReceiptRevocation({
       cloud,
+      apiProxy,
       userId,
       id,
       invoke,

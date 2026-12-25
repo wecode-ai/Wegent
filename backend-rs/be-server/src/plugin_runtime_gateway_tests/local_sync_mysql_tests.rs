@@ -34,14 +34,18 @@ impl EntityResolver<brz_redis::RedisService> for TestDepartment {
                 .execute("UPDATE plugins SET allow_copy=true WHERE id=991002", ())
                 .await?;
         }
-        if ids == ["during-install"] {
+        if ids == ["during-install"] || ids == ["during-sweep"] {
             // Take the installer's shared lock on another connection during each
             // directory lookup. NOWAIT proves the editor released its row lock.
             self.0.with_transaction(async |tx| {
                 let _: (i64,) = tx.fetch_one(
                     "SELECT id FROM plugins WHERE id=991002 FOR SHARE NOWAIT", ()
                 ).await?;
-                if users == [81001] {
+                if ids == ["during-sweep"] && users == [81004] {
+                    // Reactivate a legacy alias under a still-valid direct grant.
+                    tx.execute("UPDATE kinds SET is_active=true WHERE user_id=81003 AND kind='InstalledPlugin' \
+                        AND namespace='default' AND name='second'",()).await?;
+                } else if users == [81001] {
                     tx.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES \
                         (81003,'InstalledPlugin','default','just-installed',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1)",()).await?;
                 }
@@ -716,5 +720,34 @@ async fn verify_plugin_sharing(
     assert!(!active);
     assert_eq!(doc["spec"]["revision"], 3);
     assert_eq!(doc["spec"]["writeRevision"], 4);
+
+    // An out-of-band grant change leaves an orphan outside the current
+    // audience. The locked pass must also see an install made after the sweep.
+    save(
+        json!({"scope":"restricted","targets":[{"entityType":"user","entityId":"81003"}]}),
+        200,
+    )
+    .await?;
+    mysql
+        .execute("UPDATE plugins SET allow_copy=true WHERE id=991002", ())
+        .await?;
+    mysql
+        .execute(
+            "UPDATE kinds SET is_active=true WHERE user_id=81004 AND kind='InstalledPlugin' \
+        AND namespace='default' AND name='orphan'",
+            (),
+        )
+        .await?;
+    let swept = save(change_department("during-sweep"), 200).await?;
+    assert_eq!(swept["revocationPendingCount"], 2);
+    let (remaining,): (i64,) = mysql
+        .fetch_one(
+            "SELECT COUNT(*) FROM kinds WHERE kind='InstalledPlugin' \
+        AND namespace='default' AND is_active=true AND ((user_id=81004 AND name='orphan') \
+        OR (user_id=81003 AND name='second'))",
+            (),
+        )
+        .await?;
+    assert_eq!(remaining, 0);
     Ok(())
 }

@@ -6,6 +6,7 @@ import {
 } from '@/features/plugins/pluginMarketplaceCache'
 import { installedItem, item } from '@/features/plugins/pluginMarketplaceCache.test-fixtures'
 import { createPluginCatalogState, type PluginCatalogInput } from './pluginCatalogState'
+import { reconcileMissingInstallations } from './pluginCatalogRefresh'
 
 vi.mock('@/desktop/localExecutor', async importOriginal => ({
   ...(await importOriginal<typeof import('@/desktop/localExecutor')>()),
@@ -15,6 +16,33 @@ vi.mock('./pluginCatalogRead', () => ({ loadPluginCatalog: () => undefined }))
 vi.mock('./pluginCatalogLocalReconcile', () => ({ reconcileLocalPluginCatalog: () => undefined }))
 
 afterEach(clearPluginMarketplaceCache)
+
+test('regrant before refresh restores visibility without restoring an old account install', async () => {
+  const shared = installedItem('4819', 'wegent', 'shared').raw
+  shared.spec.source.type = 'marketplace'
+  shared.spec.pluginId = 43
+  const local = installedItem('original', 'wework-personal', 'shared').raw
+  const cached = [shared, local]
+  const listing = item({ id: 43, name: 'shared', accessRole: 'recipient', installed: false })
+  const read = vi.fn().mockResolvedValue({ items: [] })
+  const refresh = (response: Parameters<typeof reconcileMissingInstallations>[1]) =>
+    reconcileMissingInstallations(cached, response, read)
+  const items = [listing]
+  expect(await refresh({ items, accountInstallations: [shared] })).toBe(cached)
+  expect(await refresh({ items, accountInstallations: null })).toBe(cached)
+  expect(await refresh({ items, accountInstallations: [] })).toEqual([local])
+  expect(read).not.toHaveBeenCalled()
+  expect(await refresh({ items })).toEqual([local])
+  expect(read).toHaveBeenCalledTimes(1)
+  const fresh = installedItem('4820', 'wegent', 'shared').raw
+  fresh.spec = shared.spec
+  read.mockResolvedValueOnce({ items: [fresh] })
+  const reinstalled = { items: [{ ...listing, installedPluginId: 4820 }] }
+  const updated = await refresh(reinstalled)
+  expect(updated).toEqual([fresh, local])
+  expect(await reconcileMissingInstallations(updated, reinstalled, read)).toBe(updated)
+  expect(read).toHaveBeenCalledTimes(2)
+})
 
 test('late or failed account reads cannot retire a newer installation, and the next refresh retries', async () => {
   const key = 'recipient'

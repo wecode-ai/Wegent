@@ -109,7 +109,13 @@ async function selectShareTarget(control, name, type, id) {
   await control.command('waitFor', testId(`plugin-share-target-remove-${type}-${id}`))
 }
 
-export async function verifySingleSkillSharing({ cloud, control, recipient, recipientCloud }) {
+export async function verifySingleSkillSharing({
+  cloud,
+  control,
+  apiProxy,
+  recipient,
+  recipientCloud,
+}) {
   const slug = 'one-skill-sharing-e2e'
   // Leave the previous plugin submission unfinished. The new local package infers "skill".
   const { request, initialized } = await preparePersonalDraft(cloud, slug, [], '0.9.0')
@@ -120,6 +126,15 @@ export async function verifySingleSkillSharing({ cloud, control, recipient, reci
     role: 'Maintainer',
   })
   const archive = await singleSkillArchive(slug, '1.0.0')
+  const submissions = []
+  apiProxy.jsonRule = {
+    matches: entry => entry.method === 'POST' && entry.path === '/api/plugins/submissions/init',
+    select({ slug: name, version, listingType, reuseExistingListingType }) {
+      if (name === slug && version === '1.0.0')
+        submissions.push({ listingType, reuseExistingListingType })
+      return null
+    },
+  }
   await importPersonalArchive(control, join(resultDir, slug), archive, '1.0.0', slug)
   await openPlugin(control, { slug })
   await refreshPluginInventory(control)
@@ -143,6 +158,8 @@ export async function verifySingleSkillSharing({ cloud, control, recipient, reci
   await share()
   await selectShareTarget(control, recipient.user_name, 'user', recipient.id)
   await save([member])
+  apiProxy.jsonRule = null
+  assert.deepEqual(submissions, [{ listingType: 'skill', reuseExistingListingType: true }])
   const published = await pluginApi(recipientCloud, path)
   assert.equal(published.listingType, 'plugin')
   assert.equal(published.version, '1.0.0')

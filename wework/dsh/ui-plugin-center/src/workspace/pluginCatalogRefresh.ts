@@ -14,7 +14,9 @@ import { marketplacePluginDistribution } from '@/components/plugins/pluginDistri
 import { isCodexCatalogItem } from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
 import {
   isWegentManagedStorePlugin,
+  linkedCloudInstalledPluginId,
   linkedCloudPluginId,
+  localPluginId,
 } from '@/components/plugins/installedPluginMerge'
 import type { PluginCatalogInput } from './pluginCatalogState'
 
@@ -26,21 +28,32 @@ function managedPluginId(plugin: InstalledPlugin) {
   if (Number.isSafeInteger(id) && id > 0) return id
 }
 
-/** A listing disappearing is only a hint. Account membership decides removal. */
+function accountInstallId(plugin: InstalledPlugin) {
+  return Number(linkedCloudInstalledPluginId(plugin) ?? localPluginId(plugin))
+}
+
+/** A regrant can restore catalog visibility without restoring the account install. */
 export async function reconcileMissingInstallations(
   installed: InstalledPlugin[],
-  response: Awaited<ReturnType<PluginCatalogInput['pluginApi']['listMarketplacePlugins']>>,
+  response: Awaited<ReturnType<PluginCatalogInput['pluginApi']['listMarketplacePlugins']>> & {
+    accountInstallations?: InstalledPlugin[] | null
+  },
   readAccount: () => Promise<{ items: InstalledPlugin[] }>
 ) {
-  const missing = new Set<number>()
+  const missing = new Map<number, number>()
   for (const plugin of installed) {
     const id = managedPluginId(plugin)
-    if (id != null) missing.add(id)
+    if (id != null) missing.set(id, accountInstallId(plugin))
   }
   if (!missing.size) return installed
-  for (const item of response.items) {
-    missing.delete(Number(item.id))
-    if (!missing.size) return installed
+  if (!('accountInstallations' in response)) {
+    for (const item of response.items) {
+      const id = Number(item.id)
+      // A device can be unmaterialized even when its account install is valid.
+      if (item.installedPluginId && Number(item.installedPluginId) === missing.get(id))
+        missing.delete(id)
+      if (!missing.size) return installed
+    }
   }
   const account =
     'accountInstallations' in response
@@ -49,16 +62,23 @@ export async function reconcileMissingInstallations(
           .then(result => result.items)
           .catch(() => null)
   if (!Array.isArray(account)) return installed
+  const replacements = new Map<number, InstalledPlugin>()
   for (const plugin of account) {
     if (plugin?.spec?.source?.type === 'upload') continue
     const id = managedPluginId(plugin)
     if (id === undefined) return installed
-    missing.delete(id)
+    const current = accountInstallId(plugin)
+    if (current > 0 && missing.has(id) && missing.get(id) !== current) {
+      replacements.set(id, plugin)
+    } else {
+      missing.delete(id)
+    }
     if (!missing.size) return installed
   }
-  return installed.filter(plugin => {
+  return installed.flatMap(plugin => {
     const id = managedPluginId(plugin)
-    return id === undefined || !missing.has(id)
+    if (id === undefined || !missing.has(id)) return plugin
+    return replacements.get(id) ?? []
   })
 }
 

@@ -21,7 +21,7 @@ async fn recipients<T: brz_mysql::FromMysqlRow + Send>(
     owner: i64,
     plugin: i64,
     name: &str,
-    broad: bool,
+    history: Option<&[i64]>,
     select: &str,
     order: &str,
 ) -> MysqlResult<Vec<T>> {
@@ -30,22 +30,39 @@ async fn recipients<T: brz_mysql::FromMysqlRow + Send>(
         AND user_id<>? AND {INSTALLED_PLUGIN_ID}=?"
     );
     let id = plugin.to_string();
-    if broad {
+    let Some(history) = history else {
         return tx
             .fetch_all(
                 format!("{select} FROM kinds {filter} ORDER BY {order}"),
                 (owner, id),
             )
             .await;
+    };
+    // New installations have the canonical name. A legacy alias may be
+    // reactivated by an existing grantee, or outlive its original grant.
+    let mut prior = format!("SELECT DISTINCT CAST(entity_id AS SIGNED) AS account_id {GRANTS}");
+    let mut args = vec![
+        Int(owner),
+        Str(id.clone()),
+        Str(name.to_owned()),
+        Int(plugin),
+    ];
+    if !history.is_empty() {
+        prior.push_str(" UNION SELECT account_id FROM JSON_TABLE(?, '$[*]' COLUMNS(account_id BIGINT PATH '$')) h");
+        args.push(Str(serde_json::to_string(history)
+            .map_err(|_| coordination_error("plugin_write_conflict"))?));
     }
-    // Drive alias lookups from previous direct grants, excluding canonical names.
+    args.extend([Int(owner), Str(id), Str(name.to_owned())]);
     tx.fetch_all(
-        format!("{select} FROM kinds {filter} AND name=? UNION ALL \
-                 {select} FROM (SELECT DISTINCT CAST(entity_id AS SIGNED) AS account_id {GRANTS}) AS prior \
+        format!(
+            "{select} FROM kinds {filter} AND name=? UNION ALL \
+                 {select} FROM ({prior}) AS prior \
                  STRAIGHT_JOIN kinds ON kinds.user_id=prior.account_id \
-                 {filter} AND name<>? ORDER BY {order}"),
-        (owner, id.as_str(), name, plugin, owner, id.as_str(), name),
-    ).await
+                 {filter} AND name<>? ORDER BY {order}"
+        ),
+        args,
+    )
+    .await
 }
 
 pub(super) async fn stage<'a>(
@@ -138,21 +155,32 @@ pub(super) async fn verify(leases: &[Lease<'_>]) -> MysqlResult<()> {
 // Recompute local grants on every pass, including after acquiring the catalog lock.
 pub(super) async fn candidates(
     tx: &mut MysqlTransactionService,
-    owner: i64,
-    plugin: i64,
+    edit: &mut Edit<'_>,
     name: &str,
     access: &grants::Access,
-    broad: bool,
+    current: &grants::Snapshot,
     preflight: bool,
 ) -> MysqlResult<(Vec<Recipient>, Vec<i64>)> {
+    let (owner, plugin) = (edit.owner, edit.plugin);
+    let sweep = current.needs_sweep && edit.prior.is_none();
+    let history = (!current.broad && !sweep).then_some(edit.history.as_slice());
     const SELECT: &str = "SELECT user_id,id,name,JSON_OBJECT('spec',JSON_OBJECT( \
         'revision',CAST(COALESCE(JSON_EXTRACT(json,'$.spec.revision'),'0') AS JSON)))";
     let direct: HashSet<_> = access.ids("user").collect();
     let mut rows = Vec::new();
     let mut users: Vec<i64> = if preflight {
-        recipients(tx, owner, plugin, name, broad, "SELECT user_id", "user_id").await?
+        recipients(
+            tx,
+            owner,
+            plugin,
+            name,
+            history,
+            "SELECT user_id",
+            "user_id",
+        )
+        .await?
     } else {
-        rows = recipients::<Recipient>(tx, owner, plugin, name, broad, SELECT, "user_id,name,id")
+        rows = recipients::<Recipient>(tx, owner, plugin, name, history, SELECT, "user_id,name,id")
             .await?;
         rows.retain(|r| !direct.contains(r.0.to_string().as_str()));
         if !access.has_namespaces() && access.ids("org_department").next().is_none() {
@@ -162,6 +190,14 @@ pub(super) async fn candidates(
     };
     users.dedup();
     if preflight {
+        if sweep && !current.broad {
+            if access.ids("org_department").next().is_none() {
+                // Only the locked pass needs to resolve local membership.
+                edit.history = users;
+                return Ok((rows, Vec::new()));
+            }
+            edit.history.clone_from(&users);
+        }
         users.retain(|u| !direct.contains(u.to_string().as_str()));
     }
     if access.has_namespaces() {

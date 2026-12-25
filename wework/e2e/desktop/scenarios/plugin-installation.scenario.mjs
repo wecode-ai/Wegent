@@ -15,7 +15,11 @@ import {
 import { DEFAULT_STEP_TIMEOUT_MS, resultDir } from '../modules/shared.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 import { signInDesktopCloud } from '../modules/desktop-cloud-login.mjs'
-import { personalPluginRequest, preparePersonalDraft } from '../modules/plugin-personal-sharing.mjs'
+import {
+  personalPluginRequest,
+  preparePersonalDraft,
+  verifySingleSkillSharing,
+} from '../modules/plugin-personal-sharing.mjs'
 import { verifyAccountConnectionRelease } from '../modules/account-connection-release.mjs'
 import { prepareCloudConnectionExecutor } from '../modules/stand-in-cloud-dingtalk.mjs'
 import { createCloudTemporaryConnectionStory } from '../modules/cloud-temporary-connection.mjs'
@@ -326,7 +330,7 @@ export function createDesktopScenario(options) {
         options.uiTimeoutMs
       )
       await temporaryConnections.verify(control, cloud)
-      await verifyPersonalPluginVersionSubmission({
+      const audience = await verifyPersonalPluginVersionSubmission({
         cloudEnvironment: cloud,
         control,
         executorHome: options.executorHome,
@@ -340,6 +344,15 @@ export function createDesktopScenario(options) {
       })
       apiProxy = await new TransportFaultProxy(cloud.backendUrl).start()
       await signInDesktopCloud(control, cloud, { backendUrl: apiProxy.url })
+      const started = Date.now()
+      await verifySingleSkillSharing({ cloud, control, apiProxy, ...audience })
+      console.log(
+        '[personal-plugin-phase-cost]',
+        JSON.stringify({
+          phase: 'single-skill-sharing',
+          durationMs: Date.now() - started,
+        })
+      )
       const prepareSource = async name => {
         const root = join(resultDir, 'personal-publication-delete-fixture')
         await mkdir(root, { recursive: true })

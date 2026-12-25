@@ -351,9 +351,10 @@ export function createPluginCatalogState(key: string, initial: PluginCatalogInpu
             : await reconcileMissingInstallations(previous, response, () =>
                 input.pluginApi.listInstalledPlugins(state.currentDeviceId)
               )
-        const removed = installed !== previous
+        const installationChanged = installed !== previous
         if (!isCurrent()) return
-        if (removed && (busy() || !pluginInstallationReadIsCurrent(key, inventory))) return
+        if (installationChanged && (busy() || !pluginInstallationReadIsCurrent(key, inventory)))
+          return
         const items = mergeCloudMarketplaceRefresh(
           state.pluginMarketplaceState.items,
           response.items,
@@ -367,9 +368,9 @@ export function createPluginCatalogState(key: string, initial: PluginCatalogInpu
               ...cached,
               marketplaceItems: items,
               fetchedAt: Date.now(),
-              ...(removed ? { installedPlugins: installed } : {}),
+              ...(installationChanged ? { installedPlugins: installed } : {}),
             },
-            { mutation: removed }
+            { mutation: installationChanged }
           )
         if (!sameMarketplaceItems(state.marketplaceCatalogState.items, items))
           publish({

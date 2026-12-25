@@ -20,11 +20,7 @@ import {
 import { waitForSnapshot } from './conversation-layout.mjs'
 import { refreshPluginInventory } from './plugin-inventory-state.mjs'
 import { captureVerificationScreenshot } from './workspace-flows.mjs'
-import {
-  importPersonalArchive,
-  personalManifest,
-  verifySingleSkillSharing,
-} from './plugin-personal-sharing.mjs'
+import { importPersonalArchive, personalManifest } from './plugin-personal-sharing.mjs'
 import { createZipFixture } from './zip-fixtures.mjs'
 import { holdInstalledPluginRow } from './plugin-write-lease.mjs'
 import { verifyPersonalRecipientManagedInstall } from './plugin-personal-recipient-install.mjs'
@@ -449,8 +445,6 @@ export async function verifyPersonalPluginVersionSubmission({
   })
   assert.ok(login.access_token, 'The real recipient login did not return an access token')
   const recipientCloud = { backendUrl: cloudEnvironment.backendUrl, authToken: login.access_token }
-  await verifySingleSkillSharing({ cloud: cloudEnvironment, control, recipient, recipientCloud })
-  recordPhase('single-skill-sharing')
   await verifyAuthorCloudInstall({ cloud: cloudEnvironment, control, request, recipient, root })
   const packageBytes = await readFile(
     await createPackage(root, currentVersion, initialManifestName, initialDisplayName)
@@ -849,6 +843,39 @@ export async function verifyPersonalPluginVersionSubmission({
       !snapshot.testIds.includes(stripId),
     'Revocation left a stale marketplace row or installed shortcut in the recipient catalog'
   )
+  // Make the same listing visible again before the next periodic refresh.
+  // Only the explicit install may bring back the recipient shortcut.
+  const grant = () =>
+    request(`${pluginPath}/access`, 'PUT', {
+      scope: 'restricted',
+      targets: [{ entityType: 'user', entityId: String(recipient.id) }],
+    })
+  await grant()
+  await pluginApi(recipientCloud, `${pluginPath}/install`, 'POST')
+  // The offline device cannot complete a sync. Wait for the HTTP inventory itself.
+  await control.command('clickWhenEnabled', testId('plugins-refresh-button'))
+  await control.command('waitFor', testId(rowId))
+  await control.command('waitFor', testId(stripId))
+  const revalidation = async () => (await inventory(control)).catalogRevalidation.sequence
+  const initial = await revalidation()
+  const applied = await until(
+    revalidation,
+    sequence => sequence > initial,
+    'Recipient catalog did not revalidate'
+  )
+  await control.command('waitFor', testId(stripId))
+  await request(`${pluginPath}/access`, 'PUT', { scope: 'private', targets: [] })
+  await grant()
+  assert.equal(await revalidation(), applied, 'Catalog refreshed between revocation and regrant')
+  assert.equal(await accountPlugin(recipientCloud, slug), undefined)
+  await waitForSnapshot(
+    control,
+    snapshot =>
+      snapshot.testIds.includes(rowId) &&
+      snapshot.testIds.includes(`plugin-marketplace-install-${after.id}`) &&
+      !snapshot.testIds.includes(stripId),
+    'Regrant restored a revoked install instead of just the marketplace listing'
+  )
   recordPhase('http-contracts')
   assert.equal(
     runtimeCost.processRestarts.length,
@@ -921,6 +948,7 @@ export async function verifyPersonalPluginVersionSubmission({
     )}\n`
   )
   // The isolated cloud fixture and executor teardown own this account and local source.
+  return { recipient, recipientCloud }
 }
 
 async function expectHttpStatus(backendUrl, path, token, status, method = 'GET', body) {
