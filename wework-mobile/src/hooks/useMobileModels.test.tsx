@@ -108,14 +108,16 @@ it('does not leak remote commandApproval onto phone-local devices and strips inh
       task: props.taskSelectionOptions
         ? {
             taskId: 'task-1',
-            runtime: 'codex',
+            runtime: props.taskSelectionOptions.providerInstanceId ? 'acp' : 'codex',
             title: 'Task',
             status: 'completed',
             workspacePath: '/work',
             updatedAt: '2026-12-23T00:00:00Z',
             modelSelection: {
-              modelName: 'cloud-model',
-              modelType: 'public',
+              modelName: props.taskSelectionOptions.providerInstanceId
+                ? 'native-model'
+                : 'cloud-model',
+              modelType: props.taskSelectionOptions.providerInstanceId ? 'runtime' : 'public',
               options: props.taskSelectionOptions,
             },
           }
@@ -163,6 +165,22 @@ it('does not leak remote commandApproval onto phone-local devices and strips inh
     renderer.update(<Harness selectedDeviceId="remote-pc" permissionMode="full-access" />)
   })
   expect(state.modelSelection?.options?.commandApproval).toBe('automatic')
+
+  await act(() => {
+    renderer.update(
+      <Harness
+        selectedDeviceId="remote-pc"
+        permissionMode="full-access"
+        taskSelectionOptions={{
+          providerInstanceId: 'example-provider',
+          commandApproval: 'automatic',
+        }}
+      />
+    )
+  })
+  expect(state.selectedModel?.runtime?.family).toBe('acp')
+  expect(state.modelSelection?.options?.permissionMode).toBe('full-access')
+  expect(state.modelSelection?.options?.commandApproval).toBeUndefined()
 
   // Switching out of full-access strips any inherited commandApproval from the task snapshot.
   await act(() => {

@@ -13,7 +13,23 @@ import {
   withPersistentMode,
   withoutPersistentMode,
 } from '../../../packages/collaboration/src/controls/model-ui'
+import { supportedRuntimeCommandApprovals } from '../../../packages/chat-core/src/providers/acp/permissions'
+import type { RuntimeCommandApprovalMode } from '@/services/runtimePermissionPreference'
 export { withPersistentMode, withoutPersistentMode }
+
+export function mobileCommandApproval(
+  model: UnifiedModel | null,
+  requested?: RuntimeCommandApprovalMode
+) {
+  const supported = supportedRuntimeCommandApprovals(model)
+  const mode =
+    !requested || !supported || supported.includes(requested)
+      ? requested
+      : supported.includes('manual')
+        ? 'manual'
+        : undefined
+  return { supported, mode }
+}
 
 const CLOUD_NAMESPACE = 'weworkCloudModelNamespace'
 const CLOUD_RESOURCE_USER = 'weworkCloudModelResourceUserId'

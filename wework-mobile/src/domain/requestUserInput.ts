@@ -221,8 +221,30 @@ function approvalOption(value: string, description: string) {
   }
 }
 
+function fileApprovalPrompt({ toolKind, toolArguments }: RequestUserInputPayload) {
+  const locations = toolArguments?.locations
+  if (
+    !Array.isArray(locations) ||
+    !toolKind ||
+    !['read', 'edit', 'delete', 'move'].includes(toolKind)
+  )
+    return
+  const paths = locations.map(location => location?.path)
+  if (!paths.length || !paths.every(path => typeof path === 'string' && path.length > 0)) return
+  return messages['conversation.request_user_input.approval_file_' + toolKind]?.replace(
+    '{{name}}',
+    () => paths.join('\n')
+  )
+}
+
 export function userInputQuestions(payload: RequestUserInputPayload) {
   const approval = directApprovalKind(payload)
+  const prompt =
+    approval === 'codex'
+      ? approvalPrompt(payload)
+      : approval === 'mcp'
+        ? fileApprovalPrompt(payload)
+        : undefined
   return (payload.questions ?? []).map((question, index) => {
     const options = (question.options ?? [])
       .map(option => {
@@ -239,10 +261,7 @@ export function userInputQuestions(payload: RequestUserInputPayload) {
       id:
         approval === 'codex' ? '__codex_approval' : question.id?.trim() || `question_${index + 1}`,
       header: question.header?.trim() ?? '',
-      question:
-        approval === 'codex'
-          ? approvalPrompt(payload)
-          : question.question?.trim() || question.id || `问题 ${index + 1}`,
+      question: prompt ?? (question.question?.trim() || question.id || `问题 ${index + 1}`),
       options,
       allowCustom:
         !approval && Boolean(question.is_other ?? question.isOther ?? options.length === 0),

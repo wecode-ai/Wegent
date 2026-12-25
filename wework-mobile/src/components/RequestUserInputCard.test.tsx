@@ -199,10 +199,12 @@ describe('native request-user-input card', () => {
         renderPayload: {
           ...payload,
           interaction_kind: 'mcp_form',
+          toolKind: 'delete',
+          toolArguments: { locations: [{ path: '/project/docs/notes.txt' }] },
           questions: [
             {
               id: '__mcp_approval',
-              question: 'Run the tool?',
+              question: 'Tool',
               options: [
                 { label: 'Allow', value: 'yes' },
                 { label: 'Decline', value: 'no' },
@@ -213,6 +215,9 @@ describe('native request-user-input card', () => {
       },
     })
     expect(find('request-user-input-inline-submit')).toHaveLength(0)
+    expect(
+      renderer.root.findAllByType('Text' as never).map(node => node.children.join(''))
+    ).toContain('删除文件 /project/docs/notes.txt')
     await act(() => find('request-user-input-inline-option-__mcp_approval-1')[0]!.props.onPress())
     expect(props.onRequestUserInputSubmit).toHaveBeenCalledWith(
       expect.objectContaining({

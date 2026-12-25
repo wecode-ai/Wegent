@@ -14,6 +14,7 @@ import type {
   UnifiedModel,
 } from '@/types/runtime'
 import { worktreeWorkspaceDeviceId } from '../../../packages/chat-core/src/worktree-availability'
+import { mobileCommandApproval } from '@/domain/modelSelection'
 import { useDeviceModels } from './useDeviceModels'
 
 interface MobileModelsOptions {
@@ -81,6 +82,7 @@ export function useMobileModels(options: MobileModelsOptions, target = mobileMod
   )
   const modelSelection = models.modelSelection
     ? (() => {
+        const { mode } = mobileCommandApproval(models.selectedModel, commandApproval)
         const { commandApproval: _inheritedCommandApproval, ...baseOptions } =
           models.modelSelection.options ?? {}
         return {
@@ -88,11 +90,8 @@ export function useMobileModels(options: MobileModelsOptions, target = mobileMod
           options: {
             ...baseOptions,
             permissionMode,
-            ...(permissionMode === 'full-access' &&
-            Boolean(device) &&
-            !isPhoneLocal &&
-            commandApproval
-              ? { commandApproval }
+            ...(permissionMode === 'full-access' && Boolean(device) && !isPhoneLocal && mode
+              ? { commandApproval: mode }
               : {}),
           },
         }

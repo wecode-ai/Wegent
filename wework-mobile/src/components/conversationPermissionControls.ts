@@ -38,10 +38,10 @@ export function permissionChoices(
   commandApproval: RuntimeCommandApprovalMode = DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE,
   onSelectCommandApproval?: (mode: RuntimeCommandApprovalMode) => void,
   onRequestAutomaticConfirm?: () => void,
-  allowCommandApproval = !phoneLocal
+  approvals: readonly (typeof COMMAND_APPROVAL_OPTIONS)[number][] = []
 ): Choice[] {
   const showCommandApproval =
-    allowCommandApproval &&
+    approvals.length > 0 &&
     !phoneLocal &&
     selected === 'full-access' &&
     Boolean(onSelectCommandApproval)
@@ -82,7 +82,7 @@ export function permissionChoices(
         phoneLocal || selected === 'full-access' ? undefined : onRequestFullAccessConfirm,
     },
     ...(showCommandApproval
-      ? COMMAND_APPROVAL_OPTIONS.map((option, index) => ({
+      ? approvals.map((option, index) => ({
           id: `command-approval-${option.id}`,
           sectionTitle: index === 0 ? '高危命令审批' : undefined,
           icon: option.icon,

@@ -20,6 +20,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { reduceModelControlLayer } from '@/domain/modelControlPresentation'
 import { mobileConfigurationDevice, mobileCreatableDevices } from '@/domain/deviceOrdering'
 import {
+  mobileCommandApproval,
   modelLabel,
   modelSupportsPersistentMode,
   reasoningEfforts,
@@ -162,7 +163,15 @@ export function ConversationScreen(props: ConversationScreenProps) {
     deviceId: string | null
     approval: RuntimeCommandApprovalMode
   } | null>(null)
-  const effectiveCommandApproval = props.commandApproval ?? DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE
+  const { supported, mode } = mobileCommandApproval(
+    props.model,
+    props.commandApproval ?? DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE
+  )
+  const effectiveCommandApproval = mode ?? 'manual'
+  const approvals = supported
+    ? COMMAND_APPROVAL_OPTIONS.filter(option => supported.includes(option.id))
+    : COMMAND_APPROVAL_OPTIONS
+  const approvalKey = supported?.join(',')
   const preference = useProjectWorkPreference(
     props.isNew ? props.selectedWorkspace : null,
     props.selectedProjectId,
@@ -214,7 +223,8 @@ export function ConversationScreen(props: ConversationScreenProps) {
   const isPhoneLocalPermission =
     permissionDevice?.device_type === 'local' ||
     isPhoneLocalDeviceId(permissionDeviceId ?? undefined)
-  const isRemoteCommandApprovalAllowed = Boolean(permissionDevice) && !isPhoneLocalPermission
+  const isRemoteCommandApprovalAllowed =
+    canEditPermissions && !isPhoneLocalPermission && approvals.length > 0
   const showConfirmCommandApproval =
     isRemoteCommandApprovalAllowed && Boolean(props.onSelectCommandApproval)
   const selectedDeviceName = permissionDevice?.name ?? null
@@ -254,7 +264,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
   useEffect(() => {
     setSelector(null)
     setPendingPermissionConfirm(null)
-  }, [conversationKey, isFocused, permissionDeviceId, canEditPermissions])
+  }, [conversationKey, isFocused, permissionDeviceId, canEditPermissions, approvalKey])
 
   const choices: Choice[] =
     selector === 'device'
@@ -364,7 +374,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
                     approval: 'automatic',
                   })
                 },
-                isRemoteCommandApprovalAllowed
+                isRemoteCommandApprovalAllowed ? approvals : []
               )
             : []
 
@@ -828,7 +838,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
         optionsTitle={
           pendingPermissionConfirm?.kind === 'automatic' ? undefined : '高危命令处理方式'
         }
-        options={showConfirmCommandApproval ? COMMAND_APPROVAL_OPTIONS : undefined}
+        options={showConfirmCommandApproval ? approvals : undefined}
         selectedOptionId={pendingPermissionConfirm?.approval}
         onSelectOption={optionId => {
           if (optionId !== 'manual' && optionId !== 'ai' && optionId !== 'automatic') return
