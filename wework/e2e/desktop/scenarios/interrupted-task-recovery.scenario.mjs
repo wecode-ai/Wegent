@@ -76,8 +76,21 @@ export function createDesktopScenario({ workspacePath }) {
         start,
         cancel: ({ taskId }) => rpc('runtime.tasks.cancel', { taskId }),
         restart: shutdown => restartDesktopApp({ forceStop: shutdown === 'forced' }),
-        reopen: ({ taskId }) =>
-          control.command('click', `[data-testid="runtime-local-task-row-${taskId}"]`),
+        reopen: async ({ taskId }) => {
+          await control.command('setExpanded', '[data-testid="project-item-button"]', {
+            value: 'true',
+            visible: true,
+            timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+          })
+          await control.command(
+            'clickWhenEnabled',
+            `[data-testid="runtime-local-task-open-${taskId}"]`,
+            {
+              visible: true,
+              timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+            }
+          )
+        },
         load: async ({ taskId }) => (await rpc('runtime.tasks.get', { taskId })).task,
         readTranscript: address => rpc('runtime.tasks.transcript', { address, refresh: true }),
       })
