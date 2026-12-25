@@ -19,6 +19,7 @@ struct Request {
     parent_issue_id: Option<String>,
     due_at: Option<String>,
     issue_id: Option<String>,
+    assignment_version: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -50,6 +51,17 @@ impl Request {
             }
         } else if request.user_id.is_some() == request.agent.is_some() {
             return Err(invalid("Choose one recipient or set privateRoot to true"));
+        }
+        if args.get("assignmentVersion").is_some()
+            && (request.issue_id.is_none()
+                || request.user_id.is_none()
+                || request
+                    .assignment_version
+                    .is_none_or(|version| version <= 0))
+        {
+            return Err(invalid(
+                "An assignment reminder requires issueId, userId and the observed positive version",
+            ));
         }
         if request.intent_key.trim().is_empty()
             || request.intent_key.chars().count() > 128
@@ -114,6 +126,15 @@ impl Request {
             address
         ]);
         format!("{:x}", Sha256::digest(key.to_string().as_bytes()))[..32].to_owned()
+    }
+
+    fn comment_body(&self, key: &str) -> Value {
+        let mut body = json!({"request_id":key,"assistant_generated":true,
+            "body":self.message,"mentioned_user_ids":[self.user_id]});
+        if let Some(version) = self.assignment_version {
+            body["assignment_version"] = json!(version);
+        }
+        body
     }
 
     fn create_body(&self, key: &str) -> Value {
@@ -370,10 +391,20 @@ impl RuntimeWorkRpcHandler {
             .await?;
         result["followId"] = follow["follow"]["id"].clone();
         let path = issue_path(&["v1", "personal-issues", &id, "comments"])?;
-        let body = json!({"request_id":key,"assistant_generated":true,"body":request.message,"mentioned_user_ids":[request.user_id]});
+        let body = request.comment_body(&key);
         self.collaboration_context(&store, identity, command)
             .await?;
-        match Self::runtime_http_on(&connection, Method::POST, &path, Some(&body)).await {
+        let response =
+            match Self::runtime_request_on(&connection, Method::POST, &path, Some(&body)).await {
+                Ok(response) => response,
+                Err(error) => return Ok(unconfirmed(result, error)),
+            };
+        if response.status() == reqwest::StatusCode::CONFLICT {
+            result["error"] = json!("collaboration_conflict");
+            result["next"] = json!("Check the original intent and current Issue progress. Do not resend a stale reminder or omit its version.");
+            return Ok(result);
+        }
+        match Self::read_runtime_response(Method::POST, &path, response).await {
             Ok(receipt) => result["receipt"] = receipt,
             Err(error) => return Ok(unconfirmed(result, error)),
         }
@@ -593,6 +624,31 @@ mod tests {
         let retry = Request::parse(&args).unwrap();
         assert_eq!(first.receipt_for(5, Some("issue")), retry.receipt(5));
         assert_ne!(first.receipt(5), retry.receipt(5));
+    }
+
+    #[test]
+    fn assignment_reminders_bind_an_existing_person_and_preserve_the_intent_on_refresh() {
+        let mut args =
+            json!({"issueId":"work","userId":5,"intentKey":"check","message":"Any news?"});
+        let discussion = Request::parse(&args).unwrap();
+        let key = discussion.receipt(4);
+        assert!(discussion
+            .comment_body(&key)
+            .get("assignment_version")
+            .is_none());
+        for version in [Value::Null, json!(0), json!(-1)] {
+            args["assignmentVersion"] = version;
+            assert!(Request::parse(&args).is_err());
+        }
+        for version in [1, 2] {
+            args["assignmentVersion"] = json!(version);
+            let reminder = Request::parse(&args).unwrap();
+            assert_eq!(reminder.receipt(4), key);
+            assert_eq!(reminder.comment_body(&key)["assignment_version"], version);
+        }
+        args.as_object_mut().unwrap().remove("issueId");
+        args["title"] = json!("New work");
+        assert!(Request::parse(&args).is_err());
     }
 
     #[test]

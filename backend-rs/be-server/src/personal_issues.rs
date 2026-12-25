@@ -174,8 +174,11 @@ impl Issue {
     }
 
     fn can_run_assignment(&self, user: i32) -> bool {
-        self.can_read(user)
-            && self.assignee_id == Some(user)
+        self.can_read(user) && self.has_active_assignment(user)
+    }
+
+    fn has_active_assignment(&self, user: i32) -> bool {
+        self.assignee_id == Some(user)
             && !self.metadata.0.archived
             && self.status != "completed"
             && self.metadata.0.assignment_id.is_some()
@@ -967,6 +970,7 @@ struct CommentInput {
     #[serde(default)]
     assistant_generated: bool,
     request_id: Option<String>,
+    assignment_version: Option<i64>,
     #[serde(default)]
     mentioned_user_ids: Vec<i32>,
     #[serde(default)]
@@ -1095,6 +1099,14 @@ async fn comment(
                         && audience(&metadata.0) == audience(&message.metadata)
                     { Ok(Vec::new()) } else { Err(Admission::Conflict) });
                 }
+            }
+            // A replay above only returns a receipt. A new reminder must still
+            // match the assignment the caller observed before composing it.
+            if let Some(version) = body.assignment_version
+                && (row.version != version
+                    || !matches!(recipients.as_slice(), [person] if row.has_active_assignment(*person)))
+            {
+                return Ok(Err(Admission::Conflict));
             }
             let recipients: Vec<i64> = recipients.iter().copied().map(i64::from).collect();
             let (_, notices) = publish_comment_on(

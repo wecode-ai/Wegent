@@ -97,9 +97,10 @@ pub(super) async fn verify(state: &AppState) {
     let child = &children[1];
     let mut reopen = input("Needs revision", Some(child.version), vec![8, 11]);
     reopen.assignee_id = Some(8);
-    update_issue(state, user(7), &child.id, reopen)
+    let reopened = update_issue(state, user(7), &child.id, reopen)
         .await
         .unwrap();
+    verify_reminders(state, &reopened, child.version).await;
     let shared = check(8, ids()).await.unwrap();
     assert_eq!(shared["completed"], 0);
     assert_eq!(shared["unavailable"], 4);
@@ -117,4 +118,65 @@ pub(super) async fn verify(state: &AppState) {
     let revoked = check(8, ids()).await.unwrap();
     assert_eq!(revoked["unavailable"], 5);
     assert_eq!(revoked["items"], json!([]));
+}
+
+async fn verify_reminders(state: &AppState, issue: &Issue, old_version: i64) {
+    let key = crate::wework_auth_tokens::uuid4_hex().unwrap();
+    let send = |person, version, replayable: bool| {
+        comment(
+            state,
+            user(7),
+            &issue.id,
+            CommentInput {
+                body: "Please confirm".into(),
+                assistant_generated: true,
+                request_id: replayable.then(|| key.clone()),
+                mentioned_user_ids: vec![person],
+                assignment_version: version,
+                ..Default::default()
+            },
+        )
+    };
+    let messages = || discussion_ids(&state.mysql, "", &issue.id);
+    let before = messages().await;
+    // The previous assignee still participates. Neither a stale version nor
+    // a stale recipient may create a new assignment reminder.
+    for (person, version) in [(11, old_version), (8, old_version), (11, issue.version)] {
+        assert_eq!(
+            send(person, Some(version), false)
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::CONFLICT
+        );
+    }
+    assert_eq!(messages().await, before);
+    send(11, None, false).await.unwrap();
+    let observed = get_issue(state, user(7), &issue.id).await.unwrap().version;
+    let remind = || send(8, Some(observed), true);
+    let receipt = remind().await.unwrap();
+    let published = messages().await;
+    assert_eq!(published.len(), before.len() + 2);
+
+    let change = async |version, status: &str, archived| {
+        let mut patch = input("Needs revision", Some(version), vec![8, 11]);
+        patch.assignee_id = Some(8);
+        patch.archived = archived;
+        patch.status = status.into();
+        update_issue(state, user(7), &issue.id, patch)
+            .await
+            .unwrap()
+            .version
+    };
+    let mut version = get_issue(state, user(7), &issue.id).await.unwrap().version;
+    for (status, archived) in [("pending", true), ("completed", false)] {
+        version = change(version, status, archived).await;
+        assert_eq!(remind().await.unwrap(), receipt);
+        assert_eq!(
+            send(8, Some(version), false).await.unwrap_err().status(),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(messages().await, published);
+    }
+    change(version, "pending", false).await;
 }

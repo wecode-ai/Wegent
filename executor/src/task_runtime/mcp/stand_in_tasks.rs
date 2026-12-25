@@ -46,11 +46,11 @@ pub(super) fn collaboration_tools() -> Vec<Value> {
     let text = json!({"type":"string","minLength":1});
     vec![
         json!({"name":"find_collaborators","description":"Find people by exact account name (query), or enabled agents by Team resource name (agentName), optionally qualified with namespace and ownerId. Use the returned teamId to check the current instance and offered resources before delegating. Use only for a concrete collaboration. Resolve ambiguous identities before sharing. A Team definition alone is not a recipient.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"query":text,"agentName":text,"teamId":person,"namespace":text,"ownerId":person},"oneOf":[{"required":["query"]},{"required":["teamId"]},{"required":["agentName"]}]},"annotations":{"readOnlyHint":true}}),
-        json!({"name":"collaborate","description":"Send authorized work to one person or enabled agent by ID outside a project. Use title for new work, issueId for follow-ups and dueAt only for explicit new deadlines. Reuse intentKey for retries, change it for a new round. To collect reports, use privateRoot=true with title, message and intentKey to create a private parent without notifying anyone. Use its issueId as parentIssueId with a title for each recipient. Each child has its own audience. Share only approved material. Recipients choose their own assistance. Feedback returns here. Use wework_space for projects.","inputSchema":{"type":"object","additionalProperties":false,"required":["intentKey","message"],"properties":{
+        json!({"name":"collaborate","description":"Send authorized work to one person or enabled agent by ID outside a project. Use title for new work, issueId for follow-ups and dueAt only for explicit new deadlines. For assignment reminders, pass the version from get_collaboration_progress as assignmentVersion with issueId and the original userId. Recheck on conflict. Never resend a reminder without its version. Reuse intentKey for retries, change it for a new round. To collect reports, use privateRoot=true with title, message and intentKey to create a private parent without notifying anyone. Use its issueId as parentIssueId with a title for each recipient. Each child has its own audience. Share only approved material. Recipients choose their own assistance. Feedback returns here. Use wework_space for projects.","inputSchema":{"type":"object","additionalProperties":false,"required":["intentKey","message"],"properties":{
             "intentKey":{"type":"string","minLength":1,"maxLength":128},
             "privateRoot":{"type":"boolean","const":true},
             "title":{"type":"string","minLength":1,"maxLength":255},"issueId":text,"message":text,
-            "parentIssueId":text,"dueAt":{"type":"string","format":"date"},
+            "parentIssueId":text,"dueAt":{"type":"string","format":"date"},"assignmentVersion":{"type":"integer","minimum":1},
             "userId":person,"agent":{"type":"object","additionalProperties":false,"required":["teamId","instanceId"],"properties":{
                 "teamId":person,"instanceId":text,"device_grant_id":text,"model_grant_id":text,"device_id":text,
                 "model":{"type":"object","required":["name","type","namespace"],"properties":{"name":text,"type":text,"namespace":text,"resource_user_id":person},"additionalProperties":false}
@@ -58,6 +58,7 @@ pub(super) fn collaboration_tools() -> Vec<Value> {
         },"allOf":[
             {"oneOf":[{"required":["userId"]},{"required":["agent"]},{"required":["privateRoot"]}]},
             {"oneOf":[{"required":["title"]},{"required":["issueId"]}]},
+            {"if":{"required":["assignmentVersion"]},"then":{"required":["issueId","userId"]}},
             {"not":{"anyOf":[{"required":["privateRoot","parentIssueId"]},{"required":["privateRoot","issueId"]},{"required":["issueId","parentIssueId"]},{"required":["issueId","dueAt"]}]}}
         ]},"annotations":{"readOnlyHint":false,"openWorldHint":true}}),
         json!({"name":"get_collaboration_progress","description":"Check the original direct child IDs at an agreed checkpoint. Do not poll. Dispatch receipts and completed status do not verify submissions. Only follow up on confirmed unfinished, unarchived items still assigned to the original recipient. Never infer progress from unavailable items.","inputSchema":{
