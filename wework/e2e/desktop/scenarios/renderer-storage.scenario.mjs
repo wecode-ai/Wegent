@@ -46,6 +46,7 @@ async function verifyComposerDraftRecovery({ control, restartDesktopApp, uiTimeo
 export async function createDesktopScenario({
   electronUserDataDirectory,
   executorHome,
+  homePath,
   workspacePath,
   restartDesktopApp,
   uiTimeoutMs,
@@ -125,6 +126,7 @@ export async function createDesktopScenario({
       await verifyLocalFeedbackDiagnosticsExport(control, {
         electronUserDataDirectory,
         executorHome,
+        homePath,
         uiTimeoutMs,
       })
       await repairFlow.verify(control)

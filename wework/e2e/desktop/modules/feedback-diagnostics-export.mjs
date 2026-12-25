@@ -25,7 +25,7 @@ const SYNTHETIC_EMAIL = 'tester@example.org'
 
 export async function verifyLocalFeedbackDiagnosticsExport(
   control,
-  { electronUserDataDirectory, executorHome, uiTimeoutMs }
+  { electronUserDataDirectory, executorHome, homePath, uiTimeoutMs }
 ) {
   const logsDir = join(electronUserDataDirectory, 'logs')
   const diagRootDir = join(electronUserDataDirectory, 'diagnostics')
@@ -41,7 +41,8 @@ export async function verifyLocalFeedbackDiagnosticsExport(
   const diagFilePath = join(diagDir, 'summary.json')
   const codexLogPath = join(codexLogDir, 'e2e-codex.log')
   const isWindows = process.platform === 'win32'
-  const currentHome = homedir()
+  // Linux/macOS E2E launches Electron with HOME=homePath, whereas Windows preserves USERPROFILE.
+  const currentHome = isWindows ? homedir() : homePath || homedir()
   const expectedSep = currentHome.includes('\\') ? '\\' : '/'
   const homeRepoPath = join(currentHome, 'secret-repo')
   const homeDiagRoot = join(currentHome, 'diag-root')
