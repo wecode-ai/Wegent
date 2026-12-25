@@ -109,15 +109,19 @@ pub(crate) fn codex_error_is_archived_thread(error: &str, thread_id: &str) -> bo
     error.contains("is archived") && (thread.is_empty() || error.contains(&thread))
 }
 
+fn is_rollout_cursor(cursor: &str) -> bool {
+    super::codex_rollout_page::is_cursor(cursor) || cursor.starts_with(ROLLOUT_CURSOR_PREFIX)
+}
+
 async fn try_load_rollout_transcript(
     thread: &Value,
     request: &CodexTranscriptRequest<'_>,
 ) -> Result<Option<CodexTranscriptPage>, CodexTranscriptError> {
-    if request.bounded_items
-        && !request.full_content
-        && request
-            .cursor
-            .is_none_or(super::codex_rollout_page::is_cursor)
+    let has_item_cursor = request
+        .cursor
+        .is_some_and(super::codex_rollout_page::is_cursor);
+    if has_item_cursor
+        || (request.bounded_items && !request.full_content && request.cursor.is_none())
     {
         if let Some(page) = super::codex_rollout_page::load(
             thread.clone(),
@@ -127,6 +131,9 @@ async fn try_load_rollout_transcript(
         .await?
         {
             return Ok(Some(page));
+        }
+        if has_item_cursor {
+            return Ok(None);
         }
     }
     load_rollout_transcript_page(thread, request).await
@@ -221,9 +228,13 @@ pub(crate) async fn load_codex_transcript(
         .await
         .map_err(Into::into);
     }
-    if request.prefer_rollout_history {
+    let has_rollout_cursor = request.cursor.is_some_and(is_rollout_cursor);
+    if request.prefer_rollout_history || has_rollout_cursor {
         if let Some(page) = try_load_rollout_transcript(&thread, &request).await? {
             return Ok(page);
+        }
+        if has_rollout_cursor {
+            return Err("Invalid or unavailable canonical rollout history for cursor".into());
         }
     } else if thread_uses_paginated_history(&thread) {
         if request.direction != CodexTranscriptDirection::Descending {

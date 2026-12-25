@@ -1506,9 +1506,29 @@ fn processing_status_isolates_invalid_personal_settings_and_preserves_diagnostic
 }
 
 #[tokio::test]
-async fn implicit_primary_is_not_revoked_during_coordination_assessment() {
+async fn implicit_primary_is_materialized_and_prepares_coordination_assessment() {
     let root = tempfile::tempdir().unwrap();
-    let (handler, store, mut settings) = fixture(root.path());
+    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+    handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+    handler.turn_queue_path = Arc::new(root.path().join("turn-queue.json"));
+    handler.command_journal = Arc::new(Mutex::new(Default::default()));
+    handler.turn_scheduler = Arc::new(Mutex::new(RuntimeTurnScheduler::new(
+        RuntimeSettings::default(),
+        VecDeque::new(),
+    )));
+    handler.active_goal_turns = Arc::new(Mutex::new(Default::default()));
+    super::super::tests::native_history_test_support::install_native_model_discovery(
+        &mut handler,
+        root.path(),
+    );
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    let settings = store.personal_stand_in(7, "mac").unwrap();
+    assert!(
+        settings["primary"].is_null(),
+        "Fresh personal settings must start with an implicit primary"
+    );
+
     let mut state = store.stand_in_processing_state(7).unwrap();
     state["batchId"] = json!("batch-implicit");
     store.save_stand_in_processing_state(7, &state).unwrap();
@@ -1519,21 +1539,35 @@ async fn implicit_primary_is_not_revoked_during_coordination_assessment() {
         "arguments": {"instructions": "Assess batch"}
     });
 
-    settings["primary"]["enabled"] = json!(false);
+    let prepared = handler
+        .prepare_coordination_assessment(&store, 7, &settings, &action)
+        .await
+        .unwrap();
+    assert_eq!(
+        prepared["executionRequest"]["origin"]["type"],
+        "stand_in_coordinator"
+    );
+    assert_eq!(
+        prepared["executionRequest"]["runtime_permission_profile"],
+        ":read-only"
+    );
+    let materialized = store.personal_stand_in(7, "mac").unwrap();
+    let team_ref = materialized["primary"]["teamRef"].as_str().unwrap();
+    assert!(team_ref.starts_with("stand-in-team-"));
+    assert!(store.personal_execution_team(7, team_ref).is_ok());
+
+    let mut paused = materialized;
+    paused["primary"]["enabled"] = json!(false);
+    let paused = store.save_personal_stand_in(7, "mac", paused).unwrap();
     let paused_error = handler
-        .execute_coordination_assessment(&store, 7, &settings, &action)
+        .execute_coordination_assessment(&store, 7, &paused, &action)
         .await
         .unwrap_err();
     assert_eq!(paused_error.code, "stale_context");
 
-    settings.as_object_mut().unwrap().remove("primary");
-    let implicit_result = handler
-        .execute_coordination_assessment(&store, 7, &settings, &action)
-        .await;
-    if let Err(error) = implicit_result {
-        assert_ne!(
-            error.code, "stale_context",
-            "Implicit primary must not be revoked before preparing background execution"
-        );
-    }
+    handler
+        .codex_app_server
+        .request("test/stop", json!({}))
+        .await
+        .unwrap();
 }
