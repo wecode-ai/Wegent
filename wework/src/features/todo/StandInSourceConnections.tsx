@@ -36,6 +36,8 @@ import {
 } from './sourceConnectionsModel'
 import { StandInConnectionForm } from './StandInConnectionForm'
 import { StandInProcessingSettings } from './StandInProcessingSettings'
+import type { ReplySource } from './StandInReplyAuthorization'
+import { GIT_CONNECTION_PREFIX } from './standInGitConnectionsModel'
 
 type SourceConnectionsProps = {
   role: StandInRole
@@ -155,7 +157,6 @@ function StandInSourceConnectionsContent({
   const rows = allRows.filter(row => row.providerId === provider.id)
   const dingTalk = provider.id === STAND_IN_DINGTALK_PROVIDER
   const isEmailChannel = provider.channel === 'email'
-  const hasOutboundActions = dingTalk || (provider.actions?.length ?? 0) > 0
   const listSelection = provider.resourceSelection === 'list'
   const profile = provider.availability.profile
   const accountRows = rows.filter(row => !dingTalk || row.profile === profile)
@@ -389,11 +390,22 @@ function StandInSourceConnectionsContent({
     : dingTalk && editor === 'kind'
       ? kindRows
       : accountRows
+  const customReply =
+    (provider.actions?.length ?? 0) > 0 &&
+    !provider.id.startsWith(GIT_CONNECTION_PREFIX) &&
+    (role.model?.runtime ?? 'codex') === 'codex'
+  const replySource: ReplySource | undefined = dingTalk
+    ? 'dingtalk'
+    : customReply
+      ? isEmailChannel
+        ? 'email'
+        : 'custom'
+      : undefined
   const policyRows = (combinePolicies ? accountRows.slice(0, 1) : visiblePolicies).map(row => ({
     key: identity(row),
     name: combinePolicies ? t('standIn.workspace.dingtalk_every_message') : row.name,
     policy: row.policy,
-    outbound: hasOutboundActions ? (isEmailChannel ? ('email' as const) : true) : false,
+    outbound: replySource,
     testId:
       row.scope === 'all'
         ? `${prefix}-policy-all-${combinePolicies ? 'messages' : row.kind}`
