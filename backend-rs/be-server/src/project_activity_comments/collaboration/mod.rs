@@ -26,7 +26,7 @@ use serde_json::Value;
 use wegent_identity::flexible_auth::DeferredFlexibleUser;
 use wegent_project_coordination::{
     cloud_projects::parse_project_id, loop_item_executions::CommentExecution,
-    loop_tasks::loop_columns::CLOUD_CONTEXT_COLUMNS,
+    loop_tasks::loop_columns::CLOUD_CONTEXT_COLUMNS, project_execution::progress::member_output,
 };
 
 #[derive(Deserialize, PartialEq)]
@@ -255,6 +255,21 @@ async fn write_on(
             (),
         )
         .await?;
+    // Only the authenticated member activity can attest to progress. Keep public
+    // replies unbound so Runtime deltas cannot overwrite the conversation.
+    if !author.has_public_output
+        && let Some(execution) = member_output(&reply_meta, &input.body)
+    {
+        tx.execute(
+            "UPDATE loop_item_executions SET execution_payload=JSON_SET(execution_payload, \
+             '$.origin_context.public_output_execution_id', id), version=version+1 \
+             WHERE id=? AND loop_item_id=? AND cloud_project_id=? AND runtime_task_id=? \
+             AND status IN ('claimed','running') AND NOT \
+             (JSON_EXTRACT(execution_payload,'$.origin_context.public_output_execution_id') <=> id)",
+            (execution, item_id, project, who.task_id.as_str()),
+        )
+        .await?;
+    }
     let notices = pending.flush(tx).await?;
     Ok((
         Saved::Inserted {
