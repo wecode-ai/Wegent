@@ -353,6 +353,25 @@ bash "$PROJECT_ROOT/scripts/hooks/ai-push-gate.sh" <<EOF >"$WEWORK_ELECTRON_TEST
 refs/heads/topic $ELECTRON_LOCAL_SHA refs/heads/topic $ELECTRON_BASE_SHA
 EOF
 
+# A valid first ref and a valid working tree must not hide a broken second ref.
+TIP_INDEX="$TMP_DIR/tip.index"
+GIT_INDEX_FILE="$TIP_INDEX" git read-tree "$ELECTRON_BASE_SHA"
+TIP_BLOB=$(printf '{"items":[]}\n' | git hash-object -w --stdin)
+GIT_INDEX_FILE="$TIP_INDEX" git update-index --add --cacheinfo \
+    100644 "$TIP_BLOB" wework/src/i18n/locales/zh-CN/homeTips.json
+TIP_TREE=$(GIT_INDEX_FILE="$TIP_INDEX" git write-tree)
+TIP_SHA=$(printf 'invalid pushed catalog\n' | git commit-tree "$TIP_TREE" -p "$ELECTRON_BASE_SHA")
+if PATH="$TMP_DIR/bin:$PATH" bash "$PROJECT_ROOT/scripts/hooks/ai-push-gate.sh" <<EOF >"$TMP_DIR/tips.out" 2>&1
+refs/heads/topic $ELECTRON_LOCAL_SHA refs/heads/topic $ELECTRON_BASE_SHA
+refs/heads/other $TIP_SHA refs/heads/other $ELECTRON_BASE_SHA
+EOF
+then
+    echo "Expected invalid tips in the second pushed revision to block the push."
+    exit 1
+fi
+grep -q '首页技巧提醒' "$TMP_DIR/tips.out"
+grep -q 'must contain at least 200 tips' "$TMP_DIR/tips.out"
+
 if ! grep -qE '^pnpm --filter wework run prepare:electron$' "$CALL_LOG"; then
     echo "Expected Electron changes to prepare the Electron package."
     echo "Calls:"

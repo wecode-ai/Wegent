@@ -78,7 +78,7 @@ pub(crate) async fn pull(
 }
 
 /// `on_runtime_tasks_pull`'s session and payload normalization.
-fn pull_command<'a>(
+pub(super) fn pull_command<'a>(
     snapshot: &'a SessionSnapshot,
     data: &'a Value,
 ) -> Result<PullCommand<'a>, Value> {

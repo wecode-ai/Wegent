@@ -30,11 +30,13 @@ When no device receipts exist and the requested device alias is unresolved, acco
 
 ### Unchanged periodic requests
 
-Only automatic reconciliation with `trigger=periodic` can reuse a successful full snapshot receipt. After authentication, device alias resolution and builtin policy checks, Backend compares the desired account revision, device binding, dispatch generation and plugin access state. A hit returns `unchanged: true` without allocating a generation or publishing a plugin RPC. Registration, manual sync and independent skill or MCP sync keep their existing behavior.
+Explicit periodic requests (`trigger=periodic`) and verified legacy timer requests can reuse a successful full snapshot receipt. After authentication, device alias resolution and builtin policy checks, Backend compares the desired account revision, device binding, dispatch generation and plugin access state. A hit returns `unchanged: true` without allocating a generation or publishing a plugin RPC. Registration, manual sync and independent skill or MCP sync keep their existing behavior.
 
 Only receipts for complete v2 snapshots qualify. The policy query reads up to 33 installation records. Accounts with more than 32 installations, dynamic grants or unverifiable installation state use full reconciliation.
 
 Older Runtimes may omit health hints. New Runtimes read the applied snapshot from the Manifest for the current backend, account and device. They send `healthy` on periodic requests and include `applied_revision` when healthy. An invalid local receipt or a missing runtime directory triggers full reconciliation. The rotating probe reads no package content. Full audits and pre-execution checks detect deeper corruption. The first periodic request after the receipt reaches 24 hours triggers a full audit.
+
+Group by `source` across equivalent windows to compare hit rates, HTTP P50/P95, ACK waits and RPC counts. `plugin_reconcile_http.periodic` marks explicit periodic requests only. A personal-key request matching the legacy empty POST signature (only `device_id` then `reconcile=true`, no JSON content type or User-Agent) is a `legacy_candidate`. Candidates still need a matching online key ID, route and runtime instance with v2 support. Check `hit` and `reason` for outcomes. Other unmarked key requests, including active JSON reconciliation, use `unmarked_key`. Non-reconcile sync uses `manual` in `plugin_sync_http`.
 
 Aggregate hits, miss reasons and forced repairs from `plugin_periodic_reconcile` over a common time window. Count publish attempts including retries with `plugin_sync_rpc_publish`. Compare `plugin_reconcile_http.http_elapsed_ms` with `plugin_sync_rpc_ack.ack_elapsed_ms` separately. Correlate these with per-pod occurrences of `runtime:rpc queue is full; the call is dropped`. This shared queue also handles other RPCs.
 

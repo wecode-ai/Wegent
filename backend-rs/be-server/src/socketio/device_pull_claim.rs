@@ -486,7 +486,7 @@ pub(super) async fn renew_redelivery(
         .await
 }
 
-fn claim_error(error: anyhow::Error) -> MysqlError {
+pub(super) fn claim_error(error: anyhow::Error) -> MysqlError {
     MysqlError::InvalidQuery {
         reason: error.to_string(),
     }

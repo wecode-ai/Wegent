@@ -5984,6 +5984,7 @@ dependencies = [
  "sha2",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "wegent-access",
  "wegent-authentication",
  "wegent-backend-config",
