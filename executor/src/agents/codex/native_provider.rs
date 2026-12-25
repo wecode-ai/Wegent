@@ -6,6 +6,7 @@
 //! remain in their original Home, environment or native credential command.
 
 use super::*;
+use plugin_selection::NativeTool;
 
 pub(super) fn process_overrides(base_url: &str) -> Vec<String> {
     let mut selected = defaults("openai");
@@ -38,7 +39,7 @@ pub(super) fn with_headers(
     provider: &str,
     headers: Vec<(String, String)>,
     cwd: Option<&str>,
-) -> Result<(Vec<String>, bool), String> {
+) -> Result<(Vec<String>, NativeTool), String> {
     if !is_builtin_codex_provider(provider) && !config["model_providers"][provider].is_object() {
         return Err(format!(
             "Selected Codex provider is not configured in its native Home: {provider}"
@@ -125,13 +126,24 @@ pub(super) fn with_headers(
             json!(merged.into_iter().collect::<BTreeMap<_, _>>()),
         );
     }
-    let standalone_search =
-        selected.get("supports_standalone_web_search") == Some(&Value::Bool(true));
+    let search = if selected.get("supports_standalone_web_search") == Some(&Value::Bool(true)) {
+        NativeTool::Standalone
+    } else if provider == "amazon-bedrock"
+        || selected
+            .get("capabilities")
+            .is_some_and(|caps| caps["external_web_access"] == true)
+    {
+        // Codex advertises hosted search on Bedrock Mantle. Other direct
+        // endpoints need an explicit hosted web capability in their profile.
+        NativeTool::Hosted
+    } else {
+        NativeTool::Unavailable
+    };
     let mut overrides = serialize(selected);
     if let Some(enabled) = config["features"]["api_key_model_discovery"].as_bool() {
         overrides.push(format!("features.api_key_model_discovery={enabled}"));
     }
-    Ok((overrides, standalone_search))
+    Ok((overrides, search))
 }
 
 pub(super) fn api_overrides(base_url: String, command: &str, args: Vec<String>) -> Vec<String> {

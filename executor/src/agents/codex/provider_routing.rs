@@ -91,11 +91,17 @@ pub(super) fn configure_request_provider(
     let provider = request_provider(request)?;
     launch.inference_model_provider = Some(provider.clone());
     log_route(request, route, &provider, launch.thread_model.as_deref())?;
-    let (standalone_search, hosted_tools) = if let Some((mut upstream, _)) = upstream {
+    let search = if let Some((mut upstream, _)) = upstream {
         inject_session_headers(&mut upstream.default_headers, &request.task_id);
         upstream.routing_model_id = launch.thread_model.clone();
         let official = upstream.is_official_chatgpt_codex();
-        let hosted_tools = upstream.forwards_hosted_tools();
+        let search = if official {
+            NativeTool::Standalone
+        } else if upstream.forwards_hosted_tools() {
+            NativeTool::Hosted
+        } else {
+            NativeTool::Unavailable
+        };
         let official_websocket =
             official && native_provider::websocket_preference(user_config).unwrap_or(false);
         configure_codex_router(
@@ -107,7 +113,7 @@ pub(super) fn configure_request_provider(
             official_websocket,
             gateway_credentials,
         )?;
-        (official, hosted_tools)
+        search
     } else {
         launch.model_provider = Some(codex_model_catalog::PROVIDER_ID.to_owned());
         let headers = if is_builtin_codex_provider(&provider) {
@@ -119,24 +125,12 @@ pub(super) fn configure_request_provider(
                 &request.task_id,
             )
         };
-        let (overrides, standalone) =
+        let (overrides, search) =
             native_provider::with_headers(user_config, &provider, headers, request.cwd())?;
         launch.config_overrides.extend(overrides);
-        (standalone, true)
+        search
     };
-    let mode =
-        codex_web_search_mode(&request.model_config).or_else(|| codex_web_search_mode(user_config));
-    let native_search = match mode.as_deref() {
-        Some("disabled") => NativeTool::Unavailable,
-        _ if standalone_search => NativeTool::Standalone,
-        // A custom Responses endpoint must opt in. Transport support alone
-        // does not guarantee that a provider implements hosted web search.
-        Some(_) if hosted_tools => NativeTool::Hosted,
-        _ => NativeTool::Unavailable,
-    };
-    launch
-        .plugins
-        .prefer_native(plugin_selection::SEARCH_PLUGIN, native_search);
+    launch.configure_search(request, user_config, search);
     Ok(())
 }
 

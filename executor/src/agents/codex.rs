@@ -890,20 +890,21 @@ impl CodexAppServerClient {
     }
 
     async fn request_existing(&self, method: &str, params: Value) -> Result<Value, String> {
-        let timeout_seconds = codex_rpc_timeout_seconds();
-        let response_rx = self.start_existing_request(method, params).await?;
-        let shutdown_requested = self.state.shutdown_flag();
+        self.request_existing_with_timeout(method, params, codex_rpc_timeout_seconds())
+            .await
+    }
 
-        with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown_requested, async {
-            response_rx.await.map_err(|_| {
-                if shutdown_requested.load(Ordering::Acquire) {
-                    CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
-                } else {
-                    "codex app-server response channel closed".to_owned()
-                }
-            })?
-        })
-        .await
+    async fn request_existing_with_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        timeout_seconds: u64,
+    ) -> Result<Value, String> {
+        let (id, handle, response) = self
+            .prepare_request_with_process(false, None, method, &params)
+            .await?;
+        Self::send_request_and_wait(method, params, timeout_seconds, id, handle, response, None)
+            .await
     }
 
     pub(crate) async fn write_live_connector_config(
@@ -1766,6 +1767,16 @@ impl CodexAppServerClient {
         // process admission and before constructing any native thread params.
         self.ensure_process_for_launch_config(launch).await?;
         if request.extra.get("enable_tools") != Some(&Value::Bool(false)) {
+            if launch.resolve_project_search {
+                let params = json!({"cwd": request.cwd(), "includeLayers": false});
+                // A slow optional read must not hold up a turn for the full RPC timeout.
+                let result = self
+                    .request_existing_with_timeout("config/read", params, 1)
+                    .await;
+                launch.inherit_search_mode(
+                    result.as_ref().ok().and_then(|value| value.get("config")),
+                );
+            }
             host_skills::configure(&codex_home_for_launch_config(launch), launch);
         }
         effective_instructions::publish(request, launch)
@@ -3125,6 +3136,7 @@ async fn drive_codex_turn(
         let request = &prepared.request;
         let awaits_initial_goal_turn = initial_thread_goal.is_some() && !request.ephemeral;
         client.prepare_thread_policy(request, &mut launch_config).await?;
+        ensure_codex_turn_not_cancelled(&mut cancellation)?;
         if let Some(admission) = event_goal.as_ref() {
             admission.before_resume(client, &launch_config).await?;
         }
@@ -5221,6 +5233,7 @@ fn initialize_params() -> Value {
 #[derive(Debug, Clone, Default)]
 struct CodexLaunchConfig {
     plugins: plugin_selection::PluginSelection,
+    resolve_project_search: bool,
     manager: Option<Arc<manager_tools::ManagerTools>>,
     config_overrides: Vec<String>,
     thread_config: Map<String, Value>,
@@ -5869,7 +5882,7 @@ fn project_plugin_config_overrides(
         .collect::<BTreeSet<_>>();
     ids.into_iter()
         .map(|plugin_id| {
-            selection.bind(plugin_id);
+            selection.keep_available(plugin_id);
             format!("{}=true", toml_key_path(&["plugins", plugin_id, "enabled"]))
         })
         .collect()
@@ -8449,7 +8462,7 @@ fn response_id(message: &Value) -> Option<u64> {
     message.get("id").and_then(Value::as_u64)
 }
 
-fn response_result(message: Value) -> Result<Value, String> {
+fn response_result(mut message: Value) -> Result<Value, String> {
     if let Some(error) = message.get("error") {
         let message = error
             .get("message")
@@ -8465,7 +8478,10 @@ fn response_result(message: Value) -> Result<Value, String> {
         }
         return Err(message);
     }
-    Ok(message.get("result").cloned().unwrap_or_else(|| json!({})))
+    Ok(message
+        .get_mut("result")
+        .map(Value::take)
+        .unwrap_or_else(|| json!({})))
 }
 
 fn request_user_input_result(response: Value) -> Value {

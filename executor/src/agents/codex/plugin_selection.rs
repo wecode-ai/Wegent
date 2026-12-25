@@ -14,6 +14,56 @@ pub(super) enum NativeTool {
     Hosted,
 }
 
+impl CodexLaunchConfig {
+    pub(super) fn configure_search(
+        &mut self,
+        request: &ExecutionRequest,
+        home: &Value,
+        tool: NativeTool,
+    ) {
+        self.plugins.prefer_native(SEARCH_PLUGIN, tool);
+        if matches!(tool, NativeTool::Unavailable) {
+            return;
+        }
+        if let Some(mode) = codex_web_search_mode(&request.model_config) {
+            // The task override already travels in the native launch parameters.
+            if mode == "disabled" {
+                self.plugins.keep_available(SEARCH_PLUGIN);
+            }
+        } else if request.cwd().is_some()
+            && home["projects"]
+                .as_object()
+                .is_some_and(|projects| !projects.is_empty())
+        {
+            // Only Codex knows which project layers are trusted for this cwd.
+            self.resolve_project_search = true;
+        } else {
+            self.inherit_search_mode(Some(home));
+        }
+    }
+
+    pub(super) fn inherit_search_mode(&mut self, config: Option<&Value>) {
+        let Some(config) = config.filter(|value| value.is_object()) else {
+            self.plugins.keep_available(SEARCH_PLUGIN);
+            return;
+        };
+        // Use the same value for tool selection and the thread reload identity.
+        if let Some(mode) = codex_web_search_mode(config) {
+            if mode == "disabled" {
+                self.plugins.keep_available(SEARCH_PLUGIN);
+            }
+            self.thread_config
+                .insert("web_search".into(), Value::String(mode));
+        } else if matches!(
+            self.plugins.alternatives.get(SEARCH_PLUGIN),
+            Some(NativeTool::Hosted)
+        ) {
+            // Hosted search requires an explicit opt-in.
+            self.plugins.keep_available(SEARCH_PLUGIN);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct PluginSelection {
     alternatives: BTreeMap<&'static str, NativeTool>,
@@ -27,7 +77,7 @@ impl PluginSelection {
         self.alternatives.insert(plugin, tool);
     }
 
-    pub fn bind(&mut self, plugin: &str) {
+    pub fn keep_available(&mut self, plugin: &str) {
         if let Some(tool) = self.alternatives.get_mut(plugin) {
             *tool = NativeTool::Unavailable;
         }
@@ -131,6 +181,22 @@ mod tests {
             false
         ));
         fs::write(&config, "web_search = 'cached'\n").unwrap();
+        for provider in ["gcp", "amazon-bedrock-runtime", "ollama", "lmstudio"] {
+            assert!(!hides_search(json!({"model_provider":provider}), true));
+        }
+        assert!(hides_search(
+            json!({"model_provider":"amazon-bedrock"}),
+            true
+        ));
+        let direct = "web_search = 'cached'\n[model_providers.direct]\nname='Direct'\nbase_url='https://example.invalid/v1'\nauth={command='native-credential-helper'}\n";
+        fs::write(&config, direct).unwrap();
+        assert!(!hides_search(json!({"model_provider":"direct"}), true));
+        fs::write(
+            &config,
+            format!("{direct}capabilities.external_web_access=true\n"),
+        )
+        .unwrap();
+        assert!(hides_search(json!({"model_provider":"direct"}), true));
         let mut custom = json!({"base_url":"https://example.invalid/v1","api_key":"synthetic","upstream_api_format":"openai-responses"});
         assert!(!hides_search(custom.clone(), false));
         assert!(hides_search(custom.clone(), true));
@@ -139,6 +205,40 @@ mod tests {
         custom["codex_request_mode"] = json!("auto");
         custom["upstream_api_format"] = json!("openai-chat-completions");
         assert!(!hides_search(custom, true));
+    }
+
+    #[test]
+    fn inherited_search_changes_refresh_the_thread_without_overriding_project_policy() {
+        let home = json!({"web_search":"live","projects":{"/project":{"trust_level":"trusted"}}});
+        let mut request = ExecutionRequest::default();
+        let mut launch = CodexLaunchConfig::default();
+        launch.configure_search(&request, &home, NativeTool::Standalone);
+        let previous = mcp_reload::thread_context_configuration(&thread_resume_params(
+            "thread", &request, &launch,
+        ));
+        assert_eq!(previous["web_search"], "live");
+
+        request.project_workspace_path = Some("/project".into());
+        let mut launch = CodexLaunchConfig::default();
+        launch.configure_search(&request, &home, NativeTool::Standalone);
+        assert!(launch.resolve_project_search);
+        launch.inherit_search_mode(Some(&json!({"web_search":"disabled"})));
+        let desired = mcp_reload::thread_context_configuration(&thread_resume_params(
+            "thread", &request, &launch,
+        ));
+        assert_eq!(desired["web_search"], "disabled");
+        assert!(mcp_reload::thread_context_reload_required(
+            Some(&previous),
+            &desired,
+            0
+        ));
+        let turn = turn_start_params(
+            "thread",
+            &request,
+            &launch,
+            vec![text_input("search".into())],
+        );
+        assert_eq!(turn["disabledPluginIds"], json!([]));
     }
 
     #[test]
@@ -160,7 +260,7 @@ mod tests {
         );
         let released = json!({"disabledPluginIds":["other@local"]});
         assert_eq!(params(&selection, mentioned), released);
-        selection.bind(SEARCH_PLUGIN);
+        selection.keep_available(SEARCH_PLUGIN);
         assert_eq!(params(&selection, ordinary), released);
     }
 }

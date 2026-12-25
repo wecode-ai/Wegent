@@ -1202,6 +1202,11 @@ async fn idle_restart_preserves_pending_reads_until_the_native_response() {
         sender.sender.send(Ok(json!({"data": []}))).unwrap();
     }
     assert_eq!(response.await.unwrap().unwrap(), json!({"data": []}));
+    let error = client
+        .request_existing_with_timeout("config/read", json!({"includeLayers": false}), 0)
+        .await
+        .unwrap_err();
+    assert!(error.contains("timed out"));
     assert_eq!(client.restart_if_idle().await, Ok(()));
     assert!(client.state.lock().await.process.is_none());
 }
