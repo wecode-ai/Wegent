@@ -10,6 +10,7 @@ use url::Url;
 #[tokio::test]
 #[ignore = "requires disposable loopback MySQL and Redis"]
 async fn delegated_oauth_permissions() -> Result<()> {
+    wegent_identity::sensitive_data::use_test_key();
     super::isolated(async |mysql|{
         super::upgrade(mysql).await?;
         super::downgrade(mysql,"b591ac08e2d4").await?;
