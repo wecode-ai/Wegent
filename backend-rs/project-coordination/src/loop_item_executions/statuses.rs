@@ -252,17 +252,6 @@ async fn batch_progress<M: Mysql>(
     assignment_outcomes(mysql, project, issue, &metadata, include_evidence).await
 }
 
-/// Check the already loaded batch without retrieving member results.
-pub async fn manager_round_finished<M: Mysql>(
-    mysql: &M,
-    project: &str,
-    issue: &str,
-    metadata: &Value,
-) -> MysqlResult<bool> {
-    let (waiting, _) = assignment_outcomes(mysql, project, issue, metadata, false).await?;
-    Ok(!waiting)
-}
-
 async fn assignment_outcomes<M: Mysql>(
     mysql: &M,
     project: &str,
