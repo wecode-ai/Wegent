@@ -45,6 +45,7 @@ interface ProjectSpaceChatSidebarProps {
   localExecution?: boolean
   startNew?: boolean
   review?: WorkingMethodsReview
+  onReviewAddress?: (address: RuntimeTaskAddress) => void
 }
 
 const PROJECT_CHAT_DEFAULT_WIDTH = 420
@@ -52,11 +53,9 @@ const PROJECT_CHAT_MIN_WIDTH = 320
 const PROJECT_CHAT_MAIN_MIN_WIDTH = 360
 const PROJECT_CHAT_WIDTH_STORAGE_KEY = 'wework.project-space-chat-width'
 
-function storedProjectChatWidth(): number {
+function storedProjectChatWidth(defaultWidth: number): number {
   const value = Number(window.localStorage.getItem(PROJECT_CHAT_WIDTH_STORAGE_KEY))
-  return Number.isFinite(value) && value >= PROJECT_CHAT_MIN_WIDTH
-    ? value
-    : PROJECT_CHAT_DEFAULT_WIDTH
+  return Number.isFinite(value) && value >= PROJECT_CHAT_MIN_WIDTH ? value : defaultWidth
 }
 
 function runtimeCloudProjectId(task: RuntimeTaskSummary): string | null {
@@ -162,6 +161,7 @@ export function ProjectSpaceChatSidebar({
   localExecution = false,
   startNew = false,
   review,
+  onReviewAddress,
 }: ProjectSpaceChatSidebarProps) {
   const { t } = useTranslation('common')
   const { state, services } = useWorkbenchPaneContext()
@@ -194,7 +194,9 @@ export function ProjectSpaceChatSidebar({
   )
   const [createdAddress, setCreatedAddress] = useState<RuntimeTaskAddress | null>(null)
   const [chatInstance, setChatInstance] = useState(0)
-  const [width, setWidth] = useState(storedProjectChatWidth)
+  const [width, setWidth] = useState(() =>
+    storedProjectChatWidth(review ? 486 : PROJECT_CHAT_DEFAULT_WIDTH)
+  )
   const { startResize, stopResize } = usePanelResizeDrag()
   const [conversationAnchor, setConversationAnchor] = useState<HTMLButtonElement | null>(null)
 
@@ -227,25 +229,36 @@ export function ProjectSpaceChatSidebar({
     setChatInstance(instance => instance + 1)
   }, [creatingNew])
 
+  const reviewSession = chatInstance === 0 ? review : undefined
   const rememberAddress = useCallback(
     (address: RuntimeTaskAddress | null) => {
       if (!address) return
       const key = `${address.deviceId}:${address.taskId}`
+      if (reviewSession) onReviewAddress?.(address)
       setCreatedAddress(address)
       setCreatingNew(false)
       setSelectedConversationKey(key)
       window.localStorage.setItem(lastConversationStorageKey(project), key)
     },
-    [project]
+    [project, reviewSession, onReviewAddress]
   )
 
-  const activeReview = creatingNew && !createdAddress && chatInstance === 0 ? review : undefined
+  const reviewTitle =
+    reviewSession &&
+    t('workbench.project_space_chat.review_title', {
+      name: reviewSession.agent?.name ?? project.name,
+    })
+  const activeReview = creatingNew && !createdAddress ? reviewSession : undefined
   const reviewDraft = activeReview?.agent
     ? t('workbench.project_space_chat.review_agent', { name: activeReview.agent.name })
     : activeReview
       ? t('workbench.project_space_chat.review_methods')
       : undefined
-  const draftScope = activeReview ? 'methods:' + (activeReview.agent?.id ?? 'all') : 'new'
+  const draftScope = activeReview
+    ? ['methods', activeReview.agent?.id ?? 'all', activeReview.agent?.groupId]
+        .filter(Boolean)
+        .join(':')
+    : 'new'
   const runtimeContext = useMemo<
     Pick<RuntimeSendRequest, 'cloudProjectId' | 'origin' | 'additionalContext'>
   >(
@@ -310,7 +323,11 @@ export function ProjectSpaceChatSidebar({
   return (
     <aside
       data-testid="project-space-chat-sidebar"
-      className="relative flex min-h-0 min-w-0 max-w-full shrink-0 flex-col border-l border-border bg-background max-md:absolute max-md:inset-0 max-md:z-20 max-md:w-full md:w-[var(--project-chat-width)]"
+      className={`relative flex min-h-0 min-w-0 max-w-full shrink-0 flex-col border-l border-border bg-background max-md:absolute max-md:inset-0 max-md:z-20 max-md:w-full md:w-[var(--project-chat-width)] ${
+        reviewSession
+          ? '[&_[data-conversation-message-list][data-conversation-virtualizer-enabled=false]]:mt-auto'
+          : ''
+      }`}
       style={{ '--project-chat-width': `${width}px` } as CSSProperties}
     >
       <div
@@ -347,7 +364,7 @@ export function ProjectSpaceChatSidebar({
         <div className="flex min-w-0 flex-1 items-center">
           {showsNewConversationControls && localExecution ? (
             <span className="truncate pl-2 text-sm font-medium text-text-primary">
-              {project.name}
+              {reviewTitle ?? project.name}
             </span>
           ) : showsNewConversationControls ? (
             <>
@@ -380,10 +397,11 @@ export function ProjectSpaceChatSidebar({
                 setConversationAnchor(event.currentTarget)
                 setConversationMenuOpen(true)
               }}
-              className="min-w-0 flex-1 justify-start"
+              className="flex min-w-0 flex-1 items-center justify-start gap-1 pl-2 text-sm font-medium"
             >
               <span className="truncate">
-                {selectedConversation?.task.title ??
+                {reviewTitle ??
+                  selectedConversation?.task.title ??
                   t('workbench.project_space_chat.new_conversation_option')}
               </span>
               <ChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -464,18 +482,45 @@ export function ProjectSpaceChatSidebar({
         />
       </header>
 
-      <p
-        data-testid="project-space-chat-capabilities"
-        className="shrink-0 px-4 py-2 text-sm text-text-secondary"
-      >
-        {activeReview
-          ? t('workbench.project_space_chat.review_hint')
-          : t('workbench.project_space_chat.capabilities', { name: project.name })}
-      </p>
+      {!reviewSession && (
+        <p
+          data-testid="project-space-chat-capabilities"
+          className="shrink-0 px-4 py-2 text-sm text-text-secondary"
+        >
+          {t('workbench.project_space_chat.capabilities', { name: project.name })}
+        </p>
+      )}
 
       <ProjectSpaceConversationFrame
         key={`${project.project_store}:${project.id}:${chatInstance}:${creatingNew || createdAddress ? 'new' : (selectedConversation?.key ?? 'new')}`}
         initialDraft={reviewDraft}
+        renderStarter={
+          activeReview
+            ? () => (
+                <div
+                  className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-6 text-sm"
+                  data-testid="project-methods-overview"
+                >
+                  <div className="mt-auto space-y-4">
+                    <p className="text-text-secondary">
+                      {t('workbench.project_space_chat.empty_new', { name: project.name })}
+                    </p>
+                    {activeReview.preview?.map(({ name, responsibility }, index) => (
+                      <div key={index}>
+                        <h3 className="font-medium">{name}</h3>
+                        <p className="mt-1 line-clamp-3 break-words leading-relaxed text-text-secondary">
+                          {responsibility}
+                        </p>
+                      </div>
+                    ))}
+                    <p className="border-t border-border pt-4 leading-relaxed text-text-secondary">
+                      {t('workbench.project_space_chat.review_hint')}
+                    </p>
+                  </div>
+                </div>
+              )
+            : undefined
+        }
         currentProject={selectedLocalProject}
         source={null}
         instanceId={`project-space:${project.project_store}:${project.id}:${createdAddress ? `${createdAddress.deviceId}:${createdAddress.taskId}` : (selectedConversation?.key ?? draftScope)}`}
@@ -490,7 +535,11 @@ export function ProjectSpaceChatSidebar({
             ? t('workbench.project_space_chat.empty_existing')
             : t('workbench.project_space_chat.empty_new', { name: project.name })
         }
-        placeholder={t('workbench.project_space_chat.placeholder')}
+        placeholder={
+          reviewSession
+            ? t('workbench.project_space_chat.review_placeholder')
+            : t('workbench.project_space_chat.placeholder')
+        }
       />
     </aside>
   )

@@ -144,8 +144,9 @@
 }
 .collaboration-template-toolbar button[aria-pressed='true'] {
   font-weight: 600;
+  color: rgb(var(--color-text-primary));
   background: rgb(var(--color-text-primary) / 0.08);
-  box-shadow: inset 0 0 0 1px rgb(var(--color-border));
+  box-shadow: inset 0 -2px currentColor;
 }
 
 .collaboration-template-page input,
@@ -173,7 +174,10 @@
 .collaboration-template-card {
   display: flex;
   flex-direction: column;
-  padding: 20px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 16px;
+  gap: 10px;
   border: 1px solid rgb(var(--color-border));
   border-radius: 12px;
 }
@@ -183,19 +187,33 @@
   justify-content: flex-end;
 }
 .collaboration-template-card footer > span {
-  flex-basis: 100%;
+  margin-inline-end: auto;
 }
 .collaboration-template-card footer > button {
   flex-shrink: 0;
   white-space: nowrap;
 }
 .collaboration-template-card h3 {
-  margin: 16px 0 8px;
+  margin: 0;
   font-weight: 500;
 }
-.collaboration-template-card > p {
-  min-height: 42px;
-  margin-bottom: 20px;
+.collaboration-template-card .collaboration-template-delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  background: transparent;
+  color: rgb(var(--color-text-secondary));
+}
+.collaboration-template-summary {
+  margin: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.collaboration-template-card-header span {
+  flex-shrink: 0;
 }
 .collaboration-template-card-header span,
 .collaboration-template-card footer > span,
@@ -266,7 +284,11 @@
   margin: 0 0 12px;
 }
 .collaboration-template-preview section {
-  margin-top: 24px;
+  margin: 16px 0;
+}
+.collaboration-template-preview > .collaboration-template-meta {
+  display: block;
+  margin-top: 16px;
 }
 .collaboration-template-preview h3,
 .collaboration-template-preview h4 {
@@ -461,6 +483,31 @@
   }
 }
 
+.collaboration-template-bindings > p {
+  margin-block: 6px 18px;
+}
+.collaboration-template-agent-roster {
+  display: grid;
+  gap: 12px;
+  padding: 0;
+  list-style: none;
+}
+.collaboration-template-agent-roster .collaboration-template-field {
+  flex: 1;
+  flex-direction: row;
+  align-items: center;
+  margin: 0 0 4px;
+}
+.collaboration-template-agent-roster .collaboration-template-field span {
+  flex: none;
+}
+.collaboration-template-agent-roster .collaboration-template-field input {
+  width: min(60%, 18rem);
+}
+.collaboration-template-agent-roster li > span {
+  color: rgb(var(--color-text-secondary));
+  font-size: var(--text-sm);
+}
 .collaboration-template-role-heading {
   display: flex;
   align-items: center;

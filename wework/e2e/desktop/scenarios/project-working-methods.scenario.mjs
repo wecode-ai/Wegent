@@ -5,10 +5,7 @@ import assert from 'node:assert/strict'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { createLocalCollaborationProject } from '../modules/workspace-flows.mjs'
-import {
-  projectAgentAction,
-  selectCollaborationProjectView,
-} from '../modules/collaboration-project-navigation.mjs'
+import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
 import { setNativeCatalogOverride } from '../modules/model-catalog-recovery.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { DEFAULT_MODEL_ID, selectE2EModel } from '../modules/shared.mjs'
@@ -35,6 +32,7 @@ const stories = [
     key: 'research',
     title: '竞品调研',
     lead: '调研主编',
+    coordination: '根据调研问题安排写作和事实核查',
     worker: '事实核查员',
     initial: '每条关键结论要用两个独立来源佐证',
     change: '每条关键结论要用三个独立来源佐证',
@@ -43,16 +41,20 @@ const stories = [
     key: 'podcast',
     title: '播客制作',
     lead: '节目统筹',
+    coordination: '确定每期主题，按选题邀请编导参与',
     worker: '访谈编导',
     custom: true,
     initial: '开场先讲听众的真实经历',
     change: '开场先播放嘉宾已授权的访谈片段',
   },
 ]
-const draft = '请根据项目当前分工，帮我看看有哪些工作方式值得调整。'
+const reviewDraft = story =>
+  story.custom
+    ? '我想调整「' + story.worker + '」的工作方式，请先帮我梳理它的职责。'
+    : '请根据项目当前分工，帮我看看有哪些工作方式值得调整。'
 
 // Only the model is scripted. Discover the project and role identities via native tools.
-function reviewModel(story, projectId) {
+function reviewModel(story, projectId, group, worker) {
   let space,
     leader,
     assignment,
@@ -131,7 +133,12 @@ function reviewModel(story, projectId) {
     if (step === 0) {
       const data = JSON.stringify(body)
       assert.ok(data.includes('Review working methods in this project'))
-      assert.ok(data.includes(draft))
+      assert.ok(data.includes(reviewDraft(story)))
+      if (story.custom) {
+        assert.ok(data.includes('Focus on the selected project agent ID'))
+        assert.ok(data.includes(worker.id))
+        assert.ok(data.includes(group.id))
+      }
       assert.ok(data.includes('Preserve required approvals'))
       assert.ok(!data.includes(story.initial), 'Do not attach source text to the first turn')
     }
@@ -147,7 +154,15 @@ function reviewModel(story, projectId) {
         )
       const ask = (id, title, options) => {
         if (requestContainsToolOutput(body, id))
-          return [assistantMessage('等待确认，仅调整当前项目。')]
+          return [
+            assistantMessage(
+              id.endsWith('-choice')
+                ? story.worker + '负责开场。可以选下面的方式，也可以直接填写你们惯用的开场。'
+                : story.custom
+                  ? '我会保留节目统筹的分工，只调整访谈编导的开场要求。'
+                  : '调研主编负责安排分工。要提高结论的可信度，可以让事实核查员多核对一个独立来源。'
+            ),
+          ]
         return selectedToolCall(
           id,
           selectTool(body, 'request_user_input_async', {
@@ -155,7 +170,7 @@ function reviewModel(story, projectId) {
           })
         )
       }
-      const current = role.name + '当前的做法是「' + role.responsibility + '」。'
+      const current = story.worker + ' · 现在的做法\n' + role.responsibility + '\n\n'
       if (story.custom && !replied(story.change)) {
         return ask(story.key + '-choice', current + '你希望怎样开场？', [
           '保留原做法',
@@ -243,7 +258,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
           kind: 'agent',
           id: lead.id,
           name: story.lead,
-          responsibility: '按需安排工作',
+          responsibility: story.coordination,
         }
         const worker = {
           kind: 'agent',
@@ -273,16 +288,22 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
         })
         await view()
         await click('collaboration-project-settings-sharing')
+        await wait('project-template-save')
+        await capture('00-source')
         await click('project-template-save')
         await wait('template-save-name')
         await control.command('fill', find('template-save-name'), { value: story.title })
         await capture('01-save')
         await click('template-save-confirm')
         await wait('collaboration-template-dialog', '已保存到我的模板')
+        await capture('01b-saved')
         await click('template-save-close')
         const target = await createLocalCollaborationProject(control, content, story.title + '试点')
         await view()
         await click('collaboration-project-settings-sharing')
+        await wait('project-template-import')
+        assert.equal((await get(target.id)).metadata?.collaboration_groups?.length ?? 0, 0)
+        await capture('01c-target')
         await click('project-template-import')
         await click('template-tab-mine')
         await wait('template-search')
@@ -305,16 +326,29 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
         assert.ok(original.members.some(member => member.responsibility === story.initial))
         await click('collaboration-project-settings-members')
         await wait('project-working-methods')
+        const assigned = group.members.find(member => member.responsibility === story.initial)
+        assert.equal(group.template_source.name, story.title)
+        assert.equal(group.template_source.responsibilities[assigned.id], story.initial)
+        const methods = 'project-methods-' + assigned.id
+        await wait('project-agent-list', '来自「' + story.title + '」模板')
+        await wait(methods, story.initial)
+        await wait('project-methods-' + group.leader.id, story.coordination)
         await capture('05-project')
-        await click('project-working-methods')
-        await control.command('waitFor', composer, { text: draft, visible: true })
+        await click(
+          story.custom
+            ? 'project-method-adjust-' + assigned.id + '-' + group.id
+            : 'project-working-methods'
+        )
+        await control.command('waitFor', composer, { text: reviewDraft(story), visible: true })
+        await wait('project-methods-overview', story.initial)
+        await wait('project-space-chat-header', story.custom ? story.worker : story.title + '试点')
         await selectE2EModel(control, undefined, undefined, panel)
         await control.command('waitFor', panel + ' [data-testid="send-message-button"]:enabled', {
           visible: true,
           timeoutMs: uiTimeoutMs,
         })
         await capture('06-draft')
-        review = reviewModel(story, target.id)
+        review = reviewModel(story, target.id, group, assigned)
         await control.command('press', composer, { key: 'Enter' })
         const question = panel + ' [data-testid="request-user-input-card"]'
         if (story.custom) {
@@ -322,6 +356,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
             text: '你希望怎样开场',
             timeoutMs: modelResponseTimeoutMs,
           })
+          await capture('06a-choices')
           await control.command(
             'fill',
             question + ' [data-testid="request-user-input-custom-question_1"]',
@@ -347,11 +382,22 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
           text: '已核对保存结果',
           timeoutMs: modelResponseTimeoutMs,
         })
+        await wait(methods, story.change)
+        await wait(methods, '已调整')
+        await wait(methods, story.initial)
         await capture('08-saved')
         assert.deepEqual(await team(source.id), original)
         assert.ok(JSON.stringify(await team(target.id)).includes(story.change))
         await click('project-space-chat-close')
-        await projectAgentAction(control, content, group.leader.id, 'working-methods')
+        await control.command('waitFor', panel, { visible: false })
+        await capture('08b-project')
+        await click('project-agent-actions-' + group.leader.id)
+        const action = '[data-testid="project-agent-working-methods-' + group.leader.id + '"]'
+        await control.command('waitFor', action, { visible: true })
+        await capture('08c-menu')
+        await control.command('clickWhenEnabled', action, { visible: true, timeoutMs: uiTimeoutMs })
+        await wait('project-methods-overview', story.coordination)
+        await wait('project-space-chat-header', story.lead)
         await control.command('waitFor', composer, { text: story.lead, visible: true })
         await wait('project-space-chat-panel', `开始一个关于“${story.title}试点”的新会话。`)
         await capture('09-agent')

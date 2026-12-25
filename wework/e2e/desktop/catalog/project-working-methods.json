@@ -5,6 +5,7 @@
   "scenarioOnly": true,
   "paths": [
     "wework/src/features/todo/workingMethodsReview.ts",
+    "wework/src/features/todo/workingMethodsRefresh.ts",
     "wework/src/features/todo/ProjectSpaceChatSidebar.tsx",
     "packages/collaboration/src/project-agent-config/ProjectAgentList.tsx"
   ],

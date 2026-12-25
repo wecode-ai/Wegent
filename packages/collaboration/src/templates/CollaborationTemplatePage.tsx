@@ -47,7 +47,13 @@ function localCard(record: TemplateRecord, locale: CollaborationLocale): Templat
     ownerId: record.ownerId,
     namespace: metadata.namespace,
     name: spec.displayName,
-    description: spec.description,
+    description:
+      spec.description.trim() ||
+      spec.resources.collaboration.groups[0]?.roles
+        .slice(0, 2)
+        .map(role => [role.name, role.responsibility].filter(Boolean).join(' · '))
+        .join('　') ||
+      '',
     version: spec.version,
   }
 }
@@ -472,6 +478,13 @@ function ScopedCollaborationTemplatePage({
     [choose, deleteTemplate, navigation, setSelected]
   )
   const catalogHidden = embedded && Boolean(selected || deleting || importOpen)
+  const catalogError =
+    remoteError || local.error || local.refreshFailed
+      ? local.error && !local.refreshFailed
+        ? m[local.error]
+        : m.failed
+      : null
+  const retrySynchronizes = local.error && !local.refreshFailed && store.library.remote
   const discardable =
     deleting?.record && deleting.id !== null && hasTemplateConflict(deleting.record)
 
@@ -541,9 +554,9 @@ function ScopedCollaborationTemplatePage({
             onChange={event => setSearch(event.target.value)}
           />
         </div>
-        {(remoteError || local.error || local.refreshFailed) && (
-          <p role="alert">
-            {local.error && !local.refreshFailed ? m[local.error] : m.failed}{' '}
+        {catalogError && (
+          <p role="alert" className="collaboration-template-notice">
+            {catalogError}
             <ControlButton
               variant="unstyled"
               type="button"
@@ -551,7 +564,7 @@ function ScopedCollaborationTemplatePage({
               disabled={Boolean(local.error && local.syncing)}
               onClick={() => {
                 if (local.refreshFailed) return refreshLibrary()
-                if (local.error && store.library.remote) return synchronize()
+                if (retrySynchronizes) return synchronize()
                 if (local.error) void store.load().catch(() => undefined)
                 void refresh()
               }}
@@ -565,7 +578,7 @@ function ScopedCollaborationTemplatePage({
             {error}
           </p>
         )}
-        {local.canSynchronize && (
+        {local.canSynchronize && !retrySynchronizes && (
           <div className="collaboration-template-notice">
             <span>{m.pending}</span>
             <ControlButton
@@ -582,6 +595,7 @@ function ScopedCollaborationTemplatePage({
         <TemplateCatalogGrid
           busy={busy && !catalogHidden}
           cards={visible}
+          catalogError={catalogError}
           locale={locale}
           store={store}
           syncing={local.syncing}

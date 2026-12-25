@@ -2,6 +2,8 @@ import { leaveWorkbench } from '@wegent/collaboration/project-workbench'
 import { reportInvitedIssueViewed } from '@/telemetry/businessEvents'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { createWeworkProjectSession } from './weworkProjectSession'
+import { createWorkingMethodsRefresh } from './workingMethodsRefresh'
+import { RuntimeTaskLifecycleContext } from '@/features/workbench/runtimeTaskLifecycle/internalContext'
 
 import { DesktopProjectSettingsPages } from './DesktopProjectSettingsPages'
 
@@ -16,7 +18,7 @@ import { ArrowUpRight, Maximize2, Minimize2, MessageSquare } from 'lucide-react'
 import { Tooltip } from '@/components/ui/tooltip'
 import { StandInPopover } from './StandInPopover'
 
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useMemo, useState, useSyncExternalStore } from 'react'
 import {
   CollaborationApp,
   createCollaborationTranslator,
@@ -148,26 +150,27 @@ export function WeworkSharedProject({
   const setDetailExpanded = personalIssue?.onDetailExpandedChange ?? setLocalDetailExpanded
   const cloudConnection = useOptionalCloudConnection()
   const personalIssuesApi = useCloudIssueApis(cloudConnection)?.personal
+  const lifecycle = useContext(RuntimeTaskLifecycleContext)
   const sessionOwner = [
+    lifecycle,
     project.id,
     project.project_store,
     userId,
     cloudConnection.apiBaseUrl,
     cloudConnection.user?.id,
   ]
-  const [ownedSession, setOwnedSession] = useState(() => ({
+  const createSession = () => ({
     owner: sessionOwner,
     source: createWeworkProjectSession({ project, userId }),
-  }))
+    workingMethods: createWorkingMethodsRefresh(lifecycle),
+  })
+  const [ownedSession, setOwnedSession] = useState(createSession)
   let currentSession = ownedSession
   if (ownedSession.owner.some((value, index) => value !== sessionOwner[index])) {
-    currentSession = {
-      owner: sessionOwner,
-      source: createWeworkProjectSession({ project, userId }),
-    }
+    currentSession = createSession()
     setOwnedSession(currentSession)
   }
-  const session = currentSession.source
+  const { source: session, workingMethods } = currentSession
   const closeTaskConversation = session.closeConversation
   const notify = session.notify
   const clearNotice = session.clearNotice
@@ -381,8 +384,9 @@ export function WeworkSharedProject({
         : {}),
       projectAgentConfiguration: {
         ...projectAgentConfiguration,
+        subscribeWorkingMethods: workingMethods.subscribeWorkingMethods,
         reviewWorkingMethods: onOpenProjectConversation
-          ? agent => onOpenProjectConversation({ agent })
+          ? (agent, preview) => onOpenProjectConversation({ agent, preview })
           : undefined,
       },
     }),
@@ -404,6 +408,7 @@ export function WeworkSharedProject({
       onFocusedItemHandled,
       services,
       projectAgentConfiguration,
+      workingMethods,
       userId,
       location.issueId,
       location.projectSettingsSection,
@@ -922,6 +927,7 @@ export function WeworkSharedProject({
           localExecution
           startNew
           review={conversationRequest?.review}
+          onReviewAddress={workingMethods.onReviewAddress}
           onClose={() => setClosedConversationRequestKey(conversationRequestKey)}
         />
       )}

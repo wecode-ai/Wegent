@@ -450,11 +450,13 @@ In **Project settings → Project members**, open **More** next to the agent. Fo
 
 #### Review working methods with AI
 
-Project managers can select **Project settings → Project members → Working methods → Review with AI** in a project with agents. To focus on one active, editable agent, choose **More → Adjust working methods with AI** beside it. **Edit** still opens the configuration editor.
+Project managers can see current responsibilities under **Project settings → Project members → Working methods**. Select **Review with AI** to review the project, or **Adjust** next to a specific responsibility. For an active, editable agent, you can also choose **More → Adjust working methods with AI**. **Edit** still opens the configuration editor.
 
-Both actions open a new **Ask AI** conversation in the project. Review or rewrite the draft and send it. AI inspects the current assignments, even in a new project with no Issues. Check the source, responsible agent and scope, or suggest another approach. Check access permissions if a source cannot be read.
+Each action opens a new **Ask AI** conversation in the project. Review or rewrite the draft and send it. AI inspects the current assignments, even in a new project with no Issues. Check the source, responsible agent and scope, or suggest another approach. Check access permissions if a source cannot be read.
 
 Compare the proposed change with the original practice before confirming. Check the tool's save and readback results. Changes apply to the project and leave the source template and past Issues intact. Use **Conversation history** to resume a previous discussion.
+
+Applying a template records its name, version and initial responsibilities. After a change, compare the current responsibility with its original wording in Project members. Older projects without this information show only current responsibilities.
 
 <a id="agent-capabilities"></a>
 

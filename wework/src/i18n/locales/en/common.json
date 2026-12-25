@@ -942,7 +942,9 @@
     "project_space_chat": {
       "review_methods": "Review the current project roles and suggest which working methods to adapt.",
       "review_agent": "I want to change how {{name}} works. Review its responsibilities first.",
-      "review_hint": "Send to review project roles and see what you can change. You can add your own requirements.",
+      "review_title": "Adjust responsibilities · {{name}}",
+      "review_hint": "Send the draft for suggestions based on current roles. Choose one or describe your own approach. Only confirmed changes apply to this project.",
+      "review_placeholder": "Describe a change or ask who it affects",
       "open": "Ask AI",
       "resize": "Resize AI messages",
       "conversation": "Conversations",

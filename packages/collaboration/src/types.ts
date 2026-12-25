@@ -392,6 +392,7 @@ export interface CollaborationGroupStage {
 }
 
 export interface CollaborationGroup {
+  template_source?: { name: string; version: string; responsibilities: Record<string, string> }
   binding_required?: boolean;
   personal_team_managed?: boolean;
   id: string;

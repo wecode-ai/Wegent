@@ -138,7 +138,7 @@ export function TemplateSaveDialog({
               disabled={busy}
               value={description}
               onChange={event => setDescription(event.target.value)}
-              rows={3}
+              rows={2}
             />
           </label>
         </>
