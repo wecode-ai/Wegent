@@ -35,6 +35,30 @@ async fn group_callback_commits_and_confirms_only_the_current_binding() -> Resul
         );
         let inbox = CardActionInbox::new(redis.clone(), CHANNEL);
         let delivery_id = wegent_database_migrations::test_support::uuid();
+        let pending = json!({
+            "user_id": USER, "channel_id": CHANNEL, "subscription_id": SUBSCRIPTION,
+            "session_id": "current", "bind_group": true, "bind_private": false,
+        })
+        .to_string();
+        redis.set_ex(key.as_str(), 600, pending.as_str()).await?;
+        redis.set_ex(index.as_str(), 600, key.as_str()).await?;
+        mysql
+            .execute(
+                "CREATE TRIGGER reject_address_update BEFORE UPDATE ON users FOR EACH ROW \
+                 SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture address write failure'",
+                (),
+            )
+            .await?;
+        let ack = callback(&runtime, &inbox, &delivery_id).await?;
+        mysql
+            .execute("DROP TRIGGER reject_address_update", ())
+            .await?;
+        assert_retry_binding(ack);
+        assert_eq!(redis.get::<_, String>(key.as_str()).await?, Some(pending));
+        assert_eq!(
+            redis.get::<_, String>(index.as_str()).await?,
+            Some(key.clone())
+        );
         for (channel, session, fail_snapshot) in [
             (CHANNEL + 1, "current", false),
             (CHANNEL, "old", false),

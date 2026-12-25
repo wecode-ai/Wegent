@@ -56,10 +56,7 @@ pub(crate) async fn bind(
     let user = message.user_id();
     let source = message.message();
     let channel = source.channel_id();
-    if let Err(error) = record_address(mysql, user, source).await {
-        tracing::warn!(channel, %error, "DingTalk notification address update failed");
-        return Ok(());
-    }
+    record_address(mysql, user, source).await?;
     let index = format!("{PREFIX}index:{user}");
     let Some(mut prepared) = prepare_pending(redis, user, source, &index).await? else {
         return Ok(());
