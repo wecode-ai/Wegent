@@ -49,6 +49,8 @@ struct Round {
     dispatch_id: String,
     round_id: String,
     #[serde(default)]
+    defer_results: bool,
+    #[serde(default)]
     execution_ids: Vec<i64>,
 }
 
@@ -84,22 +86,80 @@ async fn round_items(
     }) {
         return Err(invalid_round());
     }
-    let mut items = Vec::with_capacity(round.execution_ids.len());
-    for id in &round.execution_ids {
-        let assignment = assignments
-            .iter()
-            .find(|a| a["execution_id"].as_i64() == Some(*id))
-            .ok_or_else(invalid_round)?;
-        let assignment_id = assignment["assignment_id"]
-            .as_str()
-            .ok_or_else(invalid_round)?;
-        let (status, Json(outcome)): (String, Json<Value>) = state.mysql.fetch_optional(
-            "SELECT e.status, JSON_OBJECT('result',COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.execution_payload,'$.assignment_result')), ''),'error',COALESCE(e.error_message,'')) FROM loop_item_executions first_attempt JOIN loop_item_executions e ON e.execution_scope=first_attempt.execution_scope WHERE first_attempt.id=? AND e.cloud_project_id=? AND e.loop_item_id=? AND JSON_UNQUOTE(JSON_EXTRACT(e.execution_payload,'$.origin_context.dispatch_id'))=? AND JSON_UNQUOTE(JSON_EXTRACT(e.execution_payload,'$.origin_context.coordination_round_id'))=? AND JSON_UNQUOTE(JSON_EXTRACT(e.execution_payload,'$.origin_context.assignment_id'))=? ORDER BY e.id DESC LIMIT 1",
-            (*id, project, issue, round.dispatch_id.as_str(), round.round_id.as_str(), assignment_id)
-        ).await.map_err(internal_error)?.ok_or_else(|| FastApiError::not_found("Assignment not found"))?;
-        items.push(json!({"assignee_type":"agent","assignment_id":assignment_id,"execution_id":id,"status":status,"result":outcome["result"],"error":outcome["error"]}));
+
+    let selected = round
+        .execution_ids
+        .iter()
+        .map(|id| {
+            assignments
+                .iter()
+                .find(|a| a["execution_id"].as_i64() == Some(*id))
+                .ok_or_else(invalid_round)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    // A pending question can outlive a model turn by hours. The monitor only
+    // needs to know the barrier is open, not the siblings' delivery contents.
+    if round.defer_results && selected.iter().any(|e| e["pending_reply"].is_object()) {
+        let statuses = agent_progress(
+            &state.mysql,
+            project,
+            issue,
+            selected.iter().copied(),
+            false,
+        )
+        .await
+        .map_err(internal_error)?;
+        for entry in &selected {
+            let anchor = current_execution(entry).ok_or_else(invalid_round)?;
+            let Some((latest, status, _)) = statuses.get(&anchor) else {
+                return Err(FastApiError::not_found("Assignment not found"));
+            };
+            let status = member_status(entry, *latest, status);
+            if !crate::project_execution::terminal(status) {
+                return Ok(vec![
+                    json!({"assignee_type":"agent","assignment_id":entry["assignment_id"],
+                    "execution_id":entry["execution_id"],"status":status}),
+                ]);
+            }
+        }
+    }
+    let agents = agent_progress(&state.mysql, project, issue, selected.iter().copied(), true)
+        .await
+        .map_err(internal_error)?;
+    let mut items = Vec::with_capacity(selected.len());
+    for entry in selected {
+        let assignment = entry["assignment_id"].as_str().ok_or_else(invalid_round)?;
+        let anchor = current_execution(entry).ok_or_else(invalid_round)?;
+        let (latest, status, outcome) = agents
+            .get(&anchor)
+            .filter(|(_, _, data)| {
+                data["dispatch"] == round.dispatch_id
+                    && data["round"] == round.round_id
+                    && data["assignment"] == assignment
+            })
+            .ok_or_else(|| FastApiError::not_found("Assignment not found"))?;
+        let status = member_status(entry, *latest, status);
+        // The Executor matches the immutable batch receipt, even after a reply.
+        items.push(json!({"assignee_type":"agent","assignment_id":assignment,
+            "execution_id":entry["execution_id"],"status":status,
+            "result":outcome["result"].as_str().unwrap_or_default(),
+            "error":outcome["error"].as_str().unwrap_or_default()}));
     }
     Ok(items)
+}
+
+fn current_execution(entry: &Value) -> Option<i64> {
+    entry["continuation_execution_id"]
+        .as_i64()
+        .or_else(|| entry["execution_id"].as_i64())
+}
+
+fn member_status<'a>(entry: &Value, latest: i64, status: &'a str) -> &'a str {
+    if status == "completed" && entry["pending_reply"]["execution_id"] == latest {
+        "waiting_for_reply"
+    } else {
+        status
+    }
 }
 
 /// Read the work referenced by the accepted batch. Issue details only need status,
@@ -124,23 +184,25 @@ pub async fn manager_round_outcomes<M: Mysql>(
 }
 
 // Load only the latest attempt per accepted assignment in this bounded batch.
-async fn agent_progress<M: Mysql>(
+async fn agent_progress<'a, M: Mysql>(
     mysql: &M,
     project: &str,
     issue: &str,
-    entries: &[Value],
+    entries: impl Iterator<Item = &'a Value>,
     include_evidence: bool,
 ) -> MysqlResult<HashMap<i64, (i64, String, Value)>> {
     let ids = entries
-        .iter()
-        .filter_map(|entry| entry["execution_id"].as_i64())
+        .filter_map(current_execution)
         .map(|id| id.to_string())
         .collect::<Vec<_>>();
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
     let evidence = if include_evidence {
-        "JSON_OBJECT('result',JSON_UNQUOTE(JSON_EXTRACT(e.execution_payload,'$.assignment_result')),'error',e.error_message)"
+        "JSON_OBJECT('result',JSON_UNQUOTE(JSON_EXTRACT(e.execution_payload,'$.assignment_result')),'error',e.error_message, \
+        'dispatch',e.execution_payload->>'$.origin_context.dispatch_id', \
+        'round',e.execution_payload->>'$.origin_context.coordination_round_id', \
+        'assignment',e.execution_payload->>'$.origin_context.assignment_id')"
     } else {
         "JSON_OBJECT()"
     };
@@ -248,7 +310,7 @@ async fn assignment_outcomes<M: Mysql>(
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let agents = agent_progress(mysql, project, issue, entries, include_evidence).await?;
+    let agents = agent_progress(mysql, project, issue, entries.iter(), include_evidence).await?;
     let humans = human_progress(mysql, project, issue, entries).await?;
     for entry in entries {
         let assignee = entry
@@ -258,14 +320,14 @@ async fn assignment_outcomes<M: Mysql>(
             "assignmentId":entry["assignment_id"], "assigneeType":entry["assignee_type"],
             "assigneeId":assignee.map(|id| id.as_str().map(str::to_owned).unwrap_or_else(|| id.to_string())).unwrap_or_default()
         });
-        let status = if let Some(id) = entry["execution_id"].as_i64() {
+        let status = if let Some(id) = current_execution(entry) {
             if let Some((latest, status, evidence)) = agents.get(&id) {
                 item["executionId"] = json!(latest);
                 if include_evidence {
                     item["result"] = evidence["result"].clone();
                     item["error"] = evidence["error"].clone();
                 }
-                status.clone()
+                member_status(entry, *latest, status).to_owned()
             } else {
                 item["executionId"] = json!(id);
                 "unavailable".into()
@@ -720,6 +782,15 @@ async fn execution_statuses(
     } else {
         Vec::new()
     };
+    if values.round.as_ref().is_some_and(|r| r.defer_results)
+        && items.iter().any(|item| {
+            item["status"]
+                .as_str()
+                .is_some_and(|s| !crate::project_execution::terminal(s))
+        })
+    {
+        return Ok(json!({"items":items}));
+    }
     let bindings = if values.human_assignment_ids.is_empty() {
         Vec::new()
     } else {
@@ -739,6 +810,20 @@ async fn execution_statuses(
 mod tests {
     use super::*;
     use crate::sql_test_support::KindQueryCapture;
+
+    #[test]
+    fn question_blocks_only_the_successful_turn_that_asked_it() {
+        let mut entry = json!({"execution_id":5,"pending_reply":{"execution_id":5}});
+        assert_eq!(member_status(&entry, 5, "completed"), "waiting_for_reply");
+        for status in ["running", "failed", "cancelled"] {
+            assert_eq!(member_status(&entry, 5, status), status);
+        }
+        // A later attempt must not inherit a stale wait from the original.
+        assert_eq!(member_status(&entry, 6, "completed"), "completed");
+        entry["continuation_execution_id"] = json!(7);
+        assert_eq!(current_execution(&entry), Some(7));
+        assert_eq!(member_status(&entry, 7, "completed"), "completed");
+    }
 
     fn normalize(sql: &str) -> String {
         sql.split_whitespace().collect::<Vec<_>>().join(" ")

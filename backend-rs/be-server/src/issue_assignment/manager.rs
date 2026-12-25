@@ -369,25 +369,11 @@ impl Manager {
             return Err(denied());
         }
         if root.status != "active" {
-            let decision = &root.metadata.0["final_decision"];
-            let reason: Option<(String,)> = tx
-                .fetch_optional(
-                    "SELECT termination_reason FROM loop_item_executions WHERE id=?",
-                    (dispatch.id,),
-                )
-                .await
-                .map_err(assignment_write_error)?;
-            if root.status != "completed"
-                || dispatch.status != "completed"
-                || reason != Some(("manager_status_decision".into(),))
-                || issue.status != "in_review"
-                || decision["response"]["item"]["status"] != "in_review"
-                || decision["comment_id"]
-                    .as_i64()
-                    .map_or(trigger.created_at <= root.updated_at, |id| trigger.id <= id)
-            {
+            if root.status != "completed" {
                 return Err(denied());
             }
+            require_review_followup(tx, dispatch, issue, root.id, &root.metadata.0, trigger.id)
+                .await?;
         }
         tx.execute(
             "UPDATE project_chat_messages SET status='active',\
@@ -399,6 +385,36 @@ impl Manager {
         .map_err(assignment_write_error)?;
         Ok(())
     }
+}
+
+/// Only a newer, authenticated manager reply can follow a review handoff.
+/// Both assignment and status decisions hold the Issue, dispatch and root locks.
+pub(crate) async fn require_review_followup(
+    tx: &mut Tx,
+    dispatch: &Execution,
+    issue: &store::Node,
+    root_id: i64,
+    root: &Value,
+    trigger: i64,
+) -> Result<(), FastApiError> {
+    let decision = &root["final_decision"];
+    let boundary = decision["comment_id"]
+        .as_i64()
+        .or_else(|| decision["review_after_id"].as_i64());
+    if dispatch.status != "completed"
+        || issue.status != "in_review"
+        || decision["response"]["item"]["status"] != "in_review"
+        || boundary.is_some_and(|id| trigger <= id)
+    {
+        return Err(denied());
+    }
+    let allowed: Option<(i64,)> = tx.fetch_optional(
+        "SELECT id FROM loop_item_executions WHERE id=? AND termination_reason='manager_status_decision'
+         AND (? OR EXISTS (SELECT 1 FROM project_chat_messages r JOIN project_chat_messages c ON c.id=?
+                           WHERE r.id=? AND c.created_at>r.updated_at))",
+        (dispatch.id, boundary.is_some(), trigger, root_id),
+    ).await.map_err(assignment_write_error)?;
+    allowed.map(|_| ()).ok_or_else(denied)
 }
 
 fn active_reply_turn(status: &str, task: &str, execution: i64, runtime: &str, turn: &str) -> bool {

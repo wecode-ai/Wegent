@@ -215,6 +215,7 @@ pub(super) async fn enqueue_root(
         });
         let mut assignment = json!({"environment": environment, "execution_device_id": agent.device_id});
         let mut name = if agent.title.is_empty() { &agent.name } else { &agent.title };
+        let mut question = None;
         if let Some((bound, original, member)) = &original {
             let group_context = original.context();
             let group = group_context["dispatch_kind"] == "collaboration_group";
@@ -229,8 +230,15 @@ pub(super) async fn enqueue_root(
                 return Ok(Err(ack_error("SCOPE_FORBIDDEN", "Comment execution authorization is revoked")));
             }
             if group && human_request_id.is_none() {
-                match guide_active_comment(state, tx, trigger, bound, original, &attachments).await? {
+                let guidance = guide_active_comment(state, tx, trigger, bound, original, &attachments).await?;
+                question = crate::project_activity_comments::MemberReply::matching(
+                    tx, original, &group_context, root, user_id,
+                ).await?;
+                match guidance {
                     Ok(Some(id)) => {
+                        if let Some(pending) = question {
+                            pending.answered(tx, None).await?;
+                        }
                         new_response = true;
                         return Ok(Ok(Some(messages::message_receipt_on(tx, user_id, id).await?)));
                     }
@@ -293,6 +301,9 @@ pub(super) async fn enqueue_root(
         };
         let scope = format!("comment:{}", trigger.message_id);
         let execution = queue::enqueue_intent_on(tx, &issue, None, queue::IntentScope::Reusable(&scope), &plan).await?;
+        if let Some(pending) = question {
+            pending.answered(tx, Some(execution.id)).await?;
+        }
         let message_id = messages::uuid4();
         let mut response_metadata = json!({"execution_id":execution.id,"run_status":execution.status});
         if let Some(id) = human_request_id {

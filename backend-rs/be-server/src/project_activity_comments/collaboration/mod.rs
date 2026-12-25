@@ -4,6 +4,8 @@
 mod author;
 pub(crate) use author::{manager_session, next_manager};
 mod authority;
+mod member_reply;
+pub(crate) use member_reply::MemberReply;
 mod publication;
 
 use super::{
@@ -38,6 +40,8 @@ enum Phase {
 
 #[derive(Deserialize)]
 struct Identity {
+    #[serde(default)]
+    wait_for_reply: bool,
     device_id: String,
     task_id: String,
     dispatch_id: String,
@@ -213,15 +217,32 @@ async fn write_on(
             .as_deref()
             .or(input.reply_to_comment_id.as_deref()),
     };
-    let key = publication.key(&who.message_id);
     let mirror = publication.mirror(tx, &runs).await?;
+    let mut reply_meta = publication.metadata(mirror);
+    let question = if who.wait_for_reply {
+        reply_meta["wait_for_reply"] = Value::Bool(true);
+        Some(
+            author
+                .execution
+                .filter(|r| member_output(&reply_meta, &input.body) == Some(r.execution.id))
+                .ok_or_else(|| invalid("A blocking question requires a member execution"))?,
+        )
+    } else {
+        None
+    };
+    let key = match question {
+        Some(member) => publication.key(&format!(
+            "question:{}:{}",
+            member.execution.id, who.message_id
+        )),
+        None => publication.key(&who.message_id),
+    };
     let reply = publication.reply(tx).await?;
     if let Some(id) = publication.previous(tx, &key, &reply).await? {
         return Ok((Saved::Existing { id }, Vec::new()));
     }
     let message_id = crate::wework_auth_tokens::uuid4_hex()?;
     mentions::validate_agents(tx, project, item_id, user.id, mentions, access.external).await??;
-    let reply_meta = publication.metadata(mirror);
     publication.close_guidance(tx, &reply).await?;
     automation_journal::enqueue_on(tx, project, item_id, &message_id, true).await?;
     let external = access.external.then_some(super::external::ExternalIssue {
@@ -255,9 +276,21 @@ async fn write_on(
             (),
         )
         .await?;
+    if let Some(member) = question {
+        // The outbox may still be publishing the start card. A question can
+        // anchor its own discussion in the same transaction as the assignment.
+        let thread = if reply.root_id.is_empty() {
+            &message_id
+        } else {
+            &reply.root_id
+        };
+        MemberReply::ask(tx, member, thread, mentions).await?;
+    }
     // Only the authenticated member activity can attest to progress. Keep public
     // replies unbound so Runtime deltas cannot overwrite the conversation.
-    if !author.has_public_output
+    if !author
+        .execution
+        .is_some_and(|r| r.origin()["public_output_execution_id"] == r.execution.id)
         && let Some(execution) = member_output(&reply_meta, &input.body)
     {
         tx.execute(
