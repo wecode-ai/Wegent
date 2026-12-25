@@ -84,7 +84,8 @@ contextBridge.exposeInMainWorld('weworkPreview', {
   open: (
     input: Record<string, unknown>,
     progress?: (value: number) => void,
-    read?: (offset: number) => Promise<string>
+    read?: (offset: number) => Promise<string>,
+    failed?: () => void
   ) => {
     const { port1, port2 } = new MessageChannel()
     return new Promise((resolve, reject) => {
@@ -94,6 +95,7 @@ contextBridge.exposeInMainWorld('weworkPreview', {
         reject(new Error('Preview open timed out'))
       }, 15000)
       port1.onmessage = async ({ data }) => {
+        if (data.streamFailed) return failed?.()
         if (data.progress !== undefined) return progress?.(data.progress)
         if (data.id !== undefined) {
           try {

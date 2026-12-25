@@ -3,27 +3,29 @@ import type {
   WorkspaceFileChunkResponse,
   WorkspaceTextFileResponse,
 } from '@/types/workspace-files'
-import { previewEncoding } from './previewTextPage'
+import { browserPreview } from './browserPreview'
 import { isHtmlFile, mimeTypeForFileName } from './workspaceFileTypes'
 
 export interface PreviewStream {
   url: string
   size: number
+  blob?: Blob
+  readRange?: (start: number, end: number, signal: AbortSignal) => Promise<ArrayBuffer>
   close(): void
 }
 declare global {
   interface Window {
-    weworkPreview: {
+    weworkPreview?: {
       open(
         input: {
           path?: string
           size?: number
           type: string
-          encoding: string
           modifiedAt?: string | null
         },
         progress?: (value: number) => void,
-        read?: (offset: number) => Promise<string>
+        read?: (offset: number) => Promise<string>,
+        failed?: () => void
       ): Promise<PreviewStream>
     }
   }
@@ -34,8 +36,13 @@ export interface WorkspacePreviewSource {
   name: string
   type: string
   traceId: string
-  encoding: string
-  open(signal: AbortSignal, progress?: (value: number) => void): Promise<PreviewStream>
+  prefixTail: string
+  open(
+    signal: AbortSignal,
+    paged: boolean,
+    progress?: (value: number) => void,
+    failed?: () => void
+  ): Promise<PreviewStream>
 }
 
 export function workspacePreviewSource(
@@ -46,39 +53,37 @@ export function workspacePreviewSource(
   initial?: WorkspaceFileChunkResponse
 ): WorkspacePreviewSource {
   const { path, name } = entry
-  const encoding = text ? previewEncoding(text.content) : 'utf-8'
   const type = isHtmlFile(name) ? 'text/html' : mimeTypeForFileName(name)
   return {
     path,
     name,
     type,
     traceId,
-    encoding,
-    async open(signal, progress) {
+    prefixTail: text?.content.slice(-32) ?? '',
+    async open(signal, paged, progress, failed) {
       signal.throwIfAborted()
-      if (reader.local)
-        return window.weworkPreview.open(
-          {
-            path,
-            type,
-            encoding,
-            size: text?.size,
-            modifiedAt: text?.modifiedAt,
-          },
-          progress
+      const native = window.weworkPreview
+      if (reader.local && native)
+        return native.open(
+          { path, type, size: text?.size, modifiedAt: text?.modifiedAt },
+          progress,
+          undefined,
+          failed
         )
       const chunkAt = reader.readChunk
       let first = initial ?? (text ? undefined : await chunkAt(0))
       signal.throwIfAborted()
       const { size, modifiedAt } = text ?? first!
-      return window.weworkPreview.open({ size, type, encoding }, progress, async offset => {
+      const read = async (offset: number) => {
         signal.throwIfAborted()
         const chunk = offset === 0 && first ? first : await chunkAt(offset)
         first = undefined
         if (chunk.size !== size || chunk.modifiedAt !== modifiedAt || chunk.offset !== offset)
           throw new Error('Workspace file changed')
         return chunk.contentBase64
-      })
+      }
+      if (native) return native.open({ size, type }, progress, read, failed)
+      return browserPreview(size, type, read, paged, signal, progress)
     },
   }
 }

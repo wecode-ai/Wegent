@@ -1,3 +1,4 @@
+import { browserPreview } from './browserPreview'
 import { expect, it, vi } from 'vitest'
 import { PAGE_BYTES, readTextPage } from './previewTextPage'
 
@@ -14,7 +15,12 @@ it('preserves split multibyte characters and line boundaries across independentl
   })
   try {
     const page = (index: number) =>
-      readTextPage('fixture', bytes.length, index, 'utf-8', new AbortController().signal)
+      readTextPage(
+        { url: 'fixture', size: bytes.length, close() {} },
+        index,
+        text.slice(0, PAGE_BYTES - 1),
+        new AbortController().signal
+      )
     const last = await page(2)
     const middle = await page(1)
     expect(middle.startsWith('😀')).toBe(true)
@@ -23,4 +29,37 @@ it('preserves split multibyte characters and line boundaries across independentl
   } finally {
     vi.unstubAllGlobals()
   }
+})
+
+it.each([1, PAGE_BYTES])(
+  'reads GB18030 after %i ASCII bytes without dropping split characters',
+  async count => {
+    const bytes = new Uint8Array(count + 8 * 80000)
+    bytes.fill(97, 0, count)
+    for (let i = count; i < bytes.length; i += 8)
+      bytes.set([0xd6, 0xd0, 0xb9, 0xfa, 0xc4, 0xda, 0xc8, 0xdd], i)
+    const stream = {
+      size: bytes.length,
+      url: '',
+      close() {},
+      readRange: async (start: number, end: number) => bytes.slice(start, end).buffer,
+    }
+    const prefix = new TextDecoder('gb18030').decode(bytes.slice(0, PAGE_BYTES), { stream: true })
+    let actual = prefix
+    for (let page = 1; page * PAGE_BYTES < bytes.length; page++)
+      actual += await readTextPage(stream, page, prefix, new AbortController().signal)
+    expect(actual === 'a'.repeat(count) + '中国内容'.repeat(80000)).toBe(true)
+  }
+)
+
+it('loads just the requested browser range and rejects an incomplete file', async () => {
+  const signal = new AbortController().signal
+  const read = vi.fn(async (offset: number) => (offset === PAGE_BYTES ? btoa('tail') : ''))
+  const stream = await browserPreview(PAGE_BYTES + 4, 'text/plain', read, true, signal)
+  const data = await stream.readRange!(PAGE_BYTES, stream.size, signal)
+  expect(new TextDecoder().decode(data)).toBe('tail')
+  expect(read).toHaveBeenCalledTimes(1)
+  await expect(
+    browserPreview(PAGE_BYTES + 4, 'application/pdf', read, false, signal)
+  ).rejects.toThrow('Invalid workspace chunk')
 })

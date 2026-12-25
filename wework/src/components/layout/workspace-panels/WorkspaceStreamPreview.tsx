@@ -19,25 +19,31 @@ export function WorkspaceStreamPreview({
   const { t } = useTranslation('common')
   const [page, setPage] = useState(0)
   const [progress, setProgress] = useState(0)
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<WorkspacePreviewSource | null>(null)
   const text = props.file
   const document = text && isHtmlFile(text.name) && props.previewMode !== 'source'
   const media = /^(video|audio)\//.test(source.type)
+  const sourceMode = Boolean(text && !document)
   const streamOnly = Boolean(text || media)
   const resource = useMemo(
     () =>
       createAsyncResource(
         source.path,
         async signal => {
-          const stream = await source.open(signal, streamOnly ? undefined : setProgress)
+          const stream = await source.open(
+            signal,
+            sourceMode,
+            streamOnly && window.weworkPreview ? undefined : setProgress,
+            () => setFailed(source)
+          )
           try {
             signal.throwIfAborted()
             if (streamOnly) return { stream }
             // Let Chromium back the Blob with disk instead of keeping an array of chunks
             // and copying it again into a contiguous renderer allocation.
-            const response = await fetch(stream.url, { signal })
-            if (!response.ok || !response.body) throw new Error('Cannot load preview')
-            const blob = await response.blob()
+            const response = stream.blob ? undefined : await fetch(stream.url, { signal })
+            if (response && (!response.ok || !response.body)) throw new Error('Cannot load preview')
+            const blob = stream.blob ?? (await response!.blob())
             if (blob.size !== stream.size) throw new Error('Incomplete preview')
             const file = new File([blob], source.name, { type: source.type })
             stream.close()
@@ -49,24 +55,22 @@ export function WorkspaceStreamPreview({
         },
         { release: result => result.stream.close() }
       ),
-    [source, streamOnly]
+    [source, streamOnly, sourceMode]
   )
   const state = useSyncExternalStore(resource.subscribe, resource.getSnapshot)
   const stream = state.data?.stream
-  const { encoding } = source
+  const prefix = source.prefixTail
   const paged = Boolean(page > 0 && text && !document && stream)
   const pages = useMemo(
     () =>
       createAsyncResource(String(page), signal =>
-        paged && stream
-          ? readTextPage(stream.url, stream.size, page, encoding, signal)
-          : Promise.resolve(null)
+        paged && stream ? readTextPage(stream, page, prefix, signal) : Promise.resolve(null)
       ),
-    [stream, page, paged, encoding]
+    [stream, page, paged, prefix]
   )
   const content = useSyncExternalStore(pages.subscribe, pages.getSnapshot)
-  const error = failed || state.status === 'error' || (paged && content.status === 'error')
-  if (error || !stream || (paged && content.data == null)) {
+  const error = failed === source || state.status === 'error'
+  if (error || !stream) {
     return render({
       file: null,
       loading: !error,
@@ -81,7 +85,7 @@ export function WorkspaceStreamPreview({
       <WorkspaceMediaPreview
         type={source.type}
         source={stream.url}
-        onError={() => setFailed(true)}
+        onError={() => setFailed(source)}
       />
     )
   if (!text)
@@ -93,15 +97,28 @@ export function WorkspaceStreamPreview({
   const total = Math.ceil(stream.size / PAGE_BYTES)
   return (
     <div className="flex min-w-0 flex-1 flex-col">
-      <div key={page} className="flex min-h-0 flex-1">
-        {render({
-          ...props,
-          file: { ...text, content: pageText, truncated: false },
-          editedContent: pageText,
-          targetLineStart: page ? undefined : props.targetLineStart,
-          targetLineEnd: page ? undefined : props.targetLineEnd,
-          onAddCodeComment: page ? undefined : props.onAddCodeComment,
-        })}
+      <div key={source.traceId + '/' + page} className="flex min-h-0 flex-1">
+        {paged && content.data == null
+          ? render({
+              file: null,
+              loading: content.status !== 'error',
+              error:
+                content.status === 'error' ? t('workbench.workspace_file_preview_failed') : null,
+              onRetry: () => void pages.reload(),
+            })
+          : render({
+              ...props,
+              file: {
+                ...text,
+                revision: [text.revision, source.traceId, page].join(':'),
+                content: pageText,
+                truncated: false,
+              },
+              editedContent: pageText,
+              targetLineStart: page ? undefined : props.targetLineStart,
+              targetLineEnd: page ? undefined : props.targetLineEnd,
+              onAddCodeComment: page ? undefined : props.onAddCodeComment,
+            })}
       </div>
       <div className="flex shrink-0 items-center justify-center gap-2 border-t border-border py-1 text-xs">
         <Button

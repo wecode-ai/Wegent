@@ -10,6 +10,7 @@ interface Source {
   size: number
   read(offset: number, length: number, signal: AbortSignal): Promise<Uint8Array>
   progress?(bytes: number): void
+  failed?(): void
   close(): void
 }
 
@@ -118,8 +119,14 @@ export function previewResponse(request: Request, source: Source, type: string, 
           async pull(controller) {
             if (offset === end || signal.aborted) return controller.close()
             const length = Math.min(BLOCK, end - offset)
-            const bytes = await source.read(offset, length, signal)
-            if (!bytes.length) throw new Error('Unexpected end of workspace file')
+            let bytes: Uint8Array
+            try {
+              bytes = await source.read(offset, length, signal)
+              if (!bytes.length) throw new Error('Unexpected end of workspace file')
+            } catch (error) {
+              if (!signal.aborted) source.failed?.()
+              throw error
+            }
             const part = bytes.subarray(0, length)
             offset += part.length
             source.progress?.(offset)
@@ -131,7 +138,41 @@ export function previewResponse(request: Request, source: Source, type: string, 
 }
 
 // One port owns one unguessable URL. Requests can never supply a filesystem path.
-const sources = new Map<string, (request: Request) => Response>()
+const sources = new Map<string, (request: Request) => Response | Promise<Response>>()
+
+async function htmlResponse(request: Request, file: Source, origin: string, failed: () => void) {
+  const signal = request.signal
+  let first: Uint8Array | undefined
+  try {
+    signal.throwIfAborted()
+    first = await file.read(0, Math.min(file.size, BLOCK), signal)
+  } catch (error) {
+    if (!signal.aborted) failed()
+    throw error
+  }
+  let charset = 'utf-8'
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(first, { stream: first.length < file.size })
+  } catch {
+    charset = 'gb18030'
+  }
+  return previewResponse(
+    request,
+    {
+      ...file,
+      failed,
+      async read(offset, length, abort) {
+        if (!first) return file.read(offset, length, abort)
+        const bytes = first
+        first = undefined
+        return bytes
+      },
+    },
+    'text/html; charset=' + charset,
+    origin
+  )
+}
+
 export function serveWorkspacePreview(request: Request) {
   return sources.get(request.url)?.(request) ?? new Response(null, { status: 404 })
 }
@@ -144,7 +185,6 @@ export async function registerWorkspacePreview(
     size?: number
     type: string
     progress?: boolean
-    encoding?: string
     modifiedAt?: string
   }
 ) {
@@ -170,8 +210,6 @@ export async function registerWorkspacePreview(
       (input.size !== undefined && file.size !== input.size)
     )
       throw new Error('Invalid file size')
-    const charset = input.encoding === 'gb18030' ? 'gb18030' : 'utf-8'
-    const type = input.type === 'text/html' ? 'text/html; charset=' + charset : input.type
     if (input.progress) {
       let previous = 0
       file.progress = bytes => {
@@ -182,9 +220,23 @@ export async function registerWorkspacePreview(
         }
       }
     }
-    sources.set(url, request => previewResponse(request, file, type, origin))
+    sources.set(url, request => {
+      if (
+        input.type === 'text/html' &&
+        file.size &&
+        request.method === 'GET' &&
+        !request.headers.has('range')
+      )
+        return htmlResponse(request, file, origin, () => {
+          if (!closed) port.postMessage({ streamFailed: true })
+        })
+      return previewResponse(request, file, input.type, origin)
+    })
     port.postMessage({ url, size: file.size })
   } catch {
+    if (closed) return
+    source?.close()
+    source = undefined
     port.postMessage({ error: true })
     port.close()
   }

@@ -867,7 +867,11 @@ export function WorkspaceFilePreview({ source, ...props }: WorkspaceFilePreviewP
   if (source)
     return (
       <WorkspaceStreamPreview
-        key={source.traceId}
+        key={
+          props.file
+            ? JSON.stringify([source.path, props.file.size, props.file.revision])
+            : source.traceId
+        }
         {...props}
         source={source}
         render={next => <PreviewContent {...next} />}

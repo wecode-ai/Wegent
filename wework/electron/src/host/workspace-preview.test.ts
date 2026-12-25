@@ -50,3 +50,25 @@ test('cancelling a preview interrupts the pending read without draining the sour
   await response.body!.cancel()
   expect(signal.aborted).toBe(true)
 })
+
+test('reports an interrupted response after the HTML header has loaded', async () => {
+  let failed = false
+  const response = previewResponse(
+    new Request(url),
+    {
+      size: 2,
+      close() {},
+      failed() {
+        failed = true
+      },
+      async read(offset) {
+        if (offset) throw new Error('File changed')
+        return Uint8Array.of(65)
+      },
+    },
+    'text/html',
+    origin
+  )
+  await expect(response.text()).rejects.toThrow('File changed')
+  expect(failed).toBe(true)
+})
