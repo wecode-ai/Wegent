@@ -825,7 +825,7 @@ export function useStandardCloudBoardController<
   }, [hierarchyItems])
   const projectHierarchy = hierarchyComplete ? byId : undefined
   const isRootItem = useCallback(
-    (item: T) => isBoardRoot(item.parent_id, projectHierarchy),
+    (item: Pick<StandardCloudBoardItem, 'parent_id'>) => isBoardRoot(item.parent_id, projectHierarchy),
     [projectHierarchy]
   )
   const currentParent = currentParentId ? (byId.get(currentParentId) ?? null) : null
