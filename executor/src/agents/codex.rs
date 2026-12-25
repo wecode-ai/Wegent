@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use tokio::{
     io::AsyncWriteExt,
     process::{ChildStdin, Command},
-    sync::{broadcast, mpsc, oneshot, Mutex},
+    sync::{broadcast, mpsc, oneshot, Mutex, OwnedMutexGuard},
     time::{timeout, timeout_at, Instant},
 };
 
@@ -915,7 +915,7 @@ impl CodexAppServerClient {
                 .prepare_request_with_process(false, None, method, &params)
                 .await?;
             let _read = handle.pending_request(id);
-            handle.dispatch_owned_request(id, method, params).await?;
+            handle.dispatch_request(id, method, params, None).await?;
             receive_rpc_response(response, &shutdown).await
         })
         .await
@@ -1331,7 +1331,7 @@ impl CodexAppServerClient {
         let transport = self.existing_process().await?;
         if transport.notifications.process_generation == generation {
             transport
-                .answer_server_interaction_with(id, || {
+                .write_server_interaction(transport.lock_stdin().await?, id, || {
                     let decision = if cancelled() { "decline" } else { "accept" };
                     json!({"decision": decision})
                 })
@@ -2280,7 +2280,7 @@ struct CodexAppServerHandle {
 impl CodexAppServerHandle {
     // Never interrupt a partial frame or terminate a shared process on behalf of
     // one caller. A stalled writer must still let queued requests time out.
-    async fn lock_stdin(&self) -> Result<tokio::sync::OwnedMutexGuard<ChildStdin>, String> {
+    async fn lock_stdin(&self) -> Result<OwnedMutexGuard<ChildStdin>, String> {
         if let Ok(writer) = Arc::clone(&self.stdin).try_lock_owned() {
             return Ok(writer);
         }
@@ -2299,27 +2299,6 @@ impl CodexAppServerHandle {
         }
     }
 
-    // Cancellation before the writer lock drops the queued request. Once writing
-    // starts, the task owns the lock until the complete JSON-RPC frame is flushed.
-    async fn dispatch_owned_request(
-        &self,
-        request_id: u64,
-        method: &str,
-        params: Value,
-    ) -> Result<(), String> {
-        let queued = self.pending_request(request_id);
-        let line =
-            Self::encode_message(json!({"method": method, "id": request_id, "params": params}))?;
-        let mut writer = self.lock_stdin().await?;
-        tokio::spawn(async move {
-            queued.handle.write_line(&mut writer, &line).await?;
-            queued.dispatched();
-            Ok(())
-        })
-        .await
-        .map_err(|error| format!("Codex {method} dispatch failed: {error}"))?
-    }
-
     async fn dispatch_request(
         &self,
         request_id: u64,
@@ -2327,34 +2306,22 @@ impl CodexAppServerHandle {
         params: Value,
         admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<(), String> {
-        if edits_native_marketplace(method) && admission.is_none() {
-            return self
-                .dispatch_owned_request(request_id, method, params)
-                .await;
-        }
         let queued = self.pending_request(request_id);
         let line =
             Self::encode_message(json!({"method": method, "id": request_id, "params": params}))?;
-        let mut writer = self.admitted_stdin(admission).await?;
-        // Once admitted, a mutation can still complete after its caller leaves.
-        queued.dispatched();
-        let result = self.write_line(&mut writer, &line).await;
-        drop(writer);
-        if result.is_err() {
-            self.remove_pending(request_id).await;
-        }
-        result
+        let writer = self.admitted_stdin(admission).await?;
+        self.write_frame(writer, line, Some(queued)).await
     }
 
     async fn write_message(&self, message: Value) -> Result<(), String> {
         let line = Self::encode_message(message)?;
-        self.write_line(&mut *self.lock_stdin().await?, &line).await
+        self.write_frame(self.lock_stdin().await?, line, None).await
     }
 
     async fn admitted_stdin(
         &self,
         admission: Option<&CodexScopedInputAdmission>,
-    ) -> Result<tokio::sync::OwnedMutexGuard<ChildStdin>, String> {
+    ) -> Result<OwnedMutexGuard<ChildStdin>, String> {
         let Some(admission) = admission else {
             return self.lock_stdin().await;
         };
@@ -2389,13 +2356,35 @@ impl CodexAppServerHandle {
         }
     }
 
-    async fn write_line(&self, stdin: &mut ChildStdin, line: &[u8]) -> Result<(), String> {
-        stdin.write_all(line).await.map_err(|error| {
-            self.transport_error(format!("failed to write codex JSON-RPC message: {error}"))
-        })?;
-        stdin.flush().await.map_err(|error| {
-            self.transport_error(format!("failed to flush codex JSON-RPC message: {error}"))
-        })
+    async fn write_frame(
+        &self,
+        mut stdin: OwnedMutexGuard<ChildStdin>,
+        line: Vec<u8>,
+        queued: Option<PendingCodexRequest>,
+    ) -> Result<(), String> {
+        let mut write = Box::pin(async move {
+            stdin
+                .write_all(&line)
+                .await
+                .map_err(|error| format!("failed to write codex JSON-RPC message: {error}"))?;
+            stdin
+                .flush()
+                .await
+                .map_err(|error| format!("failed to flush codex JSON-RPC message: {error}"))?;
+            if let Some(request) = queued {
+                request.dispatched();
+            }
+            Ok(())
+        });
+        // Most frames fit immediately. If the pipe blocks, let the same write
+        // finish with the lock held even when its caller is cancelled.
+        let result = match futures_util::poll!(write.as_mut()) {
+            std::task::Poll::Ready(result) => result,
+            std::task::Poll::Pending => tokio::spawn(write)
+                .await
+                .map_err(|error| format!("Codex JSON-RPC dispatch failed: {error}"))?,
+        };
+        result.map_err(|error| self.transport_error(error))
     }
 
     async fn remove_pending(&self, request_id: u64) {
@@ -2441,17 +2430,23 @@ impl CodexAppServerHandle {
         let transport = self.clone();
         let message = message.clone();
         tokio::spawn(async move {
-            tokio::select! {
+            // Expiry belongs to the transport, not to an individual RPC. A
+            // resolved interaction or process closure drops the settlement sender.
+            let writer = tokio::select! {
+                biased;
                 _ = wait_for_settlement => return,
-                _ = tokio::time::sleep_until(deadline) => {}
-            }
+                writer = async {
+                    tokio::time::sleep_until(deadline).await;
+                    Arc::clone(&transport.stdin).lock_owned().await
+                } => writer,
+            };
             let result = if native_approval {
                 codex_approval_result(&message, &Value::Null).expect("known approval method")
             } else {
                 json!({"action": "cancel"})
             };
             match transport
-                .answer_server_interaction(&request_id, result)
+                .write_server_interaction(writer, &request_id, || result)
                 .await
             {
                 Ok(true) => {
@@ -2491,21 +2486,21 @@ impl CodexAppServerHandle {
         request_id: &Value,
         result: Value,
     ) -> Result<bool, String> {
-        self.answer_server_interaction_with(request_id, || result)
+        self.write_server_interaction(self.lock_stdin().await?, request_id, || result)
             .await
     }
 
-    async fn answer_server_interaction_with(
+    async fn write_server_interaction(
         &self,
+        writer: OwnedMutexGuard<ChildStdin>,
         request_id: &Value,
         result: impl FnOnce() -> Value,
     ) -> Result<bool, String> {
-        let mut stdin = self.lock_stdin().await?;
         if !self.take_server_interaction(request_id) {
             return Ok(false);
         }
         let line = Self::encode_message(json!({"id": request_id, "result": result()}))?;
-        self.write_line(&mut stdin, &line).await?;
+        self.write_frame(writer, line, None).await?;
         Ok(true)
     }
 }

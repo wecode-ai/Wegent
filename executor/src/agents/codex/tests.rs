@@ -1260,32 +1260,38 @@ async fn cancelled_dispatch_finishes_the_frame_before_the_next_request() {
         pending: Arc::new(Mutex::new(HashMap::new())),
         notifications: CodexNotificationHub::new(),
     };
-    // Exceed both pipe buffers and cancel only once bytes have reached the child.
-    let params = json!({"cwd": "a".repeat(2 * 1024 * 1024)});
-    let mut dispatch = Box::pin(handle.dispatch_owned_request(1, "config/read", params.clone()));
-    tokio::select! {
-        result = &mut dispatch => panic!("write finished before draining stdout: {result:?}"),
-        first = timeout(Duration::from_secs(5), reader.fill_buf()) => assert!(!first.unwrap().unwrap().is_empty()),
-    }
-    drop(dispatch);
-    let next = json!({"id":2,"method":"thread/list","params":{}});
-    let read_frames = async {
-        for expected in [
-            json!({"id":1,"method":"config/read","params":params}),
-            next.clone(),
-        ] {
-            let mut line = String::new();
-            reader.read_line(&mut line).await.unwrap();
-            assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), expected);
-        }
+    let admission = CodexScopedInputAdmission {
+        prepare: Arc::new(|| {}),
+        try_admit: Box::new(|| Ok(true)),
     };
-    timeout(Duration::from_secs(5), async {
-        tokio::join!(handle.write_message(next.clone()), read_frames)
-            .0
-            .unwrap();
-    })
-    .await
-    .expect("the cancelled frame and its successor must both arrive");
+    // Exceed both pipe buffers and cancel only once bytes have reached the child.
+    for (method, admission) in [("config/read", None), ("turn/start", Some(&admission))] {
+        let params = json!({"cwd": "a".repeat(2 * 1024 * 1024)});
+        let mut dispatch = Box::pin(handle.dispatch_request(1, method, params.clone(), admission));
+        tokio::select! {
+            result = &mut dispatch => panic!("write finished before draining stdout: {result:?}"),
+            first = timeout(Duration::from_secs(5), reader.fill_buf()) => assert!(!first.unwrap().unwrap().is_empty()),
+        }
+        drop(dispatch);
+        let next = json!({"id":2,"method":"thread/list","params":{}});
+        let read_frames = async {
+            for expected in [
+                json!({"id":1,"method":method,"params":params}),
+                next.clone(),
+            ] {
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), expected);
+            }
+        };
+        timeout(Duration::from_secs(5), async {
+            tokio::join!(handle.write_message(next.clone()), read_frames)
+                .0
+                .unwrap();
+        })
+        .await
+        .expect("the cancelled frame and its successor must both arrive");
+    }
     drop(handle);
     child.wait().await.unwrap();
 }
@@ -6045,7 +6051,7 @@ async fn stand_in_elicitation_preserves_deadline_and_rejects_persistent_answers(
 async fn expired_native_approval_emits_expiry_without_waiting_for_an_answer() {
     let mut client = CodexAppServerClient::new("expired-approval");
     client.state = SharedCodexState::new(CodexAppServerSharedState::default());
-    let mut child = spawn_idle_app_server_child();
+    let mut child = spawn_nonreading_idle_app_server_child();
     let stdin = child.stdin.take().expect("the child should expose stdin");
     let hub = CodexNotificationHub::new();
     let mut runtime = hub.subscribe_runtime();
@@ -6061,7 +6067,17 @@ async fn expired_native_approval_emits_expiry_without_waiting_for_an_answer() {
     }});
     let transport = client.existing_process().await.unwrap();
     let mut thread = transport.notifications.subscribe_thread("thread");
+    // A blocked pipe must not discard expiry when an ordinary RPC would time out.
+    let writer = transport.stdin.lock().await;
+    tokio::time::pause();
     transport.track_server_interaction(&request);
+    tokio::time::sleep(Duration::from_secs(codex_rpc_timeout_seconds() + 1)).await;
+    tokio::time::resume();
+    assert!(matches!(
+        thread.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+    drop(writer);
     let event = tokio::time::timeout(Duration::from_secs(5), thread.recv())
         .await
         .unwrap()
