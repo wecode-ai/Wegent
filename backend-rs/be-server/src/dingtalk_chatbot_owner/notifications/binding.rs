@@ -55,7 +55,6 @@ pub(crate) async fn bind(
 ) -> Result<()> {
     let user = message.user_id();
     let source = message.message();
-    let channel = source.channel_id();
     record_address(mysql, user, source).await?;
     let index = format!("{PREFIX}index:{user}");
     let Some(mut prepared) = prepare_pending(redis, user, source, &index).await? else {
