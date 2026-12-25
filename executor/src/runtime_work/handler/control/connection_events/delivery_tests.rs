@@ -236,15 +236,28 @@ async fn delegated_ci_scope_is_explicit_and_cannot_expand_to_the_workspace() {
     execution
         .runtime_workspace_roots
         .push(root.path().to_string_lossy().into_owned());
-    for (host, platform, allowed) in [
-        ("github.com", "github", true),
-        ("git.example", "gitlab", false),
+    for (remote, host, platform, allowed) in [
+        ("git@github.com:org/repo.git", "github.com", "github", true),
+        (
+            "git@git.example:org/repo.git",
+            "git.example",
+            "gitlab",
+            false,
+        ),
+        (
+            "ssh://git@git.example:2222/org/repo.git",
+            "git.example",
+            "gitlab",
+            false,
+        ),
+        (
+            "https://git.example:8443/org/repo.git",
+            "git.example:8443",
+            "gitlab",
+            false,
+        ),
     ] {
-        std::fs::write(
-            &config,
-            format!("[remote \"origin\"]\nurl = git@{host}:org/repo.git\n"),
-        )
-        .unwrap();
+        std::fs::write(&config, format!("[remote \"origin\"]\nurl = {remote}\n")).unwrap();
         link.runtime_handle[ci::REPOSITORIES] = ci::workspace_repositories(&execution)
             .await
             .unwrap()
@@ -253,6 +266,11 @@ async fn delegated_ci_scope_is_explicit_and_cannot_expand_to_the_workspace() {
         discovered["providerId"] = json!(format!("@wegent/dsh-connection-git/{platform}"));
         discovered["profile"] = json!(json!([format!("https://{host}"), "7"]).to_string());
         assert!(ci::check_repository(&link, &discovered).is_ok());
+        if platform == "gitlab" {
+            let mut other = discovered.clone();
+            other["profile"] = json!(json!(["https://git.example:2222", "7"]).to_string());
+            assert!(ci::check_repository(&link, &other).is_err());
+        }
         discovered["name"] = json!("Org/Repo");
         assert_eq!(ci::check_repository(&link, &discovered).is_ok(), allowed);
         discovered["name"] = json!("other/repo");

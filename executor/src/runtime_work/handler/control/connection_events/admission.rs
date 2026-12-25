@@ -313,7 +313,7 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         operations: &[&str],
     ) -> Result<bool, AppIpcError> {
-        let projection = event_store::lock_projection(task)?;
+        let projection = event_store::lock_projection(task);
         let Some(projected) = event_store::fail_resuming_goal_operations(
             &self.event_subscription_path(),
             task,

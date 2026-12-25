@@ -331,19 +331,41 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
           if (!checkedCiAccess(`specialist-ci-waits-${branch.key}`)) return true
           if (branch === remote) {
             const id = 'specialist-outside-ci-target'
+            const providerId = '@wegent/dsh-connection-git/gitlab'
+            const instance = new URL(DELEGATED_MR).origin
+            const repository = 'group/sub/repo'
+            const monitoredObjects = [{ entityKind: 'change_request', number: 18 }]
             if (!has(id)) {
               ciTool(id, 'list_connection_event_resources', {
-                provider_id: '@wegent/dsh-connection-git/gitlab',
+                provider_id: providerId,
                 kind: 'repository',
-                query: JSON.stringify({
-                  instance: 'https://git.example',
-                  repository: 'group/sub/repo',
-                  monitoredObjects: [{ entityKind: 'change_request', number: 18 }],
-                }),
+                query: JSON.stringify({ instance, repository, monitoredObjects }),
               })
               return true
             }
             assert.match(readMcpToolOutput(body, id), /permission_denied/)
+            // A caller can submit a different MR directly without using discovery.
+            const denied = 'specialist-outside-ci-subscription'
+            if (!has(denied)) {
+              ciTool(denied, 'subscribe_connection_events', {
+                subscription_key: denied,
+                source: {
+                  providerId,
+                  kind: 'repository',
+                  profile: JSON.stringify([instance, '7']),
+                  id: '42',
+                  name: repository,
+                  transport: 'cli',
+                  monitoredObjects,
+                },
+                git_wait: 'merge',
+                wait_for_event: true,
+                continuation: 'This unauthorized wait must never resume.',
+              })
+              return true
+            }
+            assert.match(readMcpToolOutput(body, denied), /permission_denied/)
+            if (!checkedCiAccess('specialist-after-denied-subscription')) return true
           }
           const call = `dev-exec-probe-${branch.key}`
           const pendingExec = accountCommandResult(body.input, call)

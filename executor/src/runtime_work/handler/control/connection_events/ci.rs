@@ -379,7 +379,7 @@ impl RuntimeWorkRpcHandler {
         if self.store.read_loaded_task(task, waiting) != Some(true) {
             return Ok(());
         }
-        let projection = event_store::lock_projection(task)?;
+        let projection = event_store::lock_projection(task);
         let path = self.event_subscription_path();
         if event_store::has_pending_ci_settlement(&path, task)? {
             let current =
@@ -403,7 +403,7 @@ impl RuntimeWorkRpcHandler {
         let _guard = gate.lock().await;
         let mut cancelled = Vec::new();
         {
-            let projection = event_store::lock_projection(task)?;
+            let projection = event_store::lock_projection(task);
             let mut committed = None;
             let projected = event_store::update_and_read(
                 &self.event_subscription_path(),
@@ -676,6 +676,7 @@ fn remote_key(remote: &str) -> Option<String> {
         return None;
     }
     let mut instance = format!("https://{}", url.host()?);
+    // An SSH transport port does not identify the HTTPS API endpoint.
     if url.scheme() == "https" {
         if let Some(port) = url.port() {
             instance.push_str(&format!(":{port}"));

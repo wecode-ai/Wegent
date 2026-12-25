@@ -81,20 +81,28 @@ pub(super) struct ProjectionGuard<'a> {
     _lock: MutexGuard<'static, ()>,
 }
 
-pub(super) fn lock_projection(task: &str) -> Result<ProjectionGuard<'_>, AppIpcError> {
+pub(super) fn lock_projection(task: &str) -> ProjectionGuard<'_> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     static LOCKS: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
     let mut hash = DefaultHasher::new();
     task.hash(&mut hash);
     let lock = &LOCKS[hash.finish() as usize % LOCKS.len()];
-    Ok(ProjectionGuard {
+    ProjectionGuard {
         task,
-        _lock: lock.lock().map_err(storage)?,
+        _lock: serialize(lock),
+    }
+}
+
+// These gates contain no data. Each holder reads the authoritative journal again.
+fn serialize(gate: &Mutex<()>) -> MutexGuard<'_, ()> {
+    gate.lock().unwrap_or_else(|error| {
+        gate.clear_poison();
+        error.into_inner()
     })
 }
 
 fn lock_writer() -> MutexGuard<'static, ()> {
-    WRITER.lock().unwrap_or_else(|error| error.into_inner())
+    serialize(&WRITER)
 }
 
 fn open(path: &Path) -> Result<Connection, AppIpcError> {

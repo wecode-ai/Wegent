@@ -382,7 +382,7 @@ impl RuntimeWorkRpcHandler {
         let mut persisted = record.clone();
         let task = record["task_id"].as_str().unwrap_or_default();
         mark_cloud_cancellation(&mut persisted);
-        let projection = event_store::lock_projection(task)?;
+        let projection = event_store::lock_projection(task);
         let closing = if superseded.is_empty() {
             std::slice::from_ref(&id)
         } else {
@@ -774,7 +774,7 @@ impl RuntimeWorkRpcHandler {
                 return Ok(json!({"subscription":subscription}));
             }
             self.check_current_ci_binding(&link)?;
-            let projection = event_store::lock_projection(task)?;
+            let projection = event_store::lock_projection(task);
             let projected = event_store::read(
                 &self.event_subscription_path(),
                 event_store::Scope::TaskProjection(task),

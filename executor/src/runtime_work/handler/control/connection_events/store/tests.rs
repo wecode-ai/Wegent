@@ -1010,11 +1010,16 @@ fn goal_cancellation_cannot_be_overwritten_by_an_earlier_ci_projection() {
         "ci_binding":ci::binding(&link).unwrap(),"wait_for_event":true,
         "waiting_goal":{"objective":"Check build"}});
     handler.store.upsert_task(link);
+    assert!(std::panic::catch_unwind(|| {
+        let _guard = lock_projection(task);
+        panic!("interrupted projection");
+    })
+    .is_err());
     handler.save_event_subscription("checks", &wait).unwrap();
     assert_eq!(handler.store.read_task(task, ci::waiting), Some(true));
 
     std::thread::scope(|threads| {
-        let projection = lock_projection(task).unwrap();
+        let projection = lock_projection(task);
         let snapshot = read(
             &handler.event_subscription_path(),
             Scope::TaskProjection(task),
