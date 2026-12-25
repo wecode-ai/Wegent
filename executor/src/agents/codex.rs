@@ -2532,7 +2532,7 @@ async fn start_persistent_codex_app_server(
     } else {
         codex_model_catalog::prepare_process_catalog(&resolve_codex_binary(binary), &home)
             .await
-            .map_err(&map_startup_transport_error)?
+            .map_err(map_startup_transport_error)?
     };
     if let Some(catalog) = &catalog {
         launch_config.config_overrides.push(format!(
@@ -2542,7 +2542,7 @@ async fn start_persistent_codex_app_server(
     }
     let mut child = spawn_codex_app_server_with_home(binary, &launch_config, &home, auth_lease)
         .await
-        .map_err(&map_startup_transport_error)?;
+        .map_err(map_startup_transport_error)?;
     child.hold_catalog(catalog);
     let process_id = child.id().map(|id| id.to_string()).unwrap_or_default();
     log_executor_event(

@@ -1774,7 +1774,7 @@ mod tests {
             "root":"root","branchTaskId":"child","attempt":0})),
         );
         assert!(futures_util::poll!(retry.as_mut()).is_pending());
-        let mut flush = Box::pin(handler.flush_stand_in_task_results());
+        let mut flush = std::pin::pin!(handler.flush_stand_in_task_results());
         assert!(futures_util::poll!(flush.as_mut()).is_pending());
         drop(processing_guard);
         assert_eq!(retry.await.unwrap()["accepted"], true);
@@ -1839,7 +1839,7 @@ mod tests {
         assert_eq!(accepted["accepted"], true);
         assert_eq!(accepted["commandId"], delivery["commandId"]);
         let source_guard = source.lock().await;
-        let mut flush = Box::pin(handler.flush_stand_in_task_results());
+        let mut flush = std::pin::pin!(handler.flush_stand_in_task_results());
         assert!(futures_util::poll!(flush.as_mut()).is_pending());
         handler.store.update_task("child", |child| {
             child.runtime_handle["executionRequest"]["runtime_command_id"] =

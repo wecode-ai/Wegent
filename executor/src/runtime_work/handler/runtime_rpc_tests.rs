@@ -549,7 +549,7 @@ fn slow_plugin_catalog_does_not_block_detail_but_fences_writes() {
                     }) => Some(reads),
                 }
             };
-            let mut write = Box::pin(handler.handle_codex_app_server_rpc(json!({
+            let mut write = std::pin::pin!(handler.handle_codex_app_server_rpc(json!({
                 "method":"config/value/write",
                 "params":{"keyPath":"model","value":"gpt-test","mergeStrategy":"replace"},
             })));

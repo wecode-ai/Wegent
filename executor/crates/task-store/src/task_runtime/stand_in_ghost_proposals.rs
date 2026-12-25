@@ -154,7 +154,7 @@ fn compared_dimensions(rows: &[Value]) -> Option<Vec<Value>> {
                 insufficient_count += 1;
             }
         }
-        let score = |sum| (sample_count != 0).then(|| 25.0 * sum as f64 / sample_count as f64);
+        let score = |sum| (sample_count != 0).then_some(25.0 * sum as f64 / sample_count as f64);
         json!({"id":axis,"baselineScore":score(baseline_total),"candidateScore":score(candidate_total),
             "sampleCount":sample_count,"insufficientCount":insufficient_count,
             "notApplicableCount":not_applicable_count})

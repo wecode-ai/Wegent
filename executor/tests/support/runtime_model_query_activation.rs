@@ -66,7 +66,7 @@ async fn assert_model_query_activation(cancel_at: Option<&str>) {
         .await
         .unwrap();
     let execution = capability_activation::begin_execution().await;
-    let mut activation = Box::pin(capability_activation::activate());
+    let mut activation = std::pin::pin!(capability_activation::activate());
     assert_pending(activation.as_mut()).await;
     let mut query = handler.handle_runtime_rpc(json!({"method": "runtime.codex.models.list"}));
     tokio::select! {

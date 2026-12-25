@@ -91,9 +91,7 @@ mod tests {
         let mut line = String::new();
         let prefix = b"{\"goal\":\"\xe7";
         assert!(matches!(
-            Box::pin(output.write_all(prefix))
-                .as_mut()
-                .poll(&mut context),
+            std::pin::pin!(output.write_all(prefix)).poll(&mut context),
             Poll::Ready(Ok(()))
         ));
         let mut interrupted = Box::pin(reader.read_line(&mut line));
@@ -102,13 +100,11 @@ mod tests {
         assert!(line.is_empty());
         let suffix = b"\xad\x89\"}\n";
         assert!(matches!(
-            Box::pin(output.write_all(suffix))
-                .as_mut()
-                .poll(&mut context),
+            std::pin::pin!(output.write_all(suffix)).poll(&mut context),
             Poll::Ready(Ok(()))
         ));
         assert!(
-            matches!(Box::pin(reader.read_line(&mut line)).as_mut().poll(&mut context), Poll::Ready(Ok(count)) if count == prefix.len() + suffix.len())
+            matches!(std::pin::pin!(reader.read_line(&mut line)).poll(&mut context), Poll::Ready(Ok(count)) if count == prefix.len() + suffix.len())
         );
         assert_eq!(line, "{\"goal\":\"等\"}\n");
     }
@@ -119,16 +115,12 @@ mod tests {
         let mut context = Context::from_waker(Waker::noop());
         let mut line = String::from("prefix:");
         assert!(matches!(
-            Box::pin(reader.read_line(&mut line))
-                .as_mut()
-                .poll(&mut context),
+            std::pin::pin!(reader.read_line(&mut line)).poll(&mut context),
             Poll::Ready(Ok(9))
         ));
         assert_eq!(line, "prefix:last line");
         assert!(matches!(
-            Box::pin(reader.read_line(&mut line))
-                .as_mut()
-                .poll(&mut context),
+            std::pin::pin!(reader.read_line(&mut line)).poll(&mut context),
             Poll::Ready(Ok(0))
         ));
     }
@@ -140,16 +132,14 @@ mod tests {
         let mut line = String::new();
         for _ in 0..2 {
             assert!(matches!(
-                Box::pin(reader.read_line(&mut line))
-                    .as_mut()
-                    .poll(&mut context),
+                std::pin::pin!(reader.read_line(&mut line)).poll(&mut context),
                 Poll::Ready(Ok(4))
             ));
         }
         assert_eq!(line, "one\ntwo\n");
         let mut reader = LineReader::with_limit(std::io::Cursor::new(b"12345"), 4);
         assert!(matches!(
-            Box::pin(reader.read_line(&mut String::new())).as_mut().poll(&mut context),
+            std::pin::pin!(reader.read_line(&mut String::new())).poll(&mut context),
             Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::InvalidData
         ));
         assert!(reader.pending.len() <= 4);
@@ -161,7 +151,7 @@ mod tests {
         let mut context = Context::from_waker(Waker::noop());
         let mut line = String::new();
         assert!(matches!(
-            Box::pin(reader.read_bounded_line(&mut line, 5)).as_mut().poll(&mut context),
+            std::pin::pin!(reader.read_bounded_line(&mut line, 5)).poll(&mut context),
             Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::InvalidData
         ));
         assert!(line.is_empty());
