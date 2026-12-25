@@ -168,6 +168,11 @@ describe('local plugin operation progress', () => {
     )
     plugin.metadata.labels = { id: 10 }
     const cloud = {
+      listMarketplacePlugins: vi
+        .fn()
+        .mockResolvedValueOnce({ items: [] })
+        .mockResolvedValueOnce({ items: [{ id: 17 }] })
+        .mockResolvedValueOnce({ items: [{ id: 17, installedPluginId: 10 }] }),
       listInstalledPlugins: vi.fn().mockResolvedValue({ items: [plugin] }),
     } as unknown as Parameters<typeof createLocalFirstPluginApi>[0]
     const local = createLocalFirstPluginApi(cloud, cloud, {
@@ -193,6 +198,11 @@ describe('local plugin operation progress', () => {
       })
 
     await local.syncInstalledPluginToDevice(10, 'device')
+    // Owner lookups need the release, not device presence for the entire account.
+    expect((await local.listMarketplacePlugins({ ownedSlug: 'missing' })).items).toEqual([])
+    expect((await local.listMarketplacePlugins({ ownedSlug: 'other' })).items).toEqual([{ id: 17 }])
+    expect(cloud.listInstalledPlugins).not.toHaveBeenCalled()
+    expect((await local.listMarketplacePlugins()).accountInstallations).toEqual([plugin])
     expect((await local.listInstalledPlugins()).items[0].status.localExecution).toEqual({
       state: 'installed',
       releaseId: null,

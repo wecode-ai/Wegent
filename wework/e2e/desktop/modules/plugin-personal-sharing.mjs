@@ -109,6 +109,17 @@ async function selectShareTarget(control, name, type, id) {
   await control.command('waitFor', testId(`plugin-share-target-remove-${type}-${id}`))
 }
 
+async function openLocalSource(control, slug, version) {
+  const archive = await singleSkillArchive(slug, version)
+  await importPersonalArchive(control, join(resultDir, slug), archive, version, slug)
+  await openPlugin(control, { slug })
+  await refreshPluginInventory(control)
+  await control.command(
+    'clickWhenEnabled',
+    `[data-testid^="plugin-marketplace-row-"] > button[aria-label*="${slug}"]`
+  )
+}
+
 export async function verifySingleSkillSharing({
   cloud,
   control,
@@ -125,7 +136,6 @@ export async function verifySingleSkillSharing({
     user_id: recipient.id,
     role: 'Maintainer',
   })
-  const archive = await singleSkillArchive(slug, '1.0.0')
   const submissions = []
   apiProxy.jsonRule = {
     matches: entry => entry.method === 'POST' && entry.path === '/api/plugins/submissions/init',
@@ -135,13 +145,7 @@ export async function verifySingleSkillSharing({
       return null
     },
   }
-  await importPersonalArchive(control, join(resultDir, slug), archive, '1.0.0', slug)
-  await openPlugin(control, { slug })
-  await refreshPluginInventory(control)
-  await control.command(
-    'clickWhenEnabled',
-    `[data-testid^="plugin-marketplace-row-"] > button[aria-label*="${slug}"]`
-  )
+  await openLocalSource(control, slug, '1.0.0')
   const share = async () => {
     await control.command('clickWhenEnabled', 'button[data-testid^="plugin-detail-share-"]')
     await control.command('clickWhenEnabled', testId('plugin-share-intent-continue'))
@@ -189,5 +193,23 @@ export async function verifySingleSkillSharing({
   const location = new URL(JSON.parse(await control.command('snapshot', 'body')).location)
   assert.ok(location.pathname.endsWith('/plugins/create'), location.pathname)
   assert.equal(location.searchParams.get('edit'), slug)
+  await control.command('navigate', 'body', { value: '/' })
+
+  // Another device completes a private release after the local-only dialog opens.
+  const lateSlug = 'late-personal-share-e2e'
+  const { initialized: draft } = await preparePersonalDraft(cloud, lateSlug)
+  await openLocalSource(control, lateSlug, '1.1.0')
+  await control.command('clickWhenEnabled', 'button[data-testid^="plugin-detail-share-"]')
+  await control.command('waitFor', testId('plugin-share-intent-continue'))
+  await request(`/plugins/submissions/${draft.submissionId}/complete`, 'POST')
+  await control.command('clickWhenEnabled', testId('plugin-share-intent-continue'))
+  await control.command('waitFor', testId('plugin-share-dialog'))
+  const header = await control.command('getText', `${testId('plugin-share-dialog')} header p`)
+  assert.equal(header.trim().split(' · ').at(-1), 'v1.0.0')
+  await selectShareTarget(control, recipient.user_name, 'user', recipient.id)
+  await control.command('clickWhenEnabled', testId('plugin-share-save-scope'))
+  await control.command('waitFor', testId('plugin-share-dialog'), { visible: false })
+  const received = await pluginApi(recipientCloud, `/plugins/marketplace/${draft.pluginId}`)
+  assert.equal(received.version, '1.0.0')
   await control.command('navigate', 'body', { value: '/' })
 }

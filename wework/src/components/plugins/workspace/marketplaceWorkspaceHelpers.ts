@@ -11,6 +11,7 @@ import type {
 import { createPluginApi } from '@/api/plugins'
 import { getRuntimeConfig } from '@/config/runtime'
 import { navigateTo } from '@/lib/navigation'
+import { raceWithTimeout } from '@/lib/promise-timeout'
 import { isPersonalMarketplaceId } from '@/features/plugins/builtinPlugins'
 import {
   isBuiltInMarketplaceId,
@@ -270,6 +271,26 @@ export async function readOwnedPersonalPluginRelease(
   )
   if (matches.length > 1) throw new Error('Personal plugin cloud identity is ambiguous')
   return matches[0]
+}
+
+export async function readOwnedPersonalPluginAccess(
+  api: Pick<
+    ReturnType<typeof createDefaultPluginApi>,
+    'listMarketplacePlugins' | 'getMarketplacePluginAccess'
+  >,
+  pluginKey: string,
+  isCurrent: () => boolean,
+  expectedPluginId?: number
+) {
+  const lookup = async () => {
+    const owned = await readOwnedPersonalPluginRelease(api, createdPluginSlugFromKey(pluginKey))
+    if (expectedPluginId != null && Number(owned?.id) !== expectedPluginId)
+      throw new Error('Personal plugin cloud identity changed')
+    if (!owned || !isCurrent()) return null
+    const access = await api.getMarketplacePluginAccess(owned.id)
+    return { ...access, sharedVersion: owned.sharedVersion ?? owned.version }
+  }
+  return raceWithTimeout(lookup(), 15_000, () => new Error('Access lookup timed out'))
 }
 
 export function marketplaceComponentCount(item: PluginMarketplaceItem): number {

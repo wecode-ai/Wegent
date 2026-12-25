@@ -9,6 +9,8 @@ import { expect, test, vi } from 'vitest'
 import { installedItem, item } from '@/features/plugins/pluginMarketplaceCache.test-fixtures'
 import type { PluginAccessResponse, PluginAccessUpdateRequest } from '@/types/api'
 import { usePluginWorkspacePublishing } from './usePluginWorkspacePublishing'
+import { renderPluginWorkspaceDialogs } from './renderPluginWorkspaceDialogs'
+import * as personalInstall from './personalPluginCloudInstall'
 
 const share = {
   intent: 'restricted',
@@ -17,18 +19,19 @@ const share = {
   targets: [{ entityType: 'namespace', entityId: '7', displayName: 'Team' }],
 } as const
 
-// The desktop runner cannot force catalog delivery between selecting an audience and saving it.
-test.each(['new', 'linked', 'private', 'restricted', 'mixed-case', 'stale'] as const)(
-  'shares an unexpanded local row when the cloud source at save time is %s',
+// The local row can be visible before the owner's cloud catalog arrives.
+test.each(['new', 'linked', 'private', 'restricted', 'mixed-case', 'stale', 'concurrent'] as const)(
+  'shares an unexpanded local row when the cloud source is %s',
   async state => {
     const key = state === 'mixed-case' ? 'One-Skill' : 'one-skill'
     const plugin = installedItem('local', 'wework-personal', key)
+    plugin.version = '1.1.0'
     if (state === 'linked' || state === 'stale') plugin.raw.spec.pluginId = 17
     const detail = structuredClone(plugin.raw)
     Object.assign(detail.spec.components, { skills: [{ name: 'only' }] })
     const initialScope = state === 'private' || state === 'mixed-case' ? 'private' : 'restricted'
     let access: PluginAccessResponse | null =
-      state !== 'new'
+      state !== 'new' && state !== 'concurrent'
         ? {
             pluginId: 17,
             accessRevision: 'opened',
@@ -46,6 +49,7 @@ test.each(['new', 'linked', 'private', 'restricted', 'mixed-case', 'stale'] as c
       name: key,
       visibility: 'personal',
       accessRole: 'owner',
+      version: '1.0.0',
       latestReleaseId: 42,
     })
     const publishSubmission = vi.fn().mockResolvedValue({
@@ -76,6 +80,8 @@ test.each(['new', 'linked', 'private', 'restricted', 'mixed-case', 'stale'] as c
         applyMarketplaceAccess: vi.fn(),
       },
       pluginApi: {
+        searchPluginShareUsers: async () => ({ users: [] }),
+        searchPluginShareGroups: async () => ({ items: [{ id: 7, name: 'Team' }] }),
         listPublicationRequests: async () => ({ items: [], total: 0 }),
         listMarketplacePlugins: vi.fn(async () => ({ items: access ? [listing] : [] })),
         getMarketplacePluginAccess: async () => access,
@@ -97,6 +103,56 @@ test.each(['new', 'linked', 'private', 'restricted', 'mixed-case', 'stale'] as c
       )
     )
     await act(() => result.current.openPublishCreatedPlugin(plugin))
+    const dialog = render(
+      renderPluginWorkspaceDialogs({
+        ...input,
+        ...result.current,
+      } as unknown as Parameters<typeof renderPluginWorkspaceDialogs>[0]).pluginPublishDialog
+    )
+    expect(input.pluginApi.listMarketplacePlugins).not.toHaveBeenCalled()
+    const next = dialog.getByTestId('plugin-share-intent-continue')
+    expect(dialog.getByTestId('plugin-share-intent-dialog').textContent).not.toContain('v1.1.0')
+    if (state === 'private') {
+      // The upload can take longer than the access lookup budget. Only the active intent may read it.
+      const upload = Promise.withResolvers<number>()
+      const pending = vi
+        .spyOn(personalInstall, 'waitForPersonalPluginPublication')
+        .mockReturnValue(upload.promise)
+      vi.useFakeTimers()
+      try {
+        fireEvent.click(next)
+        fireEvent.click(dialog.getByTestId('plugin-share-intent-enterprise'))
+        fireEvent.click(dialog.getByTestId('plugin-share-intent-restricted'))
+        fireEvent.click(next)
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(20_000)
+          expect(input.pluginApi.listMarketplacePlugins).not.toHaveBeenCalled()
+          upload.resolve(17)
+        })
+      } finally {
+        pending.mockRestore()
+        vi.useRealTimers()
+      }
+    } else fireEvent.click(next)
+    const header = (await dialog.findByTestId('plugin-share-dialog')).querySelector('header p')
+    if (!plugin.raw.spec.pluginId) {
+      expect(header?.textContent).toBe(`${key} · v${access ? listing.version : plugin.version}`)
+    }
+    if (state === 'concurrent') {
+      // A different device published after this dialog confirmed a first share.
+      publishSubmission.mockRejectedValueOnce(
+        new ApiError('Conflict', 409, 'PRIVATE_FIRST_INSTALL_CONFLICT')
+      )
+    }
+    if (initialScope === 'restricted' && access && state !== 'stale') {
+      fireEvent.click(dialog.getByTestId('plugin-share-target-remove-user-3'))
+    }
+    if (!dialog.queryByTestId('plugin-share-search'))
+      fireEvent.click(dialog.getByTestId('plugin-share-search-trigger'))
+    fireEvent.change(await dialog.findByTestId('plugin-share-search'), {
+      target: { value: 'Team' },
+    })
+    fireEvent.click(await dialog.findByTestId('plugin-share-namespace-7'))
     if (state === 'linked') expect(result.current.pluginPublishAccess).toEqual(access)
     if (state === 'stale') await act(() => result.current.openPluginShare(listing))
     const selected = [...share.targets] as PluginAccessUpdateRequest['targets']
@@ -113,12 +169,17 @@ test.each(['new', 'linked', 'private', 'restricted', 'mixed-case', 'stale'] as c
         revocationPendingCount: 0,
       }
     }
-    await act(() =>
-      result.current.publishCreatedPlugin(result.current.pluginPublishTarget!, {
-        ...share,
-        targets: selected,
-      })
+    await act(async () => {
+      fireEvent.click(dialog.getByTestId('plugin-share-save-scope'))
+    })
+    expect(input.pluginApi.listMarketplacePlugins).toHaveBeenCalledTimes(
+      plugin.raw.spec.pluginId ? 0 : 1
     )
+    if (state === 'concurrent') {
+      expect(updateMarketplacePluginAccess).not.toHaveBeenCalled()
+      expect(result.current.pluginPublishError).toBe('workbench.plugins_share_changed')
+      return
+    }
     if (state === 'stale') {
       expect(access?.targets).toEqual([])
       await act(() =>
@@ -136,30 +197,23 @@ test.each(['new', 'linked', 'private', 'restricted', 'mixed-case', 'stale'] as c
       })
       expect(publishSubmission).not.toHaveBeenCalled()
     }
-    if (state !== 'restricted') {
-      expect(result.current.pluginPublishError).toBeNull()
-      expect(result.current.pluginPublishTarget).toBeNull()
-    }
+    expect(result.current.pluginPublishError).toBeNull()
+    expect(result.current.pluginPublishTarget).toBeNull()
     if (!access) {
       expect(publishSubmission.mock.calls[0][1]).toMatchObject({
+        version: plugin.version,
         listingType: 'skill',
         reuseExistingListingType: true,
       })
       return
     }
-    if (state === 'linked') expect(input.pluginApi.listMarketplacePlugins).not.toHaveBeenCalled()
     expect(input.localPluginApi.packageCreatedPlugin).not.toHaveBeenCalled()
-    if (state === 'restricted') {
-      expect(updateMarketplacePluginAccess).not.toHaveBeenCalled()
-      expect(result.current.pluginPublishError).toBe('workbench.plugins_share_changed')
-    } else {
-      expect(updateMarketplacePluginAccess).toHaveBeenCalledWith(17, {
-        expectedAccessRevision: 'opened',
-        scope: 'restricted',
-        allowCopy: false,
-        targets: share.targets,
-      })
-    }
+    expect(updateMarketplacePluginAccess).toHaveBeenCalledWith(17, {
+      expectedAccessRevision: 'opened',
+      scope: 'restricted',
+      allowCopy: false,
+      targets: share.targets,
+    })
   }
 )
 

@@ -24,7 +24,6 @@ import {
   PluginPublicationRiskStep,
   type PluginPublicationRiskDeclaration,
 } from './PluginPublicationRiskStep'
-import { raceWithTimeout } from '@/lib/promise-timeout'
 import { PluginShareTargetSearch } from './PluginShareTargetSearch'
 export type { PluginPublicationRiskDeclaration } from './PluginPublicationRiskStep'
 
@@ -32,7 +31,7 @@ export type PluginPublishRequest =
   | {
       intent: 'restricted'
       visibility: 'personal'
-      sourcePluginId?: number | null
+      sourcePluginId: number | null
       expectedAccessRevision?: string
       targets: PluginAccessTarget[]
       allowCopy: boolean
@@ -63,7 +62,7 @@ interface PluginPublishDialogProps {
   publishing: boolean
   error?: string | null
   initialAccess?: ShareAccess | null
-  loadAccess?: () => Promise<ShareAccess | null>
+  loadAccess: (isCurrent: () => boolean) => Promise<ShareAccess | null>
   activePublication?: ActivePluginPublicationSummary | null
   shareRecoveryLabel?: string | null
   onShareRecovery?: () => void
@@ -181,25 +180,26 @@ export function PluginPublishDialog({
   }
 
   const continueFromIntent = async () => {
-    if (intent === 'restricted' && loadAccess && initialAccess === undefined) {
+    if (intent === 'restricted' && initialAccess === undefined) {
       const attempt = ++accessAttempt.current
+      const isCurrent = () =>
+        accessAttempt.current === attempt && restrictedIntentRef.current !== null
       setLoadingAccess(true)
       setLoadFailed(false)
       try {
-        const access = await raceWithTimeout(
-          loadAccess(),
-          15_000,
-          () => new Error('Access lookup timed out')
-        )
-        if (accessAttempt.current !== attempt) return
+        const access = await loadAccess(isCurrent)
+        if (!isCurrent()) return
         setInitialAccess(access)
         setTargets(access?.targets ?? [])
         setAllowCopy(access?.allowCopy ?? false)
       } catch {
-        if (accessAttempt.current === attempt) setLoadFailed(true)
+        if (isCurrent()) setLoadFailed(true)
         return
       } finally {
-        if (accessAttempt.current === attempt) setLoadingAccess(false)
+        if (isCurrent()) {
+          accessAttempt.current++
+          setLoadingAccess(false)
+        }
       }
     }
     if (
@@ -214,8 +214,9 @@ export function PluginPublishDialog({
     setScreen(intent)
   }
 
+  // A null result confirms a first share. While the lookup is pending the release is unknown.
   const displayedVersion =
-    intent === 'restricted' && initialAccess ? initialAccess.sharedVersion : pluginVersion
+    intent === 'restricted' && initialAccess !== null ? initialAccess?.sharedVersion : pluginVersion
   const normalizedPluginVersion = pluginVersion.trim().replace(/^v/i, '')
   const normalizedPublicationVersion = activePublication?.version.trim().replace(/^v/i, '')
   const publicationRequiresProgress = Boolean(
@@ -873,10 +874,8 @@ export function PluginPublishDialog({
               onClick={() =>
                 onPublish({
                   intent: 'restricted',
-                  ...(loadAccess && {
-                    sourcePluginId: initialAccess?.pluginId ?? null,
-                    expectedAccessRevision: initialAccess?.accessRevision,
-                  }),
+                  sourcePluginId: initialAccess?.pluginId ?? null,
+                  expectedAccessRevision: initialAccess?.accessRevision,
                   visibility: 'personal',
                   targets,
                   allowCopy: targets.length > 0 && allowCopy,

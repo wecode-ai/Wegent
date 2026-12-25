@@ -274,15 +274,15 @@ export function usePluginWorkspacePublishing({
     setPluginPublishError(null)
     setPluginPublishShareRecovery(false)
     setIsUploadingPlugin(true)
-    let sourcePluginId = pluginPublishAccess?.pluginId
-    let expectedAccessRevision = pluginPublishAccess?.accessRevision
+    let sourcePluginId =
+      request.intent === 'restricted' ? request.sourcePluginId : pluginPublishAccess?.pluginId
     let attempt = beginOperation(
       request.intent === 'restricted' && sourcePluginId ? 'plugin.share' : 'plugin.publish_request'
     )
     try {
       let ownedListing =
         request.intent === 'enterprise' ? findOwnedMarketplacePlugin(plugin) : undefined
-      if (!sourcePluginId) {
+      if (request.intent === 'enterprise' && !sourcePluginId) {
         sourcePluginId = await waitForPersonalPluginPublication(plugin.raw.spec.source.pluginKey)
         if (!isCurrent()) return attempt.cancel()
         if (!sourcePluginId) {
@@ -290,19 +290,10 @@ export function usePluginWorkspacePublishing({
           if (!isCurrent()) return attempt.cancel()
           if (ownedListing) sourcePluginId = Number(ownedListing.id)
         }
-        if (sourcePluginId && request.intent === 'restricted') {
-          const current = await pluginApi.getMarketplacePluginAccess(sourcePluginId)
-          if (!isCurrent()) return attempt.cancel()
-          expectedAccessRevision = current.accessRevision
-          if (current.scope === 'restricted') {
-            attempt.cancel()
-            return shareChanged()
-          }
-        }
       }
       if (request.intent === 'restricted' && sourcePluginId) {
         const access = await pluginApi.updateMarketplacePluginAccess(sourcePluginId, {
-          expectedAccessRevision,
+          expectedAccessRevision: request.expectedAccessRevision,
           scope: request.targets.length > 0 ? 'restricted' : 'private',
           targets: request.targets,
           allowCopy: request.targets.length > 0 && request.allowCopy,

@@ -1,10 +1,9 @@
 import { useCallback, useMemo, useState } from 'react'
 import { ApiError } from '@/api/http'
 import { TransientNotice } from '@/components/common/TransientNotice'
-import { createdPluginSlugFromKey } from '@/features/plugins/pluginMarketplaceIdentity'
 import {
   createDefaultPluginApi,
-  readOwnedPersonalPluginRelease,
+  readOwnedPersonalPluginAccess,
 } from './workspace/marketplaceWorkspaceHelpers'
 import { PluginCreatorResultCard } from './PluginCreatorResultCard'
 import { PluginPublishDialog, type PluginPublishRequest } from './PluginPublishDialog'
@@ -185,15 +184,7 @@ function ConversationResultActions({
           ])}
           pluginName={result.displayName || result.name}
           pluginVersion={result.version}
-          loadAccess={async () => {
-            const owned = await readOwnedPersonalPluginRelease(
-              pluginApi,
-              createdPluginSlugFromKey(result.name)
-            )
-            if (!owned) return null
-            const access = await pluginApi.getMarketplacePluginAccess(owned.id)
-            return { ...access, sharedVersion: owned.sharedVersion ?? owned.version }
-          }}
+          loadAccess={isCurrent => readOwnedPersonalPluginAccess(pluginApi, result.name, isCurrent)}
           publishing={publishing}
           error={error}
           onClose={() => {
