@@ -89,6 +89,10 @@ struct DesiredInstalledKind {
 /// POST /api/plugins/installed/sync-device: push the account's desired plugins
 /// to one device (source `sync_installed_plugins_to_device`).
 #[brz_http_server::post("/api/plugins/installed/sync-device")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Breeze binds each optional query parameter separately"
+)]
 async fn sync_installed_plugins_to_device(
     #[inject(state)] state: &PluginState,
     #[auth] actor: auth::SyncDeviceUser,
