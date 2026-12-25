@@ -1,4 +1,4 @@
-import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
+import { openIssueLinkedTasks, openIssueSection } from '../modules/issue-linked-tasks.mjs'
 import { revealCollaborationSidebarElement } from '../modules/collaboration-sidebar-navigation.mjs'
 import assert from 'node:assert/strict'
 import {
@@ -192,6 +192,51 @@ export function createDesktopScenario({
     await control.command('click', scoped('[data-testid="ai-chat-modal-close"]'))
     await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
     return bindings[0]
+  }
+  async function verifyCrossProjectChild(control, parent, { project, issue: child }) {
+    const timeoutMs = 5000
+    const id = name => `[data-testid="${name}"]`
+    const click = selector => control.command('clickWhenEnabled', selector, { timeoutMs })
+    const title = scoped(id('cloud-todo-detail-title'))
+    const children = scoped(id('cloud-todo-toggle-children'))
+    const childRow = scoped(id(`cloud-todo-open-child-task-${child.id}`))
+    const parentLink = scoped(id('issue-parent-link'))
+    const assertChild = async parentId => {
+      const saved = await request(`/api/v1/loop-items/${child.id}`)
+      assert.equal(saved.parent_id, parentId)
+      assert.equal(saved.cloud_project_id, String(project.id), 'Linking must preserve ownership')
+    }
+
+    assert.notEqual(String(project.id), parent.cloud_project_id)
+    await click(scoped(id('issue-hierarchy-link-child')))
+    await click(id(`issue-link-project-${project.id}`))
+    await click(id(`issue-link-child-${child.id}`))
+    await click(id('issue-link-confirm'))
+    await openIssueSection(control, children)
+    await control.command('waitFor', childRow, { text: child.title, timeoutMs })
+    await assertChild(parent.id)
+
+    await click(childRow)
+    await control.command('waitFor', parentLink, { text: parent.id, timeoutMs })
+    await control.command('waitFor', scoped(id('cloud-project-header-title')), {
+      text: project.name,
+      timeoutMs,
+    })
+    assert.equal(await control.command('getValue', title), child.title)
+    await click(parentLink)
+    await openIssueSection(control, children)
+    await control.command('waitFor', childRow, { text: child.title, timeoutMs })
+    assert.equal(await control.command('getValue', title), parent.title)
+
+    await click(scoped(id(`issue-unlink-child-${child.id}`)))
+    await click(id('issue-unlink-confirm'))
+    await waitForValue(
+      () => control.command('getElementCount', children),
+      count => count === '0',
+      'Unlinking the last child must remove the empty sub-Issue section',
+      timeoutMs
+    )
+    await assertChild(null)
   }
   async function runLocalTask(control) {
     await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
@@ -558,6 +603,7 @@ export function createDesktopScenario({
       console.log(
         `[desktop-e2e] PASS default-workspace-project: personal Issue ${standaloneIssue.id} opened in project ${standalone.id} without a task`
       )
+      await verifyCrossProjectChild(control, standaloneIssue, other)
     },
     diagnostics() {
       return {

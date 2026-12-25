@@ -5,9 +5,8 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type { ProjectBoardColumn } from './ProjectBoardBody'
-import { indexBoardHierarchy } from './parentBoardGrouping'
+import { buildStandardCloudBoardBreadcrumb, indexBoardHierarchy, indexBoardParents } from './parentBoardGrouping'
 import {
-  buildStandardCloudBoardBreadcrumb,
   createStandardCloudBoardColumns,
   executeStandardCloudBoardMutation,
   filterStandardCloudBoardItems,
@@ -232,7 +231,7 @@ describe('standard cloud board controller', () => {
     ).toEqual([])
   })
   it('builds a cycle-safe parent breadcrumb', () => {
-    expect(buildStandardCloudBoardBreadcrumb(items, 'child-a').map(item => item.id)).toEqual([
+    expect(buildStandardCloudBoardBreadcrumb(indexBoardParents(items), 'child-a').map(item => item.id)).toEqual([
       'parent',
       'child-a',
     ])

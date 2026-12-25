@@ -20,6 +20,33 @@ export interface ProjectBoardParentRow<T> {
 
 type BoardNode = Pick<ParentBoardItem, 'id' | 'parent_id' | 'can_view_detail'>
 
+export function indexBoardParents<T extends BoardNode>(items: readonly T[]) {
+  const parents = new Map<string, T>()
+  for (const item of items) {
+    if (item.can_view_detail !== false) parents.set(item.id, item)
+  }
+  return parents
+}
+
+export function isBoardRoot(parentId: string | null, parents?: Pick<ReadonlySet<string>, 'has'>) {
+  return parentId === null || (parents !== undefined && !parents.has(parentId))
+}
+
+export function buildStandardCloudBoardBreadcrumb<T extends BoardNode>(
+  parents: ReadonlyMap<string, T>,
+  currentParentId: string | null
+) {
+  const path: T[] = []
+  const visited = new Set<string>()
+  let current = currentParentId ? parents.get(currentParentId) : undefined
+  while (current && !visited.has(current.id)) {
+    path.push(current)
+    visited.add(current.id)
+    current = current.parent_id ? parents.get(current.parent_id) : undefined
+  }
+  return path.reverse()
+}
+
 /** Resolve navigation within the result set without changing any Issue's actual parent. */
 export function indexBoardHierarchy<T extends BoardNode>(items: readonly T[]) {
   const children = new Map<string | null, T[]>()
@@ -39,7 +66,7 @@ export function indexBoardHierarchy<T extends BoardNode>(items: readonly T[]) {
     for (const item of visible) {
       if (item.can_view_detail !== false) parents.add(item.id)
     }
-    return visible.filter(item => item.parent_id === null || !parents.has(item.parent_id))
+    return visible.filter(item => isBoardRoot(item.parent_id, parents))
   }
   return { layer, direct }
 }

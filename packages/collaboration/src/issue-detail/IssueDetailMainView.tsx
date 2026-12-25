@@ -255,7 +255,6 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
                   <ChevronRight className="shrink-0" size={14} aria-hidden="true" />
                   {parentItem &&
                   parentItem.can_view_detail !== false &&
-                  parentItem.cloud_project_id === item.cloud_project_id &&
                   (props.onOpenRelatedIssue ?? props.onOpenChildTask) ? (
                     <>
                       <ControlButton
@@ -268,7 +267,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
                         }
                         tooltip={parentItem.title}
                       >
-                        {parentItem.id}
+                        {[parentItem.project_name, parentItem.id].filter(Boolean).join(' · ')}
                       </ControlButton>
                       <ChevronRight className="shrink-0" size={14} aria-hidden="true" />
                     </>
@@ -423,6 +422,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
             </>
           ) : null}
         </header>
+        {model.confirmation}
 
         <div
           data-testid={draftForm?.scrollTestId}

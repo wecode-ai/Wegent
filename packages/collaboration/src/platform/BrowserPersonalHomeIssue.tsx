@@ -1,6 +1,7 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { IssueDetail } from '../IssueDetail'
+import { mergeIssueRelations } from '../workspace-controller/issueReadState'
 import { collaborationMessages, type CollaborationLocale } from '../i18n'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import { toSharedIssueDetailTaskBinding } from '../issue-detail/createSharedIssueDetailPort'
@@ -127,9 +128,15 @@ export function BrowserPersonalHomeIssue({
     )
   }
   const update = (next: typeof data) => {
-    detail.update(() => next)
-    if ('issue' in context) context.onUpdated({ ...context.issue, ...next })
-    else context.onUpdated(next)
+    if (next.cloud_project_id !== project.id) return
+    if (next.id !== id) {
+      issues.update(rows => rows?.map(row => (row.id === next.id ? next : row)))
+      return
+    }
+    const updated = mergeIssueRelations(data, next)
+    detail.update(() => updated)
+    if ('issue' in context) context.onUpdated({ ...context.issue, ...updated })
+    else context.onUpdated(updated)
   }
   return (
     <>

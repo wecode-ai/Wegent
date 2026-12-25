@@ -21,9 +21,7 @@ use super::http_error::HttpError;
 use super::item_access::{
     default_issue_security, project_task_provider, project_visibility, require_item_access,
 };
-use super::item_response::{
-    LoopItemDetailResponse, ProjectFacts, detail_values, response_values_for_invited_item,
-};
+use super::item_response::{LoopItemDetailResponse, ProjectFacts, detail_values};
 use super::loop_repository::{LoopItemRepository, split_external_item_id};
 use crate::ProjectState;
 use crate::board_snapshot::external_provider::{
@@ -117,7 +115,7 @@ async fn get_loop_item_body(
 
     // `detail_values` passes the access it already resolved into
     // `response_values`, so the projection must not read the access again.
-    let role = access.role.as_deref().unwrap_or("Developer");
+    let role = access.role.as_deref().filter(|_| !access.invited_only);
     let visibility = project_visibility(&project);
     let provider = project_task_provider(&project);
     let facts = ProjectFacts {
@@ -128,29 +126,7 @@ async fn get_loop_item_body(
         // projection does not consume it.
         default_issue_security: default_issue_security(&project),
     };
-    if access.invited_only {
-        let base = response_values_for_invited_item(&reads, &item, &current_user.0, &facts)
-            .await
-            .map_err(HttpError::into_fastapi)?;
-        // `detail_values` still issues the related read, but an
-        // `issue_invitation` access only allows the invited issue itself, so
-        // every related row is filtered out of `related_issues`.
-        if base.can_view_detail {
-            LoopItemRepository::new(&state.mysql)
-                .related_task_items(&item)
-                .await
-                .map_err(HttpError::internal)?;
-        }
-        return Ok(LoopItemDetailResponse {
-            item: base,
-            edit_context: None,
-            related_issues: Vec::new(),
-        });
-    }
-    // `LoopItemService.get_detail_values` -> `detail_values`: the full read
-    // context plus the related-issue projection (`related_issues`) and the
-    // unlinked-issue `edit_context` default.
-    detail_values(&reads, item, &current_user.0, &facts, role)
+    detail_values(&reads, item, &current_user.0, &facts, role, session)
         .await
         .map_err(HttpError::into_fastapi)
 }

@@ -369,6 +369,7 @@ export function ProjectBoardAdapter({
     focusStorageKey: `collaboration-board-focus:${project.id}`,
     items: visibleIssues,
     hierarchyItems: allIssues,
+    hierarchyComplete: supportsOrder,
     onCurrentParentIdChange,
     supportsOrder,
     onMove: async (issue, _column, _beforeItemId, mutation) => {

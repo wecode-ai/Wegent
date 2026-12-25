@@ -94,22 +94,21 @@ async fn local(
     id: &str,
     user: UserRow,
 ) -> Result<Completion<Outcome>, FastApiError> {
-    let parent: Option<(Option<String>,)> = tx
+    let scope: Option<(Option<String>, Option<String>)> = tx
         .fetch_optional(
-            "SELECT parent_id FROM loop_items WHERE id=? AND resource_type='task'",
+            "SELECT cloud_project_id,parent_id FROM loop_items WHERE id=? AND resource_type='task'",
             (id,),
         )
         .await
         .map_err(assignment_write_error)?;
-    let parent = parent
-        .ok_or_else(HttpError::todo_not_found)?
-        .0
-        .filter(|s| !s.is_empty());
+    let (project_id, parent) = scope.ok_or_else(HttpError::todo_not_found)?;
+    let parent = parent.filter(|s| !s.is_empty());
+    // Only a parent in the same project can own this archive operation.
     let parent_at = if let Some(parent) = parent.as_deref() {
         let row: Option<(Option<chrono::NaiveDateTime>,)> = tx
             .fetch_optional(
-                "SELECT deleted_at FROM loop_items WHERE id=? FOR UPDATE",
-                (parent,),
+                "SELECT deleted_at FROM loop_items WHERE id=? AND cloud_project_id=? AND resource_type='task' FOR UPDATE",
+                (parent, project_id.as_deref()),
             )
             .await
             .map_err(assignment_write_error)?;
@@ -127,7 +126,9 @@ async fn local(
     }
     let at = archived
         .ok_or_else(|| FastApiError::detail(StatusCode::CONFLICT, "TODO is not archived"))?;
-    if root.entity.parent_id.as_deref().filter(|s| !s.is_empty()) != parent.as_deref() {
+    if project_id.as_deref() != Some(root.entity.cloud_project_id.as_str())
+        || root.entity.parent_id.as_deref().filter(|s| !s.is_empty()) != parent.as_deref()
+    {
         return Err(repository::conflict());
     }
     if parent_at == Some(at) {

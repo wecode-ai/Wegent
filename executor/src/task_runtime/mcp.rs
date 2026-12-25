@@ -1320,6 +1320,15 @@ async fn call_individual_tool(
     {
         return text_result(collaborators::INVITATION_GUIDE.into(), true);
     }
+    if !should_use_backend && matches!(name, "create_board_item" | "update_board_item") {
+        if let Some(project) = requested_project_id.as_deref() {
+            let item = arguments.get("item").unwrap_or(&arguments);
+            if let Err(error) = parent_issue::authorize_local_write(runtime, context, project, item)
+            {
+                return text_result(error, true);
+            }
+        }
+    }
     if matches!(
         name,
         collaborators::SEARCH | collaborators::LIST | collaborators::ADD | collaborators::REMOVE

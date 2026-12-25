@@ -43,9 +43,11 @@ async fn check(
         return Err("unsupported_operation: source lacks atomic receipt support".into());
     }
     if name == "batch_create_board_items" {
+        parent_issue::authorize_local_write(runtime, context, project, &entry["item"])?;
         parse_local_issue_creation(&entry["item"]).map_err(|error| error.to_string())?;
         return Ok(Value::Null);
     }
+    parent_issue::authorize_local_write(runtime, context, project, &entry["patch"])?;
     let item = individual(
         runtime,
         context,
