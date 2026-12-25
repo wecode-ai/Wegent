@@ -26,7 +26,13 @@ impl Application {
             }
         };
         let mut background_jobs = crate::background_jobs::BackgroundJobRegistry::default();
-        crate::background_jobs::register_public_jobs(&mut background_jobs, state.clone())?;
+        let observations = crate::config::env_or_dotenv("WEGENT_RS_RUNTIME_OBSERVATIONS_ENABLED")
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+        crate::background_jobs::register_public_jobs(
+            &mut background_jobs,
+            state.clone(),
+            observations,
+        )?;
         crate::internal_callback::recovery::start(&state);
         crate::cloud_projects::issue_creation::delivery::start(&state);
         crate::background_jobs::project::incoming::start(&state);
