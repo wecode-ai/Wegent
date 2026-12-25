@@ -100,7 +100,12 @@ async fn write_rebuilt_history<R: Redis>(
         let _: i64 = redis
             .eval(
                 "local current = redis.call('GET', KEYS[1]); \
-                 if current and current ~= ARGV[1] then return 0 end \
+                 if current then \
+                     if current ~= ARGV[1] then return 0 end \
+                 else \
+                     redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]) \
+                     return 1 \
+                 end \
                  redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3]) \
                  return 1",
                 [key],
