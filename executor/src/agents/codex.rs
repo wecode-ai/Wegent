@@ -158,6 +158,7 @@ pub(super) use stand_in_approval::uses_source_reviewer as uses_assistant_tool_re
 mod child;
 mod exit_confirmation;
 pub use exit_confirmation::AgentShutdownError;
+mod plugin_selection;
 #[path = "codex/plugin_skills.rs"]
 mod plugin_skills;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -183,6 +184,7 @@ pub(crate) use diagnostics::redact_diagnostic_text;
 use diagnostics::{json_scalar_field, json_string_field};
 #[cfg(test)]
 use home::prepare_wework_codex_home;
+use home::CODEX_HOME_ENV;
 use home::WEGENT_CODEX_HOME_ENV;
 #[cfg(test)]
 use home::WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV;
@@ -190,7 +192,6 @@ pub(crate) use home::{
     executor_home, prepare_provider_migration, provider_state_is_current, replace_config,
     select_wework_codex_user_instructions, wework_codex_home,
 };
-use home::{read_wework_codex_user_instructions, CODEX_HOME_ENV};
 use plugin_skills::PluginSkillResolver;
 mod collaboration;
 mod effective_instructions;
@@ -3199,7 +3200,7 @@ async fn drive_codex_turn(
                 thread_fields.push(("operation", operation.to_owned()));
                 thread_fields.extend(mcp_thread_config_fields(&params));
                 log_executor_event("codex shared thread request started", &thread_fields);
-                let (response, restarted) = client
+                let (mut response, restarted) = client
                     .request_for_launch_config_with_recovery_decision(
                         operation,
                         params,
@@ -3238,6 +3239,7 @@ async fn drive_codex_turn(
                     }
                 }
                 resolved_model = native_activity::model_identity(&response);
+                launch_config.plugins.inherit(&mut response);
                 thread_fields.push(("thread_id", thread_id.clone()));
                 log_executor_event(if private_owner.is_some() { "codex thread request finished" } else { "codex shared thread request finished" }, &thread_fields);
                 thread_id
@@ -5205,6 +5207,7 @@ fn initialize_params() -> Value {
 
 #[derive(Debug, Clone, Default)]
 struct CodexLaunchConfig {
+    plugins: plugin_selection::PluginSelection,
     manager: Option<Arc<manager_tools::ManagerTools>>,
     config_overrides: Vec<String>,
     thread_config: Map<String, Value>,
@@ -5314,13 +5317,19 @@ fn build_codex_launch_config_with_route_scope(
     let instance_home = super::instance_home::request_home(request);
     let has_instance_home = instance_home.is_some();
     let codex_home = instance_home.clone().unwrap_or_else(wework_codex_home);
+    let (user_config, _) = native_provider::read_config(&codex_home)?;
     let mut launch_config = CodexLaunchConfig {
         auth_mode: (!has_instance_home
             && is_official_codex_model(&request.model_config)
             && home::codex_subscription_enabled())
         .then_some(CodexAuthMode::LocalSubscription),
         thread_config,
-        user_developer_instructions: read_wework_codex_user_instructions(&codex_home)?,
+        user_developer_instructions: select_wework_codex_user_instructions(
+            user_config["instructions"].as_str().unwrap_or_default(),
+            user_config["developer_instructions"]
+                .as_str()
+                .unwrap_or_default(),
+        ),
         runtime_policy_root: Some(codex_home.join("runtime-policies")),
         effort: reasoning.effort.clone(),
         summary: reasoning.summary.clone(),
@@ -5369,10 +5378,6 @@ fn build_codex_launch_config_with_route_scope(
     launch_config
         .config_overrides
         .extend(codex_model_config_overrides(&request.model_config));
-    launch_config
-        .config_overrides
-        .extend(project_plugin_config_overrides(request));
-
     if let Some(model) = &model {
         launch_config
             .config_overrides
@@ -5382,9 +5387,16 @@ fn build_codex_launch_config_with_route_scope(
     provider_routing::configure_request_provider(
         &mut launch_config,
         request,
+        &user_config,
         route_scope,
         gateway_credentials,
     )?;
+    launch_config
+        .config_overrides
+        .extend(project_plugin_config_overrides(
+            request,
+            &mut launch_config.plugins,
+        ));
 
     mcp_config::configure_task_mcp(request, &mut launch_config)?;
 
@@ -5821,8 +5833,11 @@ fn codex_model_config_overrides(model_config: &Value) -> Vec<String> {
     overrides
 }
 
-fn project_plugin_config_overrides(request: &ExecutionRequest) -> Vec<String> {
-    request
+fn project_plugin_config_overrides(
+    request: &ExecutionRequest,
+    selection: &mut plugin_selection::PluginSelection,
+) -> Vec<String> {
+    let ids = request
         .extra
         .get("project_plugin_ids")
         .or_else(|| request.extra.get("projectPluginIds"))
@@ -5838,9 +5853,12 @@ fn project_plugin_config_overrides(request: &ExecutionRequest) -> Vec<String> {
                     || matches!(character, '-' | '_' | '.' | '@' | '/')
             })
         })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .map(|plugin_id| format!("{}=true", toml_key_path(&["plugins", plugin_id, "enabled"]),))
+        .collect::<BTreeSet<_>>();
+    ids.into_iter()
+        .map(|plugin_id| {
+            selection.bind(plugin_id);
+            format!("{}=true", toml_key_path(&["plugins", plugin_id, "enabled"]))
+        })
         .collect()
 }
 
@@ -8058,6 +8076,7 @@ fn turn_start_params(
 ) -> Value {
     let mut params = serde_json::Map::new();
     params.insert("threadId".to_owned(), Value::String(thread_id.to_owned()));
+    launch_config.plugins.apply(&input, &mut params);
     params.insert("input".to_owned(), Value::Array(input));
     if let Some(client_user_message_id) = request_client_user_message_id(request) {
         params.insert(

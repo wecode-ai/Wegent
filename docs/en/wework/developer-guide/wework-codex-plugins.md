@@ -198,6 +198,12 @@ Plugins that the user has not selected are not injected into ordinary conversati
 
 When the user clicks "Try in chat" from plugin detail or marketplace rows, Wework writes one plugin mention according to the Codex protocol instead of writing both plugin and skill mentions. The trial content is placed into a new chat draft, and related templates are shown above the composer. After the user sends the message, the message bubble still renders `plugin://` mentions as badges so protocol strings are not shown as plain text.
 
+### Native tools and plugin selection
+
+Before `turn/start`, the executor combines route capabilities, project bindings, and structured plugin or skill references in `PluginSelection`. Each alternative registers its full plugin ID and native availability through `prefer_native`. The runtime updates `disabledPluginIds` for the turn while preserving unrelated exclusions and global settings. Empty input continues an interrupted turn with its original selection.
+
+The task's `web_search` setting takes precedence over the active Codex Home setting. Disabling native search keeps the plugin available. Routes with standalone search prefer it by default. Custom hosted search requires both an explicit search setting and a transport that preserves hosted tools. Model names alone cannot establish support.
+
 ### Bundled Web Search Success Regression
 
 Bundled Web search **protocol integration E2E** reuses the existing `builtin-web-search` desktop checkpoint. After preparing the existing desktop E2E dependencies and application build, run from the repository root:
@@ -206,7 +212,7 @@ Bundled Web search **protocol integration E2E** reuses the existing `builtin-web
 pnpm --filter wework e2e:desktop --segment builtin-web-search
 ```
 
-The [scenario](../../../../wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs) covers configuration inspection, unconfigured-service failure, successful search, and conversation continuation. The [search API fixture](../../../../wework/e2e/desktop/modules/search-api-fixture.mjs) reuses a loopback HTTP route on the existing `DesktopE2EServer` and returns a test response following the SearXNG JSON protocol. This case simulates the search API and model service. Electron, Codex, the production MCP tool, HTTP transport, search-result normalization, model-context delivery, and the desktop UI execute their real flows.
+The [scenario](../../../../wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs) first verifies that an untagged turn exposes native search and omits the bundled search skill and tools, without sending a search request. It then selects the plugin explicitly in the same thread for configuration inspection, unconfigured-service failure, successful search, and conversation continuation. The [search API fixture](../../../../wework/e2e/desktop/modules/search-api-fixture.mjs) reuses a loopback HTTP route on the existing `DesktopE2EServer` and returns a test response following the SearXNG JSON protocol. This case simulates the search API and model service. Electron, Codex, the production MCP tool, HTTP transport, search-result normalization, model-context delivery, and the desktop UI execute their real flows.
 
 Before the MCP call, the model fixture verifies that the context does not contain the test response's unique snippet or source URL. On the subsequent model request, it reads the actual MCP output, validates the query, provider, retrieval time, and expected result, then generates the assistant response from the returned title, snippet, and URL. The scenario waits for those values and the source link to appear in the assistant's prose and verifies that successful search and the follow-up message retain the original task and Codex thread.
 

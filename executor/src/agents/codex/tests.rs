@@ -2550,7 +2550,7 @@ fn project_plugin_overrides_reject_malformed_plugin_ids() {
     );
 
     assert_eq!(
-        project_plugin_config_overrides(&request),
+        project_plugin_config_overrides(&request, &mut Default::default()),
         vec![
             "plugins.\"scoped/plugin_name@team.marketplace\".enabled=true",
             "plugins.\"valid-plugin@team\".enabled=true",

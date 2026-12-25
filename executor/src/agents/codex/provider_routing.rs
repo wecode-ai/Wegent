@@ -72,6 +72,7 @@ fn official_openai_proxy_upstream(
 pub(super) fn configure_request_provider(
     launch: &mut CodexLaunchConfig,
     request: &ExecutionRequest,
+    user_config: &Value,
     route_scope: &str,
     gateway_credentials: Option<local_model_proxy::GatewayCredentials>,
 ) -> Result<(), String> {
@@ -89,11 +90,13 @@ pub(super) fn configure_request_provider(
     let provider = request_provider(request)?;
     launch.inference_model_provider = Some(provider.clone());
     log_route(request, route, &provider)?;
-    if let Some((mut upstream, _)) = upstream {
+    let (standalone_search, hosted_tools) = if let Some((mut upstream, _)) = upstream {
         inject_session_headers(&mut upstream.default_headers, &request.task_id);
         upstream.routing_model_id = codex_request_model(request);
-        let official_websocket = upstream.is_official_chatgpt_codex()
-            && native_provider::official_websocket_enabled(&request_home(request)?)?;
+        let official = upstream.is_official_chatgpt_codex();
+        let hosted_tools = upstream.forwards_hosted_tools();
+        let official_websocket =
+            official && native_provider::websocket_preference(user_config).unwrap_or(false);
         configure_codex_router(
             launch,
             route_scope,
@@ -103,6 +106,7 @@ pub(super) fn configure_request_provider(
             official_websocket,
             gateway_credentials,
         )?;
+        (official, hosted_tools)
     } else {
         launch.model_provider = Some(codex_model_catalog::PROVIDER_ID.to_owned());
         let headers = if is_builtin_codex_provider(&provider) {
@@ -114,15 +118,23 @@ pub(super) fn configure_request_provider(
                 &request.task_id,
             )
         };
-        launch
-            .config_overrides
-            .extend(super::native_provider::with_headers(
-                &request_home(request)?,
-                &provider,
-                headers,
-                request.cwd(),
-            )?);
-    }
+        let (overrides, standalone) =
+            native_provider::with_headers(user_config, &provider, headers, request.cwd())?;
+        launch.config_overrides.extend(overrides);
+        (standalone, true)
+    };
+    let mode =
+        codex_web_search_mode(&request.model_config).or_else(|| codex_web_search_mode(user_config));
+    let native_search = match mode.as_deref() {
+        Some("disabled") => false,
+        // A custom Responses endpoint must opt in. Transport support alone
+        // does not guarantee that a provider implements hosted web search.
+        Some(_) => standalone_search || hosted_tools,
+        None => standalone_search,
+    };
+    launch
+        .plugins
+        .prefer_native(plugin_selection::SEARCH_PLUGIN, native_search);
     Ok(())
 }
 
