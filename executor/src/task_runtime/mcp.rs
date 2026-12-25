@@ -339,6 +339,12 @@ impl SpaceMcpRequestContext {
         )
     }
 
+    pub(super) fn clear_direct_owner(&mut self) {
+        if let Some(control) = &mut self.control {
+            control.request.direct_owner_id = None;
+        }
+    }
+
     pub(crate) fn control(context: crate::workbench_control::ControlContext) -> Self {
         Self {
             surface: WeworkMcpSurface::Control,

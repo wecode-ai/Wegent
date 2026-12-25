@@ -86,6 +86,7 @@ struct RegisteredContext {
     expires_at: Instant,
     lifetime: ContextLifetime,
     active_executions: usize,
+    execution_ended: bool,
 }
 
 impl RegisteredContext {
@@ -665,7 +666,14 @@ fn registered_context(
         Some(registered) if registered.context.surface() != expected_surface => {
             Err("context_surface_mismatch")
         }
-        Some(registered) => Ok(registered.context.clone()),
+        Some(registered) => {
+            let mut context = registered.context.clone();
+            // A transport can outlive the turn that authorized the read.
+            if registered.execution_ended {
+                context.clear_direct_owner();
+            }
+            Ok(context)
+        }
     };
     contexts.expire(now);
     result

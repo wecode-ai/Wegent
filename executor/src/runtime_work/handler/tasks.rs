@@ -646,30 +646,29 @@ impl RuntimeWorkRpcHandler {
             .unwrap_or_else(|| local_task_id.clone());
         let mut request = execution_request(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "executionRequest is required"))?;
+        let direct = matches!(input, TaskStartInput::DesktopCreate)
+            && super::runtime_rpc::desktop_owner_create(&payload, &request, &self.device_id);
+        apply_runtime_payload_metadata(&mut request, &payload);
+        if direct {
+            request.direct_owner_id = match &failed_start {
+                Some(previous) => super::runtime_rpc::continuing_owner(&request, previous),
+                None => request.extra.get("user_id").and_then(Value::as_i64),
+            };
+        }
         let input = match input {
             TaskStartInput::DesktopCreate
-                if failed_start.is_none()
-                    && super::runtime_rpc::desktop_owner_create(
-                        &payload,
-                        &request,
-                        &self.device_id,
-                    ) =>
+                if direct
+                    && failed_start.is_none()
+                    && sync_account_scope.is_none()
+                    && !super::runtime_rpc::has_code_workspace(&payload, &request) =>
             {
-                request.direct_owner_id = request.extra.get("user_id").and_then(Value::as_i64);
-                if sync_account_scope.is_some()
-                    || super::runtime_rpc::has_code_workspace(&payload, &request)
-                {
-                    TaskStartInput::Other
-                } else {
-                    self.desktop_create_scope()
-                        .await
-                        .map_or(TaskStartInput::Other, TaskStartInput::PersonalControl)
-                }
+                self.desktop_create_scope()
+                    .await
+                    .map_or(TaskStartInput::Other, TaskStartInput::PersonalControl)
             }
             TaskStartInput::DesktopCreate => TaskStartInput::Other,
             other => other,
         };
-        apply_runtime_payload_metadata(&mut request, &payload);
         let provider_instance = self.resolve_new_task_provider(&runtime, &payload, &request)?;
         request.extra.remove(side_source::SIDE_PARENT);
         if is_codex_runtime(&runtime)

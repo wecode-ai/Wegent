@@ -328,6 +328,24 @@ fn record_preparation_failure(
 }
 
 impl SpawnTurnRequest {
+    // Only native admission can carry owner identity across queue persistence.
+    pub(super) fn queue_direct_owner(&mut self) {
+        self.request.extra.remove(QUEUED_DIRECT_OWNER);
+        if let Some(user) = self.request.direct_owner_id.take() {
+            self.request
+                .extra
+                .insert(QUEUED_DIRECT_OWNER.into(), json!(user));
+        }
+    }
+
+    pub(super) fn restore_direct_owner(&mut self) {
+        self.request.direct_owner_id = self
+            .request
+            .extra
+            .remove(QUEUED_DIRECT_OWNER)
+            .and_then(|id| id.as_i64());
+    }
+
     pub(super) fn prepare_native_continuation(&mut self, thread_id: String) {
         self.request.prompt = json!("");
         for key in [
@@ -922,14 +940,8 @@ impl RuntimeWorkRpcHandler {
         admission: TurnAdmission,
         permission_source: StandInPermissionSource,
     ) -> Result<bool, AppIpcError> {
-        // Only native admission can carry an owner or permission grant across a
-        // restart. Discard caller-supplied markers and recheck the grant on use.
-        turn.request.extra.remove(QUEUED_DIRECT_OWNER);
-        if let Some(user) = turn.request.direct_owner_id.take() {
-            turn.request
-                .extra
-                .insert(QUEUED_DIRECT_OWNER.into(), json!(user));
-        }
+        turn.queue_direct_owner();
+        // Discard caller-supplied permissions and recheck the grant on use.
         turn.request.extra.remove(USE_SAVED_STAND_IN_PERMISSIONS);
         if let Some(persisted) = permission_source
             .queued_value()
@@ -3640,11 +3652,7 @@ impl RuntimeWorkRpcHandler {
             && (turn.resume_thread_id.is_some()
                 || turn.direct_thread_id.is_some()
                 || claude_resumed);
-        turn.request.direct_owner_id = turn
-            .request
-            .extra
-            .remove(QUEUED_DIRECT_OWNER)
-            .and_then(|id| id.as_i64());
+        turn.restore_direct_owner();
         turn.request.extra.remove(RESTORED_TURN_MARKER);
         let restore_startup = restore_permit.map(RestoreStartupGate::new);
         turn.request.extra.insert(

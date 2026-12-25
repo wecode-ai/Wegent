@@ -16,7 +16,7 @@ fn conversation_transport_dispatches_the_current_turn_context() {
         ) -> futures_util::future::BoxFuture<'a, Result<Value, crate::local::app_ipc::AppIpcError>>
         {
             Box::pin(async move {
-                let mut result = json!({"turn":context.request.subtask_id});
+                let mut result = json!({"turn":context.request.subtask_id, "owner":context.request.direct_owner_id});
                 if operation == "list_connection_event_providers" {
                     result["items"] = json!([]);
                     result["_meta"] = json!({"connectionEventProviderCatalog":{"items":[]}});
@@ -35,6 +35,7 @@ fn conversation_transport_dispatches_the_current_turn_context() {
             crate::workbench_control::register("transport-device", std::sync::Arc::new(CurrentTurn));
             let mut request = ExecutionRequest {
                 subtask_id: "first-turn".into(),
+                direct_owner_id: Some(7),
                 extra: serde_json::Map::from_iter([
                     ("runtimeDeviceId".into(), json!("transport-device")),
                     ("runtimeLocalTaskId".into(), json!("transport-task")),
@@ -99,8 +100,12 @@ fn conversation_transport_dispatches_the_current_turn_context() {
                 "second-turn"
             );
 
+            assert_eq!(active["result"]["structuredContent"]["owner"], 7);
             let turn_end = Instant::now();
             drop(overlapping_execution);
+            let idle = list_providers().await.unwrap().json::<Value>().await.unwrap();
+            assert_eq!(idle["result"]["structuredContent"]["turn"], "second-turn");
+            assert!(idle["result"]["structuredContent"]["owner"].is_null());
             assert!(registry.lock().unwrap().entries[handle].expires_at >= turn_end + CONTEXT_HANDLE_TTL);
             expire_idle_deadline();
             assert_eq!(
