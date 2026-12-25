@@ -175,7 +175,11 @@ function validEndpoint(scope: Element, node: Node, offset: number) {
   )
 }
 
-export function resolveTextAnchor(anchor: TextAnchor, measure = true) {
+export function resolveTextAnchor(
+  anchor: TextAnchor,
+  measure = true,
+  onMissingGeometry?: (scope: Element) => void
+) {
   const cached = live.get(anchor.textId)
   if (cached && !cached.scope && cached.revision === selectorRevision) return null
   let range = cached?.range
@@ -211,5 +215,6 @@ export function resolveTextAnchor(anchor: TextAnchor, measure = true) {
   if (!range || !scope) return null
   if (!measure) return { anchor, scope }
   const bounds = geometry(range)
+  if (!bounds) onMissingGeometry?.(scope)
   return bounds ? { anchor: { ...anchor, ...bounds }, scope } : null
 }
