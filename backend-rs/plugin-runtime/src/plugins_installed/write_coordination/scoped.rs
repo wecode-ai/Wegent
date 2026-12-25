@@ -354,12 +354,16 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         revisions: Vec<PluginRevision>,
     ) -> MysqlResult<()> {
         self.verify_owned().await?;
-        // `_guard_flush` updates each dirty row by its expected identity; the
-        // source never re-reads the row before the write-revision CAS.
-        for expected in &revisions {
-            self.commit_plugin_revision(tx, expected).await?;
+        // All CAS writes share one transaction. Check the entire lease before
+        // and after the batch so a lost key rolls back even the last write,
+        // without reading every Redis key again for each row.
+        if revisions.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        for expected in &revisions {
+            self.advance_plugin_revision(tx, expected).await?;
+        }
+        self.verify_owned().await
     }
 
     pub(in crate::plugins_installed) async fn commit_plugin_revision<T: MysqlTransaction>(
