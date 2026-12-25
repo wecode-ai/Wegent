@@ -207,6 +207,10 @@ async fn human_progress<M: Mysql>(
     Ok(rows.into_iter().collect())
 }
 
+fn terminal_assignment_status(status: &str) -> bool {
+    matches!(status, "completed" | "failed" | "cancelled")
+}
+
 /// Check a locked assignment batch without loading member output or delivery content.
 pub async fn manager_round_finished<M: Mysql>(
     mysql: &M,
@@ -224,13 +228,16 @@ pub async fn manager_round_finished<M: Mysql>(
     let humans = human_progress(mysql, project, issue, entries).await?;
     Ok(entries.iter().all(|entry| {
         if let Some(id) = entry["execution_id"].as_i64() {
-            agents.get(&id).is_some_and(|(_, status, _)| {
-                matches!(status.as_str(), "completed" | "failed" | "cancelled")
-            })
+            agents
+                .get(&id)
+                .is_some_and(|(_, status, _)| terminal_assignment_status(status))
         } else if let Some(id) = entry["human_assignment_id"].as_str() {
             humans.get(id).is_some_and(Option::is_some)
         } else {
-            false
+            // Device-run members report their status directly on the assignment.
+            entry["status"]
+                .as_str()
+                .is_some_and(terminal_assignment_status)
         }
     }))
 }
@@ -249,27 +256,6 @@ async fn batch_progress<M: Mysql>(
     let Some((Json(metadata),)) = row else {
         return Ok((true, Vec::new()));
     };
-    assignment_outcomes(mysql, project, issue, &metadata, include_evidence).await
-}
-
-/// Check the already loaded batch without retrieving member results.
-pub async fn manager_round_finished<M: Mysql>(
-    mysql: &M,
-    project: &str,
-    issue: &str,
-    metadata: &Value,
-) -> MysqlResult<bool> {
-    let (waiting, _) = assignment_outcomes(mysql, project, issue, metadata, false).await?;
-    Ok(!waiting)
-}
-
-async fn assignment_outcomes<M: Mysql>(
-    mysql: &M,
-    project: &str,
-    issue: &str,
-    metadata: &Value,
-    include_evidence: bool,
-) -> MysqlResult<(bool, Vec<Value>)> {
     let mut progress = Vec::new();
     let mut waiting = false;
     let entries = metadata["dispatch_assignments"]
@@ -314,7 +300,7 @@ async fn assignment_outcomes<M: Mysql>(
         } else {
             entry["status"].as_str().unwrap_or("unavailable").to_owned()
         };
-        waiting |= !matches!(status.as_str(), "completed" | "failed" | "cancelled");
+        waiting |= !terminal_assignment_status(&status);
         item["status"] = json!(status);
         progress.push(item);
     }
