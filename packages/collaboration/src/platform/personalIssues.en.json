@@ -178,6 +178,8 @@
     "linkedIssues": "Linked issues",
     "shareContent": "Content to share",
     "description": "Description",
+    "insertReviewRequest": "Insert review request",
+    "reviewRequest": "Please check this delivery against the business requirements. If it meets them, reply “Accepted”. Otherwise, describe the gap and the expected result.",
     "descriptionPlaceholder": "Add context, requirements, or an expected outcome",
     "selectionCount": "Selected · Files {{files}}, excerpts {{excerpts}}",
     "selectParticipants": "Select all {{count}} results",

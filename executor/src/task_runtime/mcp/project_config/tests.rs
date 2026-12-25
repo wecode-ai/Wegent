@@ -376,6 +376,8 @@ async fn built_in_templates_only_apply_roles_and_leave_task_assignment_disabled(
             ("system/product-lifecycle", 6),
             ("system/research-analysis", 3),
             ("system/content-creation", 3),
+            ("system/review-handoff", 3),
+            ("system/feedback-decision", 3),
         ] {
             check_template(locale, template, agent_count).await;
         }

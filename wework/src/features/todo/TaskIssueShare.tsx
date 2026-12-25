@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import { useCallback, useImperativeHandle, useRef, useState, type Ref } from 'react'
+import { useCallback, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
 import { usePanelData, type TaskIssueShareDraft } from '@wegent/collaboration/platform'
 import type { SharedIssueTarget } from '@/api/personalIssues'
 import { Link2, Share2 } from 'lucide-react'
@@ -27,6 +27,8 @@ import { useCloudIssueApis } from './useCloudIssueApis'
 import type { RuntimeTranscriptResponse } from '@/types/api'
 import { projectRuntimePaneTranscript } from '@wegent/chat-core/runtime-transcript-page'
 
+import { trackBusinessEvent } from '@/telemetry/businessEvents'
+import { observePersonalIssues } from './collaborationTelemetry'
 import { taskShareProjectPreference } from './taskShareProjectPreference'
 
 export type { TaskIssueShareDraft } from '@wegent/collaboration/platform'
@@ -141,6 +143,11 @@ export function TaskIssueShare({
   const [linksOpen, setLinksOpen] = useState(false)
   const linksTrigger = useRef<HTMLButtonElement>(null)
   const personal = apis?.personal
+  const sharing = Boolean(draft)
+  const shareApi = useMemo(
+    () => (sharing && personal ? observePersonalIssues(personal) : null),
+    [sharing, personal]
+  )
   const loadLinks = useCallback(
     () =>
       personal?.sharedFrom({ device_id: address.deviceId, task_id: address.taskId }) ??
@@ -201,6 +208,14 @@ export function TaskIssueShare({
     const last = excerpts.slice(-1)
     setDraft({
       requestId,
+      onAttachmentReadFailure: () =>
+        queueMicrotask(() =>
+          trackBusinessEvent('collaboration_action', {
+            action: 'task_share_read_attachments',
+            stage: 'failed',
+            source: 'cloud',
+          })
+        ),
       source: { device_id: address.deviceId, task_id: address.taskId, title: sourceTitle },
       title: sourceTitle,
       conversationFiles: taskIssueConversationFiles(
@@ -213,6 +228,12 @@ export function TaskIssueShare({
       history,
       selectedExcerpt,
     })
+    queueMicrotask(() =>
+      trackBusinessEvent('collaboration_view_opened', {
+        view: apis ? 'task_share' : 'task_share_login',
+        source: 'cloud',
+      })
+    )
     void history?.first().then(
       first =>
         setDraft(current =>
@@ -334,10 +355,10 @@ export function TaskIssueShare({
           onConnected={() => undefined}
         />
       )}
-      {draft && apis && cloud.user && (
+      {draft && apis && shareApi && cloud.user && (
         <IndependentIssueDialog
           key={`${cloud.apiBaseUrl ?? ''}:${cloud.user.id}`}
-          api={apis.personal}
+          api={shareApi}
           collaborationApi={apis.collaboration}
           userId={Number(cloud.user.id)}
           issueId={null}

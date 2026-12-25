@@ -4,9 +4,20 @@ sidebar_position: 36
 
 # Collaboration templates
 
-Wework exposes discovery under Collaboration → Templates. Wegent exposes the same
+Wework exposes discovery under Collaboration → Projects → Templates. Wegent exposes the same
 discovery UI in its capability marketplace. Both use
 `packages/collaboration/src/templates` and the same Backend data.
+
+## Try a handoff with one real issue
+
+In **Collaboration → Projects → Templates**, choose a workflow. Both templates leave automatic assignment of new issues off by default. After applying one, create an issue in the project and select the coordinator to start manually. Existing rules and device permissions still apply.
+
+| Template | Include in the first issue | Deliver to the recipient |
+| --- | --- | --- |
+| Change review and verification | An authorized PR or MR, revision, business goal and acceptance criteria | Findings ranked by impact, verification evidence and open questions |
+| Customer feedback triage | Redacted reports, source references, scope and decision to make | Deduplicated issues, a recommendation and a success measure |
+
+For example, an operations team can submit reports of login problems. The analyst groups the reports, the reviewer checks the evidence and the business owner decides whether to prioritize a fix. If access is missing, supply the missing material on the same issue. Capture a reference to the owner's explicit acceptance or request for changes in the existing work channel. An automated result, a merged PR or reassignment alone cannot establish business acceptance.
 
 ## Use a marketplace template
 

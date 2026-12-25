@@ -813,6 +813,8 @@ describe('scoped template store', () => {
       'product-lifecycle',
       'research-analysis',
       'content-creation',
+      'review-handoff',
+      'feedback-decision',
     ])
     await store.load()
     expect(store.getSnapshot().records.every(record => record.source === 'builtin')).toBe(true)

@@ -178,6 +178,8 @@
     "linkedIssues": "关联事项",
     "shareContent": "分享内容",
     "description": "说明",
+    "insertReviewRequest": "插入验收请求",
+    "reviewRequest": "请核对这次交付是否满足业务要求。符合预期请回复「验收通过」，需要调整请指出具体差异和期望结果。",
     "descriptionPlaceholder": "补充背景、要求或预期结果",
     "selectionCount": "已选 {{files}} 个文件 · {{excerpts}} 段会话",
     "selectParticipants": "全选 {{count}} 位搜索结果",

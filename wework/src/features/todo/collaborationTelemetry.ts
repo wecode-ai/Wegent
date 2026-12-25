@@ -97,7 +97,17 @@ export function observePersonalIssues(api: PersonalIssuesApi): PersonalIssuesApi
     ...api,
     create: observeAction('issue_create', api.create),
     createInProject: observeAction('issue_create', api.createInProject),
-    createShared: observeAction('issue_share', api.createShared),
+    createShared(...args) {
+      const [, source, issue, , projectId] = args
+      const action = !source
+        ? 'issue_share'
+        : projectId
+          ? 'task_share_project'
+          : issue.participants.length || issue.resource_participants?.length
+            ? 'task_share_invited'
+            : 'task_share_private'
+      return observeAction(action, api.createShared)(...args)
+    },
     addCollaborator: observeAction('collaborator_add', api.addCollaborator),
     comment: observeAction('issue_comment', api.comment),
   }
