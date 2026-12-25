@@ -294,6 +294,8 @@ Click a file in the **Files** sidebar to open it in the current preview. To open
 
 After an assistant or another app changes a file, click **Refresh preview** in the toolbar above the preview to reread the current file while keeping its source or preview mode.
 
+On desktop, use **Previous**, **Next** and **Last** below large text or source files to read the entire file. Large files are read-only. Markdown renders one page at a time. HTML loads in a sandbox and supports paging in source mode. Drag the playback position to seek in media supported by Chromium and the operating system.
+
 Excel workbooks (`.xlsx`, `.xlsm`) store the last calculated result of each formula and chart. When a script changes input cells without recalculating, those saved results are out of date. The preview recalculates common formulas (arithmetic, comparisons, cell and cross-sheet references, `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `ABS`, `ROUND` and `IF`) and the chart series that use them, and says so above the sheet. Formulas it cannot recalculate keep the saved result, and the preview shows how many may be out of date. The preview never changes the file; to update the file itself, open it in Excel or WPS, press Ctrl+Alt+Shift+F9 and save.
 
 | Action                         | Result and conditions                                                                                 |

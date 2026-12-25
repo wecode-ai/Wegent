@@ -2567,6 +2567,7 @@ export function createHybridWorkbenchServices(
     },
     getLocalRuntimeSidebarIdentity,
     executorClient: createExecutorClientFromApis({
+      isLocalDevice: isLocalDeviceId,
       transportKind: 'backend-relay',
       deviceApi: hybridDeviceApi,
       runtimeWorkApi: hybridRuntimeWorkApi,

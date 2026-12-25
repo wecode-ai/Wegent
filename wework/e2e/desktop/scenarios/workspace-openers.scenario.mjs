@@ -359,6 +359,27 @@ export function createDesktopScenario(options) {
         timeoutMs: options.uiTimeoutMs,
       })
 
+      // Reuse the selected source tab and cross the executor's prefix boundary.
+      await writeFile(htmlPath, '<!--' + 'x'.repeat(256 * 1024) + '-->\n<h1>Streamed tail</h1>')
+      await control.command('clickWhenEnabled', refresh, { timeoutMs: options.uiTimeoutMs })
+      await control.command('clickWhenEnabled', '[data-testid="workspace-preview-next"]', {
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+      await control.command('waitFor', '[data-line]', {
+        target: '[data-testid="workspace-file-preview-code-view"]',
+        visible: true,
+        text: 'Streamed tail',
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="workspace-file-markdown-mode-button"]'
+      )
+      await control.command('waitFor', htmlFrame + '[src^="wework-preview://"]', {
+        visible: true,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+
       const editingPath = join(workspacePath, EDITING_FILE_NAME)
       await writeFile(editingPath, EDITING_FILE_CONTENT)
       await control.command('clickWhenEnabled', '[data-testid="workspace-file-refresh-button"]', {
