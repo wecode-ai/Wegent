@@ -12,12 +12,18 @@ In the desktop sidebar, the plugin entry is fixed as the third primary action: N
 
 - The header shows marketplaces, installed plugins, and search.
 - The top-right refresh button reloads the current marketplace.
-- The create entry opens a Codex plugin creator-style page.
-- The management entry opens the installed plugin, skill, and app enablement and uninstall view.
+- The Create menu includes options to create a plugin and add an MCP server.
+- The management view covers installed plugins, skills, apps, and custom MCP servers on this device.
 
 Plugin marketplaces are not split into local and cloud modes. Wework shows the OpenAI official marketplace returned by Codex app-server by default and lets users add multiple named marketplaces. Custom marketplaces can come from GitHub repositories, remote addresses, or local `marketplace.json` files/directories. When no marketplace is available, Wework shows a welcome page that guides the user to add a custom marketplace or open management.
 
 Codex plugin runtime configuration is available under Settings → Integrations → Plugins and currently exposes the remote Apps / Connectors switch. Settings no longer includes a standalone worktree management page or an action panel that migrates Claude and Codex skill directories into shared symlinks. Worktree lifecycle is managed by conversation flows, while skill and plugin content is managed through the plugin pages and Codex app-server.
+
+### Custom MCP servers
+
+The Create menu and the MCP tab in plugin management share the [custom MCP editor](../plugins-and-skills.md#custom-mcp). Servers live in the local Codex user configuration, independently of plugin installation and cloud sync. The executor extracts list summaries or a single server's details from the user layer of `config/read`, excluding host-managed servers. It checks whether a name is taken before creation.
+
+For writes, the executor builds one TOML key path from the server name and submits the change through `config/batchWrite` with `expectedVersion` and `reloadUserConfig: true`. A version conflict requires reloading the configuration to avoid overwriting concurrent edits.
 
 ### Boundary between Codex plugins and Wework plugins
 
