@@ -146,6 +146,7 @@ yaml-rust2 = { workspace = true }
 zip = { workspace = true, features = ["deflate"] }
 
 [dev-dependencies]
+wegent-channel-streaming = { workspace = true, features = ["test-support"] }
 wegent-connector-apps = { workspace = true, features = ["test-support"] }
 wegent-plugin-runtime = { workspace = true, features = ["test-support"] }
 wegent-runtime-observations = { workspace = true, features = ["test-support"] }
