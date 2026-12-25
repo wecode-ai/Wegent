@@ -23,7 +23,8 @@ export function hasBrowserAnnotationScope(
   return Boolean(
     contextScope &&
     contextScope.browserTabId === scope.browserTabId &&
-    contextScope.pageSessionId === scope.pageSessionId
+    contextScope.pageSessionId === scope.pageSessionId &&
+    contextScope.url.split('#', 1)[0] === scope.url.split('#', 1)[0]
   )
 }
 
@@ -91,11 +92,16 @@ function browserCommentToContext(
   title: string | null
 ): CodeCommentContext {
   const target = targetFromComment(annotation)
-  const adjustments = annotation.designChanges.map(change => ({
-    property: change.property as NonNullable<CodeCommentContext['adjustments']>[number]['property'],
-    before: change.previousValue,
-    after: change.value,
-  }))
+  const adjustments: NonNullable<CodeCommentContext['adjustments']> = annotation.designChanges.map(
+    change => ({
+      property: change.property as NonNullable<
+        CodeCommentContext['adjustments']
+      >[number]['property'],
+      before: change.previousValue,
+      after: change.value,
+    })
+  )
+  if (annotation.textChange) adjustments.unshift({ property: 'text', ...annotation.textChange })
   return {
     id: annotation.id,
     source: 'browser_annotation',
@@ -109,7 +115,6 @@ function browserCommentToContext(
         url: scope.url,
         anchor: annotation.anchor,
         target,
-        screenshotDataUrl: annotation.screenshotDataUrl,
         designChanges: annotation.designChanges,
         textChange: annotation.textChange,
       },
@@ -124,7 +129,6 @@ function browserCommentToContext(
       number: annotation.number,
       target,
       anchor: annotation.anchor,
-      screenshotDataUrl: annotation.screenshotDataUrl,
     },
     adjustments: adjustments.length > 0 ? adjustments : undefined,
   }
@@ -144,6 +148,7 @@ function targetFromComment(annotation: BrowserAnnotationComment): BrowserAnnotat
   return {
     tagName: anchor.kind,
     text: anchor.kind === 'text' ? anchor.selectedText : '',
+    isSimpleText: anchor.kind === 'text',
     rect: anchor.rect,
   }
 }

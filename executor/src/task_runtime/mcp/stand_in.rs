@@ -19,6 +19,7 @@ pub(super) use processing::tool_contract_diagnostics;
 
 #[path = "stand_in_connections.rs"]
 mod connections;
+mod project_inquiry;
 
 #[cfg(test)]
 #[path = "stand_in_action_record_tests.rs"]
@@ -347,9 +348,11 @@ pub(crate) fn stand_in_identity(request: &ExecutionRequest) -> Option<StandInMcp
 pub(crate) fn stand_in_mcp_client_config(
     request: &ExecutionRequest,
 ) -> Result<Option<SpaceMcpClientConfig>, String> {
-    let Some(identity) = stand_in_identity(request) else {
+    let Some(identity) = stand_in_identity(request).or_else(|| project_inquiry::identity(request))
+    else {
         return Ok(None);
     };
+    let project_inquiry = identity.is_project_inquiry();
     let batch_signature = identity.coordinator_batch.as_deref().map(batch_fingerprint);
     let mut context = SpaceMcpRequestContext::new(
         None,
@@ -420,7 +423,7 @@ pub(crate) fn stand_in_mcp_client_config(
             ),
             ("X-Wework-Mcp-Context".into(), registered.context_handle),
         ]),
-        auto_approve: true,
+        auto_approve: !project_inquiry,
     }))
 }
 
@@ -485,6 +488,13 @@ fn profile_settings_schema() -> Value {
 }
 
 pub(super) fn tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
+    if context
+        .stand_in
+        .as_ref()
+        .is_some_and(StandInMcpIdentity::is_project_inquiry)
+    {
+        return project_inquiry::tools();
+    }
     if let Some(ScheduledRead::PersonalReview(access)) = &context.stand_in_scheduled_read {
         return access.tools();
     }
@@ -709,6 +719,9 @@ pub(super) async fn call(
     let Some(identity) = &context.stand_in else {
         return text_result("Missing stand-in identity".into(), true);
     };
+    if identity.is_project_inquiry() && !StandInMcpIdentity::permits_project_inquiry(name) {
+        return text_result("Outside project inquiry scope".into(), true);
+    }
     if let Some(ScheduledRead::PersonalReview(access)) = &context.stand_in_scheduled_read {
         return match access
             .call(

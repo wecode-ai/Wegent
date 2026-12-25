@@ -261,19 +261,33 @@ describe("createSharedWorkspaceHttpApi", () => {
       updated_at: "2026-09-14T00:00:00Z",
     };
     get.mockResolvedValueOnce({ items: [group] });
-    post.mockResolvedValue(group);
+    const templateSource = { name: '交付模板', version: '1.0.0' }
+    const agent = { kind: 'agent', id: 'a_b-1', responsibility: '核对发布清单' } as const
+    post.mockResolvedValueOnce(group).mockResolvedValueOnce({
+      ...group,
+      members: [...group.members, agent],
+      template_source: {
+        ...templateSource,
+        responsibilities: { [agent.id]: agent.responsibility },
+      },
+    })
     const api = createSharedWorkspaceHttpApi(transport);
 
     await expect(
       api.projects.listCollaborationGroups?.("project/1"),
     ).resolves.toMatchObject([{ owner_type: "workspace" }]);
     await api.projects.addCollaborationGroup?.("project/1", "group/1");
-    await api.projects.createCollaborationGroup?.("project/1", {
+    const created = await api.projects.createCollaborationGroup?.("project/1", {
       name: "项目协作组",
       leader: { kind: "human", id: "8" },
-      members: [{ kind: "human", id: "8" }],
+      members: [{ kind: "human", id: "8" }, agent],
       coordinationMode: "manager",
-    });
+      templateSource,
+    })
+    expect(created?.template_source).toEqual({
+      ...templateSource,
+      responsibilities: { 'a_b-1': agent.responsibility },
+    })
     await api.projects.removeCollaborationGroup?.("project/1", "group/1");
 
     expect(post).toHaveBeenNthCalledWith(
@@ -285,6 +299,7 @@ describe("createSharedWorkspaceHttpApi", () => {
       "/v1/cloud-projects/project%2F1/collaboration-groups",
       expect.objectContaining({
         coordination_mode: "manager",
+        template_source: templateSource,
       }),
     );
     expect(remove).toHaveBeenCalledWith(

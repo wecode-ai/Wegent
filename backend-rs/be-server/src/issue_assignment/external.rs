@@ -397,7 +397,7 @@ async fn assign_locked(
         Ok(issue) => issue,
         Err(error) => return Ok(Err(error)),
     };
-    let current = selected_issue_response_on(
+    let mut current = selected_issue_response_on(
         &mut &mut *tx,
         &project,
         role,
@@ -485,6 +485,17 @@ async fn assign_locked(
         Ok(recipient) => recipient,
         Err(error) => return Ok(Err(error)),
     };
+    // Start a newly admitted manager on the provider and its local index together.
+    // A replay, explicit status edit or closed Issue cannot reopen work.
+    let start_group = matches!(&recipient, Recipient::Group(pair)
+        if pair.1.admission.is_some() && assignments::has_status(&pair.0, "in_progress"))
+        && !input.preserve_status
+        && edit.is_none_or(|body| body.get("status").is_none())
+        && matches!(current.status.as_str(), "inbox" | "pending");
+    if start_group {
+        current.status = "in_progress".into();
+        node.status = current.status.clone();
+    }
     let (kind, id, name) = recipient.details();
     let write = if let Some(body) = edit {
         write_combined(
@@ -516,6 +527,16 @@ async fn assign_locked(
         Ok(issue) => issue,
         Err(error) => return Ok(Err(error)),
     };
+    if start_group {
+        let labels = issue.labels();
+        if !labels.contains(&format!("wegent:assignee:group:{id}"))
+            || !labels.iter().any(|l| l == "wegent:status:in_progress")
+        {
+            return Ok(Err(invalid(
+                "Issue provider did not confirm group assignment",
+            )));
+        }
+    }
     let cancelled = if edit.is_some() {
         Some(archive::cancel_reassigned(tx, state, item_id).await?)
     } else {

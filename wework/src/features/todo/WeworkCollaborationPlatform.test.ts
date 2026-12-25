@@ -1,3 +1,7 @@
+import { subscribeBusinessEvents } from '@/telemetry/businessEvents'
+import { telemetryFeatureForLocation } from '@/telemetry/routes'
+import { createCollaborationVisit, observeWorkspace } from './collaborationTelemetry'
+import { initialLocation } from './weworkCollaborationRuntime'
 import { RunnerSelectionHost } from '@wegent/collaboration'
 import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
@@ -6,6 +10,7 @@ import { ApiError } from '@/api/http'
 import { createLocalProjectChatAgentApi } from '@/api/local/localDelivery'
 import { createLocalDeliveryApi, projectRecords } from './WeworkCollaborationPlatform.testFixtures'
 import { createPersonalHomeTaskDraftStore } from './personalHomeTaskDrafts'
+import { createWorkingMethodsRefresh } from './workingMethodsRefresh'
 import { createWeworkProjectSession, type ProjectSessionInput } from './weworkProjectSession'
 import {
   CloudConnectionContext,
@@ -483,6 +488,59 @@ function createHomeDraft() {
 }
 
 describe('Wework collaboration workspace API', () => {
+  it('counts only visible Issue visits across deep-link hydration and keeps resource IDs local', () => {
+    expect(telemetryFeatureForLocation('/todo', '')).toBe('collaboration')
+    expect(
+      telemetryFeatureForLocation('/todo', '?projectId=' + DEFAULT_WORK_ITEM_PROJECT_ID)
+    ).not.toBe('collaboration')
+    const events: unknown[] = []
+    const unsubscribe = subscribeBusinessEvents(event => events.push(event))
+    try {
+      const visit = createCollaborationVisit()
+      const issue = { ...initialLocation, projectId: 'private', issueId: 'first' }
+      visit(issue, { workspaceActive: false })
+      expect(events).toEqual([])
+      visit(issue, {})
+      visit({ ...issue, workspaceId: 'resolved' }, {})
+      visit({ ...issue, issueId: 'second' }, {})
+      expect(events).toEqual(
+        Array(2).fill({
+          name: 'collaboration_view_opened',
+          properties: { source: 'local', view: 'issue' },
+        })
+      )
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('keeps the rejected comment promise and reports no comment text or error details', async () => {
+    const events: unknown[] = []
+    const unsubscribe = subscribeBusinessEvents(event => events.push(event))
+    try {
+      const failure = new Error('private failure')
+      const pending = Promise.reject(failure)
+      const api = observeWorkspace(
+        {
+          projects: {},
+          comments: { create: () => pending },
+        } as unknown as SharedWorkspaceApi,
+        'cloud'
+      )
+      const result = api.comments.create('private-id', 'private text')
+      expect(result).toBe(pending)
+      await expect(result).rejects.toBe(failure)
+      expect(events).toEqual(
+        ['requested', 'failed'].map(stage => ({
+          name: 'collaboration_action',
+          properties: { source: 'cloud', action: 'issue_comment', stage },
+        }))
+      )
+    } finally {
+      unsubscribe()
+    }
+  })
+
   it('opens the linked group execution with Issue scope when its device alias is unavailable', async () => {
     const project = { id: 'project', project_store: 'backend' } as ProjectSessionInput['project']
     const address = { deviceId: 'runtime-alias', taskId: 'group-member-task' }
@@ -1739,6 +1797,26 @@ describe('Wework collaboration workspace API', () => {
       screen.getByTestId(`collaboration-app-refresh-probe-${projectB.projectId}`)
     ).toHaveAttribute('data-refresh-key', '2')
   })
+
+  it.each(['failed', 'cancelled'] as const)(
+    'refreshes saved responsibilities once when a review ends as %s after a write',
+    outcome => {
+      const store = new RuntimeTaskLifecycleStore('review-' + outcome)
+      const review = createWorkingMethodsRefresh(store)
+      const address = { deviceId: 'local', taskId: 'review' }
+      const snapshots: string[] = []
+      let saved = 'original'
+      const stop = review.subscribeWorkingMethods(() => snapshots.push(saved))
+      review.onReviewAddress(address)
+      store.turnStarted(address, 'turn-1')
+      saved = 'updated'
+      expect(snapshots).toEqual([])
+      store.turnSettled(address, 'turn-1', outcome)
+      store.executorSettled(address)
+      stop()
+      expect(snapshots).toEqual(['updated'])
+    }
+  )
 
   it('does not refresh a local board for unrelated tasks or unchanged execution status', async () => {
     vi.useFakeTimers()

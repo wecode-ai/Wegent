@@ -28,8 +28,9 @@
 use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use chrono::NaiveDateTime;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 use crate::ProjectState;
 use crate::board_snapshot::repository::BoardSnapshotRepository;
@@ -47,6 +48,13 @@ SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, kinds.name AS kinds
 FROM kinds INNER JOIN resource_members ON resource_members.resource_id = kinds.id AND resource_members.resource_type = 'CollaborationGroup' \n\
 WHERE kinds.kind = 'CollaborationGroup' AND kinds.is_active IS true AND resource_members.entity_type = 'project' AND resource_members.entity_id = ? AND resource_members.status = 'approved' ORDER BY kinds.name, kinds.id";
 
+#[derive(Debug, Deserialize, Serialize)]
+struct TemplateSource {
+    name: String,
+    version: String,
+    responsibilities: BTreeMap<String, String>,
+}
+
 /// One `CollaborationGroupResponse` item rendered in the source field order.
 /// `SnowflakeId` fields serialize as strings; `created_by_user_id` stays
 /// numeric and the timestamps render as pydantic naive datetimes.
@@ -54,6 +62,8 @@ WHERE kinds.kind = 'CollaborationGroup' AND kinds.is_active IS true AND resource
 pub(super) struct CollaborationGroupItem {
     pub(super) binding_required: bool,
     pub(super) personal_team_managed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    template_source: Option<TemplateSource>,
     pub(super) id: String,
     pub(super) workspace_id: String,
     pub(super) owner_type: String,
@@ -240,22 +250,31 @@ pub async fn workspace_groups(
 pub async fn project_group_candidates(
     mysql: &impl Mysql,
     project_id: i64,
-    workspace_id: i64,
+    _workspace_id: i64,
 ) -> Result<Vec<CollaborationGroupCandidate>, FastApiError> {
     let project_key = project_id.to_string();
     let rows = collaboration_group_rows(mysql, &project_key)
         .await
         .map_err(internal_error)?;
-    rows.iter()
+    rows.into_iter()
         .map(|row| {
-            let item = group_response(row, workspace_id, &project_key)?;
+            group_owner(&row, &project_key)?;
+            let payload = group_payload(&row);
             Ok(CollaborationGroupCandidate {
-                id: item.id,
-                name: item.name,
-                capability: item.description,
+                id: row.id.to_string(),
+                name: row.name,
+                capability: text(payload["spec"].get("description")),
             })
         })
         .collect()
+}
+
+fn group_payload(row: &CollaborationGroupRow) -> Value {
+    row.json
+        .as_ref()
+        .map(|json| json.0.to_value())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}))
 }
 
 fn group_values(
@@ -264,12 +283,7 @@ fn group_values(
     owner_type: &str,
     owner_id: i64,
 ) -> Result<CollaborationGroupItem, FastApiError> {
-    let payload = row
-        .json
-        .as_ref()
-        .map(|json| json.0.to_value())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
+    let payload = group_payload(row);
     let empty = json!({});
     let spec = payload
         .get("spec")
@@ -285,6 +299,10 @@ fn group_values(
     Ok(CollaborationGroupItem {
         binding_required: status_field("state").and_then(Value::as_str) == Some("binding_required"),
         personal_team_managed: payload["metadata"]["personalTeamSource"].is_object(),
+        template_source: payload["metadata"]
+            .get("templateSource")
+            .filter(|_| owner_type == "project")
+            .and_then(|source| TemplateSource::deserialize(source).ok()),
         id: row.id.to_string(),
         workspace_id: workspace_id.to_string(),
         owner_type: owner_type.to_string(),

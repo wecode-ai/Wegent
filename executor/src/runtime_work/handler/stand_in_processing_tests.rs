@@ -1430,6 +1430,153 @@ async fn private_personal_coordinator_routes_an_owned_event_and_denies_other_sco
     );
 }
 
+#[test]
+fn paused_primary_hides_stale_coordinator_failure_from_processing_status() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, mut settings) = fixture(root.path());
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: task_id(7),
+        runtime: "codex".into(),
+        status: "failed".into(),
+        runtime_handle: json!({
+            "origin": {"type": "stand_in_coordinator", "userId": 7},
+            "lastError": "previous failure"
+        }),
+        ..Default::default()
+    });
+
+    let active = handler
+        .stand_in_processing_status(json!({"userId": 7}))
+        .unwrap();
+    assert_eq!(active["error"]["code"], "coordinator_failed");
+
+    settings["primary"]["enabled"] = json!(false);
+    store.save_personal_stand_in(7, "mac", settings).unwrap();
+    let paused = handler
+        .stand_in_processing_status(json!({"userId": 7}))
+        .unwrap();
+    assert!(paused["error"].is_null());
+}
+
+#[test]
+fn processing_status_isolates_invalid_personal_settings_and_preserves_diagnostics() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, _settings) = fixture(root.path());
+    store
+        .enqueue_stand_in_event(7, json!("isolated"), connection_event())
+        .unwrap();
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: task_id(7),
+        runtime: "codex".into(),
+        status: "failed".into(),
+        runtime_handle: json!({
+            "origin": {"type": "stand_in_coordinator", "userId": 7},
+            "lastError": "previous failure"
+        }),
+        ..Default::default()
+    });
+    let connection = rusqlite::Connection::open(handler.task_store_path.as_ref()).unwrap();
+    connection
+        .execute(
+            "UPDATE loop_items SET metadata = ?1 WHERE id = 'personal-stand-in:7'",
+            rusqlite::params![json!({
+                "userId": 7,
+                "executionDeviceId": "mac",
+                "primary": {
+                    "enabled": true,
+                    "teamRef": 123,
+                    "dingtalk": [],
+                    "connections": []
+                },
+                "roles": []
+            })
+            .to_string()],
+        )
+        .unwrap();
+    assert!(store.personal_stand_in(7, &handler.device_id).is_err());
+
+    let status = handler
+        .stand_in_processing_status(json!({"userId": 7}))
+        .unwrap();
+    assert_eq!(status["pendingCount"], 1);
+    assert_eq!(status["taskId"], task_id(7));
+    assert!(status["actions"].is_array());
+    assert!(status["feedbackAttention"].is_object());
+    assert_eq!(status["error"]["code"], "coordinator_failed");
+}
+
+#[tokio::test]
+async fn implicit_primary_is_materialized_and_prepares_coordination_assessment() {
+    let root = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+    handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+    handler.turn_queue_path = Arc::new(root.path().join("turn-queue.json"));
+    handler.command_journal = Arc::new(Mutex::new(Default::default()));
+    handler.turn_scheduler = Arc::new(Mutex::new(RuntimeTurnScheduler::new(
+        RuntimeSettings::default(),
+        VecDeque::new(),
+    )));
+    handler.active_goal_turns = Arc::new(Mutex::new(Default::default()));
+    super::super::tests::native_history_test_support::install_native_model_discovery(
+        &mut handler,
+        root.path(),
+    );
+    fs::write(
+        root.path().join("config_read.json"),
+        json!({"config":{"model":"gpt-test","model_provider":"local-gateway"}}).to_string(),
+    )
+    .unwrap();
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    let settings = store.personal_stand_in(7, "mac").unwrap();
+    assert!(
+        settings["primary"].is_null(),
+        "Fresh personal settings must start with an implicit primary"
+    );
+
+    let mut state = store.stand_in_processing_state(7).unwrap();
+    state["batchId"] = json!("batch-implicit");
+    store.save_stand_in_processing_state(7, &state).unwrap();
+    let action = json!({
+        "id": "assess-implicit",
+        "kind": "assess",
+        "batchId": "batch-implicit",
+        "arguments": {"instructions": "Assess batch"}
+    });
+
+    let prepared = handler
+        .prepare_coordination_assessment(&store, 7, &settings, &action)
+        .await
+        .unwrap();
+    assert_eq!(
+        prepared["executionRequest"]["origin"]["type"],
+        "stand_in_coordinator"
+    );
+    assert_eq!(
+        prepared["executionRequest"]["runtime_permission_profile"],
+        ":read-only"
+    );
+    let materialized = store.personal_stand_in(7, "mac").unwrap();
+    let team_ref = materialized["primary"]["teamRef"].as_str().unwrap();
+    assert!(team_ref.starts_with("stand-in-team-"));
+    assert!(store.personal_execution_team(7, team_ref).is_ok());
+
+    let mut paused = materialized;
+    paused["primary"]["enabled"] = json!(false);
+    let paused = store.save_personal_stand_in(7, "mac", paused).unwrap();
+    let paused_error = handler
+        .execute_coordination_assessment(&store, 7, &paused, &action)
+        .await
+        .unwrap_err();
+    assert_eq!(paused_error.code, "stale_context");
+
+    handler
+        .codex_app_server
+        .request("test/stop", json!({}))
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn enabled_responsibilities_wake_a_quiet_coordinator_without_replaying_after_restart() {
     let root = tempfile::tempdir().unwrap();

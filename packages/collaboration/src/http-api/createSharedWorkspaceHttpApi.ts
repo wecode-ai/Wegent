@@ -180,6 +180,7 @@ function mapCollaborationGroupDto(input: unknown): CollaborationGroup {
   );
   const requiredTags =
     executionRequirements.required_tags ?? executionRequirements.requiredTags;
+  const source = record(row.template_source ?? row.templateSource);
   const leader = record(row.leader);
   const mapStage = (stage: unknown) => {
     const value = record(stage);
@@ -205,6 +206,15 @@ function mapCollaborationGroupDto(input: unknown): CollaborationGroup {
   return {
     id: String(row.id),
     workspace_id: String(row.workspace_id ?? row.workspaceId),
+    ...(typeof source.name === 'string' && typeof source.version === 'string'
+      ? {
+          template_source: {
+            name: source.name,
+            version: source.version,
+            responsibilities: record(source.responsibilities) as Record<string, string>,
+          },
+        }
+      : {}),
     owner_type:
       (row.owner_type ?? row.ownerType) === "project" ? "project" : "workspace",
     owner_id: String(row.owner_id ?? row.ownerId),

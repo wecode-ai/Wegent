@@ -1064,32 +1064,68 @@ impl RuntimeThreadEventRoute {
     }
 }
 
+struct RuntimeWorkResources {
+    device_id: String,
+    codex_app_server: CodexAppServerClient,
+    runtime_settings: RuntimeSettings,
+    store: RuntimeWorkStore,
+    worktrees: WorktreeManager,
+    turn_queue_path: PathBuf,
+    automation_store: AutomationStore,
+    task_store_path: PathBuf,
+    hook_service: HookService,
+}
+
+impl RuntimeWorkResources {
+    fn from_env(device_id: impl Into<String>, codex_binary: impl Into<String>) -> Self {
+        let device_id = normalize_device_id(device_id.into());
+        Self {
+            codex_app_server: CodexAppServerClient::new(codex_binary),
+            runtime_settings: system::read_runtime_settings(),
+            store: RuntimeWorkStore::from_env(),
+            worktrees: WorktreeManager::from_env(&device_id),
+            device_id,
+            turn_queue_path: turns::runtime_turn_queue_path(),
+            automation_store: AutomationStore::new(
+                super::store::runtime_work_dir().join("automations.json"),
+            ),
+            task_store_path: LocalTaskStore::default_path(),
+            hook_service: HookService::new(
+                crate::hooks::registry::HookRegistryStore::from_env(),
+                crate::agents::wework_codex_home(),
+            ),
+        }
+    }
+}
+
 impl RuntimeWorkRpcHandler {
     pub fn new(device_id: impl Into<String>, codex_binary: impl Into<String>) -> Self {
-        Self::with_optional_event_sender(
-            device_id,
-            codex_binary,
+        Self::from_resources(
+            RuntimeWorkResources::from_env(device_id, codex_binary),
             None,
             Arc::new(Mutex::new(None)),
             None,
         )
     }
 
-    fn with_optional_event_sender(
-        device_id: impl Into<String>,
-        codex_binary: impl Into<String>,
+    fn from_resources(
+        resources: RuntimeWorkResources,
         event_tx: Option<broadcast::Sender<Value>>,
         backend_connection: Arc<Mutex<Option<ConnectionConfig>>>,
         backend_device_route: Option<Arc<Mutex<Option<String>>>>,
     ) -> Self {
-        let codex_binary = codex_binary.into();
-        let device_id = normalize_device_id(device_id.into());
+        let RuntimeWorkResources {
+            device_id,
+            codex_app_server,
+            runtime_settings,
+            store,
+            worktrees,
+            turn_queue_path,
+            automation_store,
+            task_store_path,
+            hook_service,
+        } = resources;
         let (archived_delete_tx, archived_delete_rx) = mpsc::unbounded_channel();
-        let codex_app_server = CodexAppServerClient::new(codex_binary);
-        let runtime_settings = system::read_runtime_settings();
-        let store = RuntimeWorkStore::from_env();
-        let worktrees = WorktreeManager::from_env(&device_id);
-        let turn_queue_path = turns::runtime_turn_queue_path();
         let persisted_turns = turns::read_runtime_turn_state(&turn_queue_path);
         let turn_queue_read = persisted_turns.is_ok();
         let mut persisted_turns = persisted_turns.unwrap_or_else(|error| {
@@ -1263,8 +1299,6 @@ impl RuntimeWorkRpcHandler {
             None if queued_goals.contains(task) => Some("recovering"),
             None => None,
         });
-        let automation_store =
-            AutomationStore::new(super::store::runtime_work_dir().join("automations.json"));
         if turn_queue_read {
             automation_rpc::reconcile_interrupted_runs(
                 &automation_store,
@@ -1353,7 +1387,7 @@ impl RuntimeWorkRpcHandler {
             local_binding_reconciliation_gate: Arc::new(AsyncMutex::new(())),
             archived_delete_tx,
             automation_store,
-            task_store_path: Arc::new(LocalTaskStore::default_path()),
+            task_store_path: Arc::new(task_store_path),
             task_list_encoder: Arc::default(),
             issue_store_pool: Arc::default(),
             store,
@@ -1363,10 +1397,7 @@ impl RuntimeWorkRpcHandler {
             )),
             worktree_cleanup_wake: Arc::new(Mutex::new(watch::channel(()).0)),
             opened_workspace_roots: Arc::new(Mutex::new(HashSet::new())),
-            hook_service: HookService::new(
-                crate::hooks::registry::HookRegistryStore::from_env(),
-                crate::agents::wework_codex_home(),
-            ),
+            hook_service,
             backend_connection,
             verified_connection_owner,
             connection_owner_initialization: Arc::new(AsyncMutex::new(())),
@@ -1446,9 +1477,8 @@ impl RuntimeWorkRpcHandler {
     ) -> Self {
         super::connection_host::ensure_channel_resolver_registered();
         let has_backend = backend_connection.is_some();
-        let handler = Self::with_optional_event_sender(
-            device_id,
-            codex_binary,
+        let handler = Self::from_resources(
+            RuntimeWorkResources::from_env(device_id, codex_binary),
             Some(event_tx),
             backend_connection.unwrap_or_else(|| Arc::new(Mutex::new(None))),
             backend_device_route,

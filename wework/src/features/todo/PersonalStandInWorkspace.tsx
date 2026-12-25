@@ -494,7 +494,22 @@ function AccountStandInWorkspace({
         <p role="status" className="text-sm">
           {t(busy ? 'standIn.instance.stopping' : 'standIn.instance.stop_pending')}
         </p>
-        {deviceManagement}
+        <div className="flex flex-wrap items-center gap-2">
+          {target && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 md:min-h-8"
+              data-testid="stand-in-instance-retry-stop"
+              disabled={busy || configuredDeviceOffline}
+              onClick={() => void instance.stop(target, binding.version)}
+            >
+              {t('standIn.instance.retry_stop')}
+            </Button>
+          )}
+          {deviceManagement}
+        </div>
       </section>
     ) : undefined
   return (

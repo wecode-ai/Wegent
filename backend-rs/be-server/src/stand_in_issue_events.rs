@@ -232,7 +232,15 @@ async fn poll_on(
 #[brz_http_server::post("/api/v1/stand-in-issue-events")]
 async fn poll_stand_in_issue_events(
     #[inject(state)] state: &AppState,
-    #[auth] user: crate::auth::SessionUser,
+    #[auth] user: crate::auth::ReadOnlyRuntimeAccount,
+    body: EventPoll,
+) -> Result<Value, FastApiError> {
+    poll_for_account(state, user.id, body).await
+}
+
+async fn poll_for_account(
+    state: &AppState,
+    user_id: i32,
     body: EventPoll,
 ) -> Result<Value, FastApiError> {
     if body.after.is_some_and(|after| after < 0) {
@@ -248,14 +256,14 @@ async fn poll_stand_in_issue_events(
     let result = if body.comments.is_empty() {
         // The legacy path has exactly one indexed inbox read. Empty comment
         // requests likewise need no transaction or extra queries.
-        poll_on(&mut &state.mysql, user.id, &body).await
+        poll_on(&mut &state.mysql, user_id, &body).await
     } else {
         state
             .mysql
             .with_transaction_options(
                 MysqlTransactionOptions::default()
                     .with_isolation_level(MysqlIsolationLevel::RepeatableRead),
-                async |mut tx| poll_on(&mut tx, user.id, &body).await,
+                async |mut tx| poll_on(&mut tx, user_id, &body).await,
             )
             .await
     };
@@ -273,7 +281,7 @@ pub(crate) async fn test_poll(
     user: crate::auth::SessionUser,
     body: Value,
 ) -> Result<Value, FastApiError> {
-    poll_stand_in_issue_events(state, user, serde_json::from_value(body).unwrap()).await
+    poll_for_account(state, user.id, serde_json::from_value(body).unwrap()).await
 }
 
 #[cfg(test)]

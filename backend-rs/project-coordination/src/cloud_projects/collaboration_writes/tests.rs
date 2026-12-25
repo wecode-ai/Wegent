@@ -11,11 +11,13 @@ fn definition() -> Value {
 }
 
 fn create(input: Value) -> Document {
-    Input::parse(input, false)
+    let mut document = Input::parse(input, false)
         .unwrap()
         .0
         .merge(None, &Value::Null, 0)
-        .unwrap()
+        .unwrap();
+    document.capture_template_source();
+    document
 }
 
 #[test]
@@ -34,11 +36,7 @@ fn roster_checks_compare_identity_independently_of_display_fields() {
     );
 }
 
-#[test]
-fn managed_patch_preserves_binding_and_blocks_roster_mutations() {
-    let mut payload = create(definition()).payload;
-    payload["metadata"]["personalTeamSource"] = json!({"revision":3});
-    payload["status"]["state"] = json!("binding_required");
+fn response(payload: &Value) -> CollaborationGroupItem {
     let row = CollaborationGroupRow {
         id: 9,
         user_id: 11,
@@ -48,7 +46,69 @@ fn managed_patch_preserves_binding_and_blocks_roster_mutations() {
         created_at: chrono::DateTime::UNIX_EPOCH.naive_utc(),
         updated_at: chrono::DateTime::UNIX_EPOCH.naive_utc(),
     };
-    let current = group_response(&row, 7, "12").unwrap();
+    group_response(&row, 7, "12").unwrap()
+}
+
+#[test]
+fn template_snapshot_preserves_initial_agent_responsibilities_across_edits() {
+    let payload = create(json!({
+        "name":"contributors", "template_source":{"name":"Research","version":"v2.0-beta"},
+        "leader":{"kind":"agent","id":1,"responsibility":"Review"},
+        "members":[
+            {"kind":"agent","id":"1","responsibility":"Duplicate entry"},
+            {"kind":"human","id":"2","responsibility":"Approve"},
+            {"kind":"agent","id":"3","responsibility":"Compare"}
+        ]
+    }))
+    .payload;
+    let expected = json!({"name":"Research","version":"v2.0-beta",
+        "responsibilities":{"1":"Review","3":"Compare"}});
+    assert_eq!(payload["metadata"]["templateSource"], expected);
+    let current = response(&payload);
+    let (patch, version) = Input::parse(
+        json!({
+            "version":1, "leader":{"kind":"agent","id":"1","responsibility":"Publish"}
+        }),
+        true,
+    )
+    .unwrap();
+    let changed = patch.merge(Some(&current), &payload, version).unwrap();
+    let item = json!(response(&changed.payload));
+    assert_eq!(item["leader"]["responsibility"], "Publish");
+    assert_eq!(item["template_source"], expected);
+}
+
+#[test]
+fn template_source_is_optional_and_only_accepts_an_identity_on_creation() {
+    assert!(
+        json!(response(&create(definition()).payload))
+            .get("template_source")
+            .is_none()
+    );
+    for source in [
+        json!({"name":"  ","version":"v1"}),
+        json!({"name":"x".repeat(201),"version":"v1"}),
+        json!({"name":"Example","version":"not a version"}),
+        json!({"name":"Example","version":"v1","responsibilities":{"1":"Forged"}}),
+    ] {
+        let mut input = definition();
+        input["template_source"] = source;
+        assert_eq!(
+            Input::parse(input, false).unwrap_err().status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    let edit =
+        json!({"version":1, "name":"edited","template_source":{"name":"Other","version":"v1"}});
+    assert!(Input::parse(edit, true).is_err());
+}
+
+#[test]
+fn managed_patch_preserves_binding_and_blocks_roster_mutations() {
+    let mut payload = create(definition()).payload;
+    payload["metadata"]["personalTeamSource"] = json!({"revision":3});
+    payload["status"]["state"] = json!("binding_required");
+    let current = response(&payload);
     let (update, version) =
         Input::parse(json!({"version":1,"description":"revised"}), true).unwrap();
     let result = update.merge(Some(&current), &payload, version).unwrap();

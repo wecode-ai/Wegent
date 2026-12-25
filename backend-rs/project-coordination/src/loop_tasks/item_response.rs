@@ -340,6 +340,66 @@ async fn response_values_with_execution(
     .await
 }
 
+pub(super) async fn coordination_view(
+    mysql: &impl brz_mysql::Mysql,
+    project_id: &str,
+    item_id: &str,
+    dispatch: &str,
+    viewer: i32,
+    execute: bool,
+    active_only: bool,
+) -> Result<Option<Value>, HttpError> {
+    let id = crate::project_group_access::coordination_key(
+        "issue_coordination",
+        &[project_id, item_id, dispatch],
+    );
+    #[derive(Debug, brz_mysql::FromMysqlRow)]
+    struct CoordinationRootRow {
+        #[mysql(rename = "project_chat_messages_status")]
+        status: String,
+        #[mysql(rename = "project_chat_messages_metadata")]
+        metadata: brz_mysql::Json<Value>,
+    }
+    let root: Option<CoordinationRootRow> = mysql
+        .fetch_optional(
+            crate::loop_tasks::loop_repository::coordination_statement(&id),
+            (),
+        )
+        .await
+        .map_err(HttpError::internal)?;
+    let view = if let Some(CoordinationRootRow {
+        status,
+        metadata: root,
+    }) = root
+    {
+        if active_only && status != "active" {
+            return Ok(None);
+        }
+        let group = &root.0["group"];
+        let (waiting, assignments) = match root.0["last_batch"].as_str() {
+            Some(batch) => {
+                crate::loop_item_executions::assignment_progress(mysql, project_id, item_id, batch)
+                    .await
+                    .map_err(HttpError::internal)?
+            }
+            None => (false, Vec::new()),
+        };
+        let can_coordinate = execute
+            && !waiting
+            && status == "active"
+            && group["leader"]["kind"] == "human"
+            && crate::project_authority::integer(&group["leader"]["id"]) == Some(i64::from(viewer));
+        Some(json!({
+            "dispatchId":dispatch, "roundId":root.0["round"].as_i64().unwrap_or(1).to_string(),
+            "leader":group["leader"], "members":group["members"], "stages":group["stages"],
+            "canCoordinate":can_coordinate, "waitingForMembers":waiting, "assignments":assignments
+        }))
+    } else {
+        None
+    };
+    Ok(view)
+}
+
 /// [`response_values_with_execution`] with an optional shared
 /// `read_context.users` map. When present, assignee and creator names come
 /// from the batch read instead of a per-id `db.get(User, ...)`.
@@ -588,56 +648,16 @@ async fn response_values_in_context(
                 .and_then(|group| super::super::project_authority::integer(&group["id"])),
         ) {
         let dispatch = format!("collaboration-group:{group_id}:{key}");
-        let id = crate::project_group_access::coordination_key(
-            "issue_coordination",
-            &[&item.cloud_project_id, &item.id, &dispatch],
-        );
-        #[derive(Debug, brz_mysql::FromMysqlRow)]
-        struct CoordinationRootRow {
-            #[mysql(rename = "project_chat_messages_status")]
-            status: String,
-            #[mysql(rename = "project_chat_messages_metadata")]
-            metadata: brz_mysql::Json<Value>,
-        }
-        let root: Option<CoordinationRootRow> = state
-            .mysql
-            .fetch_optional(
-                crate::loop_tasks::loop_repository::coordination_statement(&id),
-                (),
-            )
-            .await
-            .map_err(HttpError::internal)?;
-        if let Some(CoordinationRootRow {
-            status,
-            metadata: root,
-        }) = root
-        {
-            let group = &root.0["group"];
-            let (waiting, assignments) = match root.0["last_batch"].as_str() {
-                Some(batch) => crate::loop_item_executions::assignment_progress(
-                    state.mysql,
-                    &item.cloud_project_id,
-                    &item.id,
-                    batch,
-                )
-                .await
-                .map_err(HttpError::internal)?,
-                None => (false, Vec::new()),
-            };
-            let can_coordinate = permissions.execute
-                && !waiting
-                && status == "active"
-                && group["leader"]["kind"] == "human"
-                && crate::project_authority::integer(&group["leader"]["id"])
-                    == Some(i64::from(current_user.id));
-            Some(json!({
-                "dispatchId":dispatch, "roundId":root.0["round"].as_i64().unwrap_or(1).to_string(),
-                "leader":group["leader"], "members":group["members"], "stages":group["stages"],
-                "canCoordinate":can_coordinate, "waitingForMembers":waiting, "assignments":assignments
-            }))
-        } else {
-            None
-        }
+        coordination_view(
+            state.mysql,
+            &item.cloud_project_id,
+            &item.id,
+            &dispatch,
+            current_user.id,
+            permissions.execute,
+            false,
+        )
+        .await?
     } else {
         None
     };

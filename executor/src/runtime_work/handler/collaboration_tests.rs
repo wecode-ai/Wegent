@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::{extract::State, http::StatusCode, routing::post, Json, Router};
 
+#[path = "collaboration_recovery_tests.rs"]
+mod recovery_tests;
+
 #[test]
 fn native_member_does_not_complete_before_its_first_turn_starts() {
     use crate::runtime_work::lifecycle::begin_native_request;

@@ -4,10 +4,21 @@ import { modelRequestTexts } from './model-tool-output.mjs'
 import {
   assistantMessage,
   mcpToolRequestEvents,
+  requestAdvertisesProgrammaticExec,
   requestContainsToolOutput,
   selectedToolCall,
   selectTool,
+  selectToolSearch,
+  toolSearchResponseEvents,
 } from './response-protocol.mjs'
+
+const SCOPED_CONTROL_TOOLS = [
+  'cancel_connection_event_subscription',
+  'list_connection_event_providers',
+  'list_connection_event_resources',
+  'list_connection_event_subscriptions',
+  'subscribe_connection_events',
+]
 
 export const WORKFLOW_CONFLICT_TOPIC = 'https://github.com/org/repo/actions/runs/44231414768'
 
@@ -83,6 +94,101 @@ export function createConversationEventModel({
         searchCallId: `${callId}_search`,
         toolCallId: callId,
       }).events
+    }
+    if (phase === 'restricted_codex') {
+      if (modelRequestTexts(body).includes(`${marker}_EVENT_RECEIVED`)) {
+        const eventInputs = body.input.filter(
+          item =>
+            item.role === 'user' &&
+            JSON.stringify(item.content).includes(`${marker}_EVENT_RECEIVED`)
+        )
+        const input = eventInputs.at(-1)
+        assert.ok(input, 'Restricted Codex must receive the event as a user message')
+        const text =
+          typeof input.content === 'string'
+            ? input.content
+            : input.content.map(part => part.text ?? '').join('\n')
+        const data = JSON.parse(text.slice(text.indexOf('\n{') + 1))
+        assert.equal(data.events.length, 1)
+        assert.equal(data.events[0].topicId, 'restricted-automation-doc')
+        completed.add(phase)
+        return [assistantMessage(`${marker}_DONE：受限会话已在原线程收到事件并继续处理。`)]
+      }
+      const steps = [
+        ['providers', 'list_connection_event_providers', {}],
+        [
+          'resources',
+          'list_connection_event_resources',
+          { provider_id: PROVIDER, kind: 'record', query: '' },
+        ],
+        [
+          'subscribe',
+          'subscribe_connection_events',
+          {
+            subscription_key: marker,
+            source: sources[phase],
+            match: { '/eventType': 'message.received', '/topicId': 'restricted-automation-doc' },
+            continuation: `${marker} 项目自动化文档有变化，请继续原任务。`,
+            wait_for_event: true,
+          },
+        ],
+      ]
+      for (const [step, name, args] of steps) {
+        const callId = `${marker}_${step}`
+        const searchCallId = `${callId}_search`
+        const directToolName = `mcp__wework_control__${name}`
+        if (!requestContainsToolOutput(body, callId)) {
+          if (step === 'subscribe') args.source = sources[phase]
+          if (
+            step === 'providers' &&
+            requestAdvertisesProgrammaticExec(body) &&
+            !requestContainsToolOutput(body, searchCallId)
+          ) {
+            const selection = selectToolSearch(body, name, directToolName)
+            selection.codeMode.input = [
+              `const EXPECTED = ${JSON.stringify(SCOPED_CONTROL_TOOLS)}`,
+              'const actual = ALL_TOOLS.filter(tool => /(^|__)wework_control__/.test(tool.name)).map(tool => tool.name.split("__").pop()).sort()',
+              'if (JSON.stringify(actual) !== JSON.stringify(EXPECTED)) throw new Error("Restricted Codex wework_control tools mismatch: " + JSON.stringify(actual))',
+              selection.codeMode.input,
+            ].join('\n')
+            return toolSearchResponseEvents(searchCallId, selection)
+          }
+          return mcpToolRequestEvents(body, {
+            toolName: name,
+            directToolName,
+            argumentsValue: args,
+            searchCallId,
+            toolCallId: callId,
+          }).events
+        }
+        const output = readMcpToolOutput(body, callId)
+        assert.equal(
+          findEventFact(output, value => value.isError === true),
+          undefined,
+          output
+        )
+        if (step === 'providers') {
+          assert.ok(
+            findEventFact(output, value => value.items?.some(item => item.id === PROVIDER)),
+            output
+          )
+        }
+        if (step === 'resources') {
+          const resources = findEventFact(output, value =>
+            value.items?.some(item => item.providerId === PROVIDER)
+          ).items
+          sources[phase] = resources.find(item => item.id === 'archive-record')
+          assert.ok(sources[phase])
+        }
+        if (step === 'subscribe') {
+          assert.equal(
+            findEventFact(output, value => value.subscription)?.subscription.status,
+            'armed',
+            output
+          )
+        }
+      }
+      return [assistantMessage(`${marker}_WAITING：受限会话已订阅事件。`)]
     }
     const workflowConflict = phase === 'workflow_conflict'
     const workflowCompletion = ['workflow', 'workflow_replay'].includes(phase)

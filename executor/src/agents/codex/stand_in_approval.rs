@@ -296,11 +296,13 @@ pub(super) fn stand_in_tool_modes(
     ];
     // An inquiry sends outside Wework and monitors the selected chat. The exact
     // recipient and content require native review even in a scoped auto-reply role.
-    let inquiry: &[(&str, &str)] = if matches!(
+    let inquiry: &[(&str, &str)] = if super::collaboration::is_project_collaboration_agent(request)
+    {
+        &[("ask_dingtalk", "prompt")]
+    } else if matches!(
         origin["type"].as_str(),
         Some("stand_in_identity" | "connection_work" | "dingtalk_work")
-    ) || (origin["type"] == "issue_dispatch"
-        && origin["initiatedBy"] == "stand_in")
+    ) || (origin["type"] == "issue_dispatch" && origin["initiatedBy"] == "stand_in")
     {
         &[
             ("ask_dingtalk", "prompt"),
@@ -412,6 +414,32 @@ mod tests {
         assert_eq!(native_reviewer(&mixed), Some("user"));
 
         crate::runtime_work::connection_host::clear_account_manifests();
+    }
+
+    #[test]
+    fn project_dingtalk_inquiry_requires_native_review() {
+        for role in ["manager", "member"] {
+            let request = serde_json::from_value(json!({"origin":{
+                "type":"issue_dispatch","dispatchRole":role
+            }}))
+            .unwrap();
+            assert!(stand_in_tool_modes(&request).any(|mode| mode == ("ask_dingtalk", "prompt")));
+            let mut board = request;
+            board.extra.get_mut("origin").unwrap()["type"] = json!("board_task");
+            let mut launch = CodexLaunchConfig::default();
+            super::super::configure_managed_mcp_server(
+                &board,
+                crate::task_runtime::mcp::STAND_IN_MCP_SERVER_NAME,
+                crate::task_runtime::mcp::SpaceMcpClientConfig {
+                    url: "http://127.0.0.1/mcp".into(),
+                    headers: BTreeMap::new(),
+                    auto_approve: false,
+                },
+                &mut launch,
+            );
+            assert!(launch.config_overrides.iter().any(|entry| entry
+                == "mcp_servers.wework_stand_in.tools.ask_dingtalk.approval_mode=\"prompt\""));
+        }
     }
 
     #[test]

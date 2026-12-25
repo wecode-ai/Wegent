@@ -257,6 +257,42 @@ pub struct TemplateCardDelivery {
 }
 
 impl TemplateCardDelivery {
+    /// Recover only the exact card left pending by an interrupted terminal
+    /// notification. The normal writer lease and terminal marker guard replays.
+    pub async fn recover_failed_card(
+        &self,
+        redis: &RedisService,
+        transport: &impl super::CardStream,
+        task_id: i64,
+        subtask_id: i64,
+        message: &str,
+    ) -> Result<()> {
+        let key = format!("channel:task_callback:dingtalk:{task_id}");
+        let Some(raw) = redis.get::<_, brz_redis::RedisBytes>(&key).await? else {
+            return Ok(());
+        };
+        let Some(info) = crate::channel::parse_callback_document(&raw) else {
+            return Ok(());
+        };
+        if info["card_subtask_id"] == subtask_id
+            && info["channel_id"] == self.channel_id
+            && info["card_instance_id"] == self.out_track_id
+            && info["delivered"] == false
+        {
+            crate::dingtalk_stream::finish(
+                redis,
+                transport,
+                &task_id.to_string(),
+                &info,
+                "FAILED",
+                None,
+                Some(message),
+            )
+            .await;
+        }
+        Ok(())
+    }
+
     /// Store a text-only reply address without a session webhook or card binding.
     pub async fn register_text(
         &self,
