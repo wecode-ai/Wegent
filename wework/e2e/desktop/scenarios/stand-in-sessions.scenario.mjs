@@ -283,35 +283,19 @@ export function createDesktopScenario({
     assert.match(installedSkillRevision, /^[a-f0-9]{64}$/)
     const fixture = join(executorHome, 'runtime-skill-upgrade-fixture')
     const oldPlugin = join(fixture, 'plugins', 'wework-runtime')
-    const manifest = join(fixture, '.agents', 'plugins', 'marketplace.json')
-    await cp(source, oldPlugin, { recursive: true })
-    await mkdir(join(fixture, '.agents', 'plugins'), { recursive: true })
-    await cp(join(marketplace, '.agents', 'plugins', 'marketplace.json'), manifest)
+    await rm(fixture, { recursive: true, force: true })
+    await cp(marketplace, fixture, { recursive: true })
+    await rm(join(fixture, '.wework-content-sha256'), { force: true })
     await rm(join(oldPlugin, SKILL_REVISION_FILE))
     const browserSkill = join(oldPlugin, 'skills', 'browser', 'SKILL.md')
     await writeFile(browserSkill, `${await readFile(browserSkill, 'utf8')}\n${OLD_SKILL_SAMPLE}\n`)
-    // A completed conversation can still have an independent native reply
-    // prediction running. The idle-only synchronization defers without writing.
-    const result = await storyUntil(
-      () =>
-        requestExecutor(
-          control,
-          'runtime.codex.plugin.sync_bundled',
-          { pluginName: 'wework-runtime', marketplacePath: manifest },
-          uiTimeoutMs
-        ),
-      value => {
-        if (value.status === 'deferred') {
-          assert.equal(value.updated, false)
-          return false
-        }
-        assert.equal(value.status, 'ready')
-        return true
-      },
-      uiTimeoutMs,
-      'The legacy runtime fixture was not synchronized after native turns settled'
-    )
-    assert.deepEqual(result, { status: 'ready', updated: true })
+    // Restart with the legacy bundled marketplace so Codex startup refreshes do
+    // not overwrite the pre-upgrade cache with the newer packaged skills.
+    await restartDesktopApp({
+      appEnvironmentOverrides: { WEGENT_BUNDLED_PLUGIN_MARKETPLACE_DIR: fixture },
+    })
+    await bundledRuntime(control)
+    await openStoryPrimary(control)
   }
 
   async function readRuntimeSkillInConversation(control, editor, phase, threadId) {
@@ -929,7 +913,9 @@ export function createDesktopScenario({
       assert.equal((await settled(control)).threadId, current.threadId)
       await installLegacyRuntimeFixture(control, marketplace)
       await readRuntimeSkillInConversation(control, editor, 'before', current.threadId)
-      await restartDesktopApp()
+      await restartDesktopApp({
+        appEnvironmentOverrides: { WEGENT_BUNDLED_PLUGIN_MARKETPLACE_DIR: '' },
+      })
       await bundledRuntime(control)
       await openStoryPrimary(control)
       // Both the hidden completion notice and the visible reply contain this phrase.

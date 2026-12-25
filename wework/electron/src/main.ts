@@ -4245,10 +4245,14 @@ async function desktopEnvironment(): Promise<NodeJS.ProcessEnv> {
             WEWORK_CORE_PLUGINS_SHA256: components.contentSha256.weworkCorePlugins,
           }
         : {}),
-      WEGENT_BUNDLED_PLUGIN_MARKETPLACE_DIR: join(
-        components?.bundledPlugins ?? join(componentResourcesRoot, 'bundled-plugins'),
-        'wework-personal'
-      ),
+      WEGENT_BUNDLED_PLUGIN_MARKETPLACE_DIR:
+        (process.env.VITE_WEWORK_E2E === 'true' &&
+          process.env.WEWORK_E2E_CONTROL_URL &&
+          process.env.WEGENT_BUNDLED_PLUGIN_MARKETPLACE_DIR?.trim()) ||
+        join(
+          components?.bundledPlugins ?? join(componentResourcesRoot, 'bundled-plugins'),
+          'wework-personal'
+        ),
       ...(process.env.WEWORK_EXECUTOR_PATH?.trim() || !components
         ? {}
         : existsSync(components.executor)
