@@ -365,7 +365,9 @@ export function createDesktopScenario(options) {
       await control.command('clickWhenEnabled', '[data-testid="workspace-preview-next"]', {
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
       })
-      await control.command('waitFor', '[data-testid="workspace-file-editor-content"]', {
+      await control.command('waitFor', '[data-line]', {
+        target: '[data-testid="workspace-file-preview-code-view"]',
+        visible: true,
         text: 'Streamed tail',
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
       })
