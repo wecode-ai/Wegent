@@ -42,8 +42,8 @@ use super::model_config::{
 };
 use super::preflight;
 use super::resolution::{
-    KindRow, ModelResolutionError, flat_model_config_error, resolve_model_for_bot_with_override,
-    resolve_model_name,
+    INVALID_MODEL_BINDING, KindRow, ModelResolutionError, flat_model_config_error,
+    resolve_model_for_bot_with_override, resolve_model_name,
 };
 use super::shell::{resolve_shell, shell_info};
 use super::skill_generation;
@@ -380,9 +380,11 @@ pub(super) use wegent_execution_preparation::request_dependency as dependency;
 pub fn model_resolution_error(error: ModelResolutionError) -> FastApiError {
     match error {
         ModelResolutionError::Mysql(error) => dependency(error),
-        ModelResolutionError::Invalid(message) => {
-            FastApiError::detail(brz_http_server::StatusCode::BAD_REQUEST, message)
-        }
+        ModelResolutionError::Invalid(message) => FastApiError::detail_with_reason(
+            brz_http_server::StatusCode::BAD_REQUEST,
+            message,
+            Some(INVALID_MODEL_BINDING),
+        ),
     }
 }
 

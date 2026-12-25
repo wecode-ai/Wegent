@@ -487,6 +487,8 @@
     "queue_stop": "停止",
     "queue_stop_failed": "停止失败",
     "queue_state_failed": "失败待重试",
+    "queue_permission_denied": "发送失败，请检查任务执行权限",
+    "queue_start_failed": "任务启动失败，请重试",
     "queue_cancelling": "正在取消排队…",
     "queue_promoting": "正在将消息移到队首…",
     "queue_cancel_failed": "未能取消排队，请先确认消息是否仍在排队，再决定是否重试。",

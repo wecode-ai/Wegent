@@ -45,7 +45,7 @@ pub(super) fn is_protected_opencode_task(task: &RuntimeTaskLink) -> bool {
 impl RuntimeWorkRpcHandler {
     pub(super) fn prepare_acp_shell(
         &self,
-        turn: SpawnTurnRequest,
+        turn: &mut SpawnTurnRequest,
         startup: Option<Arc<RestoreStartupGate>>,
         direct_private_owner: bool,
         restored_bot_grants: bool,
@@ -142,13 +142,12 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         let owner = turn.reservation_owner();
-        let id = turn.local_task_id;
-        let request = turn.request;
+        let request = &turn.request;
         if protected.is_none() {
             if instance_id == protected::OPENCODE
                 && saved_policy_required
-                && super::automatic_turns::is_automatic_input(&request)
-                && super::turns::StandInPermissionSource::from_queued_request(&request)
+                && super::automatic_turns::is_automatic_input(request)
+                && super::turns::StandInPermissionSource::from_queued_request(request)
                     == super::turns::StandInPermissionSource::SavedTask
                 && request
                     .extra
@@ -163,8 +162,10 @@ impl RuntimeWorkRpcHandler {
                     "This OpenCode turn was queued without a permission version. Retry the role task to use the current permissions.",
                 ));
             }
-            validate_acp_execution_policy(&request, direct_private_owner, saved_policy_required)?;
+            validate_acp_execution_policy(request, direct_private_owner, saved_policy_required)?;
         }
+        let id = std::mem::take(&mut turn.local_task_id);
+        let request = std::mem::take(&mut turn.request);
         let command = request
             .extra
             .get("runtime_command_id")

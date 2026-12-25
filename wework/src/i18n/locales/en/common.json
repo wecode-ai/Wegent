@@ -487,6 +487,8 @@
     "queue_stop": "Stop",
     "queue_stop_failed": "Failed to stop",
     "queue_state_failed": "Failed",
+    "queue_permission_denied": "Send failed. Check task permissions.",
+    "queue_start_failed": "Task failed to start. Try again.",
     "queue_cancelling": "Cancelling queued message…",
     "queue_promoting": "Moving message to the front…",
     "queue_cancel_failed": "The queued message could not be cancelled. Check whether it is still queued before trying again.",
