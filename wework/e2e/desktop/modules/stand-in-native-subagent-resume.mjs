@@ -23,6 +23,10 @@ export function createNativeSubagentResumeStory() {
 
   return {
     handle(body, headers, response, reply) {
+      // A role's background report can quote an earlier Issue prompt, including its marker.
+      // Let the scenario's delegatedTaskResultEvents read the real report instead.
+      const latest = Array.isArray(body.input) && body.input.findLast(item => item.role === 'user')
+      if (modelMessageText(latest).startsWith('Wework delegated task result:')) return false
       if (expired.handle(body, headers, response, reply)) return true
       if (!run) return false
       if (isCollaborationSubagentRequest(headers)) {
@@ -232,6 +236,8 @@ export function createNativeSubagentResumeStory() {
           String((await request(`/v1/loop-items/${issue.id}`)).assignee_user_id),
           String(participant.id)
         )
+        // The next story reuses this thread, including the completed review in its history.
+        run = undefined
         await expired.verify({
           control,
           executorHome,

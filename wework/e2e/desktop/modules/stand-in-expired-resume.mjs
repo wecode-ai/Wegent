@@ -49,7 +49,7 @@ export function createExpiredResumeStory() {
       }
       assert.ok(current.includes(event))
       if (run.takeover) {
-        const events = timerSubscriptionEvents(body, successor)
+        const events = timerSubscriptionEvents(body, successor, { scoped: true })
         if (events) {
           reply(response, events)
           return true
@@ -75,7 +75,7 @@ export function createExpiredResumeStory() {
       )
       return true
     }
-    const events = timerSubscriptionEvents(body, event)
+    const events = timerSubscriptionEvents(body, event, { scoped: true })
     if (events) {
       reply(response, events)
       return true
