@@ -20,6 +20,7 @@ pub mod connector;
 pub mod dispatch;
 mod execution;
 pub mod feedback;
+pub mod initiative;
 pub use execution::is_runtime_read_method;
 mod openai;
 pub mod pipeline;

@@ -1580,6 +1580,7 @@ export function StandInOverviewPage({
                   />
                 ) : profile === 'primary' && state.draft ? (
                   <StandInPrimaryProfile
+                    planning={processing.status?.planning}
                     inDrawer
                     ref={panelRef}
                     shortcuts={shortcuts}
@@ -1640,6 +1641,7 @@ export function StandInOverviewPage({
                   />
                 ) : (
                   <StandInSettingsPage
+                    planning={processing.status?.planning}
                     key={`${profile === 'create' ? '@create' : (roleId ?? '@default')}:${calendarRequest}`}
                     initialCalendar={calendarRequest > 0}
                     {...props}

@@ -7,34 +7,13 @@ fn transition_binding(
     device: &str,
     input: &Value,
 ) -> Result<Value, TaskRuntimeError> {
-    let enabled = input["enabled"]
-        .as_bool()
-        .ok_or_else(|| TaskRuntimeError::Invalid("An explicit enabled state is required".into()))?;
-    if input.get("expectedGeneration") != Some(&previous["generation"]) {
-        return Err(TaskRuntimeError::VersionConflict);
-    }
-    if !enabled && previous["enabled"] == true && previous["userId"] != actor {
-        return Err(TaskRuntimeError::Invalid(
-            "Only the enabling member can stop this coordination binding".into(),
-        ));
-    }
-    if enabled && previous["enabled"] == true {
-        if previous["userId"] == actor && previous["deviceId"] == device {
-            return Ok(previous.clone());
-        }
-        if input["takeover"] != true {
-            return Err(TaskRuntimeError::Invalid(
-                "Explicit takeover is required for another member or device".into(),
-            ));
-        }
-    }
-    if !enabled && (previous.is_null() || previous["enabled"] == false) {
-        return Ok(previous.clone());
-    }
-    let at = Utc::now().to_rfc3339();
-    Ok(
-        json!({"enabled":enabled,"userId":if enabled {json!(actor)} else {previous["userId"].clone()},"deviceId":if enabled {json!(device)} else {previous["deviceId"].clone()},"generation":Uuid::new_v4().to_string(),"sourceCutoff":if enabled && previous["enabled"]==true {previous["sourceCutoff"].clone()} else {json!(at)},"updatedBy":actor,"updatedAt":at}),
-    )
+    wegent_protocol::initiative::transition(previous, actor, device, false, input, || {
+        (Uuid::new_v4().to_string(), Utc::now().to_rfc3339())
+    })
+    .map_err(|message| match message {
+        wegent_protocol::initiative::CONFLICT => TaskRuntimeError::VersionConflict,
+        message => TaskRuntimeError::Invalid(message.into()),
+    })
 }
 
 impl LocalTaskStore {

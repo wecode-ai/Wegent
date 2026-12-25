@@ -1,3 +1,4 @@
+import { AssistantInitiative, type AssistantPlanning } from './AssistantInitiative'
 import { usesReadOnlyModelBinding } from '@/providers'
 import type { PersonalStandInSettings, StandInRole } from '@/api/personalStandIn'
 import { assistantPortableSettings } from '@/api/personalAssistantAccount'
@@ -84,6 +85,7 @@ interface StandInSettingsPageProps {
   onDeleted?(): void
   onSavingChange?(saving: boolean): void
   inDrawer?: boolean
+  planning?: AssistantPlanning
   initialCalendar?: boolean
   onCalendarViewChange?(open: boolean): void
   ref?: Ref<StandInSettingsHandle>
@@ -112,6 +114,7 @@ function StandInSettingsEditor({
   onDeleted,
   onSavingChange,
   inDrawer = false,
+  planning,
   initialCalendar = false,
   onCalendarViewChange,
   ref,
@@ -728,6 +731,17 @@ function StandInSettingsEditor({
                   />
                 )}
               </div>
+            )}
+            {(view === 'main' || view === 'create') && (
+              <AssistantInitiative
+                identity={role}
+                prompt={teamPrompt.linked ? teamPrompt.prompt : role.prompt}
+                planning={planning?.[role.id]}
+                disabled={saving}
+                onChange={initiative =>
+                  updateRole(role.id, current => ({ ...current, initiative }))
+                }
+              />
             )}
             {(view === 'main' || view === 'create') && (
               <StandInSettingsEntry

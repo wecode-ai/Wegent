@@ -1,3 +1,4 @@
+import type { InitiativePolicy } from '@wegent/collaboration/automation'
 import type { StandInShareApi } from './personalStandIn'
 import {
   enableStandInConnectionDependencies,
@@ -149,6 +150,7 @@ export interface StandInSourceError {
 }
 
 export interface StandInProcessingStatus {
+  planning?: Record<string, { lastReviewAt?: string; nextReviewAt?: string }>
   awaitingUser?: boolean
   taskId?: string
   pendingCount: number
@@ -424,6 +426,7 @@ export interface ProjectCoordinatorTarget {
 }
 
 export interface ProjectCoordinationBinding {
+  initiative?: InitiativePolicy
   enabled: boolean
   userId: number
   deviceId: string
@@ -434,6 +437,7 @@ export interface ProjectCoordinationBinding {
 }
 
 export interface ProjectCoordinationUpdate {
+  initiative?: InitiativePolicy
   enabled: boolean
   expectedGeneration: string | null
   takeover?: boolean
@@ -445,6 +449,16 @@ export interface ProjectCoordinationState {
   canStop: boolean
 }
 export interface ProjectCoordinationProcessing {
+  lastReviewAt?: string | null
+  nextReviewAt?: string | null
+  lastReview?: {
+    kind: 'idle' | 'schedule_review' | 'propose_issue' | 'request_acceptance' | 'create_issue'
+    reason: string
+    title?: string
+    description?: string
+    acceptance?: string
+    issueId?: string
+  } | null
   contextId: string
   lastCheckAt: string | null
   nextCheckAt: string | null

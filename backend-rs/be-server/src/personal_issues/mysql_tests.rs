@@ -892,16 +892,24 @@ async fn verify(mysql: MysqlService) {
     assert_eq!(new_event["projectId"], "1001");
     assert_comment_timestamp(&mysql, new_event, before_project_comment).await;
     let since = (before_project_comment - chrono::Duration::seconds(1)).to_rfc3339();
-    let catchup = crate::stand_in_comment_events::test_query(
-        &state,
-        user(7),
-        json!({
-            "sources":[{"kind":"project","id":"1001","after":null,"since":since}],"limit":10
-        }),
-    )
-    .await;
+    use crate::stand_in_comment_events as comments;
+    let activation = json!({
+        "sources":[{"kind":"project","id":"1001","after":null,"since":since}],"limit":10
+    });
+    let catchup = comments::test_query(&state, user(7), activation.clone()).await;
     assert_eq!(catchup["sources"][0]["cursor"], json!(0));
     assert_eq!(catchup["sources"][0]["events"], json!([]));
+
+    let query = serde_json::from_value(activation).unwrap();
+    let (replay, _) =
+        comments::query_with_messages_on(&mut &mysql, 7, &query, comments::Activation::Replay)
+            .await
+            .unwrap();
+    assert_eq!(replay["sources"][0]["cursor"], 1);
+    assert_eq!(
+        replay["sources"][0]["events"],
+        new_project_feed["sources"][0]["events"]
+    );
 
     let removable = create_issue(&state, user(7), input("Delete", None, vec![8]))
         .await
