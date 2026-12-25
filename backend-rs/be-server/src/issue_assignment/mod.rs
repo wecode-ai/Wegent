@@ -84,6 +84,7 @@ struct Effects {
     notification: Option<notifications::Pending>,
     human_notice: Option<crate::issue_notification::Notification>,
     previous_user: Option<i32>,
+    inbox_recipient: Option<i32>,
     queued: Option<i64>,
     enqueued: bool,
     robot_creator: Option<(i64, String)>,
@@ -177,7 +178,6 @@ async fn assign(
     principal: Actor,
     input: AssignmentInput,
 ) -> Result<LoopItemResponse, FastApiError> {
-    let redeliver = input.redeliver;
     // The Issue lock and version guard serialize an assignment. As with
     // automated dispatch, do not gap-lock adjacent projects' queue entries.
     let options = store::automation_write_options();
@@ -241,14 +241,13 @@ async fn assign(
         tracing::warn!(%error,"Manager handoff publication failed after commit");
     }
 
-    respond(state, item_id, saved, redeliver, expected_project.is_none()).await
+    respond(state, item_id, saved, expected_project.is_none()).await
 }
 
 async fn respond(
     state: &Arc<AppState>,
     item_id: &str,
     saved: Outcome,
-    redeliver: bool,
     refresh: bool,
 ) -> Result<LoopItemResponse, FastApiError> {
     let saved = match saved {
@@ -268,7 +267,7 @@ async fn respond(
             return Ok(response);
         }
     };
-    finish_assignment(state, item_id, saved, redeliver, refresh).await
+    finish_assignment(state, item_id, saved, refresh).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -424,7 +423,6 @@ async fn finish_assignment(
     state: &Arc<AppState>,
     item_id: &str,
     saved: SavedAssignment,
-    redeliver: bool,
     refresh_queues: bool,
 ) -> Result<LoopItemResponse, FastApiError> {
     if let Some(notice) = saved.effects.human_notice {
@@ -466,7 +464,7 @@ async fn finish_assignment(
         .ok_or_else(HttpError::internal_detail)?;
     let response = project_response(state, &item, &saved.actor, &saved.access).await?;
     let users = [saved.effects.previous_user, item.assignee_user_id];
-    let notify = redeliver || users[0] != users[1];
+    let notify = saved.effects.inbox_recipient.is_some() || users[0] != users[1];
     if refresh_queues || notify {
         let state = Arc::clone(state);
         tokio::spawn(async move {
@@ -564,31 +562,31 @@ async fn assign_human(
         input.redeliver,
     )
     .await?;
-    let notified = input.notify_assignee && (input.redeliver || previous_assignee != Some(id));
-    let (inbox, notification) = if notified {
-        let Some(user) = active_assignee(tx, id).await? else {
-            return Ok(Err(inactive_recipient()));
-        };
-        let refreshed;
-        let actor = if separate_actor_session && actor.id != id {
-            refreshed = repository::user_by_id(tx, actor.id).await?;
-            refreshed.as_ref().unwrap_or(actor)
-        } else {
-            actor
-        };
-        let advance = inbox::stage(tx, scope, id, &assignment.id).await?;
-        let notification = notification::stage(
+    let changed = previous_assignee != Some(id);
+    let notify = input.notify_assignee && (input.redeliver || changed);
+    let refreshed = if notify && separate_actor_session && actor.id != id {
+        repository::user_by_id(tx, actor.id).await?
+    } else {
+        None
+    };
+    let wake = input.wake_assistant(assignment.created, changed);
+    let inbox = if wake {
+        Some(inbox::stage(tx, scope, id, &assignment.id).await?)
+    } else {
+        None
+    };
+    let notification = if notify {
+        notification::stage(
             tx,
             &access.project,
             item,
-            actor,
+            refreshed.as_ref().unwrap_or(actor),
             (id, &user),
             &assignment.id,
         )
-        .await?;
-        (Some(advance), notification)
+        .await?
     } else {
-        (None, None)
+        None
     };
     let schema = match schema {
         Some(schema) => schema,
@@ -627,6 +625,7 @@ async fn assign_human(
     Ok(Ok(Effects {
         human_notice: notification,
         previous_user: previous_assignee,
+        inbox_recipient: wake.then_some(id),
         ..Effects::default()
     }))
 }

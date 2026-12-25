@@ -144,7 +144,7 @@ async fn create_assignment(
         if let Some(receipt)=&meta.dispatch_receipt{assignment["dispatch_receipt"]=receipt.clone();}
         Ok(Completion::Commit((saved,assignment,comment)))
     },FastApiError::internal).await?;
-    let issue = respond(state, item_id, saved, false, true).await?;
+    let issue = respond(state, item_id, saved, true).await?;
     comments::created(json!({"issue":issue,"assignment":assignment,"comment":comment}))
 }
 

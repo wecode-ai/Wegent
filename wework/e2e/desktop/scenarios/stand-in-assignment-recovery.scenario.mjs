@@ -87,6 +87,32 @@ export function createDesktopScenario({
       `Expected ${count} persisted public result(s) before continuing the assignment flow`
     )
   }
+  async function verifyExplicitOwnerAssignment() {
+    const path = `/v1/cloud-projects/${project.id}/loop-items`
+    const { cursor } = await request('/v1/stand-in-issue-events')
+    const created = await request(path, { title: 'Explicitly delegate to the default owner' })
+    assert.equal(String(created.assignee_user_id), String(user.id))
+    const assign = version =>
+      request(`${path}/${created.id}/assign`, {
+        version,
+        assigneeType: 'user',
+        assigneeId: String(user.id),
+      })
+    const assigned = await assign(created.version)
+    const identity = assigned.human_task_binding.assignmentId
+    assert.ok(identity)
+    await expectPublicResults(created, 1)
+    const current = await request(`/v1/loop-items/${created.id}`)
+    const repeated = await assign(current.version)
+    assert.equal(repeated.human_task_binding.assignmentId, identity)
+    const feed = await request(`/v1/stand-in-issue-events?after=${cursor}`)
+    const assignments = feed.events
+      .map(event => event.payload)
+      .filter(payload => payload.itemId === created.id && payload.assignmentId)
+    assert.deepEqual(assignments.map(payload => payload.assignmentId), [identity])
+    const notices = await request('/v1/wework-notifications?category=collaboration')
+    assert.ok(!notices.items.some(row => row.payload.assignmentId === identity))
+  }
   async function verifyRepliesAfterAddressChange(control, rpc, issue, binding, original) {
     const profile = JSON.parse(
       await control.command('getLocalStorageItem', 'body', { value: 'wework.cloudConnection' })
@@ -498,6 +524,7 @@ export function createDesktopScenario({
         thirdConversation.task
       )
 
+      await verifyExplicitOwnerAssignment()
       await verifyRoundStandInAssignment({
         cloud,
         request,
