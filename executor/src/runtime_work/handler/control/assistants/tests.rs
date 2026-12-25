@@ -212,8 +212,20 @@ async fn direct_code_workspace_turn_reads_profiles_without_inheriting_configurat
         read(&caller, json!({})).await.unwrap_err().code,
         "permission_denied"
     );
-    caller.request.direct_owner_id =
-        crate::runtime_work::handler::runtime_rpc::continuing_owner(&caller.request, &task);
+    use crate::runtime_work::handler::runtime_rpc::bind_continuation;
+    let edit = json!({"retrySourceTurnId": "previous"});
+    for (desktop, project) in [(false, None), (true, Some("different"))] {
+        let mut other = caller.clone();
+        other.request.runtime_project_key = project.map(str::to_owned);
+        bind_continuation(&mut other.request, &edit, &task, desktop);
+        assert_eq!(
+            read(&other, json!({})).await.unwrap_err().code,
+            "permission_denied"
+        );
+    }
+    caller.request.runtime_project_key = None;
+    bind_continuation(&mut caller.request, &edit, &task, true);
+    assert_eq!(caller.request.runtime_project_key, task.runtime_project_key);
     let profile = read(&caller, json!({})).await.unwrap();
     assert_eq!(
         profile["items"],

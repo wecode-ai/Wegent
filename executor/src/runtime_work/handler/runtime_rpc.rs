@@ -62,6 +62,26 @@ fn direct_owner_input(payload: &Value, request: &ExecutionRequest) -> bool {
         .all(|key| payload[*key].is_null() && request.extra.get(*key).is_none_or(Value::is_null))
 }
 
+/// Resolve the workspace and caller against the prior turn, before admission
+/// replaces the saved execution profile. An edit follows the same rules as a send.
+pub(super) fn bind_continuation(
+    request: &mut ExecutionRequest,
+    payload: &Value,
+    caller: &RuntimeTaskLink,
+    desktop_input: bool,
+) {
+    if request.runtime_project_key.is_none() {
+        request
+            .runtime_project_key
+            .clone_from(&caller.runtime_project_key);
+    }
+    request.direct_owner_id = if desktop_input && direct_owner_input(payload, request) {
+        continuing_owner(request, caller)
+    } else {
+        None
+    };
+}
+
 pub(super) fn continuing_owner(
     request: &ExecutionRequest,
     caller: &RuntimeTaskLink,
@@ -445,14 +465,15 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         &'a self,
         data: Value,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
-        self.handle_runtime_rpc_from(data, None, false)
+        self.handle_runtime_rpc_from(data, None, None)
     }
 
     fn handle_app_runtime_rpc<'a>(
         &'a self,
         data: Value,
+        role: LocalEndpointRole,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
-        self.handle_runtime_rpc_from(data, None, true)
+        self.handle_runtime_rpc_from(data, None, Some(role))
     }
 
     fn handle_app_ipc_task_list(
@@ -492,7 +513,7 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         backend_url: String,
         binding: wegent_execution_contracts::ipc::SocketConnectionBinding,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
-        self.handle_runtime_rpc_from(data, Some((backend_url, binding)), false)
+        self.handle_runtime_rpc_from(data, Some((backend_url, binding)), None)
     }
 
     fn handle_codex_app_server_rpc<'a>(
@@ -543,7 +564,7 @@ impl RuntimeWorkRpcHandler {
             String,
             wegent_execution_contracts::ipc::SocketConnectionBinding,
         )>,
-        app_ipc: bool,
+        app_role: Option<LocalEndpointRole>,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
         Box::pin(async move {
             let method = string_field(&data, "method")
@@ -771,7 +792,7 @@ impl RuntimeWorkRpcHandler {
                         .ok_or_else(denied)?;
                     bind_compiled_continuation(&mut payload, &connection, &task)?;
                 }
-            } else if app_ipc
+            } else if app_role.is_some()
                 && matches!(
                     method.as_str(),
                     "runtime.tasks.send"
@@ -833,7 +854,7 @@ impl RuntimeWorkRpcHandler {
                 RpcControl::Personal(Some(scope))
             } else if personal_control {
                 RpcControl::Personal(None)
-            } else if app_ipc {
+            } else if app_role == Some(LocalEndpointRole::Owner) {
                 RpcControl::Desktop
             } else {
                 RpcControl::Unscoped

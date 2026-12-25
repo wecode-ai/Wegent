@@ -2528,10 +2528,17 @@ impl RuntimeWorkRpcHandler {
                 ("new_session", request.new_session.to_string()),
             ],
         );
-        if request.runtime_project_key.is_none() {
-            request.runtime_project_key = existing_link
-                .as_ref()
-                .and_then(|link| link.runtime_project_key.clone());
+        if let Some(link) = existing_link.as_ref() {
+            let desktop_input = !activity
+                && !from_event
+                && matches!(
+                    owner_message,
+                    Some(
+                        OwnerMessage::Direct { desktop: true }
+                            | OwnerMessage::Interrupt { desktop: true }
+                    )
+                );
+            super::runtime_rpc::bind_continuation(&mut request, &payload, link, desktop_input);
         }
         if request.runtime_workspace_roots.is_empty() {
             request.runtime_workspace_roots = existing_link
@@ -2647,21 +2654,6 @@ impl RuntimeWorkRpcHandler {
                         "Could not save continuation provenance",
                     )
                 })?;
-        }
-        // Check the previous account before the admitted request replaces the saved profile.
-        if !activity
-            && !from_event
-            && matches!(
-                owner_message,
-                Some(
-                    OwnerMessage::Direct { desktop: true }
-                        | OwnerMessage::Interrupt { desktop: true }
-                )
-            )
-        {
-            request.direct_owner_id = existing_link
-                .as_ref()
-                .and_then(|link| super::runtime_rpc::continuing_owner(&request, link));
         }
         if matches!(runtime.as_str(), "claude_code" | "acp") {
             let side_input = if runtime == "acp"
@@ -3108,7 +3100,11 @@ impl RuntimeWorkRpcHandler {
         CodexInterruptOutcome::StillActive
     }
 
-    pub(super) async fn rollback_task(&self, mut payload: Value) -> Result<Value, AppIpcError> {
+    pub(super) async fn rollback_task(
+        &self,
+        mut payload: Value,
+        desktop_input: bool,
+    ) -> Result<Value, AppIpcError> {
         let requested_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         // Keep the exact edited draft even when the provider normalizes its prompt.
@@ -3155,6 +3151,12 @@ impl RuntimeWorkRpcHandler {
         self.refresh_shared_conversation_request(&mut request)
             .await?;
         self.refresh_stand_in_confirmation(&local_task_id, &existing_link.runtime, &mut request)?;
+        super::runtime_rpc::bind_continuation(
+            &mut request,
+            &payload,
+            &existing_link,
+            desktop_input,
+        );
         request.new_session = false;
         if !workspace_path.is_empty() {
             request.project_workspace_path = Some(workspace_path.clone());
@@ -5207,7 +5209,11 @@ mod tests {
                 assert_eq!(action.unwrap_err().code, "unsupported_runtime");
             }
             assert_eq!(
-                handler.rollback_task(payload).await.unwrap_err().code,
+                handler
+                    .dispatch("runtime.tasks.rollback", payload)
+                    .await
+                    .unwrap_err()
+                    .code,
                 edit_error
             );
         }
@@ -5235,14 +5241,17 @@ mod tests {
         handler.store.upsert_task(task);
 
         let error = handler
-            .rollback_task(json!({
-                "taskId":"task",
-                "runtime":"claude_code",
-                "threadId":"native-session",
-                "clientUserMessageId":"replacement",
-                "retrySourceTurnId":"earlier-turn",
-                "executionRequest":{"prompt":"Revise my last message","user_id":0},
-            }))
+            .dispatch(
+                "runtime.tasks.rollback",
+                json!({
+                    "taskId":"task",
+                    "runtime":"claude_code",
+                    "threadId":"native-session",
+                    "clientUserMessageId":"replacement",
+                    "retrySourceTurnId":"earlier-turn",
+                    "executionRequest":{"prompt":"Revise my last message","user_id":0},
+                }),
+            )
             .await
             .unwrap_err();
         assert_eq!(error.code, "invalid_turn_revision", "{}", error.message);

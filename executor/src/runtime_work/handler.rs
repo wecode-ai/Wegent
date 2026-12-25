@@ -41,7 +41,7 @@ use crate::{
         host::HookService,
         model::HookUser,
     },
-    local::app_ipc::{AppIpcError, RuntimeWorkHandler},
+    local::app_ipc::{AppIpcError, LocalEndpointRole, RuntimeWorkHandler},
     logging::log_executor_event,
     protocol::ExecutionRequest,
     runner::ExecutionOutcome,
@@ -1811,6 +1811,9 @@ impl RuntimeWorkRpcHandler {
                     )
                 })
             }
+            ("runtime.tasks.rollback", route) => dispatch::boxed_rpc(|| {
+                self.rollback_task(payload, matches!(route, RpcControl::Desktop))
+            }),
             _ => self.dispatch_method(method, payload),
         }
         .await;
