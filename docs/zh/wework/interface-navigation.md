@@ -116,6 +116,8 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 编辑项目智能体分工 | 智能体 → 全部项目 → 选择具体项目 → 项目智能体 → 添加成员 / 编辑分工 | 有权限时可调整 Leader 下的协作成员和职责。见[智能体分工](./projects.md#agent-capabilities) |
 | 配置项目设备和仓库 | 项目设置 → 运行安排 → 运行设备 / 项目准备 | 设备和模型显示在项目成员列表中。首次运行会自动准备项目目录。见[运行安排](./projects.md#project-run-settings) |
 | 配置自动处理 | 项目设置 → 自动处理 | 选择负责处理事项的智能体。见[项目 AI 管理者](./project-ai-manager.md) |
+| 设置助理主动规划 | 我的助理 → 助理详情 → 管理助理 → 工作方式 | 填写职责，选择主动建议或自主推进并保存。见[助理设置](./personal-stand-in.md#conversational-configuration)。 |
+| 设置项目负责人主动规划 | 项目 → 负责人对话 → 工作方式 | 配置 AI 负责人后可选择是否处理已有 Issue、自动建单。见[负责人对话](./personal-stand-in.md#project-lead-controls)。 |
 | 开启助理自主学习 | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 底部的助理自主学习 | 在通用设置中显示实验性功能后可见。每个身份单独开启并保存。见[助理自主学习](./personal-stand-in.md#assistant-learning)。 |
 | 查看自主学习报告、迭代历史与撤回职责修改 | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 底部的助理自主学习 → 自主学习报告 | 与学习开关一起受实验性功能控制。见[助理自主学习](./personal-stand-in.md#assistant-learning)。 |
 | 重试助理设置读取                | 我的助理 → 助理详情 → 管理助理 → 错误提示旁的重新加载                                      | 模型目录可在模型字段下方重试，环境错误只重试环境目录；重新读取保存配置前保护未保存修改。见[设置失败与重试](./personal-stand-in.md#assistant-settings-recovery)                                                                                                  |

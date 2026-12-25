@@ -130,6 +130,8 @@ pub use stand_in_training_connections::{
     AcceptedReply, DeliveryRole, IdentityReplyItem, ObservedReply,
 };
 
+#[path = "stand_in_planning.rs"]
+mod stand_in_planning;
 #[path = "stand_in_processing.rs"]
 mod stand_in_processing;
 

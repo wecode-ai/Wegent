@@ -19,6 +19,7 @@ pub(super) fn query_values(
 pub(super) fn pending_actions(
     connection: &Connection,
     user: i64,
+    due_only: bool,
 ) -> Result<Vec<Value>, TaskRuntimeError> {
     query_values(
         connection,
@@ -30,8 +31,10 @@ pub(super) fn pending_actions(
          AND resource_type=?1
          AND json_extract(metadata,'$.userId')=?2
          AND json_extract(metadata,'$.status') IN ('pending','sending')
+         AND (NOT ?3 OR json_extract(metadata,'$.notBefore') IS NULL
+              OR julianday(json_extract(metadata,'$.notBefore')) <= julianday('now'))
          ORDER BY created_at,id",
-        params![ACTION, user],
+        params![ACTION, user, due_only],
     )
 }
 
@@ -74,6 +77,8 @@ impl LocalTaskStore {
                    AND json_extract(metadata,'$.status') IN ('pending','sending')
                    AND json_extract(metadata,'$.userId')=?1
                    AND json_extract(metadata,'$.kind') IS NOT 'run_arrangement'
+                   AND (json_extract(metadata,'$.notBefore') IS NULL
+                        OR julianday(json_extract(metadata,'$.notBefore')) <= julianday('now'))
              ) OR EXISTS (
                 SELECT 1 FROM loop_items AS intake INDEXED BY ix_stand_in_live_work
                  WHERE intake.resource_type IN ('stand_in_action','stand_in_event')
@@ -200,7 +205,7 @@ impl LocalTaskStore {
     }
 
     pub fn pending_stand_in_actions(&self, user: i64) -> Result<Vec<Value>, TaskRuntimeError> {
-        pending_actions(&*self.connection()?, user)
+        pending_actions(&*self.connection()?, user, true)
     }
 
     pub fn claimed_stand_in_event_ids(
@@ -220,7 +225,10 @@ impl LocalTaskStore {
                       ELSE 0 END
              AND resource_type=?1
              AND json_extract(metadata,'$.userId')=?2
-             AND json_extract(metadata,'$.status')='pending' ORDER BY created_at,id",
+             AND json_extract(metadata,'$.status')='pending'
+             AND (json_extract(metadata,'$.kind') IS NOT 'assistant_planning'
+                  OR julianday(json_extract(metadata,'$.notBefore')) <= julianday('now'))
+             ORDER BY created_at,id",
             params![EVENT, user],
         )
     }
@@ -266,9 +274,19 @@ impl LocalTaskStore {
 
     pub fn pending_stand_in_event_count(&self, user: i64) -> Result<usize, TaskRuntimeError> {
         Ok(self.connection()?.query_row(
-            "SELECT count(*) FROM loop_items WHERE resource_type=?1
-             AND json_extract(metadata,'$.userId')=?2 AND json_extract(metadata,'$.status')='pending'",
-            params![EVENT, user], |row| row.get(0))?)
+            "SELECT count(*) FROM loop_items INDEXED BY ix_stand_in_live_work
+             WHERE resource_type IN ('stand_in_action','stand_in_event')
+             AND CASE WHEN json_valid(metadata)
+                      THEN json_extract(metadata,'$.status') IN ('pending','sending','failed')
+                      ELSE 0 END
+             AND resource_type=?1
+             AND json_extract(metadata,'$.userId')=?2
+             AND json_extract(metadata,'$.status')='pending'
+             AND (json_extract(metadata,'$.kind') IS NOT 'assistant_planning'
+                  OR julianday(json_extract(metadata,'$.notBefore')) <= julianday('now'))",
+            params![EVENT, user],
+            |row| row.get(0),
+        )?)
     }
 }
 
@@ -476,6 +494,25 @@ mod tests {
             [],
         ).unwrap();
         assert!(!store.stand_in_has_due_work(7).unwrap());
+        // Deferred creates retain their claim without waking the worker before capacity is rechecked.
+        store.connection().unwrap().execute(
+            "UPDATE loop_items SET metadata=json_set(metadata,'$.status','pending','$.notBefore','2099-01-01T00:00:00Z') WHERE id='action-failure'", []
+        ).unwrap();
+        assert!(!store.stand_in_has_due_work(7).unwrap());
+        assert!(store
+            .pending_stand_in_actions(7)
+            .unwrap()
+            .iter()
+            .all(|item| item["id"] != "action-failure"));
+        store.connection().unwrap().execute(
+            "UPDATE loop_items SET metadata=json_set(metadata,'$.notBefore','2000-01-01T00:00:00Z') WHERE id='action-failure'", []
+        ).unwrap();
+        assert!(store.stand_in_has_due_work(7).unwrap());
+        assert!(store
+            .pending_stand_in_actions(7)
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "action-failure"));
         store.connection().unwrap().execute(
             "UPDATE loop_items SET metadata=json_set(metadata,'$.status','cancelled') WHERE id='action-failure'", []
         ).unwrap();

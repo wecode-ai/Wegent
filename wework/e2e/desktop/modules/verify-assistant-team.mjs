@@ -9,6 +9,7 @@ import {
   createSse,
   isReplyPredictionRequest,
   readRequestBody,
+  modelMessageText,
   responseCompleted,
   responseCreated,
 } from './response-protocol.mjs'
@@ -17,11 +18,23 @@ const message = 'Review the release using my saved team.'
 const instruction = 'Check the release as the release assistant.'
 const delivery = 'Release assistant verified the release.'
 
-export async function handleAssistantReviewRequest(req, res, url) {
+export async function handleAssistantReviewRequest(req, res, url, assess) {
   if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname)) return false
   const body = await readRequestBody(req)
-  if (isReplyPredictionRequest(body) || !JSON.stringify(body.input ?? []).includes(message))
-    return false
+  if (isReplyPredictionRequest(body)) return false
+  const input = Array.isArray(body.input) ? body.input : []
+  const latest = modelMessageText(input.findLast(item => item.role === 'user'))
+  if (
+    latest.startsWith('Review this silent intake batch') &&
+    latest.includes('Review assistant responsibilities')
+  ) {
+    const id = `profile-planning-${Date.now()}`
+    const events = assess(body)
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+    res.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
+    return true
+  }
+  if (!JSON.stringify(body.input ?? []).includes(message)) return false
   assert.ok(
     JSON.stringify(body).includes(instruction),
     'The native turn must receive the saved Team instructions'
