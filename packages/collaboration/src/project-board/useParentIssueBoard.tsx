@@ -52,6 +52,7 @@ export function useParentIssueBoard<T extends ParentBoardItem>({
   const storageKey = `collaboration-board-parent-rows:v1:${scope}`
   const active =
     enabled && (preference?.scope === scope ? preference.value : readPreference(storageKey))
+  const query = state.query.trim().toLocaleLowerCase()
   return {
     scopeKey: `${scope}:${currentParentId ?? 'root'}`,
     active,
@@ -61,7 +62,6 @@ export function useParentIssueBoard<T extends ParentBoardItem>({
           columns,
           currentParentId,
           getColumnItems: (column, parentId, parent) => {
-            const query = state.query.trim().toLocaleLowerCase()
             const parentMatches = query && parent?.title.toLocaleLowerCase().includes(query)
             return getColumnItems(column, parentMatches ? { ...state, query: '' } : state, parentId)
           },

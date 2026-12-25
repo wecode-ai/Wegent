@@ -39,7 +39,6 @@ import {
   createStandardCloudBoardColumns,
   isBaseBoardStatusGroupingEnabled,
   isExecutionBoardColumn,
-  savedBoardColumns,
   useBaseBoardStatusMigration,
   useBoardTagFilter,
   useParentIssueBoard,
@@ -363,10 +362,8 @@ export function ProjectBoardAdapter({
     view: savedViews.view,
     viewScope: `${project.id}:${savedViews.view?.id ?? 'default'}`,
     defaultColumnSorts: savedViews.view?.sorts,
-    createColumns: groupBy =>
-      savedViews.view
-        ? savedBoardColumns(savedViews.view, statuses, createColumns('status'))
-        : createColumns(groupBy),
+    createColumns,
+    statuses,
     defaultGroupBy: project.board_config?.group_by ?? 'status',
     extensions,
     focusStorageKey: `collaboration-board-focus:${project.id}`,
@@ -418,6 +415,7 @@ export function ProjectBoardAdapter({
     translate,
   })
 
+  const { layerCount } = controller
   return (
     <div data-testid={collaborationTestIds.board} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <ProjectBoardBody<CollaborationIssue>
@@ -585,7 +583,7 @@ export function ProjectBoardAdapter({
         ]}
         isExternalBoard={false}
         isMyTasksBoard={false}
-        layerCount={controller.layerCount}
+        layerCount={layerCount}
         onBreadcrumbSelect={controller.setCurrentParentId}
         onSaveGlobalGroupBy={() => undefined}
         renderExternalGroupPicker={() => null}
@@ -756,7 +754,7 @@ export function ProjectBoardAdapter({
         }}
         renderSkeleton={() => null}
         rootUnitLabel={translate(
-          controller.layerCount === 1 ? 'todo.board_issue_unit_one' : 'todo.board_issue_unit'
+          layerCount === 1 ? 'todo.board_issue_unit_one' : 'todo.board_issue_unit'
         )}
         saveGlobalDisabled
         saveGlobalLabel=""

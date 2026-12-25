@@ -3,9 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from 'vitest'
-import { indexBoardLayers } from './parentBoardGrouping'
 import type { CollaborationIssue } from '../types'
 import { createCollaborationTranslator } from '../i18n'
+import { indexBoardHierarchy } from './parentBoardGrouping'
 import {
   boardDropHint,
   savedBoardColumns,
@@ -126,13 +126,12 @@ describe('Backlog projection', () => {
     expect(
       filterStandardCloudBoardItems({
         column: columns[0],
-        currentParentId: null,
         extensions: { getSearchText: issue => issue.id },
-        layers: indexBoardLayers([
+        items: indexBoardHierarchy([
           item,
           { ...item, id: 'two', tags: ['design'] },
           { ...item, id: 'child', parent_id: 'one' },
-        ]),
+        ]).layer(null),
         state: {
           groupBy: 'status',
           groupFilter: 'backlog',

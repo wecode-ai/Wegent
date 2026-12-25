@@ -8,7 +8,6 @@ import {
 } from './cloudTodoWorkspaceSupport'
 import {
   collectProjectTags,
-  savedBoardColumns,
   useSavedBoardViews,
   saveProjectBoardViews,
   isBaseBoardStatusGroupingEnabled,
@@ -513,10 +512,8 @@ export function useCloudTodoWorkspaceBoard(base: CloudTodoWorkspaceBase) {
     view: savedViews.view,
     viewScope: `${selectedProjectKey}:${savedViews.view?.id ?? 'default'}`,
     defaultColumnSorts: savedViews.view?.sorts,
-    createColumns: groupBy =>
-      savedViews.view
-        ? savedBoardColumns(savedViews.view, nativeStatuses, createBoardColumns('status'))
-        : createBoardColumns(groupBy),
+    createColumns: createBoardColumns,
+    statuses: nativeStatuses,
     currentParentId: boardParentId,
     defaultGroupBy: selectedProject?.board_config?.group_by ?? 'status',
     extensions: standardBoardExtensions,
