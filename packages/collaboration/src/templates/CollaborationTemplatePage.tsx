@@ -21,7 +21,12 @@ import {
 } from './types'
 import { hasTemplateConflict, type CollaborationTemplateStore } from './store'
 import { TemplateCacheConflict } from './templatePersistence'
-import { useTemplateRecords } from './context'
+import { useTemplateRecord, useTemplateRecords } from './context'
+import {
+  createAsyncResource,
+  getIdleResourceSnapshot,
+  subscribeIdleResource,
+} from '@wegent/chat-core/async-resource'
 import { localizeBuiltinTemplateRecord } from './builtins'
 import { templateNeedsRepair } from './document'
 import { templateMessages } from './messages'
@@ -254,6 +259,45 @@ function cachedPreview(store: CollaborationTemplateStore, selected: TemplateReco
   return cached
 }
 
+function useTemplatePublication(
+  store: CollaborationTemplateStore,
+  selected: TemplateRecord | null,
+  cached?: TemplateRecord
+) {
+  const { remote, ownerId } = store.library
+  const live = useTemplateRecord(
+    store,
+    selected?.pendingSync ? templateIdentity(selected) : undefined
+  )
+  const target = selected?.pendingSync ? live : selected
+  const resource = useMemo(() => {
+    if (
+      !remote ||
+      !selected ||
+      !target ||
+      target.pendingSync ||
+      target.id === null ||
+      target.source !== 'personal' ||
+      target.ownerId !== ownerId ||
+      target.document.metadata.namespace !== 'default' ||
+      (cached?.pendingSync && !selected.pendingSync) ||
+      (selected.id !== null && selected.id !== target.id) ||
+      selected.document.spec.version !== target.document.spec.version
+    )
+      return
+    return createAsyncResource<'available' | 'confirm' | 'published'>(
+      templateIdentity(target),
+      signal => remote.getPublication(target, signal)
+    )
+  }, [remote, ownerId, selected, target, cached])
+  const snapshot = useSyncExternalStore(
+    resource?.subscribe ?? subscribeIdleResource,
+    resource?.getSnapshot ?? getIdleResourceSnapshot,
+    getIdleResourceSnapshot
+  )
+  return { target, resource, snapshot }
+}
+
 export function CollaborationTemplatePage(
   props: ComponentProps<typeof ScopedCollaborationTemplatePage>
 ) {
@@ -331,8 +375,16 @@ function ScopedCollaborationTemplatePage({
     [rawSelected, locale]
   )
   const copy = !!(detailState.copying && selected && hasTemplateConflict(selected))
-  const repair = selected && (copy || templateNeedsRepair(selected.document)) ? selected : undefined
-  const [publication, setPublication] = useState<'confirm' | 'published' | null>(null)
+  const repair = useMemo(
+    () => (selected && (copy || templateNeedsRepair(selected.document)) ? selected : undefined),
+    [selected, copy]
+  )
+  const { target, resource, snapshot } = useTemplatePublication(
+    store,
+    !embedded && tab === 'mine' && !repair ? selected : null,
+    detailState.selectedCache
+  )
+  const publication = snapshot.data
   const [selectedInstalled, setSelectedInstalled] = useState(false)
   const [status, setStatus] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -393,7 +445,6 @@ function ScopedCollaborationTemplatePage({
     async (card: TemplatePageCard) => {
       setError(null)
       setStatus(null)
-      setPublication(null)
       setSelectedInstalled(
         !!card.installed || card.ownerId === 0 || card.ownerId === store.library.ownerId
       )
@@ -479,18 +530,6 @@ function ScopedCollaborationTemplatePage({
     },
     [choose, deleteTemplate, navigation, setSelected]
   )
-  const publishable =
-    !embedded &&
-    personalOnly &&
-    selected &&
-    selected.id !== null &&
-    selected.source === 'personal' &&
-    selected.ownerId === store.library.ownerId &&
-    selected.document.metadata.namespace === 'default' &&
-    !selected.pendingSync &&
-    !detailState.selectedCache?.pendingSync &&
-    store.library.remote &&
-    publishedVersions.get(selected.id) !== selected.document.spec.version
   const catalogHidden = embedded && Boolean(selected || deleting || importOpen)
   const catalogError =
     remoteError || local.error || local.refreshFailed
@@ -663,7 +702,7 @@ function ScopedCollaborationTemplatePage({
                   {m.saveCopy}
                 </ControlButton>
               )}
-              {publishable && publication !== 'published' && (
+              {resource && target && (publication === 'available' || publication === 'confirm') && (
                 <ControlButton
                   variant="unstyled"
                   type="button"
@@ -671,21 +710,18 @@ function ScopedCollaborationTemplatePage({
                   className={publication === 'confirm' ? 'collaboration-primary-button' : undefined}
                   disabled={busy}
                   onClick={async () => {
-                    if (!publication) {
+                    if (publication === 'available') {
                       setError(null)
-                      setPublication('confirm')
+                      resource.update(() => 'confirm')
                       return
                     }
-                    if (!store.library.remote || selected.id === null) return
+                    if (!store.library.remote || target.id === null) return
                     setBusy(true)
                     setError(null)
                     try {
-                      await store.library.remote.publish(
-                        selected.id,
-                        selected.document.spec.version
-                      )
+                      await store.library.remote.publish(target.id, target.document.spec.version)
                       if (current()) {
-                        setPublication('published')
+                        resource.update(() => 'published')
                         void refresh('discovery')
                       }
                     } catch {
@@ -695,7 +731,7 @@ function ScopedCollaborationTemplatePage({
                     }
                   }}
                 >
-                  {publication ? m.publishConfirm : m.publish}
+                  {publication === 'confirm' ? m.publishConfirm : m.publish}
                 </ControlButton>
               )}
               {publication !== 'confirm' && mode === 'marketplace' ? (
@@ -788,6 +824,19 @@ function ScopedCollaborationTemplatePage({
             </div>
           )}
           {publication === 'published' && <p role="status">{m.published}</p>}
+          {snapshot.status === 'error' && resource && (
+            <p role="alert" className="collaboration-template-error">
+              {m.publicationFailed}
+              <ControlButton
+                variant="link"
+                type="button"
+                data-testid="template-publication-retry"
+                onClick={() => void resource.reload()}
+              >
+                {m.retry}
+              </ControlButton>
+            </p>
+          )}
           <TemplatePreview document={selected.document} locale={locale} />
           {error && (
             <p role="alert" className="collaboration-template-error">

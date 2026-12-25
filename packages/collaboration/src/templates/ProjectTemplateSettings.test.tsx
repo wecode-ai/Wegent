@@ -3,9 +3,15 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ProjectTemplateSettings } from './ProjectTemplateSettings'
+import { CollaborationTemplatePage } from './CollaborationTemplatePage'
 import { CollaborationTemplateContext } from './context'
 import { CollaborationTemplateStore } from './store'
-import { openTemplateStore, remote, templateStorage } from './templateStoreFixtures'
+import {
+  openTemplateStore,
+  remote,
+  startFirstUpload,
+  templateStorage,
+} from './templateStoreFixtures'
 import { templateMessages } from './messages'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationGroup, CollaborationProject } from '../types'
@@ -165,4 +171,37 @@ it('keeps a failed upload local and retries the same template without another sa
   const personal = store.getSnapshot().records.filter(record => record.source === 'personal')
   expect(personal).toHaveLength(1)
   expect(personal[0].pendingSync).toBe(false)
+})
+
+it('follows an open draft through upload and checks publication outside discovery', async () => {
+  const { backend, draft, online, request, release } = await startFirstUpload()
+  vi.mocked(backend.getPublication)
+    .mockResolvedValueOnce('available')
+    .mockRejectedValueOnce(new Error('Offline'))
+    .mockResolvedValueOnce('published')
+  await act(async () => root.render(<CollaborationTemplatePage store={online} locale="en" />))
+  await act(async () => button('template-tab-mine').click())
+  const open = () =>
+    act(async () => button(`template-details-${draft.document.metadata.name}`).click())
+  const action = (id: string) =>
+    document.querySelector<HTMLButtonElement>(`[data-testid="template-${id}"]`)
+  await open()
+  expect(action('publish')).toBeNull()
+  await act(async () => {
+    release()
+    await request
+  })
+  expect(action('publish')).not.toBeNull()
+  await act(async () => action('publish')!.click())
+  expect(backend.publish).not.toHaveBeenCalled()
+  await act(async () => action('publish')!.click())
+  expect(backend.publish).toHaveBeenCalledWith(42, draft.document.spec.version)
+  await act(async () => action('detail-cancel')!.click())
+  await open()
+  expect(action('publish')).toBeNull()
+  await act(async () => action('publication-retry')!.click())
+  expect(action('publish')).toBeNull()
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+    templateMessages.en.published
+  )
 })

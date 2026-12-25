@@ -2,12 +2,13 @@ import { CollapsibleRoot, CollapsibleTrigger, CollapsiblePanel } from '../contro
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { memo } from 'react'
 import type { CollaborationLocale } from '../i18n'
 import type { CollaborationTemplate } from './types'
 import { templateRoles } from './templateLeader'
 import { templateMessages } from './messages'
 
-export function TemplatePreview({
+export const TemplatePreview = memo(function TemplatePreview({
   document,
   locale,
   showDescription = true,
@@ -127,4 +128,4 @@ export function TemplatePreview({
       )}
     </div>
   )
-}
+})
