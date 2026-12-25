@@ -357,7 +357,10 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         // `_guard_flush` updates each dirty row by its expected identity; the
         // source never re-reads the row before the write-revision CAS.
         for expected in &revisions {
-            self.commit_plugin_revision(tx, expected).await?;
+            self.advance_plugin_revision(tx, expected).await?;
+        }
+        if !revisions.is_empty() {
+            self.verify_owned().await?;
         }
         Ok(())
     }

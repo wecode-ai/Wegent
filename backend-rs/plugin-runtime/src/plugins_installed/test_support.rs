@@ -168,13 +168,20 @@ where
         .expect("MySQL fixture URL has a database")
         .0;
     let url = |name: &str| format!("{base}/{name}?ssl-mode=disabled");
-    let admin = MysqlService::connect(&url("mysql")).await.unwrap();
+    let options = brz_mysql::MysqlServiceOptions::default()
+        .with_query_timeout(std::time::Duration::from_secs(20))
+        .with_acquire_timeout(std::time::Duration::from_secs(20));
+    let admin = MysqlService::connect_with_options(&url("mysql"), options.clone())
+        .await
+        .unwrap();
     let name = unique_database_name("installed_list");
     admin
         .execute(format!("CREATE DATABASE {name}"), ())
         .await
         .unwrap();
-    let mysql = MysqlService::connect(&url(&name)).await.unwrap();
+    let mysql = MysqlService::connect_with_options(&url(&name), options)
+        .await
+        .unwrap();
     let test_mysql = mysql.clone();
     let result = tokio::spawn(async move {
         for sql in CATALOG_SCHEMA.iter().chain(EXTRA_SCHEMA) {
