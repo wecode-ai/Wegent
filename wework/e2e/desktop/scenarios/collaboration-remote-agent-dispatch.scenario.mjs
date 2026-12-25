@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { createDispatchIssueBoundaryRegression } from '../modules/dispatch-issue-boundary.mjs'
 import { writeFile } from 'node:fs/promises'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { ASSESSMENT_INSTRUCTIONS } from '../../../dsh/coordination-runtime/instructions.js'
 import { createPlanningAssessment } from '../modules/stand-in-planning-story.mjs'
 import { createStandInAssignmentFirstReview } from '../modules/stand-in-assignment-first-review.mjs'
 import { createQueuedIssueDelegationRevocation } from '../modules/queued-issue-delegation-revocation.mjs'
@@ -776,15 +777,14 @@ export function createDesktopScenario({
       const body = await readRequestBody(requestMessage)
       if (delegation) {
         if (await delegation.handleHttp(requestMessage, response, url)) return true
-        // Removing fixture roles can start a coordinator turn that outlives verify().
+        // A background intake can outlive verify(). Only planning batches require tool calls.
         const input = Array.isArray(body.input) ? body.input : []
         const latest = modelMessageText(input.findLast(item => item.role === 'user'))
-        if (
-          !latest.startsWith('Review this silent intake batch') ||
-          !latest.includes('Review assistant responsibilities')
+        const planning = latest.startsWith(
+          ASSESSMENT_INSTRUCTIONS + '\nReview assistant responsibilities'
         )
-          return false
-        writeEvents(response, `dispatch-planning-${Date.now()}`, assessPlanning(body))
+        if (!planning && latest !== ASSESSMENT_INSTRUCTIONS) return false
+        writeEvents(response, `dispatch-intake-${Date.now()}`, planning ? assessPlanning(body) : [])
         return true
       }
       const responseId = `remote-agent-dispatch-${Date.now()}`
