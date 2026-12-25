@@ -439,7 +439,7 @@ sequenceDiagram
 
 助理会话、已绑定的事项会话及各级派发任务可通过 `wework_stand_in.list_models` 查询执行设备上的本地模型和账号可见的云端模型。调用时校验当前保存的任务命令和账号绑定，云端模型目录仅返回模型元数据。 派发前也可以用 `list_task_execution_options(kind="models")` 查询指定设备的同一目录，搜索词会同时过滤两份列表。
 
-本人从人工指派的 Issue 发起的个人会话可使用 `wework_control`，包括在原会话中订阅 PR 状态。工具注册和调用使用同一身份判断，调用时还校验 Runtime 保存的来源。该身份要求有效的项目、Issue 和人工指派绑定，显式派发角色及助理来源优先按各自权限处理。`dispatchId` 在人工指派中用于关联指派记录。PR 订阅仍须通过现有会话授权和连接资源校验。桌面 `project-assignment-notification` 检查点重启原生 Codex 后从 Issue 重新打开已有会话，经原生 MCP 创建订阅，再经已安装的测试连接源投递 PR 检查事件，验证原会话及绑定恢复。`collaboration-remote-group-coordinate` 检查点验证受委托的项目负责人在原生工具目录中没有个人控制能力，且对其持久化会话发出的订阅控制请求会被 Runtime 拒绝。CP01–CP20 保持不变。
+本人从人工指派的 Issue 发起的个人会话可使用 `wework_control`，包括在原会话中订阅 PR 状态。工具注册和调用使用同一身份判断，调用时还校验 Runtime 保存的来源。该身份要求有效的项目、Issue 和人工指派绑定，显式派发角色及助理来源优先按各自权限处理。`dispatchId` 在人工指派中用于关联指派记录。PR 订阅仍须通过现有会话授权和连接资源校验。经用户明确授权，受限会话（包括独立事项、助理接单的事项、外部/委派/定时助理任务、项目智能体、协作小组及项目自动化派工）与非完整访问的 Antigravity（ACP）会话可挂载仅限当前会话作用域的 `wework_control` 连接事件子集（`list_connection_event_providers`、`list_connection_event_resources`、`subscribe_connection_events`、`list_connection_event_subscriptions`、`cancel_connection_event_subscription`），并按原生会话绑定（含 `Codex`、`ClaudeCode`、`Acp`）完成事件监听、唤醒续跑、刷新与云端恢复；跨会话个人控制工具、`invoke_capability`、临时连接启动与 `direct_configuration` 配置能力继续对受限会话拒绝，受限 Antigravity 会话亦不因挂载事件子集而放行本地文件或命令自动审批。事件载荷始终视为不可信数据，续跑沿用原会话绑定与既有执行权限，不提升权限。桌面 `project-assignment-notification` 检查点重启原生 Codex 后从 Issue 重新打开已有会话，经原生 MCP 创建订阅，再经已安装的测试连接源投递 PR 检查事件，验证原会话及绑定恢复。`collaboration-remote-group-coordinate` 检查点验证受委托的项目负责人在原生工具目录中仅能看到上述 5 个本会话事件工具而没有个人控制能力，且对其持久化会话发出的订阅取消请求按会话作用域校验。CP01–CP20 保持不变。
 
 桌面取消或刷新云项目会话的事件监听时，运行时从当前设备连接取得登录上下文，并在变更订阅前校验会话来源与当前 Backend 授权。会话快照只提供会话身份和绑定信息。未连接或授权被拒绝时保留订阅状态。桌面取消的 IPC 回归覆盖断开连接、授权拒绝、登录凭据变更以及取消成功。CP01–CP20 保持不变。
 

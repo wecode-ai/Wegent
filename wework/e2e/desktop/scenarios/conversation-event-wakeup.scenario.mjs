@@ -18,6 +18,7 @@ import { modelRequestTexts } from '../modules/model-tool-output.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 import { setNativeCatalogOverride } from '../modules/model-catalog-recovery.mjs'
 import { readConversationEventReceipt } from '../modules/conversation-event-receipt.mjs'
+import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
 import { createEventHumanWait } from '../modules/conversation-event-human-wait.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
@@ -326,6 +327,93 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
       modelResponseTimeoutMs
     )
     assert.equal((await getTask()).task.threadId, initial.task.threadId)
+  }
+
+  async function verifyRestrictedCodexEventWakeup(control) {
+    phase = 'restricted_codex'
+    const taskId = 'restricted-codex-event-wakeup'
+    const marker = `${MARKER}_${phase}`
+    const prompt = `${marker} 项目自动化受限会话订阅文档变化。`
+    const origin = { type: 'project_automation', projectStore: 'local', executionId: 1 }
+    const created = await rpc(control, 'runtime.tasks.create', {
+      taskId,
+      workspacePath,
+      runtime: 'codex',
+      message: prompt,
+      modelSelection: {
+        modelName: DEFAULT_MODEL_ID,
+        modelType: 'runtime',
+        options: { codexProviderId: MODEL_PROVIDER_ID, codexProviderType: 'custom' },
+      },
+      executionRequest: {
+        task_id: taskId,
+        subtask_id: `${taskId}-initial`,
+        user_id: 9001,
+        prompt,
+        new_session: true,
+        origin,
+        bot: [{ shell_type: 'Codex' }],
+        model_config: { model_id: DEFAULT_MODEL_ID, model_provider: MODEL_PROVIDER_ID },
+      },
+    })
+    assert.equal(created.accepted, true, JSON.stringify(created))
+    const getTask = () => rpc(control, 'runtime.tasks.get', { taskId })
+    const initial = await waitForValue(
+      getTask,
+      result => result.task?.threadId && !result.task.running && result.task.status === 'done',
+      'Restricted Codex conversation must finish arming its scoped subscription',
+      modelResponseTimeoutMs
+    )
+    const armed = await waitForValue(
+      () => readConversationEventReceipt(executorHome, taskId, marker),
+      receipt => receipt?.status === 'armed' && receipt,
+      'Restricted Codex scoped subscription must be persisted as armed',
+      uiTimeoutMs
+    )
+    assert.equal(armed.sessionEngine, 'Codex')
+    assert.equal(armed.sessionId, initial.task.threadId)
+    assert.equal(armed.errorCode, null)
+    assert.equal(
+      readPersistedRuntimeWorkTask(executorHome, taskId)?.runtime_handle?.origin?.type,
+      'project_automation'
+    )
+
+    events.push(
+      event('restricted-codex-event', `${marker}_EVENT_RECEIVED`, 'restricted-automation-doc')
+    )
+    await saveEvents()
+    const delivered = await waitForValue(
+      () => {
+        const receipt = readConversationEventReceipt(executorHome, taskId, marker)
+        if (receipt?.status === 'needs_attention' || receipt?.status === 'error') {
+          assert.fail(`Restricted Codex event delivery failed: ${JSON.stringify(receipt)}`)
+        }
+        return receipt?.status === 'delivered' && completed.has(phase) ? receipt : null
+      },
+      Boolean,
+      'Restricted Codex conversation must wake up in its original native thread',
+      30000
+    )
+    assert.equal(delivered.errorCode, null)
+    assert.equal(delivered.sessionEngine, 'Codex')
+    assert.equal(delivered.sessionId, initial.task.threadId)
+    const after = await waitForValue(
+      getTask,
+      result => !result.task?.running && result.task?.status === 'done',
+      'Restricted Codex woken turn must complete cleanly',
+      modelResponseTimeoutMs
+    )
+    assert.equal(
+      after.task.threadId,
+      initial.task.threadId,
+      'Restricted Codex event wakeup must stay on the original native thread'
+    )
+    assert.equal(
+      readPersistedRuntimeWorkTask(executorHome, taskId)?.runtime_handle?.origin?.type,
+      'project_automation',
+      'Restricted Codex wakeup must preserve its restricted origin'
+    )
+    return taskId
   }
 
   return {
@@ -1010,6 +1098,7 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
           if (phase === 'human') await human.cleanup(control)
           if (phase === 'workflow') await verifyWorkflowReplay(control, getTask, match)
         }
+        const restrictedCodexTaskId = await verifyRestrictedCodexEventWakeup(control)
         await writeFile(
           join(resultDir, 'conversation-event-evidence.json'),
           JSON.stringify(
@@ -1017,6 +1106,7 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
               modelRequests,
               phases: [...completed],
               taskId: originalAddress.taskId,
+              restrictedCodexTaskId,
               cancellationEvidence,
             },
             null,
