@@ -35,20 +35,27 @@ function promptText(message) {
 
 function parseJsonObject(text) {
   if (typeof text !== 'string') return null
-  try {
-    return JSON.parse(text)
-  } catch {
-    const start = text.indexOf('{')
-    const end = text.lastIndexOf('}')
-    if (start >= 0 && end > start) {
-      try {
-        return JSON.parse(text.slice(start, end + 1))
-      } catch {
-        return null
+  const parse = raw => {
+    try {
+      return JSON.parse(raw)
+    } catch {
+      const start = raw.indexOf('{')
+      const end = raw.lastIndexOf('}')
+      if (start >= 0 && end > start) {
+        try {
+          return JSON.parse(raw.slice(start, end + 1))
+        } catch {
+          return null
+        }
       }
+      return null
     }
-    return null
   }
+  const parsed = parse(text)
+  if (parsed && typeof parsed.output === 'string') {
+    return parse(parsed.output) ?? parsed
+  }
+  return parsed
 }
 
 function extractAdvertisedWeworkControlTools(body) {
@@ -179,8 +186,7 @@ function pendingApprovalsFrom(messages) {
       payload =>
         payload?.questions?.[0]?.id === '__mcp_approval' &&
         payload.requestId != null &&
-        payload.status !== 'answered' &&
-        payload.status !== 'completed'
+        payload.interactionStatus === 'pending'
     )
 }
 
@@ -561,8 +567,8 @@ export async function verifyAntigravityScopedEvents({
       assert.ok(form.interactionScope, 'ACP approval must bind to an interactionScope')
       const summary = JSON.stringify({
         toolName: form.toolName,
-        toolInput: form.toolInput,
-        title: form.title,
+        toolTitle: form.toolTitle,
+        toolArguments: form.toolArguments,
       })
       assert.doesNotMatch(
         summary,
