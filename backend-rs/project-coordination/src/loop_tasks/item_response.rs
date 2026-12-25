@@ -340,6 +340,32 @@ async fn response_values_with_execution(
     .await
 }
 
+// A round assignee works for the group. Only a matching, visible coordination
+// record lets a group coexist with a direct assignee on the same Issue.
+fn group_ownership(
+    item: &TaskItemFullRow,
+    metadata: &ItemMetadata,
+    coordinated: bool,
+) -> (Option<String>, Option<String>) {
+    let Some(group) = metadata.collaboration_group.as_ref() else {
+        return (None, None);
+    };
+    let assigned = item.assignee_user_id.is_some_and(|id| id != 0)
+        || item
+            .assignee_agent_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty())
+        || item.assignee_team_id.is_some_and(|id| id != 0);
+    if assigned && !coordinated {
+        return (None, None);
+    }
+    let id = crate::project_group_access::member_id(group);
+    if id.is_empty() {
+        return (None, None);
+    }
+    (Some(id), json_string(group.get("name")))
+}
+
 pub(super) async fn coordination_view(
     mysql: &impl brz_mysql::Mysql,
     project_id: &str,
@@ -536,25 +562,6 @@ async fn response_values_in_context(
         None => None,
     };
 
-    // `metadata.get("collaboration_group")`; a concrete assignee wins over the
-    // group projection (`if item.assignee_user_id or item.assignee_agent_id or
-    // item.assignee_team_id: group = None`).
-    let has_assignee = item.assignee_user_id.is_some_and(|id| id != 0)
-        || item
-            .assignee_agent_id
-            .as_deref()
-            .is_some_and(|id| !id.is_empty())
-        || item.assignee_team_id.is_some_and(|id| id != 0);
-    let collaboration_group = (!has_assignee)
-        .then(|| json_object(metadata.collaboration_group.as_ref()))
-        .flatten();
-    let assignee_group_id = collaboration_group
-        .as_ref()
-        .and_then(|group| json_string(group.get("id")));
-    let assignee_group_name = collaboration_group
-        .as_ref()
-        .and_then(|group| json_string(group.get("name")));
-
     // `_present_cached_ai_state` then `execution_ai_state` (when a run exists).
     let cached_ai_state = present_cached_ai_state(
         state,
@@ -661,6 +668,8 @@ async fn response_values_in_context(
     } else {
         None
     };
+    let (assignee_group_id, assignee_group_name) =
+        group_ownership(item, metadata, coordination.is_some());
     Ok(LoopItemResponse {
         id: item.id.clone(),
         cloud_project_id: item.cloud_project_id.clone(),

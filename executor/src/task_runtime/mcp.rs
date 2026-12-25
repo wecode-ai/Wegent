@@ -2672,12 +2672,17 @@ async fn call_backend_tool(
                 body["reply_to_comment_id"] = target.clone();
             }
             let issue_grant = grant.filter(|grant| grant.item_id.as_deref() == Some(item));
+            let wait_for_reply = arguments["wait_for_reply"] == true;
+            if wait_for_reply && !issue_grant.is_some_and(|g|
+                g.role == Some(SpaceContextRole::Executor) && g.dispatch_id.is_some()) {
+                return Err("Only an assigned collaboration member can wait for an Issue reply".into());
+            }
             if let Some((grant, dispatch_id)) = issue_grant
                 .filter(|grant| grant.role.is_some())
                 .and_then(|grant| grant.dispatch_id.as_deref().map(|id| (grant, id)))
             {
                 let address = delivery_address(Some(grant)).map_err(|error| error.to_string())?;
-                let message_id = if body["reply_to_comment_id"].is_string() {
+                let message_id = if wait_for_reply || body["reply_to_comment_id"].is_string() {
                     let message_key =
                         json!(["explicit-reply", body["reply_to_comment_id"], body["body"]]);
                     format!("{:x}", Sha256::digest(message_key.to_string().as_bytes()))
@@ -2688,7 +2693,8 @@ async fn call_backend_tool(
                     "device_id": address.device_id,
                     "task_id": address.task_id,
                     "dispatch_id": dispatch_id,
-                    "message_id": message_id
+                    "message_id": message_id,
+                    "wait_for_reply": wait_for_reply
                 });
             } else if let Some(address) = issue_grant
                 .and_then(|grant| delivery_address(Some(grant)).ok())

@@ -25,10 +25,12 @@ use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+mod snapshot;
 use crate::ProjectState;
 use crate::board_snapshot::repository::has_permission;
 use crate::cloud_projects::{LOOP_ITEMS_COLUMNS, role_for_priority};
 use crate::http_compat::FastApiError;
+use crate::project_execution::terminal;
 use wegent_identity::flexible_auth::FlexibleUser;
 
 /// `MAX_MARKDOWN_BYTES` (`app/services/delivery/service.py`).
@@ -48,6 +50,8 @@ struct StatusQuery {
 struct Round {
     dispatch_id: String,
     round_id: String,
+    #[serde(default)]
+    defer_results: bool,
     #[serde(default)]
     execution_ids: Vec<i64>,
 }
@@ -70,36 +74,121 @@ async fn round_items(
         "manager_assignment",
         &[project, issue, &round.dispatch_id, &round.round_id],
     );
-    let (Json(metadata),): (Json<Value>,) = state.mysql.fetch_optional(
-        "SELECT metadata FROM project_chat_messages WHERE message_id=? AND project_id=? AND task_id=?",
-        (id, project, issue)
-    ).await.map_err(internal_error)?.ok_or_else(|| FastApiError::not_found("Round not found"))?;
-    let assignments = metadata["dispatch_assignments"]
-        .as_array()
-        .ok_or_else(invalid_round)?;
-    if !humans.iter().all(|id| {
-        assignments
-            .iter()
-            .any(|a| a["human_assignment_id"].as_str() == Some(id.as_str()))
-    }) {
+    let snapshot = snapshot::Snapshot::read(&state.mysql, project, issue, &id)
+        .await
+        .map_err(internal_error)?;
+    if snapshot.entries.is_empty() {
+        return Err(FastApiError::not_found("Round not found"));
+    }
+    let selected = select_assignments(&snapshot, round, humans)?;
+    if round.defer_results
+        && let Some(pending) = deferred_status(&selected)
+    {
+        return Ok(vec![pending]);
+    }
+    let results = snapshot::evidence(
+        &state.mysql,
+        project,
+        issue,
+        selected.iter().map(|a| a.latest),
+    )
+    .await
+    .map_err(internal_error)?;
+    selected
+        .into_iter()
+        .map(|a| {
+            let data = results
+                .get(&a.latest)
+                .filter(|data| {
+                    data["dispatch"] == round.dispatch_id
+                        && data["round"] == round.round_id
+                        && data["assignment"] == a.assignment
+                })
+                .ok_or_else(|| FastApiError::not_found("Assignment not found"))?;
+            let mut item = a.receipt();
+            item["result"] = json!(data["result"].as_str().unwrap_or_default());
+            item["error"] = json!(data["error"].as_str().unwrap_or_default());
+            Ok(item)
+        })
+        .collect()
+}
+
+struct Assignment<'a> {
+    assignment: &'a str,
+    original: i64,
+    latest: i64,
+    status: &'a str,
+}
+
+impl Assignment<'_> {
+    fn receipt(&self) -> Value {
+        // Executor matches the immutable assignment id even after a continuation.
+        json!({"assignee_type":"agent","assignment_id":self.assignment,
+            "execution_id":self.original,"status":self.status})
+    }
+}
+
+fn select_assignments<'a>(
+    snapshot: &'a snapshot::Snapshot,
+    round: &Round,
+    humans: &[String],
+) -> Result<Vec<Assignment<'a>>, FastApiError> {
+    let human_ids = snapshot
+        .entries
+        .iter()
+        .filter_map(|a| a["human_assignment_id"].as_str())
+        .collect::<std::collections::HashSet<_>>();
+    if !humans.iter().all(|id| human_ids.contains(id.as_str())) {
         return Err(invalid_round());
     }
-    let mut items = Vec::with_capacity(round.execution_ids.len());
-    for id in &round.execution_ids {
-        let assignment = assignments
-            .iter()
-            .find(|a| a["execution_id"].as_i64() == Some(*id))
-            .ok_or_else(invalid_round)?;
-        let assignment_id = assignment["assignment_id"]
-            .as_str()
-            .ok_or_else(invalid_round)?;
-        let (status, Json(outcome)): (String, Json<Value>) = state.mysql.fetch_optional(
-            "SELECT e.status, JSON_OBJECT('result',COALESCE(JSON_UNQUOTE(JSON_EXTRACT(e.execution_payload,'$.assignment_result')), ''),'error',COALESCE(e.error_message,'')) FROM loop_item_executions first_attempt JOIN loop_item_executions e ON e.execution_scope=first_attempt.execution_scope WHERE first_attempt.id=? AND e.cloud_project_id=? AND e.loop_item_id=? AND JSON_UNQUOTE(JSON_EXTRACT(e.execution_payload,'$.origin_context.dispatch_id'))=? AND JSON_UNQUOTE(JSON_EXTRACT(e.execution_payload,'$.origin_context.coordination_round_id'))=? AND JSON_UNQUOTE(JSON_EXTRACT(e.execution_payload,'$.origin_context.assignment_id'))=? ORDER BY e.id DESC LIMIT 1",
-            (*id, project, issue, round.dispatch_id.as_str(), round.round_id.as_str(), assignment_id)
-        ).await.map_err(internal_error)?.ok_or_else(|| FastApiError::not_found("Assignment not found"))?;
-        items.push(json!({"assignee_type":"agent","assignment_id":assignment_id,"execution_id":id,"status":status,"result":outcome["result"],"error":outcome["error"]}));
+    let entries = snapshot
+        .entries
+        .iter()
+        .filter_map(|e| Some((e["execution_id"].as_i64()?, e)))
+        .collect::<HashMap<_, _>>();
+    round
+        .execution_ids
+        .iter()
+        .map(|&original| {
+            let entry = entries.get(&original).ok_or_else(invalid_round)?;
+            let assignment = entry["assignment_id"].as_str().ok_or_else(invalid_round)?;
+            let anchor = current_execution(entry).ok_or_else(invalid_round)?;
+            let (latest, status) = snapshot
+                .agents
+                .get(&anchor)
+                .ok_or_else(|| FastApiError::not_found("Assignment not found"))?;
+            Ok(Assignment {
+                assignment,
+                original,
+                latest: *latest,
+                status,
+            })
+        })
+        .collect()
+}
+
+// The monitor backs off while any member is blocked on a user, independent
+// of the assignment order. No sibling result is needed until the barrier closes.
+fn deferred_status(selected: &[Assignment<'_>]) -> Option<Value> {
+    selected
+        .iter()
+        .find(|a| a.status == "waiting_for_reply")
+        .or_else(|| selected.iter().find(|a| !terminal(a.status)))
+        .map(Assignment::receipt)
+}
+
+fn current_execution(entry: &Value) -> Option<i64> {
+    entry["continuation_execution_id"]
+        .as_i64()
+        .or_else(|| entry["execution_id"].as_i64())
+}
+
+fn member_status<'a>(entry: &Value, latest: i64, status: &'a str) -> &'a str {
+    if status == "completed" && entry["pending_reply"]["execution_id"] == latest {
+        "waiting_for_reply"
+    } else {
+        status
     }
-    Ok(items)
 }
 
 /// Read the work referenced by the accepted batch. Issue details only need status,
@@ -121,46 +210,6 @@ pub async fn manager_round_outcomes<M: Mysql>(
     batch: &str,
 ) -> MysqlResult<(bool, Vec<Value>)> {
     batch_progress(mysql, project, issue, batch, true).await
-}
-
-// Load only the latest attempt per accepted assignment in this bounded batch.
-async fn agent_progress<M: Mysql>(
-    mysql: &M,
-    project: &str,
-    issue: &str,
-    entries: &[Value],
-    include_evidence: bool,
-) -> MysqlResult<HashMap<i64, (i64, String, Value)>> {
-    let ids = entries
-        .iter()
-        .filter_map(|entry| entry["execution_id"].as_i64())
-        .map(|id| id.to_string())
-        .collect::<Vec<_>>();
-    if ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let evidence = if include_evidence {
-        "JSON_OBJECT('result',JSON_UNQUOTE(JSON_EXTRACT(e.execution_payload,'$.assignment_result')),'error',e.error_message)"
-    } else {
-        "JSON_OBJECT()"
-    };
-    let sql = format!(
-        "SELECT original.id, e.id, e.status, {evidence}
-         FROM loop_item_executions original
-         JOIN loop_item_executions e ON e.id=(
-            SELECT attempt.id FROM loop_item_executions attempt
-            WHERE attempt.execution_scope=original.execution_scope
-              AND attempt.cloud_project_id=original.cloud_project_id
-              AND attempt.loop_item_id=original.loop_item_id
-            ORDER BY attempt.id DESC LIMIT 1)
-         WHERE original.cloud_project_id=? AND original.loop_item_id=? AND original.id IN ({})",
-        ids.join(",")
-    );
-    let rows: Vec<(i64, i64, String, Json<Value>)> = mysql.fetch_all(sql, (project, issue)).await?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, latest, status, Json(data))| (id, (latest, status, data)))
-        .collect())
 }
 
 // One row per human assignment with an active binding.
@@ -207,10 +256,6 @@ async fn human_progress<M: Mysql>(
     Ok(rows.into_iter().collect())
 }
 
-fn terminal(status: &str) -> bool {
-    matches!(status, "completed" | "failed" | "cancelled")
-}
-
 /// Check a locked assignment batch without loading member output or delivery content.
 pub async fn manager_round_finished<M: Mysql>(
     mysql: &M,
@@ -225,15 +270,15 @@ pub async fn manager_round_finished<M: Mysql>(
     else {
         return Ok(false);
     };
-    let agents = agent_progress(mysql, project, issue, entries, false).await?;
+    let agents = snapshot::locked_attempts(mysql, project, issue, entries).await?;
     let humans = human_progress(mysql, project, issue, entries).await?;
     let device_managed =
         origin["dispatch_protocol_version"].is_null() || origin["dispatch_protocol_version"] == 1;
     Ok(entries.iter().all(|entry| {
-        if let Some(id) = entry["execution_id"].as_i64() {
+        if let Some(id) = current_execution(entry) {
             agents
                 .get(&id)
-                .is_some_and(|(_, status, _)| terminal(status))
+                .is_some_and(|(latest, status)| terminal(member_status(entry, *latest, status)))
         } else if let Some(id) = entry["human_assignment_id"].as_str() {
             humans.get(id).is_some_and(Option::is_some)
         } else {
@@ -255,46 +300,20 @@ async fn batch_progress<M: Mysql>(
     batch: &str,
     include_evidence: bool,
 ) -> MysqlResult<(bool, Vec<Value>)> {
-    let row: Option<(Json<Value>,)> = mysql.fetch_optional(
-        "SELECT metadata FROM project_chat_messages WHERE message_id=? AND project_id=? AND task_id=?",
-        (batch, project, issue),
-    ).await?;
-    let Some((Json(metadata),)) = row else {
-        return Ok((true, Vec::new()));
-    };
-    assignment_outcomes(mysql, project, issue, &metadata, include_evidence).await
-}
-
-async fn assignment_outcomes<M: Mysql>(
-    mysql: &M,
-    project: &str,
-    issue: &str,
-    metadata: &Value,
-    include_evidence: bool,
-) -> MysqlResult<(bool, Vec<Value>)> {
-    let mut progress = Vec::new();
+    let snapshot::Snapshot { entries, agents } =
+        snapshot::Snapshot::read(mysql, project, issue, batch).await?;
+    let humans = human_progress(mysql, project, issue, &entries).await?;
+    let mut progress = Vec::with_capacity(entries.len());
     let mut waiting = false;
-    let entries = metadata["dispatch_assignments"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let agents = agent_progress(mysql, project, issue, entries, include_evidence).await?;
-    let humans = human_progress(mysql, project, issue, entries).await?;
-    for entry in entries {
-        let assignee = entry
-            .get("assignee_id")
-            .or_else(|| entry.get("human_user_id"));
+    for entry in &entries {
+        let assignee = entry.get("assignee_id").filter(|id| !id.is_null());
         let mut item = json!({
             "assignmentId":entry["assignment_id"], "assigneeType":entry["assignee_type"],
             "assigneeId":assignee.map(|id| id.as_str().map(str::to_owned).unwrap_or_else(|| id.to_string())).unwrap_or_default()
         });
-        let status = if let Some(id) = entry["execution_id"].as_i64() {
-            if let Some((latest, status, evidence)) = agents.get(&id) {
+        let status = if let Some(id) = current_execution(entry) {
+            if let Some((latest, status)) = agents.get(&id) {
                 item["executionId"] = json!(latest);
-                if include_evidence {
-                    item["result"] = evidence["result"].clone();
-                    item["error"] = evidence["error"].clone();
-                }
                 status.clone()
             } else {
                 item["executionId"] = json!(id);
@@ -319,6 +338,23 @@ async fn assignment_outcomes<M: Mysql>(
         waiting |= !terminal(&status);
         item["status"] = json!(status);
         progress.push(item);
+    }
+    if include_evidence && !waiting {
+        let results = snapshot::evidence(
+            mysql,
+            project,
+            issue,
+            agents.values().map(|(latest, _)| *latest),
+        )
+        .await?;
+        for item in &mut progress {
+            if let Some(id) = item["executionId"].as_i64()
+                && let Some(evidence) = results.get(&id)
+            {
+                item["result"] = evidence["result"].clone();
+                item["error"] = evidence["error"].clone();
+            }
+        }
     }
     Ok((waiting || progress.is_empty(), progress))
 }
@@ -750,6 +786,15 @@ async fn execution_statuses(
     } else {
         Vec::new()
     };
+    if values.round.as_ref().is_some_and(|r| r.defer_results)
+        && items.iter().any(|item| {
+            item["status"]
+                .as_str()
+                .is_some_and(|s| !crate::project_execution::terminal(s))
+        })
+    {
+        return Ok(json!({"items":items}));
+    }
     let bindings = if values.human_assignment_ids.is_empty() {
         Vec::new()
     } else {
@@ -769,6 +814,48 @@ async fn execution_statuses(
 mod tests {
     use super::*;
     use crate::sql_test_support::KindQueryCapture;
+
+    #[test]
+    fn question_blocks_only_the_successful_turn_that_asked_it() {
+        let mut entry = json!({"execution_id":5,"pending_reply":{"execution_id":5}});
+        assert_eq!(member_status(&entry, 5, "completed"), "waiting_for_reply");
+        for status in ["running", "failed", "cancelled"] {
+            assert_eq!(member_status(&entry, 5, status), status);
+        }
+        // A later attempt must not inherit a stale wait from the original.
+        assert_eq!(member_status(&entry, 6, "completed"), "completed");
+        entry["continuation_execution_id"] = json!(7);
+        assert_eq!(current_execution(&entry), Some(7));
+        assert_eq!(member_status(&entry, 7, "completed"), "completed");
+    }
+
+    #[test]
+    fn a_blocking_question_controls_the_round_regardless_of_assignment_order() {
+        let mut selected = [
+            Assignment {
+                assignment: "a",
+                original: 1,
+                latest: 1,
+                status: "running",
+            },
+            Assignment {
+                assignment: "b",
+                original: 2,
+                latest: 3,
+                status: "waiting_for_reply",
+            },
+        ];
+        let expected = json!({"assignee_type":"agent","assignment_id":"b",
+            "execution_id":2,"status":"waiting_for_reply"});
+        for _ in 0..2 {
+            assert_eq!(deferred_status(&selected).as_ref(), Some(&expected));
+            selected.reverse();
+        }
+        selected[1].status = "completed";
+        assert_eq!(deferred_status(&selected).unwrap()["status"], "running");
+        selected[0].status = "failed";
+        assert!(deferred_status(&selected).is_none());
+    }
 
     fn normalize(sql: &str) -> String {
         sql.split_whitespace().collect::<Vec<_>>().join(" ")

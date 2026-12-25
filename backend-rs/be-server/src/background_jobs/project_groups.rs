@@ -373,6 +373,19 @@ pub(super) async fn assign(
         AdmissionPolicy::Independent,
     )
     .await?;
+    dispatch_prepared(state, project, rule, run, id, assignment, changed).await
+}
+
+pub(crate) async fn dispatch_prepared(
+    state: &AppState,
+    project: &Node,
+    rule: &Node,
+    run: &Node,
+    id: &str,
+    assignment: GroupAssignment,
+    changed: bool,
+) -> Result<()> {
+    let actor = assignment.actor;
     if !assignments::sync_external_assignment(
         state,
         project,
