@@ -66,6 +66,16 @@ pub(super) fn continuing_owner(
     request: &ExecutionRequest,
     caller: &RuntimeTaskLink,
 ) -> Option<i64> {
+    matching_task_owner(request, caller)
+        .filter(|_| crate::workbench_control::direct_configuration_request(request))
+}
+
+// Creation and control dispatch have already checked the direct request.
+// Matching a stored task must not reparse credentials under the store lock.
+pub(super) fn matching_task_owner(
+    request: &ExecutionRequest,
+    caller: &RuntimeTaskLink,
+) -> Option<i64> {
     let user = request.extra.get("user_id")?.as_i64()?;
     let handle = &caller.runtime_handle;
     (user > 0

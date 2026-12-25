@@ -38,7 +38,7 @@ impl ControlOperationAuthority {
         if self == Self::DirectRead
             && context.task_authority.is_none()
             && request.direct_owner_id == Some(user)
-            && super::super::runtime_rpc::continuing_owner(request, caller) == Some(user)
+            && super::super::runtime_rpc::matching_task_owner(request, caller) == Some(user)
         {
             return ControlAccountScope::new(user);
         }

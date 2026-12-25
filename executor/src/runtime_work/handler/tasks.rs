@@ -651,7 +651,7 @@ impl RuntimeWorkRpcHandler {
         apply_runtime_payload_metadata(&mut request, &payload);
         if direct {
             request.direct_owner_id = match &failed_start {
-                Some(previous) => super::runtime_rpc::continuing_owner(&request, previous),
+                Some(previous) => super::runtime_rpc::matching_task_owner(&request, previous),
                 None => request.extra.get("user_id").and_then(Value::as_i64),
             };
         }
