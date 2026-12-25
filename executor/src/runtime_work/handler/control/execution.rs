@@ -68,7 +68,22 @@ impl RuntimeWorkRpcHandler {
         message: &str,
         message_id: &str,
     ) -> Result<Value, AppIpcError> {
-        let mut request = runtime_event_request_from_link(link);
+        self.continuation_payload(
+            link,
+            message,
+            message_id,
+            runtime_event_request_from_link(link),
+        )
+        .await
+    }
+
+    pub(super) async fn continuation_payload(
+        &self,
+        link: &RuntimeTaskLink,
+        message: &str,
+        message_id: &str,
+        mut request: ExecutionRequest,
+    ) -> Result<Value, AppIpcError> {
         if let Some(config) = self.runtime_model_config(&link.local_task_id) {
             request.model_config = config;
         }
