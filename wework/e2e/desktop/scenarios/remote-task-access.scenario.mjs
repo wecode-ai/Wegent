@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
+import { statSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join, resolve as resolvePath } from 'node:path'
 import { gunzipSync } from 'node:zlib'
@@ -49,6 +50,7 @@ const PNG_1X1 = Buffer.from(
 )
 
 function registeredPluginLogoPath(catalog) {
+  const candidates = []
   for (const marketplace of catalog?.marketplaces ?? []) {
     for (const plugin of marketplace?.plugins ?? []) {
       const root = typeof plugin?.source?.path === 'string' ? plugin.source.path.trim() : ''
@@ -59,7 +61,7 @@ function registeredPluginLogoPath(catalog) {
             ? plugin.interface.composerIcon.trim()
             : ''
       if (root && logo && !/^(?:https?:|data:)/.test(logo)) {
-        return resolvePath(root, logo)
+        candidates.push(resolvePath(root, logo))
       }
     }
   }
@@ -67,10 +69,25 @@ function registeredPluginLogoPath(catalog) {
     const root = typeof plugin?.pluginPath === 'string' ? plugin.pluginPath.trim() : ''
     const logo = typeof plugin?.logo === 'string' ? plugin.logo.trim() : ''
     if (root && logo && !/^(?:https?:|data:)/.test(logo)) {
-      return resolvePath(root, logo)
+      candidates.push(resolvePath(root, logo))
     }
   }
-  return null
+  if (candidates.length === 0) return null
+  // Filesystem order varies across runners, and some bundled icons intentionally
+  // exceed the remote Socket.IO payload cap (degraded on the client). Pick the
+  // smallest readable registered icon deterministically for the remote RPC check.
+  const sized = candidates
+    .map(path => {
+      try {
+        const { size } = statSync(path)
+        return size > 0 ? { path, size } : null
+      } catch {
+        return null
+      }
+    })
+    .filter(Boolean)
+    .sort((left, right) => left.size - right.size || left.path.localeCompare(right.path))
+  return sized[0]?.path ?? candidates.sort()[0]
 }
 
 function deferred() {
