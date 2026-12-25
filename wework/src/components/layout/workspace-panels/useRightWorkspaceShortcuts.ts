@@ -11,6 +11,7 @@ interface RightWorkspaceShortcutOptions {
   onNavigate: (action: () => void) => void
   onSelectReview: () => void
   onSelectBrowser: () => void
+  onReopenBrowserTab?: () => void
   onToggleBrowserPanel: () => void
   onSelectChat: () => void
   onSelectFiles: () => void
@@ -24,16 +25,19 @@ export function useRightWorkspaceShortcuts({
   onNavigate,
   onSelectReview,
   onSelectBrowser,
+  onReopenBrowserTab,
   onToggleBrowserPanel,
   onSelectChat,
   onSelectFiles,
 }: RightWorkspaceShortcutOptions) {
   const primary = getPlatform() === 'mac' ? 'Command' : 'Control'
+  const shiftPrimary = primary === 'Command' ? 'Shift+Command' : 'Control+Shift'
   const toggleBrowserKey = rightWorkspaceBrowserToggleKey(primary === 'Command')
 
   const altPrimary = primary === 'Control' ? 'Control+Alt' : 'Alt+Command'
   const actions: Record<string, (() => void) | false> = {
     [`${primary}+T`]: onSelectBrowser,
+    [`${shiftPrimary}+T`]: Boolean(onReopenBrowserTab) && (onReopenBrowserTab as () => void),
     [`${altPrimary}+R`]: canOpenReview && onSelectReview,
     [`${altPrimary}+S`]: allowTemporaryChat && onSelectChat,
     [`${altPrimary}+F`]: canBrowseFiles && onSelectFiles,

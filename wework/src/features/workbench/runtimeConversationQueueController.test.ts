@@ -20,7 +20,8 @@ import { admitSequence, enqueueSequenceFollower } from './runtimeMessageSequence
 import { createScopedDraftStore } from './scopedDraftStore'
 import { getRuntimeTaskChatScopeKey } from './workbenchProviderHelpers'
 import type { RuntimeQueuedMessageSenderDependencies } from './runtimeQueuedMessageSender'
-import { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle/RuntimeTaskLifecycleStore'
+import { idleStore, startTurn, settleTurn } from './runtimeQueueTestFixtures'
+import type { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle/RuntimeTaskLifecycleStore'
 import { createRuntimeTaskStreamHandlers } from './runtimePaneMessages'
 
 type SendRuntimePaneMessage = RuntimeQueuedMessageSenderDependencies['sendRuntimePaneMessage']
@@ -31,21 +32,6 @@ const detaches: Array<() => void> = []
 
 function message(id: string): RuntimePaneQueuedMessage {
   return { id, content: `Message ${id}`, status: 'queued', createdAt: '2026-10-15T00:00:00Z' }
-}
-
-function idleStore(...addresses: RuntimeTaskAddress[]): RuntimeTaskLifecycleStore {
-  const store = new RuntimeTaskLifecycleStore('queue-controller-test')
-  for (const address of addresses) {
-    store.syncRuntimeTask(address, {
-      taskId: address.taskId,
-      workspacePath: '/workspace/queue-tests',
-      title: address.taskId,
-      runtime: 'codex',
-      running: false,
-      continuable: true,
-    })
-  }
-  return store
 }
 
 function acceptingTransport(store: RuntimeTaskLifecycleStore) {
@@ -71,10 +57,10 @@ function flushQueue(): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, 0))
 }
 
-function deferredAcceptance() {
-  let resolve!: (accepted: boolean) => void
+function deferredAcceptance<T = boolean>() {
+  let resolve!: (accepted: T) => void
   let reject!: (error: Error) => void
-  const promise = new Promise<boolean>((resolvePromise, rejectPromise) => {
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
     resolve = resolvePromise
     reject = rejectPromise
   })
@@ -93,31 +79,6 @@ function manualResumeFixture() {
   store.sendAccepted(taskA)
   store.turnStarted(taskA, 'manual-turn')
   return { ...attachment, store, send, item }
-}
-
-function startTurn(
-  store: RuntimeTaskLifecycleStore,
-  address: RuntimeTaskAddress,
-  queuedMessage: RuntimePaneQueuedMessage
-): string {
-  const turnId = `turn-${queuedMessage.id}`
-  store.turnStarted(address, turnId)
-  applyRuntimeConversationAction(address, {
-    type: 'assistant_started',
-    taskId: address.taskId,
-    subtaskId: turnId,
-    clientUserMessageId: queuedMessage.id,
-  })
-  return turnId
-}
-
-function settleTurn(
-  store: RuntimeTaskLifecycleStore,
-  address: RuntimeTaskAddress,
-  turnId: string
-): void {
-  applyRuntimeConversationAction(address, { type: 'assistant_done', subtaskId: turnId })
-  store.turnSettled(address, turnId, 'succeeded')
 }
 
 describe('RuntimeConversationQueueController', () => {
@@ -191,7 +152,7 @@ describe('RuntimeConversationQueueController', () => {
     const store = idleStore(taskA)
     const send = acceptingTransport(store)
     const { detach } = attach(taskA, store, send)
-    const receipt = Promise.withResolvers<RuntimeTaskAddress>()
+    const receipt = deferredAcceptance<RuntimeTaskAddress>()
     const follower = message('follows-batch')
 
     admitSequence(owner, scope, [message('batch-head')], () => receipt.promise, 'Send failed')?.()
@@ -450,7 +411,7 @@ describe('RuntimeConversationQueueController', () => {
       ...store.getTask(taskA)!.task!,
       status: 'running',
       running: true,
-      turnStatus: 'inProgress',
+      turnStatus: 'inProgress' as const,
       completedAt: null,
       runtimeHandle: { lastTurnId: 'first-turn' },
     }
@@ -874,6 +835,47 @@ describe('RuntimeConversationQueueController', () => {
     expect(send).toHaveBeenCalledTimes(2)
   })
 
+  test.each([true, false])(
+    'settles only the rejected follow-up even after detach (failure before queue receipt: %s)',
+    async failureFirst => {
+      const store = idleStore(taskA)
+      const send = acceptingTransport(store)
+      const queued = { ...message('follow-up'), runtimeQueued: true, runtimeQueuePosition: 6 }
+      const other = { ...message('another'), runtimeQueued: true }
+      const { detach } = attach(taskA, store, send)
+      cacheRuntimeConversationQueuedMessages(taskA, [other])
+      detach()
+      const failed = {
+        ...store.getTask(taskA)!.task!,
+        status: 'failed',
+        runtimeHandle: {
+          lastTurnId: 'previous-turn',
+          startupFailure: { clientUserMessageId: queued.id, code: 'permission_denied' },
+        },
+      }
+      if (failureFirst) store.syncRuntimeTask(taskA, failed)
+      await flushQueue()
+      store.sendQueued(taskA, 6, queued.id)
+      cacheRuntimeConversationQueuedMessages(taskA, [other, queued])
+      await flushQueue()
+      if (!failureFirst) store.syncRuntimeTask(taskA, failed)
+      await flushQueue()
+      const rows = getRuntimeConversationQueuedMessages(taskA)
+      expect(rows[0]).toEqual(other)
+      expect(rows[1]).toMatchObject({
+        id: queued.id,
+        content: queued.content,
+        status: 'failed',
+        runtimeQueued: false,
+        error: expect.stringMatching(/权限|permissions/i),
+      })
+      expect(rows[1].runtimeQueuePosition).toBeUndefined()
+      expect(store.getTask(taskA)?.execution.phase).toBe('idle')
+      expect(send).not.toHaveBeenCalled()
+      expect(getRuntimeConversationMessages(taskA)).toEqual([])
+    }
+  )
+
   test('does not resubmit executor-queued messages and reconciles their real turn start after detach', async () => {
     const store = idleStore(taskA)
     const item = message('executor-queued')
@@ -934,11 +936,13 @@ describe('RuntimeConversationQueueController', () => {
           phase: 'running' as const,
           turnId: 'native-turn',
           latestTurnId: 'native-turn',
+          outcome: null,
         },
       }
       const startNative = () =>
         handlers.onRuntimeTurnUpdated?.({
-          ...taskA,
+          taskId: taskA.taskId,
+          deviceId: taskA.deviceId,
           status: 'started',
           turnId: 'native-turn',
           task,

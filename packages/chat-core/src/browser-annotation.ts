@@ -10,6 +10,16 @@ export type BrowserAdjustmentProperty =
   | "height"
   | "padding"
   | "margin"
+  | "display"
+  | "flex-direction"
+  | "align-items"
+  | "justify-content"
+  | "flex-wrap"
+  | "gap"
+  | "column-gap"
+  | "row-gap"
+  | `margin-${"left" | "right" | "top" | "bottom"}`
+  | `padding-${"left" | "right" | "top" | "bottom"}`
   | "border-radius"
   | "border-color"
   | "border-width";
@@ -45,6 +55,12 @@ export interface BrowserElementAnchor {
   name?: string;
   title?: string;
   immediateText?: string;
+  siteSuggestion?: {
+    origin: string;
+    label: string;
+    suggestion: string;
+    point?: { x: number; y: number };
+  };
   nearbyText?: string;
   rect: BrowserAnnotationRect;
   fixedPosition: boolean;
@@ -57,6 +73,8 @@ export interface BrowserTextAnchor {
   frameUrl: string;
   framePath: string[];
   selectedText: string;
+  selector?: string;
+  textId?: string;
   rect: BrowserAnnotationRect;
   selectionRects: BrowserAnnotationRect[];
 }

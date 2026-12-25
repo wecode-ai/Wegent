@@ -57,15 +57,18 @@ pub(crate) use interactive_configuration::{
 mod resolution;
 pub(crate) use resolution::resolve_installed_plugin_root;
 use resolution::resolve_request;
+mod account_auth_bridge;
 mod connection_tools;
 pub(crate) mod diagnostics;
 mod dingtalk_account_auth;
 #[cfg(test)]
 pub(crate) use connection_tools::run_connection_tool;
-pub(in crate::runtime_work) use connection_tools::run_connection_tool_with_installation;
 pub(crate) use connection_tools::{
     connection_auth_target, run_declared_plugin_tool, run_declared_plugin_tool_checked,
     ToolAdmission,
+};
+pub(in crate::runtime_work) use connection_tools::{
+    list_connection_accounts, run_connection_tool_checked, run_connection_tool_with_installation,
 };
 mod github_cli;
 pub(crate) mod gitlab_cli;

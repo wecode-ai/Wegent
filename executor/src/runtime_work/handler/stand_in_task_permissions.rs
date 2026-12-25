@@ -2306,7 +2306,29 @@ mod tests {
                 "executionRequest":{"user_id":7,"standInDelegation":{"userId":7,"sourceTaskId":"parent","roleDelegation":branch}},
             });
             assert_eq!(task_permissions(&link), None);
+            let owner_permissions = |task: &RuntimeTaskLink| {
+                handler.store.upsert_task(task.clone());
+                let mut turn = SpawnTurnRequest::new(
+                    runtime.into(),
+                    runtime.into(),
+                    ExecutionRequest::default(),
+                );
+                turn.request.extra.insert(
+                    "useSavedStandInTaskPermissions".into(),
+                    StandInPermissionSource::OwnerTurn.queued_value().unwrap(),
+                );
+                handler.bind_saved_task_grant_account(&mut turn, false);
+                handler
+                    .apply_stand_in_turn_permissions(&mut turn, None)
+                    .unwrap();
+                turn.request.stand_in_task_permissions
+            };
+            assert_eq!(owner_permissions(&link), None);
             link.runtime_handle[TASK_PERMISSIONS] = json!({"permissionMode":"read-only"});
+            assert_eq!(
+                owner_permissions(&link),
+                Some(StandInTaskPermissions::default())
+            );
             assert_eq!(
                 task_permissions(&link),
                 Some(StandInTaskPermissions::default())
@@ -2327,7 +2349,6 @@ mod tests {
             ephemeral.ephemeral = true;
             assert_eq!(task_permissions(&ephemeral), None);
 
-            handler.store.upsert_task(link);
             let request = json!({"method":"runtime.tasks.permissions.set","payload":{
                 "taskId":runtime,"userId":7,"taskPermissions":{"permissionMode":"workspace-write"}
             }});

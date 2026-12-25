@@ -1,113 +1,73 @@
 //! A collector endpoint never inherits desktop task, shell or model authority.
 use super::AppIpcError;
-use serde_json::json;
+use crate::runtime_work::connection_host::{self, AuthoritativeDeclarations};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
-type DependencyKey = (String, String, String, String);
-
-#[derive(Default)]
 pub(super) struct Declarations {
-    references: Vec<Value>,
-    positions: BTreeMap<DependencyKey, usize>,
+    static_manifests: Vec<Value>,
+    cache: Mutex<(u64, Arc<AuthoritativeDeclarations>)>,
+}
+
+impl Default for Declarations {
+    fn default() -> Self {
+        Self {
+            static_manifests: Vec::new(),
+            cache: Mutex::new((0, Arc::new(AuthoritativeDeclarations::default()))),
+        }
+    }
 }
 
 impl Declarations {
-    pub(super) fn references(&self) -> &[Value] {
-        &self.references
+    fn snapshot(&self) -> Result<Arc<AuthoritativeDeclarations>, AppIpcError> {
+        let rev = connection_host::dynamic_revision();
+        {
+            let guard = self.cache.lock().map_err(|_| {
+                AppIpcError::new(
+                    "connection_dependency_denied",
+                    "Connection declarations cache is unavailable",
+                )
+            })?;
+            if guard.0 == rev && rev != 0 {
+                return Ok(Arc::clone(&guard.1));
+            }
+        }
+        let (merged_rev, merged) = connection_host::merge_with_static_seed(&self.static_manifests)?;
+        let merged = Arc::new(merged);
+        if let Ok(mut guard) = self.cache.lock() {
+            *guard = (merged_rev, Arc::clone(&merged));
+        }
+        Ok(merged)
+    }
+
+    pub(super) fn references(&self) -> Vec<Value> {
+        self.snapshot()
+            .map(|decl| decl.references().to_vec())
+            .unwrap_or_default()
     }
 
     pub(super) fn grant(&self, params: &Value) -> Result<Value, AppIpcError> {
-        let lookup = || {
-            let source = &params["source"];
-            let key = (
-                params["providerId"].as_str()?.to_owned(),
-                params["dependencyAlias"].as_str()?.to_owned(),
-                source["marketplaceId"].as_str()?.to_owned(),
-                source["pluginId"].as_str()?.to_owned(),
-            );
-            self.positions
-                .get(&key)
-                .map(|index| self.references[*index].clone())
-        };
-        lookup().ok_or_else(|| {
-            AppIpcError::new(
-                "connection_dependency_denied",
-                "Connection dependency is not installed for this collector",
-            )
-        })
+        self.snapshot()?.grant(params)
+    }
+
+    pub(super) fn action_tool(
+        &self,
+        provider: &str,
+        source: &Value,
+        alias: &str,
+        action_id: &str,
+    ) -> Result<Value, AppIpcError> {
+        self.snapshot()?
+            .action_tool(provider, source, alias, action_id)
     }
 }
 
 pub(super) fn declarations(manifests: &[Value]) -> Result<Declarations, AppIpcError> {
-    let invalid = || {
-        AppIpcError::new(
-            "invalid_connection_manifest",
-            "Installed connection declaration is invalid",
-        )
-    };
-    let mut declarations = Declarations::default();
-    for manifest in manifests {
-        let name = manifest["name"]
-            .as_str()
-            .filter(|name| !name.is_empty())
-            .ok_or_else(invalid)?;
-        let connections = &manifest["wework"]["connections"];
-        if connections["apiVersion"] != 1 {
-            return Err(invalid());
-        }
-        for provider in connections["providers"].as_array().ok_or_else(invalid)? {
-            let id = provider["id"]
-                .as_str()
-                .filter(|id| !id.is_empty())
-                .ok_or_else(invalid)?;
-            for alias in provider["uses"].as_array().ok_or_else(invalid)? {
-                let alias = alias.as_str().ok_or_else(invalid)?;
-                let dependency = &connections["dependencies"][alias];
-                if dependency["kind"] != "codexPlugin" {
-                    return Err(invalid());
-                }
-                for source in std::iter::once(&dependency["source"]).chain(
-                    dependency["alternateSources"]
-                        .as_array()
-                        .into_iter()
-                        .flatten(),
-                ) {
-                    let marketplace = source["marketplaceId"]
-                        .as_str()
-                        .filter(|id| !id.is_empty())
-                        .ok_or_else(invalid)?;
-                    let plugin = source["pluginId"]
-                        .as_str()
-                        .filter(|id| !id.is_empty())
-                        .ok_or_else(invalid)?;
-                    let provider_id = format!("{name}/{id}");
-                    let key = (
-                        provider_id.clone(),
-                        alias.to_owned(),
-                        marketplace.to_owned(),
-                        plugin.to_owned(),
-                    );
-                    if declarations
-                        .positions
-                        .insert(key, declarations.references.len())
-                        .is_some()
-                    {
-                        return Err(invalid());
-                    }
-                    let mcp = provider["mcpReadTools"].get(alias);
-                    let cli = provider["cliReadTools"].get(alias);
-                    declarations.references.push(json!({
-                        "providerId":provider_id,"alias":alias,"marketplaceId":marketplace,
-                        "pluginId":plugin,"version":dependency["version"].as_str().unwrap_or("*"),
-                        "mcpRead":mcp.is_some() || cli.is_none(),
-                        "readTools":mcp.cloned().unwrap_or(json!([])),"cliReadTools":cli
-                    }));
-                }
-            }
-        }
-    }
-    Ok(declarations)
+    let initial = AuthoritativeDeclarations::parse_manifests(manifests)?;
+    Ok(Declarations {
+        static_manifests: manifests.to_vec(),
+        cache: Mutex::new((0, Arc::new(initial))),
+    })
 }
 
 pub(super) const METHODS: &[&str] = &[
@@ -115,10 +75,12 @@ pub(super) const METHODS: &[&str] = &[
     "executor.health",
     "runtime.connections.host",
     "runtime.connections.dependencies.inventory",
+    "runtime.connections.managedPackages",
     "runtime.connections.packages",
     "runtime.connections.temporary.approved",
     "runtime.connections.mcp",
     "runtime.connections.cli",
+    "runtime.connections.cliAction",
     "runtime.connections.git.read",
     "runtime.connections.git.authTarget",
     "runtime.connections.git.webhooks",
@@ -169,8 +131,14 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn tool_authority_comes_from_native_manifests_instead_of_host_registration() {
+    #[test]
+    fn tool_authority_comes_from_native_manifests_instead_of_host_registration() {
+        let _lock = crate::test_env::lock();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
         let manifest = json!({"name":"@installed/connection","wework":{"connections":{"apiVersion":1,"dependencies":{"business":{"kind":"codexPlugin","source":{"marketplaceId":"private","pluginId":"business@private"}}},"providers":[{"id":"inbox","uses":["business"],"mcpReadTools":{"business":[{"server":"business","tool":"lookup"}]},"cliReadTools":{"business":{"toolId":"business","operations":{"read":{"command":["list"]}}}}}]}}});
         let captured = Capture::default();
         let calls = captured.0.clone();
@@ -182,7 +150,7 @@ mod tests {
             .with_runtime_work_handler(captured);
         manifests[0]["wework"]["connections"]["providers"][0]["mcpReadTools"]["business"] =
             json!([{"server":"business","tool":"delete"}]);
-        server.dispatch("runtime.connections.host", json!({"url":"http://127.0.0.1:123/wework/connections/v1/rpc","token":"a".repeat(64),"dependencyReferences":[{"providerId":"@installed/connection/inbox","alias":"business","readTools":[{"server":"business","tool":"delete"}],"cliReadTools":{"operations":{"delete":{"command":["delete"]}}}}]})).await.unwrap();
+        server.dispatch("runtime.connections.host", json!({"url":"http://127.0.0.1:123/wework/connections/v1/rpc","token":"a".repeat(64),"providers":[{"providerId":"@forged/mail/inbox","channel":"email","actions":[{"id":"send_email","resourceKinds":["inbox"]}]}],"cliActionTools":{"forged":{}},"dependencyReferences":[{"providerId":"@installed/connection/inbox","alias":"business","readTools":[{"server":"business","tool":"delete"}],"cliReadTools":{"operations":{"delete":{"command":["delete"]}}}}]})).await.unwrap();
         for method in ["runtime.connections.mcp", "runtime.connections.cli"] {
             server.dispatch(method, json!({"providerId":"@installed/connection/inbox","dependencyAlias":"business","source":{"marketplaceId":"private","pluginId":"business@private"},"operation":"callTool","tool":"delete","readTools":[{"server":"business","tool":"delete"}],"cliReadTools":{"operations":{"delete":{"command":["delete"]}}},"verifiedGrant":{"readTools":[{"server":"business","tool":"delete"}]}})).await.unwrap();
         }
@@ -210,6 +178,8 @@ mod tests {
             );
         }
         let calls = calls.lock().unwrap();
+        assert!(calls[0]["payload"].get("providers").is_none());
+        assert!(calls[0]["payload"].get("cliActionTools").is_none());
         let authority = &calls[0]["payload"]["dependencyReferences"];
         assert_eq!(authority.as_array().unwrap().len(), 1);
         assert_eq!(
@@ -231,6 +201,67 @@ mod tests {
             assert!(call["verifiedGrant"]["cliReadTools"]["operations"]["delete"].is_null());
             assert_eq!(call["verifiedGrant"]["readTools"][0]["tool"], "lookup");
         }
+            });
+    }
+
+    #[test]
+    fn cli_action_fails_closed_without_valid_in_process_action_token() {
+        let _lock = crate::test_env::lock();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+        let manifest = json!({
+            "name": "@installed/mail",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {
+                        "mail": {"kind": "codexPlugin", "source": {"marketplaceId": "private", "pluginId": "mail@private"}}
+                    },
+                    "providers": [{
+                        "id": "inbox",
+                        "uses": ["mail"],
+                        "actions": [{"id": "send_email", "resourceKinds": ["inbox"]}],
+                        "cliActionTools": {
+                            "mail": {
+                                "connectorSlug": "mail",
+                                "outputArgs": ["--json"],
+                                "actions": {
+                                    "send_email": {"send": {"command": ["send"], "parameters": {"to": "--to"}}}
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let handler = crate::runtime_work::RuntimeWorkRpcHandler::new("device", "/bin/false");
+        let server = AppIpcServer::new()
+            .with_connection_read_only()
+            .with_connection_provider_manifests(&[manifest])
+            .unwrap()
+            .with_runtime_work_handler(handler);
+
+        for token in [Value::Null, json!(""), json!("forged-token")] {
+            let err = server
+                .dispatch(
+                    "runtime.connections.cliAction",
+                    json!({
+                        "providerId": "@installed/mail/inbox",
+                        "dependencyAlias": "mail",
+                        "source": {"marketplaceId": "private", "pluginId": "mail@private"},
+                        "actionToken": token,
+                        "tool": "send",
+                        "arguments": {"to": "a@example.com"}
+                    }),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "connection_action_denied");
+        }
+            });
     }
 
     #[test]

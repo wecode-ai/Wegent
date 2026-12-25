@@ -418,7 +418,34 @@ pub(crate) async fn verify_revocation_sweep(mysql: &brz_mysql::MysqlService) -> 
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].status, "cancelled");
     assert_eq!(rows[1].status, "cancel_requested");
-    assert!(ids.contains(&rows[1].id));
+    let id = rows[1].id;
+    assert!(ids.contains(&id));
+    use wegent_project_coordination::loop_item_executions::refresh_cancellations;
+    let current = mysql
+        .with_transaction(async |tx| refresh_cancellations(tx, &[id, rows[0].id]).await)
+        .await?;
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].id, id);
+    assert!(!sweep(&app).await?.contains(&id));
+    mysql.execute(
+        "UPDATE loop_item_executions SET cancel_requested_at=UTC_TIMESTAMP()-INTERVAL 2 HOUR,
+         next_dispatch_at=UTC_TIMESTAMP(), observed_state='running', observed_at=UTC_TIMESTAMP() WHERE id=?",
+        (id,),
+    ).await?;
+    assert!(sweep(&app).await?.contains(&id));
+    mysql
+        .with_transaction(async |tx| {
+            let current = refresh_cancellations(tx, &[id]).await?;
+            assert_eq!(current.len(), 1);
+            assert!(refresh_cancellations(tx, &[id]).await?.is_empty());
+            Ok(())
+        })
+        .await?;
+    let (delay,): (i64,) = mysql.fetch_one(
+        "SELECT TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(),next_dispatch_at) FROM loop_item_executions
+         WHERE id=? AND status='cancel_requested'", (id,),
+    ).await?;
+    assert!((3500..=3600).contains(&delay));
     for row in rows {
         assert!(super::model::revoked_cancellation(
             &row.status,

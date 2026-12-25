@@ -410,7 +410,8 @@ pub(crate) async fn visible_issue_response(
         issue,
         IssueProjection {
             include_description: detail,
-            include_badges: detail,
+            // The detail reader uses one shadow row for both badges and dispatch identity.
+            include_badges: false,
             assignee_caller: Some(caller),
             read_scope: if invited {
                 ReadScope::Invited
@@ -493,6 +494,7 @@ async fn project_issue(
     } else {
         resolve_assignee(mysql, assignee, options.assignee_caller).await?
     };
+    let group = assignee.filter(|a| can_view && !participant && a.kind == "group");
     let version = derived_version(updated_at_raw);
 
     // `completed_at`: the source emits `str(issue.get("closed_at") or
@@ -525,8 +527,10 @@ async fn project_issue(
         },
         status: item_status,
         assignee_user_id,
-        assignee_group_id: None,
-        assignee_group_name: None,
+        assignee_group_id: group.map(|a| a.id.to_owned()),
+        assignee_group_name: group
+            .filter(|a| !a.name.is_empty())
+            .map(|a| a.name.to_owned()),
         assignee_name,
         assignee_agent_id,
         assignee_agent_name,
@@ -610,8 +614,8 @@ impl LoopItemResponse {
             description: self.description,
             status: self.status,
             assignee_user_id: self.assignee_user_id.map(|id| id as i32),
-            assignee_group_id: None,
-            assignee_group_name: None,
+            assignee_group_id: self.assignee_group_id,
+            assignee_group_name: self.assignee_group_name,
             assignee_name: self.assignee_name,
             assignee_agent_id: self.assignee_agent_id,
             assignee_agent_name: self.assignee_agent_name,

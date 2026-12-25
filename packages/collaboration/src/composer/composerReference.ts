@@ -6,6 +6,7 @@ export type ComposerReferenceKind =
   | "folder"
   | "cloud"
   | "member"
+  | "browser"
   | "agent"
   | "group"
   | "issue"
@@ -20,6 +21,7 @@ const referenceSchemes: [string, ComposerReferenceKind][] = [
   ["folder://", "folder"],
   ["cloud://", "cloud"],
   ["wework-member://", "member"],
+  ["wework-browser://", "browser"],
   ["wework-agent://", "agent"],
   ["wework-group://", "group"],
   ["wework-issue://", "issue"],

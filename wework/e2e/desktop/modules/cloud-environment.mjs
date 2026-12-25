@@ -379,6 +379,7 @@ class RealCloudEnvironment {
     executorTraceEnvironment = {},
     initialExecutorLatestVersion,
     managedCloudIdentity = false,
+    managedConnectionPackages = false,
     modelServerUrl,
     modelCatalogOverrides = [],
     remoteExecutorType = 'cloud',
@@ -392,6 +393,9 @@ class RealCloudEnvironment {
     this.executorTraceEnvironment = executorTraceEnvironment
     this.initialExecutorLatestVersion = initialExecutorLatestVersion
     this.managedCloudIdentity = managedCloudIdentity
+    this.managedConnectionPackages = managedConnectionPackages
+    this.managedConnectionPackagesDir = null
+    this.managedConnectionPackagesCatalog = null
     this.cloudLifecycle = SELECTED_DESKTOP_SEGMENT === 'cloud-device-lifecycle'
     this.usePublicSandboxController =
       this.cloudLifecycle && !remoteDeviceE2EExtension.supportsStatusRecovery
@@ -459,6 +463,22 @@ class RealCloudEnvironment {
 
     await this.reserveBackendPorts()
 
+    if (
+      this.managedConnectionPackages &&
+      !this.scenarioBackendEnv?.WEGENT_MANAGED_CONNECTION_PACKAGES_DIR
+    ) {
+      this.managedConnectionPackagesDir = join(resultDir, 'managed-connection-packages')
+      const { stageManagedConnectionPackages } =
+        await import('../../../../scripts/stage-managed-connection-packages.mjs')
+      const staged = await this.observePreparation('managed-connection-packages', () =>
+        stageManagedConnectionPackages({
+          sources: [join(repoDir, 'wework', 'dsh')],
+          outDir: this.managedConnectionPackagesDir,
+        })
+      )
+      this.managedConnectionPackagesCatalog = staged.catalog
+    }
+
     // Both processes use the same private auth socket across gateway restarts.
     this.ipcDirectory = await mkdtemp(join(tmpdir(), 'wegent-ipc-'))
     const backendEnv = {
@@ -506,6 +526,9 @@ class RealCloudEnvironment {
       NEVIS_MANAGER_ID: 'wework-e2e-manager',
       NEVIS_IMAGE_ID: 'wework-e2e-image',
       NEVIS_SIGNATURE: 'wework-e2e-signature',
+      ...(this.managedConnectionPackagesDir
+        ? { WEGENT_MANAGED_CONNECTION_PACKAGES_DIR: this.managedConnectionPackagesDir }
+        : {}),
       ...this.scenarioBackendEnv,
     }
     this.backendEnv = backendEnv

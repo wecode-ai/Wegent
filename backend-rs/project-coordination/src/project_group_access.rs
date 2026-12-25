@@ -75,15 +75,6 @@ pub fn current_dispatch_id(metadata: &Value) -> Option<String> {
     Some(format!("collaboration-group:{group}:{key}"))
 }
 
-async fn authorized_definition(
-    mut mysql: &MysqlService,
-    project_id: &str,
-    id: &str,
-    actor: i64,
-) -> Result<Value> {
-    authorized_definition_on(&mut mysql, project_id, id, actor).await
-}
-
 async fn authorized_definition_on(
     query: &mut impl MysqlExecutor,
     project_id: &str,
@@ -119,14 +110,23 @@ async fn authorized_definition_on(
 }
 
 pub async fn authorize(
-    mysql: &MysqlService,
+    mut mysql: &MysqlService,
     project_id: &str,
     id: &str,
     actor: i64,
 ) -> Result<Value> {
-    let snapshot = authorized_definition(mysql, project_id, id, actor).await?;
+    authorize_on(&mut mysql, project_id, id, actor).await
+}
+
+pub async fn authorize_on(
+    query: &mut impl MysqlExecutor,
+    project_id: &str,
+    id: &str,
+    actor: i64,
+) -> Result<Value> {
+    let snapshot = authorized_definition_on(query, project_id, id, actor).await?;
     for member in participants(&snapshot)? {
-        validate_member(mysql, project_id, member, actor).await?;
+        validate_member_on(query, project_id, member, actor).await?;
     }
     Ok(snapshot)
 }
@@ -156,15 +156,6 @@ pub fn member_id(value: &Value) -> String {
         .map(str::to_owned)
         .or_else(|| value["id"].as_i64().map(|id| id.to_string()))
         .unwrap_or_default()
-}
-
-async fn validate_member(
-    mut mysql: &MysqlService,
-    project_id: &str,
-    member: &Value,
-    actor: i64,
-) -> Result<()> {
-    validate_member_on(&mut mysql, project_id, member, actor).await
 }
 
 async fn validate_member_on(

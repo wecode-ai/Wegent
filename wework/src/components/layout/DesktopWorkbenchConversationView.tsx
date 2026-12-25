@@ -16,7 +16,7 @@ import { findWorkbenchDevice } from '@/lib/workbench-device'
 import { cn } from '@/lib/utils'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ChevronRight, Loader2, MessageCircle } from 'lucide-react'
-import { ScopedDraftChatInput } from './BufferedChatInput'
+import { BrowserMentionChatInput } from './BrowserMentionChatInput'
 import { CentralHarnessTerminal } from './CentralHarnessTerminal'
 import { DesktopConversationComposerContext } from './DesktopConversationComposerContext'
 import { DESKTOP_MESSAGE_LIST_CLASS, DESKTOP_MESSAGE_LIST_WIDTH_CLASS } from './desktopChatLayout'
@@ -671,7 +671,8 @@ function DesktopWorkbenchConversationSurface({
                                     }
                                   />
                                 )}
-                                <ScopedDraftChatInput
+                                <BrowserMentionChatInput
+                                  browserStates={model.browserStates}
                                   draftEditorReadyRef={model.bindDraftEditor}
                                   alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                                   autoFocus
@@ -750,6 +751,7 @@ function DesktopWorkbenchConversationSurface({
                                   onClearGoal={clearCurrentGoal}
                                   onCancelQueuedMessage={paneSession.cancelQueuedMessage}
                                   onForceStartQueuedMessage={paneSession.forceStartQueuedMessage}
+                                  onRetryQueuedMessage={paneSession.retryQueuedMessage}
                                   onReorderQueuedMessages={paneSession.reorderQueuedMessages}
                                   queuePaused={paneSession.queuedMessagesPaused}
                                   onResumeQueue={paneSession.resumeQueuedMessages}
@@ -828,7 +830,8 @@ function DesktopWorkbenchConversationSurface({
                       hideAvailableUpdates
                       className="mb-3"
                     />
-                    <ScopedDraftChatInput
+                    <BrowserMentionChatInput
+                      browserStates={model.browserStates}
                       draftEditorReadyRef={model.bindDraftEditor}
                       alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                       showProjectWorkBar={presentation !== 'popout'}
@@ -976,6 +979,7 @@ function DesktopWorkbenchConversationSurface({
                       onClearGoal={clearCurrentGoal}
                       onCancelQueuedMessage={paneSession.cancelQueuedMessage}
                       onForceStartQueuedMessage={paneSession.forceStartQueuedMessage}
+                      onRetryQueuedMessage={paneSession.retryQueuedMessage}
                       onReorderQueuedMessages={paneSession.reorderQueuedMessages}
                       queuePaused={paneSession.queuedMessagesPaused}
                       onResumeQueue={paneSession.resumeQueuedMessages}
