@@ -12,7 +12,6 @@ use wegent_backend_persistence::sql_support::quote_sql_literal;
 use wegent_project_coordination::loop_tasks::{
     assignment_events::{active_events, member_type_key, uncancelled_events},
     human_task_binding::direct_human_assignment_id,
-    loop_columns::CLOUD_CONTEXT_COLUMNS,
     loop_repository::{CommentRow, datetime_is_unset},
 };
 use wegent_project_participation::assignment_index::index_id;
@@ -50,12 +49,12 @@ pub(super) struct Assignment {
     pub(super) created: bool,
 }
 
-struct Comment {
-    event: CommentRow,
+pub(super) struct Comment {
+    pub(super) event: CommentRow,
     metadata: Option<Json<Value>>,
 }
 
-async fn comments_on(
+pub(super) async fn comments_on(
     tx: &mut brz_mysql::MysqlTransactionService,
     issue_id: &str,
 ) -> MysqlResult<Vec<Comment>> {
@@ -64,7 +63,11 @@ async fn comments_on(
     let rows: Vec<MysqlRow> = tx
         .fetch_all(
             format!(
-                "SELECT {CLOUD_CONTEXT_COLUMNS} FROM loop_items \
+                "SELECT id AS loop_items_id, resource_type AS loop_items_resource_type, \
+                 deleted_at AS loop_items_deleted_at, loop_item_id AS loop_items_loop_item_id, \
+                 created_by_user_id AS loop_items_created_by_user_id, created_at AS loop_items_created_at, \
+                 updated_at AS loop_items_updated_at, metadata AS loop_items_metadata, \
+                 NULL AS loop_items_description FROM loop_items \
                  WHERE loop_items.loop_item_id IN ({}) \
                  ORDER BY loop_items.created_at, loop_items.id FOR UPDATE",
                 quote_sql_literal(issue_id),
@@ -291,7 +294,7 @@ fn comment_fields(scope: &Scope<'_>, id: &str, metadata: &Value) -> BTreeMap<&'s
     ])
 }
 
-async fn refresh_index(
+pub(super) async fn refresh_index(
     tx: &mut brz_mysql::MysqlTransactionService,
     schema: &LoopNodeSchema,
     issue_id: &str,
@@ -311,36 +314,31 @@ async fn refresh_index(
         (),
     )
     .await?;
-    schema
-        .insert(
-            tx,
-            BTreeMap::from([
-                (
-                    "id",
-                    quote_sql_literal(&index_id("assignment-index", issue_id)),
-                ),
-                ("resource_type", "'assignment_index'".into()),
-                ("parent_id", parent_id.clone()),
-            ]),
-        )
-        .await?;
+    // Markers have no target comment. Let LoopNodeSchema supply NULL on
+    // foreign-key schemas and the required sentinel on legacy schemas.
+    let mut rows = vec![BTreeMap::from([
+        (
+            "id",
+            quote_sql_literal(&index_id("assignment-index", issue_id)),
+        ),
+        ("resource_type", "'assignment_index'".into()),
+        ("parent_id", parent_id.clone()),
+        ("version", "2".into()),
+    ])];
     for (position, event) in active_events(&comments).into_iter().enumerate() {
-        schema
-            .insert(
-                tx,
-                BTreeMap::from([
-                    (
-                        "id",
-                        quote_sql_literal(&index_id("active-assignment", &event.comment.id)),
-                    ),
-                    ("resource_type", "'assignment_index'".into()),
-                    ("parent_id", parent_id.clone()),
-                    ("loop_item_id", quote_sql_literal(&event.comment.id)),
-                    ("sort_order", position.to_string()),
-                ]),
-            )
-            .await?;
+        rows.push(BTreeMap::from([
+            (
+                "id",
+                quote_sql_literal(&index_id("active-assignment", &event.comment.id)),
+            ),
+            ("resource_type", "'assignment_index'".into()),
+            ("parent_id", parent_id.clone()),
+            ("loop_item_id", quote_sql_literal(&event.comment.id)),
+            ("version", "2".into()),
+            ("sort_order", position.to_string()),
+        ]));
     }
+    schema.insert_many(tx, rows).await?;
     Ok(())
 }
 

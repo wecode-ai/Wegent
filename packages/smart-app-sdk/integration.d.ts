@@ -1,5 +1,7 @@
 export type Json = null | boolean | string | number | Json[] | { [key: string]: Json }
 export interface IssueFields {
+  /** Applied on creation only. Later syncs preserve all user-managed tags. */
+  createTags?: string[]
   title: string
   description: string
   status: string
@@ -65,7 +67,15 @@ export interface ProgramResult {
   /** Publish only complete, ordered snapshots, fail the run and keep its checkpoints. */
   incomplete?: 'model' | 'read'
   issues?: Array<IssueFields & { key: string }>
-  data?: Array<{ collection: string; key: string; revision: number; value: Json; newerBy?: string }>
+  data?: Array<{
+    collection: string
+    key: string
+    revision: number
+    value: Json
+    newerBy?: string
+    /** Save this plan's matching Issue ID as value.issueId on an ordinary record. */
+    issueKey?: string
+  }>
   actions?: Array<{ id: string; key: string; body: Json }>
   state?: Record<string, Json>
 }
@@ -128,12 +138,22 @@ export interface IntegrationContext extends Omit<ProgramContext, 'state'> {
       key: string,
       value: Json,
       revision?: number,
-      options?: { newerBy: string }
+      options?: { newerBy: string } | { issueKey: string }
     ): void
   }
   actions: {
     /** The latest durable device receipt. Pending means the destination may already have acted. */
     status(id: string, key: string): Promise<'none' | 'pending' | 'sent' | 'declined'>
+    /** Local browser POST receipt. A sent request still requires business verification. */
+    result(
+      id: string,
+      key: string
+    ): Promise<{
+      status: 'none' | 'pending' | 'sent' | 'declined'
+      httpStatus?: number
+      /** Declared top-level scalars and array counts keyed by "<field>.length". */
+      fields?: Record<string, string | number | boolean | null>
+    }>
     /** Use a stable key per immutable payload. A decision reruns the program to validate the proposal. */
     propose(id: string, key: string, body: Json): void
   }

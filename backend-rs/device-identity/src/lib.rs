@@ -18,6 +18,7 @@ use std::collections::HashSet;
 
 use brz_mysql::MysqlExecutor;
 
+pub mod runtime_target;
 mod snapshot;
 pub use snapshot::{DeviceIdentitySnapshot, owned_runtime_routes};
 mod binding;

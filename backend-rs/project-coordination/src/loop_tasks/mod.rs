@@ -13,7 +13,7 @@ pub(crate) use wegent_identity::flexible_auth as auth;
 
 mod cloud_context;
 mod collaborators;
-mod comments;
+pub mod comments;
 pub mod issue_invitation;
 mod item;
 pub use item::external_item;
