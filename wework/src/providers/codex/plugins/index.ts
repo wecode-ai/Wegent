@@ -9,6 +9,7 @@ import {
   readCodexAuthorizationApps,
   resolveCodexConnectorApp,
 } from './connectorAuthorization'
+import { customMcp } from './customMcp'
 import { ExpiredPluginInventoryRequest } from './installedCatalog'
 import {
   applyInstalledPluginsToMarketplaceItems,
@@ -42,6 +43,7 @@ const EXTERNAL_IMPORT_SOURCES: readonly ExternalContentImportOption[] = [
 ]
 
 export const codexPluginService: RuntimeProviderPluginService = {
+  customMcp,
   externalImportSources: EXTERNAL_IMPORT_SOURCES,
   createLocalPluginApi: createLocalCodexPluginApi,
   createLocalProjectDevicePluginApi,

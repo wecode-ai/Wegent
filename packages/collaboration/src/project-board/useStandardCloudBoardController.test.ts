@@ -5,6 +5,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type { ProjectBoardColumn } from './ProjectBoardBody'
+import { indexBoardHierarchy } from './parentBoardGrouping'
 import {
   buildStandardCloudBoardBreadcrumb,
   createStandardCloudBoardColumns,
@@ -138,9 +139,8 @@ describe('standard cloud board controller', () => {
     const order = (boardItems: Item[]) =>
       filterStandardCloudBoardItems({
         column: column('pending'),
-        currentParentId: null,
         extensions,
-        items: boardItems,
+        items: indexBoardHierarchy(boardItems).layer(null),
         state,
       }).map(item => item.id)
     expect(order([earlier, tied, later])).toEqual(['B', 'C', 'A'])
@@ -159,11 +159,11 @@ describe('standard cloud board controller', () => {
         assignee_user_id: 1,
         tags: ['frontend'],
       }))
+      const hierarchy = indexBoardHierarchy(unordered)
       const input = {
         column: column({ status: 'pending', assignee: '1', tag: 'frontend' }[groupBy]),
-        currentParentId: null,
         extensions,
-        items: unordered,
+        items: hierarchy.layer(null),
         state: {
           groupBy,
           groupFilter: '',
@@ -192,7 +192,9 @@ describe('standard cloud board controller', () => {
           state: { ...input.state, query: 'missing' },
         })
       ).toEqual([])
-      expect(filterStandardCloudBoardItems({ ...input, currentParentId: 'other' })).toEqual([])
+      expect(filterStandardCloudBoardItems({ ...input, items: hierarchy.layer('other') })).toEqual(
+        []
+      )
     }
   )
 
@@ -205,7 +207,6 @@ describe('standard cloud board controller', () => {
     expect(
       filterStandardCloudBoardItems({
         column: column('0'),
-        currentParentId: null,
         extensions,
         items: [localItem],
         state: {
@@ -219,7 +220,6 @@ describe('standard cloud board controller', () => {
     expect(
       filterStandardCloudBoardItems({
         column: column(''),
-        currentParentId: null,
         extensions,
         items: [localItem],
         state: {
@@ -242,9 +242,8 @@ describe('standard cloud board controller', () => {
     expect(
       filterStandardCloudBoardItems({
         column: column('pending'),
-        currentParentId: 'parent',
         extensions,
-        items,
+        items: indexBoardHierarchy(items).layer('parent'),
         state: {
           groupBy: 'status',
           groupFilter: '',

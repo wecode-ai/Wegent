@@ -1,5 +1,6 @@
 import { ensureLocalExecutorStarted, requestLocalExecutor } from '@/desktop/localExecutor'
 import type { RuntimeProviderSettingsService, RuntimeTransportOption } from '../contracts'
+import { isCodexConfigConflict, readCodexConfig, writeCodexConfigValue } from './userConfig'
 
 export type CodexPersonality = 'friendly' | 'pragmatic'
 export type LocalCodexTransport = 'http' | 'websocket'
@@ -47,16 +48,9 @@ interface CodexTransportConfig {
 const WEWORK_CODEX_PROVIDER = '~'
 
 async function readCodexTransportConfig() {
-  await ensureLocalExecutorStarted()
-  const response = await requestLocalExecutor<{ layers: CodexTransportConfig[] }>(
-    'codex.app_server_request',
-    {
-      method: 'config/read',
-      params: { includeLayers: true, cwd: null },
-    }
-  )
+  const { layers } = await readCodexConfig<{ layers: CodexTransportConfig[] }>()
   // The shared app-server's CLI provider masks the persisted preference.
-  return response.layers.find(layer => layer.name.type === 'user' && layer.name.profile == null)
+  return layers.find(layer => layer.name.type === 'user' && layer.name.profile == null)
 }
 
 export async function getLocalCodexTransport(): Promise<LocalCodexTransport> {
@@ -69,17 +63,14 @@ export async function getLocalCodexTransport(): Promise<LocalCodexTransport> {
 async function writeLocalCodexTransport(transport: string) {
   const layer = await readCodexTransportConfig()
   const provider = layer?.config.model_providers?.[WEWORK_CODEX_PROVIDER]
-  await requestLocalExecutor('codex.app_server_request', {
-    method: 'config/value/write',
-    params: {
-      keyPath: `model_providers."${WEWORK_CODEX_PROVIDER}"`,
-      value: {
-        ...(provider?.name === undefined ? { name: 'Wework' } : {}),
-        supports_websockets: transport === 'websocket',
-      },
-      mergeStrategy: 'upsert',
-      expectedVersion: layer?.version ?? null,
+  await writeCodexConfigValue({
+    keyPath: `model_providers."${WEWORK_CODEX_PROVIDER}"`,
+    value: {
+      ...(provider?.name === undefined ? { name: 'Wework' } : {}),
+      supports_websockets: transport === 'websocket',
     },
+    mergeStrategy: 'upsert',
+    expectedVersion: layer?.version ?? null,
   })
 }
 
@@ -87,13 +78,7 @@ export async function saveLocalCodexTransport(transport: string) {
   try {
     await writeLocalCodexTransport(transport)
   } catch (error) {
-    if (
-      !(error instanceof Error) ||
-      error.message !==
-        'Configuration was modified since last read. Fetch latest version and retry.'
-    ) {
-      throw error
-    }
+    if (!isCodexConfigConflict(error)) throw error
     await writeLocalCodexTransport(transport)
   }
 }

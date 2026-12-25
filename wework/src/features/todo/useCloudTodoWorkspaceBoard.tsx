@@ -8,7 +8,6 @@ import {
 } from './cloudTodoWorkspaceSupport'
 import {
   collectProjectTags,
-  savedBoardColumns,
   useSavedBoardViews,
   saveProjectBoardViews,
   isBaseBoardStatusGroupingEnabled,
@@ -426,18 +425,19 @@ export function useCloudTodoWorkspaceBoard(base: CloudTodoWorkspaceBase) {
     ? (projectForItem(createTodoParent) ?? null)
     : selectedProject
   const createTodoApi = apiForProject(createTodoProject)
-  const boardItems =
-    boardItemsLoading || !selectedProject
-      ? []
-      : activeBoardSourceItems.filter(item =>
-          sameProjectSpace(
-            {
-              projectStore: item.project_store ?? selectedProject.project_store,
-              projectId: item.cloud_project_id,
-            },
-            projectSpaceRef(selectedProject)
-          )
-        )
+  const boardItems = useMemo(() => {
+    if (boardItemsLoading || !selectedProject) return []
+    const project = projectSpaceRef(selectedProject)
+    return activeBoardSourceItems.filter(item =>
+      sameProjectSpace(
+        {
+          projectStore: item.project_store ?? selectedProject.project_store,
+          projectId: item.cloud_project_id,
+        },
+        project
+      )
+    )
+  }, [activeBoardSourceItems, boardItemsLoading, selectedProject])
   const standardBoardExtensions = useMemo(
     () => ({
       getSearchText: (item: LocatedLoopItem) => `${item.title} ${item.description ?? ''}`,
@@ -511,10 +511,8 @@ export function useCloudTodoWorkspaceBoard(base: CloudTodoWorkspaceBase) {
     view: savedViews.view,
     viewScope: `${selectedProjectKey}:${savedViews.view?.id ?? 'default'}`,
     defaultColumnSorts: savedViews.view?.sorts,
-    createColumns: groupBy =>
-      savedViews.view
-        ? savedBoardColumns(savedViews.view, nativeStatuses, createBoardColumns('status'))
-        : createBoardColumns(groupBy),
+    createColumns: createBoardColumns,
+    statuses: nativeStatuses,
     currentParentId: boardParentId,
     defaultGroupBy: selectedProject?.board_config?.group_by ?? 'status',
     extensions: standardBoardExtensions,
@@ -559,9 +557,7 @@ export function useCloudTodoWorkspaceBoard(base: CloudTodoWorkspaceBase) {
     getColumnItems: standardBoardController.getColumnItems,
     translate: boardTranslate,
   })
-  const boardLayerCount = standardBoardController.filteredItems.filter(
-    item => item.parent_id === boardParentId
-  ).length
+  const boardLayerCount = standardBoardController.layerCount
   const rootBoardItems = boardItems.filter(item => item.parent_id === null)
   const firstRootBoardItem = rootBoardItems[0] ?? null
   const quickStartStorageKey = selectedProjectKey
