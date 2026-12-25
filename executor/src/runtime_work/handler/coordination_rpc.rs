@@ -61,6 +61,7 @@ impl RuntimeWorkRpcHandler {
             let settings = store
                 .personal_stand_in(owner, &self.device_id)
                 .map_err(settings_error)?;
+            self.discover_personal_calendar(&store, owner)?;
             let context = self.personal_coordination_context(&store, owner, &settings)?;
             let mut contexts = vec![context];
             if self
