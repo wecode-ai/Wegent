@@ -63,6 +63,7 @@ pub struct DingTalkDispatch<'a> {
 
 pub enum ChatbotOutcome {
     Handled,
+    RetryBinding,
     Submitted { delivery_id: i64 },
 }
 
@@ -115,6 +116,7 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
         }
         if let Err(error) = notifications::bind(self.primary_mysql, self.redis, &message).await {
             tracing::warn!(channel_id, %error, "DingTalk notification binding update failed");
+            return Ok(ChatbotOutcome::RetryBinding);
         }
         let media = media::Media::download(self.state, self.primary_mysql, message.message()).await;
         if media.prompt().is_empty() {

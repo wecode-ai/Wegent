@@ -6,19 +6,25 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
+use super::runtime_capabilities::{
+    claude_coordinate_enabled, plan_coordinate_roles, ClaudeCoordinate,
+};
 use crate::runner::ExecutionOutcome;
 use wegent_protocol::ExecutionRequest;
 
-pub(super) fn prepare(request: &mut ExecutionRequest) -> Result<Vec<String>, String> {
-    if !super::runtime_capabilities::cloud_coordinate_enabled(request)? {
-        return Ok(Vec::new());
+pub(super) fn prepare(
+    request: &mut ExecutionRequest,
+) -> Result<(Option<ClaudeCoordinate>, Vec<String>), String> {
+    if !claude_coordinate_enabled(request)? {
+        return Ok((None, Vec::new()));
     }
     let resources = exclusive_resources(request);
     if !resources.is_empty() {
         omit_exclusive_resources(request, &resources);
     }
-    let capability_warnings = super::runtime_capabilities::cloud_coordinate_plan(request)?.warnings;
-    let mut warnings = capability_warnings
+    let plan = plan_coordinate_roles(request, "ClaudeCode", Some(&resources))?;
+    let mut warnings = plan
+        .warnings
         .into_iter()
         .map(|(role, reason)| format!("{role}: {reason}"))
         .collect::<Vec<_>>();
@@ -35,6 +41,25 @@ pub(super) fn prepare(request: &mut ExecutionRequest) -> Result<Vec<String>, Str
         }
     }
     let mut fields = crate::logging::task_fields(&request.task_id, &request.subtask_id);
+    if request.platform_device_execution {
+        fields.extend([
+            ("member_count", plan.native.len().to_string()),
+            (
+                "member_mcp_count",
+                plan.member_mcps
+                    .values()
+                    .map(|servers| servers.len())
+                    .sum::<usize>()
+                    .to_string(),
+            ),
+            ("member_skills", plan.has_member_skills.to_string()),
+            ("warning_count", warnings.len().to_string()),
+        ]);
+        crate::logging::log_executor_event(
+            "ClaudeCode device Coordinate resources prepared",
+            &fields,
+        );
+    }
     for warning in &warnings {
         fields.push(("reason", warning.clone()));
         crate::logging::log_executor_event(
@@ -43,7 +68,14 @@ pub(super) fn prepare(request: &mut ExecutionRequest) -> Result<Vec<String>, Str
         );
         fields.pop();
     }
-    Ok(warnings)
+    let definitions = serde_json::to_value(plan.native).map_err(|error| error.to_string())?;
+    let roles = ClaudeCoordinate {
+        definitions,
+        member_mcps: plan.member_mcps,
+        has_member_skills: plan.has_member_skills,
+        exclusive: resources,
+    };
+    Ok((Some(roles), warnings))
 }
 
 pub(super) fn exclusive_resources(request: &ExecutionRequest) -> BTreeSet<String> {

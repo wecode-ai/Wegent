@@ -712,7 +712,7 @@ async fn update_human_assignment(
 
     let row = locked_issue_node(tx, issue_id).await?;
     if let Some(assignee) = issue.assignee_id {
-        let notify = assignee != actor && !issue.archived && issue.status != "completed";
+        let notify = !issue.archived && issue.status != "completed";
         let identity =
             assignments::record_manual_human(tx, &row, actor, assignee, notify, fresh_issue)
                 .await?;

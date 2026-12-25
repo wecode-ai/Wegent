@@ -140,7 +140,8 @@ export function WeworkIssueHomeComposer({
             projectWorkBar={
               <div
                 className={
-                  'flex w-full min-w-0 flex-wrap items-center gap-2 ' + PROJECT_CHAT_WORK_BAR_CLASS
+                  'flex w-full min-w-0 flex-nowrap items-center gap-1 ' +
+                  PROJECT_CHAT_WORK_BAR_CLASS
                 }
               >
                 {projectControl}

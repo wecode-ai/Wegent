@@ -1,7 +1,57 @@
+import { appendFile, readFile, rm } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+
 export const name = 'connection-source'
 export const inject = ['weworkConnections']
+
+const LIST_FAIL_ONCE_PATH = fileURLToPath(new URL('./list-fail-once.flag', import.meta.url))
+const LIST_CALLS_LOG_PATH = fileURLToPath(new URL('./list-calls.jsonl', import.meta.url))
+
 export async function apply(ctx) {
   await ctx.weworkConnections.register(ctx, new URL('./package.json', import.meta.url), {
+    feeds: {
+      async check() {
+        return { status: 'ready' }
+      },
+      async listResources(_context, input) {
+        await appendFile(
+          LIST_CALLS_LOG_PATH,
+          `${JSON.stringify({ kind: input.kind, query: input.query ?? '', cursor: input.cursor ?? null })}\n`
+        )
+        let failureMessage = null
+        try {
+          failureMessage = (await readFile(LIST_FAIL_ONCE_PATH, 'utf8')).trim()
+        } catch (error) {
+          if (error?.code !== 'ENOENT') throw error
+        }
+        if (failureMessage) {
+          await rm(LIST_FAIL_ONCE_PATH, { force: true })
+          throw new Error(failureMessage)
+        }
+        if (input.kind === 'archive') {
+          return {
+            items: [{ id: 'archive-1', name: 'Archive feed', kind: 'archive', profile: 'fixture' }],
+            hasMore: false,
+          }
+        }
+        return {
+          items: [
+            { id: 'feed-1', name: 'Primary feed', kind: 'feed', profile: 'fixture' },
+            { id: 'feed-2', name: 'Secondary feed', kind: 'feed', profile: 'fixture' },
+          ],
+          hasMore: false,
+        }
+      },
+      async validate(_ctx, source) {
+        return source
+      },
+      async initialize() {
+        return { cursor: '0' }
+      },
+      async collect() {
+        return { events: [], nextCheckpoint: { cursor: '0' }, hasMore: false }
+      },
+    },
     records: {
       async check() {
         return { status: 'ready' }

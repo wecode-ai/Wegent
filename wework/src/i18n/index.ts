@@ -1,3 +1,5 @@
+import enInitiative from './locales/en/initiative.json'
+import zhInitiative from './locales/zh-CN/initiative.json'
 import enModelConnections from './locales/en/modelConnections.json'
 import zhModelConnections from './locales/zh-CN/modelConnections.json'
 import i18n from 'i18next'
@@ -26,6 +28,7 @@ i18n
   .init({
     resources: {
       en: {
+        initiative: enInitiative,
         chat: enChat,
         common: {
           ...enCommon,
@@ -39,6 +42,7 @@ i18n
         ...(extensionI18nResources.en ?? {}),
       },
       'zh-CN': {
+        initiative: zhInitiative,
         chat: zhChat,
         common: {
           ...zhCommon,
@@ -63,6 +67,7 @@ i18n
       'sites',
       'hooks',
       'modelConnections',
+      'initiative',
       ...extensionNamespaces,
     ],
     interpolation: { escapeValue: false },

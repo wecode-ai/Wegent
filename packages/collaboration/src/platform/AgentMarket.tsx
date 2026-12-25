@@ -292,6 +292,7 @@ export function AgentMarket({
     <div className={styles.page} data-testid="collaboration-agents-page">
       {profile && (
         <AgentProfile
+          locale={language}
           item={profile}
           onBack={() => setSelectedId(undefined)}
           scope={scope}
