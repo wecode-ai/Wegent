@@ -410,7 +410,7 @@ fn notify_cancel(app: &AppState, row: Execution) {
     {
         tokio::spawn(async move {
             let _permit = permit;
-            wake::cancels(&app, &[row]).await;
+            wake::cancels(&app, &[row], "execution_report").await;
         });
     }
 }
