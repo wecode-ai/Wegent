@@ -12,7 +12,8 @@ impl RuntimeWorkRpcHandler {
             .store
             .get_task(task)
             .ok_or_else(|| invalid("Conversation not found"))?;
-        self.authorize_control_target(&context, &link).await?;
+        self.authorize_connection_event_target(&context, &link)
+            .await?;
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
         let _guard = gate.lock().await;
         let id = self.subscription_id(task, &key);
@@ -86,10 +87,11 @@ impl RuntimeWorkRpcHandler {
             &self.device_id,
             task,
         );
-        let mut context = ControlContext::from_request(&request)
-            .ok_or_else(|| invalid("Conversation no longer permits personal control"))?;
+        let mut context = ControlContext::for_connection_events(&request).ok_or_else(|| {
+            invalid("Conversation no longer permits connection event subscriptions")
+        })?;
         context.use_runtime_backend = true;
-        self.validate_control_context(&context)?;
+        self.validate_connection_events_context(&context)?;
         Ok((context, key.to_owned()))
     }
 

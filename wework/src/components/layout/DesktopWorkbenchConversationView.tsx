@@ -1,3 +1,5 @@
+import { CapabilityTip } from '@/features/discovery/CapabilityTip'
+import { suggestedCapability } from '@/features/discovery/capabilitySuggestions'
 import { useDesktopPaneMessageSequence } from './useDesktopPaneMessageSequence'
 import { findRuntimeProvider, resolveRuntimeProvider, supportsRuntimeCapability } from '@/providers'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
@@ -14,7 +16,7 @@ import { findWorkbenchDevice } from '@/lib/workbench-device'
 import { cn } from '@/lib/utils'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ChevronRight, Loader2, MessageCircle } from 'lucide-react'
-import { ScopedDraftChatInput } from './BufferedChatInput'
+import { BrowserMentionChatInput } from './BrowserMentionChatInput'
 import { CentralHarnessTerminal } from './CentralHarnessTerminal'
 import { DesktopConversationComposerContext } from './DesktopConversationComposerContext'
 import { DESKTOP_MESSAGE_LIST_CLASS, DESKTOP_MESSAGE_LIST_WIDTH_CLASS } from './desktopChatLayout'
@@ -315,6 +317,14 @@ function DesktopWorkbenchConversationSurface({
       pendingRequestUserInput?.questions?.[0]?.id === '__mcp_approval')
 
   const { messages: paneMessages, transcript } = paneSession
+  const suggestion =
+    paneActive &&
+    paneVisible &&
+    workbenchVisible &&
+    !rightPanelExpanded &&
+    !paneSession.status.isWaitingForAssistantIndicator
+      ? suggestedCapability(paneMessages.at(-1), { deviceCount: devices.length })
+      : undefined
   const hasTask = currentRuntimeTask !== null
   const newChatToolSelector = !hasTask && (
     <WorkbenchHarnessSelector
@@ -548,6 +558,9 @@ function DesktopWorkbenchConversationSurface({
                     <WorktreeCreationStatus className="py-8" />
                   ) : issueExecutionReadOnly ? null : (
                     <>
+                      {suggestion && currentRuntimeTask && (
+                        <CapabilityTip id={suggestion} source={currentRuntimeTask.taskId} />
+                      )}
                       <TemporaryConnectionApprovals
                         api={services.temporaryConnectionApprovalApi}
                         address={currentRuntimeTask}
@@ -658,7 +671,8 @@ function DesktopWorkbenchConversationSurface({
                                     }
                                   />
                                 )}
-                                <ScopedDraftChatInput
+                                <BrowserMentionChatInput
+                                  browserStates={model.browserStates}
                                   draftEditorReadyRef={model.bindDraftEditor}
                                   alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                                   autoFocus
@@ -737,6 +751,7 @@ function DesktopWorkbenchConversationSurface({
                                   onClearGoal={clearCurrentGoal}
                                   onCancelQueuedMessage={paneSession.cancelQueuedMessage}
                                   onForceStartQueuedMessage={paneSession.forceStartQueuedMessage}
+                                  onRetryQueuedMessage={paneSession.retryQueuedMessage}
                                   onReorderQueuedMessages={paneSession.reorderQueuedMessages}
                                   queuePaused={paneSession.queuedMessagesPaused}
                                   onResumeQueue={paneSession.resumeQueuedMessages}
@@ -815,7 +830,8 @@ function DesktopWorkbenchConversationSurface({
                       hideAvailableUpdates
                       className="mb-3"
                     />
-                    <ScopedDraftChatInput
+                    <BrowserMentionChatInput
+                      browserStates={model.browserStates}
                       draftEditorReadyRef={model.bindDraftEditor}
                       alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                       showProjectWorkBar={presentation !== 'popout'}
@@ -963,6 +979,7 @@ function DesktopWorkbenchConversationSurface({
                       onClearGoal={clearCurrentGoal}
                       onCancelQueuedMessage={paneSession.cancelQueuedMessage}
                       onForceStartQueuedMessage={paneSession.forceStartQueuedMessage}
+                      onRetryQueuedMessage={paneSession.retryQueuedMessage}
                       onReorderQueuedMessages={paneSession.reorderQueuedMessages}
                       queuePaused={paneSession.queuedMessagesPaused}
                       onResumeQueue={paneSession.resumeQueuedMessages}

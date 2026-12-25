@@ -315,6 +315,7 @@ mod tests {
         for method in [
             "executor.remote_task_access.update",
             "device.execute_command",
+            "runtime.diagnostics.tail_logs",
             "runtime.connections.subscriptions.cancel",
             "runtime.connections.observations.refresh",
             "runtime.connections.observers.start",

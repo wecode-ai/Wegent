@@ -169,7 +169,7 @@ async fn save_on(
         check_available(&db, project, name, id).await?;
     }
     let rename = rename.is_some();
-    let doc = input.merge(item.as_ref(), &previous, version)?;
+    let mut doc = input.merge(item.as_ref(), &previous, version)?;
     if doc.validate_roster {
         validate_members(
             &db,
@@ -182,6 +182,7 @@ async fn save_on(
         )
         .await?;
     }
+    doc.capture_template_source();
     drop(db);
     let saved = if let Some(id) = id {
         update(tx, id, rename, &doc).await.map_err(internal_error)?;

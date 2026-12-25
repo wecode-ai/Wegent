@@ -5203,6 +5203,7 @@ dependencies = [
  "brz-mysql",
  "brz-redis",
  "chrono",
+ "futures-util",
  "getrandom 0.2.17",
  "hmac",
  "jsonschema",
@@ -5220,6 +5221,7 @@ dependencies = [
  "wegent-http-compat",
  "wegent-identity",
  "wegent-mcp-transport",
+ "wegent-network-policy",
  "wegent-protocol",
  "wegent-python-compat",
 ]

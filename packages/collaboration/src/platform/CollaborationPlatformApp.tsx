@@ -1,3 +1,4 @@
+import { ProjectLinkActions } from '../WebLinkActions'
 import { AgreementCenter } from './AgreementCenter'
 import { Button as ControlButton } from '../markdown/Button'
 import { PlatformInvitedIssueAccess } from './PlatformInvitedIssueAccess'
@@ -34,7 +35,7 @@ import { CollaborationApp } from '../CollaborationApp'
 import { ProjectLoadingSkeleton } from '../project-shell'
 import { ProjectArchiveDialog } from './ProjectArchiveDialog'
 import { WorkspaceCreateDialog } from './WorkspaceCreateDialog'
-import { createCollaborationTranslator } from '../i18n'
+import { collaborationMessages, createCollaborationTranslator } from '../i18n'
 import type { WorkspaceMyWorkItem } from '../ports/SharedWorkspaceApi'
 import type { CollaborationOwnedAgent, CollaborationProject } from '../types'
 import type { CollaborationDomain, CollaborationWorkspaceView } from './types'
@@ -440,6 +441,13 @@ function CollaborationPlatformAppContent({
           onProjectChange={commands.registerProject}
           showProjectBack={false}
           host={{
+            renderProjectHeaderAction: project => (
+              <ProjectLinkActions
+                project={project}
+                translate={translate}
+                openInWework={collaborationMessages[locale].openInWework}
+              />
+            ),
             settingsPages: host.settingsPages,
             workbenchSettings: selectedProject ? host.workbenchSettings?.(selectedProject) : undefined,
             onInvitedIssueViewed: host.onInvitedIssueViewed,

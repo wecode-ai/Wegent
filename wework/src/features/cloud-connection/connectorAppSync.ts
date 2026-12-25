@@ -1,4 +1,5 @@
 import {
+  notifyConnectorAuthorizationChanged,
   issueWegentConnectorToken,
   listWegentConnectorApps,
   listWegentInstalledConnectorApps,
@@ -11,10 +12,6 @@ export interface ConnectorAppSyncResult {
   changed: boolean
   /** Slugs the local executor now exposes as callable connectors. */
   callableSlugs: string[]
-  /** Wall-clock deadline of the connector token this synchronization used. */
-  expiresAtMs: number
-  /** Lifetime of the connector token used for this synchronization. */
-  expiresInSeconds: number
 }
 
 export interface ConnectorTokenDeadline {
@@ -48,14 +45,18 @@ export async function synchronizeConnectorApps({
   apiBaseUrl,
   token,
   requestedAtMs = Date.now(),
+  configured = false,
+  slug,
   syncRevision = nextConnectorSyncRevision(),
   onConfigured,
   isCurrent,
 }: {
   apiBaseUrl: string
   token: string
+  slug?: string
   /** When the caller started the attempt; keeps the deadline off clock drift. */
   requestedAtMs?: number
+  configured?: boolean
   /** Revision allocated when the attempt started; never regenerated later. */
   syncRevision?: number
   /** Called once the runtime accepted the connector token. */
@@ -71,22 +72,24 @@ export async function synchronizeConnectorApps({
     if (!isCurrent()) throw new ConnectorSyncAbortedError()
   }
   checkCurrent()
-  const connectorToken = await issueWegentConnectorToken(apiBaseUrl, token)
-  checkCurrent()
-  const expiresAtMs = requestedAtMs + connectorToken.expires_in * 1_000
-  await requestLocalExecutor('runtime.connectors.configure', {
-    apiBaseUrl,
-    connectorToken: connectorToken.access_token,
-    expiresAtMs,
-    syncRevision,
-  })
-  checkCurrent()
-  onConfigured?.({ expiresAtMs, expiresInSeconds: connectorToken.expires_in })
-  const installed = await listWegentInstalledConnectorApps(apiBaseUrl, token, { compact: true })
-  checkCurrent()
-  // Guidance for unauthorized apps is additive: a catalog failure must not
-  // stop the authorized apps from syncing.
-  const catalog = await listWegentConnectorApps(apiBaseUrl, token).catch(() => [])
+  if (!slug && !configured) {
+    const deadline = await renewConnectorToken(
+      apiBaseUrl,
+      token,
+      syncRevision,
+      requestedAtMs,
+      isCurrent
+    )
+    checkCurrent()
+    onConfigured?.(deadline)
+  }
+  const [installed, catalog] = await Promise.all([
+    listWegentInstalledConnectorApps(apiBaseUrl, token, { loading: 'compact', slug }),
+    listWegentConnectorApps(apiBaseUrl, token, undefined, slug).catch(error => {
+      if (slug) throw error
+      return []
+    }),
+  ])
   checkCurrent()
   const callable = installed.apps
     .filter(app => app.enabled && app.callable)
@@ -116,46 +119,56 @@ export async function synchronizeConnectorApps({
       tools: [],
       authorizationRequired: true,
     }))
+  if (
+    slug &&
+    !callable.length &&
+    !awaitingAuthorization.length &&
+    catalog.some(app => app.slug === slug)
+  ) {
+    throw new Error('The connected app has not published a callable tool directory')
+  }
   const result = await requestLocalExecutor<{ changed: boolean }>('runtime.connectors.apps.sync', {
     syncRevision,
+    appScope: slug,
     apps: [...callable, ...awaitingAuthorization],
   })
   checkCurrent()
   return {
     changed: Boolean(result.changed),
     callableSlugs: [...callableSlugs],
-    expiresAtMs,
-    expiresInSeconds: connectorToken.expires_in,
   }
 }
 
-/**
- * Wait until the local executor has applied this connector as callable.
- *
- * The cloud grant and the runtime catalog converge separately, so a single
- * sync can still run before the backend exposes the app as callable. Retrying
- * inside a bounded window keeps the resume barrier intact without turning a
- * slow convergence into a permanent failure; after the deadline the caller
- * must keep its retry affordance and leave the conversation paused.
- */
+export async function renewConnectorToken(
+  apiBaseUrl: string,
+  token: string,
+  syncRevision: number,
+  requestedAtMs: number,
+  isCurrent: () => boolean
+) {
+  const connectorToken = await issueWegentConnectorToken(apiBaseUrl, token)
+  if (!isCurrent()) throw new ConnectorSyncAbortedError()
+  const expiresAtMs = requestedAtMs + connectorToken.expires_in * 1000
+  const receipt = await requestLocalExecutor<{ stale?: boolean }>('runtime.connectors.configure', {
+    apiBaseUrl,
+    connectorToken: connectorToken.access_token,
+    expiresAtMs,
+    syncRevision,
+  })
+  if (receipt.stale || !isCurrent()) throw new ConnectorSyncAbortedError()
+  return { expiresAtMs, expiresInSeconds: connectorToken.expires_in }
+}
+
+/** Wait for the same publication that the authorization event started. */
 export async function waitForLocalConnectorSync({
-  apiBaseUrl,
-  token,
+  sync,
   slug,
   isCurrent,
   timeoutMs = 30_000,
-  intervalMs = 1_000,
+  intervalMs = 1000,
 }: {
-  apiBaseUrl: string
-  token: string
+  sync?: Promise<boolean>
   slug: string
-  /**
-   * Lifecycle of the authorization attempt this wait belongs to.
-   *
-   * Each retry checks this guard before allocating a fresh revision, so it can
-   * recover from concurrent same-account synchronization without outbidding a
-   * sign-out's clear or reporting success after the lifecycle ends.
-   */
   isCurrent: () => boolean
   timeoutMs?: number
   intervalMs?: number
@@ -163,21 +176,8 @@ export async function waitForLocalConnectorSync({
   const deadline = Date.now() + timeoutMs
   for (;;) {
     if (!isCurrent()) throw new ConnectorSyncAbortedError()
-    const syncRevision = nextConnectorSyncRevision()
-    try {
-      const result = await synchronizeConnectorApps({
-        apiBaseUrl,
-        token,
-        syncRevision,
-        isCurrent,
-      })
-      if (result.callableSlugs.includes(slug)) return true
-    } catch (error) {
-      // A superseded attempt must stop, never fall into the retry interval.
-      if (error instanceof ConnectorSyncAbortedError) throw error
-      // The reason is reported by the next successful attempt or by the
-      // caller's timeout message; the card stays retryable either way.
-    }
+    if (await (sync ?? notifyConnectorAuthorizationChanged(slug))) return isCurrent()
+    sync = undefined
     if (!isCurrent()) throw new ConnectorSyncAbortedError()
     if (Date.now() >= deadline) return false
     await new Promise(resolve => window.setTimeout(resolve, intervalMs))

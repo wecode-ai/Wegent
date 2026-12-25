@@ -11,7 +11,12 @@ import {
 } from './image-context-menu.js'
 
 export interface NativeContextMenuActionOptions {
+  prepareDraftImage?: (sourceUrl: string) => () => void
+  openLinkInNewWindow?: (url: string) => void
   canReload?: () => boolean
+  getPageUrl?: () => string
+  savePageAs?: () => Promise<void> | void
+  printPage?: () => Promise<void> | void
   requestAnnotation?: (mode: 'quick' | 'batch', x: number, y: number) => void
   saveUrlAs?: (url: string) => void
 }
@@ -34,6 +39,7 @@ export function createNativeContextMenuActions(
         !contents.isDestroyed() &&
         (contents.navigationHistory?.canGoForward() ?? contents.canGoForward()),
       ...(options.canReload ? { canReload: options.canReload() } : {}),
+      ...(options.getPageUrl ? { pageUrl: options.getPageUrl() } : {}),
     }),
     goBack: () => {
       if (contents.isDestroyed()) return
@@ -64,6 +70,9 @@ export function createNativeContextMenuActions(
       if (error) throw new Error(error)
     },
     openLinkInNewTab,
+    ...(options.printPage ? { printPage: options.printPage } : {}),
+    prepareDraftImage: options.prepareDraftImage,
+    openLinkInNewWindow: options.openLinkInNewWindow,
     reloadPage: () => {
       if (!contents.isDestroyed()) contents.reload()
     },
@@ -72,6 +81,7 @@ export function createNativeContextMenuActions(
     },
     ...(options.requestAnnotation ? { requestAnnotation: options.requestAnnotation } : {}),
     resolveImageContext: params => resolveRendererImageContext(contents, params),
+    ...(options.savePageAs ? { savePageAs: options.savePageAs } : {}),
     ...(options.saveUrlAs ? { saveUrlAs: options.saveUrlAs } : {}),
     showItemInFolder: path => shell.showItemInFolder(path),
   }

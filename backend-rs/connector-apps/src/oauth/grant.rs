@@ -30,7 +30,7 @@ pub(super) async fn application<M: Mysql>(mysql: &M, id: i64) -> Result<KindRow,
         .fetch_optional(
             format!(
                 "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.id = {id} \
-                 AND kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' \
+                 AND (kinds.kind = 'ConnectorApp' OR kinds.kind = 'PersonalConnectorApp') AND kinds.namespace = 'system' \
                  AND kinds.user_id = 0 AND kinds.is_active = 1 LIMIT 1"
             ),
             (),
@@ -197,7 +197,7 @@ async fn write_locked(
     mut spec: Value,
 ) -> MysqlResult<WriteResult> {
     let predicate = format!(
-        "kinds.id = {} AND kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' AND kinds.name = {} AND kinds.user_id = 0 AND kinds.is_active = 1",
+        "kinds.id = {} AND (kinds.kind = 'ConnectorApp' OR kinds.kind = 'PersonalConnectorApp') AND kinds.namespace = 'system' AND kinds.name = {} AND kinds.user_id = 0 AND kinds.is_active = 1",
         session.app_id,
         quote_sql_literal(&session.slug),
     );

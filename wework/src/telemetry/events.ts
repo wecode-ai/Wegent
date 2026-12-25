@@ -65,6 +65,40 @@ interface DeliveryAttemptProperties {
   includes_chat: boolean
 }
 
+const COLLABORATION_ACTIONS = [
+  'workspace_create',
+  'project_create',
+  'issue_create',
+  'issue_update',
+  'issue_share',
+  'assign_human',
+  'assign_agent',
+  'assign_group',
+  'member_add',
+  'collaborator_add',
+  'group_create',
+  'group_update',
+  'group_add',
+  'project_message',
+  'issue_comment',
+  'issue_reply',
+] as const
+const COLLABORATION_VIEWS = [
+  'home',
+  'projects',
+  'workspace',
+  'members',
+  'groups',
+  'project',
+  'board',
+  'issue',
+  'issues',
+  'issue_create',
+  'issue_login',
+  'resources',
+  'settings',
+] as const
+
 export interface AnalyticsEventMap
   extends SmartAppGeneratedEventMap, PluginGeneratedEventMap, StandInGeneratedEventMap {
   $ai_trace: {
@@ -144,6 +178,15 @@ export interface AnalyticsEventMap
   telemetry_preference_changed: {
     enabled: true
   }
+  collaboration_view_opened: {
+    view: (typeof COLLABORATION_VIEWS)[number]
+    source: TelemetryDataSource
+  }
+  collaboration_action: {
+    action: (typeof COLLABORATION_ACTIONS)[number]
+    source: TelemetryDataSource
+    stage: 'requested' | 'succeeded' | 'failed'
+  }
   board_view_opened: {
     source: TelemetryDataSource
     view: 'board' | 'table' | 'files' | 'automation' | 'manage'
@@ -161,6 +204,7 @@ export interface AnalyticsEventMap
     feature:
       | 'workbench'
       | 'project_space'
+      | 'collaboration'
       | 'collaboration_exp'
       | 'plugins'
       | 'plugin_management'
@@ -341,7 +385,6 @@ export interface AnalyticsEventMap
       | 'boards'
       | 'personal-issue'
       | 'board'
-      | 'platform-task'
       | 'task'
       | 'interaction'
       | 'app'
@@ -413,6 +456,8 @@ export const ANALYTICS_EVENT_PROPERTY_KEYS: {
   first_response_completed: ['duration_ms', 'execution_target', 'result'],
   task_completed: ['duration_ms', 'execution_target', 'failure_reason', 'result'],
   telemetry_preference_changed: ['enabled'],
+  collaboration_view_opened: ['view', 'source'],
+  collaboration_action: ['action', 'source', 'stage'],
   board_view_opened: ['source', 'view'],
   board_item_created: ['has_parent', 'source'],
   board_item_moved: ['group_by', 'reordered', 'source'],
@@ -551,6 +596,12 @@ export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
     result: ['success', 'cancelled', 'failure'],
   },
   telemetry_preference_changed: { enabled: [true] },
+  collaboration_view_opened: { view: COLLABORATION_VIEWS, source: ['local', 'cloud', 'unknown'] },
+  collaboration_action: {
+    action: COLLABORATION_ACTIONS,
+    source: ['local', 'cloud', 'unknown'],
+    stage: ['requested', 'succeeded', 'failed'],
+  },
   board_view_opened: {
     source: ['local', 'cloud', 'unknown'],
     view: ['board', 'table', 'files', 'automation', 'manage'],
@@ -568,6 +619,7 @@ export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
     feature: [
       'workbench',
       'project_space',
+      'collaboration',
       'collaboration_exp',
       'plugins',
       'plugin_management',
@@ -738,7 +790,6 @@ export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
       'boards',
       'personal-issue',
       'board',
-      'platform-task',
       'task',
       'interaction',
       'app',

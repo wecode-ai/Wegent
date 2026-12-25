@@ -259,13 +259,14 @@ async fn prepare_standard_codex_request(
 async fn prepare_claude_process(
     request: &ExecutionRequest,
     mut spec: CommandSpec,
+    roles: Option<runtime_capabilities::ClaudeCoordinate>,
     mut home: Option<&mut instance_home::ExecutionHome>,
     fields: &[(&str, String)],
 ) -> Result<CommandSpec, String> {
     if let Some(home) = home.as_mut() {
         spec = home.configure(spec)?;
     }
-    spec = runtime_capabilities::prepare_claude_runtime(request, spec)
+    spec = runtime_capabilities::prepare_claude_runtime(request, spec, roles)
         .await
         .inspect_err(|message| {
             let mut fields = fields.to_vec();
@@ -382,13 +383,13 @@ impl AgentEngine for AgentProcessEngine {
                     } else {
                         request
                     };
-                    let warnings = if agent_kind == AgentKind::ClaudeCode {
+                    let (roles, warnings) = if agent_kind == AgentKind::ClaudeCode {
                         match coordinate_dispatch::prepare(&mut request) {
-                            Ok(warnings) => warnings,
+                            Ok(prepared) => prepared,
                             Err(message) => return ExecutionOutcome::Failed { message },
                         }
                     } else {
-                        Vec::new()
+                        (None, Vec::new())
                     };
                     if let Err(message) =
                         environment_setup::prepare_execution_environment(&request).await
@@ -408,6 +409,7 @@ impl AgentEngine for AgentProcessEngine {
                                 spec = match prepare_claude_process(
                                     &request,
                                     spec,
+                                    roles,
                                     execution_home.as_mut(),
                                     &fields,
                                 )
@@ -530,13 +532,13 @@ impl AgentEngine for AgentProcessEngine {
                     } else {
                         request
                     };
-                    let warnings = if agent_kind == AgentKind::ClaudeCode {
+                    let (roles, warnings) = if agent_kind == AgentKind::ClaudeCode {
                         match coordinate_dispatch::prepare(&mut request) {
-                            Ok(warnings) => warnings,
+                            Ok(prepared) => prepared,
                             Err(message) => return ExecutionOutcome::Failed { message },
                         }
                     } else {
-                        Vec::new()
+                        (None, Vec::new())
                     };
                     if let Err(message) =
                         environment_setup::prepare_execution_environment(&request).await
@@ -556,6 +558,7 @@ impl AgentEngine for AgentProcessEngine {
                                 spec = match prepare_claude_process(
                                     &request,
                                     spec,
+                                    roles,
                                     execution_home.as_mut(),
                                     &fields,
                                 )

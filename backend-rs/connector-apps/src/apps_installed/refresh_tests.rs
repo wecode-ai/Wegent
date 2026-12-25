@@ -704,6 +704,7 @@ fn connection(refresh_token_encrypted: Option<&str>) -> ConnectorConnection {
         token_type: "Bearer".to_string(),
         tool_summaries: Vec::new(),
         tools_discovered_at: None,
+        last_error_at: None,
         last_error: None,
     }
 }

@@ -16,6 +16,7 @@ import type { AssistantPlanOpenRequest } from '@/components/chat/AssistantPlanCa
 import type { WorkspaceFileOpenRequest, WorkspaceTarget } from '@/types/workspace-files'
 import { track } from '@/telemetry/client'
 import {
+  type RightWorkspaceBrowserState,
   type RightWorkspaceBrowserTab,
   type RightWorkspaceChatTab,
   type RightWorkspacePanelTab,
@@ -33,7 +34,8 @@ import {
 } from './workspace-panels/rightWorkspaceDshSidebar'
 import { focusComposerAtEnd, requestWorkbenchComposerFocus } from '@/lib/workbenchComposerFocus'
 import type { ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
-import { closeEmbeddedBrowser } from '@/lib/embedded-browser'
+import { useStableEvent } from '@/features/workbench/useStableEvent'
+import { closeEmbeddedBrowser, closeEmbeddedBrowsers } from '@/lib/embedded-browser'
 import { type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type { SubagentBlock } from '@/types/workbench'
@@ -75,6 +77,7 @@ interface Input {
   smartAppDevelopmentPreviewRequestsRef: DesktopPaneWorkspaceSession['resources']['smartAppDevelopmentPreviewRequestsRef']
   temporaryChatInitialInputsRef: DesktopPaneWorkspaceSession['resources']['temporaryChatInitialInputsRef']
   removeRightPanelTab: DesktopPaneWorkspaceSession['removeRightPanelTab']
+  removeBrowserTabs: DesktopPaneWorkspaceSession['removeBrowserTabs']
   setRightPanelOpen: DesktopPaneWorkspaceState['setRightPanelOpen']
   setRightPanelExpanded: DesktopPaneWorkspaceState['setRightPanelExpanded']
   setRightPanelView: DesktopPaneWorkspaceState['setRightPanelView']
@@ -84,7 +87,8 @@ interface Input {
   setRightPanelExtensionTabs: DesktopPaneWorkspaceState['setRightPanelExtensionTabs']
   setTemporaryChatAddresses: DesktopPaneWorkspaceState['setTemporaryChatAddresses']
   setFileTabs: DesktopPaneWorkspaceState['setFileTabs']
-  setBrowserStates: DesktopPaneWorkspaceState['setBrowserStates']
+  popClosedBrowserTab?: DesktopPaneWorkspaceState['popClosedBrowserTab']
+  toggleBrowserTabPinned?: DesktopPaneWorkspaceState['toggleBrowserTabPinned']
   draftStore: ScopedDraftStore
   draftScope: string
   onDraftEdit: () => void
@@ -105,6 +109,7 @@ interface Input {
   syncActiveEmbeddedBrowserLabel: ReturnType<
     typeof useDesktopPaneBrowserActions
   >['syncActiveEmbeddedBrowserLabel']
+  openBrowserTab: ReturnType<typeof useDesktopPaneBrowserActions>['openBrowserTab']
   closeSmartAppDevelopmentPreviewBrowser: ReturnType<
     typeof useDesktopPaneBrowserActions
   >['closeSmartAppDevelopmentPreviewBrowser']
@@ -112,6 +117,26 @@ interface Input {
     typeof useDesktopPaneBrowserActions
   >['loadSmartAppDevelopmentPreview']
 }
+
+function trackPanelRemoval(tab: RightWorkspacePanelTab) {
+  track('workspace_panel_removed', {
+    panel: rightPanelTabType(tab),
+    source: 'close_action',
+    ...(tab === 'files'
+      ? { file_view: 'tree' as const }
+      : isWorkspaceFileTab(tab)
+        ? { file_view: 'document' as const }
+        : {}),
+  })
+}
+
+function closeNativeBrowser(browser: RightWorkspaceBrowserState) {
+  if (!browser.label) return
+  void closeEmbeddedBrowser(browser.label, browser.nativeLabel ?? undefined).catch(error => {
+    console.error('Failed to close embedded browser tab:', error)
+  })
+}
+
 export function useDesktopPanePanelActions({
   workbenchVisible,
   onPaneResourceRetained,
@@ -136,6 +161,7 @@ export function useDesktopPanePanelActions({
   smartAppDevelopmentPreviewRequestsRef,
   temporaryChatInitialInputsRef,
   removeRightPanelTab,
+  removeBrowserTabs,
   setRightPanelOpen,
   setRightPanelExpanded,
   setRightPanelView,
@@ -145,7 +171,8 @@ export function useDesktopPanePanelActions({
   setRightPanelExtensionTabs,
   setTemporaryChatAddresses,
   setFileTabs,
-  setBrowserStates,
+  popClosedBrowserTab,
+  toggleBrowserTabPinned,
   draftStore,
   draftScope,
   onDraftEdit,
@@ -164,6 +191,7 @@ export function useDesktopPanePanelActions({
   paneMessages,
   updateBrowserState,
   syncActiveEmbeddedBrowserLabel,
+  openBrowserTab,
   closeSmartAppDevelopmentPreviewBrowser,
   loadSmartAppDevelopmentPreview,
 }: Input) {
@@ -401,105 +429,137 @@ export function useDesktopPanePanelActions({
   const { confirm: confirmBrowserClose, dialogs: panelActionDialogs } = useDialogRequests(
     (key, fallback) => String(t(key, { defaultValue: fallback }))
   )
-  const closeRightPanelTab = async (tab: RightWorkspacePanelTab) => {
-    if (isQuestionDiscussionTab(tab)) questionPanels.close(tab)
-    if (isMcpAppPanelTab(tab)) {
-      const panel = getMcpAppPanel(tab)
-      if (panel) {
-        panel.dismiss()
-        return
-      }
-    }
-    const extensionState = isRightWorkspaceExtensionTab(tab)
-      ? rightPanelExtensionTabsRef.current[tab]
-      : undefined
-    const browserTab = isRightWorkspaceBrowserTab(tab) ? tab : null
-    let browserState = browserTab ? browserStatesRef.current[browserTab] : null
-    if (browserTab && browserState?.hasActiveDownload) {
-      if (!(await confirmBrowserClose(t('workbench.browser_close_browser_with_download_confirm'))))
-        return
-      const current = browserStatesRef.current[browserTab]
-      if (!current || current.browserSessionId !== browserState.browserSessionId) return
-      browserState = current
-    }
-    const panel = removeRightPanelTab(tab)
-    if (!panel) return
-    track('workspace_panel_removed', {
-      panel: rightPanelTabType(tab),
-      source: 'close_action',
-      ...(tab === 'files'
-        ? { file_view: 'tree' as const }
-        : isWorkspaceFileTab(tab)
-          ? { file_view: 'document' as const }
-          : {}),
-    })
-    if (tab.startsWith('chat:')) {
-      temporaryChatInitialInputsRef.current.delete(tab as RightWorkspaceChatTab)
-      setTemporaryChatAddresses(current => {
-        if (!current[tab as RightWorkspaceChatTab]) return current
-        const next = { ...current }
-        delete next[tab as RightWorkspaceChatTab]
-        return next
-      })
-    }
-    if (isRightWorkspaceHarnessTab(tab)) {
-      void onLocalHarnessSessionClose(getRightWorkspaceHarnessSessionId(tab))
-    }
-    if (tab === 'files') {
-      setOpenFileRequest(null)
-    }
-    if (isWorkspaceFileTab(tab)) {
-      setFileTabs(current => {
-        const next = { ...current }
-        delete next[tab]
-        return next
-      })
-    }
-    if (browserTab && browserState?.developmentPreview) {
-      smartAppDevelopmentPreviewRequestsRef.current.set(
-        browserTab,
-        (smartAppDevelopmentPreviewRequestsRef.current.get(browserTab) ?? 0) + 1
-      )
-      void stopHarnessAppDevelopmentRuntime(
-        browserState.developmentPreview.installationId,
-        services.localHarnessModelApi,
-        services.localDecisionRouterApi
-      ).catch(error => {
-        console.error('Failed to stop closed Smart app development preview:', error)
-      })
-    }
-    if (browserState?.label) {
-      void closeEmbeddedBrowser(browserState.label, browserState.nativeLabel ?? undefined).catch(
-        error => {
-          console.error('Failed to close embedded browser tab:', error)
+  const confirmDownload = () =>
+    confirmBrowserClose(t('workbench.browser_close_browser_with_download_confirm'))
+  const closeRightPanelTab = useStableEvent(
+    async (tab: RightWorkspacePanelTab, closedNativeLabel?: string) => {
+      if (isQuestionDiscussionTab(tab)) questionPanels.close(tab)
+      if (isMcpAppPanelTab(tab)) {
+        const panel = getMcpAppPanel(tab)
+        if (panel) {
+          panel.dismiss()
+          return
         }
+      }
+      const extensionState = isRightWorkspaceExtensionTab(tab)
+        ? rightPanelExtensionTabsRef.current[tab]
+        : undefined
+      const browserTab = isRightWorkspaceBrowserTab(tab) ? tab : null
+      let browserState = browserTab ? browserStatesRef.current[browserTab] : null
+      if (
+        closedNativeLabel &&
+        browserState?.nativeLabel &&
+        browserState.nativeLabel !== closedNativeLabel
       )
-    }
-    if (browserTab) {
-      setBrowserStates(current => {
-        if (!current[browserTab]) return current
-        const next = { ...current }
-        delete next[browserTab]
-        return next
-      })
-    }
-    if (extensionState) {
-      setRightPanelExtensionTabs(current => {
-        if (!current[tab as RightWorkspaceExtensionTab]) return current
-        const next = { ...current }
-        delete next[tab as RightWorkspaceExtensionTab]
-        return next
-      })
-    }
-    if (
-      panel.rightPanelOpen &&
-      tab === 'subagents' &&
-      restoreEnvironmentInfoAfterSubagentsRef.current
-    ) {
-      restoreEnvironmentInfoAfterSubagentsRef.current = false
-      setEnvironmentInfoOpen(true)
-    }
+        return
+      if (browserTab && !closedNativeLabel && browserState?.hasActiveDownload) {
+        if (!(await confirmDownload())) return
+        const current = browserStatesRef.current[browserTab]
+        if (!current || current.browserSessionId !== browserState.browserSessionId) return
+        browserState = current
+      }
+      const panel = removeRightPanelTab(tab)
+      if (!panel) return
+      trackPanelRemoval(tab)
+      if (tab.startsWith('chat:')) {
+        temporaryChatInitialInputsRef.current.delete(tab as RightWorkspaceChatTab)
+        setTemporaryChatAddresses(current => {
+          if (!current[tab as RightWorkspaceChatTab]) return current
+          const next = { ...current }
+          delete next[tab as RightWorkspaceChatTab]
+          return next
+        })
+      }
+      if (isRightWorkspaceHarnessTab(tab)) {
+        void onLocalHarnessSessionClose(getRightWorkspaceHarnessSessionId(tab))
+      }
+      if (tab === 'files') {
+        setOpenFileRequest(null)
+      }
+      if (isWorkspaceFileTab(tab)) {
+        setFileTabs(current => {
+          const next = { ...current }
+          delete next[tab]
+          return next
+        })
+      }
+      if (browserTab && browserState?.developmentPreview) {
+        smartAppDevelopmentPreviewRequestsRef.current.set(
+          browserTab,
+          (smartAppDevelopmentPreviewRequestsRef.current.get(browserTab) ?? 0) + 1
+        )
+        void stopHarnessAppDevelopmentRuntime(
+          browserState.developmentPreview.installationId,
+          services.localHarnessModelApi,
+          services.localDecisionRouterApi
+        ).catch(error => {
+          console.error('Failed to stop closed Smart app development preview:', error)
+        })
+      }
+      if (browserState && !closedNativeLabel) closeNativeBrowser(browserState)
+      if (extensionState) {
+        setRightPanelExtensionTabs(current => {
+          if (!current[tab as RightWorkspaceExtensionTab]) return current
+          const next = { ...current }
+          delete next[tab as RightWorkspaceExtensionTab]
+          return next
+        })
+      }
+      if (
+        panel.rightPanelOpen &&
+        tab === 'subagents' &&
+        restoreEnvironmentInfoAfterSubagentsRef.current
+      ) {
+        restoreEnvironmentInfoAfterSubagentsRef.current = false
+        setEnvironmentInfoOpen(true)
+      }
+    },
+    browserStatesRef
+  )
+  const reopenClosedBrowserTab = useStableEvent(() => {
+    const entry = popClosedBrowserTab?.()
+    if (!entry) return
+    openBrowserTab(
+      {
+        id: crypto.randomUUID(),
+        url: entry.url,
+        source: 'user',
+        disposition: 'new-tab',
+        baseLabel: '',
+      },
+      undefined,
+      {
+        title: entry.title,
+        faviconUrl: entry.faviconUrl,
+        ...(entry.customTitle ? { customTitle: entry.customTitle } : {}),
+        ...(entry.pinned ? { pinned: true } : {}),
+      },
+      undefined,
+      entry.index
+    )
+  })
+  const togglePinBrowserTab = useCallback(
+    (tab: RightWorkspaceBrowserTab) => {
+      toggleBrowserTabPinned?.(tab)
+    },
+    [toggleBrowserTabPinned]
+  )
+  const closeBrowserTabs = async (anchor: RightWorkspaceBrowserTab, scope: 'others' | 'right') => {
+    const removed = await removeBrowserTabs(anchor, scope, confirmDownload)
+    if (!removed) return
+    for (const tab of removed.keys()) trackPanelRemoval(tab)
+    await closeEmbeddedBrowsers(removed.values()).catch(error => {
+      console.error('Failed to close embedded browser tabs:', error)
+    })
   }
+  const closeOtherBrowserTabs = useStableEvent(
+    (tab: RightWorkspaceBrowserTab) => closeBrowserTabs(tab, 'others'),
+    browserStatesRef
+  )
+  const closeBrowserTabsToRight = useStableEvent(
+    (tab: RightWorkspaceBrowserTab) => closeBrowserTabs(tab, 'right'),
+    browserStatesRef
+  )
   const selectTerminalView = useCallback(() => {
     openRightPanelTab(allocateTerminalTab())
     remindOnUse?.(terminalDeviceId)
@@ -569,6 +629,10 @@ export function useDesktopPanePanelActions({
     focusComposerFromConversationClick,
     openAssistantPlan,
     closeRightPanelTab,
+    reopenClosedBrowserTab,
+    togglePinBrowserTab,
+    closeOtherBrowserTabs,
+    closeBrowserTabsToRight,
     selectTerminalView,
     selectChatView,
     navigateRightWorkspace,

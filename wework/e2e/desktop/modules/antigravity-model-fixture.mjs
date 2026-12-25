@@ -86,7 +86,7 @@ export function writeCompletion(response, body, delta, reason) {
   )
 }
 
-export function createAntigravityModelFixture(workspacePath, toolChecks) {
+export function createAntigravityModelFixture(workspacePath, toolChecks, scopedEvents) {
   let desktopUrl
   const requests = []
   const models = new Set()
@@ -133,6 +133,7 @@ export function createAntigravityModelFixture(workspacePath, toolChecks) {
         })
         return true
       }
+      if (scopedEvents?.handle(body, response, writeCompletion)) return true
       // Antigravity appends its own user-role instructions after a resumed prompt.
       const commandPattern =
         /printf '%s' '(?:ACP-STOP|ANTIGRAVITY_(?:SEQUENCE_FIRST|AUTOMATIC|AI_SAFE|AI_RISKY|AI_BYPASS_OK)_[a-f0-9]+)' > 'antigravity-(?:stop|sequence|automatic|ai-safe|ai-risky|ai-bypass)-[a-f0-9]+\.txt'/

@@ -1,3 +1,4 @@
+import type { BrowserDataRange, BrowserRule } from '../shared/browser-profile.js'
 import { DevelopmentPreferencesStore } from './development-cloud.js'
 import { LOCAL_PROXY_SETTINGS_STORAGE_KEY } from '../shared/local-proxy-config.js'
 import { registerModelConfigurationCapabilities } from './model-configuration-capabilities.js'
@@ -53,8 +54,13 @@ import type { SmartAppManager } from './smart-app-manager.js'
 import { observeSmartAppInstall } from './smart-app-install-diagnostics.js'
 import type { PreferencesStore } from './preferences-store.js'
 import type { RendererStorageStore } from './renderer-storage-store.js'
+import { updateDiscoveryHistory } from './discovery-history.js'
 import type { OpenAiCatalogStore } from './openai-catalog-store.js'
-import type { BrowserBounds, EmbeddedBrowserManager } from './embedded-browser-manager.js'
+import type {
+  BrowserBounds,
+  BrowserOpenSource,
+  EmbeddedBrowserManager,
+} from './embedded-browser-manager.js'
 import type { ComputerUseService } from './computer-use-service.js'
 import type { AppshotsService } from './appshots-service.js'
 import { LocalAttachmentStore } from './local-attachment-store.js'
@@ -71,7 +77,11 @@ import { sendE2EKey, sendE2EText, type E2EKeyPhase } from './e2e-keyboard.js'
 import { inspectWorkspacePaths } from './workspace-path-inspector.js'
 import { readClipboardWorkspacePaths } from './workspace-path-clipboard.js'
 import { clipboardImageToPngDataUrl } from './clipboard-image-conversion.js'
-import { FeedbackBundleManager, type FeedbackExportRequest } from './feedback-bundle-manager.js'
+import {
+  FeedbackBundleManager,
+  type FeedbackExportRequest,
+  type RemoteDeviceLogBundle,
+} from './feedback-bundle-manager.js'
 import { captureWebContentsDataUrl } from './web-contents-capture.js'
 import type { TrayActivation, TrayMenuState, TraySnapshot } from './tray-manager.js'
 import type { StartupSplashSnapshot } from './startup-splash.js'
@@ -90,6 +100,8 @@ import {
 } from './macos-file-openers.js'
 import type { DesktopHostEventBroker } from './desktop-host-events.js'
 import type { SecureValueStore } from './secure-value-store.js'
+import { printWebContents } from './browser-page-actions.js'
+import { MAX_BROWSER_LABEL_LENGTH } from './browser-tab-directory.js'
 import type { BrowserAnnotationController } from './browser-annotation-controller.js'
 import { RotatingLog } from '../runtime/rotating-log.js'
 import { registerMicrophoneDiagnostics } from './microphone-diagnostics.js'
@@ -663,13 +675,18 @@ export function createElectronCapabilityRouter(
   router.register('browser.open', params => {
     const observer =
       params.viewportObserver === undefined ? undefined : recordParam(params, 'viewportObserver')
+    const source = browserOpenSourceParam(params)
+    const agentAttributed = booleanParam(params, 'agentAttributed')
     return browser.open({
+      ownerLabel: optionalStringParam(params, 'ownerLabel') ?? undefined,
       label: stringParam(params, 'label'),
       url: stringParam(params, 'url'),
       bounds: browserBoundsParam(params),
       visible: booleanParam(params, 'visible') ?? true,
       navigateExisting: booleanParam(params, 'navigateExisting') ?? true,
       rightWorkspacePanel: booleanParam(params, 'rightWorkspacePanel'),
+      ...(source ? { source } : {}),
+      ...(agentAttributed ? { agentAttributed: true } : {}),
       pageFindEnabled: booleanParam(params, 'pageFindEnabled'),
       ...(observer && {
         viewportObserver: {
@@ -725,18 +742,123 @@ export function createElectronCapabilityRouter(
       optionalStringParam(params, 'error')
     )
   )
-  router.register('browser.setViewportObserver', params =>
-    browser.setViewportObserver(
+  router.register('browser.setViewportObservers', params => {
+    const windowLabel = stringParam(params, 'windowLabel')
+    const observed = requiredBooleanParam(params, 'observed')
+    if (windowLabel !== params.windowLabel) invalidParam('windowLabel')
+    const targets = browserTargets(params, 'observerId', (label, observerId) => ({
+      label,
+      observerId,
+    }))
+    for (const { label, observerId } of targets)
+      browser.setViewportObserver(label, observerId, windowLabel, observed)
+  })
+  router.register('browser.navigate', params => {
+    const source = browserOpenSourceParam(params)
+    const agentAttributed = booleanParam(params, 'agentAttributed') === true
+    const actor = source === 'agent' || agentAttributed ? 'agent' : source ? 'user' : undefined
+    return browser.navigate(
       stringParam(params, 'label'),
-      stringParam(params, 'observerId'),
-      stringParam(params, 'windowLabel'),
-      requiredBooleanParam(params, 'observed')
+      stringParam(params, 'url'),
+      actor ? { actor } : undefined
+    )
+  })
+  router.register('browser.takeDraftImage', params =>
+    browser.takeDraftImage(stringParam(params, 'label'), stringParam(params, 'id'))
+  )
+  router.register('browser.newWindow', async params => {
+    const contents = browser.webContents(stringParam(params, 'label'))
+    const url = stringParam(params, 'url')
+    if (contents.getURL() !== url) throw new Error('The page changed before opening the window')
+    const { openBrowserWindow } = await import('./browser-window.js')
+    return openBrowserWindow(contents, url)
+  })
+  router.register('browser.stop', params => browser.stopFromToolbar(stringParam(params, 'label')))
+  router.register('browser.print', async params => {
+    const contents = browser.webContents(stringParam(params, 'label'))
+    await printWebContents(contents)
+  })
+  router.register('browser.copyScreenshot', async params => {
+    const contents = browser.webContents(stringParam(params, 'label'))
+    const image = await contents.capturePage()
+    if (image.isEmpty()) throw new Error('The browser view is empty.')
+    clipboard.writeImage(image)
+  })
+  router.register('browser.setMuted', params =>
+    browser.setMuted(stringParam(params, 'label'), booleanParam(params, 'muted') === true)
+  )
+  router.register('browser.profile', params => {
+    const profile = browser.profile
+    switch (stringParam(params, 'operation')) {
+      case 'extensions':
+        return browser.extensions.list()
+      case 'pinnedExtensions':
+        return browser.extensions.pinned()
+      case 'openExtension':
+        return browser.extensions.open(stringParam(params, 'key'))
+      case 'manageExtension':
+        return browser.extensions.update(
+          requiredWindow(window),
+          stringParam(params, 'action'),
+          optionalStringParam(params, 'key'),
+          booleanParam(params, 'enabled'),
+          optionalStringParam(params, 'language')
+        )
+      case 'import':
+        return browser.importBrowserData(stringParam(params, 'kind'), params.rows)
+      case 'rules':
+        return profile.listRules(stringParam(params, 'origin'))
+      case 'origins':
+        return profile.origins(optionalStringParam(params, 'after'))
+      case 'setRule':
+        return browser.setSiteRule(recordParam(params, 'rule') as unknown as BrowserRule)
+      case 'display':
+        return profile.display()
+      case 'setDisplay':
+        return browser.setDisplay(recordParam(params, 'patch'))
+      case 'bookmark':
+        return profile.bookmark(stringParam(params, 'url')) ?? null
+      case 'bookmarks':
+        return profile.bookmarks(
+          optionalStringParam(params, 'text'),
+          integerParam(params, 'limit'),
+          params.before
+            ? {
+                time: integerParam(recordParam(params, 'before'), 'time') ?? 0,
+                id: stringParam(recordParam(params, 'before'), 'id'),
+                rowid: integerParam(recordParam(params, 'before'), 'rowid'),
+              }
+            : undefined
+        )
+      case 'saveBookmark':
+        return browser.saveBookmark(recordParam(params, 'bookmark'))
+      case 'removeBookmark':
+        return browser.removeBookmark(stringParam(params, 'id'))
+      default:
+        throw new Error('Unsupported browser profile operation.')
+    }
+  })
+  router.register('browser.searchDownloads', params =>
+    browser.downloads.search(
+      optionalStringParam(params, 'text') ?? '',
+      params.before
+        ? {
+            time: integerParam(recordParam(params, 'before'), 'time') ?? 0,
+            id: stringParam(recordParam(params, 'before'), 'id'),
+            rowid: integerParam(recordParam(params, 'before'), 'rowid'),
+          }
+        : undefined
     )
   )
-  router.register('browser.navigate', params =>
-    browser.navigate(stringParam(params, 'label'), stringParam(params, 'url'))
-  )
-  router.register('browser.reload', params => browser.reload(stringParam(params, 'label')))
+  router.register('browser.reload', params => {
+    const source = browserOpenSourceParam(params)
+    const agentAttributed = booleanParam(params, 'agentAttributed') === true
+    return browser.reload(
+      stringParam(params, 'label'),
+      booleanParam(params, 'ignoreCache') === true,
+      source === 'agent' || agentAttributed ? 'agent' : 'user'
+    )
+  })
   router.register('browser.goBack', params => browser.goBack(stringParam(params, 'label')))
   router.register('browser.goForward', params => browser.goForward(stringParam(params, 'label')))
   registerBrowserHistoryCapabilities(router, browser)
@@ -751,15 +873,24 @@ export function createElectronCapabilityRouter(
   router.register('browser.pageState', params => browser.state(stringParam(params, 'label')))
   router.register('browser.agentApprovalStates', () => browser.agentApprovalStates())
   router.register('browser.relabel', params =>
-    browser.relabel(stringParam(params, 'fromLabel'), stringParam(params, 'toLabel'))
+    browser.relabel(
+      stringParam(params, 'fromLabel'),
+      stringParam(params, 'toLabel'),
+      optionalStringParam(params, 'ownerLabel') ?? undefined
+    )
   )
   router.register('browser.setActiveTab', params =>
-    browser.setActiveTab(stringParam(params, 'baseLabel'), stringParam(params, 'activeTabLabel'))
+    browser.setActiveTab(
+      stringParam(params, 'baseLabel'),
+      nullableStringParam(params, 'activeTabLabel') ?? null,
+      params.foreground === true
+    )
   )
   router.register('browser.setAgentControlPaused', params =>
     browser.setAgentControlPaused(
       stringParam(params, 'label'),
-      booleanParam(params, 'paused') ?? false
+      booleanParam(params, 'paused') ?? false,
+      booleanParam(params, 'cancelHandoff') === true
     )
   )
   router.register('browser.resolveAgentApproval', params =>
@@ -778,11 +909,18 @@ export function createElectronCapabilityRouter(
   router.register('browser.close', params =>
     browser.close(stringParam(params, 'label'), optionalStringParam(params, 'expectedNativeLabel'))
   )
-  router.register('browser.closeMany', params =>
-    browser.closeMany(stringArrayParam(params, 'labels') ?? [])
-  )
+  router.register('browser.closeMany', params => {
+    const targets = browserTargets(params, 'nativeLabel', (label, nativeLabel) => ({
+      label,
+      nativeLabel,
+    }))
+    browser.closeMany(targets)
+  })
   router.register('browser.clearData', params =>
-    browser.clearData(nullableStringArrayParam(params, 'dataKinds') ?? null)
+    browser.clearData(
+      nullableStringArrayParam(params, 'dataKinds') ?? null,
+      optionalStringParam(params, 'range') as BrowserDataRange | undefined
+    )
   )
   router.register('browser.capture', params => {
     const label = stringParam(params, 'label')
@@ -1585,6 +1723,15 @@ export function createElectronCapabilityRouter(
     })
   })
   registerRendererStorageCapabilities(router, rendererStorage, desktopServices.syncLocalModels)
+  router.register('discovery.updateHistory', params =>
+    updateDiscoveryHistory(
+      app.getPath('userData'),
+      stringParam(params, 'scope'),
+      stringParam(params, 'id'),
+      stringParam(params, 'source'),
+      requiredBooleanParam(params, 'dismiss')
+    )
+  )
   router.register('pluginCatalog.readOpenAi', () => desktopServices.openAiCatalog.read())
   router.register('pluginCatalog.writeOpenAi', params =>
     desktopServices.openAiCatalog.write(stringParam(params, 'snapshot'))
@@ -2067,7 +2214,10 @@ export function registerBrowserAnnotationCapabilities(
     requiredBrowserAnnotations(annotations).stop(stringParam(params, 'label'))
   )
   router.register('browser.annotation.clear', params =>
-    requiredBrowserAnnotations(annotations).clear(stringParam(params, 'label'))
+    requiredBrowserAnnotations(annotations).clear(
+      stringParam(params, 'label'),
+      booleanParam(params, 'allPages') === true
+    )
   )
   router.register('browser.annotation.state', params =>
     requiredBrowserAnnotations(annotations).state(stringParam(params, 'label'))
@@ -2291,6 +2441,15 @@ function feedbackRequestParam(params: Record<string, unknown>): FeedbackExportRe
     taskContext: request.taskContext ?? null,
     composerDiagnostics: request.composerDiagnostics ?? null,
     conversationDiagnostics: request.conversationDiagnostics ?? null,
+    ...(request.networkDiagnostics !== undefined
+      ? { networkDiagnostics: request.networkDiagnostics ?? null }
+      : {}),
+    ...(request.runtimeErrorDiagnostics !== undefined
+      ? { runtimeErrorDiagnostics: request.runtimeErrorDiagnostics ?? null }
+      : {}),
+    ...(request.remoteDeviceLogs !== undefined
+      ? { remoteDeviceLogs: parseRemoteDeviceLogs(request.remoteDeviceLogs) }
+      : {}),
     attachments: attachments.map((attachment, index) => {
       const record = objectValue(attachment, `request.attachments[${index}]`)
       return {
@@ -2303,6 +2462,111 @@ function feedbackRequestParam(params: Record<string, unknown>): FeedbackExportRe
       }
     }),
   }
+}
+
+const MAX_REMOTE_LOG_BUNDLES = 4
+const MAX_REMOTE_LOGS_PER_BUNDLE = 16
+const MAX_REMOTE_METADATA_CHARS = 256
+const MAX_REMOTE_WARNING_CHARS = 1024
+const MAX_REMOTE_TOTAL_BYTES = 4 * 1024 * 1024
+
+function boundedNullableString(value: unknown, field: string, maxChars: number): string | null {
+  if (value == null) return null
+  if (typeof value !== 'string') invalidParam(field)
+  return value.length > maxChars ? `${value.slice(0, Math.max(0, maxChars - 1))}…` : value
+}
+
+function parseRemoteDeviceLogs(value: unknown): RemoteDeviceLogBundle[] | null {
+  if (value == null) return null
+  if (!Array.isArray(value) || value.length > MAX_REMOTE_LOG_BUNDLES) {
+    invalidParam('request.remoteDeviceLogs')
+  }
+  let aggregateBytes = 0
+  return value.map((item, index) => {
+    const record = objectValue(item, `request.remoteDeviceLogs[${index}]`)
+    const rawLogs = record.logs
+    if (!Array.isArray(rawLogs) || rawLogs.length > MAX_REMOTE_LOGS_PER_BUNDLE) {
+      invalidParam(`request.remoteDeviceLogs[${index}].logs`)
+    }
+    const deviceId = requiredStringValue(
+      record.deviceId,
+      `request.remoteDeviceLogs[${index}].deviceId`
+    )
+    if (deviceId.length > MAX_REMOTE_METADATA_CHARS) {
+      invalidParam(`request.remoteDeviceLogs[${index}].deviceId`)
+    }
+    const deviceName = boundedNullableString(
+      record.deviceName,
+      `request.remoteDeviceLogs[${index}].deviceName`,
+      MAX_REMOTE_METADATA_CHARS
+    )
+    const executorVersion = boundedNullableString(
+      record.executorVersion,
+      `request.remoteDeviceLogs[${index}].executorVersion`,
+      MAX_REMOTE_METADATA_CHARS
+    )
+    const os = boundedNullableString(
+      record.os,
+      `request.remoteDeviceLogs[${index}].os`,
+      MAX_REMOTE_METADATA_CHARS
+    )
+    const arch = boundedNullableString(
+      record.arch,
+      `request.remoteDeviceLogs[${index}].arch`,
+      MAX_REMOTE_METADATA_CHARS
+    )
+    const warning = boundedNullableString(
+      record.warning,
+      `request.remoteDeviceLogs[${index}].warning`,
+      MAX_REMOTE_WARNING_CHARS
+    )
+    const headerEstimateBytes = Buffer.byteLength(
+      `${deviceName ?? ''}${executorVersion ?? ''}${os ?? ''}${arch ?? ''}`,
+      'utf8'
+    )
+    aggregateBytes += Buffer.byteLength(warning ?? '', 'utf8')
+    const logs = rawLogs.map((logItem, logIndex) => {
+      const logRecord = objectValue(logItem, `request.remoteDeviceLogs[${index}].logs[${logIndex}]`)
+      const rawName = requiredStringValue(
+        logRecord.name,
+        `request.remoteDeviceLogs[${index}].logs[${logIndex}].name`
+      )
+      const name = rawName.slice(0, MAX_REMOTE_METADATA_CHARS)
+      if (typeof logRecord.content !== 'string') {
+        invalidParam(`request.remoteDeviceLogs[${index}].logs[${logIndex}].content`)
+      }
+      aggregateBytes += Buffer.byteLength(logRecord.content, 'utf8') + headerEstimateBytes
+      if (aggregateBytes > MAX_REMOTE_TOTAL_BYTES) {
+        invalidParam('request.remoteDeviceLogs')
+      }
+      return {
+        name,
+        content: logRecord.content,
+        truncated:
+          logRecord.truncated === undefined
+            ? undefined
+            : requiredBooleanValue(
+                logRecord.truncated,
+                `request.remoteDeviceLogs[${index}].logs[${logIndex}].truncated`
+              ),
+        sourceBytes:
+          logRecord.sourceBytes === undefined
+            ? undefined
+            : typeof logRecord.sourceBytes === 'number' && Number.isFinite(logRecord.sourceBytes)
+              ? logRecord.sourceBytes
+              : invalidParam(`request.remoteDeviceLogs[${index}].logs[${logIndex}].sourceBytes`),
+      }
+    })
+    return {
+      deviceId,
+      deviceName,
+      executorVersion,
+      os,
+      arch,
+      warning,
+      logs,
+    }
+  })
 }
 
 function feedbackDecisionParam(params: Record<string, unknown>): string {
@@ -2358,6 +2622,9 @@ export function registerBrowserHistoryCapabilities(
       offset: integerParam(params, 'offset') ?? 0,
       maxResults: integerParam(params, 'maxResults') ?? 100,
       ...(params.distinctUrls === true && { distinctUrls: true }),
+      ...(params.actor === 'agent' || params.actor === 'user' || params.actor === 'unknown'
+        ? { actor: params.actor }
+        : {}),
     })
   )
   router.register('browser.historyRemove', params =>
@@ -2423,6 +2690,22 @@ function requireActiveIsolatedClipboardLease(
       'The isolated clipboard is available only while the Wework window is focused'
     )
   }
+}
+
+function browserTargets<T>(
+  params: Record<string, unknown>,
+  key: 'nativeLabel' | 'observerId',
+  make: (label: string, id: string) => T
+) {
+  if (!Array.isArray(params.targets)) invalidParam('targets')
+  return Array.from(params.targets, item => {
+    const target = objectValue(item, 'targets')
+    const label = stringParam(target, 'label')
+    const id = stringParam(target, key)
+    if (label.length > MAX_BROWSER_LABEL_LENGTH || label !== target.label || id !== target[key])
+      invalidParam('targets')
+    return make(label, id)
+  })
 }
 
 function stringParam(params: Record<string, unknown>, key: string): string {
@@ -2632,6 +2915,14 @@ function browserBoundsParam(params: Record<string, unknown>): BrowserBounds {
     width: numberParam(record, 'width'),
     height: numberParam(record, 'height'),
   }
+}
+
+function browserOpenSourceParam(params: Record<string, unknown>): BrowserOpenSource | undefined {
+  const source = optionalStringParam(params, 'source')
+  if (source === undefined) return undefined
+  if (source === 'user' || source === 'agent' || source === 'popup' || source === 'restore')
+    return source
+  invalidParam('source')
 }
 
 function ownerCaptureRectParam(params: Record<string, unknown>): BrowserBounds {

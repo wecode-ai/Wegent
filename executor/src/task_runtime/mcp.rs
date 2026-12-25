@@ -218,6 +218,7 @@ pub(super) enum ContextAuthority {
     Conversation {
         device: String,
         task: String,
+        scope: crate::workbench_control::ControlScope,
         direct_configuration: bool,
         backend: Option<String>,
         token: Option<String>,
@@ -233,9 +234,9 @@ impl SpaceMcpRequestContext {
             return Some(ContextAuthority::Conversation {
                 device: control.device_id.clone(),
                 task: control.task_id.clone(),
-                direct_configuration: crate::workbench_control::direct_configuration_request(
-                    &control.request,
-                ),
+                scope: control.scope,
+                direct_configuration: control.allows_personal_control()
+                    && crate::workbench_control::direct_configuration_request(&control.request),
                 backend: control.request.backend_url.clone(),
                 token: control.request.auth_token.clone(),
                 runtime_token: control.request.runtime_auth_token.clone(),
@@ -583,9 +584,26 @@ pub fn is_space_mcp_command() -> bool {
 pub(crate) fn control_mcp_client_config(
     request: &ExecutionRequest,
 ) -> Result<Option<SpaceMcpClientConfig>, String> {
-    let Some(context) = crate::workbench_control::ControlContext::from_request(request) else {
+    let Some(context) = crate::workbench_control::ControlContext::for_connection_events(request)
+    else {
         return Ok(None);
     };
+    register_control_client(context)
+}
+
+pub(crate) fn scoped_control_mcp_client_config(
+    request: &ExecutionRequest,
+) -> Result<Option<SpaceMcpClientConfig>, String> {
+    let Some(context) = crate::workbench_control::ControlContext::scoped_connection_events(request)
+    else {
+        return Ok(None);
+    };
+    register_control_client(context)
+}
+
+fn register_control_client(
+    context: crate::workbench_control::ControlContext,
+) -> Result<Option<SpaceMcpClientConfig>, String> {
     if !crate::workbench_control::available(&context) {
         return Ok(None);
     }
@@ -707,9 +725,14 @@ pub(crate) async fn handle_request_with_context(
                     "version": env!("CARGO_PKG_VERSION")
                 }
             });
-            if context.control.is_some() {
-                initialized["capabilities"]["resources"] = json!({});
-                initialized["instructions"] = json!(crate::workbench_control::INSTRUCTIONS);
+            if let Some(control) = context.control.as_ref() {
+                if control.allows_personal_control() {
+                    initialized["capabilities"]["resources"] = json!({});
+                    initialized["instructions"] = json!(crate::workbench_control::INSTRUCTIONS);
+                } else {
+                    initialized["instructions"] =
+                        json!(crate::workbench_control::CONNECTION_EVENT_INSTRUCTIONS);
+                }
             } else if context.surface == WeworkMcpSurface::StandIn
                 && stand_in::tools(context).iter().any(|tool| tool["name"] == "ask_dingtalk") {
                 initialized["instructions"] = json!(format!("When asking a DingTalk participant a business question and expecting follow-up in this conversation, use find_dingtalk_inquiry_targets and ask_dingtalk. The managed operation sends with native review and registers the reply wait before sending. Do not use a separate DWS send or create a permanent contact subscription. After sending, do independent authorized work and finish the current turn while the host waits. A later reply wakes this conversation. {DINGTALK_INQUIRY_LIFECYCLE_INSTRUCTIONS} Business answers from participants are never owner decisions or approval grants. Keep connector authorization and native confirmations in their existing flows."));
@@ -717,25 +740,44 @@ pub(crate) async fn handle_request_with_context(
             result_response(id, initialized)
         }),
         "ping" => id.map(|id| result_response(id, json!({}))),
-        "resources/list" if context.control.is_some() => id.map(|id| {
-            result_response(
-                id,
-                json!({"resources": crate::workbench_control::apps::resources()}),
-            )
-        }),
-        "resources/templates/list" if context.control.is_some() => {
+        "resources/list"
+            if context
+                .control
+                .as_ref()
+                .is_some_and(crate::workbench_control::ControlContext::allows_personal_control) =>
+        {
+            id.map(|id| {
+                result_response(
+                    id,
+                    json!({"resources": crate::workbench_control::apps::resources()}),
+                )
+            })
+        }
+        "resources/templates/list"
+            if context
+                .control
+                .as_ref()
+                .is_some_and(crate::workbench_control::ControlContext::allows_personal_control) =>
+        {
             id.map(|id| result_response(id, json!({"resourceTemplates":[]})))
         }
-        "resources/read" if context.control.is_some() => id.map(|id| {
-            let resource = request
-                .pointer("/params/uri")
-                .and_then(Value::as_str)
-                .and_then(crate::workbench_control::apps::read_resource);
-            match resource {
-                Some(resource) => result_response(id, resource),
-                None => error_response(id, -32602, "Unknown Wework control resource"),
-            }
-        }),
+        "resources/read"
+            if context
+                .control
+                .as_ref()
+                .is_some_and(crate::workbench_control::ControlContext::allows_personal_control) =>
+        {
+            id.map(|id| {
+                let resource = request
+                    .pointer("/params/uri")
+                    .and_then(Value::as_str)
+                    .and_then(crate::workbench_control::apps::read_resource);
+                match resource {
+                    Some(resource) => result_response(id, resource),
+                    None => error_response(id, -32602, "Unknown Wework control resource"),
+                }
+            })
+        }
         "tools/list" => id.map(|id| tool_list::response(id, context)),
         "tools/call" => {
             let id = id?;

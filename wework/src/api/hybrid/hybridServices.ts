@@ -1325,11 +1325,6 @@ export function createHybridWorkbenchServices(
   }
 
   const hybridRuntimeWorkApi: NonNullable<WorkbenchServices['runtimeWorkApi']> = {
-    async openPlatformTask(deviceId, platformTaskId, expectedApiBaseUrl, expectedUserId) {
-      const api = await runtimeApiForDevice(deviceId)
-      if (!api.openPlatformTask) throw new Error('Platform task continuation is unavailable')
-      return api.openPlatformTask(deviceId, platformTaskId, expectedApiBaseUrl, expectedUserId)
-    },
     async getRuntimeTask(address, options) {
       if (address.projectSession) return null
       const api = await runtimeApiForDevice(address.deviceId)
@@ -2112,6 +2107,13 @@ export function createHybridWorkbenchServices(
       resolve: cloudServices.temporaryConnectionApprovalApi.resolve,
     },
     personalAssistantAccountApi: cloudServices.personalAssistantAccountApi,
+    tailRemoteDeviceLogs: (deviceId, requestOptions) =>
+      cloudRuntimeIpc.request(
+        'runtime.diagnostics.tail_logs',
+        { maxBytes: requestOptions?.maxBytes ?? 512 * 1024 },
+        deviceId,
+        requestOptions?.timeoutMs ?? 6000
+      ),
     standInApi: {
       async binding(deviceId, operation, version, target) {
         return (await standInApiForDevice(deviceId)).binding(deviceId, operation, version, target)

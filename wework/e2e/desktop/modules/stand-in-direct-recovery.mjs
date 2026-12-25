@@ -9,7 +9,7 @@ import { requestExecutor } from './executor-rpc.mjs'
 import { assertAutomaticOutcome, storyUntil } from './stand-in-source-story-evidence.mjs'
 import { verifyDirectCollectionBackoff } from './stand-in-direct-backoff.mjs'
 import { seedCollectionTimeout } from './stand-in-collection-timeout.mjs'
-import { DIRECT_INDEX_MARKER, verifyAllDirectDelayedIndex } from './stand-in-all-direct-index.mjs'
+import { directIndexResponse, verifyAllDirectDelayedIndex } from './stand-in-all-direct-index.mjs'
 import { verifyCollectionLockRecovery } from './stand-in-collection-lock.mjs'
 import { createDirectDelayedIndexInquiry } from './stand-in-direct-delayed-index.mjs'
 import {
@@ -200,14 +200,7 @@ export function createDirectRecoveryVerification(options) {
           events = [assistantMessage('Handled the recent group message with incomplete history.')]
         }
       }
-      if (!events) {
-        const latestText = JSON.stringify(latestUser?.content ?? '')
-        const directIndexId = latestText.match(
-          new RegExp(`${DIRECT_INDEX_MARKER}-(?:thanks|task)`)
-        )?.[0]
-        if (directIndexId)
-          events = [assistantMessage(`[Resolved] [No owner action] Handled ${directIndexId}`)]
-      }
+      if (!events) events = directIndexResponse(body, latestUser, PROVIDER)
       if (!events && input.includes('Review this silent intake batch')) {
         coordinatorCalls++
         const read = `${MARKER}-read-${round}`

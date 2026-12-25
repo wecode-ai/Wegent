@@ -1,4 +1,4 @@
-import { WEWORK_DOWNLOAD_URL } from '../weworkLinks'
+import { WEWORK_DOWNLOAD_URL, weworkProjectScheme } from '../weworkLinks'
 import { useState } from 'react'
 import { Archive, ArrowLeft, Plus, RefreshCw, Sparkles, FolderUp, Store } from 'lucide-react'
 import { useDialogRequests } from '../controls/useDialogRequests'
@@ -225,7 +225,7 @@ export function ProjectWorkbenchSettings({
               <a
                 data-testid="workbench-open-wework"
                 className={buttonVariants({ variant: 'primary' })}
-                href={`wework://boards/${encodeURIComponent(client.projectId)}`}
+                href={weworkProjectScheme(client.projectId)}
               >
                 {labels.openWework}
               </a>

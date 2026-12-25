@@ -16,6 +16,7 @@ mod input;
 pub(crate) use input::parse_issue_datetime;
 #[cfg(test)]
 mod mysql_tests;
+mod planning;
 mod repository;
 pub(crate) mod workflow;
 

@@ -604,36 +604,6 @@ impl RuntimeWorkRpcHandler {
         )
     }
 
-    pub(super) fn fail_local_task_execution_start(
-        &self,
-        local_task_id: &str,
-        error: &AppIpcError,
-        owner: Option<ReservationOwner>,
-    ) {
-        if self
-            .with_reservation_owner(local_task_id, owner, || {
-                self.retain_failed_runtime_task(local_task_id, error);
-            })
-            .is_none()
-        {
-            return;
-        }
-        log_executor_event(
-            "runtime work turn start failed",
-            &[
-                ("local_task_id", local_task_id.to_owned()),
-                ("error", error.message.clone()),
-            ],
-        );
-        let handler = self.clone();
-        let local_task_id = local_task_id.to_owned();
-        tokio::spawn(async move {
-            handler
-                .finish_owned_scheduled_turn(&local_task_id, owner)
-                .await;
-        });
-    }
-
     pub(super) fn record_active_codex_turn(
         &self,
         local_task_id: &str,

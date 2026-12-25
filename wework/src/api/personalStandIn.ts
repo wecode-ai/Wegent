@@ -1,3 +1,8 @@
+import {
+  defaultInitiativePolicy,
+  type InitiativePolicy,
+  type InitiativeMode,
+} from '@wegent/collaboration/automation'
 import type { RunnerModelIdentity, WorkspaceStandInSettings } from '@wegent/collaboration'
 import { dequal } from 'dequal'
 import type {
@@ -68,9 +73,14 @@ export interface StandInChannelTaskPolicy {
   issue?: { crossDevice?: boolean }
 }
 
+export function assistantInitiative(mode: InitiativeMode = 'autonomous'): InitiativePolicy {
+  return { ...defaultInitiativePolicy(mode), includeExistingIssues: false, allowCreateIssue: false }
+}
+
 export interface StandInIdentity extends Partial<
   Pick<WorkspaceStandInSettings, 'goalMode' | 'model' | 'modelOptions' | 'workspace'>
 > {
+  initiative?: InitiativePolicy
   enabled: boolean
   teamRef?: string | null
   selfLearningEnabled?: boolean
@@ -100,6 +110,7 @@ export function primaryWithConnectionMode<T extends StandInIdentity>(
 export type ProtectedOpenCodeModel = NonNullable<RunnerModelIdentity['cloud_model']>
 
 export interface StandInRole extends WorkspaceStandInSettings {
+  initiative?: InitiativePolicy
   protectedOpenCodeModel?: ProtectedOpenCodeModel
   teamRef?: string | null
   id: string

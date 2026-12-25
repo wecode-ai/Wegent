@@ -1,59 +1,25 @@
 import { randomUUID } from 'node:crypto'
 import { imapSession, parseMail, mailError } from './email-client.js'
 
+const { formatEmailReviewRow, readEmailWindow } =
+  await import('@wegent/dsh-plugin-runtime/email-helpers').catch(error => {
+    if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error
+    return import('../plugin-runtime/email-helpers.js')
+  })
+
 export const EMAIL_PROVIDER = '@wegent/dsh-connection-runtime/email'
 const PAGE_SIZE = 20
 const DAY_MS = 24 * 60 * 60 * 1000
 
-function readWindow({ since, trainingUntil, limit = PAGE_SIZE }) {
-  const now = Date.now()
-  const start = since === undefined ? now - DAY_MS : Date.parse(since)
-  const end = trainingUntil === undefined ? now : Date.parse(trainingUntil)
-  if (
-    (since !== undefined && typeof since !== 'string') ||
-    !Number.isFinite(start) ||
-    (trainingUntil === undefined && start < now - 7 * DAY_MS) ||
-    !Number.isFinite(end) ||
-    end > now ||
-    start > end ||
-    !Number.isSafeInteger(limit) ||
-    limit < 1 ||
-    limit > PAGE_SIZE
-  )
-    throw mailError('email_read_range_invalid')
-  const earliest = Math.min(end, Math.max(start, now - 7 * DAY_MS))
-  return {
-    requestedStart: start,
-    since: new Date(earliest),
-    until: new Date(end),
-    limit,
-    review: trainingUntil !== undefined,
-  }
+function readWindow(query) {
+  return readEmailWindow(query, {
+    maxLimit: PAGE_SIZE,
+    createError: () => mailError('email_read_range_invalid'),
+  })
 }
 
 function mailReviewRow(mail, row, ownEmail, limit) {
-  const headerId = value => typeof value === 'string' && /^<[^<>\s]{1,996}>$/.test(value)
-  const nativeId = headerId(mail.messageId) ? mail.messageId : null
-  const id = nativeId ?? row.id
-  const parent = headerId(mail.inReplyTo) ? mail.inReplyTo : null
-  const references = (Array.isArray(mail.references) ? mail.references : [mail.references]).filter(
-    headerId
-  )
-  const topic = references[0] ?? parent ?? id
-  // An IMAP envelope is not proof that a message was sent by the mailbox owner.
-  // A matching host-side SMTP receipt can independently identify the assistant's copy.
-  const candidate = nativeId && row.from.toLowerCase() === ownEmail.toLowerCase()
-  const budget = Math.min(20000, Math.floor(24000 / limit))
-  return {
-    id,
-    at: row.at,
-    text: row.text.slice(0, budget),
-    truncated: row.truncated || row.text.length > budget,
-    author: candidate ? 'accountCandidate' : 'unknown',
-    conversationId: topic,
-    topicId: topic,
-    quotedMessageId: parent,
-  }
+  return formatEmailReviewRow(mail, row, ownEmail, limit)
 }
 
 export function createEmailProvider(accounts, network = { imapSession, parseMail }) {

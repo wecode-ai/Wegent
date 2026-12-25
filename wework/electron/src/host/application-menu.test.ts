@@ -36,7 +36,8 @@ function buildFakeMenu(template: MenuItemConstructorOptions[]): Menu {
 
 function createMenu(
   platform: NodeJS.Platform = 'darwin',
-  closeWindow?: () => BrowserWindow | null
+  closeWindow?: () => BrowserWindow | null,
+  refreshWindow?: (window: BrowserWindow) => void
 ) {
   let built: Menu | null = null
   const dispatch = vi.fn()
@@ -58,6 +59,7 @@ function createMenu(
         webContents: { id: 1, reload },
       }) as unknown as BrowserWindow,
     closeWindow,
+    refreshWindow,
     dispatch,
     openDevTools: vi.fn(),
     openLogDirectory: vi.fn(async () => undefined),
@@ -140,6 +142,14 @@ describe('application menu model', () => {
       expect(built().getMenuItemById('view.refresh')!.label).toBe('刷新')
     }
   )
+
+  test('delegates View refresh to refreshWindow when provided', async () => {
+    const refreshWindow = vi.fn()
+    const { menu, reload } = createMenu('darwin', undefined, refreshWindow)
+    expect(await menu.activateForTesting('view.refresh', 'main')).toBe(true)
+    expect(refreshWindow).toHaveBeenCalledOnce()
+    expect(reload).not.toHaveBeenCalled()
+  })
 
   test('exposes every primary workbench surface with a stable id', () => {
     const { built } = createMenu()

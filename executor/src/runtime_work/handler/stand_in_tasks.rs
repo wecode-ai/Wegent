@@ -233,6 +233,11 @@ impl RuntimeWorkRpcHandler {
         args: Value,
         caller_command: Option<&str>,
     ) -> Result<Value, AppIpcError> {
+        if identity.is_project_inquiry() {
+            return self
+                .project_inquiry_operation(&identity, name, &args, caller_command)
+                .await;
+        }
         if name == "list_models" {
             if !args.as_object().is_some_and(|args| args.is_empty()) {
                 return Err(AppIpcError::new(

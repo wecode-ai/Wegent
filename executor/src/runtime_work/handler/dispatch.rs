@@ -323,6 +323,17 @@ impl RuntimeWorkRpcHandler {
                     .await
                 }
             }),
+            "runtime.connections.managedPackages" => {
+                boxed_rpc(move || async move { self.managed_connection_packages(payload).await })
+            }
+            "runtime.connections.cliAction" => boxed_rpc(move || async move {
+                super::super::connection_action_lease::handle_cli_action(
+                    payload,
+                    self.managed_connection_scope(),
+                    super::super::connection_host::declared_action_tool,
+                )
+                .await
+            }),
             "runtime.connections.cli" => boxed_rpc(move || async move {
                 {
                     let provider = string_field(&payload, "providerId")
@@ -396,6 +407,9 @@ impl RuntimeWorkRpcHandler {
             }
             "runtime.tasks.inspect_live_diagnostics" => {
                 boxed_rpc(move || async move { self.inspect_live_conversation(&payload).await })
+            }
+            "runtime.diagnostics.tail_logs" => {
+                boxed_rpc(move || async move { self.tail_diagnostics_logs(&payload).await })
             }
             "runtime.tasks.running_count" => {
                 boxed_rpc(move || async move { Ok(self.running_task_count()) })

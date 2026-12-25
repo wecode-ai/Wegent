@@ -78,6 +78,7 @@ interface State {
   query: string
   results: Connection[]
   nextCursor: string | undefined
+  failedCursor: string | undefined
   busy: boolean
   error: { message: string; code?: unknown; source?: 'search' | 'prepare' } | null
   searched: boolean
@@ -107,6 +108,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     query: '',
     results: [],
     nextCursor: undefined,
+    failedCursor: undefined,
     busy: false,
     error: null,
     searched: false,
@@ -121,6 +123,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     managedAuth: initialManagedAuth,
   }
   let searchSequence = 0
+  let autoLoaded = false
   let syncGeneration = 0
   let managedAuthGeneration = 0
   let managedAuthInitialized = false
@@ -148,6 +151,9 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   const setNextCursor = (
     value: State['nextCursor'] | ((current: State['nextCursor']) => State['nextCursor'])
   ) => set('nextCursor', value)
+  const setFailedCursor = (
+    value: State['failedCursor'] | ((current: State['failedCursor']) => State['failedCursor'])
+  ) => set('failedCursor', value)
   const setBusy = (value: State['busy'] | ((current: State['busy']) => State['busy'])) =>
     set('busy', value)
   const setError = (value: State['error'] | ((current: State['error']) => State['error'])) =>
@@ -378,19 +384,22 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   const invalidateSearch = () => {
     searchSequence += 1
     setBusy(false)
+    setFailedCursor(undefined)
   }
   const resetSearch = () => {
     invalidateSearch()
     set('query', '')
     setResults([])
     setNextCursor(undefined)
+    setFailedCursor(undefined)
     setSearched(false)
     setError(null)
   }
-  const failSearch = (sequence: number, cause: unknown) => {
+  const failSearch = (sequence: number, cause: unknown, cursor?: string) => {
     if (!isCurrent(sequence)) return
     const code =
       cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : undefined
+    setFailedCursor(cursor)
     setError({
       message:
         code === 'connection_cli_request_unavailable' && input.cliUnavailableLabel
@@ -399,20 +408,15 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       code,
     })
   }
-  const search = async (cursor?: string) => {
-    if (!listeners.size || state.busy || !state.query.trim()) return
+  const loadResources = async (queryText: string, cursor?: string) => {
+    if (!listeners.size || state.busy) return
     const sequence = ++searchSequence
     setBusy(true)
     setError(null)
+    setFailedCursor(undefined)
     setSearched(false)
     try {
-      const request = [
-        input.deviceId,
-        input.provider.id,
-        state.kind,
-        state.query.trim(),
-        cursor,
-      ] as const
+      const request = [input.deviceId, input.provider.id, state.kind, queryText, cursor] as const
       const result = await input.api.searchConnectionResources(...request)
       if (!isCurrent(sequence)) return
       const items = result.items
@@ -427,10 +431,14 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       setNextCursor(result.hasMore ? result.nextCursor : undefined)
       setSearched(true)
     } catch (cause) {
-      failSearch(sequence, cause)
+      failSearch(sequence, cause, cursor)
     } finally {
       if (isCurrent(sequence)) setBusy(false)
     }
+  }
+  const search = async (cursor?: string) => {
+    if (!state.query.trim()) return
+    await loadResources(state.query.trim(), cursor)
   }
   const identity = (row: Connection) => JSON.stringify([row.profile, row.kind, row.id])
   const update = (connections: StandInSourceConnection[]) => {
@@ -650,6 +658,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   return {
     getSnapshot: () => state,
     set,
+    loadResources,
     search,
     select,
     selectAll,
@@ -683,6 +692,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     },
     authorized(result?: LocalConnectorAuthResult) {
       if (!listeners.size) return
+      autoLoaded = false
       invalidateSearch()
       setAuthOpen(false)
       setError(null)
@@ -738,13 +748,21 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
         managedAuthInitialized = true
         void probeManagedAuth(false)
       }
-      if (lostAuthorization) invalidateSearch()
+      if (lostAuthorization) {
+        autoLoaded = false
+        invalidateSearch()
+      }
+      if (next.provider.resourceSelection === 'list' && !nextAuthorizationRequired && !autoLoaded) {
+        autoLoaded = true
+        void loadResources('')
+      }
       return () => {
         listeners.delete(listener)
         queueMicrotask(() => {
           if (!listeners.size) {
             managedAuthGeneration += 1
             managedAuthInitialized = false
+            autoLoaded = false
             stopRemoteSync()
             invalidateSearch()
           }
