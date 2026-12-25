@@ -5351,9 +5351,6 @@ fn build_codex_launch_config_with_route_scope(
         thread_config,
         user_developer_instructions: read_wework_codex_user_instructions(&codex_home)?,
         runtime_policy_root: Some(codex_home.join("runtime-policies")),
-        runtime_skill_revisions: (request.extra.get("enable_tools") != Some(&Value::Bool(false)))
-            .then(|| host_skills::runtime_skill_revisions(&codex_home))
-            .flatten(),
         effort: reasoning.effort.clone(),
         summary: reasoning.summary.clone(),
         env: runtime_proxy_env(&request.model_config),
@@ -5423,6 +5420,7 @@ fn build_codex_launch_config_with_route_scope(
     if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false) {
         configure_text_generation(&mut launch_config);
     } else {
+        host_skills::configure(&codex_home, &mut launch_config);
         external_work::configure(request, &mut launch_config, &codex_home)?;
     }
 

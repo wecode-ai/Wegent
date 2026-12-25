@@ -590,7 +590,12 @@ fn updated_wework_runtime_skill_rotates_policy_revision_for_resumed_threads() {
 
     let policy_root = home.path().join("runtime-policies");
     let request = ExecutionRequest::default();
-    let initial_revisions = host_skills::runtime_skill_revisions(home.path()).unwrap();
+    let installed_revision = || {
+        let mut launch = CodexLaunchConfig::default();
+        host_skills::configure(home.path(), &mut launch);
+        launch.runtime_skill_revisions
+    };
+    let initial_revisions = installed_revision().unwrap();
     assert!(initial_revisions.contains("Wework runtime skill revision:"));
     let initial_launch = CodexLaunchConfig {
         runtime_policy_root: Some(policy_root.clone()),
@@ -599,7 +604,7 @@ fn updated_wework_runtime_skill_rotates_policy_revision_for_resumed_threads() {
     };
     let unchanged_launch = CodexLaunchConfig {
         runtime_policy_root: Some(policy_root.clone()),
-        runtime_skill_revisions: host_skills::runtime_skill_revisions(home.path()),
+        runtime_skill_revisions: installed_revision(),
         ..Default::default()
     };
     assert_eq!(
@@ -610,12 +615,9 @@ fn updated_wework_runtime_skill_rotates_policy_revision_for_resumed_threads() {
     crate::local::bundled_plugins::publish_runtime_skill_revision(&source).unwrap();
     assert!(crate::local::plugin_cache::cache_matches_source(&source, &plugin_root).unwrap());
     std::fs::write(&browser_skill, "---\nname: browser\n---\nNew sample rule\n").unwrap();
-    assert_eq!(
-        host_skills::runtime_skill_revisions(home.path()),
-        Some(initial_revisions.clone())
-    );
+    assert_eq!(installed_revision(), Some(initial_revisions.clone()));
     publish();
-    let updated_revisions = host_skills::runtime_skill_revisions(home.path()).unwrap();
+    let updated_revisions = installed_revision().unwrap();
     assert_ne!(initial_revisions, updated_revisions);
     let updated_launch = CodexLaunchConfig {
         runtime_policy_root: Some(policy_root.clone()),
@@ -679,6 +681,7 @@ fn product_feedback_is_offered_only_in_direct_conversations_with_diagnostics() {
     let offers_feedback = |request: &ExecutionRequest| {
         let mut launch = CodexLaunchConfig::default();
         mcp_config::configure_task_mcp(request, &mut launch).unwrap();
+        host_skills::configure(home.path(), &mut launch);
         let policy = effective_instructions::text(request, &launch);
         assert!(!policy.contains("submit_feedback_report"));
         policy.contains("references/feedback.md")
@@ -689,6 +692,20 @@ fn product_feedback_is_offered_only_in_direct_conversations_with_diagnostics() {
     assert!(!offers_feedback(&request));
     record["feedbackIncludesDiagnostics"] = json!(false);
     std::fs::write(&endpoint, record.to_string()).unwrap();
+    assert!(!offers_feedback(&request));
+    let root = home
+        .path()
+        .join("plugins/cache/wework-personal/wework-runtime/local");
+    std::fs::create_dir_all(root.join(".codex-plugin")).unwrap();
+    std::fs::write(
+        root.join(".codex-plugin/plugin.json"),
+        r#"{"name":"wework-runtime"}"#,
+    )
+    .unwrap();
+    assert!(!offers_feedback(&request));
+    let reference = root.join("skills/conversations/references/feedback.md");
+    std::fs::create_dir_all(reference.parent().unwrap()).unwrap();
+    std::fs::write(reference, "Feedback workflow").unwrap();
     assert!(offers_feedback(&request));
     record["feedbackIncludesDiagnostics"] = json!(true);
     std::fs::write(&endpoint, record.to_string()).unwrap();
