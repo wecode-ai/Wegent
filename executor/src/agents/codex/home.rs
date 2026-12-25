@@ -122,40 +122,6 @@ fn normalize_wework_codex_config(codex_home: &Path) -> Result<(), String> {
     replace_config(&config_path, next_content)
 }
 
-pub(crate) fn read_wework_codex_user_instructions(codex_home: &Path) -> Result<String, String> {
-    use toml_edit::DocumentMut;
-
-    let config_path = codex_home.join("config.toml");
-    let content = match fs::read_to_string(&config_path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
-        Err(error) => {
-            return Err(format!(
-                "failed to read Codex config {}: {error}",
-                config_path.display()
-            ));
-        }
-    };
-    let document = content.parse::<DocumentMut>().map_err(|error| {
-        format!(
-            "failed to parse Codex config {}: {error}",
-            config_path.display()
-        )
-    })?;
-    let legacy_instructions = document
-        .get("instructions")
-        .and_then(|item| item.as_str())
-        .unwrap_or_default();
-    let developer_instructions = document
-        .get("developer_instructions")
-        .and_then(|item| item.as_str())
-        .unwrap_or_default();
-    Ok(select_wework_codex_user_instructions(
-        legacy_instructions,
-        developer_instructions,
-    ))
-}
-
 pub(crate) fn select_wework_codex_user_instructions(
     legacy_instructions: &str,
     developer_instructions: &str,
