@@ -187,6 +187,7 @@ fn chat_agent() -> (KindRow, KindRow) {
 fn chat_input<'a>(team: &'a KindRow, bot: &'a KindRow) -> BuildExecutionRequestInput<'a> {
     BuildExecutionRequestInput {
         user_id: 7,
+        task_owner_user_id: 7,
         user_name: "user",
         user_git_info: &Value::Null,
         user_preferences: None,
@@ -295,6 +296,15 @@ async fn unproven_chat_continuation_carries_the_explicit_fallback_marker() {
             .iter()
             .any(|sql| sql.contains("FROM subtasks"))
     );
+
+    input.is_group_chat = true;
+    input.task_owner_user_id = 9;
+    let member_request = build_chat_execution_request(&state, &input, false, &[], None, None, None)
+        .await
+        .expect("group member continuation request");
+    assert_eq!(member_request.user_id, input.user_id);
+    assert!(!member_request.new_session);
+    assert!(!member_request.legacy_session_fallback);
 }
 
 fn pipeline_leader() -> KindRow {
@@ -631,18 +641,21 @@ async fn first_git_chat_dispatch_uses_written_workspace_while_replica_is_missing
     );
 
     replica_caught_up.store(true, Ordering::Relaxed);
+    input.is_group_chat = true;
+    input.task_owner_user_id = 9;
     input.assistant_subtask_id = 7;
     input.user_subtask_id = 6;
     input.message_id = 4;
     let followup = build_chat_execution_request(&state, &input, false, &[], None, None, None)
         .await
         .expect("follow-up reads the persisted repository");
-    assert!(
-        fixture
-            .queries()
-            .iter()
-            .any(|sql| sql.contains("kind = 'Workspace'"))
-    );
+    let workspace_reads: Vec<_> = fixture
+        .requests()
+        .into_iter()
+        .filter(|query| query.sql.contains("kind = 'Workspace'"))
+        .map(|query| query.first_integer)
+        .collect();
+    assert_eq!(workspace_reads, [Some(input.task_owner_user_id)]);
     for request in [first, followup] {
         assert_eq!(
             request.workspace["repository"],

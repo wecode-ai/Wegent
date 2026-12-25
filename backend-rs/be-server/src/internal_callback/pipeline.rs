@@ -159,6 +159,7 @@ pub(super) async fn prepare_dispatch(
         state,
         &request::BuildExecutionRequestInput {
             user_id: advance.user_id,
+            task_owner_user_id: advance.user_id,
             user_name: &advance.user_name,
             // The pipeline callback carries no `users.git_info` row of its own;
             // a legacy recovery supplies the committed turn's identity.

@@ -359,6 +359,7 @@ async fn prepare_retry(
         turn: ChatTurn {
             device_bot: None,
             task_id: payload.task_id,
+            task_owner_user_id: task_owner,
             is_subscription: task.is_active == 2,
             user_subtask_id: user_subtask.id,
             assistant_subtask_id: failed.id,

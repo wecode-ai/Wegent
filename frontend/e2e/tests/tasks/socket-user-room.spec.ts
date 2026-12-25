@@ -11,6 +11,7 @@ const MODEL_URL = process.env.MOCK_MODEL_SERVER_URL || 'http://localhost:9999'
 
 test('group chat stores a plain message and starts an assistant only on mention', async ({
   history,
+  page,
 }) => {
   const team = await history.teamWithModes('group-mention', ['chat'])
   const client = createAuthenticatedSocketClient({
@@ -26,8 +27,9 @@ test('group chat stores a plain message and starts an assistant only on mention'
       task_type: 'chat',
       is_group_chat: true,
       message: 'A group message without a mention',
-    })) as { task_id: number; subtask_id: number; error?: string }
+    })) as { task_id: number; subtask_id: number; assistant_scheduled: boolean; error?: string }
     expect(first.error).toBeUndefined()
+    expect(first.assistant_scheduled).toBe(false)
     expect(first.subtask_id).toEqual(expect.any(Number))
     const subtasks = async () =>
       checked(
@@ -38,13 +40,19 @@ test('group chat stores a plain message and starts an assistant only on mention'
     expect(await subtasks()).toEqual([
       expect.objectContaining({ id: first.subtask_id, role: 'USER' }),
     ])
+    expect(
+      checked(
+        await history.api.get<{ task_status: string }>(`/api/tasks/${first.task_id}/runtime-check`)
+      ).task_status
+    ).toBe('COMPLETED')
 
     const second = (await socket.timeout(10_000).emitWithAck('chat:send', {
       task_id: first.task_id,
       team_id: team.id,
       message: `@${team.name} Reply to the group`,
-    })) as { subtask_id: number; error?: string }
+    })) as { subtask_id: number; assistant_scheduled: boolean; error?: string }
     expect(second.error).toBeUndefined()
+    expect(second.assistant_scheduled).toBe(true)
     expect(second.subtask_id).toEqual(expect.any(Number))
     expect((await subtasks()).map(row => row.role)).toEqual(['USER', 'USER', 'ASSISTANT'])
     await expect
@@ -58,8 +66,186 @@ test('group chat stores a plain message and starts an assistant only on mention'
         { timeout: 45_000 }
       )
       .toBe('COMPLETED')
+
+    await test.step('Send consecutive plain group messages through the composer', async () => {
+      await page.goto(`/chat?taskId=${first.task_id}`, { waitUntil: 'domcontentloaded' })
+      await expectSelected(page, team)
+      const input = page.getByTestId('message-input')
+      const send = page.getByTestId('send-button')
+      const messages = ['First browser message', 'Second browser message']
+      for (const [index, message] of messages.entries()) {
+        await input.fill(message)
+        await expect(send).toBeEnabled({ timeout: 8_000 })
+        await send.click()
+        await expect
+          .poll(async () => (await subtasks()).map(row => row.role), {
+            message: `Ordinary group message ${index + 1} reaches the server without an AI turn`,
+            timeout: 8_000,
+          })
+          .toEqual(['USER', 'USER', 'ASSISTANT', ...Array<string>(index + 1).fill('USER')])
+      }
+    })
   } finally {
     client.dispose()
+  }
+})
+
+test('invited group members can send and recover messages until their membership is removed', async ({
+  history,
+  createHistoryAccount,
+}) => {
+  const member = await createHistoryAccount()
+  const { id: memberId } = checked(await member.api.get<{ id: number }>('/api/users/me'))
+  // The group invitation grants task access. Pipeline execution has its own Team grant.
+  const team = await history.teamWithModes('group-member', ['chat'], 'solo')
+  const task = await history.seed(team)
+  const taskPath = `/api/tasks/${task.id}`
+  const taskPayload = { task_id: task.id, team_id: team.id }
+  const makeClient = (token: string) =>
+    createAuthenticatedSocketClient({
+      socketBaseUrl: () => process.env.E2E_API_URL || 'http://localhost:8000',
+      getToken: () => token,
+      namespace: '/chat',
+    })
+  const ownerClient = makeClient(history.token)
+  const memberClient = makeClient(member.token)
+  const reconnectingClient = makeClient(member.token)
+  type Sent = { subtask_id: number; message_id: number; error?: string }
+  type Stored = { id: number; message_id: number; role: string; sender_user_id?: number }
+  const stored = async () =>
+    checked(await history.api.get<{ subtasks: Stored[] }>(taskPath)).subtasks
+
+  try {
+    checked(await history.api.post(`${taskPath}/convert-to-group-chat`))
+    await Promise.all([ownerClient.ensureConnected(), memberClient.ensureConnected()])
+    const ownerSocket = ownerClient.getRawSocket()!
+    const memberSocket = memberClient.getRawSocket()!
+    const initial = await stored()
+    const cursor = Math.max(...initial.map(row => row.message_id))
+    const send = async (socket: typeof ownerSocket, message: string, model?: string) =>
+      (await socket.timeout(8_000).emitWithAck('chat:send', {
+        ...taskPayload,
+        message,
+        ...(model && {
+          force_override_bot_model: model,
+          force_override_bot_model_type: 'user',
+        }),
+      })) as Sent
+    const join = async (socket: typeof ownerSocket) =>
+      socket.timeout(8_000).emitWithAck('task:join', { task_id: task.id, after_message_id: cursor })
+
+    await test.step('Deny a nonmember, then accept the real group invitation', async () => {
+      expect(await send(memberSocket, 'Message before joining')).toMatchObject({
+        error: expect.any(String),
+      })
+      const { invite_token: token } = checked(
+        await history.api.post<{ invite_token: string }>(`${taskPath}/invite-link`)
+      )
+      const joined = checked(
+        await member.api.post<{ task_id: number }>(
+          `/api/tasks/invite/join?token=${encodeURIComponent(token)}`
+        )
+      )
+      expect(joined.task_id).toBe(task.id)
+      expect(await join(ownerSocket)).toMatchObject({ subtasks: [] })
+    })
+
+    const sent = await test.step('Deliver and persist the real member as the author', async () => {
+      const message = `${member.prefix} plain group message`
+      const received: unknown[] = []
+      ownerSocket.on('chat:message', (event: { task_id: number }) => {
+        if (event.task_id === task.id) received.push(event)
+      })
+      const ack = await send(memberSocket, message)
+      expect(ack.error).toBeUndefined()
+      expect(ack.message_id).toBeGreaterThan(cursor)
+      await expect
+        .poll(() => received, { timeout: 8_000, message: 'Owner receives the member message' })
+        .toContainEqual(
+          expect.objectContaining({
+            subtask_id: ack.subtask_id,
+            content: message,
+            sender: expect.objectContaining({ user_id: memberId }),
+          })
+        )
+      await expect
+        .poll(stored, { timeout: 8_000, message: 'Persisted message keeps the member as author' })
+        .toEqual([
+          ...initial,
+          expect.objectContaining({ id: ack.subtask_id, role: 'USER', sender_user_id: memberId }),
+        ])
+      return ack
+    })
+
+    await test.step('Recover the persisted message on a new connection', async () => {
+      memberClient.dispose()
+      await reconnectingClient.ensureConnected()
+      const socket = reconnectingClient.getRawSocket()!
+      expect(await join(socket)).toMatchObject({
+        subtasks: [
+          { id: sent.subtask_id, message_id: sent.message_id, sender: { user_id: memberId } },
+        ],
+      })
+      expect(
+        await socket.timeout(8_000).emitWithAck('history:sync', {
+          task_id: task.id,
+          after_message_id: cursor,
+        })
+      ).toMatchObject({
+        messages: [{ subtask_id: sent.subtask_id, message_id: sent.message_id }],
+      })
+
+      const concurrent = await Promise.all([
+        send(ownerSocket, 'Concurrent owner message'),
+        send(socket, 'Concurrent member message'),
+      ])
+      for (const ack of concurrent) {
+        expect(ack.error).toBeUndefined()
+      }
+      expect(concurrent.map(ack => ack.message_id).sort((a, b) => a - b)).toEqual([
+        sent.message_id + 1,
+        sent.message_id + 2,
+      ])
+    })
+
+    await test.step('Keep the mention flow and deny new sends after removal', async () => {
+      const socket = reconnectingClient.getRawSocket()!
+      // The owner's private model is outside the invited member's model scope.
+      const mention = await send(
+        socket,
+        `@${team.name} Reply to the invited member`,
+        member.modelName
+      )
+      expect(mention.error).toBeUndefined()
+      await expect
+        .poll(
+          async () =>
+            checked(await history.api.get<{ task_status: string }>(`${taskPath}/runtime-check`))
+              .task_status,
+          { timeout: 30_000, message: 'The member mention completes an assistant turn' }
+        )
+        .toBe('COMPLETED')
+      const beforeRemoval = await stored()
+      expect(beforeRemoval.slice(-2).map(row => row.role)).toEqual(['USER', 'ASSISTANT'])
+
+      checked(await history.api.delete(`${taskPath}/members/${memberId}`))
+      expect(await send(socket, 'Message after removal')).toMatchObject({
+        error: expect.any(String),
+      })
+      expect(await join(socket)).toMatchObject({ error: 'Access denied' })
+      expect(
+        await socket.timeout(8_000).emitWithAck('history:sync', {
+          task_id: task.id,
+          after_message_id: cursor,
+        })
+      ).toMatchObject({ error: 'Access denied' })
+      expect(await stored()).toEqual(beforeRemoval)
+    })
+  } finally {
+    reconnectingClient.dispose()
+    memberClient.dispose()
+    ownerClient.dispose()
+    checked(await history.api.delete(taskPath))
   }
 })
 

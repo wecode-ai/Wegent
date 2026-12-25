@@ -184,6 +184,7 @@ pub async fn dispatch_create(
         state,
         &BuildExecutionRequestInput {
             user_id: input.user_id,
+            task_owner_user_id: input.user_id,
             user_name: input.user_name,
             user_git_info: input.user_git_info,
             user_preferences: input.user_preferences,
@@ -767,6 +768,7 @@ pub(crate) async fn dispatch_chat_turn(
     request_id: &str,
     created_task: Option<crate::internal_callback::emitter::CreatedTask>,
     device_id: Option<&str>,
+    owner_user_id: i64,
 ) -> Result<(), FastApiError> {
     // Subscription dispatch verified its assistant before entering this seam.
     let device_id = device_id.filter(|id| !id.is_empty());
@@ -778,7 +780,7 @@ pub(crate) async fn dispatch_chat_turn(
                 FastApiError::internal()
             })?;
     }
-    let resolved_device = resolve_device_route_id(state, request, device_id).await?;
+    let resolved_device = resolve_device_route_id(state, request, device_id, owner_user_id).await?;
     let shell = routing::shell_type(request);
     let target = chat_target(request, &shell, resolved_device.as_deref());
     if target.mode == routing::CommunicationMode::HttpCallback {
@@ -796,7 +798,7 @@ pub(crate) async fn dispatch_chat_turn(
             tracing::error!(task_id = request.task_id, "device dispatch has no route");
             return Err(FastApiError::internal());
         };
-        return dispatch_device_turn(state, request, created_task, route).await;
+        return dispatch_device_turn(state, request, created_task, route, owner_user_id).await;
     }
     mark_subtask_running(state, request).await?;
     if target.mode == routing::CommunicationMode::Polling {

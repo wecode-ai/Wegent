@@ -25,11 +25,10 @@ use crate::socketio::runtime::{CHAT_NAMESPACE, EXECUTOR_NAMESPACE, SocketRuntime
 use crate::sql_support::StatementArg;
 use crate::state::AppState;
 use wegent_task_views::task_detail_api::assembly::extract_display_prompt;
-use wegent_task_views::task_detail_api::repository::{
-    get_task_owner_for_caller, list_subtasks_by_task,
-};
+use wegent_task_views::task_detail_api::repository::list_subtasks_after;
 
 use super::chat_support::{access_denied, error_ack, internal_error};
+use super::chat_task_join::accessible_task_route;
 
 /// `on_history_sync`.
 pub(crate) async fn history_sync(
@@ -51,10 +50,15 @@ pub(crate) async fn history_sync(
     if user_id == 0 {
         return Ok(Reply::payload(error_ack("Not authenticated")));
     }
-    if let Some(ack) = access_denied(state, session, task_id, "history:sync").await? {
-        return Ok(Reply::payload(ack));
-    }
-    match history_messages(state, user_id, task_id, after_message_id).await {
+    let route = match accessible_task_route(state, user_id, task_id).await {
+        Ok(Some(route)) => route,
+        Ok(None) => return Ok(Reply::payload(error_ack("Access denied"))),
+        Err(error) => {
+            tracing::error!(%error, task_id, "history:sync access read failed");
+            return Err(internal_error());
+        }
+    };
+    match history_messages(state, route, task_id, after_message_id).await {
         Ok(messages) => Ok(Reply::payload(json!({ "messages": messages }))),
         Err(error) => {
             tracing::error!(%error, task_id, "history:sync message load failed");
@@ -67,22 +71,21 @@ pub(crate) async fn history_sync(
 /// cursor, rendered in the source's history-message shape.
 async fn history_messages(
     state: &AppState,
-    user_id: i64,
+    route: RouteKey,
     task_id: i64,
     after_message_id: i64,
 ) -> Result<Vec<Value>, String> {
-    let owner_id =
-        get_task_owner_for_caller(&state.mysql, state.task_store.as_ref(), task_id, user_id)
-            .await
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("Task {task_id} not found while resolving fork history"))?;
-    let listing = list_subtasks_by_task(&*state.task_store, task_id, owner_id, true)
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(listing
-        .subtasks
+    let rows = list_subtasks_after(
+        &state.mysql,
+        route,
+        &*state.task_store,
+        task_id,
+        after_message_id,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(rows
         .into_iter()
-        .filter(|subtask| subtask.message_id > after_message_id)
         .map(|subtask| {
             let content = if subtask.role == "USER" {
                 extract_display_prompt(subtask.prompt.as_deref()).map_or(Value::Null, Value::String)

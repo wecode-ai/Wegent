@@ -281,6 +281,7 @@ pub(crate) async fn request_for_task(
         state,
         &BuildExecutionRequestInput {
             user_id: input.user_id,
+            task_owner_user_id: input.user_id,
             user_name: &user.user_name,
             // This native job path enriches the Git identity from
             // `users.git_info` after the build (`git_credentials::enrich`).
