@@ -37,17 +37,11 @@ export function CustomMcpEditor({
   const [failure, setFailure] = useState<McpFormIssue>()
   const [validation, setValidation] = useState<McpFormIssue>()
   const issue = failure ?? validation
-  useFocusRequest(form, failure ?? 'initial', {
-    enabled: !pending,
-    selector:
-      '#plugin-mcp-' +
-      (failure
-        ? (failure.field ?? 'error')
-        : editing
-          ? initial === 'http'
-            ? 'url'
-            : 'command'
-          : 'name'),
+  const initialField = !editing ? 'name' : initial === 'http' ? 'url' : 'command'
+  useFocusRequest(form, 'initial', { selector: '#plugin-mcp-' + initialField })
+  useFocusRequest(form, failure, {
+    enabled: !!failure && !pending,
+    selector: '#plugin-mcp-' + (failure?.field ?? 'error'),
   })
 
   const changed = useCallback(

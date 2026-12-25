@@ -1036,9 +1036,7 @@ async function verifyMarketplacePluginLifecycle({
     )
   }
 
-  const activeTaskBeforePluginTrial = bootstrap
-  let activeTaskId = activeTaskBeforePluginTrial.workbench.currentRuntimeTask?.taskId ?? null
-  const activeProjectId = activeTaskBeforePluginTrial.workbench.currentProject?.id
+  const activeProjectId = bootstrap.workbench.currentProject?.id
   assert.ok(activeProjectId, 'The marketplace plugin lifecycle requires an active project')
 
   await control.command('click', '[data-testid="plugins-button"]')
@@ -1203,7 +1201,8 @@ async function verifyMarketplacePluginLifecycle({
   }
 
   await verifyBundledPluginSourceDeletion(control, marketplacePath)
-  await verifyCustomMcpManagement(control, executorHome)
+  const mcpTaskIds = await verifyCustomMcpManagement(control, executorHome)
+  const previousTaskIds = new Set([bootstrap.workbench.currentRuntimeTask?.taskId, ...mcpTaskIds])
 
   await control.command('click', '[data-testid="plugins-create-button"]')
   await control.command('waitFor', '[data-testid="plugins-create-menu"]', {
@@ -1252,15 +1251,14 @@ async function verifyMarketplacePluginLifecycle({
     stableMs: COMPOSER_READY_STABILITY_MS,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-  const pluginCreatorTask = await waitForWorkbenchDebugState(
+  await waitForWorkbenchDebugState(
     control,
     snapshot => {
       const taskId = snapshot.workbench?.currentRuntimeTask?.taskId
-      return Boolean(taskId && taskId !== activeTaskId)
+      return Boolean(taskId && !previousTaskIds.has(taskId))
     },
     'Creating a plugin continued the existing conversation instead of opening a new task'
   )
-  activeTaskId = pluginCreatorTask.workbench.currentRuntimeTask.taskId
   await control.command('waitFor', ACTIVE_WORKBENCH_SELECTOR, {
     text: PLUGIN_CREATOR_COMPLETION_TEXT,
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,

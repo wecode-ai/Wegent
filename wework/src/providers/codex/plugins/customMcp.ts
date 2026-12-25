@@ -52,6 +52,8 @@ function editServer(name: string, server: NativeServer, version: string) {
     ),
     save(config: CustomMcpConfig) {
       const next: NativeServer = { ...settings, ...config }
+      // Explicit transport tags take precedence over the new connection fields.
+      if (Boolean(command) !== Boolean(config.command)) delete next.type
       if (config.command) {
         for (const key of ['auth', 'oauth', 'oauth_resource', 'scopes', 'http_headers_helper']) {
           delete next[key]

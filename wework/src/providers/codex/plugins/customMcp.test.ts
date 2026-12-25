@@ -47,21 +47,31 @@ it('keeps native variable sources and unedited tool policy when clearing connect
   })
 })
 
-it('clears transport-specific credentials but keeps the tool policy when moving to stdio', async () => {
-  const request = vi.mocked(requestLocalExecutor).mockReset()
-  request.mockResolvedValueOnce({
-    version: 'previous',
+it.each([
+  {
     server: {
+      type: 'streamable-http',
       url: 'https://example.test',
       scopes: ['read'],
       http_headers: { Authorization: 'old' },
-      enabled: false,
     },
-  })
-  const edit = await customMcp.read('docs')
-  await edit.save({ command: 'local' })
-  expect(request.mock.lastCall?.[1]?.params).toEqual({
-    expectedVersion: 'previous',
-    value: { command: 'local', enabled: false },
-  })
-})
+    connection: { command: 'local' },
+  },
+  {
+    server: { type: 'stdio', command: 'local', env: { TOKEN: 'old' } },
+    connection: { url: 'https://example.test' },
+  },
+])(
+  'clears the old $server.type transport and its credentials when switching',
+  async ({ server, connection }) => {
+    const request = vi.mocked(requestLocalExecutor).mockReset()
+    const policy = { enabled: false, tools: { send: { approval_mode: 'prompt' } } }
+    request.mockResolvedValueOnce({ version: 'previous', server: { ...server, ...policy } })
+    const edit = await customMcp.read('docs')
+    await edit.save(connection)
+    expect(request.mock.lastCall?.[1]?.params).toEqual({
+      expectedVersion: 'previous',
+      value: { ...connection, ...policy },
+    })
+  }
+)

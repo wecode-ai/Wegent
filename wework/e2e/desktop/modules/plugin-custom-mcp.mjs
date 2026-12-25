@@ -72,7 +72,7 @@ async function addFromMarketplace(control) {
   await control.command('waitFor', testId('plugin-mcp-editor'))
   await control.command('waitFor', `${testId('plugin-mcp-save')}:disabled`)
   await control.command('fill', testId('plugin-mcp-name'), { value: 'wework_control' })
-  await control.command('fill', testId('plugin-mcp-command'), { value: process.execPath })
+  await control.command('fill', testId('plugin-mcp-command'), { value: 'node' })
   await control.command('waitFor', testId('plugin-mcp-args-0'), { enabled: true })
   await control.command('fill', testId('plugin-mcp-args-0'), { value: server })
   await click(control, 'plugin-mcp-save')
@@ -80,6 +80,13 @@ async function addFromMarketplace(control) {
   await control.command('waitFor', `${testId('plugin-mcp-name')}[aria-invalid="true"]`, {
     enabled: true,
   })
+  assert.equal(await control.command('getActiveElementTestId', 'body'), 'plugin-mcp-name')
+  await control.command('fill', testId('plugin-mcp-command'), { value: process.execPath })
+  await control.command(
+    'waitFor',
+    `${testId('plugin-mcp-editor')}:not(:has(${testId('plugin-mcp-error')}))`
+  )
+  assert.equal(await control.command('getActiveElementTestId', 'body'), 'plugin-mcp-command')
   await control.command('fill', testId('plugin-mcp-name'), { value: name })
   await captureVerificationScreenshot(control, 'custom-mcp-stdio.png')
   const added = await saveServer(control, true)
@@ -185,6 +192,7 @@ async function verifyInvocation(control, toolName, verifyOutput) {
   await waitForBlankConversation(control, ACTIVE_COMPOSER_SELECTOR)
   await selectE2EModel(control)
   const previous = control.desktopScenario
+  let taskId
   control.setDesktopScenario(invocationModel(toolName, prompt, completion, verifyOutput))
   try {
     await sendPrompt(control, ACTIVE_COMPOSER_SELECTOR, prompt)
@@ -201,6 +209,7 @@ async function verifyInvocation(control, toolName, verifyOutput) {
     )
     const address = currentRuntimeTaskFromDebugSnapshot(snapshot)
     assert.ok(address?.taskId, 'Custom MCP invocation has no active task')
+    taskId = address.taskId
     await readNativeMcpCallId(control, address, name, toolName, DEFAULT_STEP_TIMEOUT_MS)
     console.log(`[custom-mcp] Verified native invocation and model result for ${name}.${toolName}`)
   } finally {
@@ -210,12 +219,13 @@ async function verifyInvocation(control, toolName, verifyOutput) {
   await click(control, 'plugins-manage-button')
   await click(control, 'plugin-management-surface-mcp')
   await waitForEnabled(control, true)
+  return taskId
 }
 
 export async function verifyCustomMcpManagement(control, executorHome) {
   await addFromMarketplace(control)
   await captureVerificationScreenshot(control, 'custom-mcp-management.png')
-  await verifyInvocation(control, 'model_only', output => {
+  const stdioTaskId = await verifyInvocation(control, 'model_only', output => {
     assert.deepEqual(JSON.parse(output.split('Output:\n').at(-1)), { count: 0 })
   })
   for (const enabled of [false, true, false]) await verifyToggle(control, enabled)
@@ -226,7 +236,7 @@ export async function verifyCustomMcpManagement(control, executorHome) {
   try {
     await changeTransport(control, probe.config.url)
     await verifyToggle(control, true)
-    await verifyInvocation(control, 'probe_environment', output => {
+    const httpTaskId = await verifyInvocation(control, 'probe_environment', output => {
       assert.equal(probe.receipts.length, 1, 'Expected a single HTTP MCP invocation')
       const [{ receipt, token }] = probe.receipts
       assert.equal(token, headerValue)
@@ -235,7 +245,9 @@ export async function verifyCustomMcpManagement(control, executorHome) {
         'Model did not receive the HTTP MCP result'
       )
     })
+    assert.notEqual(httpTaskId, stdioTaskId, 'The HTTP invocation must use a new conversation')
     await removeServer(control)
+    return [stdioTaskId, httpTaskId]
   } finally {
     await probe.close()
   }

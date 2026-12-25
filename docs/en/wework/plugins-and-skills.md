@@ -174,7 +174,9 @@ Saving returns you to the MCP list. Start a new Codex chat to use enabled server
 
 Under **Plugins → Manage plugins → MCP**, use the switch to enable or disable a server. Edit the connection and save to keep the original name and enabled state. Choose remove and confirm to delete its local configuration. Servers bundled with plugins remain managed through their plugins.
 
-The editor hides saved environment variable and header values. Leave them untouched to keep them, enter a new value to replace one, or delete the row to remove it. Before changing the program or server URL, check which values you want to share with the new destination.
+The editor hides saved environment variable and header values. When keeping the same transport, leave a value untouched to retain it, enter a new value to replace it, or delete the row to remove it. Before changing the program or server URL, check which values you want to share with the new destination.
+
+**Switching transports and saving removes the previous transport's settings.** Switching from STDIO to Streamable HTTP removes the command, arguments, working directory, and environment settings. Switching to STDIO removes the URL, headers, and bearer token environment variable name.
 
 ## Check a Git marketplace for updates
 
