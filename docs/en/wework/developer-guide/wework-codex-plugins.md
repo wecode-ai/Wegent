@@ -208,7 +208,7 @@ When the user clicks "Try in chat" from plugin detail or marketplace rows, Wewor
 
 Before `turn/start`, the executor combines route capabilities, project bindings, and structured plugin or skill references in `PluginSelection`. Each alternative registers its full plugin ID and native availability through `prefer_native`. The runtime updates `disabledPluginIds` for the turn while preserving unrelated exclusions and global settings. Empty input continues an interrupted turn with its original selection.
 
-The task's `web_search` setting takes precedence over the active Codex Home setting. Disabling native search keeps the plugin available. Routes with standalone search prefer it by default. Custom hosted search requires both an explicit search setting and a transport that preserves hosted tools. Model names alone cannot establish support.
+The task's `web_search` setting takes precedence over the active Codex Home setting. Disabling native search keeps the plugin available. Routes with standalone search prefer it by default. Custom hosted search requires an explicit search setting and support for hosted tools in both the transport and the active process's model profile. Responses Lite supports only client tools, so it keeps the plugin available when there is no standalone search endpoint.
 
 ### Bundled Web Search Success Regression
 

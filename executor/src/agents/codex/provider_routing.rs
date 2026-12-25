@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use plugin_selection::NativeTool;
 
 /// Resolve the same inference route for ordinary tasks and personal stand-ins.
 pub(super) fn request_upstream(
@@ -89,10 +90,10 @@ pub(super) fn configure_request_provider(
         });
     let provider = request_provider(request)?;
     launch.inference_model_provider = Some(provider.clone());
-    log_route(request, route, &provider)?;
+    log_route(request, route, &provider, launch.thread_model.as_deref())?;
     let (standalone_search, hosted_tools) = if let Some((mut upstream, _)) = upstream {
         inject_session_headers(&mut upstream.default_headers, &request.task_id);
-        upstream.routing_model_id = codex_request_model(request);
+        upstream.routing_model_id = launch.thread_model.clone();
         let official = upstream.is_official_chatgpt_codex();
         let hosted_tools = upstream.forwards_hosted_tools();
         let official_websocket =
@@ -126,11 +127,12 @@ pub(super) fn configure_request_provider(
     let mode =
         codex_web_search_mode(&request.model_config).or_else(|| codex_web_search_mode(user_config));
     let native_search = match mode.as_deref() {
-        Some("disabled") => false,
+        Some("disabled") => NativeTool::Unavailable,
+        _ if standalone_search => NativeTool::Standalone,
         // A custom Responses endpoint must opt in. Transport support alone
         // does not guarantee that a provider implements hosted web search.
-        Some(_) => standalone_search || hosted_tools,
-        None => standalone_search,
+        Some(_) if hosted_tools => NativeTool::Hosted,
+        _ => NativeTool::Unavailable,
     };
     launch
         .plugins
@@ -155,14 +157,19 @@ fn request_provider(request: &ExecutionRequest) -> Result<String, String> {
     )
 }
 
-fn log_route(request: &ExecutionRequest, route: &str, provider: &str) -> Result<(), String> {
+fn log_route(
+    request: &ExecutionRequest,
+    route: &str,
+    provider: &str,
+    model: Option<&str>,
+) -> Result<(), String> {
     log_executor_event(
         "codex model route selected",
         &[
             ("task_id", request.task_id.clone()),
             ("route", route.to_owned()),
             ("provider", provider.to_owned()),
-            ("model", codex_request_model(request).unwrap_or_default()),
+            ("model", model.unwrap_or_default().to_owned()),
             (
                 "payload_base_url_present",
                 non_empty_config(&request.model_config, "base_url")

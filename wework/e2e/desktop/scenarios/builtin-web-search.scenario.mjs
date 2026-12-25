@@ -6,6 +6,7 @@ import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_SEND_BUTTON_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
+  DEFAULT_MODEL_ID,
   createSingleRootLocalProject,
   selectE2EModel,
 } from '../modules/shared.mjs'
@@ -57,6 +58,7 @@ const literalMarkdown = value => value.replace(/[\\`*_[\]{}()#+\-.!|<>$~&]/g, '\
 export function createDesktopScenario({
   workspacePath,
   codexHome,
+  executorHome,
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
 }) {
@@ -260,6 +262,13 @@ export function createDesktopScenario({
 
     async prepareApp({ appEnvironment, control }) {
       assert.ok(appEnvironment.HOME, 'The desktop runner must provide an isolated HOME')
+      // This custom provider has no standalone endpoint. Hosted search needs full Responses.
+      const capabilities = join(executorHome, 'capabilities')
+      await mkdir(capabilities, { recursive: true })
+      await writeFile(
+        join(capabilities, 'model-catalog-overrides.json'),
+        JSON.stringify([{ slug: DEFAULT_MODEL_ID, fields: { use_responses_lite: false } }])
+      )
       searchApi = createSearchApiFixture(control.url)
       configFile = join(appEnvironment.HOME, '.config', 'wework-web-search', 'config.json')
       appEnvironment.WEWORK_SEARCH_CONFIG = configFile

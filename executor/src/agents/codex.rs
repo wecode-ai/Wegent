@@ -1383,6 +1383,14 @@ impl CodexAppServerClient {
     }
 
     async fn existing_process(&self) -> Result<CodexAppServerHandle, String> {
+        self.with_existing_process(CodexAppServerProcess::handle)
+            .await
+    }
+
+    async fn with_existing_process<T>(
+        &self,
+        inspect: impl FnOnce(&CodexAppServerProcess) -> T,
+    ) -> Result<T, String> {
         let mut state = self.state.lock().await;
         if state
             .process
@@ -1392,11 +1400,11 @@ impl CodexAppServerClient {
             stop_codex_app_server_process(&mut state, None).await;
         }
         state.ensure_process_start_allowed()?;
-        Ok(state
+        state
             .process
             .as_ref()
-            .ok_or_else(|| "codex app-server is not running".to_owned())?
-            .handle())
+            .map(inspect)
+            .ok_or_else(|| "codex app-server is not running".to_owned())
     }
 
     async fn mark_thread_active(&self, thread_id: &str) {
@@ -3295,13 +3303,13 @@ async fn drive_codex_turn(
                 )
             }
         };
+        let resolved_model = native_activity::reporting_model_identity(
+            resolved_model,
+            launch_config.thread_model.take(),
+            launch_config.inference_model_provider.as_deref(),
+        );
         launch_config.thread_model = resolved_model.0.clone();
         if let Some(callback) = thread_started {
-            let resolved_model = native_activity::reporting_model_identity(
-                resolved_model,
-                codex_request_model(request),
-                launch_config.inference_model_provider.as_deref(),
-            );
             callback(thread_id.clone(), resolved_model.0, resolved_model.1)?;
         }
         notify_thread_started(notifications.as_ref(), &thread_id);
@@ -3425,7 +3433,12 @@ async fn drive_codex_turn(
         }
         // A one-shot native process can exit immediately after emitting turn/completed.
         // Hold its mailbox while delivering the buffered turn, including after EOF.
-        let runtime_notifications = client.existing_process().await?.notifications;
+        let runtime_notifications = client.with_existing_process(|process| {
+            launch_config.plugins.model_supports_hosted_tools = launch_config.thread_model
+                .as_deref()
+                .is_some_and(|model| process.child.supports_hosted_tools(model));
+            process.notifications.clone()
+        }).await?;
         let wait_for_goal_continuation = state.goal_is_active();
         let expected_client_user_message_id = request_client_user_message_id(request);
         let mcp_tool_approval = codex_mcp_tool_approval(request);
@@ -5383,7 +5396,7 @@ fn build_codex_launch_config_with_route_scope(
             .config_overrides
             .push(format!("model={model}"));
     }
-
+    launch_config.thread_model = model;
     provider_routing::configure_request_provider(
         &mut launch_config,
         request,
