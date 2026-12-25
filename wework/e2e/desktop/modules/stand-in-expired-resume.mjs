@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { timerSubscriptionEvents } from './conversation-event-model.mjs'
 import { readConversationEventReceipt } from './conversation-event-receipt.mjs'
 import { selectedToolCall } from './model-tool-calls.mjs'
@@ -111,10 +112,15 @@ export function createExpiredResumeStory() {
         `Timer ${key} must reach the occupied Issue conversation`,
         15000
       )
-      assert.equal(
-        (await command(receipt.reusedOperationId ?? receipt.operationId))?.state,
-        'queued'
-      )
+      // A fresh send returns queue position only. The Issue owner command is keyed by
+      // the digest of its client message ID, which is the timer operation ID.
+      const digest = createHash('sha256').update(receipt.operationId).digest('hex')
+      const commandId = receipt.reusedOperationId ?? `stand-in-owner-input:${digest}`
+      const queued = await command(commandId)
+      assert.ok(queued, `Timer ${key} did not persist command ${commandId} for ${taskId}`)
+      assert.equal(queued.commandId, commandId)
+      assert.equal(queued.state, 'queued')
+      assert.equal(queued.native, null)
     }
     const expectIdle = async (text, turnId) => {
       const task = await until(
