@@ -92,7 +92,11 @@ export async function verifyPeerAppProjectBrowsingAndCreation({
   assert.ok(peerHomePath, 'Peer runtime.directories.home must return a path')
 
   const existingProjectPath = join(peerHomePath, PEER_EXISTING_PROJECT)
-  await mkdir(existingProjectPath, { recursive: true })
+  await Promise.all([
+    mkdir(existingProjectPath, { recursive: true }),
+    mkdir(join(peerHomePath, 'Projects'), { recursive: true }),
+    mkdir(join(peerHomePath, 'Workspace'), { recursive: true }),
+  ])
   await writeFile(join(existingProjectPath, PEER_NOTE_FILE), PEER_NOTE_CONTENT, 'utf8')
 
   const listAck = await rpc('runtime.directories.list', { path: peerHomePath }, peerRoute)
@@ -139,17 +143,25 @@ export async function verifyPeerAppProjectBrowsingAndCreation({
     text: PEER_EXISTING_PROJECT,
     timeoutMs: workbenchReadyTimeoutMs,
   })
-  await control.command('fill', testId('device-folder-path-input'), {
-    value: existingProjectPath,
-  })
-  await control.command('press', testId('device-folder-path-input'), { key: 'Enter' })
-  await waitForInputValue(
-    control,
-    testId('device-folder-path-input'),
-    existingProjectPath,
-    'Remote folder picker did not navigate into the peer existing directory',
-    workbenchReadyTimeoutMs
+  const entrySelector = `${testId('device-folder-directory-list')} button`
+  const entryCount = Number(await control.command('getElementCount', entrySelector))
+  const seenEntries = []
+  let targetEntrySelector = null
+  for (let index = 1; index <= entryCount; index += 1) {
+    const candidate = `${entrySelector}:nth-of-type(${index})`
+    const text = (await control.command('getText', candidate)).trim()
+    seenEntries.push(text)
+    if (text === PEER_EXISTING_PROJECT) {
+      targetEntrySelector = candidate
+      break
+    }
+  }
+  assert.ok(
+    targetEntrySelector,
+    `Could not locate clickable folder entry for ${PEER_EXISTING_PROJECT}; count=${entryCount}; entries=${JSON.stringify(seenEntries)}; listText=${JSON.stringify(await control.command('getText', testId('device-folder-directory-list')))}`
   )
+  await control.command('scrollIntoView', targetEntrySelector)
+  await control.command('clickWhenEnabled', targetEntrySelector, { timeoutMs: uiTimeoutMs })
   await capturePageScreenshot(control, 'peer-mac-02-directory-browser.png')
 
   await control.command('clickWhenEnabled', testId('confirm-device-folder-picker-button'), {
