@@ -644,7 +644,11 @@ export function ConversationScreen(props: ConversationScreenProps) {
             </View>
           ) : null}
           <ChatComposer
-            key={isPhoneLocalPermission ? permissionDeviceId : props.backendSession}
+            key={
+              isPhoneLocalDeviceId(composerDraft?.scope)
+                ? composerDraft?.scope
+                : props.backendSession
+            }
             composerDraft={composerDraft}
             replyPrediction={props.replyPrediction}
             active={

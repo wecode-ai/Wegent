@@ -77,15 +77,19 @@ export function useConversationDrafts(
   const [deviceChoice, changeDeviceChoice] = useReducer(value => value + 1, 0)
   const phoneDrafts = useMemo(createDeviceDrafts, [draftEntry, deviceChoice])
   const remoteDrafts = useMemo(createDeviceDrafts, [draftEntry, backendSession, deviceChoice])
-  // Losing the only remote device disables execution, not editing. Keep the
-  // last owner only for this entry and account, never as an execution target.
-  const lastRemote = useRef<{ owner: typeof remoteDrafts; scope: string } | null>(null)
-  const scope =
-    deviceId ?? (lastRemote.current?.owner === remoteDrafts ? lastRemote.current.scope : null)
+  // An unavailable executor can still own edits, but never grants execution.
+  const last = useRef<{ owner: typeof remoteDrafts; draft: ComposerDraft } | null>(null)
+  const owner = phoneLocal ? phoneDrafts : remoteDrafts
+  const previousOwner = last.current
+  const retained =
+    previousOwner && (previousOwner.owner === remoteDrafts || previousOwner.owner === phoneDrafts)
+      ? previousOwner
+      : null
+  const composerDraft = deviceId ? owner(deviceId) : retained?.draft
   useLayoutEffect(() => {
-    lastRemote.current = !phoneLocal && scope ? { owner: remoteDrafts, scope } : null
-  }, [phoneLocal, scope, remoteDrafts])
-  const composerDraft = scope ? (phoneLocal ? phoneDrafts : remoteDrafts)(scope) : undefined
+    if (deviceId && composerDraft) last.current = { owner, draft: composerDraft }
+    else if (!composerDraft) last.current = null
+  }, [owner, deviceId, composerDraft])
   return { composerDraft, changeDeviceChoice }
 }
 

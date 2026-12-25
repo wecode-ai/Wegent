@@ -101,8 +101,15 @@ export function useMobileRuntime(
   const [devices, setDevices] = useState<DeviceInfo[]>([])
   const [currentAddress, setCurrentAddress] = useState<RuntimeTaskAddress | null>(null)
   const [currentTitle, setCurrentTitle] = useState('新会话')
-  const [selectedWorkspace, setSelectedWorkspace] = useState<RuntimeDeviceWorkspace | null>(null)
+  const [workspaceChoice, setSelectedWorkspace] = useState<RuntimeDeviceWorkspace | null>(null)
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null)
+  // Temporary list selection on disconnect must not retarget a project draft.
+  const workspaceOwner = currentAddress?.deviceId ?? selectedDeviceId
+  const selectedWorkspace =
+    worktreeWorkspaceDeviceId(workspaceChoice) === workspaceOwner ||
+    (currentAddress && workspaceChoice?.deviceId === currentAddress.deviceId)
+      ? workspaceChoice
+      : null
   const [allDevicesSelected, setAllDevicesSelected] = useState(false)
   const [cloudModels, setCloudModels] = useState<UnifiedModel[]>([])
   const visibleDevices = useMemo(
@@ -302,7 +309,11 @@ export function useMobileRuntime(
       workRef.current = nextWork ?? EMPTY_WORK
       setWork(workRef.current)
       if (nextWork) setLoading(false)
-      setSelectedWorkspace(null)
+      setSelectedWorkspace(current =>
+        preferredDeviceId && worktreeWorkspaceDeviceId(current) === preferredDeviceId
+          ? current
+          : null
+      )
       void persistCache().catch(cause =>
         recordMobileDiagnosticFailure('Failed to cache selected device', cause)
       )
@@ -487,6 +498,9 @@ export function useMobileRuntime(
     previousBackendIdentity.current = backendIdentity
     if (!local?.ownsDevice(preferredDeviceIdRef.current ?? undefined))
       preferredDeviceIdRef.current = null
+    setSelectedWorkspace(current =>
+      local?.ownsDevice(worktreeWorkspaceDeviceId(current) ?? undefined) ? current : null
+    )
     clearRemoteFailures()
     for (const [deviceId, revision] of workRequestRevisionRef.current) {
       if (!local?.ownsDevice(deviceId)) workRequestRevisionRef.current.set(deviceId, revision + 1)
@@ -1054,7 +1068,11 @@ export function useMobileRuntime(
     selectWorkspace: workspace => {
       selectionRevisionRef.current += 1
       const deviceId = worktreeWorkspaceDeviceId(workspace)
-      if (deviceId && deviceId !== preferredDeviceIdRef.current) publishSelectedDevice(deviceId)
+      if (
+        deviceId &&
+        (deviceId !== preferredDeviceIdRef.current || deviceId !== selectedDeviceIdRef.current)
+      )
+        publishSelectedDevice(deviceId)
       setSelectedWorkspace(workspace)
     },
     selectModel: deviceModels.selectModel,

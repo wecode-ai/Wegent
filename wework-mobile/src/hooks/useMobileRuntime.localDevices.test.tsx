@@ -13,7 +13,6 @@ import type { RuntimeSessionConfig } from '@/services/backendConfig'
 import type { RuntimeCacheSnapshot } from '@/services/runtimeCache'
 import type { DeviceInfo, RuntimeDeviceWorkspace, RuntimeWorkListResponse } from '@/types/runtime'
 import { useMobileRuntime, type MobileRuntimeState } from './useMobileRuntime'
-
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const mocks = vi.hoisted(() => ({
@@ -892,6 +891,54 @@ describe('native phone device inventory publication', () => {
       expect(mocks.devices).toHaveBeenCalledOnce()
     }
   )
+
+  it('keeps a project draft on its selected workspace across automatic device changes', async () => {
+    await mount()
+    await publish('running')
+    const workspace = { ...cloudWork.chats[0]!, workspaceKind: 'workspace' }
+    await act(() => state.startNewConversation(workspace))
+    const connect = (connected: boolean) =>
+      act(() => {
+        mocks.cloudConnection = { connected, error: null }
+        mocks.cloudListeners.forEach(listener => listener())
+      })
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await connect(false)
+      expect(state.selectedDeviceId).toBe(phoneId)
+      expect(state.selectedWorkspace).toBeNull()
+      await connect(true)
+      expect(state.selectedDeviceId).toBe(cloud.device_id)
+      expect(state.selectedWorkspace).toEqual(workspace)
+    }
+    const create = vi.fn()
+    vi.mocked(fetch).mockImplementationOnce(async (url, init) => {
+      const body = JSON.parse(String(init?.body))
+      create(url, body)
+      return new Response(JSON.stringify({ ...body, accepted: true }))
+    })
+    await act(async () => {
+      expect(
+        await state.send('Continue here', {
+          executionMode: 'git_worktree',
+          worktreeBranch: 'topic',
+        })
+      ).toBe(true)
+    })
+    expect(create).toHaveBeenCalledExactlyOnceWith(
+      config.apiBaseUrl + '/runtime-work/create',
+      expect.objectContaining({
+        deviceId: cloud.device_id,
+        workspacePath: workspace.workspacePath,
+        execution: { workspace: { source: 'git_worktree', branch: 'topic' } },
+      })
+    )
+    await act(() => state.startNewConversation(workspace))
+    await connect(false)
+    await act(() => state.selectDevice(phoneId))
+    await connect(true)
+    expect(state.selectedDeviceId).toBe(phoneId)
+    expect(state.selectedWorkspace).toBeNull()
+  })
 
   it('does not resurrect an online phone from a response that started before stopping', async () => {
     await mount()

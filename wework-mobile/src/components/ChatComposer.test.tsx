@@ -521,7 +521,16 @@ describe('ChatComposer', () => {
       expect.objectContaining({ attachmentIds: [12, 11] })
     )
     await show(false)
+    await act(() => input().onChangeText('Phone draft'))
+    const stopped = React.cloneElement(screen(false), {
+      devices: [{ ...phone, status: 'offline' as const }],
+      selectedDeviceId: null,
+    })
+    await act(() => renderer.update(stopped))
+    expect(input().value).toBe('Phone draft')
     await act(() => input().onChangeText('For the phone'))
+    expect(element('new-chat-send').props.disabled).toBe(true)
+    await show(false)
     await finishCreation(true)
     expect(input().value).toBe('For the phone')
     await show(true)
