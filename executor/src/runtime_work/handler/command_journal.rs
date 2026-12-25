@@ -311,6 +311,14 @@ impl RuntimeCommand {
     }
 }
 
+fn is_recovery_only(turn: &SpawnTurnRequest) -> bool {
+    let extra = &turn.request.extra;
+    extra
+        .get("runtime_command_input")
+        .and_then(|input| input.get("recoveryId"))
+        .is_some_and(|id| Some(id) == extra.get("runtime_command_id"))
+}
+
 pub(super) fn project_queue(
     journal: &mut CommandJournal,
     queued: &VecDeque<SpawnTurnRequest>,
@@ -326,9 +334,27 @@ pub(super) fn project_queue(
                 .map(|turn| (turn, CommandState::Dispatching)),
         )
     {
-        let Some(command) = RuntimeCommand::from_turn(turn, state.clone())? else {
+        // Waiting turns already live in the durable queue. Only dispatch
+        // needs a separate internal recovery record.
+        let internal = is_recovery_only(turn);
+        if internal && state == CommandState::Queued {
+            continue;
+        }
+        let Some(mut command) = RuntimeCommand::from_turn(turn, state.clone())? else {
             continue;
         };
+        if internal {
+            // A second restart can interrupt dispatch before the next native binding.
+            if let (Some(thread), Some(previous)) = (
+                &turn.resume_thread_id,
+                turn.request
+                    .extra
+                    .get(INTERRUPTED_TURN)
+                    .and_then(Value::as_str),
+            ) {
+                command.native = Some((0, thread.clone(), previous.to_owned()));
+            }
+        }
         let id = command.key();
         present.insert(id.clone());
         if let Some(existing) = journal.get_mut(&id) {
@@ -425,13 +451,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         let key = previous.key();
         // Internal recovery records have no receipt consumer after settlement.
-        if previous
-            .turn
-            .request
-            .extra
-            .get("runtime_command_input")
-            .is_some_and(|input| input["recoveryId"] == previous.id)
-        {
+        if is_recovery_only(&previous.turn) {
             let mut commands = self
                 .command_journal
                 .lock()
