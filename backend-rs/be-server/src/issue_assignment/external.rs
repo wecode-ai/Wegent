@@ -47,6 +47,12 @@ impl Saved {
         if let Some(cancelled) = self.cancelled {
             cancelled.publish(state).await;
         }
+        if let Some(user) = self.effects.inbox_recipient {
+            let state = Arc::clone(state);
+            tokio::spawn(async move {
+                super::push::assignments_changed(&state, [Some(user), None]).await;
+            });
+        }
         if let Some(notification) = self.effects.notification {
             let state = Arc::clone(state);
             tokio::spawn(async move {
@@ -744,11 +750,14 @@ async fn persist(
             effects.track_execution(&execution);
         }
         Recipient::Human(id, user)
-            if input.notify_assignee
-                && (notify_self || actor.id != id)
-                && previous != i64::from(id) =>
+            if input.wake_assistant(event.created, previous != i64::from(id)) =>
         {
             let (advance, row) = inbox::stage_assignment(tx, scope, id, &event.id).await?;
+            effects.inbox_recipient = Some(id);
+            if previous == i64::from(id) || (!notify_self && actor.id == id) {
+                advance.flush(tx).await?;
+                return Ok(effects);
+            }
             let mut item = repository::item_from_row(row)?;
             item.entity.title = Some(node.title);
             item.entity.description = Some(node.description);

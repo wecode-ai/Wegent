@@ -36,6 +36,40 @@
   width: auto;
 }
 
+.project-work-bar[data-horizontal-scroll-overflow] {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent,
+    black var(--horizontal-scroll-fade-start, 0px)
+      calc(100% - var(--horizontal-scroll-fade-end, 0px)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black var(--horizontal-scroll-fade-start, 0px)
+      calc(100% - var(--horizontal-scroll-fade-end, 0px)),
+    transparent
+  );
+}
+
+.project-work-bar[data-horizontal-scroll-overflow]:where(:dir(rtl)) {
+  -webkit-mask-image: linear-gradient(
+    to left,
+    transparent,
+    black var(--horizontal-scroll-fade-start, 0px)
+      calc(100% - var(--horizontal-scroll-fade-end, 0px)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to left,
+    transparent,
+    black var(--horizontal-scroll-fade-start, 0px)
+      calc(100% - var(--horizontal-scroll-fade-end, 0px)),
+    transparent
+  );
+}
+
 .collaboration-issue-detail {
   --collaboration-panel: rgb(var(--color-bg-surface));
   --collaboration-border: rgb(var(--color-border));
