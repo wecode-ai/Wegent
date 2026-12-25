@@ -434,3 +434,50 @@ async fn shadow_reads_observe_the_primary_before_replication() {
     writer.close().await;
     reader.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; invoked by the Backend Rust CI job"]
+async fn automation_reads_its_external_issue_before_replication() {
+    use wegent_project_coordination::{project_issues, project_store};
+
+    let provider = Provider::start("gitlab", false).await;
+    let writer = Fixture::new("gitlab", &provider.base).await;
+    let reader = Fixture::new("gitlab", &provider.base).await;
+    let mysql = split_mysql(&writer, &reader);
+    let state = crate::app_test_support::app(mysql.clone());
+    let project = project_store::get(&mysql, "project", "1001")
+        .await
+        .unwrap()
+        .unwrap();
+    let issues = state.project_issues();
+
+    let created = project_issues::load(&issues, &project, "EXT-9", 7)
+        .await
+        .unwrap();
+    assert_eq!(created.id, "EXT-9");
+    assert_eq!(created.status, "in_progress");
+    assert_eq!(created.metadata.0["tags"], json!(["topic"]));
+
+    // Only the writer has the current assignment. Refreshing provider fields must preserve it.
+    writer.mysql.execute(
+        "UPDATE loop_items SET status='pending',metadata=JSON_SET(metadata,'$.collaboration_group_assignment_key','current') WHERE id='EXT-9'",
+        (),
+    ).await.unwrap();
+    let refreshed = project_issues::load(&issues, &project, "EXT-9", 7)
+        .await
+        .unwrap();
+    assert_eq!(refreshed.status, "in_progress");
+    assert_eq!(
+        refreshed.metadata.0["collaboration_group_assignment_key"],
+        "current"
+    );
+    assert!(
+        project_store::get(&reader.mysql, "task", "EXT-9")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    mysql.close().await;
+    writer.close().await;
+    reader.close().await;
+}
