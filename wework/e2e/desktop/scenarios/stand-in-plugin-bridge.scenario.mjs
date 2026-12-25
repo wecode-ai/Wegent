@@ -30,7 +30,7 @@ const ASSISTANCE = {
 
 export function createDesktopScenario(
   options,
-  { versionedEventTypes = [], includeListProvider = true } = {}
+  { versionedEventTypes = [], includeListProvider = true, includeRecordAction = true } = {}
 ) {
   const {
     resultDir,
@@ -158,17 +158,19 @@ export function createDesktopScenario(
                   resourceKinds: ['record'],
                   allResourceKinds: ['record'],
                   resourceLabels: { record: 'Records' },
-                  actions: [
-                    {
-                      id: 'acknowledge_record',
-                      resourceKinds: ['record'],
-                      inputSchema: { type: 'object', additionalProperties: false },
-                      resultSchema: {
-                        type: 'object',
-                        properties: { accepted: { type: 'boolean' } },
+                  ...(includeRecordAction && {
+                    actions: [
+                      {
+                        id: 'acknowledge_record',
+                        resourceKinds: ['record'],
+                        inputSchema: { type: 'object', additionalProperties: false },
+                        resultSchema: {
+                          type: 'object',
+                          properties: { accepted: { type: 'boolean' } },
+                        },
                       },
-                    },
-                  ],
+                    ],
+                  }),
                   eventTypes: ['record.received', 'message.received', ...versionedEventTypes],
                   versionedEventTypes: ['record.received', ...versionedEventTypes],
                   assistance: ASSISTANCE,
