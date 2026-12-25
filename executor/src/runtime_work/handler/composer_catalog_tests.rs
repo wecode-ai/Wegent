@@ -19,14 +19,9 @@ const TEST_INSTALLED_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[tokio::test]
 async fn composer_catalog_uses_the_bound_runtime_and_native_acp_commands() {
-    let (events, _) = broadcast::channel(1);
-    let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
-        "device",
-        "/bin/false",
-        events,
-        None,
-        None,
-    );
+    let root = tempfile::tempdir().unwrap();
+    let handler =
+        super::super::tests::isolated_runtime_work_handler_for_device(root.path(), "device");
     handler.store.upsert_task(RuntimeTaskLink {
         local_task_id: "acp-catalog".to_owned(),
         runtime: "acp".to_owned(),
