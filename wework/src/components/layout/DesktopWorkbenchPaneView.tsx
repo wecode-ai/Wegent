@@ -32,9 +32,16 @@ import { WorkItemContextPanel } from '@/features/todo/WorkItemContextPanel'
 import { TaskBoardAssociationDialog } from '@/features/todo/TaskBoardAssociationDialog'
 import { LocalRuntimeNotice } from '@/features/local-runtime/LocalRuntimeNotice'
 import {
+  TITLEBAR_ACTIONS_PORTAL_ID,
+  TITLEBAR_RIGHT_PANEL_PORTAL_ID,
+  WORKBENCH_SPLIT_ACTIONS_PORTAL_ID,
   WorkbenchMainHeaderPortal,
   WorkbenchPaneHeaderActionsPortal,
 } from '@/components/topnav/TitlebarActionsPortal'
+import {
+  usePortalTargetRef,
+  useWorkspaceTabPortalTargetId,
+} from '@/components/topnav/workspaceTabPortalOwnership'
 import { DesktopTopBar } from './DesktopTopBar'
 import { TaskForkDialog } from './TaskForkDialog'
 import { TransientNotice } from '@/components/common/TransientNotice'
@@ -99,7 +106,23 @@ export function DesktopWorkbenchPaneView({
     rightWorkspaceAction: import('react').ReactNode
   ) => import('react').ReactNode
 }) {
-  const model = { ...baseModel, ...createDesktopWorkbenchPaneChrome(baseModel) }
+  const splitActionsPortalId = useWorkspaceTabPortalTargetId(WORKBENCH_SPLIT_ACTIONS_PORTAL_ID)
+  const rightPanelPortalId = useWorkspaceTabPortalTargetId(TITLEBAR_RIGHT_PANEL_PORTAL_ID)
+  const titlebarActionsPortalId = useWorkspaceTabPortalTargetId(TITLEBAR_ACTIONS_PORTAL_ID)
+  const splitActionsPortalRef = usePortalTargetRef(splitActionsPortalId)
+  const rightPanelPortalRef = usePortalTargetRef(rightPanelPortalId)
+  const titlebarActionsPortalRef = usePortalTargetRef(titlebarActionsPortalId)
+  const model = {
+    ...baseModel,
+    ...createDesktopWorkbenchPaneChrome(baseModel, {
+      splitActionsPortalId,
+      splitActionsPortalRef,
+      rightPanelPortalId,
+      rightPanelPortalRef,
+      titlebarActionsPortalId,
+      titlebarActionsPortalRef,
+    }),
+  }
   const assistantSurface = renderAssistantContent !== undefined
   const imageEditSubmission = useImageEditSubmission({
     enabled: model.paneVisible && !model.issueExecutionReadOnly && !model.composerDisabled,
