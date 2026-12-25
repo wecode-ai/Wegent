@@ -8,7 +8,12 @@ import type { RuntimeTokenMetricsSnapshot } from "@wegent/chat-core/runtime-toke
 
 const baseSnapshot: RuntimeTokenMetricsSnapshot = {
   speed: {
-    tokensPerSecond: 32.4,
+    tokensPerSecond: 27,
+    peak: 32.4,
+    recent: [
+      { call: 1, tokensPerSecond: 21.6, estimated: false },
+      { call: 2, tokensPerSecond: 32.4, estimated: false },
+    ],
     measuredCalls: 2,
     fallbackCalls: 0,
   },
@@ -111,12 +116,20 @@ it("shows performance and usage without duplicating context occupancy", async ()
   const popover = query("runtime-token-metrics-popover");
   expect(popover?.textContent).toContain("本任务统计");
   expect(popover?.textContent).toContain("已完成 2 次调用");
-  expect(popover?.textContent).toContain("性能");
+  expect(popover?.textContent).toContain("任务平均");
+  expect(popover?.textContent).toContain("27 tok/s");
+  expect(popover?.textContent).toContain("实测峰值");
+  expect(popover?.textContent).toContain("最近一次");
+  expect(popover?.textContent).toContain("最近 2 次调用");
+  const details = query("runtime-token-metrics-details")!;
+  expect(details.parentElement?.hasAttribute("open")).toBe(false);
+  await act(async () => details.click());
+  expect(details.parentElement?.hasAttribute("open")).toBe(true);
   expect(popover?.textContent).toContain("输出速度");
   expect(popover?.textContent).toContain("32 tok/s");
   expect(popover?.textContent).toContain("平均首字等待");
   expect(popover?.textContent).toContain("0.8 秒");
-  expect(popover?.textContent).toContain("用量");
+  expect(popover?.textContent).toContain("统计明细");
   expect(popover?.textContent).toContain("缓存读取");
   expect(popover?.textContent).toContain("26.9m");
   expect(popover?.textContent).toContain("未缓存输入");
@@ -127,20 +140,63 @@ it("shows performance and usage without duplicating context occupancy", async ()
   expect(popover?.textContent).not.toContain("最近一次调用");
   expect(popover?.textContent).not.toContain("最近 1 秒");
   expect(query("runtime-token-metrics-note")?.textContent).toBe(
-    "不含首字等待、工具执行和空闲时间。",
+    "实测输出速度不含首字等待、工具执行和空闲时间。",
   );
 });
 
 it("shows a fallback note when some calls used request time", async () => {
   await render({
     ...baseSnapshot,
-    speed: { ...baseSnapshot.speed!, fallbackCalls: 1 },
+    speed: {
+      ...baseSnapshot.speed!,
+      fallbackCalls: 1,
+      recent: [
+        { call: 1, tokensPerSecond: 32.4, estimated: false },
+        { call: 2, tokensPerSecond: 21.6, estimated: true },
+      ],
+    },
   });
   await act(async () => query("runtime-token-metrics-trigger")!.click());
 
+  const chart = query("runtime-token-metrics-history")!;
+  expect(chart.getAttribute("aria-valuetext")).toBe("#2 · 22 tok/s 估算");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!.call(chart, "0");
+    chart.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(chart.getAttribute("aria-valuetext")).toBe("#1 · 32 tok/s");
+  expect(query("runtime-token-summary")?.textContent).toContain("22 tok/s");
   expect(query("runtime-token-metrics-fallback-note")?.textContent).toBe(
     "其中 1 次按完整请求时间估算。",
   );
+});
+
+it("selects the middle sample when hovering the center of an offset chart", async () => {
+  await render({
+    ...baseSnapshot,
+    speed: {
+      ...baseSnapshot.speed!,
+      measuredCalls: 5,
+      recent: [106, 198, 156, 82, 139].map((tokensPerSecond, index) => ({
+        call: index + 1,
+        tokensPerSecond,
+        estimated: false,
+      })),
+    },
+    usage: { ...baseSnapshot.usage!, callCount: 5 },
+  });
+  await act(async () => query("runtime-token-metrics-trigger")!.click());
+  const chart = query("runtime-token-metrics-history")!;
+  chart.getBoundingClientRect = () => new DOMRect(540, 630, 190, 64);
+  await act(async () => {
+    chart.dispatchEvent(
+      new MouseEvent("pointermove", { bubbles: true, clientX: 635 }),
+    );
+  });
+  expect(chart.getAttribute("aria-valuetext")).toBe("#3 · 156 tok/s");
 });
 
 it("keeps an explicit zero cache hit visible", async () => {
@@ -200,6 +256,6 @@ it("keeps the English summary and popover concise", async () => {
     "Average first token wait",
   );
   expect(query("runtime-token-metrics-note")?.textContent).toBe(
-    "Excludes first-token wait, tool execution, and idle time.",
+    "Output speed (measured) excludes first-token wait, tool execution, and idle time.",
   );
 });
