@@ -1,14 +1,14 @@
 //! Conditional lifecycle writes preserve process liveness and the winning outcome.
 use wegent_runtime_execution::runtime_projection::lifecycle::lock_issue_version;
 
-use crate::project_activity_comments::ACTIVITY_COLUMNS;
 use anyhow::Result;
-use brz_mysql::{FromMysqlRow, MysqlTransaction};
+use brz_mysql::MysqlTransaction;
 use chrono::Utc;
 use serde_json::json;
 use wegent_project_coordination::loop_item_executions::{
     ExecutionRow, queue_targets::execution_columns,
 };
+use wegent_project_coordination::project_execution::progress::output_probe;
 
 use super::projection::Effects;
 use super::{
@@ -277,67 +277,52 @@ pub(super) async fn stalled(state: &AppState) -> Result<Vec<Execution>> {
     let threshold = Utc::now().naive_utc() - chrono::Duration::minutes(20);
     let columns = execution_columns();
     let cutoff = render_source_text("?", &[StatementArg::DateTime(threshold)])?;
-    let sql = format!(
-        "SELECT {columns} FROM loop_item_executions WHERE loop_item_executions.status = 'running' AND NOT (loop_item_executions.started_at IS NULL OR loop_item_executions.started_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) AND loop_item_executions.started_at < {cutoff}"
-    );
-    let rows: Vec<ExecutionRow> = state.mysql.fetch_all(sql, ()).await?;
+    const PAGE: usize = 64;
+    let mut after = 0;
     let mut stalled = Vec::new();
-    for row in rows {
-        let row = Execution::from(row);
-        let Some(produced) = has_text(state, &row).await? else {
-            continue;
-        };
-        if produced {
-            continue;
+    loop {
+        let sql = format!(
+            "SELECT {columns} FROM loop_item_executions WHERE loop_item_executions.status = 'running' AND NOT (loop_item_executions.started_at IS NULL OR loop_item_executions.started_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) AND loop_item_executions.started_at < {cutoff} AND loop_item_executions.id > {after} ORDER BY loop_item_executions.id LIMIT {PAGE}"
+        );
+
+        let rows: Vec<ExecutionRow> = state.mysql.fetch_all(sql, ()).await?;
+        let full = rows.len() == PAGE;
+        let mut candidates = Vec::new();
+        let mut probes = Vec::new();
+        let mut args = Vec::new();
+        for row in rows {
+            let row = Execution::from(row);
+            after = row.id;
+            if let Some(query) = output_probe(&row, &mut args) {
+                probes.push(query);
+                candidates.push(row);
+            }
         }
-        if let Some(cancelled) = cancel(
-            state,
-            &row,
-            "AI 执行超过 20 分钟未产生任何输出，已自动停止（疑似卡死）",
-        )
-        .await?
-        {
-            stalled.push(cancelled);
+        // One bounded batch of indexed existence checks, without loading messages.
+        if !probes.is_empty() {
+            let found: Vec<(i64,)> = state
+                .mysql
+                .fetch_all(probes.join(" UNION ALL "), args)
+                .await?;
+            let active: std::collections::BTreeSet<_> = found.into_iter().map(|v| v.0).collect();
+            for row in candidates {
+                if !active.contains(&row.id)
+                    && let Some(cancelled) = cancel(
+                        state,
+                        &row,
+                        wegent_project_coordination::project_execution::STALL_NOTE,
+                    )
+                    .await?
+                {
+                    stalled.push(cancelled);
+                }
+            }
+        }
+        if !full {
+            break;
         }
     }
     Ok(stalled)
-}
-
-async fn has_text(state: &AppState, row: &Execution) -> Result<Option<bool>> {
-    #[derive(FromMysqlRow)]
-    struct Found {
-        #[mysql(rename = "project_chat_messages_id")]
-        id: i64,
-    }
-    let mut args = Vec::new();
-    let trigger = row.context()["comment_trigger_message_id"]
-        .as_str()
-        .unwrap_or("")
-        .to_owned();
-    let extra = if trigger.is_empty() {
-        ""
-    } else {
-        args.push(StatementArg::Str(trigger));
-        "project_chat_messages.trigger_message_id=? AND "
-    };
-    let identity = if !row.runtime_device_id.is_empty() && !row.runtime_task_id.is_empty() {
-        args.push(StatementArg::Str(row.runtime_device_id.clone()));
-        args.push(StatementArg::Str(row.conversation_id()));
-        "project_chat_messages.runtime_device_id=? AND project_chat_messages.runtime_task_id=?"
-    } else if !row.agent_id.is_empty() {
-        args.push(StatementArg::Str(row.loop_item_id.clone()));
-        args.push(StatementArg::Str(row.agent_id.clone()));
-        "project_chat_messages.task_id=? AND project_chat_messages.agent_id=?"
-    } else {
-        return Ok(None);
-    };
-    let found: Option<Found> = state.mysql.fetch_optional(format!(
-        "SELECT {ACTIVITY_COLUMNS} FROM project_chat_messages WHERE {extra}{identity} \
-         AND project_chat_messages.sender_type='agent' AND (project_chat_messages.deleted_at IS NULL \
-         OR project_chat_messages.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
-         AND length(trim(project_chat_messages.content)) > 0 LIMIT 1"
-    ), args).await?;
-    Ok(Some(found.is_some_and(|row| row.id != 0)))
 }
 
 #[allow(clippy::too_many_arguments)]

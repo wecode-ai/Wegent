@@ -110,8 +110,19 @@ it('keeps streamed list rows mounted when inline Markdown arrives', async () => 
   expect(container.querySelectorAll('li')[1]).toBe(second)
   expect(second.querySelector('strong')?.textContent).toBe('continued')
 
+  await render('- First item\n- Second item')
+  expect(first.querySelector('p')).toBeNull()
+  await render('- First item\n\n- Second item')
+  expect(first.querySelector('p')?.textContent).toBe('First item')
+  await render('- First item\n\n- Revised item')
+  expect(second.querySelector('p')?.textContent).toBe('Revised item')
+  await render('- First item\n\n- **Revised item**')
+  expect(second.querySelector('strong')?.textContent).toBe('Revised item')
+
   await render('- First item\n\n- Second item', true)
   expect(container.querySelector('li')?.getAttribute('data-source-line')).toBe('1')
+  await render('- First item\n\n\n- Second item', true)
+  expect(container.querySelectorAll('li')[1]?.getAttribute('data-source-line')).toBe('4')
 })
 
 it('keeps a streamed list in its Markdown context across appends and rewrites', async () => {
