@@ -20,6 +20,11 @@ import {
 import { waitForSnapshot } from './conversation-layout.mjs'
 import { refreshPluginInventory } from './plugin-inventory-state.mjs'
 import { captureVerificationScreenshot } from './workspace-flows.mjs'
+import {
+  importPersonalArchive,
+  personalManifest,
+  verifySingleSkillSharing,
+} from './plugin-personal-sharing.mjs'
 import { createZipFixture } from './zip-fixtures.mjs'
 import { holdInstalledPluginRow } from './plugin-write-lease.mjs'
 import { verifyPersonalRecipientManagedInstall } from './plugin-personal-recipient-install.mjs'
@@ -63,22 +68,7 @@ async function createPackage(
   archivePath = join(root, `${slug}-${version}.zip`)
 ) {
   await createZipFixture(archivePath, {
-    '.codex-plugin/plugin.json': JSON.stringify({
-      name: manifestName,
-      version,
-      description: 'Verifies explicit personal plugin version submission',
-      author: { name: 'Wework Desktop E2E' },
-      skills: './skills/',
-      interface: {
-        displayName,
-        shortDescription: 'Submit an updated personal plugin release',
-        longDescription: 'Verifies explicit version submission and preserves the shared audience.',
-        developerName: 'Wework Desktop E2E',
-        category: 'Developer Tools',
-        capabilities: ['Skills'],
-        defaultPrompt: 'Check the personal plugin release.',
-      },
-    }),
+    '.codex-plugin/plugin.json': personalManifest(manifestName, version, displayName),
     'skills/version-check/SKILL.md': `---\nname: version-check\ndescription: Check the personal release.\n---\n\nRelease ${version}.\n`,
     'skills/audience-check/SKILL.md':
       '---\nname: audience-check\ndescription: Preserve the shared audience.\n---\n',
@@ -95,31 +85,7 @@ export async function importPersonalSource(
   displayName = updatedDisplayName
 ) {
   const archivePath = await createPackage(root, version, name, displayName)
-  const preview = JSON.parse(
-    await control.command('previewPluginImport', 'body', {
-      value: JSON.stringify({
-        archivePath,
-        marketplacePath: join(root, 'wework-personal'),
-      }),
-    })
-  )
-  await writeFile(
-    join(root, overwrite ? `import-preview-${version}.json` : 'import-preview.json'),
-    `${JSON.stringify(preview, null, 2)}\n`
-  )
-  assert.equal(
-    preview.valid,
-    true,
-    `Personal source import failed validation: ${JSON.stringify(preview.issues)}`
-  )
-  const imported = JSON.parse(
-    await control.command('importPluginPackage', 'body', {
-      value: JSON.stringify({ preview, overwrite }),
-    })
-  )
-  assert.equal(imported.version, version)
-  assert.equal(imported.displayName, displayName)
-  return archivePath
+  return importPersonalArchive(control, root, archivePath, version, displayName, overwrite)
 }
 
 async function verifyAuthorCloudInstall({ cloud, control, request, recipient, root }) {
@@ -477,6 +443,14 @@ export async function verifyPersonalPluginVersionSubmission({
     role: 'user',
     auth_source: 'password',
   })
+  const login = await request('/auth/login', 'POST', {
+    user_name: recipient.user_name,
+    password: `Personal-version-E2E-${process.pid}-A1!`,
+  })
+  assert.ok(login.access_token, 'The real recipient login did not return an access token')
+  const recipientCloud = { backendUrl: cloudEnvironment.backendUrl, authToken: login.access_token }
+  await verifySingleSkillSharing({ cloud: cloudEnvironment, control, recipient, recipientCloud })
+  recordPhase('single-skill-sharing')
   await verifyAuthorCloudInstall({ cloud: cloudEnvironment, control, request, recipient, root })
   const packageBytes = await readFile(
     await createPackage(root, currentVersion, initialManifestName, initialDisplayName)
@@ -643,12 +617,6 @@ export async function verifyPersonalPluginVersionSubmission({
     'A successful personal version submission left the pending-version notice visible'
   )
   await captureVerificationScreenshot(control, 'personal-plugin-version-shared.png')
-  const login = await request('/auth/login', 'POST', {
-    user_name: recipient.user_name,
-    password: `Personal-version-E2E-${process.pid}-A1!`,
-  })
-  assert.ok(login.access_token, 'The real recipient login did not return an access token')
-  const recipientCloud = { backendUrl: cloudEnvironment.backendUrl, authToken: login.access_token }
   recordPhase('version-submission')
   const ownerAccount = await prepareAuthorAccountInstall({
     control,

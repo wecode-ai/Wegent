@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createDesktopScenario as createToggleScenario } from './plugin-toggle-persistence.scenario.mjs'
 import {
@@ -9,14 +9,13 @@ import {
 } from '../modules/plugin-personal-version-flow.mjs'
 import {
   deletePersonalPluginListing,
-  uploadPersonalVersionFixture,
   verifyInstalledPersonalPluginDeletion,
   verifyPersonalPublicationDeletion,
 } from '../modules/plugin-personal-uninstall-flow.mjs'
-import { DEFAULT_STEP_TIMEOUT_MS, fetchJson, resultDir } from '../modules/shared.mjs'
+import { DEFAULT_STEP_TIMEOUT_MS, resultDir } from '../modules/shared.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 import { signInDesktopCloud } from '../modules/desktop-cloud-login.mjs'
-import { createZipFixture } from '../modules/zip-fixtures.mjs'
+import { personalPluginRequest, preparePersonalDraft } from '../modules/plugin-personal-sharing.mjs'
 import { verifyAccountConnectionRelease } from '../modules/account-connection-release.mjs'
 import { prepareCloudConnectionExecutor } from '../modules/stand-in-cloud-dingtalk.mjs'
 import { createCloudTemporaryConnectionStory } from '../modules/cloud-temporary-connection.mjs'
@@ -32,44 +31,8 @@ import {
 } from '../modules/plugin-regression-fixture.mjs'
 import { refreshPluginInventory } from '../modules/plugin-inventory-state.mjs'
 
-async function personalPluginRequest(cloud, path, method = 'GET', body) {
-  try {
-    return await fetchJson(`${cloud.backendUrl}/api${path}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${cloud.authToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(DEFAULT_STEP_TIMEOUT_MS),
-    })
-  } catch (error) {
-    throw new Error(`Personal plugin fixture ${method} ${path} failed`, { cause: error })
-  }
-}
-
 async function publishPersonalWarningFixture(cloud, slug) {
-  const root = join(resultDir, slug)
-  const archivePath = join(root, `${slug}.zip`)
-  await mkdir(root, { recursive: true })
-  await createZipFixture(archivePath, {
-    '.codex-plugin/plugin.json': JSON.stringify({
-      name: slug,
-      version: '1.0.0',
-      description: 'Verify personal plugin installation confirmation',
-      skills: './skills/',
-    }),
-    [`skills/${slug}/SKILL.md`]: `---\nname: ${slug}\ndescription: Verify personal plugin installation.\n---\n`,
-  })
-  const request = (...args) => personalPluginRequest(cloud, ...args)
-  const initialized = await uploadPersonalVersionFixture({
-    request,
-    backendUrl: cloud.backendUrl,
-    packageBytes: await readFile(archivePath),
-    version: '1.0.0',
-    pluginSlug: slug,
-    targets: [],
-  })
+  const { request, initialized } = await preparePersonalDraft(cloud, slug)
   const completed = await request(
     `/plugins/submissions/${initialized.submissionId}/complete`,
     'POST'
