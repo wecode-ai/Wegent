@@ -7,6 +7,7 @@ import { createMentionSearchClient, createSwitchSearchClient } from './browserTa
 import type { TabSearchBatch } from './browserTabSearch.worker'
 import {
   IncrementalTabIndex,
+  TAB_SEARCH_BATCH_SIZE,
   createBrowserMentionIndex,
   createBrowserSwitchTabIndex,
   createTabSearchSource,
@@ -570,11 +571,15 @@ test('tab search yields during restoration and preserves the last shared prefix 
     stopSuggestions()
     stopResumed()
     expect(vi.getTimerCount()).toBe(0)
-    const remaining = recordBrowserStatesDelta(
-      changed,
-      { [last]: rows[last] },
-      Object.keys(rows).slice(0, 64)
-    )
+    // Status changes spanning multiple batches must not delay the next query or hide a pending rename.
+    const keys = Object.keys(rows).slice(0, 64) as (keyof States)[]
+    const downloading = { ...changed }
+    for (const key of keys) downloading[key] = { ...changed[key]!, hasActiveDownload: true }
+    const updated = recordBrowserStatesDelta(changed, downloading, keys)
+    expect(mentions.sync(updated, 'Browser', TAB_SEARCH_BATCH_SIZE)).toBe(true)
+    expect(tabs.sync(updated, TAB_SEARCH_BATCH_SIZE)).toBe(true)
+    expect(tabs.search('browser:0', 'updated').map(tab => tab.id)).toEqual(['browser:1'])
+    const remaining = recordBrowserStatesDelta(updated, { [last]: rows[last] }, keys)
     mentions.sync(remaining, 'Browser')
     tabs.sync(remaining)
     const renamed = recordBrowserStatesDelta(
@@ -767,10 +772,10 @@ test.each(['mention', 'switch'] as const)(
       postMessage: (batch: TabSearchBatch) => batches.push(batch),
       terminate: vi.fn(),
     } as unknown as Worker
-    const reply = () =>
+    const reply = (hit: string = key) =>
       worker.onmessage!(
         new MessageEvent('message', {
-          data: { id: batches.at(-1)!.id, keys: [key], visited: 1 },
+          data: { id: batches.at(-1)!.id, keys: [hit], visited: 1 },
         })
       )
     const mentions = createMentionSearchClient(() => worker)
@@ -795,8 +800,14 @@ test.each(['mention', 'switch'] as const)(
         openRequest: null,
       },
     }
+    const active = 'browser:1'
+    if (mode === 'switch') states[active] = { ...states[key]!, label: active, title: 'Active' }
     const update = (change: Partial<NonNullable<States[typeof key]>>) => {
-      states = recordBrowserStatesDelta(states, { [key]: { ...states[key]!, ...change } }, [key])
+      states = recordBrowserStatesDelta(
+        states,
+        { ...states, [key]: { ...states[key]!, ...change } },
+        [key]
+      )
       return bind(states)
     }
     const first = bind(states)
@@ -835,7 +846,26 @@ test.each(['mention', 'switch'] as const)(
         expect(update({ activity: 'handoff' }).getSnapshot()('page')).toEqual([])
       } else {
         expect(fresh.getSnapshot()('page')).toMatchObject([{ title: 'Page' }])
-        expect(tabs(states, key, select).getSnapshot()('page')).toEqual([])
+        for (const title of ['Active loading', 'Active ready']) {
+          states = recordBrowserStatesDelta(
+            states,
+            { ...states, [active]: { ...states[active]!, title } },
+            [active]
+          )
+          expect(bind(states).getSnapshot()('page')).toMatchObject([{ title: 'Page' }])
+        }
+        expect(batches).toHaveLength(1)
+        const switched = tabs(states, key, select)
+        expect(switched.getSnapshot()('active')).toEqual([])
+        stop()
+        stop = switched.subscribe(published)
+        await Promise.resolve()
+        expect(batches.at(-1)).toMatchObject({
+          exclude: key,
+          updates: [[active, ['Active ready', undefined]]],
+        })
+        reply(active)
+        expect(switched.getSnapshot()('active')).toMatchObject([{ title: 'Active ready' }])
       }
     } finally {
       stop()

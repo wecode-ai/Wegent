@@ -5,7 +5,7 @@ type Shift = {
   movement: MarkerMovement
   scope: PinScope
 }
-type Position = { box: Shift; contents: Shift; matrix?: DOMMatrixReadOnly; slotted: boolean }
+type Position = { box: Shift; contents: Shift; matrix?: DOMMatrixReadOnly; slotRoot?: Element }
 export type Marker = Point & { button: HTMLButtonElement }
 
 // Scroll offsets are local CSS pixels. Compose the linear parts in CSS order,
@@ -316,18 +316,19 @@ export class MarkerScroll {
       const ancestor = parent ? this.coordinates(parent) : undefined
       const matrix = viewportMatrix(style, ancestor?.matrix)
       const inherited = ancestor?.contents ?? this.scroller(window)
-      const slotted = Boolean(slot || ancestor?.slotted)
+      const slotRoot = slot ? element : ancestor?.slotRoot
       const positioned = style.position === 'absolute' || style.position === 'fixed'
+      const htmlBox = positioned && element instanceof HTMLElement
+      const block = htmlBox ? element.offsetParent : null
+      const container = block ? this.coordinates(block) : undefined
       let box = inherited
-      if (positioned && !slotted && element instanceof HTMLElement) {
+      if (htmlBox && (!slotRoot || container?.slotRoot === slotRoot)) {
         // Scrollers between an out-of-flow box and its containing block don't
         // move it. Only absolute boxes follow the page when there is no block.
-        const block = element.offsetParent
-        const container = block ? this.coordinates(block).contents : undefined
         box =
           style.position === 'absolute'
-            ? (container ?? this.scroller(window))
-            : this.position(element, container?.scope ?? new PinScope())
+            ? (container?.contents ?? this.scroller(window))
+            : this.position(element, container?.contents.scope ?? new PinScope())
       } else if (positioned || style.position === 'sticky') {
         // Slots can hide the containing block across a shadow boundary.
         box = this.position(element, inherited.scope)
@@ -336,7 +337,7 @@ export class MarkerScroll {
         element !== document.scrollingElement &&
         /auto|scroll|hidden/.test(style.overflowX + style.overflowY)
       const contents = scrollable ? this.scroller(element, box, matrix) : box
-      position = { box, matrix, contents, slotted }
+      position = { box, matrix, contents, slotRoot }
       this.positions.set(element, position)
     }
     return position

@@ -9,7 +9,7 @@ import {
   createBrowserSwitchTabIndex,
   createTabSearchSource,
   sameTabSignature,
-  tabSearchInput,
+  tabSearchVersion,
   type BrowserMentionIndex,
   type BrowserSwitchTabIndex,
   type TabIndex,
@@ -191,17 +191,23 @@ function createTabSearchClient<K extends string, T, Index extends TabSearchMaint
 
 type BrowserStates = RightWorkspacePanelProps['browserStates']
 
-function bindSearch<Args extends unknown[], Source>(
+function bindSearch<Args extends [string, ...unknown[]], Source>(
   mode: 'mention' | 'switch',
   bind: (input: TabSearchInput, ...args: Args) => Source
 ) {
-  let previous: { input: TabSearchInput; args: Args; source: Source } | undefined
+  let previous: { version: symbol; input: TabSearchInput; args: Args; source: Source } | undefined
   return (states: BrowserStates, ...args: Args) => {
-    const input = tabSearchInput(states, mode)
-    if (previous?.input === input && args.every((value, index) => value === previous?.args[index]))
+    const version = tabSearchVersion(states, mode, mode === 'switch' ? args[0] : undefined)
+    if (
+      previous?.version === version &&
+      args.every((value, index) => value === previous?.args[index])
+    ) {
+      previous.input.current = states
       return previous.source
+    }
+    const input = { current: states }
     const source = bind(input, ...args)
-    previous = { input, args, source }
+    previous = { version, input, args, source }
     return source
   }
 }

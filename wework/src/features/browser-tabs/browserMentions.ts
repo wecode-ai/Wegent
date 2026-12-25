@@ -17,11 +17,12 @@ const TAB_SEARCH_SLICE_MS = 3
 
 type BrowserStatesMap = RightWorkspacePanelProps['browserStates']
 type BrowserTabKey = keyof BrowserStatesMap
+type SearchMode = 'mention' | 'switch'
 
 interface BrowserStateTimeline {
   version: number
   keys: Set<string>
-  subscribers: Set<WeakRef<TimelineSyncedIndex>>
+  subscribers: Record<SearchMode, Set<WeakRef<TimelineSyncedIndex>>>
 }
 
 const stateTimelines = new WeakMap<BrowserStatesMap, BrowserStateTimeline>()
@@ -31,19 +32,26 @@ export interface TabSearchInput {
   current: BrowserStatesMap
 }
 
-const searchInputs = {
-  mention: new WeakMap<BrowserStatesMap, TabSearchInput>(),
-  switch: new WeakMap<BrowserStatesMap, TabSearchInput>(),
+interface SearchRevision {
+  version: symbol
+  except?: { key: string; version: symbol }
 }
 
-export function tabSearchInput(states: BrowserStatesMap, mode: keyof typeof searchInputs) {
-  const inputs = searchInputs[mode]
-  let input = inputs.get(states)
-  if (!input) {
-    input = { current: states }
-    inputs.set(states, input)
+const searchRevisions = {
+  mention: new WeakMap<BrowserStatesMap, SearchRevision>(),
+  switch: new WeakMap<BrowserStatesMap, SearchRevision>(),
+}
+
+export function tabSearchVersion(states: BrowserStatesMap, mode: SearchMode, exclude?: string) {
+  const revisions = searchRevisions[mode]
+  let revision = revisions.get(states)
+  if (!revision) {
+    revision = { version: Symbol() }
+    revisions.set(states, revision)
   }
-  return input
+  return revision.except && revision.except.key === exclude
+    ? revision.except.version
+    : revision.version
 }
 
 function searchableTab(
@@ -67,7 +75,7 @@ function mentionableTab(
 function sameSearchInput(
   before: RightWorkspaceBrowserState | undefined,
   after: RightWorkspaceBrowserState | undefined,
-  mode: keyof typeof searchInputs
+  mode: SearchMode
 ) {
   if (!before || !after) return before === after
   const eligible = mode === 'mention' ? mentionableTab : searchableTab
@@ -83,7 +91,11 @@ function sameSearchInput(
 
 /** Register the keys collected during workspace restoration without a second pass over the tabs. */
 export function registerBrowserStates(states: BrowserStatesMap, keys: Set<string>) {
-  const timeline: BrowserStateTimeline = { version: 0, keys, subscribers: new Set() }
+  const timeline: BrowserStateTimeline = {
+    version: 0,
+    keys,
+    subscribers: { mention: new Set(), switch: new Set() },
+  }
   stateTimelines.set(states, timeline)
   stateVersions.set(states, 0)
   return timeline
@@ -116,29 +128,37 @@ export function recordBrowserStatesDelta<T extends BrowserStatesMap>(
   }
   timeline.version += 1
   for (const key of keys) {
-    const present = Object.hasOwn(next, key)
-    if (present) timeline.keys.add(key)
+    if (Object.hasOwn(next, key)) timeline.keys.add(key)
     else timeline.keys.delete(key)
-    for (const ref of timeline.subscribers) {
-      const index = ref.deref()
-      if (index) index.recordChange(key, present, timeline.version)
-      else timeline.subscribers.delete(ref)
-    }
   }
   stateTimelines.set(next, timeline)
   stateVersions.set(next, timeline.version)
-  // Keep a pending search on the latest equivalent snapshot, including a partially read @ list.
+  // Reuse the source and skip queuing work for the next query on equivalent updates.
   for (const mode of ['mention', 'switch'] as const) {
-    const input = searchInputs[mode].get(prev)
-    if (
-      !input ||
-      !keys.every(key =>
-        sameSearchInput(prev[key as BrowserTabKey], next[key as BrowserTabKey], mode)
-      )
-    )
-      continue
-    input.current = next
-    searchInputs[mode].set(next, input)
+    let revision = searchRevisions[mode].get(prev)
+    const subscribers = timeline.subscribers[mode]
+    for (const key of keys) {
+      if (!revision && !subscribers.size) break
+      if (sameSearchInput(prev[key as BrowserTabKey], next[key as BrowserTabKey], mode)) continue
+      const present = timeline.keys.has(key)
+      if (revision) {
+        // Only the most recently changed tab can have changed alone since a prior snapshot.
+        // Keep its previous version for menus that exclude it, while still indexing the change.
+        const except: SearchRevision['except'] =
+          mode === 'switch' && present
+            ? revision.except?.key === key
+              ? revision.except
+              : { key, version: revision.version }
+            : undefined
+        revision = { version: Symbol(), except }
+      }
+      for (const ref of subscribers) {
+        const index = ref.deref()
+        if (index) index.recordChange(key, present, timeline.version)
+        else subscribers.delete(ref)
+      }
+    }
+    if (revision) searchRevisions[mode].set(next, revision)
   }
   return next
 }
@@ -749,14 +769,16 @@ class TimelineSyncedIndex {
   private readonly closedKeys = new Set<string>()
   private readonly subscriber = new WeakRef(this)
   private readonly known: ReadonlyMap<string, unknown>
+  private readonly mode: SearchMode
   private compactedBefore = -1
   private fullSyncs = 0
   private category: string | undefined
   private initial: Iterator<string | undefined> | undefined
   private changes: Iterator<[string, number]> | undefined
 
-  constructor(known: ReadonlyMap<string, unknown>) {
+  constructor(known: ReadonlyMap<string, unknown>, mode: SearchMode) {
     this.known = known
+    this.mode = mode
   }
 
   recordChange(key: string, present: boolean, version: number) {
@@ -776,7 +798,7 @@ class TimelineSyncedIndex {
     const timeline = stateTimelines.get(states)
     if (!timeline || timeline !== this.timeline) return 'reset'
     if (stateVersions.get(states) !== timeline.version) return 'done'
-    if (!timeline.keys.size || !timeline.subscribers.has(this.subscriber)) return 'reset'
+    if (!timeline.keys.size || !timeline.subscribers[this.mode].has(this.subscriber)) return 'reset'
     if (this.closedKeys.size && this.closedKeys.size === this.known.size) return 'reset'
     for (const key of this.closedKeys) {
       if (limit-- === 0) return 'more'
@@ -806,18 +828,18 @@ class TimelineSyncedIndex {
     if (
       timeline !== this.timeline ||
       category !== this.category ||
-      (version !== this.lastVersion && !timeline.subscribers.has(this.subscriber)) ||
+      (version !== this.lastVersion && !timeline.subscribers[this.mode].has(this.subscriber)) ||
       version < this.compactedBefore
     ) {
       this.fullSyncs++
-      this.timeline?.subscribers.delete(this.subscriber)
+      this.timeline?.subscribers[this.mode].delete(this.subscriber)
       this.pendingKeys.clear()
       this.closedKeys.clear()
       this.compactedBefore = -1
       this.timeline = timeline
       this.category = category
       const current = version === timeline.version
-      if (current) timeline.subscribers.add(this.subscriber)
+      if (current) timeline.subscribers[this.mode].add(this.subscriber)
       this.initial = rebuildKeys(
         current ? timeline.keys : new Set(Object.keys(states)),
         this.known.keys()
@@ -877,7 +899,7 @@ export function createBrowserMentionIndex(
     string,
     { tab: RightWorkspaceBrowserState; category: string; address?: MentionUrl }
   >()
-  const tracker = new TimelineSyncedIndex(lastRefs)
+  const tracker = new TimelineSyncedIndex(lastRefs, 'mention')
 
   const syncKey = (key: string, tab: RightWorkspaceBrowserState | undefined, category: string) => {
     const previous = lastRefs.get(key)
@@ -924,7 +946,7 @@ export function createBrowserSwitchTabIndex<T extends string>(
   index: TabIndex<T, { id: T; title: string; url: string }> = new IncrementalTabIndex()
 ): BrowserSwitchTabIndex<T> {
   const lastRefs = new Map<T, { tab: RightWorkspaceBrowserState; url?: string }>()
-  const tracker = new TimelineSyncedIndex(lastRefs)
+  const tracker = new TimelineSyncedIndex(lastRefs, 'switch')
 
   const syncKey = (rawKey: string, state: RightWorkspaceBrowserState | undefined) => {
     const key = rawKey as T
