@@ -226,6 +226,28 @@ impl NativeSubagentCompletion {
 }
 
 impl RuntimeWorkRpcHandler {
+    // The queue lock and reservation check in finish_prepared_command fence successors.
+    // A restored queue or a parent change during setup can leave an unbound admission.
+    pub(super) fn settle_unlaunched_resume(&self, task: &str) {
+        let pending = |link: &RuntimeTaskLink| {
+            link.interaction_status.is_none()
+                && native_execution_state(link).is_some_and(|state| {
+                    state.awaits_admission()
+                        || (state.phase == NativeExecutionPhase::Starting
+                            && state.process_generation.is_none()
+                            && state.request_turn_id.is_none()
+                            && state.turn_id.is_none())
+                })
+        };
+        if self.store.read_loaded_task(task, pending) == Some(true) {
+            self.store.update_task_without_snapshot(task, |link| {
+                if pending(link) {
+                    crate::runtime_work::lifecycle::settle_native_execution(link, "cancelled");
+                }
+            });
+        }
+    }
+
     pub(super) fn observe_pending_native_children(
         &self,
         task: &str,
