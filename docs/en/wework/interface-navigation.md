@@ -246,6 +246,8 @@ Recover personal plugin account sync: **Left sidebar → Plugins → Personal cr
 
 For installation, individual Skills and authorization, see [Plugins and Skills](./plugins-and-skills.md). **Plugins → Manage plugins → Codex plugins → plugin name** opens the same detail page as the marketplace. For device management, see [Devices and cloud work](./devices.md); for roles and sources, [My assistants](./personal-stand-in.md). Detailed workflows stay in their owning topics rather than being duplicated here.
 
+On desktop, open **Left sidebar → Plugins → Create → Add MCP server** to connect a local program or HTTP service. Edit, enable, disable or remove it under **Plugins → Manage plugins → MCP**. See [Custom MCP servers](./plugins-and-skills.md#custom-mcp).
+
 Manage local login for installed plugins under **Left sidebar → Plugins → plugin details → App authorization**. For grouped apps, choose **Manage connection** and select the app. Once connected locally, you can **Log out** without waiting for background sync. See [Local authentication and cloud recovery](./plugins-and-skills.md#plugin-authorization-recovery).
 
 Configure a bundled image service or another plugin's defaults under **Left sidebar → Plugins → plugin details → Plugin configuration → Default configuration**. Available for installed plugins declaring this entry; see [Plugin configuration and image generation](./plugins-and-skills.md#plugin-configuration).

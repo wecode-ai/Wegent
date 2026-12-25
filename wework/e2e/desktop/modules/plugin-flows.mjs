@@ -19,6 +19,7 @@ import {
 import { waitForBlankConversation } from './memory-tool-flows.mjs'
 import { telemetryEvents } from './response-protocol.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
+import { verifyCustomMcpManagement } from './plugin-custom-mcp.mjs'
 import { verifyGitMarketplaceVersions } from './plugin-git-marketplace-versions.mjs'
 import { verifyBundledPluginSourceDeletion } from './plugin-source-protection.mjs'
 import {
@@ -1202,6 +1203,7 @@ async function verifyMarketplacePluginLifecycle({
   }
 
   await verifyBundledPluginSourceDeletion(control, marketplacePath)
+  await verifyCustomMcpManagement(control, executorHome)
 
   await control.command('click', '[data-testid="plugins-create-button"]')
   await control.command('waitFor', '[data-testid="plugins-create-menu"]', {

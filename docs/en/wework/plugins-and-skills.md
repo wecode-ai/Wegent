@@ -147,6 +147,7 @@ In the Wework desktop app, open **Plugins → Manage plugins** to switch between
 
 - **Codex plugins** provide Skills, MCP servers, applications, and commands to AI. They are installed through Codex or Wegent plugin marketplaces and are used in tasks and conversations.
 - **Wework plugins** are DSH bundles that directly extend the local Wework desktop runtime. A Wework plugin is the outer delivery unit and may carry an official-format Codex plugin; only those nested Codex capabilities appear in conversations and the task plugin picker.
+- **MCP** lets you add and manage [custom MCP servers](#custom-mcp) for Codex on this device.
 - **Marketplace sources** lists Git and local-folder marketplaces added by the user and counts their installations on this device.
 
 In **Codex plugins**, select a plugin name to open the same detail page used by the marketplace, including capabilities, app authorizations, and available actions. Plugins you created also show sharing and new-version submission prompts on that page, depending on ownership and version state. An installed plugin with a newer published release shows the current and target versions. Choose **Update** in its row and confirm to sync the release to this device.
@@ -156,6 +157,24 @@ From **Wework plugins**, choose **Install plugin** and enter an npm package, Git
 Wework validates the resulting DSH profile after each install, update, enable, disable, or uninstall operation. If validation fails, it restores the previous dependencies and configuration so the runtime is not left unbootable. Installation and updates keep the current runtime active without applying incomplete changes. After successful changes, continue managing plugins and choose **Restart plugin runtime** once when ready. Enabled and disabled states persist across Wework restarts.
 
 Starting a plugin development instance also requires confirmation of the linked absolute source directory. Cancellation preserves the current development instance and starts no process. Once allowed, the development session executes that source and its subsequent HMR changes.
+
+<a id="custom-mcp"></a>
+
+## Add and manage custom MCP servers
+
+In Wework desktop, open **Left sidebar → Plugins → Create → Add MCP server** to go directly to the MCP form in plugin management. You can also choose **Add MCP server** under **Plugins → Manage plugins → MCP**.
+
+1. Enter a unique name such as `docs-search`. Avoid reserved system names.
+2. Choose a transport.
+   - **STDIO** starts a local program. Enter the executable name or path in **Command** and add each argument on its own row, in order. Optionally specify a working directory, set environment variables or pass through existing variables by name.
+   - **Streamable HTTP** connects to an HTTP or HTTPS URL. For Bearer authentication, enter the name of the environment variable holding the token, such as `MCP_TOKEN`. Set header values directly or read them from environment variables. Header names are case-insensitive. Bearer authentication already sets `Authorization`.
+3. Use only trusted programs and endpoints. **Save** stores the settings on this device and enables a new server by default. Values entered directly go into the local configuration file. Use environment variables for secrets. A successful save confirms the configuration was written. Connecting still depends on the local environment and server availability.
+
+Saving returns you to the MCP list. Start a new Codex chat to use enabled servers. If **Save** is unavailable, check for missing required fields and duplicate variable or header names, or confirm that you have changed a setting.
+
+Under **Plugins → Manage plugins → MCP**, use the switch to enable or disable a server. Edit the connection and save to keep the original name and enabled state. Choose remove and confirm to delete its local configuration. Servers bundled with plugins remain managed through their plugins.
+
+The editor hides saved environment variable and header values. Leave them untouched to keep them, enter a new value to replace one, or delete the row to remove it. Before changing the program or server URL, check which values you want to share with the new destination.
 
 ## Check a Git marketplace for updates
 

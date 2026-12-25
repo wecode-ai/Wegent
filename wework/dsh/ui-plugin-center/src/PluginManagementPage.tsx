@@ -8,9 +8,18 @@ import { useWorkbench } from '@/features/workbench/useWorkbench'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
 import { openNativeDirectoryPicker } from '@/lib/native-directory-picker'
+import { navigateTo } from '@/lib/navigation'
 
-export function PluginManagementPage() {
+export function PluginManagementPage({
+  search = '',
+  onNavigate = navigateTo,
+}: {
+  search?: string
+  onNavigate?(path: string): void
+}) {
   const { t } = useTranslation('common')
+  const params = new URLSearchParams(search)
+  const mcp = params.get('tab') === 'mcp'
   const cloudConnection = useOptionalCloudConnection()
   const { state, openRuntimeTask, openStandaloneWorkspace } = useWorkbench()
   const handleOpenRuntimeTask = createPluginRouteRuntimeTaskOpener(openRuntimeTask)
@@ -48,6 +57,12 @@ export function PluginManagementPage() {
       >
         {({ sidebarCollapsed, topBarLeftActions }) => (
           <PluginManagementWorkspace
+            initialTab={mcp ? 'mcp' : 'codex'}
+            onCloseMcpShortcut={
+              mcp && params.get('action') === 'add'
+                ? () => onNavigate('/plugins/manage?tab=mcp')
+                : undefined
+            }
             cloudApiBaseUrl={cloudConnection.apiBaseUrl}
             cloudToken={cloudConnection.token}
             sidebarCollapsed={sidebarCollapsed}
