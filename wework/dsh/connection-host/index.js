@@ -235,7 +235,13 @@ export async function apply(ctx) {
               async (req, res) => {
                 const { serveProject } = await import('./project-bridge.js')
                 const storage = inner.get?.('weworkSecureStorage')?.scope('project-mcp')
-                return serveProject(req, res, inner.profileContext.dir, storage)
+                return serveProject(
+                  req,
+                  res,
+                  inner.profileContext.dir,
+                  storage,
+                  inner.weworkDesktop.browser.projectPost
+                )
               },
               { rpc: true }
             ),

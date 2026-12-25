@@ -52,6 +52,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 发布项目工作台 | 应用 → 智能工作台 → 项目工作台发布 | 启用实验性功能并连接云端后可用，见[项目发布](./plugins-and-skills.md#project-releases)。 |
 | 切换、管理或用 AI 创建项目工作台 | 协作 → 云端项目 → 工作台 | 见[项目工作台](./projects.md#project-workbenches)。 |
 | 用 AI 开发、调试采集程序，选择本机或云端执行 | 协作 → 项目 → 项目设置 → 系统接入 | 先开启 **设置 → 通用 → 实验性功能**。使用网页登录态时选择本机。见[系统接入](./projects.md#project-integrations)。 |
+| 检查网页来源登录状态 | 协作 → 项目 → 项目设置 → 系统接入 → 接入权限 → 在本机内置浏览器打开来源 | 适用于本机运行的网页或网页表格来源。见[系统接入](./projects.md#project-integrations)。 |
 | 核对接入进度、调查失败或确认发送 | 协作 → 项目 → 项目设置 → 系统接入 → 最近运行 | 点击时间，查看运行设备上的进度和调用顺序。同步后可核对待发送事件，见[系统接入](./projects.md#project-integrations)。 |
 | 配置热搜数据源与模型 | 协作 → 云端项目 → 工作台 → 热搜选题台 → 设备同步 | 开启实验性功能并安装相应版本的项目管理员可用，见[热搜选题与设备同步](./projects.md#project-trends-sync)。 |
 | 打开 Issue 关联对象 | 协作 → 云端项目 → Issue 详情 → 关联业务对象 | 选择可用的工作台入口，见[项目工作台](./projects.md#project-workbenches)。 |
