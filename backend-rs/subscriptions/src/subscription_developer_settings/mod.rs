@@ -65,9 +65,11 @@ use crate::subscriptions_item::{invalidate_kind_cache, python_json_dumps};
 use crate::subscriptions_list::KindRow;
 use crate::user_reader::USER_BY_ID_QUERY;
 
+mod binding_session;
 mod body;
 mod confirmation;
 
+pub use binding_session::{pending_binding_index, pending_binding_key};
 pub use confirmation::{BindingConfirmation, ConfirmedBinding, confirm_developer_binding};
 
 use body::{BindingInput, UpdateRequest};

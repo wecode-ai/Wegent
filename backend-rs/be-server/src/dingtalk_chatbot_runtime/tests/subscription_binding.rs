@@ -224,11 +224,220 @@ async fn group_callback_commits_and_confirms_only_the_current_binding() -> Resul
             assert!(payload.get("subscription_id").is_none());
             assert!(payload.get("channel_binding_revision").is_none());
         }
+        exercise_http_binding(mysql, &redis, &runtime, &inbox).await?;
         Ok(())
     })
     .await;
-    redis.del_many([index, key]).await?;
+    let undo = format!("{index}:undo");
+    redis.del_many([index, key, undo]).await?;
     result
+}
+
+async fn exercise_http_binding(
+    mysql: &MysqlService,
+    redis: &RedisService,
+    runtime: &NativeDingTalkChat<DefaultStaffMapper>,
+    inbox: &CardActionInbox,
+) -> Result<()> {
+    let http = BindingHttp::start(mysql, redis).await?;
+    let draft_start = "/api/subscriptions/developer/binding/start";
+    let draft_cancel = "/api/subscriptions/developer/binding/cancel";
+    let start = format!("/api/subscriptions/{SUBSCRIPTION}/developer/binding/start");
+    let cancel = format!("/api/subscriptions/{SUBSCRIPTION}/developer/binding/cancel");
+    let request = json!({"channel_id":CHANNEL,"bind_private":false,"bind_group":true});
+
+    let draft = http.post(draft_start, &request).await?;
+    assert_eq!(draft["status"], "waiting");
+    assert!(draft["subscription_id"].is_null());
+    let cancelled = http
+        .post(
+            draft_cancel,
+            &json!({
+                "channel_id":CHANNEL,"session_id":draft["session_id"],
+            }),
+        )
+        .await?;
+    assert_eq!(cancelled["applied"], true);
+
+    // The unscoped URL also accepts an existing subscription ID as a query parameter.
+    let earlier = http
+        .post(
+            &format!("{draft_start}?subscription_id={SUBSCRIPTION}"),
+            &request,
+        )
+        .await?;
+    assert_eq!(earlier["subscription_id"], SUBSCRIPTION);
+    let later = http.post(&start, &request).await?;
+    assert_ne!(earlier["session_id"], later["session_id"]);
+    let stale = http
+        .post(
+            &cancel,
+            &json!({
+                "channel_id":CHANNEL,"session_id":earlier["session_id"],"clear_group_binding":true,
+            }),
+        )
+        .await?;
+    assert_eq!(stale["applied"], false);
+    assert_eq!(
+        stale["channel_binding_revision"],
+        later["channel_binding_revision"]
+    );
+
+    let key = wegent_subscriptions::pending_binding_key(USER, CHANNEL);
+    let index = wegent_subscriptions::pending_binding_index(USER);
+    let pending = redis
+        .get::<_, String>(key.as_str())
+        .await?
+        .context("HTTP start must publish the pending session")?;
+    let pending: Value = serde_json::from_str(&pending)?;
+    assert_eq!(pending["session_id"], later["session_id"]);
+    assert_eq!(pending["subscription_id"], SUBSCRIPTION);
+    assert_eq!(
+        redis.get::<_, String>(index.as_str()).await?,
+        Some(key.clone())
+    );
+    let cancelled = http
+        .post(
+            &cancel,
+            &json!({
+                "channel_id":CHANNEL,"session_id":later["session_id"],
+            }),
+        )
+        .await?;
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(cancelled["applied"], true);
+    assert!(redis.get::<_, String>(key.as_str()).await?.is_none());
+    assert!(redis.get::<_, String>(index.as_str()).await?.is_none());
+
+    let mut subscriber = redis.subscribe("socketio").await?;
+    let waiting = http.post(&start, &request).await?;
+    let revision = waiting["channel_binding_revision"]
+        .as_i64()
+        .context("HTTP start did not return the binding revision")?;
+    assert_eq!(waiting["status"], "waiting");
+    assert_eq!(waiting["notification_level"], "default");
+    assert_eq!(waiting["notification_channel_ids"], json!([CHANNEL]));
+    let session = waiting["session_id"]
+        .as_str()
+        .context("HTTP start did not return a session")?;
+    let Json(before): Json<Value> = mysql
+        .fetch_one("SELECT json FROM kinds WHERE id=?", (SUBSCRIPTION,))
+        .await?;
+    assert_eq!(
+        before["_internal"]["notification_channel_bindings"][CHANNEL.to_string()]["binding_session_id"],
+        session
+    );
+
+    let outcome = callback(
+        runtime,
+        inbox,
+        &wegent_database_migrations::test_support::uuid(),
+    )
+    .await?;
+    assert_no_webhook(outcome);
+    let Json(after): Json<Value> = mysql
+        .fetch_one("SELECT json FROM kinds WHERE id=?", (SUBSCRIPTION,))
+        .await?;
+    let binding = &after["_internal"]["notification_channel_bindings"][CHANNEL.to_string()];
+    assert_eq!(binding["group_conversation_id"], "fixture-group");
+    assert_eq!(binding["bind_group"], true);
+    assert!(binding.get("binding_session_id").is_none());
+    assert_eq!(
+        after["_internal"]["notification_channel_binding_revision"],
+        revision + 1
+    );
+    assert!(redis.get::<_, String>(key.as_str()).await?.is_none());
+    assert!(redis.get::<_, String>(index.as_str()).await?.is_none());
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        for name in [
+            "subscription:group_info_received",
+            "subscription:group_binding_updated",
+        ] {
+            let message = subscriber
+                .next_message()
+                .await?
+                .context("Redis subscription closed")?;
+            let event: Value = serde_json::from_slice(message.payload.as_ref())?;
+            assert_eq!(event["event"], name);
+            assert_eq!(event["room"], format!("user:{USER}"));
+            let payload = &event["data"][0];
+            assert_eq!(payload["subscription_id"], SUBSCRIPTION);
+            assert_eq!(payload["session_id"], session);
+            assert_eq!(payload["channel_binding_revision"], revision + 1);
+            assert_eq!(
+                payload["channel_binding_configs"][0]["group_conversation_id"],
+                "fixture-group"
+            );
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("waiting for HTTP-started binding notifications")??;
+    Ok(())
+}
+
+struct BindingHttp {
+    base: String,
+    client: brz_http::Client,
+    token: String,
+    serving: tokio::task::JoinHandle<brz_http_server::Result<()>>,
+}
+
+impl BindingHttp {
+    async fn start(mysql: &MysqlService, redis: &RedisService) -> Result<Self> {
+        let app = crate::app_test_support::app(mysql.clone());
+        let router = wegent_subscriptions::routes(std::sync::Arc::new(
+            wegent_subscriptions::SubscriptionState {
+                task_store: app.task_store.clone(),
+                mysql: mysql.clone(),
+                redis: Some(redis.clone()),
+                socketio_redis: None,
+                auth: app.auth.clone(),
+                workspace_repository: app.workspace_repository.clone(),
+            },
+        ))?;
+        let server = brz_http_server::Server::bind_with_authenticator(
+            "127.0.0.1:0".parse()?,
+            router,
+            crate::auth::AppAuthenticator::new(app.authentication_services()),
+        )
+        .await?;
+        let base = format!("http://{}", server.local_addr()?);
+        let token = jsonwebtoken::encode(
+            &jsonwebtoken::Header::default(),
+            &json!({"sub":"fixture-user","exp":chrono::Utc::now().timestamp()+300}),
+            &jsonwebtoken::EncodingKey::from_secret(app.auth.jwt_key.as_bytes()),
+        )?;
+        Ok(Self {
+            base,
+            token,
+            client: brz_http::Client::builder()
+                .timeout(Duration::from_secs(3))
+                .build()?,
+            serving: tokio::spawn(server.serve_until(std::future::pending())),
+        })
+    }
+
+    async fn post(&self, path: &str, body: &Value) -> Result<Value> {
+        let response = self
+            .client
+            .post(format!("{}{path}", self.base))?
+            .header("authorization", format!("Bearer {}", self.token))
+            .json(body)
+            .send()
+            .await?;
+        let status = response.status();
+        let body: Value = response.json().await?;
+        assert_eq!(status, http::StatusCode::OK, "{path}: {body}");
+        Ok(body)
+    }
+}
+
+impl Drop for BindingHttp {
+    fn drop(&mut self) {
+        self.serving.abort();
+    }
 }
 
 async fn callback(
@@ -272,12 +481,12 @@ fn assert_ack(outcome: CallbackOutcome, code: u16, response: &str) {
 }
 
 async fn seed(mysql: &MysqlService) -> Result<()> {
-    mysql.execute("CREATE TABLE users (id BIGINT PRIMARY KEY, user_name VARCHAR(64), is_active BOOLEAN, preferences VARCHAR(4096) NOT NULL, updated_at DATETIME)", ()).await?;
+    mysql.execute("CREATE TABLE users (id BIGINT PRIMARY KEY, user_name VARCHAR(64), is_active BOOLEAN, preferences VARCHAR(4096) NOT NULL, updated_at DATETIME, password_hash VARCHAR(64) NOT NULL DEFAULT '', email VARCHAR(64), git_info JSON, `role` VARCHAR(16) NOT NULL DEFAULT 'user', auth_source VARCHAR(16) NOT NULL DEFAULT 'local', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)", ()).await?;
     mysql.execute("CREATE TABLE kinds (id INT PRIMARY KEY, user_id INT, kind VARCHAR(32), name VARCHAR(64), namespace VARCHAR(32), json JSON, is_active TINYINT, created_at DATETIME, updated_at DATETIME)", ()).await?;
     mysql.execute("CREATE TABLE subscription_follows (id INT, subscription_id INT, follower_user_id INT, follow_type VARCHAR(32), invited_by_user_id INT, invitation_status VARCHAR(32), invited_at DATETIME, responded_at DATETIME, created_at DATETIME, updated_at DATETIME, config TEXT)", ()).await?;
     mysql
         .execute(
-            "INSERT INTO users VALUES (?,'fixture-user',true,'{}',NOW())",
+            "INSERT INTO users (id,user_name,is_active,preferences,updated_at) VALUES (?,'fixture-user',true,'{}',NOW())",
             (USER,),
         )
         .await?;

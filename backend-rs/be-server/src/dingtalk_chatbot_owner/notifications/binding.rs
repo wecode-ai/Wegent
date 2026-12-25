@@ -13,12 +13,12 @@ use wegent_channel_streaming::dingtalk_chatbot::{ChatbotMessage, ResolvedChatbot
 use wegent_python_compat::json_compat::python_truthy;
 use wegent_subscriptions::{
     BindingConfirmation, ConfirmedBinding, confirm_developer_binding, invalidate_kind_cache,
+    pending_binding_index, pending_binding_key,
 };
 
 use super::super::conversation::primary_value;
 use crate::transaction_outcome::{self, Completion};
 
-const PREFIX: &str = "subscription:binding:pending:";
 const READ_PENDING: &str = r#"
 if redis.call("get",KEYS[1]) ~= KEYS[2] then return nil end
 local pending = redis.call("get",KEYS[2])
@@ -56,7 +56,7 @@ pub(crate) async fn bind(
     let user = message.user_id();
     let source = message.message();
     record_address(mysql, user, source).await?;
-    let index = format!("{PREFIX}index:{user}");
+    let index = pending_binding_index(user);
     let Some(mut prepared) = prepare_pending(redis, user, source, &index).await? else {
         return Ok(());
     };
@@ -214,7 +214,7 @@ async fn prepare_pending(
     };
     let key = std::str::from_utf8(key.as_ref())?;
     let channel = source.channel_id();
-    if key != format!("{PREFIX}{user}:{channel}") {
+    if key != pending_binding_key(user, channel) {
         return Ok(None);
     }
     let Some(initial) = primary_value(redis, key).await? else {

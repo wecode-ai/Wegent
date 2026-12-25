@@ -114,11 +114,28 @@ pub async fn confirm_developer_binding<T: MysqlTransaction>(
             .as_str()
             .map(str::to_owned)
     });
+    let snapshot = binding_snapshot(
+        tx,
+        confirmation.user_id,
+        confirmation.subscription_id,
+        &document,
+    )
+    .await?;
+    Ok(Some(ConfirmedBinding {
+        snapshot,
+        cache_identity: confirmation.completed.then_some((row.namespace, row.name)),
+        group_name,
+    }))
+}
+
+pub(super) async fn binding_snapshot(
+    tx: &mut impl MysqlTransaction,
+    user: i64,
+    subscription: i64,
+    document: &Value,
+) -> Result<BindingSettingsSnapshot, brz_mysql::MysqlError> {
     let follow: Option<SubscriptionFollowRow> = tx
-        .fetch_optional(
-            FIND_FOLLOW_QUERY,
-            (confirmation.subscription_id, confirmation.user_id),
-        )
+        .fetch_optional(FIND_FOLLOW_QUERY, (subscription, user))
         .await?;
     let config = follow.as_ref().map_or_else(
         || FollowConfig {
@@ -127,19 +144,15 @@ pub async fn confirm_developer_binding<T: MysqlTransaction>(
         },
         |row| parse_follow_config(row.config.as_deref()),
     );
-    let bindings = subscription_binding_configs(&document).map_err(|_| {
+    let bindings = subscription_binding_configs(document).map_err(|_| {
         brz_mysql::MysqlError::InvalidQuery {
             reason: "Invalid subscription binding configuration".into(),
         }
     })?;
-    Ok(Some(ConfirmedBinding {
-        snapshot: BindingSettingsSnapshot {
-            notification_level: config.level,
-            notification_channel_ids: config.channel_ids.unwrap_or_default(),
-            channel_binding_configs: bindings,
-            channel_binding_revision: binding_revision(&document),
-        },
-        cache_identity: confirmation.completed.then_some((row.namespace, row.name)),
-        group_name,
-    }))
+    Ok(BindingSettingsSnapshot {
+        notification_level: config.level,
+        notification_channel_ids: config.channel_ids.unwrap_or_default(),
+        channel_binding_configs: bindings,
+        channel_binding_revision: binding_revision(document),
+    })
 }
