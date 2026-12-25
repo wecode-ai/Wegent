@@ -471,8 +471,15 @@ export function createDesktopScenario({
         }
       } else if (skillUpgradePhase && input.includes(skillUpgradePhase.prompt)) {
         const { phase, prompt, callId } = skillUpgradePhase
-        const output = toolOutputText(body, callId)
-        if (output !== null) {
+        // Give each document its own tool output budget. Truncation can hide
+        // both a missing upgrade and the legacy marker at the end of a skill.
+        const policyId = callId + '-policy'
+        const policy = toolOutputText(body, policyId)
+        const browser = toolOutputText(body, callId)
+        if (browser !== null) {
+          assert.ok(policy, 'The native turn must load the runtime policy')
+          const output = [policy, browser].join('\n')
+          assert.doesNotMatch(output, /Warning: truncated output/)
           if (phase === 'before') {
             assert.ok(output.includes(OLD_SKILL_SAMPLE), 'The real tool must load the legacy skill')
           } else {
@@ -507,9 +514,12 @@ export function createDesktopScenario({
             policyRef,
             'The native assistant turn must reference the current runtime policy'
           )
-          const paths = [JSON.parse(policyRef), browserPath]
-          const command = `cat ${paths.map(path => `'${path.replaceAll("'", "'\\''")}'`).join(' ')}`
-          events = selectedToolCall(callId, selectShellToolCommand(body, command, workspacePath))
+          const path = policy === null ? JSON.parse(policyRef) : browserPath
+          const command = `cat '${path.replaceAll("'", "'\\''")}'`
+          events = selectedToolCall(
+            policy === null ? policyId : callId,
+            selectShellToolCommand(body, command, workspacePath)
+          )
         }
       } else if (input.includes(AFTER_DELETE)) {
         assert.ok(!input.includes(FIRST), 'Original history must not enter the next conversation')
