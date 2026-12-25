@@ -250,22 +250,45 @@ export class MarkerScroll {
   private readonly shadowRoots = new Set<ShadowRoot>()
   private readonly assignments = new Map<Element, HTMLSlotElement | null>()
   private readonly slots = new Map<HTMLSlotElement, Set<Element>>()
-  private readonly waiting = new Set<ShadowRoot>()
+  private readonly waiting = new Map<ShadowRoot, Map<string, Element>>()
+  private readonly waitingNames = new Map<Element, string>()
+  private readonly manualChanges = new Set<HTMLSlotElement>()
   private readonly checked = new Set<Element>()
   private readonly onSlotChange = (event: Event) => {
     const slot = event.target
     if (!(slot instanceof HTMLSlotElement)) return
-    if (event.currentTarget instanceof ShadowRoot) {
-      // The slot name may have changed while there was no assignment.
-      // Inspect only the changed slot, not all unresolved targets in the root.
-      if (slot.assignedElements().some(member => this.assignments.get(member) === null))
-        this.reflow()
+    const root = slot.getRootNode()
+    if (root instanceof ShadowRoot && root.slotAssignment === 'manual') {
+      // Manual assignments have no name lookup. Collapse changes for each
+      // slot before checking the final assignments for this frame.
+      this.manualChanges.add(slot)
+      this.schedule()
       return
     }
+    if (event.currentTarget instanceof ShadowRoot) {
+      const waiting = this.waiting.get(event.currentTarget)?.get(slot.name)
+      if (waiting?.assignedSlot === slot) this.reflow()
+    } else if (this.membersChanged(slot)) this.reflow()
+  }
+
+  private membersChanged(slot: HTMLSlotElement) {
     const members = this.slots.get(slot)
-    if (!members) return
-    for (const member of members) {
-      if (this.slotChanged(member)) return this.reflow()
+    if (members) {
+      for (const member of members) if (this.slotChanged(member)) return true
+    }
+    return false
+  }
+
+  private checkManualChanges() {
+    for (const slot of this.manualChanges) {
+      if (this.membersChanged(slot)) return this.reflow()
+      const root = slot.getRootNode()
+      if (
+        root instanceof ShadowRoot &&
+        this.waiting.has(root) &&
+        slot.assignedElements().some(member => this.assignments.get(member) === null)
+      )
+        return this.reflow()
     }
   }
   private readonly onScroll = (event: Event) => this.scroll(event.target)
@@ -290,9 +313,14 @@ export class MarkerScroll {
       const root = member.parentElement?.shadowRoot
       if (root && !slot) {
         this.assignments.set(member, null)
-        if (!this.waiting.has(root)) {
-          this.waiting.add(root)
+        let names = this.waiting.get(root)
+        if (!names) {
+          this.waiting.set(root, (names = new Map()))
           root.addEventListener('slotchange', this.onSlotChange)
+        }
+        if (root.slotAssignment !== 'manual') {
+          this.waitingNames.set(member, member.slot)
+          names.set(member.slot, member)
         }
         return
       }
@@ -315,7 +343,8 @@ export class MarkerScroll {
   dispose() {
     for (const root of this.shadowRoots) root.removeEventListener('scroll', this.onScroll, true)
     for (const slot of this.slots.keys()) slot.removeEventListener('slotchange', this.onSlotChange)
-    for (const root of this.waiting) root.removeEventListener('slotchange', this.onSlotChange)
+    for (const root of this.waiting.keys())
+      root.removeEventListener('slotchange', this.onSlotChange)
     this.observer?.disconnect()
     this.observer = undefined
     if (this.frame !== undefined) cancelAnimationFrame(this.frame)
@@ -378,7 +407,10 @@ export class MarkerScroll {
   }
 
   slotChanged(element: Element) {
-    return this.assignments.has(element) && this.assignments.get(element) !== element.assignedSlot
+    const previous = this.assignments.get(element)
+    if (previous === undefined) return false
+    const name = this.waitingNames.get(element)
+    return previous !== element.assignedSlot || (name !== undefined && name !== element.slot)
   }
 
   private coordinates(element: Element): Position {
@@ -448,10 +480,14 @@ export class MarkerScroll {
   }
 
   private schedule() {
-    if (this.frame !== undefined || !this.pending.size) return
+    if (this.frame !== undefined || (!this.pending.size && !this.manualChanges.size)) return
     this.frame = requestAnimationFrame(() => {
       this.frame = undefined
       if (!this.layer.isConnected) return
+      if (this.manualChanges.size) {
+        this.checkManualChanges()
+        this.manualChanges.clear()
+      }
       // Set iteration visits added scopes once, even for overlapping scrolls.
       for (const scope of this.scrolled) {
         for (const item of scope.visible) {
