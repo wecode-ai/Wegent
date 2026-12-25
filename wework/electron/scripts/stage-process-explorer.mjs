@@ -25,6 +25,7 @@ const chatSource = resolve(electronRoot, '../../packages/chat-core/src')
 const chatTarget = resolve(electronRoot, 'src/vendor/chat-core')
 await mkdir(chatTarget, { recursive: true })
 for (const entry of [
+  'browser-annotation.ts',
   'model-connection-probe.ts',
   'runtime-ipc.ts',
   'runtime-transcript-transport.ts',

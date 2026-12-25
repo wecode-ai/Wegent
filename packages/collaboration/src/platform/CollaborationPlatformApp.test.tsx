@@ -4891,6 +4891,7 @@ describe('CollaborationPlatformApp real component flow', () => {
         get: vi.fn(async () => record),
         save: vi.fn(),
         install: vi.fn(),
+        getPublication: vi.fn(async () => 'available' as const),
         publish: vi.fn(),
         delete: vi.fn(),
       }

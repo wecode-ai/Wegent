@@ -1,11 +1,14 @@
-import type { PointerEvent } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent } from 'react'
 import {
   clearEmbeddedBrowserData,
   EMBEDDED_BROWSER_FIND_OPENED_EVENT,
   evalEmbeddedBrowserJson,
+  goBackEmbeddedBrowser,
+  goForwardEmbeddedBrowser,
   setEmbeddedBrowserAgentControlPaused,
   type EmbeddedBrowserDataKind,
 } from '@/lib/embedded-browser'
+import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { isImeComposingEvent } from '@/lib/ime'
 import { getPlatform } from '@/lib/platform'
 import {
@@ -18,7 +21,8 @@ import {
   formatBrowserAgentApprovalReason,
 } from '@/lib/browser-agent-approval'
 import { browserAgentApprovalSource } from '@/features/notifications/browserAgentApprovalSource'
-import { BROWSER_ZOOM_DEFAULT_PERCENT } from '@/lib/browser-zoom'
+import { siteOrigin } from '@/features/browser-tabs/browserProfile'
+import { BROWSER_ZOOM_DEFAULT_PERCENT, stepZoomPercent } from '@/lib/browser-zoom'
 import {
   clampDeviceDimension,
   matchDevicePresetId,
@@ -87,10 +91,12 @@ export function createBrowserActions(model: BrowserSessionModel) {
       model.set('clearingDataKind', null)
     }
   }
-  const setAgentControlPaused = (paused: boolean): void => {
-    void setEmbeddedBrowserAgentControlPaused(paused, model.options.label).catch(error => {
-      console.error('Failed to update embedded browser agent control:', error)
-    })
+  const setAgentControlPaused = (paused: boolean, cancelHandoff = false): void => {
+    void setEmbeddedBrowserAgentControlPaused(paused, model.options.label, cancelHandoff).catch(
+      error => {
+        console.error('Failed to update embedded browser agent control:', error)
+      }
+    )
   }
   const resolveAgentApproval = (approvalId: string, approved: boolean): void => {
     void browserAgentApprovalSource
@@ -124,6 +130,11 @@ export function createBrowserActions(model: BrowserSessionModel) {
       })
     }
     if (state.status === 'paused') {
+      if (state.handoff === 'waiting') return model.options.t('workbench.browser_handoff_private')
+      if (state.handoff === 'cancelled')
+        return model.options.t('workbench.browser_handoff_cancelled')
+      if (state.handoff === 'site_changed')
+        return model.options.t('workbench.browser_handoff_changed')
       return model.options.t('workbench.browser_agent_paused')
     }
     if (state.status === 'needs_user') {
@@ -221,6 +232,46 @@ export function createBrowserActions(model: BrowserSessionModel) {
     // or folded into the device viewport fit scale).
     model.actions.scheduleEmbeddedBrowserBoundsSync(model.options.active)
   }
+  const zoomIn = (): void => {
+    if (!model.activePageUrl || model.internalExtensionPage) return
+    changeBrowserZoom(stepZoomPercent(model.state.zoomPercent, 1))
+  }
+  const zoomOut = (): void => {
+    if (!model.activePageUrl || model.internalExtensionPage) return
+    changeBrowserZoom(stepZoomPercent(model.state.zoomPercent, -1))
+  }
+  const resetZoom = (): void => {
+    if (!model.activePageUrl || model.internalExtensionPage) return
+    changeBrowserZoom(BROWSER_ZOOM_DEFAULT_PERCENT)
+  }
+  const focusAddressBar = (): void => {
+    const input = model.dom.addressInput
+    if (!input) return
+    input.focus()
+    input.select()
+  }
+  const openBookmarkDialog = (): void => {
+    const url = model.activePageUrl
+    if (
+      !url ||
+      model.internalExtensionPage ||
+      !model.embeddedBrowserAvailable ||
+      model.state.annotationMode ||
+      !siteOrigin(url)
+    ) {
+      return
+    }
+    const nextId = (model.runtime.bookmarkDialogRequestSequence += 1)
+    model.set('bookmarkDialogRequest', { id: nextId, url, documentId: model.state.documentId })
+  }
+  const printCurrentPage = (): void => {
+    if (!model.activePageUrl || model.internalExtensionPage || !model.embeddedBrowserAvailable) {
+      return
+    }
+    void invokeDesktopHost('browser.print', { label: model.options.label }).catch(error => {
+      console.error('[Wework] Browser print shortcut failed:', error)
+    })
+  }
   const updateDeviceToolbar = (patch: Partial<BrowserDeviceToolbarState>): void => {
     model.runtime.browserBoundsSyncGeneration += 1
     model.set('deviceToolbar', current => {
@@ -293,6 +344,111 @@ export function createBrowserActions(model: BrowserSessionModel) {
     model.runtime.deviceResizeState = null
     if (event.nativeEvent.isTrusted && event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+  }
+  const handleBrowserKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return
+    const isMac = getPlatform() === 'mac'
+    const primary = isMac ? 'Command' : 'Control'
+    const shiftPrimary = isMac ? 'Shift+Command' : 'Control+Shift'
+    const key = keybindingFromKeyboardEvent(event.nativeEvent)
+    if (key === `${primary}+L`) {
+      event.preventDefault()
+      event.stopPropagation()
+      focusAddressBar()
+      return
+    }
+    if (key === `${primary}+D`) {
+      if (
+        model.activePageUrl &&
+        !model.internalExtensionPage &&
+        model.embeddedBrowserAvailable &&
+        !model.state.annotationMode &&
+        siteOrigin(model.activePageUrl)
+      ) {
+        event.preventDefault()
+        event.stopPropagation()
+        openBookmarkDialog()
+      }
+      return
+    }
+    if (key === `${primary}+P`) {
+      if (model.activePageUrl && !model.internalExtensionPage && model.embeddedBrowserAvailable) {
+        event.preventDefault()
+        event.stopPropagation()
+        printCurrentPage()
+      }
+      return
+    }
+    if (key === `${primary}+R` || (!isMac && key === 'F5')) {
+      if (model.activePageUrl) {
+        event.preventDefault()
+        event.stopPropagation()
+        model.actions.handleReload(false)
+      }
+      return
+    }
+    if (key === `${shiftPrimary}+R` || (!isMac && key === 'Control+F5')) {
+      if (model.activePageUrl) {
+        event.preventDefault()
+        event.stopPropagation()
+        model.actions.handleReload(true)
+      }
+      return
+    }
+    if (key === `${primary}+Plus`) {
+      if (model.activePageUrl && !model.internalExtensionPage) {
+        event.preventDefault()
+        event.stopPropagation()
+        zoomIn()
+      }
+      return
+    }
+    if (key === `${primary}+Minus`) {
+      if (model.activePageUrl && !model.internalExtensionPage) {
+        event.preventDefault()
+        event.stopPropagation()
+        zoomOut()
+      }
+      return
+    }
+    if (key === `${primary}+0`) {
+      if (model.activePageUrl && !model.internalExtensionPage) {
+        event.preventDefault()
+        event.stopPropagation()
+        resetZoom()
+      }
+      return
+    }
+    if (key === `${primary}+[` || (!isMac && key === 'Alt+ArrowLeft')) {
+      if (model.state.currentUrl && model.embeddedBrowserAvailable && model.state.canGoBack) {
+        event.preventDefault()
+        event.stopPropagation()
+        void model.actions.runBrowserCommand(() => goBackEmbeddedBrowser(model.options.label))
+      }
+      return
+    }
+    if (key === `${primary}+]` || (!isMac && key === 'Alt+ArrowRight')) {
+      if (model.state.currentUrl && model.embeddedBrowserAvailable && model.state.canGoForward) {
+        event.preventDefault()
+        event.stopPropagation()
+        void model.actions.runBrowserCommand(() => goForwardEmbeddedBrowser(model.options.label))
+      }
+      return
+    }
+    if (model.options.onSelectTabIndex) {
+      if (key === `${primary}+9`) {
+        event.preventDefault()
+        event.stopPropagation()
+        model.options.onSelectTabIndex('last')
+        return
+      }
+      const digitMatch = new RegExp(`^${primary}\\+([1-8])$`).exec(key)
+      if (digitMatch) {
+        event.preventDefault()
+        event.stopPropagation()
+        model.options.onSelectTabIndex(Number.parseInt(digitMatch[1], 10) - 1)
+      }
     }
   }
   const handleDocumentPointerOrFocus = (event: Event): void => {
@@ -400,6 +556,12 @@ export function createBrowserActions(model: BrowserSessionModel) {
     closeFindBar,
     stepFind,
     changeBrowserZoom,
+    zoomIn,
+    zoomOut,
+    resetZoom,
+    focusAddressBar,
+    openBookmarkDialog,
+    printCurrentPage,
     updateDeviceToolbar,
     toggleDeviceToolbar,
     handleDevicePresetChange,
@@ -408,6 +570,7 @@ export function createBrowserActions(model: BrowserSessionModel) {
     handleDeviceResizeStart,
     handleDeviceResizeMove,
     handleDeviceResizeEnd,
+    handleBrowserKeyDown,
     handleDocumentPointerOrFocus,
     handleConversationFindOpened,
     handleBrowserFindOpened,

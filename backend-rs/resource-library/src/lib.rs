@@ -28,6 +28,7 @@ mod admin_public_models;
 mod admin_public_shells;
 mod admin_public_writes;
 mod admin_templates;
+pub mod marketplace_execution;
 mod marketplace_tags;
 mod resource_library_listings;
 mod resource_library_tags;

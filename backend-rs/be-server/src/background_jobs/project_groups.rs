@@ -360,6 +360,9 @@ pub(super) async fn assign(
 ) -> Result<()> {
     let actor = rule.created_by_user_id;
     let issue = issues::load(&state.project_issues(), project, &run.task_id, actor).await?;
+    // Check creation ownership against the original snapshot, before the
+    // prepared assignment installs its own group and history.
+    let changed = assignments::changed_since_creation(run, &issue);
     let assignment = prepare_assignment(
         state,
         project,
@@ -370,6 +373,19 @@ pub(super) async fn assign(
         AdmissionPolicy::Independent,
     )
     .await?;
+    if !assignments::sync_external_assignment(
+        state,
+        project,
+        run,
+        &assignment.issue,
+        "group",
+        id,
+        changed,
+    )
+    .await?
+    {
+        return Ok(());
+    }
     let GroupAssignment {
         issue,
         group,

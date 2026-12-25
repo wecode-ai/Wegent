@@ -23,7 +23,6 @@ import { CloudTodoWorkspace } from '@/features/todo/CloudTodoWorkspace'
 import { TaskBoardView } from '@/features/todo/TaskBoardView'
 import { DesktopWindowControls } from '@/components/layout/DesktopWindowControls'
 import { PersonalStandInWorkspace } from '@/features/todo/PersonalStandInWorkspace'
-import { StandInPreferenceGate } from '@/features/todo/StandInPreferenceGate'
 import { WeworkCollaborationPlatform } from '@/features/todo/WeworkCollaborationPlatform'
 import { LOCAL_USER } from '@/api/local/localSession'
 import { projectSpaceRef } from '@/features/todo/projectSpaceSelection'
@@ -534,23 +533,17 @@ export function DesktopWorkbenchLayoutView({
                                 toggleTestId="stand-in-sidebar-toggle"
                               />
                             )}
-                            <StandInPreferenceGate active={standInActive}>
-                              {experienceEnabled => (
-                                <PersonalStandInWorkspace
-                                  key={String(experienceEnabled)}
-                                  rightWorkspaceAction={rightWorkspaceAction}
-                                  contentRoute={standInRetention.contentRoute}
-                                  entryRequestKey={standInRetention.entryKey}
-                                  experienceEnabled={experienceEnabled}
-                                  services={services}
-                                  user={state.user ?? LOCAL_USER}
-                                  devices={state.devices}
-                                  active={standInActive}
-                                  onClose={() => navigateTo('/')}
-                                  onOpenTask={openRuntimeTaskOutsideHarness}
-                                />
-                              )}
-                            </StandInPreferenceGate>
+                            <PersonalStandInWorkspace
+                              rightWorkspaceAction={rightWorkspaceAction}
+                              contentRoute={standInRetention.contentRoute}
+                              entryRequestKey={standInRetention.entryKey}
+                              services={services}
+                              user={state.user ?? LOCAL_USER}
+                              devices={state.devices}
+                              active={standInActive}
+                              onClose={() => navigateTo('/')}
+                              onOpenTask={openRuntimeTaskOutsideHarness}
+                            />
                           </div>
                         ),
                       }

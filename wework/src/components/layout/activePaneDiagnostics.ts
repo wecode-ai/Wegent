@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useMemo, useRef } from 'react'
 
 export interface ActivePaneDiagnostics {
   hasActiveTask: boolean
@@ -7,6 +7,63 @@ export interface ActivePaneDiagnostics {
   taskId?: string | null
   getTaskContext: () => Promise<Record<string, unknown>>
   conversationReference?: string
+}
+
+export interface FeedbackRemoteDevice {
+  deviceId: string
+  aliases?: string[]
+  isLocal?: boolean
+  name: string
+  deviceType: 'cloud' | 'remote' | 'app' | 'local'
+  status: string
+  executorVersion?: string | null
+}
+
+export interface FeedbackRemoteDeviceLogResult {
+  deviceId: string
+  executorVersion?: string | null
+  os?: string | null
+  arch?: string | null
+  logs: Array<{
+    name: string
+    content: string
+    truncated?: boolean
+    sourceBytes?: number
+  }>
+}
+
+export interface FeedbackRemoteRuntimeProvider {
+  isActive?: () => boolean
+  getDevices: () => FeedbackRemoteDevice[]
+  tailDeviceLogs?: (
+    deviceId: string,
+    options?: { maxBytes?: number; timeoutMs?: number }
+  ) => Promise<FeedbackRemoteDeviceLogResult>
+}
+
+const registeredRemoteRuntimeProviders: FeedbackRemoteRuntimeProvider[] = []
+
+export function registerFeedbackRemoteRuntimeProvider(
+  provider: FeedbackRemoteRuntimeProvider
+): void {
+  const existing = registeredRemoteRuntimeProviders.lastIndexOf(provider)
+  if (existing >= 0) registeredRemoteRuntimeProviders.splice(existing, 1)
+  registeredRemoteRuntimeProviders.push(provider)
+}
+
+export function unregisterFeedbackRemoteRuntimeProvider(
+  provider: FeedbackRemoteRuntimeProvider
+): void {
+  const index = registeredRemoteRuntimeProviders.lastIndexOf(provider)
+  if (index >= 0) registeredRemoteRuntimeProviders.splice(index, 1)
+}
+
+export function captureFeedbackRemoteRuntimeProvider(): FeedbackRemoteRuntimeProvider | null {
+  for (let index = registeredRemoteRuntimeProviders.length - 1; index >= 0; index -= 1) {
+    const provider = registeredRemoteRuntimeProviders[index]
+    if (!provider.isActive || provider.isActive()) return provider
+  }
+  return null
 }
 
 type PaneDiagnosticsProvider = () => ActivePaneDiagnostics
@@ -18,13 +75,20 @@ const EMPTY_DIAGNOSTICS: ActivePaneDiagnostics = {
   getTaskContext: () => Promise.resolve({}),
 }
 
+/** Select the active device without attaching task or conversation content. */
+export function useActiveDeviceDiagnostics(active: boolean, deviceId: string): void {
+  const request = useMemo(() => ({ ...EMPTY_DIAGNOSTICS, deviceId }), [deviceId])
+  useActivePaneDiagnostics(active && Boolean(deviceId), request)
+}
+
 interface PaneDiagnosticsRegistration {
   provider: PaneDiagnosticsProvider
 }
 
-let registeredContext: PaneDiagnosticsRegistration | null = null
+const registeredContexts: PaneDiagnosticsRegistration[] = []
 export function captureActivePaneDiagnostics(): ActivePaneDiagnostics {
-  return registeredContext?.provider() ?? EMPTY_DIAGNOSTICS
+  const top = registeredContexts[registeredContexts.length - 1]
+  return top?.provider() ?? EMPTY_DIAGNOSTICS
 }
 
 /**
@@ -33,9 +97,10 @@ export function captureActivePaneDiagnostics(): ActivePaneDiagnostics {
  */
 function registerPaneDiagnostics(provider: PaneDiagnosticsProvider): () => void {
   const registration: PaneDiagnosticsRegistration = { provider }
-  registeredContext = registration
+  registeredContexts.push(registration)
   return () => {
-    if (registeredContext === registration) registeredContext = null
+    const index = registeredContexts.lastIndexOf(registration)
+    if (index >= 0) registeredContexts.splice(index, 1)
   }
 }
 
@@ -47,8 +112,9 @@ export function useActivePaneDiagnostics(active: boolean, request: ActivePaneDia
   const requestRef = useRef(request)
 
   useLayoutEffect(() => {
+    if (!active) return
     requestRef.current = request
-  }, [request])
+  }, [active, request])
 
   useLayoutEffect(() => {
     if (!active) return

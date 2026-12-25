@@ -1,8 +1,7 @@
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { build } from 'vite'
-import { watchDevelopmentBuild } from './lib/development-build-watch.mjs'
+import { buildDevelopmentApp, watchDevelopmentBuild } from './lib/development-build-watch.mjs'
 import { normalizeFileViewerAssetManifest } from './lib/harness-runtime-metadata.mjs'
 
 const weworkRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -14,9 +13,6 @@ if (!readyFile) throw new Error('WEWORK_APP_WATCH_READY_FILE is required')
 
 await rm(readyFile, { force: true })
 await rm(appWebRoot, { recursive: true, force: true })
-
-process.env.VITE_APP_BASE_PATH = '/wework/app/'
-process.chdir(weworkRoot)
 
 let completedBuilds = 0
 const watcher = await watchDevelopmentBuild({
@@ -33,17 +29,7 @@ const watcher = await watchDevelopmentBuild({
   ].map(file => path.join(weworkRoot, file)),
   ignored: [appWebRoot],
   build: async () => {
-    // A fresh Vite instance owns each generation's CSS and emitted asset references.
-    await build({
-      root: weworkRoot,
-      configFile: path.join(weworkRoot, 'vite.config.ts'),
-      logLevel: 'warn',
-      build: {
-        outDir: appWebRoot,
-        // Existing renderers may still request the previous generation's hashed assets.
-        emptyOutDir: false,
-      },
-    })
+    await buildDevelopmentApp(weworkRoot, appWebRoot)
     await normalizeBuildMetadata(appWebRoot)
     completedBuilds += 1
     await writeFile(buildIdFile, `${Date.now()}-${completedBuilds}\n`)

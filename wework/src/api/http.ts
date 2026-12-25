@@ -5,6 +5,7 @@ import {
 import { removeToken } from './auth'
 import { redirectToLogin } from '@/features/auth/redirect'
 import { createRequestId } from '@/lib/request-id'
+import { recordNetworkDiagnostic } from '@/lib/feedbackDiagnostics'
 
 const SLOW_HTTP_REQUEST_MS = 5000
 
@@ -239,6 +240,16 @@ export function createHttpClient(options: HttpClientOptions): HttpClient & {
           error: errorDetails(error),
         })
       )
+      if (!signal?.aborted) {
+        recordNetworkDiagnostic({
+          kind: 'http_network_error',
+          method,
+          path: diagnosticPath,
+          requestId,
+          elapsedMs: nowMs() - startedAt,
+          message: error instanceof Error ? error.message : String(error),
+        })
+      }
       throw error
     }
     window.clearTimeout(slowTimer)
@@ -262,6 +273,15 @@ export function createHttpClient(options: HttpClientOptions): HttpClient & {
           serverTiming: response.headers?.get?.('Server-Timing') || null,
         })
       )
+      recordNetworkDiagnostic({
+        kind: 'http_slow',
+        method,
+        path: diagnosticPath,
+        requestId,
+        backendRequestId,
+        status: response.status,
+        elapsedMs,
+      })
     }
 
     return { response, logContext, backendRequestId }
@@ -283,6 +303,18 @@ export function createHttpClient(options: HttpClientOptions): HttpClient & {
         error: errorDetails(error),
       })
     )
+    if (!expected) {
+      recordNetworkDiagnostic({
+        kind: 'http_error',
+        method: diagnostics.logContext.method,
+        path: diagnostics.logContext.endpoint,
+        requestId: diagnostics.logContext.requestId,
+        backendRequestId: diagnostics.backendRequestId,
+        status: response.status,
+        errorCode: error.errorCode ?? null,
+        elapsedMs: nowMs() - diagnostics.logContext.startedAt,
+      })
+    }
     return error
   }
 

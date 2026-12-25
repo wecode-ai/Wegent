@@ -35,7 +35,7 @@ export function StandInRouteFailure({
   actions?: ReactNode
   inline?: boolean
 }) {
-  const { t } = useTranslation('collaborationExp')
+  const { t } = useTranslation('common')
   return (
     <section
       className={

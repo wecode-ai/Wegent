@@ -20,6 +20,7 @@ pub(super) struct Author {
     pub id: String,
     pub name: String,
     pub activity: Option<Message>,
+    pub has_public_output: bool,
 }
 
 impl Author {
@@ -158,7 +159,7 @@ async fn speaker(
     dispatch: &CommentExecution,
     who: &Identity,
     scope: &str,
-) -> Result<(String, Option<Message>), WriteError> {
+) -> Result<(String, Option<Message>, bool), WriteError> {
     let row = &dispatch.execution;
     let manager = dispatch.origin()["manager_agent_id"]
         .as_str()
@@ -192,7 +193,7 @@ async fn speaker(
                 None | Some("" | "manager_execution")
             )
         {
-            return Ok((manager.into(), Some(activity)));
+            return Ok((manager.into(), Some(activity), false));
         }
         if m["dispatch_role"] == "member"
             && m["activity_type"] != "member_execution"
@@ -233,14 +234,18 @@ async fn speaker(
                     FastApiError::forbidden("Member execution authority is revoked").into(),
                 );
             }
-            return Ok((activity.agent.clone(), Some(activity)));
+            return Ok((
+                activity.agent.clone(),
+                Some(activity),
+                member.origin()["public_output_execution_id"] == member.execution.id,
+            ));
         }
         if m["dispatch_id"] != who.dispatch_id {
             continue;
         }
         if m["activity_type"] == "member_execution" {
             check_assignment(tx, dispatch, &activity, scope, who).await?;
-            return Ok((activity.agent.clone(), Some(activity)));
+            return Ok((activity.agent.clone(), Some(activity), false));
         }
         if m["activity_type"] == "manager_execution" && activity.agent == manager {
             let filter = format!(
@@ -255,11 +260,11 @@ async fn speaker(
                 &who.dispatch_id,
                 rounds.iter().map(Message::meta),
             )?;
-            return Ok((activity.agent.clone(), Some(activity)));
+            return Ok((activity.agent.clone(), Some(activity), false));
         }
     }
     if initial == who.task_id {
-        return Ok((manager.into(), None));
+        return Ok((manager.into(), None, false));
     }
     Err(too_early("Collaboration session activity is not recorded").into())
 }
@@ -283,7 +288,7 @@ pub(super) async fn resolve(
         #[mysql(rename = "loop_items_cloud_project_id")]
         project: String,
     }
-    let (id, activity) = speaker(state, tx, runs, dispatch, who, scope).await?;
+    let (id, activity, has_public_output) = speaker(state, tx, runs, dispatch, who, scope).await?;
     let agent: Option<Agent> = tx
         .fetch_optional(
             format!(
@@ -298,6 +303,7 @@ pub(super) async fn resolve(
         .filter(|a| a.status == "active" && a.project == dispatch.execution.cloud_project_id)
         .ok_or_else(|| conflict("Collaboration Agent is unavailable"))?;
     Ok(Author {
+        has_public_output,
         id,
         name: agent
             .title

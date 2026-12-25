@@ -199,7 +199,7 @@ Select **Report a problem** in the upper-right corner of any Wework desktop page
 
 Optional information behaves as follows:
 
-- **Diagnostics** (on by default): Wework and local runtime logs, plus Wework version and system information. No conversation content and low privacy risk; turn it off when it is not needed.
+- **Diagnostics** (on by default): Tail-bounded Wework, local executor, and subprocess logs, local diagnostic files, recent failed/slow request and frontend runtime error diagnostics, plus Wework version and system information. When cloud or remote devices are connected, you can also include tail logs from a selected remote device inside the Diagnostics section (auto-preselected from the active task or view when applicable; unreachable devices record a warning without blocking export). Does not include verbatim conversation history and automatically redacts common credentials, tokens, emails, and the current user's home directory, though subprocess or remote logs may still contain command or environment details; review the preview before sharing or turn it off when not needed.
 - **Task context** (off by default): Verbatim conversation history and a full window screenshot. May include business discussions, code, or anything visible on screen; review before including.
 - **User attachments**: Only files you pasted or selected yourself; they may contain private information.
 
@@ -210,6 +210,12 @@ When you select **Report manually**, Wework checks the configured feedback endpo
 Expand the entries and check the destination before selecting **Submit feedback**. The desktop app submits anonymously. It never uploads the bundle automatically. Text-only projects receive only the problem description. Wework redacts common credentials and the home directory in logs. Review free text such as conversation history before sharing.
 
 If the result is uncertain, keep the dialog open and select **Check submission**. This reads the receipt without resubmitting. The receipt credential lasts only for the current app session. If an issue was created but its attachment failed, select **Retry attachment** to send the original bundle to the same issue. If the bundle is too large, export a local copy.
+
+### Let AI report a problem during a task
+
+Once the desktop app confirms that feedback is available, the AI can show a card explaining your goal, the missing capability or problem, and why reporting it helps. In Codex conversations, **Submit feedback** is preselected. Send your choice to prepare the report, or choose **Skip**. For example, you can request a missing bulk export tool even when a workaround exists. Skipping or ignoring the offer sends nothing and does not interrupt other work.
+
+If you agree, the AI summarizes your goal, the obstacle and the desired outcome for the same project used by manual feedback. Check the title, text, destination and attachment in **Review feedback**. Only the final **Submit feedback** button sends the report. If the dialog lists a diagnostic bundle, submitting also uploads redacted runtime logs and system information. You can cancel. The AI returns the issue ID after submission or keeps a draft if the channel is unavailable, without posting elsewhere.
 
 <a id="ai-troubleshooting"></a>
 

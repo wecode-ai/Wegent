@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { createCloudConfigModelService } from '../modules/cloud-config-model-service.mjs'
-import { verifyInterruptedTaskRecovery } from '../modules/interrupted-task-recovery.mjs'
+import {
+  openRecoveryTask,
+  verifyInterruptedTaskRecovery,
+} from '../modules/interrupted-task-recovery.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { createSingleRootLocalProject, DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
 
@@ -21,7 +24,11 @@ export function createDesktopScenario({ workspacePath }) {
       restartDesktopApp = restart
     },
     async verify(control) {
-      await createSingleRootLocalProject(control, workspacePath, 'interrupted-task-recovery')
+      const projectId = await createSingleRootLocalProject(
+        control,
+        workspacePath,
+        'interrupted-task-recovery'
+      )
       const rpc = (method, params) =>
         requestExecutor(control, method, params, DEFAULT_STEP_TIMEOUT_MS)
       const receipt = async taskId =>
@@ -76,8 +83,7 @@ export function createDesktopScenario({ workspacePath }) {
         start,
         cancel: ({ taskId }) => rpc('runtime.tasks.cancel', { taskId }),
         restart: shutdown => restartDesktopApp({ forceStop: shutdown === 'forced' }),
-        reopen: ({ taskId }) =>
-          control.command('click', `[data-testid="runtime-local-task-row-${taskId}"]`),
+        reopen: ({ taskId }) => openRecoveryTask(control, projectId, taskId),
         load: async ({ taskId }) => (await rpc('runtime.tasks.get', { taskId })).task,
         readTranscript: address => rpc('runtime.tasks.transcript', { address, refresh: true }),
       })

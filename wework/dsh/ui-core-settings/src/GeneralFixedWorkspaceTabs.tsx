@@ -1,12 +1,5 @@
-import { useDshSlotEntries } from '@/features/dsh-runtime/useDshSlotEntries'
-import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import type { HarnessAppInstallation } from '@/api/local/harnessApps'
 import type { FixedWorkspaceTabPreference } from '@/desktop/appPreferences'
-import {
-  COLLABORATION_EXP_PATH,
-  COLLABORATION_EXP_TAB_ID,
-  isCollaborationExpPath,
-} from '../../ui-collaboration-exp/routing'
 import { INTERACTIONS_PATH } from '@/features/notifications/RuntimeInteractionsContext'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
@@ -23,7 +16,6 @@ import { SettingsRow } from '@/components/settings/settings-ui'
 interface GeneralFixedWorkspaceTabsProps {
   fixedWorkspaceTabs: FixedWorkspaceTabPreference[]
   startupWorkspaceTabId: string
-  collaborationExperienceEnabled: boolean
   experimentalFeaturesEnabled: boolean
   installedSmartApps: HarnessAppInstallation[]
   disabled: boolean
@@ -47,7 +39,6 @@ function moveFixedTab(
 export function GeneralFixedWorkspaceTabs({
   fixedWorkspaceTabs,
   startupWorkspaceTabId,
-  collaborationExperienceEnabled: preferenceEnabled,
   experimentalFeaturesEnabled,
   installedSmartApps,
   disabled,
@@ -58,12 +49,6 @@ export function GeneralFixedWorkspaceTabs({
     kind === 'agent'
       ? t('workbench.workspace_tab_agent', 'Wegent')
       : (title ?? t(`workbench.general_settings_default_workspace_tab_${kind}`))
-  const routes = useDshSlotEntries(WEWORK_DSH_SLOTS.route)
-  const collaborationExperienceEnabled =
-    preferenceEnabled && routes.some(route => route.path === COLLABORATION_EXP_PATH)
-  const visibleFixedWorkspaceTabs = fixedWorkspaceTabs.filter(
-    tab => collaborationExperienceEnabled || !isCollaborationExpPath(tab.contentRoute ?? '')
-  )
 
   return (
     <SettingsRow
@@ -76,7 +61,7 @@ export function GeneralFixedWorkspaceTabs({
       labelClassName="font-normal"
       children={
         <div className="w-full space-y-2 md:w-[360px]" data-testid="general-fixed-tabs">
-          {visibleFixedWorkspaceTabs.map((tab, index) => {
+          {fixedWorkspaceTabs.map((tab, index) => {
             const label =
               tab.kind === 'smart_app'
                 ? (tab.title ?? t('workbench.smart_apps_title', '智能工作台'))
@@ -84,9 +69,7 @@ export function GeneralFixedWorkspaceTabs({
                   ? (tab.title ??
                     (tab.contentRoute === INTERACTIONS_PATH
                       ? t('interactions.title', '待你处理')
-                      : isCollaborationExpPath(tab.contentRoute ?? '')
-                        ? t('workbench.workspace_tab_collaboration_exp', '协作 exp')
-                        : t('workbench.workspace_tab_auxiliary', '工作区')))
+                      : t('workbench.workspace_tab_auxiliary', '工作区')))
                   : builtInLabel(tab.kind, tab.title)
             return (
               <div
@@ -125,7 +108,7 @@ export function GeneralFixedWorkspaceTabs({
                         fixedWorkspaceTabs,
                         fixedWorkspaceTabs.findIndex(item => item.id === tab.id),
                         fixedWorkspaceTabs.findIndex(
-                          item => item.id === visibleFixedWorkspaceTabs[index - 1]?.id
+                          item => item.id === fixedWorkspaceTabs[index - 1]?.id
                         )
                       )
                     )
@@ -139,14 +122,14 @@ export function GeneralFixedWorkspaceTabs({
                   variant="unstyled"
                   type="button"
                   data-testid={`general-fixed-tab-down-${tab.id}`}
-                  disabled={disabled || index === visibleFixedWorkspaceTabs.length - 1}
+                  disabled={disabled || index === fixedWorkspaceTabs.length - 1}
                   onClick={() => {
                     void onSave(
                       moveFixedTab(
                         fixedWorkspaceTabs,
                         fixedWorkspaceTabs.findIndex(item => item.id === tab.id),
                         fixedWorkspaceTabs.findIndex(
-                          item => item.id === visibleFixedWorkspaceTabs[index + 1]?.id
+                          item => item.id === fixedWorkspaceTabs[index + 1]?.id
                         )
                       )
                     )
@@ -160,7 +143,7 @@ export function GeneralFixedWorkspaceTabs({
                   variant="unstyled"
                   type="button"
                   data-testid={`general-fixed-tab-remove-${tab.id}`}
-                  disabled={disabled || visibleFixedWorkspaceTabs.length === 1}
+                  disabled={disabled || fixedWorkspaceTabs.length === 1}
                   onClick={() => void onSave(fixedWorkspaceTabs.filter(item => item.id !== tab.id))}
                   className="flex h-11 w-11 items-center justify-center rounded hover:bg-muted disabled:opacity-30 md:h-6 md:w-6"
                   aria-label={t('workbench.remove', '移除')}
@@ -181,20 +164,14 @@ export function GeneralFixedWorkspaceTabs({
               const smartApp = installedSmartApps.find(app => `smart_app:${app.id}` === value)
               const nextTab: FixedWorkspaceTabPreference | null = builtIn
                 ? { id: `fixed-${builtIn}`, kind: builtIn }
-                : value === COLLABORATION_EXP_TAB_ID && collaborationExperienceEnabled
+                : smartApp
                   ? {
-                      id: COLLABORATION_EXP_TAB_ID,
-                      kind: 'auxiliary',
-                      contentRoute: COLLABORATION_EXP_PATH,
+                      id: `fixed-smart-app-${smartApp.id}`,
+                      kind: 'smart_app',
+                      installationId: smartApp.id,
+                      title: smartApp.manifest.displayName,
                     }
-                  : smartApp
-                    ? {
-                        id: `fixed-smart-app-${smartApp.id}`,
-                        kind: 'smart_app',
-                        installationId: smartApp.id,
-                        title: smartApp.manifest.displayName,
-                      }
-                    : null
+                  : null
               if (nextTab) {
                 void onSave([...fixedWorkspaceTabs, nextTab])
               }
@@ -216,12 +193,6 @@ export function GeneralFixedWorkspaceTabs({
                   {builtInLabel(kind)}
                 </SelectItem>
               ))}
-              {collaborationExperienceEnabled &&
-              !fixedWorkspaceTabs.some(tab => isCollaborationExpPath(tab.contentRoute ?? '')) ? (
-                <SelectItem value={String(COLLABORATION_EXP_TAB_ID)}>
-                  {t('workbench.workspace_tab_collaboration_exp', '协作 exp')}
-                </SelectItem>
-              ) : null}
               {(experimentalFeaturesEnabled ? installedSmartApps : [])
                 .filter(
                   app =>

@@ -89,17 +89,41 @@ struct DesiredInstalledKind {
 /// POST /api/plugins/installed/sync-device: push the account's desired plugins
 /// to one device (source `sync_installed_plugins_to_device`).
 #[brz_http_server::post("/api/plugins/installed/sync-device")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Breeze binds each optional query parameter separately"
+)]
 async fn sync_installed_plugins_to_device(
     #[inject(state)] state: &PluginState,
     #[auth] actor: auth::SyncDeviceUser,
     #[header("x-request-id")] request_id: Option<&str>,
     device_id: Option<String>,
     reconcile: Option<String>,
+    trigger: Option<String>,
+    applied_revision: Option<String>,
+    healthy: Option<String>,
 ) -> Result<Value, FastApiError> {
     let flag = auth::reconcile_flag(reconcile.as_deref());
     let device_id = sync_query(device_id.as_deref(), flag);
     match flag {
-        Ok(true) => reconcile_device_plugins(state, &actor, device_id, request_id).await,
+        Ok(true) => {
+            let started = Instant::now();
+            let report = super::plugin_sync_protocol::periodic::Report::for_trigger(
+                trigger.as_deref(),
+                applied_revision,
+                healthy,
+            );
+            let result =
+                reconcile_device_plugins(state, &actor, device_id, request_id, report.as_ref())
+                    .await;
+            tracing::info!(
+                periodic = report.is_some(),
+                success = result.is_ok(),
+                http_elapsed_ms = started.elapsed().as_millis() as u64,
+                "plugin_reconcile_http"
+            );
+            result
+        }
         Ok(false) => {
             let user_id = request_session_user(state, &actor.user_name).await?;
             sync_device(state, user_id, device_id?).await
@@ -579,6 +603,7 @@ pub(super) async fn sync_routed_payload(
         socket_id,
         Some((socket_id, call.id())),
     );
+    tracing::info!(retry = false, "plugin_sync_rpc_publish");
     if let Err(error) = redis
         .publish(crate::socketio_emit::SOCKETIO_CHANNEL, message)
         .await
@@ -594,8 +619,14 @@ pub(super) async fn sync_routed_payload(
     // `call_capability_sync`: the acknowledgement is awaited while a 1-second
     // route check watches for a reconnect, and a confirmed reconnect
     // re-dispatches the same payload under the total deadline.
+    let ack_started = Instant::now();
     let outcome =
         await_acknowledgement(state, user_id, &route, call, timeout, &dispatch, versioned).await;
+    tracing::info!(
+        ack_elapsed_ms = ack_started.elapsed().as_millis() as u64,
+        received = outcome.is_ok(),
+        "plugin_sync_rpc_ack"
+    );
     match outcome {
         Ok(args) => {
             let ack = ack_argument(&args);
@@ -740,7 +771,7 @@ use sync_device_ack::{MAX_ROUTE_CHANGES, ROUTE_CHECK_INTERVAL, route_changed};
 use sync_device_ack::{await_acknowledgement, error_text, snapshot_failure};
 #[cfg(test)]
 pub(super) use sync_device_reconcile::load_plugins_payload;
-use sync_device_reconcile::reconcile_device_plugins;
+pub(super) use sync_device_reconcile::reconcile_device_plugins;
 #[cfg(test)]
 use sync_device_reconcile::reconciliation_failure_detail;
 

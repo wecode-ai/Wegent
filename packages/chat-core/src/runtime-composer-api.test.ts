@@ -204,6 +204,25 @@ describe('addressed composer catalogs', () => {
     await expect(api.readCatalog({ ...address, taskId: '' })).rejects.toThrow('required')
     expect(request).toHaveBeenCalledTimes(3)
   })
+  it('reads and validates registered plugin images on the target device', async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ mimeType: 'image/svg+xml', bytesBase64: 'PHN2Zy8+' })
+      .mockResolvedValueOnce({ mimeType: 'image/png' })
+    const api = createRuntimeComposerApi({ request }, async () => [])
+    await expect(api.readPluginImage('device-b', '/plugins/pdf/icon.svg')).resolves.toEqual({
+      mimeType: 'image/svg+xml',
+      bytesBase64: 'PHN2Zy8+',
+    })
+    expect(request).toHaveBeenCalledWith(
+      'runtime.composer.plugin_image.read',
+      { path: '/plugins/pdf/icon.svg' },
+      'device-b'
+    )
+    await expect(api.readPluginImage('device-b', '/plugins/pdf/bad.png')).rejects.toThrow()
+    await expect(api.readPluginImage('', '/plugins/pdf/icon.svg')).rejects.toThrow('required')
+    await expect(api.readPluginImage('device-b', '')).rejects.toThrow('required')
+  })
   it('keeps the device command decoder used by other device tools', () => {
     const alpha = { name: 'Alpha', path: '/alpha', source_priority: 1, mtime: 2 }
     expect(

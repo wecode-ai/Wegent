@@ -31,6 +31,8 @@ pub(crate) const TASK_METHODS: &[&str] = &[
     "runtime.tasks.cancel",
     "runtime.text.predict_reply",
     "runtime.text.cancel",
+    "runtime.composer.catalog.read",
+    "runtime.composer.plugin_image.read",
     "runtime.tasks.sequence.get",
     "runtime.tasks.sequence.append",
     "runtime.tasks.sequence.change",
@@ -361,6 +363,9 @@ mod tests {
         assert!(existing_reader
             .authorize("runtime.tasks.send", None)
             .is_ok());
+        assert!(existing_reader
+            .authorize("runtime.diagnostics.tail_logs", None)
+            .is_err());
         assert!(!b.enabled());
         assert!(RemoteTaskAccess::new(a.path.clone()).enabled());
         a.update(json!({"enabled": false})).unwrap();
@@ -416,6 +421,8 @@ mod tests {
             "runtime.tasks.goal.clear",
             "runtime.text.predict_reply",
             "runtime.text.cancel",
+            "runtime.composer.catalog.read",
+            "runtime.composer.plugin_image.read",
             "runtime.worktrees.capabilities",
             "runtime.worktrees.preflight",
             "runtime.projects.upsert_local",

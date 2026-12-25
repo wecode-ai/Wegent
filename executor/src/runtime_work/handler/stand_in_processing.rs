@@ -189,20 +189,32 @@ impl RuntimeWorkRpcHandler {
             .recent_stand_in_actions(user, 30)
             .map_err(settings_error)?;
         if state["error"].is_null() {
-            if let Some(action) = actions
-                .iter()
-                .find(|action| action["kind"] == "assess")
-                .filter(|action| {
-                    action["status"] == "failed"
-                        && action["error"]["code"] == "coordination_stopped"
-                })
-            {
-                state["error"] = action["error"].clone();
-            } else if let Some(link) = self
-                .local_task_link(&task_id(user))
-                .filter(|link| link.status == "failed")
-            {
-                state["error"] = json!({"code":"coordinator_failed","message":link.runtime_handle["lastError"].as_str().unwrap_or("The background coordinator failed. Review the handling history and try again.")});
+            let primary_enabled = match store.personal_stand_in(user, &self.device_id) {
+                Ok(settings) => settings["primary"]["enabled"] != false,
+                Err(error) => {
+                    log_executor_event(
+                        "Stand-in processing status skipped settings check",
+                        &[("user_id", user.to_string()), ("error", error.to_string())],
+                    );
+                    true
+                }
+            };
+            if primary_enabled {
+                if let Some(action) = actions
+                    .iter()
+                    .find(|action| action["kind"] == "assess")
+                    .filter(|action| {
+                        action["status"] == "failed"
+                            && action["error"]["code"] == "coordination_stopped"
+                    })
+                {
+                    state["error"] = action["error"].clone();
+                } else if let Some(link) = self
+                    .local_task_link(&task_id(user))
+                    .filter(|link| link.status == "failed")
+                {
+                    state["error"] = json!({"code":"coordinator_failed","message":link.runtime_handle["lastError"].as_str().unwrap_or("The background coordinator failed. Review the handling history and try again.")});
+                }
             }
         }
         state["actions"] = json!(actions.into_iter().map(|action| json!({"id":action["id"],"kind":action["kind"],"status":action["status"],"error":action["error"],"result":action["result"],"createdAt":action["createdAt"]})).collect::<Vec<_>>());

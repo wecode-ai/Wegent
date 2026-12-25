@@ -329,7 +329,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authent
             turn_handler.store.upsert_task(link);
             let shell = turn_handler
                 .prepare_acp_shell(
-                    crate::runtime_work::handler::SpawnTurnRequest::new(
+                    &mut crate::runtime_work::handler::SpawnTurnRequest::new(
                         "antigravity-turn".into(),
                         "acp".into(),
                         crate::protocol::ExecutionRequest {

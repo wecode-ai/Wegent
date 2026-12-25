@@ -653,6 +653,19 @@ async fn remote_issue_admission_rechecks_policy_after_reading_account_permission
     let proof = handler.verify_remote_role_task(&request).await.unwrap();
     assert_eq!(proof["verified"], true);
     assert_eq!(proof["roleGrantAuthorized"], true);
+    // A continuation cannot be used as proof for a new dispatch or a permission lookup.
+    let mut continuation = request.clone();
+    continuation["ownerContinuation"] = json!(true);
+    let proof = handler
+        .verify_remote_role_task(&continuation)
+        .await
+        .unwrap();
+    assert_eq!(proof, json!({"ownerContinuationVerified":true}));
+    continuation["resolveTaskPermissions"] = json!(true);
+    assert!(handler
+        .verify_remote_role_task(&continuation)
+        .await
+        .is_err());
     request
         .as_object_mut()
         .unwrap()

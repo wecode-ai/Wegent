@@ -53,7 +53,6 @@
     "collaboration-board-sorting": 288,
     "collaboration-deliveries": 57,
     "collaboration-delivery-editing": 89,
-    "collaboration-exp": 258,
     "collaboration-first-use": 31,
     "collaboration-group-onboarding": 40,
     "collaboration-home-assistant": 110,
@@ -288,7 +287,6 @@
       "project-create-people": "https://github.com/wecode-ai/Wegent/actions/runs/44151185498/job/134288234075",
       "collaboration-space-project-tree": "https://github.com/wecode-ai/Wegent/actions/runs/44151185498/job/134288234075",
       "collaboration-personal-issues": "https://github.com/wecode-ai/Wegent/actions/runs/44151185498/job/134288234075",
-      "collaboration-exp": "https://github.com/wecode-ai/Wegent/actions/runs/44151185498/job/134288234075",
       "collaboration-home-assistant": "https://github.com/wecode-ai/Wegent/actions/runs/44151185498/job/134288234075"
     }
   }

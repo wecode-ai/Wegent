@@ -1,5 +1,11 @@
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
-import { clearEmbeddedBrowserData } from '@/lib/embedded-browser'
+import type { BrowserDataRange, BrowserHistoryActor } from '@/features/browser-tabs/browserProfile'
+import { navigateTo } from '@/lib/navigation'
+import {
+  requestEmbeddedBrowserOpen,
+  clearEmbeddedBrowserData,
+  type EmbeddedBrowserDataKind,
+} from '@/lib/embedded-browser'
 import {
   embeddedBrowserHistoryNextCursor,
   removeEmbeddedBrowserHistoryEntries,
@@ -8,7 +14,24 @@ import {
   type EmbeddedBrowserHistoryEntry,
 } from '@/lib/embedded-browser-history'
 
+const OPEN_REQUEST_RETRY_DELAY_MS = 100
+const OPEN_REQUEST_RETRY_LIMIT = 50
+
+export function openEntryInBrowser(url: string) {
+  navigateTo('/')
+  let attempts = 0
+  const tryOpen = () => {
+    attempts += 1
+    if (requestEmbeddedBrowserOpen(url)) return
+    if (attempts < OPEN_REQUEST_RETRY_LIMIT) {
+      window.setTimeout(tryOpen, OPEN_REQUEST_RETRY_DELAY_MS)
+    }
+  }
+  window.setTimeout(tryOpen, OPEN_REQUEST_RETRY_DELAY_MS)
+}
+
 interface HistoryState {
+  actor: BrowserHistoryActor | 'all'
   searchInput: string
   query: string
   entries: EmbeddedBrowserHistoryEntry[]
@@ -27,6 +50,7 @@ interface HistoryState {
 export function createBrowserHistoryResource() {
   const listeners = new Set<() => void>()
   let state: HistoryState = {
+    actor: 'all',
     searchInput: '',
     query: '',
     entries: [],
@@ -47,14 +71,16 @@ export function createBrowserHistoryResource() {
     state = { ...state, ...patch }
     listeners.forEach(listener => listener())
   }
-  const createQuery = (text: string) =>
+  const createQuery = (text: string, actor = state.actor) =>
     createAsyncResource(
-      `browser-history/${text}`,
+      `browser-history/${actor}/${text}`,
       async signal => {
         // Allow a detached subscription to cancel before dispatching native I/O.
         await Promise.resolve()
         signal.throwIfAborted()
-        return searchEmbeddedBrowserHistory(text)
+        return actor === 'all'
+          ? searchEmbeddedBrowserHistory(text)
+          : searchEmbeddedBrowserHistory(text, { actor })
       },
       {
         failure(error) {
@@ -78,10 +104,10 @@ export function createBrowserHistoryResource() {
       })
     } else if (snapshot.status === 'error') publish({ loading: false, loadError: true })
   }
-  const commitSearch = () => {
+  const commitSearch = (force = false) => {
     clearTimeout(timer)
     timer = undefined
-    if (state.searchInput === state.query || !listeners.size) return
+    if ((!force && state.searchInput === state.query) || !listeners.size) return
     stopRead?.()
     generation += 1
     query = createQuery(state.searchInput)
@@ -99,24 +125,36 @@ export function createBrowserHistoryResource() {
   const scheduleSearch = () => {
     clearTimeout(timer)
     timer = undefined
-    if (listeners.size && state.searchInput !== state.query) timer = setTimeout(commitSearch, 200)
+    if (listeners.size && state.searchInput !== state.query)
+      timer = setTimeout(() => commitSearch(), 200)
   }
   const reload = () => {
     if (!listeners.size) return
     if (state.searchInput !== state.query) commitSearch()
     else void query.reload()
   }
-  const mutate = async (kind: 'remove' | 'clear', ids: string[] = []) => {
+  const mutate = async (
+    kind: 'remove' | 'clear',
+    ids: string[] = [],
+    kinds?: EmbeddedBrowserDataKind[],
+    range?: BrowserDataRange
+  ) => {
     if (!listeners.size || state.removing || state.clearing || (kind === 'remove' && !ids.length))
       return false
     publish({ removing: kind === 'remove', clearing: kind === 'clear', actionFailed: false })
     try {
       if (kind === 'remove') await removeEmbeddedBrowserHistoryEntries(ids)
+      else if (kinds) await clearEmbeddedBrowserData(kinds, range)
       else await clearEmbeddedBrowserData()
       if (!listeners.size) return false
       const removed = new Set(ids)
       publish({
-        entries: kind === 'clear' ? [] : state.entries.filter(entry => !removed.has(entry.id)),
+        entries:
+          kind === 'clear'
+            ? kinds && (!kinds.includes('history') || range !== 'all')
+              ? state.entries
+              : []
+            : state.entries.filter(entry => !removed.has(entry.id)),
         cursor: null,
       })
       reload()
@@ -149,6 +187,11 @@ export function createBrowserHistoryResource() {
         }
       }
     },
+    changeActor(actor: HistoryState['actor']) {
+      if (actor === state.actor) return
+      publish({ actor })
+      commitSearch(true)
+    },
     changeSearch(value: string) {
       if (!listeners.size) return
       publish({ searchInput: value })
@@ -163,7 +206,10 @@ export function createBrowserHistoryResource() {
         cursor = state.cursor
       publish({ loadingMore: true, paginationError: false })
       try {
-        const page = await searchEmbeddedBrowserHistory(text, cursor)
+        const page = await searchEmbeddedBrowserHistory(
+          text,
+          state.actor === 'all' ? cursor : { ...cursor, actor: state.actor }
+        )
         if (!listeners.size || current !== generation) return
         const entries = [...state.entries, ...page]
         publish({ entries, cursor: embeddedBrowserHistoryNextCursor(entries, page.length) })
@@ -177,7 +223,8 @@ export function createBrowserHistoryResource() {
       }
     },
     remove: (ids: string[]) => mutate('remove', [...new Set(ids)]),
-    clear: () => mutate('clear'),
+    clear: (kinds?: EmbeddedBrowserDataKind[], range?: BrowserDataRange) =>
+      mutate('clear', [], kinds, range),
     clearNotice() {
       if (listeners.size) publish({ actionFailed: false })
     },
