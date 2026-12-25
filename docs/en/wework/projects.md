@@ -217,6 +217,14 @@ To delete an imported personal template, open **Collaboration → Projects → T
 
 ## New Issue content and assignee
 
+### Track separate assignments
+
+To collect several reports, ask your assistant to create a private independent issue and a separate child for each confirmed recipient. Each person receives their own brief. Invitations to the parent do not extend to its children. Confirm the accounts first if department ownership is unclear.
+
+When you ask for progress in the original conversation, the assistant can check current status, assignee and due date in batches using the original child IDs. Retries, revisions and further delegation do not inflate this count. Inaccessible items are reported separately. Check the current assignee and permissions before sending a reminder.
+
+Expand **Sub-issues** on the parent. When some items are complete, select **Incomplete only** to find remaining work and **Back to all** to restore the list. A count of 3/5 means three of the five visible direct children are marked complete. Open each issue to verify the latest report. This list also includes direct children added later.
+
 <a id="personal-collaboration-home"></a>
 
 ### Personal collaboration home

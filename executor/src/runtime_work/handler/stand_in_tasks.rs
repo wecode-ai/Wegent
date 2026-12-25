@@ -410,7 +410,10 @@ impl RuntimeWorkRpcHandler {
         if name == "list_devices" {
             return self.list_stand_in_devices(&identity).await;
         }
-        if matches!(name, "find_collaborators" | "collaborate") {
+        if matches!(
+            name,
+            "find_collaborators" | "collaborate" | "get_collaboration_progress"
+        ) {
             if !command_matches
                 || scoped_execution
                 || issue_origin

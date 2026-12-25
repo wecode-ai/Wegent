@@ -3,6 +3,7 @@ use super::*;
 use brz_mysql::{MysqlService, MysqlServiceOptions};
 use wegent_identity::flexible_auth::TransactionFlexibleUser;
 
+mod assignment_progress;
 mod shared_agents;
 
 fn user(id: i32) -> SessionUser {
@@ -1096,6 +1097,7 @@ async fn verify(mysql: MysqlService) {
     verify_project_group_invitations(&state).await;
     verify_shared_due_dates(&state, &mysql).await;
     verify_child_creation(&state).await;
+    assignment_progress::verify(&state).await;
     verify_assistant_reply_requires_execution_binding(&state).await;
     verify_project_collaborator_removal(&state).await;
     verify_comment_stream_commit_order(&state).await;

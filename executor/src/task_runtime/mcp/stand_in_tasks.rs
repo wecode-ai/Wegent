@@ -46,15 +46,26 @@ pub(super) fn collaboration_tools() -> Vec<Value> {
     let text = json!({"type":"string","minLength":1});
     vec![
         json!({"name":"find_collaborators","description":"Find people by exact account name (query), or enabled agents by Team resource name (agentName), optionally qualified with namespace and ownerId. Use the returned teamId to check the current instance and offered resources before delegating. Use only for a concrete collaboration. Resolve ambiguous identities before sharing. A Team definition alone is not a recipient.","inputSchema":{"type":"object","additionalProperties":false,"properties":{"query":text,"agentName":text,"teamId":person,"namespace":text,"ownerId":person},"oneOf":[{"required":["query"]},{"required":["teamId"]},{"required":["agentName"]}]},"annotations":{"readOnlyHint":true}}),
-        json!({"name":"collaborate","description":"Send authorized work or a question to a person or an enabled agent outside a project. Use the original issueId for evidence or follow-ups. To start new work supply title and a stable intentKey (same key for retries of the same business action, a new one for a new round). For separate deliverables under one accessible Issue use parentIssueId and title per recipient. Each child has its own audience. Set dueAt only for an explicit deadline on new work. Never use a name as an ID. Send only shareable content. The host maintains feedback in this conversation. The recipient alone chooses personal assistance. For project work use wework_space.","inputSchema":{"type":"object","additionalProperties":false,"required":["intentKey","message"],"properties":{
+        json!({"name":"collaborate","description":"Send authorized work to one person or enabled agent by ID outside a project. Use title for new work, issueId for follow-ups and dueAt only for explicit new deadlines. Reuse intentKey for retries, change it for a new round. To collect reports, use privateRoot=true with title, message and intentKey to create a private parent without notifying anyone. Use its issueId as parentIssueId with a title for each recipient. Each child has its own audience. Share only approved material. Recipients choose their own assistance. Feedback returns here. Use wework_space for projects.","inputSchema":{"type":"object","additionalProperties":false,"required":["intentKey","message"],"properties":{
             "intentKey":{"type":"string","minLength":1,"maxLength":128},
+            "privateRoot":{"type":"boolean","const":true},
             "title":{"type":"string","minLength":1,"maxLength":255},"issueId":text,"message":text,
             "parentIssueId":text,"dueAt":{"type":"string","format":"date"},
             "userId":person,"agent":{"type":"object","additionalProperties":false,"required":["teamId","instanceId"],"properties":{
                 "teamId":person,"instanceId":text,"device_grant_id":text,"model_grant_id":text,"device_id":text,
                 "model":{"type":"object","required":["name","type","namespace"],"properties":{"name":text,"type":text,"namespace":text,"resource_user_id":person},"additionalProperties":false}
             }}
-        },"allOf":[{"oneOf":[{"required":["userId"]},{"required":["agent"]}]},{"oneOf":[{"required":["title"]},{"required":["issueId"]}]}]},"annotations":{"readOnlyHint":false,"openWorldHint":true}}),
+        },"allOf":[
+            {"oneOf":[{"required":["userId"]},{"required":["agent"]},{"required":["privateRoot"]}]},
+            {"oneOf":[{"required":["title"]},{"required":["issueId"]}]},
+            {"not":{"anyOf":[{"required":["privateRoot","parentIssueId"]},{"required":["privateRoot","issueId"]},{"required":["issueId","parentIssueId"]},{"required":["issueId","dueAt"]}]}}
+        ]},"annotations":{"readOnlyHint":false,"openWorldHint":true}}),
+        json!({"name":"get_collaboration_progress","description":"Check the original direct child IDs at an agreed checkpoint. Do not poll. Dispatch receipts and completed status do not verify submissions. Only follow up on confirmed unfinished, unarchived items still assigned to the original recipient. Never infer progress from unavailable items.","inputSchema":{
+            "type":"object","additionalProperties":false,"required":["parentIssueId","issueIds"],"properties":{
+                "parentIssueId":{"type":"string","minLength":1,"maxLength":64},
+                "issueIds":{"type":"array","minItems":1,"maxItems":50,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":64}}
+            }
+        },"annotations":{"readOnlyHint":true,"openWorldHint":false}}),
     ]
 }
 

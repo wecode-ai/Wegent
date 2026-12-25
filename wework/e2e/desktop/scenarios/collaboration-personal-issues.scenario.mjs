@@ -59,6 +59,7 @@ export function createDesktopScenario({
     issue,
     sibling,
     homeIssue,
+    completedChild,
     homeProjectIssue,
     agent,
     group
@@ -158,6 +159,11 @@ export function createDesktopScenario({
         cloud.authToken,
         201
       )
+      completedChild = await request('/api/v1/personal-issues', 'POST', {
+        parent_id: homeIssue.id,
+        title: 'Completed sibling report',
+        status: 'completed',
+      })
       const homeDetail = await request(`/api/v1/loop-items/${homeIssue.id}`)
       assert.ok(
         Math.abs(Date.parse(homeDetail.created_at) - Date.parse(homeProjectIssue.created_at)) <
@@ -303,6 +309,21 @@ export function createDesktopScenario({
       })
       const childrenToggle = `${activeHome} [data-testid="cloud-todo-toggle-children"]`
       await openIssueSection(control, childrenToggle)
+      const progress = await request(`/api/v1/personal-issues/${homeIssue.id}/progress`, 'POST', {
+        issue_ids: [completedChild.id, child.id, child.id],
+      })
+      assert.equal(progress.requested, 2)
+      assert.equal(progress.completed, 1)
+      assert.equal(progress.unavailable, 0)
+      const doneRow = `${activeHome} [data-testid="cloud-todo-open-child-task-${completedChild.id}"]`
+      await wait(control, doneRow, { visible: true })
+      await click(control, 'issue-children-filter-incomplete')
+      await wait(control, doneRow, { visible: false })
+      await wait(control, `${activeHome} [data-testid="cloud-todo-open-child-task-${child.id}"]`, {
+        visible: true,
+      })
+      await click(control, 'issue-children-filter-incomplete')
+      await wait(control, doneRow, { visible: true })
       await click(control, `cloud-todo-open-child-task-${child.id}`)
       await wait(control, `${activeHome} [data-testid="cloud-todo-detail-content"]`, {
         text: child.title,

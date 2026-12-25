@@ -29,6 +29,7 @@ mod assistant;
 mod create;
 mod invitations;
 mod participants;
+mod progress;
 pub(crate) mod share;
 use participants::{ResourceInvitation, ResourceParticipant};
 
@@ -38,13 +39,14 @@ fn select_issue(include_attachments: bool) -> String {
     } else {
         "JSON_REMOVE(loop_items.metadata,'$.share.files')"
     };
+    let due_at = effective_due_at();
     let people = collaborator_people("loop_items.id", false);
     let direct_people = collaborator_people("loop_items.id", true);
     let invited_user = collaborator_exists("loop_items.id", "u.id");
     format!(
         "SELECT id,NULLIF(parent_id,'') AS parent_id,COALESCE(title,'') AS title,description,status,priority,created_by_user_id AS creator_id,NULLIF(assignee_user_id,0) AS assignee_id,version,
          CAST(JSON_SET({metadata},
-           '$.due_at',COALESCE(DATE_FORMAT({STORED_DUE_AT},'%Y-%m-%d'),NULLIF(JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata,'$.due_at')),'null')),
+           '$.due_at',{due_at},
            '$.participants',COALESCE({people},JSON_ARRAY()),
            '$.direct_participants',COALESCE({direct_people},JSON_ARRAY())) AS JSON) AS metadata,
          CAST(DATE_SUB(created_at, INTERVAL 8 HOUR) AS CHAR) AS created_at,CAST(DATE_SUB(updated_at, INTERVAL 8 HOUR) AS CHAR) AS updated_at,(SELECT COALESCE(JSON_OBJECTAGG(CAST(u.id AS CHAR),u.user_name),JSON_OBJECT()) FROM users u WHERE u.id=loop_items.created_by_user_id OR {invited_user}) AS people FROM loop_items"
@@ -52,6 +54,12 @@ fn select_issue(include_attachments: bool) -> String {
 }
 const STORED_DUE_AT: &str = "CASE WHEN loop_items.due_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01') THEN NULL ELSE loop_items.due_at END";
 const LIVE: &str = "resource_type='task' AND (cloud_project_id IS NULL OR cloud_project_id='') AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))";
+
+fn effective_due_at() -> String {
+    format!(
+        "COALESCE(DATE_FORMAT({STORED_DUE_AT},'%Y-%m-%d'),NULLIF(JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata,'$.due_at')),'null'))"
+    )
+}
 
 fn unset_due_at_sql(required_columns: &std::collections::HashSet<String>) -> &'static str {
     if required_columns.contains("due_at") {

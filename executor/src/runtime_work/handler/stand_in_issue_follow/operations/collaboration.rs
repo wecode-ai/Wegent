@@ -11,6 +11,8 @@ use sha2::{Digest, Sha256};
 struct Request {
     intent_key: String,
     message: String,
+    #[serde(default)]
+    private_root: bool,
     user_id: Option<i32>,
     agent: Option<Agent>,
     title: Option<String>,
@@ -36,11 +38,23 @@ impl Request {
     fn parse(args: &Value) -> Result<Self, AppIpcError> {
         let request: Self = serde_json::from_value(args.clone())
             .map_err(|_| invalid("Specify an exact recipient, goal and business intent"))?;
+        if args.get("privateRoot").is_some() {
+            if !request.private_root
+                || ["userId", "agent", "issueId", "parentIssueId"]
+                    .iter()
+                    .any(|field| args.get(*field).is_some())
+            {
+                return Err(invalid(
+                    "A private root needs a new title and no recipient or parent",
+                ));
+            }
+        } else if request.user_id.is_some() == request.agent.is_some() {
+            return Err(invalid("Choose one recipient or set privateRoot to true"));
+        }
         if request.intent_key.trim().is_empty()
             || request.intent_key.chars().count() > 128
             || request.message.trim().is_empty()
             || request.message.len() > 32000
-            || request.user_id.is_some() == request.agent.is_some()
             || request.user_id.is_some_and(|id| id <= 0)
             || request.title.is_some() == request.issue_id.is_some()
             || (request.issue_id.is_some()
@@ -63,7 +77,7 @@ impl Request {
                 .is_some_and(|s| s.trim().is_empty() || s.len() > 64)
         {
             return Err(invalid(
-                "Choose one recipient and either a new title or the existing Issue",
+                "Use a valid intent, message and either a new title or an existing Issue",
             ));
         }
         if let Some(agent) = &request.agent {
@@ -85,6 +99,8 @@ impl Request {
     }
 
     fn receipt_for(&self, owner: i64, issue: Option<&str>) -> String {
+        // Only a private root can have neither a person nor an agent. Keep
+        // the receipt tuple stable for every previously addressed request.
         let address = self.agent.as_ref().map(|a| (a.team, &a.instance));
         // A child belongs to one parent. Once created its own ID is the
         // canonical scope, including when the caller resumes without the parent.
@@ -117,6 +133,31 @@ impl Request {
         }
         body
     }
+}
+
+fn progress_request(args: &Value) -> Result<(String, Value), AppIpcError> {
+    let valid_id = |id: &str| !id.trim().is_empty() && id.len() <= 64;
+    let parent = args["parentIssueId"]
+        .as_str()
+        .filter(|id| valid_id(id))
+        .ok_or_else(|| invalid("Specify the original parent Issue ID"))?;
+    let ids = args["issueIds"]
+        .as_array()
+        .filter(|ids| (1..=50).contains(&ids.len()))
+        .ok_or_else(|| invalid("Specify 1 to 50 original child Issue IDs"))?;
+    let mut seen = BTreeSet::new();
+    if args.as_object().is_none_or(|fields| fields.len() != 2)
+        || !ids.iter().all(|id| {
+            id.as_str()
+                .is_some_and(|id| valid_id(id) && seen.insert(id))
+        })
+    {
+        return Err(invalid(
+            "Use only parentIssueId and distinct child Issue IDs",
+        ));
+    }
+    let path = issue_path(&["v1", "personal-issues", parent, "progress"])?;
+    Ok((path, json!({"issue_ids":ids})))
 }
 
 fn directory_request(args: &Value) -> Result<(String, Option<&str>), AppIpcError> {
@@ -157,6 +198,26 @@ fn directory_request(args: &Value) -> Result<(String, Option<&str>), AppIpcError
 }
 
 impl RuntimeWorkRpcHandler {
+    // Reuse the role loaded for this command at each authorization boundary.
+    // A connection can stay active while independent Issue access is revoked.
+    async fn collaboration_context(
+        &self,
+        store: &LocalTaskStore,
+        identity: &StandInMcpIdentity,
+        command: Option<&str>,
+    ) -> Result<Value, AppIpcError> {
+        let (role, _) = self.issue_follow_context(store, identity, command).await?;
+        if identity.work.is_some()
+            && (role["collaboration"]["enabled"] != true
+                || role["collaboration"]["includeIndependentIssues"] != true)
+        {
+            return Err(denied(
+                "Independent Issues are outside the configured scope",
+            ));
+        }
+        Ok(role)
+    }
+
     pub(in crate::runtime_work::handler) async fn collaboration_operation(
         &self,
         identity: &StandInMcpIdentity,
@@ -169,19 +230,23 @@ impl RuntimeWorkRpcHandler {
                 "This conversation cannot initiate independent collaboration",
             ));
         }
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
-        let (role, _) = self.issue_follow_context(&store, identity, command).await?;
-        if identity.work.is_some()
-            && (role["collaboration"]["enabled"] != true
-                || role["collaboration"]["includeIndependentIssues"] != true)
-        {
-            return Err(denied(
-                "Independent Issues are outside the configured scope",
-            ));
-        }
         let connection = self.require_runtime_connection()?;
         if self.connected_runtime_user(&connection).await? != identity.user {
             return Err(denied("The connected account changed"));
+        }
+        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        self.collaboration_context(&store, identity, command)
+            .await?;
+        if name == "get_collaboration_progress" {
+            let (path, body) = progress_request(args)?;
+            let progress =
+                Self::runtime_http_on(&connection, Method::POST, &path, Some(&body)).await?;
+            self.collaboration_context(&store, identity, command)
+                .await?;
+            if progress["parent_id"] != args["parentIssueId"] || !progress["items"].is_array() {
+                return Err(invalid("Missing or mismatched collaboration progress"));
+            }
+            return Ok(progress);
         }
         if name == "find_collaborators" {
             let (path, person) = directory_request(args)?;
@@ -200,7 +265,8 @@ impl RuntimeWorkRpcHandler {
             } else {
                 raw
             };
-            self.issue_follow_context(&store, identity, command).await?;
+            self.collaboration_context(&store, identity, command)
+                .await?;
             return Ok(result);
         }
         if identity.ask_before_act {
@@ -226,7 +292,11 @@ impl RuntimeWorkRpcHandler {
         let id = if let Some(existing) = &request.issue_id {
             existing.clone()
         } else {
-            self.issue_follow_context(&store, identity, command).await?;
+            if request.agent.is_some() {
+                // The instance lookup above crossed another network boundary.
+                self.collaboration_context(&store, identity, command)
+                    .await?;
+            }
             let issue = Self::runtime_http_on(
                 &connection,
                 Method::POST,
@@ -234,6 +304,14 @@ impl RuntimeWorkRpcHandler {
                 Some(&request.create_body(&key)),
             )
             .await?;
+            let id = issue["id"]
+                .as_str()
+                .ok_or_else(|| invalid("Missing Issue receipt"))?;
+            if request.private_root {
+                self.collaboration_context(&store, identity, command)
+                    .await?;
+                return Ok(json!({"issueId":id,"privateRoot":true}));
+            }
             if request
                 .user_id
                 .is_some_and(|user| issue["assignee_id"] != user)
@@ -243,10 +321,7 @@ impl RuntimeWorkRpcHandler {
                 ));
             }
             assignment = issue["metadata"]["assignment_id"].clone();
-            issue["id"]
-                .as_str()
-                .ok_or_else(|| invalid("Missing Issue receipt"))?
-                .to_owned()
+            id.to_owned()
         };
         let source = json!({"projectStore":"independent","issueId":id});
         let mut result = json!({"issueId":id,"userId":request.user_id});
@@ -271,7 +346,8 @@ impl RuntimeWorkRpcHandler {
                 .follow_created_issue(&store, identity, command, target)
                 .await?;
             result["followId"] = follow["follow"]["id"].clone();
-            self.issue_follow_context(&store, identity, command).await?;
+            self.collaboration_context(&store, identity, command)
+                .await?;
             match Self::runtime_http_on(&connection, Method::POST, &path, Some(&body)).await {
                 Ok(receipt) => result["receipt"] = receipt,
                 Err(error) => return Ok(unconfirmed(result, error)),
@@ -295,7 +371,8 @@ impl RuntimeWorkRpcHandler {
         result["followId"] = follow["follow"]["id"].clone();
         let path = issue_path(&["v1", "personal-issues", &id, "comments"])?;
         let body = json!({"request_id":key,"assistant_generated":true,"body":request.message,"mentioned_user_ids":[request.user_id]});
-        self.issue_follow_context(&store, identity, command).await?;
+        self.collaboration_context(&store, identity, command)
+            .await?;
         match Self::runtime_http_on(&connection, Method::POST, &path, Some(&body)).await {
             Ok(receipt) => result["receipt"] = receipt,
             Err(error) => return Ok(unconfirmed(result, error)),
@@ -310,7 +387,7 @@ impl RuntimeWorkRpcHandler {
         command: Option<&str>,
         source: Value,
     ) -> Result<Value, AppIpcError> {
-        let (role, _) = self.issue_follow_context(store, identity, command).await?;
+        let role = self.collaboration_context(store, identity, command).await?;
         // A new Issue is empty before this command. Include replies committed
         // before the create response arrived, including after a lost receipt.
         let mut source = source;
@@ -363,6 +440,148 @@ fn with_tracking(mut result: Value, follow: Result<Value, AppIpcError>) -> Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn independent_scope_revoked_during_request_withholds_progress_and_root_receipt() {
+        use axum::{routing::post, Json, Router};
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = {
+            let _guard = crate::test_env::lock();
+            let _home = crate::runtime_work::handler::tests::ScalarEnv::set(
+                "WEGENT_EXECUTOR_HOME",
+                root.path().to_str().unwrap(),
+            );
+            RuntimeWorkRpcHandler::new("mac", "unused")
+        };
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        handler.upsert_local_task(RuntimeTaskLink {
+            local_task_id: "reports".into(),
+            runtime_handle: json!({
+                "origin":{"type":"stand_in_task","initiatedBy":"stand_in","userId":7},
+                "executionRequest":{"user_id":7,"runtime_command_id":"turn"}
+            }),
+            ..Default::default()
+        });
+        let identity = StandInMcpIdentity {
+            task_id: "reports".into(),
+            user: 7,
+            device: "mac".into(),
+            role: None,
+            work: Some("work".into()),
+            ask_before_act: false,
+            coordinator_batch: None,
+            project: None,
+            review: false,
+            memory_review: false,
+            readonly_worker: false,
+        };
+        let revoke = |field: &'static str, response: Value| {
+            let path = handler.task_store_path.clone();
+            post(move || async move {
+                let store = LocalTaskStore::open(path.as_ref()).unwrap();
+                let mut settings = store.personal_stand_in(7, "mac").unwrap();
+                settings["primary"]["collaboration"][field] = json!(false);
+                store.save_personal_stand_in(7, "mac", settings).unwrap();
+                Json(response)
+            })
+        };
+        let router = Router::new()
+            .route("/api/v1/personal-issues/quarter/progress", revoke("includeIndependentIssues",
+                json!({"parent_id":"quarter","requested":1,"completed":0,"unavailable":1,"items":[]})))
+            .route("/api/v1/personal-issues", revoke("enabled",json!({"id":"quarter"})));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: format!("http://{}", listener.local_addr().unwrap()),
+            auth_token: "test".into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        for (name, args, revoked) in [
+            (
+                "get_collaboration_progress",
+                json!({"parentIssueId":"quarter","issueIds":["a"]}),
+                "includeIndependentIssues",
+            ),
+            (
+                "collaborate",
+                json!({"intentKey":"reports","message":"Collect","privateRoot":true,"title":"Reports"}),
+                "enabled",
+            ),
+        ] {
+            let mut settings = store.personal_stand_in(7, "mac").unwrap();
+            settings["primary"] = json!({"enabled":true,"prompt":"","preferences":"",
+                "collaboration":{"enabled":true,"includeIndependentIssues":true,"allProjects":false,
+                "projects":[],"excludedProjects":[],"tags":[],"policy":{"automatic":true,"askBeforeAct":false}}});
+            store.save_personal_stand_in(7, "mac", settings).unwrap();
+            let error = handler
+                .collaboration_operation(&identity, name, &args, Some("turn"))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "permission_denied", "{name}: {}", error.message);
+            assert_eq!(
+                store.personal_stand_in(7, "mac").unwrap()["primary"]["collaboration"][revoked],
+                false
+            );
+        }
+        server.abort();
+    }
+
+    #[test]
+    fn private_root_never_addresses_a_recipient_or_an_existing_issue() {
+        let args = json!({"intentKey":"reports","privateRoot":true,"title":"Quarterly review",
+            "message":"Collect the reports","dueAt":"2027-01-05"});
+        let root = Request::parse(&args).unwrap();
+        let key = root.receipt(4);
+        assert_eq!(Request::parse(&args).unwrap().receipt(4), key);
+        assert_ne!(root.receipt(5), key);
+        assert_eq!(
+            root.create_body(&key),
+            json!({"request_id":key,"title":"Quarterly review",
+            "description":"Collect the reports","due_at":"2027-01-05"})
+        );
+        for (field, value) in [
+            ("userId", json!(4)),
+            (
+                "agent",
+                json!({"teamId":7,"instanceId":"s","model_grant_id":"m","device_grant_id":"d"}),
+            ),
+            ("issueId", json!("existing")),
+            ("parentIssueId", json!("parent")),
+        ] {
+            let mut mixed = args.clone();
+            mixed[field] = value;
+            assert!(Request::parse(&mixed).is_err(), "{field}");
+        }
+        let mut recipient = args;
+        recipient.as_object_mut().unwrap().remove("privateRoot");
+        assert!(Request::parse(&recipient).is_err());
+        recipient["userId"] = json!(4);
+        assert_ne!(Request::parse(&recipient).unwrap().receipt(4), key);
+    }
+
+    #[test]
+    fn progress_requires_one_bounded_batch_of_distinct_children() {
+        let mut args = json!({"parentIssueId":"quarter","issueIds":["a","b"]});
+        let (path, body) = progress_request(&args).unwrap();
+        assert_eq!(path, "/v1/personal-issues/quarter/progress");
+        assert_eq!(body, json!({"issue_ids":["a","b"]}));
+        args["parentIssueId"] = json!("..");
+        assert!(progress_request(&args).is_err());
+        args["parentIssueId"] = json!("quarter");
+        for ids in [json!([]), json!(["a", "a"]), json!([" "]), json!([9])] {
+            args["issueIds"] = ids;
+            assert!(progress_request(&args).is_err());
+        }
+        let mut ids = (0..50).map(|i| i.to_string()).collect::<Vec<_>>();
+        args["issueIds"] = json!(ids);
+        assert!(progress_request(&args).is_ok());
+        ids.push("extra".to_string());
+        args["issueIds"] = json!(ids);
+        assert!(progress_request(&args).is_err());
+    }
 
     #[test]
     fn a_retry_with_the_returned_issue_uses_the_same_instance_receipt() {

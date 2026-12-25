@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
 import { IssueHierarchySummary } from './IssueHierarchySummary'
+import { IssueLinkedTasks } from './IssueExecutionLists'
 import { createCollaborationTranslator } from '../i18n'
 import type { CollaborationIssue } from '../types'
 
@@ -14,6 +15,69 @@ const issue = (id: string, parent_id: string | null, status = 'in_progress') =>
     title: id,
     cloud_project_id: 'project',
   }) as CollaborationIssue
+
+it('filters the full child list without changing progress or retaining a hidden filter', () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  const onOpen = vi.fn()
+  const render = (done: number, open = true) => {
+    const children = Array.from({ length: 5 }, (_, index) =>
+      issue(String(index + 1), 'parent', index < done ? 'completed' : 'in_review')
+    )
+    act(() =>
+      root.render(
+        <IssueLinkedTasks
+          tasks={[]}
+          compact={{ open, toggle: vi.fn() }}
+          childItems={children}
+          childProgress={{ approval: 0, active: children.length - done, idle: 0, done }}
+          statusOptions={[]}
+          statusDotClasses={{}}
+          onOpenChildTask={onOpen}
+          translate={createCollaborationTranslator('zh-CN')}
+        />
+      )
+    )
+  }
+  const button = (id: string) =>
+    container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
+  const filter = () => button('issue-children-filter-incomplete')
+  const showAll = () => button('cloud-todo-toggle-children-show-all')
+  const row = (id: number) => button(`cloud-todo-open-child-task-${id}`)
+  try {
+    render(3)
+    expect(filter()?.textContent).toBe('只看未完成（2）')
+    expect(row(4)).toBeNull()
+    act(() => filter()!.click())
+    expect(button('cloud-todo-toggle-children')?.textContent).toContain('3/5')
+    expect(row(1)).toBeNull()
+    expect(showAll()).toBeNull()
+    act(() => row(5)!.click())
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: '5' }))
+    act(() => filter()!.click())
+    expect(row(1)).not.toBeNull()
+    expect(showAll()?.textContent).toContain('5')
+
+    act(() => filter()!.click())
+    render(2)
+    expect(showAll()?.textContent).toContain('3')
+    render(2, false)
+    expect(filter()).toBeNull()
+    render(2)
+    expect(row(1)).not.toBeNull()
+    act(() => filter()!.click())
+    render(5)
+    expect(filter()).toBeNull()
+    expect(row(1)).not.toBeNull()
+    render(3)
+    expect(row(1)).not.toBeNull()
+    render(0)
+    expect(filter()).toBeNull()
+  } finally {
+    act(() => root.unmount())
+  }
+})
 
 describe('IssueHierarchySummary', () => {
   it('navigates both directions and excludes restricted or foreign related issues', () => {
