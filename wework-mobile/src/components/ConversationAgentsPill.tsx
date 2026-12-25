@@ -372,8 +372,11 @@ function SubagentConversation({
   const [revision, setRevision] = useState(0)
   const running = mobileSubagentActive(block)
   const threadId = mobileSubagentId(block)
+  // A project binding grants the parent transcript only. Issue presentation alone
+  // does not restrict a personal task's explicit child-thread lookup.
+  const projectBound = address.projectSession != null
   useEffect(() => {
-    if (running) return
+    if (running || projectBound) return
     const controller = new AbortController()
     setHistory({ loading: true, messages: [] })
     void api.getSubagentTranscript(address, threadId, controller.signal).then(
@@ -394,7 +397,16 @@ function SubagentConversation({
       }
     )
     return () => controller.abort()
-  }, [api, address.deviceId, address.taskId, address.workspacePath, threadId, running, revision])
+  }, [
+    api,
+    address.deviceId,
+    address.taskId,
+    address.workspacePath,
+    threadId,
+    running,
+    projectBound,
+    revision,
+  ])
   const live = useMemo(
     () =>
       chatReducer([], {
@@ -478,6 +490,11 @@ function SubagentConversation({
           </View>
         )
       })()}
+      {projectBound && !running ? (
+        <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
+          项目会话仅显示主对话中已有的子智能体记录
+        </Text>
+      ) : null}
       {history.loading ? <ActivityIndicator testID="subagent-history-loading" /> : null}
       {history.error ? (
         <ErrorNotice

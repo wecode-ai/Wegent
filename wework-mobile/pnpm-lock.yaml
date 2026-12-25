@@ -4281,7 +4281,7 @@ snapshots:
       '@types/istanbul-reports': 3.0.4
       '@types/node': 26.4.0
       '@types/yargs': 17.0.35
-      chalk: 4.0.0
+      chalk: 4.1.2
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:
@@ -5630,7 +5630,7 @@ snapshots:
     dependencies:
       '@jest/types': 29.6.3
       '@types/node': 26.4.0
-      chalk: 4.0.0
+      chalk: 4.1.2
       ci-info: 3.3.0
       graceful-fs: 4.2.12
       picomatch: 2.3.2
@@ -5639,7 +5639,7 @@ snapshots:
     dependencies:
       '@jest/types': 29.6.3
       camelcase: 6.3.0
-      chalk: 4.0.0
+      chalk: 4.1.2
       jest-get-type: 29.6.3
       leven: 3.1.0
       pretty-format: 29.7.0

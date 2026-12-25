@@ -125,6 +125,37 @@ describe('QuickModelSelector', () => {
     expect(props.onSelectEffort).toHaveBeenCalledOnce()
   })
 
+  it('adjusts between the highest fixed effort and persistent mode without wrapping', async () => {
+    const onTogglePersistent = vi.fn()
+    const props = await render({
+      effort: 'ultra',
+      efforts: ['low', 'ultra'],
+      supportsPersistent: true,
+      onTogglePersistent,
+    })
+    const slider = () => element('quick-reasoning-slider').props
+    const adjust = (actionName: string) =>
+      act(() => slider().onAccessibilityAction({ nativeEvent: { actionName } }))
+    for (const cycle of [1, 2]) {
+      expect(slider().accessibilityValue).toMatchObject({ now: 2, max: 3 })
+      await adjust('increment')
+      expect(onTogglePersistent).toHaveBeenCalledTimes(cycle)
+      await act(() => renderer.update(<QuickModelSelector {...props} effort="persistent" />))
+      expect(slider().accessibilityValue).toMatchObject({ now: 3, max: 3, text: '持续' })
+      await adjust('increment')
+      expect(onTogglePersistent).toHaveBeenCalledTimes(cycle)
+      expect(props.onSelectEffort).toHaveBeenCalledTimes(cycle - 1)
+      await adjust('decrement')
+      expect(props.onSelectEffort).toHaveBeenLastCalledWith('ultra')
+      await act(() => renderer.update(<QuickModelSelector {...props} />))
+    }
+    await act(() => renderer.update(<QuickModelSelector {...props} supportsPersistent={false} />))
+    expect(slider().accessibilityValue).toMatchObject({ now: 2, max: 2 })
+    await adjust('increment')
+    expect(onTogglePersistent).toHaveBeenCalledTimes(2)
+    expect(props.onSelectEffort).toHaveBeenCalledTimes(2)
+  })
+
   it('discards interrupted exit swipes and commits exactly once in either release order', async () => {
     const onTogglePersistent = vi.fn()
     await render({

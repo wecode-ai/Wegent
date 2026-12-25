@@ -4,11 +4,14 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import * as Clipboard from 'expo-clipboard'
 import * as Sharing from 'expo-sharing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { MobileFileStore } from '@/services/mobileFileStore'
+import { MobileFileStore } from '@/services/mobileFileStore'
+import { RuntimeSessionCache } from '@/services/runtimeSessionCache'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { LoadedMobileFile, MobileFileRequest } from '@/types/files'
 import { mobileFileKey } from '@/domain/mobileFiles'
 import { FileBrowserModal } from './FileBrowserModal'
+import { FilePreviewProvider } from './FilePreviewProvider'
+import { useMobileFilePreview } from './FilePreviewContext'
 import { canSwitchPreviewMode } from '../../../preview/protocol'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -27,6 +30,7 @@ vi.mock('@/services/errorAlerts', () => ({
 }))
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
+  Keyboard: { dismiss: vi.fn() },
   Alert: { alert: vi.fn() },
   Modal: 'Modal',
   Pressable: 'Pressable',
@@ -564,6 +568,45 @@ describe('FileBrowserModal', () => {
     await act(() => renderer.root.findByType('Modal' as never).props.onRequestClose())
     expect(props.onBack).toHaveBeenCalledTimes(1)
     expect(props.onClose).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the displayed file leased until its own device is revoked', async () => {
+    const cache = new RuntimeSessionCache(null, null)
+    const owner = { ...target, deviceId: 'storage' }
+    const acquire = vi.spyOn(MobileFileStore.prototype, 'acquire')
+    acquire.mockResolvedValue({ document, release: releasePreview })
+    let open!: () => void
+    function Chat() {
+      const actions = useMobileFilePreview()!
+      open = () => actions.openFile({ ...request, target: owner })
+      return null
+    }
+    try {
+      await act(() => {
+        renderer = create(
+          <FilePreviewProvider
+            api={props.api}
+            apiBaseUrl={props.apiBaseUrl}
+            target={target}
+            subscribeRevocations={cache.subscribeRevocations}
+          >
+            <Chat />
+          </FilePreviewProvider>
+        )
+      })
+      for (const cycle of [1, 2]) {
+        await act(() => open())
+        const displayed = preview()
+        await act(() => cache.revokeDevices(new Set([target.deviceId])))
+        expect(preview()).toBe(displayed)
+        expect(releasePreview).toHaveBeenCalledTimes(cycle - 1)
+        await act(() => cache.revokeDevices(new Set([owner.deviceId])))
+        expect(element('file-preview-share')).toBeUndefined()
+        expect(releasePreview).toHaveBeenCalledTimes(cycle)
+      }
+    } finally {
+      acquire.mockRestore()
+    }
   })
 
   it('keeps the displayed file leased until navigation or close', async () => {

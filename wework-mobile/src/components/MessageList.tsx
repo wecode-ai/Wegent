@@ -1,7 +1,7 @@
 import { hasActiveMessage } from '@/domain/messageActivity'
 import { FollowUpEditor } from './FollowUpEditor'
 import type { MobileFollowUp } from '@/hooks/mobileFollowUp'
-import { editableGuidance } from '@/domain/editableGuidance'
+import { useMessageMenu } from './useMessageMenu'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { KeyboardAwareLegendList, useKeyboardScrollToEnd } from '@legendapp/list/keyboard'
 import type { LegendListRef } from '@legendapp/list/react-native'
@@ -41,7 +41,7 @@ import { mobileTokens } from '@/mobileTokens'
 import type { Attachment, ChatMessage } from '@/types/runtime'
 import { OutputCopyContext } from '@/telemetry/outputCopyContext'
 import { ErrorNotice } from './errors/ErrorNotice'
-import { MessageContextMenu, type MessageMenuAnchor } from './MessageContextMenu'
+import { MessageContextMenu } from './MessageContextMenu'
 import { FileChangesSummary } from './FileChangesSummary'
 import { ProcessingTimeline } from './ProcessingTimeline'
 import type { RequestUserInputHandlers } from './RequestUserInputCard'
@@ -64,12 +64,6 @@ interface MessageListProps extends RequestUserInputHandlers {
   running: boolean
   onLoadMoreBefore: () => Promise<void>
   topInset: number
-}
-
-interface MessageMenuSelection {
-  anchor: MessageMenuAnchor
-  content: string
-  message: ChatMessage
 }
 
 interface ConfigurationListItem {
@@ -127,27 +121,12 @@ export function MessageList({
     running,
     freeze,
   })
-  const [menuSelection, setMenuSelection] = useState<MessageMenuSelection | null>(null)
-
-  const [editing, setEditing] = useState<{ target: ChatMessage; append: boolean }>()
-  useEffect(() => {
-    setMenuSelection(null)
-    setEditing(undefined)
-  }, [dataKey])
-  const selected = menuSelection?.message
-  const correction =
-    selected?.runtimeGuidance &&
-    followUp?.canGuide &&
-    followUp.correct &&
-    (running || editableGuidance(messages, selected.id))
-      ? {
-          label: running ? '追加纠正' : '修改并继续',
-          open: () => {
-            setMenuSelection(null)
-            setEditing({ target: selected, append: running })
-          },
-        }
-      : undefined
+  const { editing, setEditing, openMessageMenu, menu } = useMessageMenu(
+    dataKey,
+    messages,
+    running,
+    followUp
+  )
 
   useEffect(() => {
     const previous = previousRef.current
@@ -207,22 +186,6 @@ export function MessageList({
     paginationRef.current.userScrolled = true
     if (listRef.current?.getState().isAtStart) void loadEarlier(false)
   }, [diagnostics.reportUserScroll, listRef, loadEarlier])
-
-  const openMessageMenu = useCallback((message: ChatMessage, event: GestureResponderEvent) => {
-    if (!message.content.trim() && !message.runtimeGuidance) return
-    setMenuSelection({
-      message,
-      anchor: { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY },
-      content: message.content,
-    })
-  }, [])
-
-  const copySelectedMessage = useCallback(() => {
-    if (!menuSelection) return
-    const content = menuSelection.content
-    setMenuSelection(null)
-    void Clipboard.setStringAsync(content)
-  }, [menuSelection])
 
   const activeStreaming = running || hasActiveMessage(messages)
   const maintainScrollAtEnd = useMemo(
@@ -358,19 +321,18 @@ export function MessageList({
               ? '将追加一条引导，已执行的操作不会回滚。'
               : '将更新这条引导并开始新一轮回复，已执行的操作不会回滚。'
           }
-          content={editing.target.content}
+          content={
+            isAttachmentFallbackMessage(editing.target.content, editing.target.attachments)
+              ? ''
+              : editing.target.content
+          }
           allowEmpty={Boolean(editing.target.attachments?.length)}
           action={editing.append ? '发送纠正' : '修改并继续'}
           onClose={() => setEditing(undefined)}
           onSave={text => followUp.correct!(editing.target, text, editing.append)}
         />
       )}
-      <MessageContextMenu
-        correction={correction}
-        anchor={menuSelection?.anchor ?? null}
-        onCopy={copySelectedMessage}
-        onDismiss={() => setMenuSelection(null)}
-      />
+      <MessageContextMenu {...menu} />
     </ConversationFollowingContext.Provider>
   )
 }
@@ -388,7 +350,7 @@ const Message = memo(
     onRequestUserInputSkip,
   }: {
     message: ChatMessage
-    onLongPress: (message: ChatMessage, event: GestureResponderEvent) => void
+    onLongPress: (message: ChatMessage, event: GestureResponderEvent, filename?: string) => void
     pendingInputKeys: ReadonlySet<string>
   } & RequestUserInputHandlers) {
     const theme = useTheme()
@@ -427,6 +389,9 @@ const Message = memo(
           <MessageAttachments
             align="end"
             compactTop={!showBubble}
+            onLongPress={
+              showBubble ? undefined : (event, filename) => onLongPress(message, event, filename)
+            }
             messageId={message.id}
             attachments={message.attachments}
           />
@@ -563,12 +528,16 @@ function AssistantCopyAction({
   )
 }
 
+type AttachmentLongPress = (event: GestureResponderEvent, filename: string) => void
+
 function MessageAttachments({
+  onLongPress,
   align = 'start',
   compactTop = false,
   messageId,
   attachments,
 }: {
+  onLongPress?: AttachmentLongPress
   align?: 'start' | 'end'
   compactTop?: boolean
   messageId: string
@@ -590,13 +559,21 @@ function MessageAttachments({
       testID={`message-attachments-${messageId}`}
     >
       {images.length > 0 ? (
-        <MessageImageStack align={align} images={images} messageId={messageId} />
+        <MessageImageStack
+          onLongPress={onLongPress}
+          align={align}
+          images={images}
+          messageId={messageId}
+        />
       ) : null}
       {files.map(attachment => (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`预览 ${attachment.filename}`}
-          disabled={!preview}
+          accessibilityLabel={preview ? `预览 ${attachment.filename}` : attachment.filename}
+          accessibilityHint={onLongPress ? '长按打开消息菜单' : undefined}
+          disabled={!preview && !onLongPress}
+          delayLongPress={350}
+          onLongPress={onLongPress ? event => onLongPress(event, attachment.filename) : undefined}
           key={`${attachment.id}:${attachment.filename}`}
           onPress={() => preview?.openAttachment(attachment)}
           style={[styles.fileAttachmentPill, { backgroundColor: tokens.compactTagBg }]}
@@ -618,10 +595,12 @@ function MessageAttachments({
 }
 
 function MessageImageStack({
+  onLongPress,
   align,
   images,
   messageId,
 }: {
+  onLongPress?: AttachmentLongPress
   align: 'start' | 'end'
   images: Attachment[]
   messageId: string
@@ -749,8 +728,11 @@ function MessageImageStack({
         ) : null}
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`预览 ${active.filename}`}
-          disabled={!preview}
+          accessibilityLabel={preview ? `预览 ${active.filename}` : active.filename}
+          accessibilityHint={onLongPress ? '长按打开消息菜单' : undefined}
+          disabled={!preview && !onLongPress}
+          delayLongPress={350}
+          onLongPress={onLongPress ? event => onLongPress(event, active.filename) : undefined}
           onPress={() => preview?.openAttachment(active)}
           style={[
             styles.imageCard,

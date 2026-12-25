@@ -833,7 +833,10 @@ describe('conversation keyboard layout and model navigation', () => {
     const fullAccessOption = renderer.root.findByProps({
       testID: 'conversation-choice-full-access',
     })
-    await act(() => fullAccessOption.props.onPress())
+    await act(() => {
+      fullAccessOption.props.onPress()
+      renderer.root.findByProps({ testID: 'conversation-choice-dismiss' }).props.onPress()
+    })
 
     // Must not switch immediately or open the confirmation sheet while ChoiceSheet is still dismissing.
     expect(onSelectPermissionMode).not.toHaveBeenCalled()
@@ -1037,11 +1040,13 @@ describe('conversation keyboard layout and model navigation', () => {
       )
     )
     await act(() => composer().props.secondaryLeadingAction.props.onPress())
-    await act(() =>
+    await act(() => {
       renderer.root
         .findByProps({ testID: 'conversation-choice-command-approval-automatic' })
         .props.onPress()
-    )
+      renderer.root.findByProps({ testID: 'conversation-choice-close' }).props.onPress()
+    })
+    await act(() => choiceModal().props.onRequestClose())
     expect(onSelectCommandApproval).not.toHaveBeenCalled()
     await act(() => choiceModal().props.onDismiss())
     expect(confirmModal().props.visible).toBe(true)

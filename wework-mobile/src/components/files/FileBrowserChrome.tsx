@@ -507,15 +507,15 @@ const styles = StyleSheet.create({
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   titleText: { fontWeight: '600', flexShrink: 1 },
   headerCapsule: {
-    height: 36,
+    minHeight: 44,
     paddingHorizontal: 4,
-    borderRadius: 18,
+    borderRadius: 22,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 2,
   },
   capsuleDoneButton: {
-    minHeight: 32,
+    minHeight: 44,
     paddingHorizontal: 10,
     alignItems: 'center',
     justifyContent: 'center',

@@ -1,4 +1,5 @@
 import { submittedAttachment } from '@/domain/mobileUploadPreview'
+import * as Clipboard from 'expo-clipboard'
 import { chatReducer } from '@/domain/chatReducer'
 import { KeyboardAwareLegendList } from '@legendapp/list/keyboard'
 import type { LegendListRef } from '@legendapp/list/react-native'
@@ -69,6 +70,14 @@ vi.mock('@legendapp/list/keyboard', () => ({
   },
 }))
 vi.mock('react-native-paper', () => ({
+  Portal: 'Portal',
+  TextInput: 'TextInput',
+  Button: 'Button',
+  Dialog: Object.assign(({ children }: React.PropsWithChildren) => children, {
+    Title: 'Title',
+    Content: 'Content',
+    Actions: 'Actions',
+  }),
   Text: 'Text',
   ActivityIndicator: 'ActivityIndicator',
   useTheme: () => ({ colors: { surfaceVariant: 'gray', onSurfaceVariant: 'gray' } }),
@@ -166,6 +175,63 @@ describe('conversation waiting, streaming and native list integration (PC contra
     expect(await action('last')).toBe('修改并继续')
     await render(messages, { running: true, followUp })
     expect(await action('last')).toBe('追加纠正')
+  })
+
+  it('previews, copies filenames and corrects guidance without a text bubble', async () => {
+    const file = {
+      id: 1,
+      filename: 'notes.txt',
+      file_size: 5,
+      mime_type: 'text/plain',
+      status: 'ready' as const,
+      file_extension: '.txt',
+      created_at: '',
+    }
+    const image = {
+      ...file,
+      id: 2,
+      filename: 'photo.png',
+      mime_type: 'image/png',
+      file_extension: '.png',
+    }
+    const messages = chatReducer([], {
+      type: 'replace',
+      messages: [
+        {
+          role: 'user',
+          id: 'files',
+          content: 'Attached files:\n- notes.txt\n- photo.png',
+          attachments: [file, image],
+          runtimeGuidance: true,
+        },
+        { role: 'assistant', id: 'reply', content: 'Done', status: 'done' },
+      ],
+    })
+    const openAttachment = vi.fn()
+    preview.current = { target: null, openAttachment } as unknown as MobileFilePreviewActions
+    const followUp = { canGuide: true, submit: vi.fn(), correct: vi.fn() }
+    await render(messages, { running: false, followUp })
+    const menu = () => renderer!.root.findByType('MessageContextMenu' as never).props
+    const press = (id: number) =>
+      act(() =>
+        button('message-attachment-files-' + id).props.onLongPress({
+          nativeEvent: { pageX: 10, pageY: 15 },
+        })
+      )
+    await act(() => button('message-attachment-files-2').props.onPress())
+    expect(openAttachment).toHaveBeenCalledExactlyOnceWith(image)
+    await press(2)
+    await act(() => menu().onCopy())
+    expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith('photo.png')
+    await press(1)
+    expect(menu().correction.label).toBe('修改并继续')
+    await act(() => menu().correction.open())
+    expect(renderer!.root.findByProps({ testID: 'follow-up-edit-input' }).props.value).toBe('')
+    const save = renderer!.root.findByProps({ testID: 'follow-up-edit-save' })
+    expect(save.props.disabled).toBe(false)
+    await act(() => save.props.onPress())
+    expect(followUp.correct).toHaveBeenCalledExactlyOnceWith(messages[0], '', false)
+    expect(openAttachment).toHaveBeenCalledOnce()
   })
 
   it('shows empty history only after a successful read, without cloud onboarding on failure', async () => {

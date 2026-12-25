@@ -241,6 +241,28 @@ describe('conversation subagent entry and isolated child view', () => {
     }
   })
 
+  it('retains child output without requesting parent-only project history', async () => {
+    const issue = { projectId: 'project', issueId: 'issue' }
+    address = { ...address!, projectSession: issue, issueExecution: issue }
+    await render()
+    await press('conversation-agents')
+    await press('subagent-open-child')
+    currentMessages = messages(agent('child', 'done'))
+    await act(() => renderer.update(tree()))
+    expect(api.getSubagentTranscript).not.toHaveBeenCalled()
+    expect(renderer.root.findByType('Timeline' as never).props.message.blocks).toMatchObject([
+      { content: 'Live child output' },
+    ])
+    expect(JSON.stringify(renderer.toJSON())).toContain('项目会话仅显示主对话中已有的子智能体记录')
+    address = { ...address, projectSession: undefined }
+    await act(() => renderer.update(tree()))
+    await press('conversation-agents')
+    await press('subagent-open-child')
+    expect(renderer.root.findByType('Timeline' as never).props.message.content).toBe(
+      'Complete child history'
+    )
+  })
+
   it('keeps failed history visible and supports an explicit retry without modifying parent routing', async () => {
     currentMessages = messages(agent('child', 'done'))
     api.getSubagentTranscript.mockRejectedValueOnce(new Error('Permission denied'))

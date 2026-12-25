@@ -29,7 +29,11 @@ import type {
   RuntimeComposerApp,
   RuntimeUploadAsset,
 } from '@/types/runtime'
-import { submittedAttachment } from '@/domain/mobileUploadPreview'
+import {
+  imageUploadAsset,
+  mimeTypeFromName,
+  submittedAttachment,
+} from '@/domain/mobileUploadPreview'
 import { ComposerAttachmentStrip, type ComposerAttachmentItem } from './ComposerAttachmentStrip'
 import { ComposerContextMenu, type ComposerMenuAnchor } from './ComposerContextMenu'
 import { VoiceGlyph, VoiceInputBar } from './VoiceInputBar'
@@ -226,8 +230,8 @@ export function ChatComposer({
     : 'queue'
   const canFollowUp = running && followUp && !goalDraftActive && !stopping
   const chooseMode = canFollowUp && followUp.canGuide && behavior !== 'send-only'
-  const hasSendContent =
-    Boolean(outgoingMessage) || (!running && attachments.length > 0 && !goalDraftActive)
+  const hasFiles = attachments.length > 0 && !goalDraftActive
+  const hasSendContent = Boolean(outgoingMessage) || hasFiles
   const canSend =
     hasSendContent && !disabled && (!running || canFollowUp) && !sendDisabled && !uploading
   const hasStructuredSelection =
@@ -265,7 +269,7 @@ export function ChatComposer({
     mode: 'queue' | 'guide' | 'interrupt' | undefined = running ? primaryMode : undefined
   ) => {
     const value = composerMessage(override ?? message, selectedApps)
-    if (!value && (mode || !attachments.length || goalDraftActive)) return
+    if (!value && !hasFiles) return
     if (disabled || sendDisabled || uploading || submitting.current) return
     const files = attachments.map(submittedAttachment)
     if (mode && canFollowUp) {
@@ -275,7 +279,7 @@ export function ChatComposer({
       try {
         const status = await followUp.submit(mode, value, files)
         if (submitting.current !== request) return
-        setReceipt(mode === 'queue' ? '' : status + ' · ' + value)
+        setReceipt(mode === 'queue' ? '' : value ? status + ' · ' + value : status)
       } catch (cause) {
         if (submitting.current !== request) return
         showErrorAlert(cause, {
@@ -865,50 +869,6 @@ export function ChatComposer({
 function appendTranscript(base: string, addition: string): string {
   const existing = base.trimEnd()
   return existing ? `${existing} ${addition}` : addition
-}
-
-function imageUploadAsset(asset: ImagePicker.ImagePickerAsset): RuntimeUploadAsset {
-  const mimeType = asset.mimeType || mimeTypeFromName(asset.fileName || '')
-  const name = compatibleImageName(asset.fileName || `photo-${Date.now()}.jpg`, mimeType)
-  return {
-    uri: asset.uri,
-    name,
-    mimeType,
-    size: asset.fileSize,
-  }
-}
-
-function compatibleImageName(name: string, mimeType: string): string {
-  const extension = { 'image/jpeg': 'jpg', 'image/png': 'png' }[mimeType.toLowerCase()]
-  if (!extension) return name
-  const currentExtension = name.split('.').pop()?.toLowerCase()
-  if (currentExtension === extension || (extension === 'jpg' && currentExtension === 'jpeg')) {
-    return name
-  }
-  const base = name.replace(/\.[^./\\]+$/, '') || 'photo'
-  return `${base}.${extension}`
-}
-
-function mimeTypeFromName(name: string): string {
-  const extension = name.split('.').pop()?.toLowerCase()
-  const types: Record<string, string> = {
-    csv: 'text/csv',
-    doc: 'application/msword',
-    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    gif: 'image/gif',
-    jpeg: 'image/jpeg',
-    jpg: 'image/jpeg',
-    md: 'text/markdown',
-    pdf: 'application/pdf',
-    png: 'image/png',
-    ppt: 'application/vnd.ms-powerpoint',
-    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-    txt: 'text/plain',
-    webp: 'image/webp',
-    xls: 'application/vnd.ms-excel',
-    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  }
-  return (extension && types[extension]) || 'application/octet-stream'
 }
 
 const styles = StyleSheet.create({

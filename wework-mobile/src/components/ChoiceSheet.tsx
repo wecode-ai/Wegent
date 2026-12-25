@@ -148,8 +148,8 @@ export function ChoiceSheet({
 
   const dismiss = useCallback(
     (clearPending = true) => {
+      if (!visible || closing.current) return
       if (clearPending) pendingAfterDismiss.current = null
-      if (closing.current) return
       closing.current = true
       progress.stopAnimation()
 
@@ -171,7 +171,7 @@ export function ChoiceSheet({
         }
       })
     },
-    [onDismiss, progress, reduceMotion]
+    [onDismiss, progress, reduceMotion, visible]
   )
 
   const backdropOpacity = progress
@@ -243,7 +243,10 @@ export function ChoiceSheet({
             ) : (
               <View style={[styles.sheetHandle, { backgroundColor: tokens.sheetHandle }]} />
             )}
-            <Text style={[styles.sheetTitle, { color: theme.colors.onSurface }]} variant="titleLarge">
+            <Text
+              style={[styles.sheetTitle, { color: theme.colors.onSurface }]}
+              variant="titleLarge"
+            >
               {title}
             </Text>
             {subtitle ? (
@@ -303,10 +306,7 @@ export function ChoiceSheet({
                       <View key={choice.id}>
                         {itemIndex > 0 ? (
                           <View
-                            style={[
-                              styles.itemDivider,
-                              { backgroundColor: tokens.separator },
-                            ]}
+                            style={[styles.itemDivider, { backgroundColor: tokens.separator }]}
                           />
                         ) : null}
                         <Pressable
@@ -317,7 +317,7 @@ export function ChoiceSheet({
                             selected: choice.selected,
                           }}
                           onPress={() => {
-                            if (closing.current) return
+                            if (!visible || closing.current) return
                             pendingAfterDismiss.current = choice.onAfterDismiss ?? null
                             choice.onPress()
                             dismiss(false)
@@ -386,6 +386,7 @@ export function ChoiceSheet({
               accessibilityLabel="关闭"
               accessibilityRole="button"
               onPress={() => dismiss(true)}
+              testID={`${testIDPrefix}-close`}
               style={({ pressed }) => [
                 styles.cancelButton,
                 { backgroundColor: tokens.compactTagBg },

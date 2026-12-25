@@ -114,7 +114,8 @@ export function useMobileRuntime(
     () =>
       target.deviceId
         ? JSON.stringify([
-            backendIdentity,
+            // Keep the existing signed-out phone key across Backend account changes.
+            target.isPhoneLocal ? null : backendIdentity,
             target.isPhoneLocal ? 'phone' : 'remote',
             target.deviceId,
           ])

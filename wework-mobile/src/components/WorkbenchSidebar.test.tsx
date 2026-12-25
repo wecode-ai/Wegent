@@ -12,7 +12,7 @@ vi.mock('expo-secure-store', () => ({
     storedPins.set(key, value)
   },
 }))
-import { ScrollView } from 'react-native'
+import { Animated, ScrollView } from 'react-native'
 import type { DeviceInfo } from '@/types/runtime'
 const scrollDeviceStrip = vi.hoisted(() => vi.fn())
 import React from 'react'
@@ -38,10 +38,10 @@ vi.mock('react-native', () => ({
         return 0
       }
     },
-    spring: () => ({
+    spring: vi.fn(() => ({
       start: (cb?: (result: { finished: boolean }) => void) => cb?.({ finished: true }),
       stop: () => {},
-    }),
+    })),
     View: 'AnimatedView',
   },
   BackHandler: {
@@ -185,6 +185,43 @@ describe('sidebar connection retry', () => {
     )
     expect(props.onSettings).toHaveBeenCalledTimes(2)
     expect(props.onRetryFailure).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves the opening gesture alone and blocks touches until the closing spring finishes', async () => {
+    const props = {
+      userLabel: 'User',
+      onDismiss: vi.fn(),
+      onSettings: vi.fn(),
+      failures: [],
+      onRetryFailure: vi.fn(),
+    }
+    const sidebar = (visible: boolean, dragging = false) => (
+      <WorkbenchSidebar {...props} visible={visible} dragging={dragging} />
+    )
+    const layer = () =>
+      renderer.root.find(
+        node => typeof node.props.onMoveShouldSetPanResponderCapture === 'function'
+      )
+    await act(() => {
+      renderer = create(sidebar(false, true))
+    })
+    expect(layer().props.pointerEvents).toBe('none')
+    for (const reopen of [true, false]) {
+      await act(() => renderer.update(sidebar(true)))
+      expect(layer().props.pointerEvents).toBe('auto')
+      let finish!: () => void
+      vi.mocked(Animated.spring).mockReturnValueOnce({
+        start: done => {
+          finish = () => done?.({ finished: true })
+        },
+        stop: vi.fn(),
+        reset: vi.fn(),
+      })
+      await act(() => renderer.update(sidebar(false)))
+      expect(layer().props.pointerEvents).toBe('box-only')
+      if (!reopen) await act(() => finish())
+    }
+    expect(renderer.toJSON()).toBeNull()
   })
 
   it('lists execution devices in the sidebar and closes after switching devices', async () => {

@@ -1,4 +1,3 @@
-import { throwIfAborted } from './mobileAbort'
 import type { WegentUser } from '@/auth/authClient'
 import type {
   Attachment,
@@ -170,8 +169,9 @@ export class LocalRuntimeApi {
 
   async uploadAttachment(asset: RuntimeUploadAsset): Promise<RuntimeAttachment> {
     if (asset.size && asset.size > 100 * 1024 * 1024) throw new Error('附件不能超过 100 MB')
-    const file = await this.runtime.importFile(asset.uri, asset.name)
-    throwIfAborted(asset.signal)
+    const generation = this.runtime.status.generation
+    const file = await this.runtime.importFile(asset.uri, asset.name, asset.signal)
+    this.runtime.finishImport(file.importId, generation, asset.signal)
     const id = this.nextAttachmentId--
     this.attachments.set(id, {
       id,

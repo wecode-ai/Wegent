@@ -14,6 +14,7 @@ import type {
   RuntimeTaskSummary,
 } from '@/types/runtime'
 import type { ChatAction } from '@/domain/chatReducer'
+import { attachmentFallbackMessage } from './runtimeUserMessage'
 import { runtimeTaskKey, type RuntimeTaskLifecycleProjection } from './runtimeTaskLifecycle'
 
 type Mode = 'queue' | 'guide' | 'interrupt'
@@ -222,7 +223,12 @@ export class FollowUpQueue {
       const transition = lifecycle.sendRequested(address)
       if (transition.previousRunning !== true) publish()
       try {
-        const result = await api.sendMessage(address, message.content, message.id, selection, {
+        // Send and interrupt require text. Guidance and the editable draft allow files alone.
+        const content =
+          !message.content && attachmentIds.length
+            ? attachmentFallbackMessage(message.attachments)
+            : message.content
+        const result = await api.sendMessage(address, content, message.id, selection, {
           attachmentIds,
           ...(mode === 'interrupt' ? { interrupt: true } : {}),
           ...(correction ? { guidanceCorrection: correction } : {}),

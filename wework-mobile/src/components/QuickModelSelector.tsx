@@ -112,7 +112,8 @@ export function QuickModelSelector({
   const dragOverPersistentRef = useRef(false)
   const persistentSwipeStartX = useRef<number | null>(null)
   const persistentSwipedRef = useRef(false)
-  const isPersistent = effort === 'persistent' && dragIndex === null
+  const hasPersistentStep = supportsPersistent && Boolean(onTogglePersistent)
+  const isPersistent = hasPersistentStep && effort === 'persistent' && dragIndex === null
   const previewPersistent = isPersistent || dragOverPersistent
   const resolvedIndex = isPersistent
     ? Math.max(0, efforts.length - 1)
@@ -182,11 +183,15 @@ export function QuickModelSelector({
     }
   }, [previewPersistent, isUltra, sparklePhase])
 
-  // A slider with a persistent target previews both normal levels and the mode switch until release.
-  const previewOnly = supportsPersistent && Boolean(onTogglePersistent)
-  const selectIndex = (index: number) => {
-    const bounded = Math.max(0, Math.min(efforts.length - 1, index))
-    const next = efforts[bounded]
+  const accessibleIndex = previewPersistent ? efforts.length : selectedIndex
+  const adjustEffort = (action: string) => {
+    if (dragIndex !== null || (action !== 'increment' && action !== 'decrement')) return
+    const index = accessibleIndex + (action === 'increment' ? 1 : -1)
+    if (index === efforts.length && hasPersistentStep) {
+      onTogglePersistent?.()
+      return
+    }
+    const next = efforts[index]
     if (next && next !== effort) {
       onSelectEffort(next)
       void Haptics.selectionAsync().catch(() => undefined)
@@ -195,7 +200,7 @@ export function QuickModelSelector({
 
   const selectAt = (locationX: number) => {
     if (!efforts.length || width <= trackInset * 2) return
-    if (previewOnly && locationX > width - 4) {
+    if (hasPersistentStep && locationX > width - 4) {
       const pull = Math.max(0, Math.min(1, (locationX - (width - 4)) / 36))
       const last = efforts.length - 1
       if (selectedIndexRef.current !== last) {
@@ -225,7 +230,8 @@ export function QuickModelSelector({
     if (index !== selectedIndexRef.current) {
       selectedIndexRef.current = index
       setDragIndex(index)
-      if (!previewOnly) onSelectEffort(efforts[index]!)
+      // With a persistent step, dragging previews both fixed levels and the mode until release.
+      if (!hasPersistentStep) onSelectEffort(efforts[index]!)
       void Haptics.selectionAsync().catch(() => undefined)
     }
   }
@@ -266,7 +272,7 @@ export function QuickModelSelector({
       return
     }
     const next = efforts[selectedIndexRef.current]
-    if (previewOnly && next && next !== effort) onSelectEffort(next)
+    if (hasPersistentStep && next && next !== effort) onSelectEffort(next)
   }
 
   const effortTextColor = previewPersistent
@@ -339,13 +345,11 @@ export function QuickModelSelector({
               accessibilityRole="adjustable"
               accessibilityValue={{
                 min: 1,
-                max: efforts.length,
-                now: selectedIndex + 1,
+                max: efforts.length + (hasPersistentStep ? 1 : 0),
+                now: accessibleIndex + 1,
                 text: reasoningLabel(displayedEffort),
               }}
-              onAccessibilityAction={event =>
-                selectIndex(selectedIndex + (event.nativeEvent.actionName === 'increment' ? 1 : -1))
-              }
+              onAccessibilityAction={event => adjustEffort(event.nativeEvent.actionName)}
               onLayout={event => {
                 const nextWidth = event.nativeEvent.layout.width
                 setWidth(nextWidth)

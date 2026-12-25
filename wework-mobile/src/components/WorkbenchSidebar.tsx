@@ -199,7 +199,7 @@ export function WorkbenchSidebar({
   return (
     <Portal>
       <View
-        pointerEvents={visible ? 'auto' : 'none'}
+        pointerEvents={visible ? 'auto' : dragging ? 'none' : 'box-only'}
         style={styles.layer}
         {...closeSwipeResponder.panHandlers}
       >
@@ -284,6 +284,7 @@ export function WorkbenchSidebar({
                     onSettings()
                   }}
                   style={styles.accountFallback}
+                  testID="workbench-sidebar-account-settings"
                 >
                   <Text numberOfLines={1} style={styles.accountName} variant="bodyLarge">
                     {userLabel || 'Wework'}

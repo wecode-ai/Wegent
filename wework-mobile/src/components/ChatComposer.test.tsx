@@ -153,8 +153,8 @@ describe('ChatComposer', () => {
   const element = (testID: string) =>
     renderer.root.findAll(node => typeof node.type === 'string' && node.props.testID === testID)[0]!
 
-  async function render(overrides: Partial<React.ComponentProps<typeof ChatComposer>> = {}) {
-    const props = {
+  function composerProps(overrides: Partial<React.ComponentProps<typeof ChatComposer>>) {
+    return {
       active: true,
       disabled: false,
       onFocusRequestHandled: vi.fn(),
@@ -171,6 +171,10 @@ describe('ChatComposer', () => {
       stopping: false,
       ...overrides,
     }
+  }
+
+  async function render(overrides: Partial<React.ComponentProps<typeof ChatComposer>> = {}) {
+    const props = composerProps(overrides)
     await act(() => {
       renderer = create(<ChatComposer {...props} />, {
         createNodeMock: element =>
@@ -610,6 +614,79 @@ describe('ChatComposer', () => {
         pursueGoal: false,
       })
     )
+  })
+
+  it('retains an image after rejected guidance and sends it when the queued turn starts', async () => {
+    const api = {
+      guideTask: vi.fn().mockResolvedValue({ accepted: false, error: 'busy' }),
+      sendMessage: vi.fn().mockResolvedValue({ accepted: true }),
+    }
+    const host = {
+      api,
+      lifecycle: new RuntimeTaskLifecycleProjection(),
+      publish: vi.fn(),
+      dispatch: vi.fn(),
+    }
+    const props = composerProps({
+      onUploadAttachment: vi.fn().mockResolvedValue({
+        id: 41,
+        filename: 'photo.png',
+        fileSize: 12,
+        mimeType: 'image/png',
+      }),
+    })
+    vi.mocked(getDocumentAsync).mockResolvedValueOnce({
+      canceled: false,
+      assets: [
+        { uri: 'file:///photo.png', name: 'photo.png', mimeType: 'image/png', lastModified: 1 },
+      ],
+    })
+    const target = { ...address, runtime: 'codex' }
+    function Session({ running }: { running: boolean }) {
+      const { followUp } = useMobileFollowUp({
+        ...host,
+        address: target,
+        current: { current: target },
+        running,
+        selection: { modelName: 'm', options: {} },
+        preference: 'queue',
+        backendIdentity: 'account',
+        ownsLocal: () => false,
+        readMessages: () => [],
+      })
+      return <ChatComposer {...props} running={running} followUp={followUp} />
+    }
+    await act(() => {
+      renderer = create(<Session running />)
+    })
+    await act(() => renderer.root.findByType('ComposerContextMenu' as never).props.onPickDocument())
+    await act(() =>
+      element('chat-send').props.onLongPress({ nativeEvent: { pageX: 20, pageY: 40 } })
+    )
+    await act(() => element('chat-guide').props.onPress())
+    expect(api.guideTask).toHaveBeenCalledExactlyOnceWith(target, '', expect.any(String), [41])
+    expect(element('composer-attachment-preview-41')).toBeDefined()
+    await act(() => element('chat-send').props.onPress())
+    expect(element('follow-up-row-prediction-id').props.accessibilityLabel).toContain('photo.png')
+    expect(api.sendMessage).not.toHaveBeenCalled()
+    await act(() => renderer.update(<Session running={false} />))
+    expect(api.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      target,
+      'Attached files:\n- photo.png',
+      expect.any(String),
+      expect.anything(),
+      { attachmentIds: [41] }
+    )
+    expect(host.dispatch).toHaveBeenCalledWith(
+      target,
+      expect.objectContaining({
+        message: expect.objectContaining({
+          content: '',
+          attachments: [expect.objectContaining({ id: 41 })],
+        }),
+      })
+    )
+    expect(props.onSend).not.toHaveBeenCalled()
   })
 
   it('clears photo reorder mode when an image is removed and does not re-enter on re-add', async () => {

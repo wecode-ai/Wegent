@@ -86,7 +86,6 @@ export function FilePreviewProvider({
   const opening = useRef(0)
   const revision = useRef(0)
   const revokedAt = useRef(new Map<string, number>())
-  const rendered = revision.current
   useLayoutEffect(
     () =>
       subscribeRevocations?.(ids => {
@@ -346,11 +345,15 @@ export function FilePreviewProvider({
     ]
   )
 
+  // Only revoking this file's owner should invalidate the modal's load callback.
+  const location = locations.at(-1)
+  const previewDevice = location?.kind === 'file' ? mobileFileDevice(location.request) : undefined
+  const previewRevision = previewDevice && revokedAt.current.get(previewDevice)
   const remember = useCallback(
     (request: MobileFileRequest, document: LoadedMobileFile) => {
       if (backendSession !== currentBackend.current && !isPhoneLocalFile(request)) return
       const id = mobileFileDevice(request)
-      if (id && (revokedAt.current.get(id) ?? 0) > rendered) return
+      if (id !== previewDevice || (id && revokedAt.current.get(id) !== previewRevision)) return
       const key = mobileFileKey(request)
       setRecent(previous =>
         [
@@ -365,7 +368,7 @@ export function FilePreviewProvider({
         ].slice(0, 30)
       )
     },
-    [backendSession, rendered]
+    [backendSession, previewDevice, previewRevision]
   )
   const position = useCallback(
     (request: MobileFileRequest, value: number) => {
@@ -383,12 +386,12 @@ export function FilePreviewProvider({
       <FilePreviewPresentation
         onDismiss={close}
         preview={
-          locations.length > 0 ? (
+          location ? (
             <FileBrowserModal
               api={api}
               apiBaseUrl={apiBaseUrl}
               store={store}
-              location={locations.at(-1)!}
+              location={location}
               recent={recent}
               onClose={close}
               onBack={() => {

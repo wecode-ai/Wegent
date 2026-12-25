@@ -53,7 +53,12 @@ function fixture(initial: Partial<LocalRuntimeStatus> = {}) {
       ok: true,
       result: { accepted: true },
     })),
-    importFileAsync: vi.fn(async () => ({ path: '/root/attachments/1/note.txt', size: 12 })),
+    importFileAsync: vi.fn<NativeLocalRuntime['importFileAsync']>(async () => ({
+      importId: 'note',
+      path: '/root/attachments/1/note.txt',
+      size: 12,
+    })),
+    finishImport: vi.fn<NativeLocalRuntime['finishImport']>(() => true),
     getEventsAsync: vi.fn<NativeLocalRuntime['getEventsAsync']>(async () => ({
       events: [],
       latestSequence: 0,
@@ -637,6 +642,39 @@ describe('phone-local PC protocol adapter', () => {
       expect(native.requestAsync).not.toHaveBeenCalled()
     }
   )
+
+  it('discards only the cancelled copy when two native imports of one file finish out of order', async () => {
+    const { api, native, local } = await setup()
+    const asset = { uri: 'file:///document.txt', name: 'document.txt', mimeType: 'text/plain' }
+    const stale = deferred<Awaited<ReturnType<NativeLocalRuntime['importFileAsync']>>>()
+    const controller = new AbortController()
+    native.importFileAsync.mockReturnValueOnce(stale.promise)
+    const pending = api.uploadAttachment({ ...asset, signal: controller.signal }, deviceId)
+    controller.abort()
+    const accepted = await api.uploadAttachment(asset, deviceId)
+    stale.resolve({ importId: 'cancelled', path: '/root/imports/cancelled-document.txt', size: 12 })
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(native.finishImport.mock.calls).toEqual([
+      [scope, 'note', true],
+      [scope, 'cancelled', false],
+    ])
+    expect(local.resolveAttachments([accepted.id])[0]?.local_path).toBe(
+      '/root/attachments/1/note.txt'
+    )
+    expect(() => local.resolveAttachments([accepted.id - 1])).toThrow('另一台设备')
+  })
+
+  it('does not register a stale import if the native environment stopped before acceptance', async () => {
+    const { api, native, local } = await setup()
+    native.finishImport.mockReturnValueOnce(false)
+    await expect(
+      api.uploadAttachment(
+        { uri: 'file:///note.txt', name: 'note.txt', mimeType: 'text/plain' },
+        deviceId
+      )
+    ).rejects.toThrow('执行环境已变化')
+    expect(() => local.resolveAttachments([-1])).toThrow('另一台设备')
+  })
 
   it('imports attachments into the guest filesystem and refuses cross-device attachment IDs', async () => {
     const { api, local, runtime, native } = await setup()

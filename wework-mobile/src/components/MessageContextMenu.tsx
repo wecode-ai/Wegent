@@ -14,7 +14,8 @@ export interface MessageMenuAnchor {
 
 interface MessageContextMenuProps {
   anchor: MessageMenuAnchor | null
-  onCopy: () => void
+  onCopy?: () => void
+  copyFilename?: boolean
   correction?: { label: string; open: () => void }
   onDismiss: () => void
 }
@@ -27,6 +28,7 @@ const ANCHOR_GAP = 10
 export function MessageContextMenu({
   anchor,
   onCopy,
+  copyFilename,
   onDismiss,
   correction,
 }: MessageContextMenuProps) {
@@ -36,14 +38,14 @@ export function MessageContextMenu({
   const insets = useSafeAreaInsets()
   const keyboardHeight = useKeyboardState(state => (state.isVisible ? state.height : 0))
 
-  if (!anchor) return null
+  if (!anchor || (!onCopy && !correction)) return null
 
   const leftEdge = insets.left + EDGE_INSET
   const rightEdge = width - insets.right - EDGE_INSET
   const topEdge = insets.top + EDGE_INSET
   const bottomEdge = height - Math.max(insets.bottom, keyboardHeight) - EDGE_INSET
-  const widthNeeded = correction ? 186 : MENU_WIDTH
-  const heightNeeded = correction ? MENU_HEIGHT + 48 : MENU_HEIGHT
+  const widthNeeded = correction || copyFilename ? 186 : MENU_WIDTH
+  const heightNeeded = (onCopy ? MENU_HEIGHT : 8) + (correction ? 48 : 0)
   const left = Math.max(leftEdge, Math.min(anchor.x - widthNeeded / 2, rightEdge - widthNeeded))
   const fitsBelow = anchor.y + ANCHOR_GAP + heightNeeded <= bottomEdge
   const preferredTop = fitsBelow ? anchor.y + ANCHOR_GAP : anchor.y - heightNeeded - ANCHOR_GAP
@@ -83,20 +85,22 @@ export function MessageContextMenu({
               },
             ]}
           >
-            <Pressable
-              accessibilityLabel="复制消息"
-              accessibilityRole="button"
-              onPress={onCopy}
-              style={({ pressed }) => [styles.action, pressed && styles.actionPressed]}
-              testID="message-copy"
-            >
-              <View style={styles.iconCircle}>
-                <Ionicons color={theme.colors.onSurface} name="copy-outline" size={17} />
-              </View>
-              <Text style={styles.label} variant="titleMedium">
-                复制
-              </Text>
-            </Pressable>
+            {onCopy && (
+              <Pressable
+                accessibilityLabel={copyFilename ? '复制文件名' : '复制消息'}
+                accessibilityRole="button"
+                onPress={onCopy}
+                style={({ pressed }) => [styles.action, pressed && styles.actionPressed]}
+                testID="message-copy"
+              >
+                <View style={styles.iconCircle}>
+                  <Ionicons color={theme.colors.onSurface} name="copy-outline" size={17} />
+                </View>
+                <Text style={styles.label} variant="titleMedium">
+                  {copyFilename ? '复制文件名' : '复制'}
+                </Text>
+              </Pressable>
+            )}
             {correction && (
               <Pressable
                 accessibilityRole="button"

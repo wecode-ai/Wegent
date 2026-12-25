@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   listWork: vi.fn(),
   unsubscribe: vi.fn(),
   send: vi.fn(),
+  loadPermission: vi.fn(),
 }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'local-device-test-message' }))
 vi.mock('@/services/phoneLocalProfile', () => ({
@@ -40,7 +41,7 @@ vi.mock('react-native', () => ({
 vi.mock('@/services/runtimePermissionPreference', () => ({
   DEFAULT_RUNTIME_PERMISSION_MODE: 'full-access',
   DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE: 'ai',
-  loadRuntimePermissionMode: async () => 'full-access',
+  loadRuntimePermissionMode: mocks.loadPermission,
   saveRuntimePermissionMode: async () => undefined,
   loadRuntimeCommandApprovalMode: async () => 'ai',
   saveRuntimeCommandApprovalMode: async () => undefined,
@@ -169,6 +170,7 @@ function nativeFixture() {
     startAsync: vi.fn(async () => status),
     stopAsync: vi.fn(async () => undefined),
     importFileAsync: vi.fn(),
+    finishImport: vi.fn(() => true),
     requestAsync: vi.fn<NativeLocalRuntime['requestAsync']>(async input => ({
       type: 'response',
       id: 'native-test',
@@ -226,6 +228,7 @@ describe('native phone device inventory publication', () => {
   }
 
   beforeEach(async () => {
+    mocks.loadPermission.mockReset().mockResolvedValue('full-access')
     mocks.cloudConnection = { connected: true, error: null }
     mocks.cloudListeners.clear()
     fixture = nativeFixture()
@@ -674,7 +677,11 @@ describe('native phone device inventory publication', () => {
     expect(state.selectedDeviceId).toBe(readOnly.execution_target_id)
     expect(mobileCreatableDevices(state.devices).map(device => device.device_id)).toEqual([phoneId])
     const asset = { uri: 'file:///image.png', name: 'image.png', mimeType: 'image/png' }
-    fixture.native.importFileAsync.mockResolvedValue({ path: '/workspace/image.png', size: 8 })
+    fixture.native.importFileAsync.mockResolvedValue({
+      importId: 'image',
+      path: '/workspace/image.png',
+      size: 8,
+    })
     await act(async () => {
       const attachment = await state.uploadAttachment(asset)
       expect(attachment.id).toBeLessThan(0)
@@ -685,6 +692,29 @@ describe('native phone device inventory publication', () => {
       uri: asset.uri,
       name: asset.name,
     })
+  })
+
+  it('retains an explicit phone choice across login, account switch and logout', async () => {
+    // Upgraded devices can still have a restrictive legacy preference.
+    mocks.loadPermission.mockResolvedValue('read-only')
+    fixture.publish('running')
+    await mount(null)
+    await act(() => state.selectDevice(phoneId))
+    expect(state.permissionMode).toBe('read-only')
+    await act(() => state.selectPermissionMode('full-access'))
+    for (const backendUserId of [user.id, 8, null, user.id, 8, null]) {
+      await act(async () => {
+        renderer!.update(
+          <Harness
+            session={backendUserId === null ? null : config}
+            backendUserId={backendUserId ?? user.id}
+          />
+        )
+      })
+      expect(state.selectedDeviceId).toBe(phoneId)
+      expect(state.permissionMode).toBe('full-access')
+      expect(state.commandApproval).toBeUndefined()
+    }
   })
 
   it('keeps a phone sandbox grant separate from the computer permission across device switches', async () => {
