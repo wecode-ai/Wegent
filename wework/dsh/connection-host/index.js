@@ -12,6 +12,7 @@ import {
 import { installedProviders } from './installed-providers.js'
 import { createInstalledPluginActivator } from './activate-installed-plugin.js'
 import { createAccountPackages } from './account-packages.js'
+import { createHeartbeatPackageSync, extractHeartbeatRevisions } from './heartbeat-sync.js'
 import { createConnectionRuntime } from '@wegent/dsh-plugin-runtime/connection-runtime'
 import { initializeObservation } from '@wegent/dsh-plugin-runtime/connection-observations'
 import {
@@ -27,6 +28,23 @@ export const name = 'wework-connection-host'
 export const inject = ['webServer', 'profileContext']
 export const BASE_PATH = '/wework/connections/v1/rpc'
 const HOST_HEARTBEAT_INTERVAL_MS = 5000
+const PACKAGE_POLL_INTERVAL_MS = 30_000
+const UNSET = Symbol('unset')
+const EMAIL_PACKAGE = '@wegent/dsh-connection-runtime'
+const EMAIL_PROVIDER = '@wegent/dsh-connection-runtime/email'
+const GIT_PACKAGE = '@wegent/dsh-connection-git'
+const BASE_BRIDGE_METHODS = new Set([
+  'runtime.connections.cli',
+  'runtime.connections.mcp',
+  'runtime.connections.cliAction',
+])
+const GIT_BRIDGE_METHODS = new Set([
+  'runtime.connections.git.read',
+  'runtime.connections.git.authTarget',
+  'runtime.connections.git.webhooks',
+])
+const EMAIL_SECURE_STORAGE_SCOPES = new Set(['email-accounts', 'email-outbox'])
+const SECURE_STORAGE_METHODS = new Set(['get', 'set', 'delete'])
 
 export async function apply(ctx) {
   const configuredOwner = process.env.WEWORK_CONNECTION_OWNER_ID
@@ -56,7 +74,59 @@ export async function apply(ctx) {
   })
   const { registry } = runtime
   const desktopApprovals = () => ctx.get?.('weworkDesktop')?.runtime
-  const remoteTemporary = createScopedPackages()
+  function createPackageBridge({ allowGitBridge = false, allowSecureStorage = false } = {}) {
+    const secureStorage = allowSecureStorage ? ctx.get?.('weworkSecureStorage') : undefined
+    return {
+      inventory: params =>
+        dependencies.inventory({
+          references: params?.references,
+          localOnly: params?.localOnly,
+          sources: params?.sources,
+        }),
+      request: async (method, params, options) => {
+        if (
+          !BASE_BRIDGE_METHODS.has(method) &&
+          !(allowGitBridge && GIT_BRIDGE_METHODS.has(method))
+        ) {
+          throw new ConnectionError('connection_tool_denied', 'Connection bridge method is denied')
+        }
+        await publishHost(false, options?.signal)
+        options?.signal?.throwIfAborted()
+        return client.request(
+          method,
+          params,
+          undefined,
+          typeof options?.requestId === 'string' ? options.requestId : undefined,
+          { signal: options?.signal }
+        )
+      },
+      ...(secureStorage
+        ? {
+            secureStorage: (method, scopeName, key, value) => {
+              if (
+                !SECURE_STORAGE_METHODS.has(method) ||
+                !EMAIL_SECURE_STORAGE_SCOPES.has(scopeName) ||
+                typeof key !== 'string' ||
+                !key.length ||
+                key.length > 256
+              ) {
+                throw new ConnectionError(
+                  'connection_tool_denied',
+                  'Secure storage access is denied'
+                )
+              }
+              const scoped = secureStorage.scope(scopeName)
+              if (method === 'set') return scoped.set(key, value)
+              if (method === 'delete') return scoped.delete(key)
+              return scoped.get(key)
+            },
+          }
+        : {}),
+    }
+  }
+  const createScopedTemporary = () =>
+    createScopedPackages(undefined, { allowActions: true, bridge: createPackageBridge() })
+  const remoteTemporary = createScopedTemporary()
   let desktopTemporary
   let desktopAccountRead
   let stopped = false
@@ -65,7 +135,7 @@ export async function apply(ctx) {
     if (stopped) return undefined
     if (desktopTemporary?.accountKey === accountKey) return desktopTemporary?.packages
     const previous = desktopTemporary
-    desktopTemporary = accountKey ? { accountKey, packages: createScopedPackages() } : undefined
+    desktopTemporary = accountKey ? { accountKey, packages: createScopedTemporary() } : undefined
     void previous?.packages.dispose().catch(() => {
       console.warn('[wework-connections] temporary package disposal failed')
     })
@@ -82,22 +152,107 @@ export async function apply(ctx) {
     return desktopAccountRead
   }
 
-  const account = createAccountPackages(payload =>
-    payload.accountOnly && desktopApprovals()
-      ? readDesktopAccount()
-      : client.request('runtime.connections.packages', { ...payload, ownerId: boundOwner })
+  const managed = createAccountPackages(
+    payload =>
+      client.request('runtime.connections.managedPackages', { ...payload, ownerId: boundOwner }),
+    {
+      scope: 'managed',
+      tempPrefix: 'wework-managed-connection-',
+      label: 'managed',
+      allowActions: true,
+      allowEmptyOwner: true,
+      workerOptions: ({ key }) => {
+        if (key === EMAIL_PACKAGE) {
+          if (boundOwner !== undefined) {
+            const persistentHome = process.env.HOME || process.env.USERPROFILE
+            return {
+              ...(persistentHome ? { home: persistentHome, cleanup: () => {} } : {}),
+              ownerId: boundOwner,
+              bridge: createPackageBridge(),
+            }
+          }
+          const allowSecureStorage = Boolean(ctx.get?.('weworkSecureStorage'))
+          return {
+            allowSecureStorage,
+            bridge: createPackageBridge({ allowSecureStorage }),
+          }
+        }
+        if (key === GIT_PACKAGE) {
+          return {
+            allowGitBridge: true,
+            bridge: createPackageBridge({ allowGitBridge: true }),
+          }
+        }
+        return { bridge: createPackageBridge() }
+      },
+    }
   )
-  const refreshAccount = (required = false) =>
-    account.refresh().catch(error => {
-      console.warn('[wework-connections] account package refresh failed', {
-        code: error.code ?? 'connection_package_unavailable',
+  let managedLoaded = false
+  let lastManagedRefreshAt = 0
+  const refreshManaged = () =>
+    managed
+      .refresh()
+      .then(result => {
+        if (result?.complete === true) {
+          managedLoaded = true
+          lastManagedRefreshAt = Date.now()
+        } else if (result?.complete === false) {
+          managedLoaded = false
+        }
+        return result
       })
-      if (required)
-        throw new ConnectionError(
-          'connection_package_unavailable',
-          'Current account connection inventory is unavailable'
-        )
-    })
+      .catch(error => {
+        console.warn('[wework-connections] managed package refresh failed', {
+          code: error.code ?? 'connection_package_unavailable',
+        })
+      })
+  const ensureManagedLoaded = async () => {
+    if (managedLoaded) return false
+    await refreshManaged()
+    return true
+  }
+
+  const account = createAccountPackages(
+    async payload => {
+      if (payload.accountOnly && desktopApprovals()) return readDesktopAccount()
+      const result = await client.request('runtime.connections.packages', {
+        ...payload,
+        ownerId: boundOwner,
+      })
+      if (desktopApprovals() && result?.accountKey !== undefined) {
+        packagesForDesktop(result.accountKey)
+      }
+      return result
+    },
+    {
+      allowActions: true,
+      workerOptions: () => ({ bridge: createPackageBridge() }),
+    }
+  )
+  let accountLoaded = false
+  let lastAccountRefreshAt = 0
+  const refreshAccount = (required = false) =>
+    account
+      .refresh()
+      .then(result => {
+        if (result?.complete === true) {
+          accountLoaded = true
+          lastAccountRefreshAt = Date.now()
+        } else if (result?.complete === false) {
+          accountLoaded = false
+        }
+        return result
+      })
+      .catch(error => {
+        console.warn('[wework-connections] account package refresh failed', {
+          code: error.code ?? 'connection_package_unavailable',
+        })
+        if (required)
+          throw new ConnectionError(
+            'connection_package_unavailable',
+            'Current account connection inventory is unavailable'
+          )
+      })
   const remoteApprovals =
     boundOwner === undefined
       ? undefined
@@ -202,6 +357,11 @@ export async function apply(ctx) {
     createError: (code, message) => new ConnectionError(code, message),
   })
   async function collect(providerId, input, signal) {
+    const justLoadedManaged = await ensureManagedLoaded()
+    if (!justLoadedManaged && !managed.has(providerId) && !registry.entries.has(providerId))
+      await refreshManaged()
+    if (managed.has(providerId))
+      return managed.call(providerId, 'collectObservation', input, signal)
     if (!registry.entries.has(providerId)) {
       if (!account.has(providerId)) await refreshAccount(true)
       if (account.has(providerId))
@@ -360,7 +520,13 @@ export async function apply(ctx) {
             const { providerId } = options
             if (catalogSource === 'device') {
               await publishHost(false, signal)
-              const active = await registry.catalog(options)
+              await refreshManaged()
+              const managedItems = await managed.catalog(options, signal).catch(() => [])
+              const managedIds = new Set(managedItems.map(item => item.id))
+              const staticItems = (await registry.catalog(options)).filter(
+                item => !managedIds.has(item.id) && !managed.has(item.id)
+              )
+              const active = [...managedItems, ...staticItems]
               return {
                 items: await installedProviders(
                   ctx.profileContext.dir,
@@ -388,8 +554,23 @@ export async function apply(ctx) {
               return { items: (await temporary?.catalog(packageScope, options, signal)) ?? [] }
             }
             await publishHost(false, signal)
-            const activeItems = await registry.catalog(options)
-            if (providerId && activeItems.length) return { items: activeItems }
+            const justLoadedManaged = await ensureManagedLoaded()
+            if (providerId) {
+              if (!justLoadedManaged && !managed.has(providerId)) await refreshManaged()
+            } else if (
+              !justLoadedManaged &&
+              Date.now() - lastManagedRefreshAt >= HOST_HEARTBEAT_INTERVAL_MS
+            ) {
+              void refreshManaged()
+            }
+            const managedItems = await managed.catalog(options, signal).catch(() => [])
+            const managedIds = new Set(managedItems.map(item => item.id))
+            if (providerId && managedItems.length) return { items: managedItems }
+            const registryItems = (await registry.catalog(options)).filter(
+              item => !managedIds.has(item.id) && !managed.has(item.id)
+            )
+            if (providerId && registryItems.length) return { items: registryItems }
+            const activeItems = [...managedItems, ...registryItems]
             const includesTemporary = !providerId || isTemporaryProvider(providerId)
             if (includesTemporary && !scopeOperations.has(packageScope)) {
               await restoreTemporary(
@@ -414,7 +595,11 @@ export async function apply(ctx) {
             const active = [
               ...activeItems,
               ...accountItems.filter(
-                item => (!providerId || item.id === providerId) && !registry.entries.has(item.id)
+                item =>
+                  (!providerId || item.id === providerId) &&
+                  !managedIds.has(item.id) &&
+                  !managed.has(item.id) &&
+                  !registry.entries.has(item.id)
               ),
             ]
             const temporaryItems = includesTemporary
@@ -470,14 +655,94 @@ export async function apply(ctx) {
               )
             return temporary.call(packageScope, providerId, body.method, body.input, signal)
           }
-          if (
-            body.providerId &&
-            body.method !== 'collectObservation' &&
-            !registry.entries.has(body.providerId)
-          ) {
-            if (!account.has(body.providerId)) await refreshAccount(true)
-            if (account.has(body.providerId))
-              return account.call(body.providerId, body.method, body.input, signal)
+          if (body.method === 'collect')
+            throw new ConnectionError('invalid_method', 'Use the shared observation collector')
+          if (body.method === 'manageEmailAccounts') {
+            if (body.providerId !== EMAIL_PROVIDER)
+              throw new ConnectionError(
+                'invalid_connection',
+                'Email account management is unsupported'
+              )
+            if (
+              boundOwner !== undefined &&
+              (!Number.isSafeInteger(body.input?.expectedOwnerId) ||
+                body.input.expectedOwnerId !== boundOwner)
+            )
+              throw new ConnectionError(
+                'observation_owner_changed',
+                'Connection service belongs to another account'
+              )
+            const justLoadedManaged = await ensureManagedLoaded()
+            if (
+              !justLoadedManaged &&
+              !managed.has(body.providerId) &&
+              !registry.entries.has(body.providerId)
+            )
+              await refreshManaged()
+            const callerTimeoutMs =
+              typeof body.timeoutMs === 'number' &&
+              Number.isFinite(body.timeoutMs) &&
+              body.timeoutMs > 0
+                ? body.timeoutMs
+                : 60_000
+            const safetyMarginMs = Math.min(2_000, Math.floor(callerTimeoutMs / 4))
+            const remainingMs = Math.max(1, callerTimeoutMs - safetyMarginMs)
+            const deadlineAt = Math.min(
+              rpcMeta?.deadlineAt ?? Infinity,
+              performance.now() + remainingMs
+            )
+            if (managed.has(body.providerId)) {
+              const workerBudgetMs = Math.max(
+                1,
+                Math.floor(Math.min(remainingMs, deadlineAt - performance.now()))
+              )
+              return managed.call(
+                body.providerId,
+                'manageEmailAccounts',
+                { ...(body.input ?? {}), __deadlineMs: workerBudgetMs },
+                signal
+              )
+            }
+            const entry = registry.entries.get(body.providerId)
+            if (typeof entry?.implementation?.manageAccounts !== 'function')
+              throw new ConnectionError('connection_unavailable', 'Connection is not active')
+            return entry.implementation.manageAccounts(body.input ?? {}, signal, { deadlineAt })
+          }
+          if (body.providerId && body.method !== 'collectObservation') {
+            const justLoadedManaged = await ensureManagedLoaded()
+            if (
+              !justLoadedManaged &&
+              !managed.has(body.providerId) &&
+              !registry.entries.has(body.providerId)
+            )
+              await refreshManaged()
+            if (managed.has(body.providerId)) {
+              if (
+                [
+                  'planDependencyInstallation',
+                  'dependencyPlan',
+                  'validate',
+                  'initializeObservation',
+                ].includes(body.method)
+              )
+                await publishHost(false, signal)
+              return managed.call(body.providerId, body.method, body.input ?? {}, signal)
+            }
+            if (!registry.entries.has(body.providerId)) {
+              if (!account.has(body.providerId)) await refreshAccount(true)
+              if (account.has(body.providerId)) {
+                if (
+                  [
+                    'planDependencyInstallation',
+                    'dependencyPlan',
+                    'validate',
+                    'initializeObservation',
+                  ].includes(body.method)
+                )
+                  await publishHost(false, signal)
+                return account.call(body.providerId, body.method, body.input ?? {}, signal)
+              }
+            }
           }
           if (['planDependencyInstallation', 'dependencyPlan'].includes(body.method)) {
             await publishHost()
@@ -522,50 +787,75 @@ export async function apply(ctx) {
               { expectedOwnerId: body.input.expectedOwnerId }
             )
           }
-          if (body.method === 'manageEmailAccounts') {
-            if (body.providerId !== '@wegent/dsh-connection-runtime/email')
-              throw new ConnectionError(
-                'invalid_connection',
-                'Email account management is unsupported'
-              )
-            if (
-              boundOwner !== undefined &&
-              (!Number.isSafeInteger(body.input?.expectedOwnerId) ||
-                body.input.expectedOwnerId !== boundOwner)
-            )
-              throw new ConnectionError(
-                'observation_owner_changed',
-                'Connection service belongs to another account'
-              )
-            const entry = registry.entries.get(body.providerId)
-            if (typeof entry?.implementation?.manageAccounts !== 'function')
-              throw new ConnectionError('connection_unavailable', 'Connection is not active')
-            const callerTimeoutMs =
-              typeof body.timeoutMs === 'number' &&
-              Number.isFinite(body.timeoutMs) &&
-              body.timeoutMs > 0
-                ? body.timeoutMs
-                : 60_000
-            const safetyMarginMs = Math.min(2_000, Math.floor(callerTimeoutMs / 4))
-            const deadlineAt = Math.min(
-              rpcMeta?.deadlineAt ?? Infinity,
-              performance.now() + Math.max(1, callerTimeoutMs - safetyMarginMs)
-            )
-            return entry.implementation.manageAccounts(body.input ?? {}, signal, { deadlineAt })
-          }
           if (body.method === 'collectObservation')
             return collect(body.providerId, body.input ?? {}, signal)
-          if (body.method === 'collect')
-            throw new ConnectionError('invalid_method', 'Use the shared observation collector')
           return registry.call(body.providerId, body.method, body.input ?? {}, { signal })
         }),
     })
     const hostProvider = 'executor-host'
+    let lastPolledConnection = UNSET
+    let lastPolledAccountKey = UNSET
+    const managedSync = createHeartbeatPackageSync({
+      packages: managed,
+      refresh: refreshManaged,
+      pollIntervalMs: PACKAGE_POLL_INTERVAL_MS,
+      isStopped: () => stopped,
+    })
+    const accountSync = createHeartbeatPackageSync({
+      packages: account,
+      refresh: () => refreshAccount(),
+      pollIntervalMs: PACKAGE_POLL_INTERVAL_MS,
+      isStopped: () => stopped,
+    })
     runtime.events.registerProvider(hostProvider, {
       plan: entries => [{ key: 'heartbeat', query: null, entries }],
-      poll(_, signal) {
-        void refreshAccount()
-        return publishHost(true, signal)
+      async poll(_, signal) {
+        const result = await publishHost(true, signal)
+        const connection = client.description
+        const reconnected = lastPolledConnection !== UNSET && connection !== lastPolledConnection
+        if (connection !== lastPolledConnection) {
+          lastPolledConnection = connection
+          lastPolledAccountKey = UNSET
+          managedSync.reset(connection)
+          accountSync.reset(connection)
+          if (reconnected) {
+            lastManagedRefreshAt = 0
+            lastAccountRefreshAt = 0
+          }
+        }
+        const revisions = extractHeartbeatRevisions(result)
+        const now = Date.now()
+        const accountChanged =
+          revisions?.accountKey !== undefined &&
+          lastPolledAccountKey !== UNSET &&
+          revisions.accountKey !== lastPolledAccountKey
+        if (revisions?.accountKey !== undefined) lastPolledAccountKey = revisions.accountKey
+
+        managedSync.onHeartbeat({
+          connection,
+          hasRevision: Boolean(revisions?.hasManagedRevision),
+          token: revisions?.managedToken,
+          accountKey: revisions?.accountKey,
+          revision: revisions?.managedValue,
+          loaded: managedLoaded,
+          accountChanged,
+          lastRefreshAt: lastManagedRefreshAt,
+          now,
+        })
+
+        accountSync.onHeartbeat({
+          connection,
+          hasRevision: Boolean(revisions?.hasAccountRevision),
+          token: revisions?.accountToken,
+          accountKey: revisions?.accountKey,
+          revision: revisions?.accountValue,
+          loaded: accountLoaded,
+          accountChanged,
+          lastRefreshAt: lastAccountRefreshAt,
+          now,
+        })
+
+        return result
       },
       select: () => undefined,
     })
@@ -586,6 +876,9 @@ export async function apply(ctx) {
       unregister()
       void projects?.dispose?.()
       void remoteTemporary.dispose()
+      managed.dispose().catch(() => {
+        console.warn('[wework-connections] managed package disposal failed')
+      })
       account.dispose().catch(() => {
         console.warn('[wework-connections] account package disposal failed')
       })

@@ -20,8 +20,19 @@ pub struct CollaborativeProject {
     permission_sources: Vec<Value>,
 }
 
+// uniq_resource_members_entity guarantees one row per resource and entity.
+// Keep the grant lookups mergeable: grouping the shared CTEs forces MySQL
+// to materialize temporary tables even for point reads. The anti-join rejects
+// ambiguous parents before a project can be authorized.
 pub fn access_sql(user_id: i32, project_id: Option<i64>, workspace_id: Option<i64>) -> String {
-    let sql = scoped_access_sql(user_id, project_id, workspace_id, LOOP_ITEMS_COLUMNS);
+    // Sort the indexed project rows before joining grants on full catalog reads.
+    // Let MySQL choose the driving table for selective workspace and ID reads.
+    let columns = if project_id.is_none() && workspace_id.is_none() {
+        format!("/*+ JOIN_PREFIX(loop_items) */ {LOOP_ITEMS_COLUMNS}")
+    } else {
+        LOOP_ITEMS_COLUMNS.to_owned()
+    };
+    let sql = scoped_access_sql(user_id, project_id, workspace_id, &columns);
     format!("{sql} ORDER BY loop_items.updated_at DESC, loop_items.id")
 }
 
@@ -37,28 +48,13 @@ fn scoped_access_sql(
     workspace_id: Option<i64>,
     columns: &str,
 ) -> String {
-    // Narrow candidates first, but count all approved parents of each candidate.
-    // Filtering entity_id directly in parents would hide ambiguous ownership.
+    // Only the candidate parent is scoped. The independent other_parent
+    // anti-join still sees conflicting grants in every workspace.
     let parent_filter = workspace_id
-        .map(|id| {
-            format!(
-                " AND resource_id IN (SELECT resource_id FROM resource_members
-        WHERE entity_type='workspace' AND entity_id='{id}' AND status='approved'
-        AND resource_type='CloudProject')"
-            )
-        })
-        .unwrap_or_default();
-    let membership_filter = workspace_id
-        .map(|id| {
-            format!(
-        "AND ((resource_type='CloudProject' AND resource_id IN (SELECT project_id FROM parents))
-          OR (resource_type='Workspace' AND resource_id={id}))"
-    )
-        })
+        .map(|id| format!(" AND entity_id = '{id}'"))
         .unwrap_or_default();
     include_str!("collaboration_access.sql")
         .replace("{parent_filter}", &parent_filter)
-        .replace("{membership_filter}", &membership_filter)
         .replace("{candidate_filter}", "")
         .replace("{columns}", columns)
         .replace("{user_id}", &user_id.to_string())
@@ -89,17 +85,10 @@ pub fn access_sql_for_project_ids(user_id: i32, project_ids: &[i64]) -> String {
         .map(|id| format!("'{id}'"))
         .collect::<Vec<_>>()
         .join(",");
-    // The parents CTE yields at most one row per project. For a single
-    // project, scalar equality lets MySQL seek the workspace grant by key.
-    let parent_operator = if project_ids.len() == 1 { "=" } else { "IN" };
     include_str!("collaboration_access.sql")
         .replace("{columns}", LOOP_ITEMS_COLUMNS)
         .replace("{user_id}", &user_id.to_string())
         .replace("{parent_filter}", &format!(" AND resource_id IN ({ids})"))
-        .replace(
-            "{membership_filter}",
-            &format!("AND ((resource_type='CloudProject' AND resource_id IN ({ids})) OR (resource_type='Workspace' AND resource_id {parent_operator} (SELECT workspace_id FROM parents)))"),
-        )
         .replace(
             "{candidate_filter}",
             &format!(" AND loop_items.id IN ({quoted})"),

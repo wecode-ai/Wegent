@@ -211,9 +211,9 @@ export function StandInConnectionCatalog({
         id,
         testId: `stand-in-add-${prefix}-connection`,
         icon:
-          id === EMAIL_PROVIDER
+          provider?.channel === 'email' || id === EMAIL_PROVIDER
             ? Mail
-            : id.startsWith(GIT_CONNECTION_PREFIX)
+            : provider?.channel === 'git' || id.startsWith(GIT_CONNECTION_PREFIX)
               ? GitBranch
               : MessageSquare,
         name:
@@ -245,7 +245,7 @@ export function StandInConnectionCatalog({
           t(
             isDingTalk
               ? 'standIn.workspace.message_connection_help'
-              : id === EMAIL_PROVIDER
+              : provider?.channel === 'email' || id === EMAIL_PROVIDER
                 ? 'standIn.workspace.connection_email_help'
                 : 'standIn.workspace.connection_select_help'
           )
