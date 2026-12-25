@@ -48,7 +48,7 @@ mod interrupted_recovery;
 #[cfg(test)]
 use interrupted_recovery::interrupted_native_binding;
 pub(super) use interrupted_recovery::{
-    restore_interrupted_turns, CONTINUATION_BINDING, INTERRUPTED_TURN,
+    bind_recovery_command, restore_interrupted_turns, CONTINUATION_BINDING, INTERRUPTED_TURN,
 };
 
 fn command_id(turn: &SpawnTurnRequest) -> Result<Option<String>, AppIpcError> {
@@ -269,16 +269,20 @@ impl RuntimeCommand {
             return false;
         }
         self.state = state;
-        if matches!(
+        if self.request_retired() {
+            self.retire_request();
+        }
+        true
+    }
+
+    fn request_retired(&self) -> bool {
+        matches!(
             self.state,
             CommandState::Settled
                 | CommandState::AwaitingUser
                 | CommandState::Failed
                 | CommandState::Cancelled
-        ) {
-            self.retire_request();
-        }
-        true
+        )
     }
 
     pub(super) fn is_owner_abandoned(&self) -> bool {
@@ -419,7 +423,27 @@ impl RuntimeWorkRpcHandler {
         &self,
         previous: RuntimeCommand,
     ) -> Result<(), AppIpcError> {
-        if let Err(error) = self.write_commands_locked(&[&previous.key()]).await {
+        let key = previous.key();
+        // Internal recovery records have no receipt consumer after settlement.
+        if previous
+            .turn
+            .request
+            .extra
+            .get("runtime_command_input")
+            .is_some_and(|input| input["recoveryId"] == previous.id)
+        {
+            let mut commands = self
+                .command_journal
+                .lock()
+                .expect("command journal poisoned");
+            if commands
+                .get(&key)
+                .is_some_and(RuntimeCommand::request_retired)
+            {
+                commands.remove(&key);
+            }
+        }
+        if let Err(error) = self.write_commands_locked(&[&key]).await {
             self.command_journal
                 .lock()
                 .expect("command journal poisoned")

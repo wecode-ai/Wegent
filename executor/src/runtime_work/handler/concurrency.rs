@@ -1058,6 +1058,7 @@ impl RuntimeTurnScheduler {
     }
 
     pub(super) fn enqueue_forced(&mut self, mut turn: SpawnTurnRequest) -> SpawnTurnRequest {
+        command_journal::bind_recovery_command(&mut turn);
         let reservation = RuntimeReservation::from(turn.task_kind());
         turn.request.extra.insert(
             RESERVATION_OWNER.into(),
