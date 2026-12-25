@@ -55,12 +55,18 @@ const savedDrafts = new WeakMap<PersonalIssuesApi, IssueCreationStash & { userId
 const action =
   'min-h-11 rounded-md border border-border px-3 text-sm hover:bg-muted disabled:opacity-50 md:min-h-8'
 
+interface IssueObserver {
+  onIssueViewed(): void
+  onCommentPersisted(): void
+}
+
 export type IndependentIssueDialogProps = {
   runHost?: IssueRunHost
   bindings?: IssueCreationInput['bindings']
   clearBindings?(): void
   collaborationApi?: SharedWorkspaceApi
   attachments?: SharedWorkspaceAttachmentsApi
+  issueObserver?(viewer: number, creator: number): IssueObserver | undefined
   commentSendKey?: 'enter' | 'cmd_enter'
   api: PersonalIssuesApi<CollaborationProject>
   userId: number
@@ -124,6 +130,7 @@ function IndependentIssueDialogContent({
   api,
   collaborationApi,
   attachments,
+  issueObserver,
   commentSendKey,
   userId,
   issueId,
@@ -175,6 +182,7 @@ function IndependentIssueDialogContent({
     busy,
     associationPending,
   } = useSyncExternalStore(subscribe, state.getSnapshot, state.getSnapshot)
+  const observer = issue ? issueObserver?.(userId, issue.creator_id) : undefined
   const conflicted = errorKind === 'conflict'
   const saveUnconfirmed = errorKind === 'unconfirmed'
   const [associating, setAssociating] = useState(false)
@@ -681,6 +689,7 @@ function IndependentIssueDialogContent({
                   </>
                 }
                 extensions={{
+                  onIssueViewed: observer?.onIssueViewed,
                   renderDescriptionEditor,
                   renderActivity: ({ commentActions, commentAssignment, members, agents }) => (
                     <IssueActivityFeed
@@ -734,7 +743,12 @@ function IndependentIssueDialogContent({
                             const users = (mentions ?? [])
                               .filter(mention => mention.type === 'user')
                               .map(mention => Number(mention.id))
-                            if (!(await state.sendComment(message, users))) {
+                            const sent = await state.sendComment(
+                              message,
+                              users,
+                              observer?.onCommentPersisted
+                            )
+                            if (!sent) {
                               throw new Error(
                                 state.getSnapshot().error || translateDetail('todo.send_failed')
                               )

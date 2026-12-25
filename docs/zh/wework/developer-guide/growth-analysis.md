@@ -75,3 +75,18 @@ FROM (
 桌面新任务的提交、启动、受理和启动失败事件共用 `entry_point`。优先记录执行请求明确声明的来源（`project_chat`、`board_comment`、`board_task`、`issue_dispatch`、`project_automation`），其余按实际创建入口记录 `composer`、`temporary_chat` 或 `project_task`。按提交入口分组，以唯一 `launch_id` 为分母，关联同一标识 24 小时内的 `conversation_first_turn_settled(result=success)` 计算首轮成功率。仅比较观察期已满的提交，未见结果单列，旧版缺失入口单列。
 
 在桌面交付详情中，非交付作者通过代码块或表格的复制按钮成功写入剪贴板时，上报 `delivery_content_copied`，仅携带 `delivery_correlation_id` 和 `output_kind`（`code_block` 或 `table`）。可按交付关联标识计算接收方首次查看后七天内发生过复制的交付比例，每份交付只计一次。分母包含纯文本和纯附件交付，因此该指标只衡量这种可观察的复用行为；业务验收须另行统计。
+
+## 协作转化
+
+先按版本和发布渠道核对覆盖。未上报事件的旧版本无法回填。使用同一时间窗和同一活跃标识集合，按以下路径分别统计人数。任务分享和深链都可以直接进入，不能要求每个人都先点协作标签。
+
+| 观察点 | 事件与口径 |
+| --- | --- |
+| 入口 | `entry_visible` 与 `assignment_visible` 分别表示前台窗口中可见的协作标签和正数指派角标。角标可包含自派，不代表他人邀请或送达。具体页面继续使用 `collaboration_view_opened`。 |
+| 发起 | 云端向另一账号明确交接，按 `handoff_requested`、`handoff_succeeded`、`handoff_failed` 分开看。接口返回成功但未能确认目标时单列 `handoff_unconfirmed`。私存、只加智能体或只选项目不算交给真人。 |
+| 处理 | `peer_issue_opened` 记录他人创建事项的详情可见。评论保存成功为 `peer_comment_succeeded`。服务端状态历史能核对当前账号操作时，分别记录 `peer_status_succeeded` 或 `peer_completed`。标完成不等同业务验收。 |
+| 建项目 | `project_started` 后可选 `template_selected`。区分 `project_validation_failed`、`project_setup_failed` 和普通或模板配置完成的 `project_configured`、`template_configured`。对要求自动分派的模板，只按返回的规则状态记录 `routing_enabled` 或 `routing_disabled`。首单实际执行另查运行记录。 |
+
+上述步骤使用 `collaboration_funnel` 的 `step` 和 `source`，沿用遥测授权和公共元数据。业务属性不含账号、项目、事项标识、内容或错误原文。基础操作继续由 `collaboration_action` 统计。
+
+按活跃标识去重，分别计算成功发起者和在他人事项中评论或改状态者。两者并集为观测到的主动参与范围，交集只计一次。单独报告仅改变状态、未评论的人数。排除测试和自动化需要可信的业务来源。仅凭客户端事件不能证明接收方是被指派者、两人操作同一原单、第二件独立工作或真实问题解决。

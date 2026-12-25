@@ -3,12 +3,46 @@ import { useConversationFind } from '@/components/chat/useConversationFind'
 import { DshContributionSlotSurface } from '@/features/dsh-runtime/DshContributionSlotSurface'
 import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { useTranslation } from '@/hooks/useTranslation'
+import homeTips from '@/i18n/locales/en/homeTips.json'
 import { focusComposerAtEnd, WORKBENCH_NEW_CHAT_FOCUS_EVENT } from '@/lib/workbenchComposerFocus'
 import { focusEditorTarget, useDOMEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { useCallback, useMemo, useRef, type ReactNode } from 'react'
+import { Lightbulb } from 'lucide-react'
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 
 const EMPTY_CONVERSATION = { messages: [] }
+
+const TIP_COUNT = homeTips.items.length
+
+function dailyTipIndex() {
+  const today = new Date()
+  const day = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) / 86_400_000
+  return day % TIP_COUNT
+}
+
+function HomeTip() {
+  const { t } = useTranslation(['common', 'homeTips'])
+  const [index, setIndex] = useState(dailyTipIndex)
+
+  return (
+    <div className="mb-2 flex items-center justify-center gap-2 text-sm text-text-secondary">
+      <Lightbulb aria-hidden="true" className="size-4 shrink-0" />
+      <span aria-live="polite" aria-atomic="true" className="min-w-0 break-words">
+        {t(`homeTips:items.${index}.text`)}
+      </span>
+      <ControlButton
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="shrink-0"
+        data-testid="home-next-tip"
+        onClick={() => setIndex(current => (current + 1) % TIP_COUNT)}
+      >
+        {t('workbench.next_home_tip')}
+      </ControlButton>
+    </div>
+  )
+}
 
 interface DesktopEmptyTaskLauncherProps {
   projectName?: string | null
@@ -124,6 +158,7 @@ export function DesktopEmptyTaskLauncher({
             : 'mx-auto w-[min(46rem,calc(100%_-_2rem))] min-w-0 shrink-0'
         }
       >
+        {!compact && <HomeTip />}
         {connectorAuthCard}
         {composer}
       </div>

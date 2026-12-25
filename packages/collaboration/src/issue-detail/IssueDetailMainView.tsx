@@ -5,6 +5,7 @@ import { useMarkdownServices } from '../markdown/MarkdownServices'
 import { useDeadlineExpired } from '../clock'
 import { useRef, useState } from 'react'
 import { IssueWorkbenchLinks } from '../project-workbench/IssueWorkbenchLinks'
+import { useDetailViewObservation } from './useDetailViewObservation'
 import { IssueHeaderContext } from './IssueHeaderContext'
 import { PopoverClose } from '../controls/Popover'
 import {
@@ -128,6 +129,11 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
     fullScreenSectionPadding,
     parentItem,
   } = viewModel
+  const detailRef = useDetailViewObservation(
+    item && item.can_view_detail !== false && item.detail_loaded !== false
+      ? extensions?.onIssueViewed
+      : undefined
+  )
   const guardClose = (close: () => void) => {
     if (!item?.cloud_project_id) return close()
     leaveWorkbench(String(item.cloud_project_id), close, item.id)
@@ -187,6 +193,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
       }
     >
       <section
+        ref={detailRef}
         data-testid={isCreate ? 'cloud-todo-create-panel' : 'cloud-todo-detail'}
         data-field-save-state={fieldSaves.pending ? 'pending' : 'idle'}
         aria-busy={fieldSaves.pending || undefined}

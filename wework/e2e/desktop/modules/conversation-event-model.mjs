@@ -42,6 +42,40 @@ export function findEventFact(value, predicate) {
   return undefined
 }
 
+export function timerSubscriptionEvents(body, marker, { scoped = false } = {}) {
+  const resourceId = `${marker}_delay`
+  const subscribeId = `${marker}_subscribe`
+  const discover = !requestContainsToolOutput(body, resourceId)
+  if (requestContainsToolOutput(body, subscribeId)) {
+    const output = readMcpToolOutput(body, subscribeId)
+    const wait = findEventFact(output, value => value.subscription)?.subscription
+    assert.equal(wait?.status, 'armed', output)
+    assert.equal(wait.timeout_seconds, 3)
+    return null
+  }
+  const callId = discover ? resourceId : subscribeId
+  const source = discover
+    ? undefined
+    : findEventFact(
+        readMcpToolOutput(body, resourceId),
+        value => value.providerId === 'wework/timer'
+      )
+  if (!discover) assert.equal(source?.kind, 'delay')
+  // Issue conversations expose the scoped event tools without the personal-control wrapper.
+  const name = discover ? 'list_connection_event_resources' : 'subscribe_connection_events'
+  const args = discover
+    ? { provider_id: 'wework/timer', kind: 'delay', query: '0.05' }
+    : { subscription_key: marker, source, continuation: `${marker} 继续任务` }
+  const toolName = scoped ? name : 'invoke_capability'
+  return mcpToolRequestEvents(body, {
+    toolName,
+    directToolName: `mcp__wework_control__${toolName}`,
+    argumentsValue: scoped ? args : { name, arguments: args },
+    searchCallId: `${callId}_search`,
+    toolCallId: callId,
+  }).events
+}
+
 /** The same model-only script drives local and Remote Docker event stories. */
 export function createConversationEventModel({
   markerPrefix: MARKER,
@@ -61,39 +95,7 @@ export function createConversationEventModel({
         completed.add(phase)
         return [assistantMessage(`${marker}_DONE`)]
       }
-      const resourceId = `${marker}_delay`
-      const subscribeId = `${marker}_subscribe`
-      const discover = !requestContainsToolOutput(body, resourceId)
-      if (requestContainsToolOutput(body, subscribeId)) {
-        const output = readMcpToolOutput(body, subscribeId)
-        const wait = findEventFact(output, value => value.subscription)?.subscription
-        assert.equal(wait?.status, 'armed', output)
-        assert.equal(wait.timeout_seconds, 3)
-        return [assistantMessage(`${marker}_WAITING`)]
-      }
-      const callId = discover ? resourceId : subscribeId
-      const source = discover
-        ? undefined
-        : findEventFact(
-            readMcpToolOutput(body, resourceId),
-            value => value.providerId === 'wework/timer'
-          )
-      if (!discover) assert.equal(source?.kind, 'delay')
-      return mcpToolRequestEvents(body, {
-        toolName: 'invoke_capability',
-        directToolName: 'mcp__wework_control__invoke_capability',
-        argumentsValue: discover
-          ? {
-              name: 'list_connection_event_resources',
-              arguments: { provider_id: 'wework/timer', kind: 'delay', query: '0.05' },
-            }
-          : {
-              name: 'subscribe_connection_events',
-              arguments: { subscription_key: marker, source, continuation: `${marker} 继续任务` },
-            },
-        searchCallId: `${callId}_search`,
-        toolCallId: callId,
-      }).events
+      return timerSubscriptionEvents(body, marker) ?? [assistantMessage(`${marker}_WAITING`)]
     }
     if (phase === 'restricted_codex') {
       if (modelRequestTexts(body).includes(`${marker}_EVENT_RECEIVED`)) {

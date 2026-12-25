@@ -7,6 +7,8 @@ description = "Incremental Rust migration gateway for the Wegent backend"
 license.workspace = true
 
 [dependencies]
+rsa = { version = "0.9.10", default-features = false, features = ["pem", "std"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 wegent-workspaces = { workspace = true }
 wegent-wework-transcripts = { workspace = true }

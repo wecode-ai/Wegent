@@ -572,6 +572,100 @@ describe('Wework collaboration workspace API', () => {
     }
   })
 
+  it('counts only direct handoffs to another account and separates refused shares', async () => {
+    const events: unknown[] = []
+    const unsubscribe = subscribeBusinessEvents(event => {
+      if (event.name === 'collaboration_funnel') events.push(event.properties)
+    })
+    const input = {
+      title: 'private',
+      description: 'private',
+      participants: [] as number[],
+      assignee_id: 1,
+      archived: false,
+      status: 'pending',
+      priority: 'medium',
+      due_at: null,
+    } as const
+    const source = { device_id: 'device', task_id: 'task', title: 'private' }
+    const createShared = vi.fn().mockResolvedValue({ id: 'private' })
+    const api = observeTaskSharing({ createShared } as unknown as PersonalIssuesApi, 1)
+    try {
+      await api.createShared('key', source, input, [], 'project')
+      await api.createShared(
+        'key',
+        source,
+        {
+          ...input,
+          resource_participants: [{ kind: 'agent', id: 2 }],
+        },
+        []
+      )
+      const shared = { ...input, participants: [2] }
+      await api.createShared('key', undefined, shared, [])
+      await Promise.resolve()
+      expect(events).toEqual([])
+      await api.createShared('key', source, shared, [])
+      createShared.mockRejectedValueOnce(new Error('private failure'))
+      await expect(api.createShared('key', source, shared, [])).rejects.toThrow('private failure')
+      expect(events).toEqual(
+        ['handoff_requested', 'handoff_succeeded', 'handoff_requested', 'handoff_failed'].map(
+          step => ({ source: 'cloud', step })
+        )
+      )
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('separates successful handoffs from status changes on an incoming issue', async () => {
+    const events: unknown[] = []
+    const unsubscribe = subscribeBusinessEvents(event => {
+      if (event.name === 'collaboration_funnel') events.push(event.properties)
+    })
+    const change = {
+      by_user_id: 2,
+      trigger: 'user_update',
+      from_status: 'pending',
+      to_status: 'completed',
+    }
+    const issue = {
+      created_by_user_id: 1,
+      status: 'completed',
+      status_history: [change],
+      assignee_user_id: 2,
+    }
+    const api = {
+      projects: {},
+      issues: { assign: async () => issue, update: async () => issue },
+    } as unknown as SharedWorkspaceApi
+    try {
+      const sender = observeWorkspace(api, 'cloud', 1)
+      const recipient = observeWorkspace(api, 'cloud', 2)
+      const assign = { version: 1, assigneeType: 'user', assigneeId: '2' } as const
+      await sender.issues.assign('project', 'issue', assign)
+      await sender.issues.assign('project', 'issue', { ...assign, assigneeId: '3' })
+      await recipient.issues.assign('project', 'issue', assign)
+      await sender.issues.update('issue', { version: 2, status: 'completed' })
+      await recipient.issues.update('issue', { version: 2, status: 'completed' })
+      await Promise.resolve()
+      expect(events).toEqual(
+        [
+          'handoff_requested',
+          'handoff_succeeded',
+          'handoff_requested',
+          'handoff_unconfirmed',
+          'peer_completed',
+        ].map(step => ({
+          source: 'cloud',
+          step,
+        }))
+      )
+    } finally {
+      unsubscribe()
+    }
+  })
+
   it('keeps the rejected comment promise and reports no comment text or error details', async () => {
     const events: unknown[] = []
     const unsubscribe = subscribeBusinessEvents(event => events.push(event))
