@@ -51,6 +51,12 @@ pub(super) async fn verify(fixture: &Fixture) {
     };
 
     assert_eq!(create(SERVICE_KEY, MODEL, None).await.0, 404);
+    assert_eq!(
+        create(CALLER_KEY, "default#Responses-Market-Agent", None)
+            .await
+            .0,
+        404
+    );
     let (status, first) = create(CALLER_KEY, MODEL, None).await;
     assert_eq!(status, 200, "{first}");
     let previous = first["id"].as_str().unwrap();
