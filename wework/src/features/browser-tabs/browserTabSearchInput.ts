@@ -55,21 +55,26 @@ function sameSearchInput(
   after: RightWorkspaceBrowserState | undefined,
   mode: SearchMode
 ) {
+  if (before === after) return true
   const eligible = mode === 'mention' ? mentionableTab : searchableTab
   const a = eligible(before) ? before : undefined
   const b = eligible(after) ? after : undefined
-  if (a === b) return true
-  if (a && b && a.url === b.url) {
-    const sameTitle = (a.customTitle || a.title) === (b.customTitle || b.title)
-    if (mode === 'switch') return sameTitle
-    const sameDocument = a.nativeLabel === b.nativeLabel && a.documentId === b.documentId
-    const valid = validMentionUrls.get(a)
-    if (sameTitle && sameDocument && valid === undefined) return true
-    // Reuse validation of long URLs across immutable snapshots of this tab.
-    const supported = valid ?? isMentionUrl(a.url)
-    validMentionUrls.set(b, supported)
-    return !supported || (sameTitle && sameDocument)
+  if (before && after && before.url && before.url === after.url) {
+    const same =
+      a === b ||
+      !!(
+        a &&
+        b &&
+        (a.customTitle || a.title) === (b.customTitle || b.title) &&
+        (mode === 'switch' || (a.nativeLabel === b.nativeLabel && a.documentId === b.documentId))
+      )
+    if (mode === 'switch') return same
+    // Loading and handoff transitions can change eligibility without changing the URL.
+    const valid = validMentionUrls.get(before) ?? (same ? undefined : isMentionUrl(before.url))
+    if (valid !== undefined) validMentionUrls.set(after, valid)
+    return same || valid === false
   }
+  if (a === b) return true
   return mode === 'mention' && !(a && isMentionUrl(a.url)) && !(b && isMentionUrl(b.url))
 }
 

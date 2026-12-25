@@ -5,7 +5,13 @@ type Shift = {
   movement: MarkerMovement
   scope: PinScope
 }
-type Position = { box: Shift; contents: Shift; matrix?: DOMMatrixReadOnly; slot?: HTMLSlotElement }
+type Position = {
+  box: Shift
+  contents: Shift
+  matrix?: DOMMatrixReadOnly
+  slot?: HTMLSlotElement
+  projection?: Position
+}
 type Pin = { shift: Shift; visible?: Set<Element> }
 export type Marker = Point & { button: HTMLButtonElement }
 
@@ -213,7 +219,7 @@ export class MarkerScroll {
   private readonly sources = new Map<EventTarget, Shift>()
   private readonly positions = new Map<Element, Position>()
   private readonly pinned = new Map<Element, Pin>()
-  private readonly projected = new Map<HTMLSlotElement, Pin>()
+  private readonly projected = new Map<Position, Pin>()
   private readonly scrolled = new Set<PinScope>()
   private readonly pending = new Set<Shift>()
   private readonly roots: MarkerMovement[] = []
@@ -264,15 +270,15 @@ export class MarkerScroll {
     while (this.layers.length > this.used) this.layers.pop()!.remove()
   }
 
-  private position(element: Element, scope: PinScope, slot?: HTMLSlotElement): Shift {
-    // Absolute boxes whose containing block is beyond the same slot share its
+  private position(element: Element, scope: PinScope, projection?: Position): Shift {
+    // Absolute boxes projected under the same containing block share its
     // displacement. Keep measuring it until the last visible member leaves.
-    let pin = slot && this.projected.get(slot)
+    let pin = projection && this.projected.get(projection)
     if (!pin) {
       pin = { shift: this.shift(() => element.getBoundingClientRect(), scope) }
-      if (slot) {
+      if (projection) {
         pin.visible = new Set()
-        this.projected.set(slot, pin)
+        this.projected.set(projection, pin)
       }
     }
     this.pinned.set(element, pin)
@@ -343,8 +349,14 @@ export class MarkerScroll {
         // hides its containing block, both sides may share the same movement.
         box = container?.contents ?? this.scroller(window)
         if (crossesSlot) {
-          const projected = this.coordinates(nearestSlot).contents
-          if (projected !== box) box = this.position(element, projected.scope, nearestSlot)
+          const projected = this.coordinates(nearestSlot)
+          if (projected.contents !== box) {
+            box = this.position(
+              element,
+              projected.contents.scope,
+              projected.projection ?? projected
+            )
+          }
         }
       } else if (htmlBox && !crossesSlot) {
         box = this.position(element, container?.contents.scope ?? new PinScope())
@@ -357,6 +369,11 @@ export class MarkerScroll {
         /auto|scroll|hidden/.test(style.overflowX + style.overflowY)
       const contents = scrollable ? this.scroller(element, box, matrix) : box
       position = { box, matrix, contents, slot: nearestSlot }
+      // A display:contents slot has no box of its own. Sibling slots therefore
+      // share the same projection when they flatten into the same parent.
+      if (style.display === 'contents' && contents === inherited) {
+        position.projection = ancestor?.projection ?? ancestor
+      }
       this.positions.set(element, position)
     }
     return position

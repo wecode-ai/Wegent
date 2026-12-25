@@ -680,16 +680,16 @@ function* rebuildKeys(keys: Set<string>, knownKeys: Iterable<string>) {
 }
 
 export interface TabSearchMaintenance {
-  pruneClosed(states: BrowserStatesMap, limit: number): 'reset' | 'more' | 'done'
+  pruneClosed(states: BrowserStatesMap, limit: number): 'reset' | 'empty' | 'more' | 'done'
 }
 
 class TimelineSyncedIndex {
   private timeline: BrowserStateTimeline | undefined
   private lastVersion = -1
   private readonly pendingKeys = new Map<string, number>()
-  private readonly closedKeys = new Set<string>()
+  private readonly closedKeys = new Map<string, number>()
   private readonly subscriber = new WeakRef(this)
-  private readonly known: ReadonlyMap<string, unknown>
+  private readonly known: Map<string, unknown>
   private readonly mode: SearchMode
   private compactedBefore = -1
   private fullSyncs = 0
@@ -697,20 +697,27 @@ class TimelineSyncedIndex {
   private initial: Iterator<string | undefined> | undefined
   private changes: Iterator<[string, number]> | undefined
 
-  constructor(known: ReadonlyMap<string, unknown>, mode: SearchMode) {
+  constructor(known: Map<string, unknown>, mode: SearchMode) {
     this.known = known
     this.mode = mode
   }
 
   recordChange(key: string, present: boolean, version: number) {
     // A tab opened and closed between searches must not stay queued indefinitely.
-    if (!present && !this.known.has(key)) {
-      if (this.pendingKeys.delete(key)) this.compactedBefore = version
-    } else {
+    if (present) {
+      this.closedKeys.delete(key)
       this.pendingKeys.set(key, version)
-      if (present) this.closedKeys.delete(key)
-      else this.closedKeys.add(key)
+    } else if (this.known.has(key)) {
+      this.pendingKeys.delete(key)
+      this.closedKeys.set(key, version)
+    } else if (this.pendingKeys.delete(key)) {
+      this.compactedBefore = version
     }
+  }
+
+  private *pendingChanges() {
+    yield* this.closedKeys
+    yield* this.pendingKeys
   }
 
   // Only prune a committed current snapshot. Leave opens and renames lazy until a search.
@@ -719,10 +726,16 @@ class TimelineSyncedIndex {
     if (!timeline || timeline !== this.timeline) return 'reset'
     if (stateVersions.get(states) !== timeline.version) return 'done'
     if (!timeline.keys.size || !timeline.subscribers[this.mode].has(this.subscriber)) return 'reset'
-    for (const key of this.closedKeys) {
+    // Drop an entirely retired worker without rescanning untouched blank tabs.
+    // Keep the restoration cursor and changes to tabs that are still open.
+    if (this.closedKeys.size && this.closedKeys.size === this.known.size) {
+      this.known.clear()
+      this.closedKeys.clear()
+      return 'empty'
+    }
+    for (const key of this.closedKeys.keys()) {
       if (limit-- === 0) return 'more'
       this.closedKeys.delete(key)
-      this.pendingKeys.delete(key)
       remove(key)
     }
     return 'done'
@@ -765,7 +778,7 @@ class TimelineSyncedIndex {
       )
       this.changes = undefined
     } else if (version !== this.lastVersion) {
-      this.changes = this.pendingKeys.entries()
+      this.changes = this.pendingChanges()
     }
     this.lastVersion = version
     const deadline = batchSize === Infinity ? Infinity : performance.now() + TAB_SEARCH_SLICE_MS

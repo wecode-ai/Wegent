@@ -80,14 +80,14 @@ function createTabSearchClient<K extends string, T, Index extends TabSearchMaint
     return () => waiters.delete(listener)
   }
 
-  function reset() {
+  function reset(keepTimeline = false) {
     worker?.terminate()
     worker = undefined
     inFlight = undefined
     result = undefined
     updates = []
     items.clear()
-    index = createIndex(storage)
+    if (!keepTimeline) index = createIndex(storage)
   }
 
   function fail() {
@@ -163,7 +163,7 @@ function createTabSearchClient<K extends string, T, Index extends TabSearchMaint
         const prune = () => {
           if (!worker) return
           const status = index.pruneClosed(input.current, inFlight ? 0 : TAB_SEARCH_BATCH_SIZE)
-          if (status === 'reset') reset()
+          if (status === 'reset' || status === 'empty') reset(status === 'empty')
           else {
             if (!inFlight && (updates.length || status === 'more')) send()
             if (status === 'more') cancelPrune = whenReady(prune)
