@@ -1,3 +1,4 @@
+import type { OpenSubagent } from './blocks/subagentPresentation'
 import type { UserMessageServices } from './UserMessage'
 import { recordComponentRenderDiagnostic } from './conversationDiagnostics'
 import type { RenderMessageVisualization } from './AssistantMessage'
@@ -34,7 +35,6 @@ import type { RequestUserInputResponse, TurnFileChangesSummary } from '@wegent/c
 import {
   isFailedClaudeEdit,
   type RuntimeConversationTurn,
-  type SubagentBlock,
   type WorkbenchMessage,
 } from '@wegent/chat-core/runtime-conversation'
 import type { MarkdownFileOpenOptions as WorkspaceFileOpenOptions } from '../markdown/MarkdownServices'
@@ -116,7 +116,7 @@ export interface MessageListProps {
   onRequestUserInputSubmit?: (response: RequestUserInputResponse) => void
   onRequestUserInputIgnore?: (payload: RequestUserInputPayload) => void
   onOpenAssistantPlan?: (request: AssistantPlanOpenRequest) => void
-  onOpenSubagent?: (block: SubagentBlock) => void
+  onOpenSubagent?: OpenSubagent
   onEditLastUserMessage?: (
     message: WorkbenchMessage,
     content: string
