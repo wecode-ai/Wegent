@@ -135,16 +135,20 @@ describe('resolveWorkspaceTarget', () => {
     })
   })
 
-  test('keeps absolute Windows drive and UNC git project paths without querying workspace root', async () => {
+  test('keeps absolute POSIX, Windows drive, and UNC git project paths without querying workspace root', async () => {
     for (const checkoutPath of [
+      '/Users/dev/wegent-repo',
+      '///home/repo',
+      '//home',
       String.raw`C:\Users\dev\wegent-windows-repo`,
       'D:/work/wegent-windows-repo',
       String.raw`\\server\share\wegent-windows-repo`,
+      '//server/share/wegent-windows-repo',
     ]) {
       const api = createApi()
       const project: ProjectWithTasks = {
         id: 13,
-        name: 'Windows Repo',
+        name: 'Absolute Repo',
         tasks: [],
         config: {
           mode: 'workspace',

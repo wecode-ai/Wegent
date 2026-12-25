@@ -30,7 +30,7 @@ export async function resolveProjectWorkspacePath(
   api: ProjectWorkspaceRootApi
 ): Promise<string | undefined> {
   const path = configuredWorkspacePath(project)
-  if (!path || !isGitWorkspace(project) || isAbsoluteWorkspacePath(path)) {
+  if (!path || !isGitWorkspace(project) || path.startsWith('/') || isAbsoluteWorkspacePath(path)) {
     return path
   }
 
