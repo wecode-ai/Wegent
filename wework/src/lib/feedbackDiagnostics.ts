@@ -121,13 +121,28 @@ function truncateDiagnosticText(value: string, maxChars: number): string {
 }
 
 function boundedTrim(value: string, maxChars: number): string {
+  if (maxChars <= 0) return ''
   let start = 0
   const scanLimit = Math.min(value.length, MAX_LEADING_WHITESPACE_SCAN)
   while (start < scanLimit && /\s/.test(value[start] ?? '')) {
     start += 1
   }
-  const slice = value.slice(start, start + maxChars + 1).trimEnd()
-  return truncateDiagnosticText(slice, maxChars)
+  const remainingLength = value.length - start
+  if (remainingLength <= maxChars) {
+    return value.slice(start).trimEnd()
+  }
+  const candidate = value.slice(start, start + maxChars + 1)
+  const trimmedEnd = candidate.trimEnd()
+  if (trimmedEnd.length > maxChars) {
+    return `${trimmedEnd.slice(0, maxChars)}…`
+  }
+  const tailScanEnd = Math.min(value.length, start + maxChars + 1 + MAX_LEADING_WHITESPACE_SCAN)
+  for (let idx = start + maxChars + 1; idx < tailScanEnd; idx += 1) {
+    if (!/\s/.test(value[idx] ?? '')) {
+      return `${trimmedEnd}…`
+    }
+  }
+  return trimmedEnd
 }
 
 function formatDiagnosticStack(stack: unknown): string | null {

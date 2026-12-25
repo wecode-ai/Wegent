@@ -288,7 +288,13 @@ describe('FeedbackBundleManager', () => {
       '{"access_token":"unclosed-trailing-secret',
       'contact=dev@example.org',
       'mac=/Users/alex/repo linux=/home/alex/repo win=C:\\Users\\alex\\repo',
-      '{"cwd":"C:\\\\Users\\\\carol\\\\repo","nested":"C:\\\\\\\\Users\\\\\\\\dave\\\\\\\\repo"}',
+      'space_mac=/Users/Alice Smith/repo space_linux=/home/Alice Smith/repo',
+      "apos_mac=/Users/O'Brien/repo apos_win=C:\\Users\\O'Brien\\repo",
+      'space_win=C:\\Users\\Alice Smith\\repo',
+      "quoted_pair='/Users/alex' and '/home/bob/work'",
+      'bare_pair=at /home/alice and /Users/bob/work',
+      '{"home":"/Users/Alice Smith","winHome":"C:\\\\Users\\\\Alice Smith"}',
+      '{"cwd":"C:\\\\Users\\\\Alice Smith\\\\repo","apos":"C:\\\\Users\\\\O\'Brien\\\\repo","nested":"C:\\\\\\\\Users\\\\\\\\Alice Smith\\\\\\\\repo","deep":"C:\\\\\\\\\\\\\\\\Users\\\\\\\\\\\\\\\\Alice Smith\\\\\\\\\\\\\\\\repo"}',
     ].join('\n')
 
     const sanitized = redact(sample)
@@ -334,11 +340,20 @@ describe('FeedbackBundleManager', () => {
     expect(sanitized).toContain('http://example.com/public@tag')
     expect(sanitized).toContain('page=2')
     expect(sanitized).not.toContain('dev@example.org')
-    expect(sanitized).not.toContain('carol')
-    expect(sanitized).not.toContain('dave')
-    expect(sanitized).toContain('~/repo')
-    expect(sanitized).toContain('~\\repo')
-    expect(sanitized).toContain('{"cwd":"~\\\\repo","nested":"~\\\\\\\\repo"}')
+    expect(sanitized).not.toContain('Alice Smith')
+    expect(sanitized).not.toContain('Smith')
+    expect(sanitized).not.toContain("O'Brien")
+    expect(sanitized).not.toContain('Brien')
+    expect(sanitized).toContain('mac=~/repo linux=~/repo win=~\\repo')
+    expect(sanitized).toContain('space_mac=~/repo space_linux=~/repo')
+    expect(sanitized).toContain('apos_mac=~/repo apos_win=~\\repo')
+    expect(sanitized).toContain('space_win=~\\repo')
+    expect(sanitized).toContain("quoted_pair='~' and '~/work'")
+    expect(sanitized).toContain('bare_pair=at ~ and ~/work')
+    expect(sanitized).toContain('{"home":"~","winHome":"~"}')
+    expect(sanitized).toContain(
+      '{"cwd":"~\\\\repo","apos":"~\\\\repo","nested":"~\\\\\\\\repo","deep":"~\\\\\\\\\\\\\\\\repo"}'
+    )
   })
 
   it('discards incomplete leading credential lines when tail truncation splits a line', async () => {

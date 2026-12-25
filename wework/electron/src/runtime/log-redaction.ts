@@ -13,6 +13,26 @@ export const REDACTION_RULES = [
 
 const HOME_DIR = homedir()
 const HOME_DIR_ESCAPED = HOME_DIR.includes('\\') ? HOME_DIR.replaceAll('\\', '\\\\') : ''
+const HOME_DIR_DOUBLE_ESCAPED = HOME_DIR.includes('\\') ? HOME_DIR.replaceAll('\\', '\\\\\\\\') : ''
+
+function compileExactHomePattern(homePath: string): RegExp | null {
+  if (!homePath) return null
+  const escaped = homePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`${escaped}(?=$|[\\s/\\\\"'<>])`, 'g')
+}
+
+const HOME_DIR_DOUBLE_ESCAPED_PATTERN = compileExactHomePattern(HOME_DIR_DOUBLE_ESCAPED)
+const HOME_DIR_ESCAPED_PATTERN = compileExactHomePattern(HOME_DIR_ESCAPED)
+const HOME_DIR_PATTERN = compileExactHomePattern(HOME_DIR)
+
+const UNIX_HOME_DELIMITED_PATTERN =
+  /\/(?:Users|home)\/[^\s/\\"':;,=()[\]{}|?*<>]+(?:'[^\s/\\"':;,=()[\]{}|?*<>]+)*(?: [^\s/\\"':;,=()[\]{}|?*<>]+(?:'[^\s/\\"':;,=()[\]{}|?*<>]+)*)*(\/|\\"|["'<>]|\r|\n|$)/g
+const UNIX_HOME_TOKEN_PATTERN =
+  /\/(?:Users|home)\/[^\s/\\"':;,=()[\]{}|?*<>]+(?:'[^\s/\\"':;,=()[\]{}|?*<>]+)*/g
+const WINDOWS_HOME_DELIMITED_PATTERN =
+  /[A-Z]:\\{1,8}Users\\{1,8}[^\s/\\"':;,=()[\]{}|?*<>]+(?:'[^\s/\\"':;,=()[\]{}|?*<>]+)*(?: [^\s/\\"':;,=()[\]{}|?*<>]+(?:'[^\s/\\"':;,=()[\]{}|?*<>]+)*)*(\\"|\\{1,8}|["'<>]|\r|\n|$)/gi
+const WINDOWS_HOME_TOKEN_PATTERN =
+  /[A-Z]:\\{1,8}Users\\{1,8}[^\s/\\"':;,=()[\]{}|?*<>]+(?:'[^\s/\\"':;,=()[\]{}|?*<>]+)*/gi
 
 const EMAIL_PATTERN =
   /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}\b/g
@@ -94,17 +114,26 @@ export function redactFeedbackText(content: string): string {
   if (redacted.includes('@')) {
     redacted = redacted.replace(EMAIL_PATTERN, '[REDACTED_EMAIL]')
   }
-  if (redacted.includes('/Users/') || redacted.includes('/home/')) {
-    redacted = redacted.replace(/\/(?:Users|home)\/[^/\s"']+/g, '~')
+  // Exact current-user home replacements run before generic rules so non-standard
+  // home locations or usernames with spaces/special characters are fully matched first.
+  if (HOME_DIR_DOUBLE_ESCAPED_PATTERN && redacted.includes(HOME_DIR_DOUBLE_ESCAPED)) {
+    redacted = redacted.replace(HOME_DIR_DOUBLE_ESCAPED_PATTERN, '~')
+  }
+  if (HOME_DIR_ESCAPED_PATTERN && redacted.includes(HOME_DIR_ESCAPED)) {
+    redacted = redacted.replace(HOME_DIR_ESCAPED_PATTERN, '~')
+  }
+  if (HOME_DIR_PATTERN && redacted.includes(HOME_DIR)) {
+    redacted = redacted.replace(HOME_DIR_PATTERN, '~')
   }
   if (/\\users\\/i.test(redacted)) {
-    redacted = redacted.replace(/[A-Z]:\\{1,4}Users\\{1,4}[^\\\s"'<>]+/gi, '~')
+    redacted = redacted
+      .replace(WINDOWS_HOME_DELIMITED_PATTERN, '~$1')
+      .replace(WINDOWS_HOME_TOKEN_PATTERN, '~')
   }
-  if (HOME_DIR && redacted.includes(HOME_DIR)) {
-    redacted = redacted.replaceAll(HOME_DIR, '~')
-  }
-  if (HOME_DIR_ESCAPED && redacted.includes(HOME_DIR_ESCAPED)) {
-    redacted = redacted.replaceAll(HOME_DIR_ESCAPED, '~')
+  if (redacted.includes('/Users/') || redacted.includes('/home/')) {
+    redacted = redacted
+      .replace(UNIX_HOME_DELIMITED_PATTERN, '~$1')
+      .replace(UNIX_HOME_TOKEN_PATTERN, '~')
   }
   return redacted
 }

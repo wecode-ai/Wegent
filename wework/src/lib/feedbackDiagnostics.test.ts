@@ -116,5 +116,13 @@ describe('feedbackDiagnostics', () => {
     expect(boundaryBounded?.message.length).toBeLessThanOrEqual(1025)
     expect(consoleBounded?.message.length).toBeLessThanOrEqual(1025)
     expect(consoleBounded?.message).toContain('real-error-')
+
+    recordRuntimeErrorDiagnostic('error-boundary', `${'a'.repeat(1024)}   `)
+    recordRuntimeErrorDiagnostic('error-boundary', `${'b'.repeat(1023)}   tail`)
+    const afterBoundary = getRuntimeErrorDiagnosticsSnapshot()
+    const exactFit = afterBoundary?.events[afterBoundary.events.length - 2]
+    const trailingTruncated = afterBoundary?.events[afterBoundary.events.length - 1]
+    expect(exactFit?.message).toBe('a'.repeat(1024))
+    expect(trailingTruncated?.message).toBe(`${'b'.repeat(1023)}…`)
   })
 })

@@ -38,8 +38,10 @@ struct RedactionPatterns {
     prefixed_key: Regex,
     sensitive_header: Regex,
     email: Regex,
-    unix_home: Regex,
-    windows_home: Regex,
+    unix_home_delimited: Regex,
+    unix_home_token: Regex,
+    windows_home_delimited: Regex,
+    windows_home_token: Regex,
 }
 
 fn redaction_patterns() -> &'static RedactionPatterns {
@@ -80,9 +82,22 @@ fn redaction_patterns() -> &'static RedactionPatterns {
         .expect("sensitive_header regex"),
         email: Regex::new(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
             .expect("email regex"),
-        unix_home: Regex::new(r#"/(?:Users|home)/[^/\s"']+"#).expect("unix_home regex"),
-        windows_home: Regex::new(r#"(?i)[A-Z]:\\{1,4}Users\\{1,4}[^\\\s"'<>]+"#)
-            .expect("windows_home regex"),
+        unix_home_delimited: Regex::new(
+            r#"/(?:Users|home)/[^\s/\\"':;,=()\[\]{}|?*<>]+(?:'[^\s/\\"':;,=()\[\]{}|?*<>]+)*(?: [^\s/\\"':;,=()\[\]{}|?*<>]+(?:'[^\s/\\"':;,=()\[\]{}|?*<>]+)*)*(/|\\"|["'<>]|\r|\n|$)"#,
+        )
+        .expect("unix_home_delimited regex"),
+        unix_home_token: Regex::new(
+            r#"/(?:Users|home)/[^\s/\\"':;,=()\[\]{}|?*<>]+(?:'[^\s/\\"':;,=()\[\]{}|?*<>]+)*"#,
+        )
+        .expect("unix_home_token regex"),
+        windows_home_delimited: Regex::new(
+            r#"(?i)[A-Z]:\\{1,8}Users\\{1,8}[^\s/\\"':;,=()\[\]{}|?*<>]+(?:'[^\s/\\"':;,=()\[\]{}|?*<>]+)*(?: [^\s/\\"':;,=()\[\]{}|?*<>]+(?:'[^\s/\\"':;,=()\[\]{}|?*<>]+)*)*(\\"|\\{1,8}|["'<>]|\r|\n|$)"#,
+        )
+        .expect("windows_home_delimited regex"),
+        windows_home_token: Regex::new(
+            r#"(?i)[A-Z]:\\{1,8}Users\\{1,8}[^\s/\\"':;,=()\[\]{}|?*<>]+(?:'[^\s/\\"':;,=()\[\]{}|?*<>]+)*"#,
+        )
+        .expect("windows_home_token regex"),
     })
 }
 
@@ -125,8 +140,10 @@ pub(crate) fn redact_diagnostic_text(content: &str) -> String {
     let value = patterns.jwt.replace_all(&value, "[REDACTED_JWT]");
     let value = patterns.prefixed_key.replace_all(&value, "[REDACTED_KEY]");
     let value = patterns.email.replace_all(&value, "[REDACTED_EMAIL]");
-    let value = patterns.unix_home.replace_all(&value, "~");
-    let value = patterns.windows_home.replace_all(&value, "~");
+    let value = patterns.windows_home_delimited.replace_all(&value, "~${1}");
+    let value = patterns.windows_home_token.replace_all(&value, "~");
+    let value = patterns.unix_home_delimited.replace_all(&value, "~${1}");
+    let value = patterns.unix_home_token.replace_all(&value, "~");
     value.into_owned()
 }
 
@@ -318,10 +335,11 @@ fn enforce_transport_encoded_budget(device_id: &str, logs: &mut [Value], max_enc
 }
 
 fn is_rotated_log_filename(name: &str) -> bool {
-    if name.ends_with(".log") || name.ends_with(".log.bak") {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".log") || lower.ends_with(".log.bak") {
         return true;
     }
-    if let Some((_, suffix)) = name.rsplit_once(".log.") {
+    if let Some((_, suffix)) = lower.rsplit_once(".log.") {
         return !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit());
     }
     false
@@ -458,8 +476,14 @@ mod tests {
             "error=\"{\\\"token\\\":\\\"escaped json secret\\\"}\"\n",
             "{\"access_token\":\"unclosed-partial-secret",
             "\ncontact alice.smith@example.com at /home/alice/project and /Users/bob/work\n",
+            "space_unix=/Users/Alice Smith/repo and /home/Alice Smith/repo\n",
+            "apos_unix=/Users/O'Brien/repo apos_win=C:\\Users\\O'Brien\\repo\n",
+            "quoted_pair='/Users/alex' and '/home/bob/work'\n",
+            "bare_pair=at /home/alice and /Users/bob/work\n",
             "win C:\\Users\\carol\\repo\n",
-            "{\"cwd\":\"C:\\\\Users\\\\carol\\\\repo\",\"nested\":\"C:\\\\\\\\Users\\\\\\\\dave\\\\\\\\repo\"}\n",
+            "space_win=C:\\Users\\Alice Smith\\repo\n",
+            "{\"home\":\"/Users/Alice Smith\",\"winHome\":\"C:\\\\Users\\\\Alice Smith\"}\n",
+            "{\"cwd\":\"C:\\\\Users\\\\Alice Smith\\\\repo\",\"apos\":\"C:\\\\Users\\\\O'Brien\\\\repo\",\"nested\":\"C:\\\\\\\\Users\\\\\\\\dave\\\\\\\\repo\",\"deep\":\"C:\\\\\\\\\\\\\\\\Users\\\\\\\\\\\\\\\\Alice Smith\\\\\\\\\\\\\\\\repo\"}\n",
         );
         let redacted = redact_diagnostic_text(raw);
         for secret in [
@@ -496,6 +520,10 @@ mod tests {
             "C:\\Users\\carol",
             "carol",
             "dave",
+            "Alice Smith",
+            "Smith",
+            "O'Brien",
+            "Brien",
         ] {
             assert!(
                 !redacted.contains(secret),
@@ -519,8 +547,16 @@ mod tests {
         assert!(redacted.contains("[REDACTED_EMAIL]"));
         assert!(redacted.contains("~/project"));
         assert!(redacted.contains("~/work"));
+        assert!(redacted.contains("space_unix=~/repo and ~/repo"));
+        assert!(redacted.contains("apos_unix=~/repo apos_win=~\\repo"));
+        assert!(redacted.contains("quoted_pair='~' and '~/work'"));
+        assert!(redacted.contains("bare_pair=at ~ and ~/work"));
         assert!(redacted.contains("win ~\\repo"));
-        assert!(redacted.contains("{\"cwd\":\"~\\\\repo\",\"nested\":\"~\\\\\\\\repo\"}"));
+        assert!(redacted.contains("space_win=~\\repo"));
+        assert!(redacted.contains("{\"home\":\"~\",\"winHome\":\"~\"}"));
+        assert!(redacted.contains(
+            "{\"cwd\":\"~\\\\repo\",\"apos\":\"~\\\\repo\",\"nested\":\"~\\\\\\\\repo\",\"deep\":\"~\\\\\\\\\\\\\\\\repo\"}"
+        ));
     }
 
     #[test]
@@ -575,7 +611,7 @@ mod tests {
         )
         .unwrap();
         fs::write(claude_logs.join("claude.log"), "claude-tail-marker\n").unwrap();
-        fs::write(claude_logs.join("claude.log.1"), "claude-rotated-marker\n").unwrap();
+        fs::write(claude_logs.join("CLAUDE.LOG.1"), "claude-rotated-marker\n").unwrap();
         fs::write(claude_logs.join("ignored.txt"), "not-a-log\n").unwrap();
 
         let sources = DiagnosticLogSources {
@@ -632,8 +668,8 @@ mod tests {
 
         let claude_rotated = logs
             .iter()
-            .find(|item| item["name"] == "subprocesses/claude/claude.log.1")
-            .expect("rotated claude.log.1 from WEGENT_CLAUDE_HOME");
+            .find(|item| item["name"] == "subprocesses/claude/CLAUDE.LOG.1")
+            .expect("case-insensitive rotated CLAUDE.LOG.1 from WEGENT_CLAUDE_HOME");
         assert!(claude_rotated["content"]
             .as_str()
             .unwrap()

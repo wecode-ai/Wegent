@@ -81,7 +81,8 @@ export async function collectRuntimeLogs(
   for (const group of orderedFamilies) {
     group.sort((left, right) => left.order - right.order)
     const familyLimitedByTotal = totalRemaining < familyBudget
-    let remaining = Math.min(familyBudget, totalRemaining)
+    const initialFamilyBudget = Math.min(familyBudget, totalRemaining)
+    let remaining = initialFamilyBudget
     let omittedOlderCount = 0
     for (const item of group) {
       if (remaining <= 0) {
@@ -129,8 +130,11 @@ export async function collectRuntimeLogs(
       totalRemaining = Math.max(0, totalRemaining - consumed)
     }
     if (omittedOlderCount > 0) {
+      const budgetDescription = familyLimitedByTotal
+        ? `total log budget (${formatByteLimit(initialFamilyBudget)} remaining)`
+        : `${formatByteLimit(familyBudget)} per-log tail budget`
       target.warnings.add(
-        `Skipped ${omittedOlderCount} older rotated file(s) for ${group[0]?.fileName ?? 'log'} after reaching the ${formatByteLimit(familyBudget)} tail budget`
+        `Skipped ${omittedOlderCount} older rotated file(s) for ${group[0]?.fileName ?? 'log'} after reaching the ${budgetDescription}`
       )
     }
   }
