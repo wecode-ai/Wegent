@@ -248,17 +248,41 @@ export class MarkerScroll {
   private readonly edges: Edges[] = []
   private tree?: Edges
   private readonly shadowRoots = new Set<ShadowRoot>()
-  private readonly unassigned: WeakSet<Element>
+  private readonly assignments = new Map<Element, HTMLSlotElement | null>()
+  private readonly slots = new Map<HTMLSlotElement, Element>()
+  private readonly waiting = new Map<ShadowRoot, Map<string, Element>>()
+  private readonly onSlotChange = (event: Event) => {
+    const slot = event.target as HTMLSlotElement
+    const member = this.slots.get(slot)
+    const waiting = this.waiting.get(event.currentTarget as ShadowRoot)?.get(slot.name)
+    if ((member && this.slotChanged(member)) || waiting?.assignedSlot === slot) this.reflow()
+  }
   private readonly onScroll = (event: Event) => this.scroll(event.target)
   private observer?: IntersectionObserver
   private frame?: number
 
   constructor(
     private readonly layer: HTMLElement,
-    previous?: MarkerScroll
+    previous: MarkerScroll | undefined,
+    private readonly reflow: () => void
   ) {
-    this.unassigned = previous?.layer === layer ? previous.unassigned : new WeakSet()
     this.layers = previous?.layer === layer ? previous.layers : []
+    // A detached assignment can have no measurable range for a frame. Keep
+    // each missing target until it returns or the annotation layer changes.
+    if (previous?.layer === layer) {
+      for (const member of previous.assignments.keys()) {
+        if (member.assignedSlot) continue
+        const root = member.parentElement?.shadowRoot
+        if (!root || !member.isConnected) continue
+        this.assignments.set(member, null)
+        let names = this.waiting.get(root)
+        if (!names) {
+          this.waiting.set(root, (names = new Map()))
+          root.addEventListener('slotchange', this.onSlotChange)
+        }
+        names.set(member.slot, member)
+      }
+    }
   }
 
   // Reuse the existing overlay on reflow so unchanged buttons retain focus.
@@ -274,6 +298,9 @@ export class MarkerScroll {
 
   dispose() {
     for (const root of this.shadowRoots) root.removeEventListener('scroll', this.onScroll, true)
+    for (const slot of this.slots.keys()) slot.removeEventListener('slotchange', this.onSlotChange)
+    for (const root of this.waiting.keys())
+      root.removeEventListener('slotchange', this.onSlotChange)
     this.observer?.disconnect()
     this.observer = undefined
     if (this.frame !== undefined) cancelAnimationFrame(this.frame)
@@ -336,12 +363,7 @@ export class MarkerScroll {
   }
 
   slotChanged(element: Element) {
-    // Only changes on an anchor's own path can reassign it. A node can be
-    // absent from the layout between removing a slot name and setting another.
-    if (!this.positions.has(element) && !this.unassigned.has(element)) return false
-    if (element.assignedSlot) this.unassigned.delete(element)
-    else this.unassigned.add(element)
-    return true
+    return this.assignments.has(element) && this.assignments.get(element) !== element.assignedSlot
   }
 
   private coordinates(element: Element): Position {
@@ -349,6 +371,15 @@ export class MarkerScroll {
     if (!position) {
       const root = element.parentElement ? null : element.getRootNode()
       const slot = element.assignedSlot
+      if (slot) {
+        this.assignments.set(element, slot)
+        // A slot rename reassigns the whole named group. Individual light
+        // DOM changes are checked by the page's attribute observer.
+        if (!this.slots.has(slot)) {
+          this.slots.set(slot, element)
+          slot.addEventListener('slotchange', this.onSlotChange)
+        }
+      }
       const parent =
         slot ?? element.parentElement ?? (root instanceof ShadowRoot ? root.host : null)
       const style = getComputedStyle(element)

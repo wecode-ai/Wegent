@@ -544,7 +544,7 @@ export async function verifyBrowserAnnotationWorkflow({
       inner.append(text, spacer)
       text.style.cssText = 'position:absolute;top:72px;left:0'
     })()`)
-    for (const [slot, paneY, outerY, innerY, direct = false] of [
+    for (const [slot, paneY, outerY, innerY, direct = false, swapNames = false] of [
       ['first', 0, 0, 0],
       ['first', 8, 12, 36],
       ['first', 0, 0, 0],
@@ -552,7 +552,7 @@ export async function verifyBrowserAnnotationWorkflow({
       ['second', 0, 0, 0],
       ['first', 12, 0, 0],
       ['first', 0, 0, 0, true],
-      ['first', 20, 0, 0, true],
+      ['first', 20, 0, 0, true, true],
       ['second', 8, 0, 0, true],
       ['first', 0, 0, 0, true],
     ]) {
@@ -564,6 +564,12 @@ export async function verifyBrowserAnnotationWorkflow({
         if (${direct}) {
           if (text.slot !== '${slot}') text.slot = '${slot}'
           if (text.parentElement !== outer.parentElement) outer.after(text)
+        }
+        if (${swapNames}) {
+          const [first, second] = text.parentElement.shadowRoot.querySelectorAll('slot')
+          first.name = 'second'
+          second.name = 'first'
+          if (text.assignedSlot !== second) throw new Error('The shadow slot did not change')
         }
         outer.assignedSlot.parentElement.scrollTop = ${paneY}
         outer.scrollTop = ${outerY}
