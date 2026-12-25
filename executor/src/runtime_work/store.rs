@@ -229,8 +229,16 @@ impl RuntimeTaskLink {
 // growing the session metadata copied and persisted on every failed attempt.
 #[derive(Clone, Default)]
 struct PendingSideInputs {
-    indexed: usize,
+    // Identity of every indexed row. A same-length replacement keeps the row
+    // count while changing earlier turns, so verify the prefix before reuse.
+    indexed: Vec<Option<String>>,
     turns: HashMap<String, usize>,
+}
+
+fn side_input_turn(row: &Value) -> Option<&str> {
+    (row["role"] == "user")
+        .then(|| row["turnId"].as_str())
+        .flatten()
 }
 
 fn sync_side_inputs(inputs: &mut HashMap<String, PendingSideInputs>, task: &RuntimeTaskLink) {
@@ -245,17 +253,22 @@ fn sync_side_inputs(inputs: &mut HashMap<String, PendingSideInputs>, task: &Runt
         return;
     };
     let entry = inputs.entry(task.local_task_id.clone()).or_default();
-    if rows.len() < entry.indexed {
+    let prefix_changed = rows.len() < entry.indexed.len()
+        || entry
+            .indexed
+            .iter()
+            .enumerate()
+            .any(|(index, turn)| side_input_turn(&rows[index]) != turn.as_deref());
+    if prefix_changed {
         *entry = PendingSideInputs::default();
     }
-    for (index, row) in rows.iter().enumerate().skip(entry.indexed) {
-        if row["role"] == "user" {
-            if let Some(turn) = row["turnId"].as_str() {
-                entry.turns.insert(turn.to_owned(), index);
-            }
+    for (index, row) in rows.iter().enumerate().skip(entry.indexed.len()) {
+        let turn = side_input_turn(row);
+        if let Some(turn) = turn {
+            entry.turns.insert(turn.to_owned(), index);
         }
+        entry.indexed.push(turn.map(str::to_owned));
     }
-    entry.indexed = rows.len();
 }
 
 fn supervision_enabled(task: &RuntimeTaskLink) -> bool {
