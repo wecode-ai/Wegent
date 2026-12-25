@@ -751,6 +751,7 @@ async function change(
 
 function PlatformHarness({
   onInvitedIssueViewed,
+  onProjectCreationStep,
   accountScope = 'backend:account-7',
   templateStore,
   projectTemplateRequest,
@@ -780,6 +781,7 @@ function PlatformHarness({
   capabilities = { automation: false, dingtalkAitable: false },
 }: {
   onInvitedIssueViewed?(): void
+  onProjectCreationStep?: CollaborationPlatformHostAdapter['onProjectCreationStep']
   accountScope?: string
   templateStore?: CollaborationPlatformHostAdapter['templateStore']
   projectTemplateRequest?: CollaborationPlatformHostAdapter['projectTemplateRequest']
@@ -811,6 +813,7 @@ function PlatformHarness({
   const [location, setLocation] = useState(start)
   const host: CollaborationPlatformHostAdapter = {
     onInvitedIssueViewed,
+    onProjectCreationStep,
     accountScope,
     templateStore,
     projectTemplateRequest,
@@ -4742,8 +4745,14 @@ describe('CollaborationPlatformApp real component flow', () => {
     api.projects.addExecutionEnvironment = vi.fn(async () => {
       throw new Error('Local space does not support cloud grants')
     })
+    api.automations!.create = vi.fn().mockResolvedValue({ enabled: false })
     api.agents.create = vi.fn(async (_projectId, input) => ({
       ...agent,
+      executionPolicy: { mode: 'fixed', environment_id: environment.id },
+      modelPolicy: {
+        mode: 'fixed',
+        model: { runtime: 'codex', provider: 'openai', model_id: 'default' },
+      },
       id: `template-agent-${input.name}`,
       team_id: undefined,
       name: input.name,
@@ -4751,6 +4760,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     api.agents.list = vi.fn(async () =>
       Promise.all(vi.mocked(api.agents.create).mock.results.map(result => result.value))
     )
+    const onProjectCreationStep = vi.fn()
     const templateStore = new CollaborationTemplateStore({
       scope: 'local-template',
       ownerId: 7,
@@ -4760,6 +4770,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       <PlatformHarness
         api={api}
         templateStore={templateStore}
+        onProjectCreationStep={onProjectCreationStep}
         start={{
           ...initialLocation,
           collaborationDomain: 'local',
@@ -4784,6 +4795,16 @@ describe('CollaborationPlatformApp real component flow', () => {
     await click(byTestId('template-use'))
     await click(byTestId('collaboration-project-create-confirm'))
     expect(api.projects.create).toHaveBeenCalledOnce()
+    expect(api.automations!.create).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ enabled: true })
+    )
+    expect(onProjectCreationStep.mock.calls).toEqual([
+      ['local', 'project_started'],
+      ['local', 'template_selected'],
+      ['local', 'template_configured'],
+      ['local', 'routing_disabled'],
+    ])
     expect(api.projects.addExecutionEnvironment).not.toHaveBeenCalled()
     expect(api.workspaces!.addExecutionEnvironment).not.toHaveBeenCalled()
     expect(api.agents.create).toHaveBeenCalledTimes(6)

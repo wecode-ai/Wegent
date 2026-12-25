@@ -87,6 +87,26 @@ const COLLABORATION_ACTIONS = [
   'issue_comment',
   'issue_reply',
 ] as const
+const COLLABORATION_FUNNEL_STEPS = [
+  'entry_visible',
+  'assignment_visible',
+  'project_started',
+  'template_selected',
+  'project_validation_failed',
+  'project_setup_failed',
+  'project_configured',
+  'template_configured',
+  'routing_enabled',
+  'routing_disabled',
+  'handoff_requested',
+  'handoff_failed',
+  'handoff_unconfirmed',
+  'handoff_succeeded',
+  'peer_issue_opened',
+  'peer_comment_succeeded',
+  'peer_status_succeeded',
+  'peer_completed',
+] as const
 const COLLABORATION_VIEWS = [
   'home',
   'projects',
@@ -186,6 +206,10 @@ export interface AnalyticsEventMap
   }
   collaboration_view_opened: {
     view: (typeof COLLABORATION_VIEWS)[number]
+    source: TelemetryDataSource
+  }
+  collaboration_funnel: {
+    step: (typeof COLLABORATION_FUNNEL_STEPS)[number]
     source: TelemetryDataSource
   }
   collaboration_action: {
@@ -461,6 +485,7 @@ export const ANALYTICS_EVENT_PROPERTY_KEYS: {
   task_completed: ['duration_ms', 'execution_target', 'failure_reason', 'result'],
   telemetry_preference_changed: ['enabled'],
   collaboration_view_opened: ['view', 'source'],
+  collaboration_funnel: ['step', 'source'],
   collaboration_action: ['action', 'source', 'stage'],
   board_view_opened: ['source', 'view'],
   board_item_created: ['has_parent', 'source'],
@@ -601,6 +626,10 @@ export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
   },
   telemetry_preference_changed: { enabled: [true] },
   collaboration_view_opened: { view: COLLABORATION_VIEWS, source: ['local', 'cloud', 'unknown'] },
+  collaboration_funnel: {
+    step: COLLABORATION_FUNNEL_STEPS,
+    source: ['local', 'cloud', 'unknown'],
+  },
   collaboration_action: {
     action: COLLABORATION_ACTIONS,
     source: ['local', 'cloud', 'unknown'],

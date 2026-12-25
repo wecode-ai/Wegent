@@ -18,12 +18,14 @@ import { useIndependentIssueTaskActions } from './useIndependentIssueTaskActions
 import { IssueProjectEnvironmentPicker } from './IssueProjectEnvironmentPicker'
 import { SharedIssueSourceButton } from './SharedIssueSourceButton'
 import { TaskDescriptionEditor } from './TaskDescriptionEditor'
+import { peerIssueActivity } from './peerIssueActivity'
 import { TaskIssueShareFiles } from './TaskIssueShareFiles'
 
 export function IndependentIssueDialog(
   props: Omit<
     IndependentIssueDialogProps,
     | 'api'
+    | 'issueObserver'
     | 'ShareFiles'
     | 'renderExecutionSettings'
     | 'renderDescriptionEditor'
@@ -57,6 +59,7 @@ export function IndependentIssueDialog(
     <PersonalIssueTranslation.Provider value={(key, options) => t(key, options)}>
       <SharedIndependentIssueDialog
         {...props}
+        issueObserver={peerIssueActivity}
         bindings={bindings}
         clearBindings={resetRun}
         onSaved={issue => {
