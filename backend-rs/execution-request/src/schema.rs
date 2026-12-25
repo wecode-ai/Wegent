@@ -40,8 +40,9 @@ pub struct ResponseCreateInput {
     pub previous_response_id: Option<String>,
     /// `ResponseCreateInput.project_id`: the project group the created task is
     /// filed under (`task_manager.py:create_new_task` validates ownership;
-    /// absent falls back to the default API source group).
-    #[serde(default)]
+    /// absent falls back to the default API source group). Pydantic's
+    /// `Optional[int]` coerces numeric strings, so the parse is lenient here.
+    #[serde(default, deserialize_with = "brz_json::adapters::optional_integer")]
     pub project_id: Option<i64>,
     /// The Wegent tool declarations (`parse_wegent_tools`). Only the
     /// `wegent_chat_bot` / `skill` shapes the recorded create cases carry are
@@ -828,6 +829,16 @@ mod tests {
             .unwrap()
             .project_id,
             None
+        );
+        // Pydantic's `Optional[int]` coerces numeric strings.
+        assert_eq!(
+            serde_json::from_value::<ResponseCreateInput>(json!({
+                "model": "m",
+                "project_id": "2584",
+            }))
+            .unwrap()
+            .project_id,
+            Some(2584)
         );
         assert!(
             serde_json::from_value::<ResponseCreateInput>(

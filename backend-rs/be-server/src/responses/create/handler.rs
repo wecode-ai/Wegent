@@ -701,10 +701,11 @@ async fn create_response_flow(
     // Task carries the rewrite. The builder reads this snapshot directly.
     let task_json = setup.task_json.clone();
     let task_project_id = setup.workspace_project_id;
-    // `_task_to_response_object`'s `task_dict["project_id"]`: the group the
-    // Task actually landed in — the validated request `project_id` / default
-    // API source group for a new Task, or the reused Task's own group.
-    let response_project_id = (task_project_id > 0).then_some(task_project_id);
+    // `_task_to_response_object`'s `task_dict["project_id"]`: the Task row's
+    // physical `project_id` column (`chat_session.py:157-166`), not
+    // `workspace_project_id`'s label fallback — a deleted project clears the
+    // column but keeps the label, and the echo must not resurrect it.
+    let response_project_id = setup.raw_project_id;
 
     // `_get_current_knowledge_base_refs` / `_get_inherited_knowledge_base_refs`
     // (`openapi_responses.py:237-254`): this request's normalized KB refs, else
@@ -819,7 +820,8 @@ fn source_group_error(error: crate::task_source_group::SourceGroupError) -> Fast
 /// requested `project_id` must be an active project owned by `user_id` under
 /// the Responses chain's `client_origin == "frontend"`. The read joins the
 /// caller's request transaction like the source's `.with_for_update(read=True)`
-/// query; no row is the source's `404 {"detail": "Project not found"}`.
+/// query, so the row is locked against a concurrent project deletion; no row
+/// is the source's `404 {"detail": "Project not found"}`.
 async fn validate_project_on(
     sql: &mut dyn crate::request_sql::RequestSql,
     user_id: i64,
@@ -830,7 +832,8 @@ async fn validate_project_on(
             crate::request_sql::RouteKey::None,
             "SELECT projects.id AS projects_id \nFROM projects \n\
              WHERE projects.id = ? AND projects.user_id = ? \
-             AND projects.client_origin = 'frontend' AND projects.is_active = 1 \n LIMIT 1",
+             AND projects.client_origin = 'frontend' AND projects.is_active = 1 \n\
+             LIMIT 1 FOR UPDATE",
             vec![
                 crate::task_store::StatementArg::Int(project_id),
                 crate::task_store::StatementArg::Int(user_id),
@@ -1113,7 +1116,8 @@ mod tests {
 
     /// `create_new_task`'s `params.project_id` check: the validation read is
     /// the source's ownership predicate (`id`, `user_id`, `client_origin`,
-    /// `is_active`) and passes the requested id through on success.
+    /// `is_active`) under the `.with_for_update(read=True)` lock and passes
+    /// the requested id through on success.
     #[tokio::test]
     async fn an_explicit_project_id_validates_ownership_and_passes_through() {
         use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
@@ -1121,7 +1125,8 @@ mod tests {
             assert!(
                 sql.contains("projects.id = ? AND projects.user_id = ?")
                     && sql.contains("projects.client_origin = 'frontend'")
-                    && sql.contains("projects.is_active = 1"),
+                    && sql.contains("projects.is_active = 1")
+                    && sql.ends_with("LIMIT 1 FOR UPDATE"),
                 "{sql}"
             );
             let row = vec![("projects_id", Value::I64(2584))];
@@ -1141,7 +1146,8 @@ mod tests {
     #[tokio::test]
     async fn an_unowned_project_id_is_the_source_404() {
         use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
-        let fixture = MysqlRows::start_results(|_| {
+        let fixture = MysqlRows::start_results(|sql| {
+            assert!(sql.ends_with("LIMIT 1 FOR UPDATE"), "{sql}");
             let row = vec![("projects_id", Value::I64(2584))];
             (row, Vec::new())
         })
