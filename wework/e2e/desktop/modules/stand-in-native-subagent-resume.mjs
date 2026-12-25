@@ -1,3 +1,4 @@
+import { createExpiredResumeStory } from './stand-in-expired-resume.mjs'
 import assert from 'node:assert/strict'
 import { selectedToolCall } from './model-tool-calls.mjs'
 import {
@@ -17,10 +18,12 @@ const EARLY = '已委派检查，结果还没返回。'
 const RESULT = '已核验子代理结果并完成后续处理。'
 
 export function createNativeSubagentResumeStory() {
+  const expired = createExpiredResumeStory()
   let run
 
   return {
     handle(body, headers, response, reply) {
+      if (expired.handle(body, headers, response, reply)) return true
       if (!run) return false
       if (isCollaborationSubagentRequest(headers)) {
         if (!JSON.stringify(body.input).includes(run.marker)) return false
@@ -124,7 +127,18 @@ export function createNativeSubagentResumeStory() {
       return true
     },
 
-    async verify({ rpc, request, until, user, project, roleId, participant, participantToken }) {
+    async verify({
+      control,
+      executorHome,
+      rpc,
+      request,
+      until,
+      user,
+      project,
+      roleId,
+      participant,
+      participantToken,
+    }) {
       const waitIdle = async (taskId, stage) =>
         (
           await until(
@@ -218,6 +232,16 @@ export function createNativeSubagentResumeStory() {
           String((await request(`/v1/loop-items/${issue.id}`)).assignee_user_id),
           String(participant.id)
         )
+        await expired.verify({
+          control,
+          executorHome,
+          rpc,
+          until,
+          user,
+          binding,
+          threadId: after.threadId,
+          previous: REVIEW,
+        })
       } finally {
         run?.childResponse?.destroy()
         run = undefined
