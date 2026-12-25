@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { createDispatchIssueBoundaryRegression } from '../modules/dispatch-issue-boundary.mjs'
 import { writeFile } from 'node:fs/promises'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { createPlanningAssessment } from '../modules/stand-in-planning-story.mjs'
 import { createStandInAssignmentFirstReview } from '../modules/stand-in-assignment-first-review.mjs'
 import { createQueuedIssueDelegationRevocation } from '../modules/queued-issue-delegation-revocation.mjs'
 import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
@@ -37,6 +38,7 @@ import {
   customToolCall,
   delegatedTaskResultEvents,
   mcpToolRequestEvents,
+  modelMessageText,
   readRequestBody,
   requestAdvertisesProgrammaticExec,
   requestContainsToolOutput,
@@ -684,6 +686,7 @@ export function createDesktopScenario({
   workbenchReadyTimeoutMs,
   workspacePath,
 }) {
+  const assessPlanning = createPlanningAssessment()
   const assignmentReview = createStandInAssignmentFirstReview(workspacePath)
   const queuedRevocation = createQueuedIssueDelegationRevocation()
   let queuedRevocationActive = false
@@ -764,7 +767,6 @@ export function createDesktopScenario({
         )
         return true
       }
-      if (delegation) return delegation.handleHttp(requestMessage, response, url)
       if (
         requestMessage.method !== 'POST' ||
         !['/responses', '/v1/responses'].includes(url.pathname)
@@ -772,6 +774,19 @@ export function createDesktopScenario({
         return false
       }
       const body = await readRequestBody(requestMessage)
+      if (delegation) {
+        if (await delegation.handleHttp(requestMessage, response, url)) return true
+        // Removing fixture roles can start a coordinator turn that outlives verify().
+        const input = Array.isArray(body.input) ? body.input : []
+        const latest = modelMessageText(input.findLast(item => item.role === 'user'))
+        if (
+          !latest.startsWith('Review this silent intake batch') ||
+          !latest.includes('Review assistant responsibilities')
+        )
+          return false
+        writeEvents(response, `dispatch-planning-${Date.now()}`, assessPlanning(body))
+        return true
+      }
       const responseId = `remote-agent-dispatch-${Date.now()}`
       const kind = codexRequestKind(body)
       if (kind === 'prewarm' || kind === 'compaction') {
