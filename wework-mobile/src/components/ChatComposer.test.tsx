@@ -462,7 +462,13 @@ describe('ChatComposer', () => {
         renderer.root.findByType('ComposerContextMenu' as never).props.onPickDocument()
       })
     }
+    await act(() => input().onChangeText('initial'))
+    const offline = React.cloneElement(screen(true), { devices: [], selectedDeviceId: null })
+    await act(() => renderer.update(offline))
     await act(() => input().onChangeText('For the computer'))
+    expect(element('new-chat-send').props.disabled).toBe(true)
+    await show(true)
+    expect(input().value).toBe('For the computer')
     await attach()
     for (let cycle = 0; cycle < 2; cycle++) {
       await show(false)
@@ -560,12 +566,36 @@ describe('ChatComposer', () => {
     expect(element('new-chat-send')).toBeUndefined()
     await show(true, 'account-a', 3)
     await act(() => input().onChangeText('Create'))
+    const menu = renderer.root.findByType('ComposerContextMenu' as never).props
+    const app = { id: 'docs', name: 'Docs', reference: '[$Docs](plugin://docs)' }
+    await act(() => {
+      menu.onSelectApp(app)
+      menu.onSetGoal()
+    })
+    const other = React.cloneElement(screen(true, 'account-a', 3), {
+      devices: [{ ...worktreeDevice, device_id: 'other' }],
+      selectedDeviceId: 'other',
+    })
+    for (const alternate of [other, screen(false, 'account-a', 3)]) {
+      await act(() => renderer.update(alternate))
+      expect(element('composer-selected-app-docs')).toBeUndefined()
+      expect(element('composer-goal-selection')).toBeUndefined()
+      await show(true, 'account-a', 3)
+      expect(element('composer-selected-app-docs')).toBeDefined()
+      expect(element('composer-goal-selection')).toBeDefined()
+    }
     const finish = await beginSend()
+    expect(onSend).toHaveBeenLastCalledWith(
+      'Create ' + app.reference,
+      expect.objectContaining({ pursueGoal: true })
+    )
     await act(() => renderer.update(provisional(true, 3)))
     expect(element('chat-input').props.value).toBe('Create')
     await finish(true)
     await act(() => renderer.update(provisional(false, 3)))
     expect(element('chat-input').props.value).toBe('')
+    expect(element('composer-selected-app-docs')).toBeUndefined()
+    expect(element('composer-goal-selection')).toBeUndefined()
     await act(() => element('chat-input').props.onChangeText('Follow up'))
     await act(() => renderer.update(provisional(false, 4)))
     expect(element('chat-input').props.value).toBe('Follow up')

@@ -164,19 +164,24 @@ export function ChatComposer({
   useEffect(() => {
     setModeAnchor(null)
   }, [conversationKey, running, active])
-  const { message, setMessage, attachments, setAttachments, captureSubmission } = useComposerDraft(
-    composerDraft,
-    attachmentScopeKey
-  )
+  const {
+    message,
+    setMessage,
+    attachments,
+    setAttachments,
+    selectedApps,
+    setSelectedApps,
+    goalDraftActive,
+    setGoalDraftActive,
+    captureSubmission,
+  } = useComposerDraft(composerDraft, attachmentScopeKey)
   const [focused, setFocused] = useState(false)
-  const [goalDraftActive, setGoalDraftActive] = useState(false)
   const [reorderingAttachmentId, setReorderingAttachmentId] = useState<number | null>(null)
   const photoHintDismissed = useSyncExternalStore(
     subscribePhotoHintDismissed,
     getPhotoHintDismissed,
     getPhotoHintDismissed
   )
-  const [selectedApps, setSelectedApps] = useState<RuntimeComposerApp[]>([])
   const [uploading, setUploading] = useState(false)
   // A picker can finish after leaving and reopening the same conversation.
   const entry = useRef({ draftEntry, conversationKey })
@@ -193,10 +198,11 @@ export function ChatComposer({
   }, [draftEntry, conversationKey])
   const draft = useMemo(
     () => ({ controller: null as AbortController | null }),
-    [attachmentScopeKey, composerDraft?.files]
+    [attachmentScopeKey, composerDraft?.selections]
   )
   useLayoutEffect(() => {
     draft.controller = new AbortController()
+    setMenuVisible(false)
     setReorderingAttachmentId(null)
     setUploading(false)
     return () => {
@@ -320,8 +326,6 @@ export function ChatComposer({
     if (draft.controller || composerDraft) clearSubmittedDraft()
     if (!draft.controller) return
     setReorderingAttachmentId(null)
-    setSelectedApps([])
-    setGoalDraftActive(false)
   }
 
   const attachmentStrip = useMemo(() => {
@@ -507,7 +511,7 @@ export function ChatComposer({
 
   const selectApp = (app: RuntimeComposerApp) => {
     setSelectedApps(current =>
-      current.some(item => item.reference === app.reference) ? current : [...current, app]
+      current.some(item => item.reference === app.reference) ? current : [...current, { ...app }]
     )
   }
 
@@ -849,6 +853,7 @@ export function ChatComposer({
         </Menu>
       )}
       <ComposerContextMenu
+        key={attachmentScopeKey}
         anchor={menuAnchor}
         goalDraftActive={goalDraftActive}
         onDismiss={() => setMenuVisible(false)}

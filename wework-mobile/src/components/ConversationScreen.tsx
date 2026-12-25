@@ -245,10 +245,12 @@ export function ConversationScreen(props: ConversationScreenProps) {
   const conversationKey = props.currentAddress
     ? `${props.currentAddress.deviceId}:${props.currentAddress.taskId}`
     : `new:${props.selectedWorkspace?.deviceId ?? props.selectedDeviceId ?? ''}:${props.selectedWorkspace?.workspacePath ?? ''}`
-  const { phoneDrafts, remoteDrafts, changeDeviceChoice } = useConversationDrafts(
+  const { composerDraft, changeDeviceChoice } = useConversationDrafts(
     props.entryRevision,
     conversationKey,
-    props.backendSession
+    props.backendSession,
+    permissionDeviceId,
+    isPhoneLocalPermission
   )
   const latestPermissionContextRef = useRef({
     conversationKey,
@@ -643,11 +645,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
           ) : null}
           <ChatComposer
             key={isPhoneLocalPermission ? permissionDeviceId : props.backendSession}
-            composerDraft={
-              permissionDeviceId
-                ? (isPhoneLocalPermission ? phoneDrafts : remoteDrafts)(permissionDeviceId)
-                : undefined
-            }
+            composerDraft={composerDraft}
             replyPrediction={props.replyPrediction}
             active={
               isFocused && !quickModelVisible && selector === null && !pendingPermissionConfirm
