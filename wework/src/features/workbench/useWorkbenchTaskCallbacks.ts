@@ -1,7 +1,7 @@
 import type { RuntimeLocalPluginApi as LocalCodexPluginApi } from '@/providers'
 import type { SkillRef, UnifiedSkill } from '@/types/api'
 import type { useWorkbenchAttachments } from './useWorkbenchAttachments'
-import { getProjectChatScopeKey } from './workbenchProviderHelpers'
+import { getProjectChatScopeKey, hasBlankComposerContent } from './workbenchProviderHelpers'
 // Keep memoized callbacks in independent scopes so they cannot retain prior provider renders.
 import { localSkillReference } from '@/lib/local-skill-reference'
 import { navigateTo } from '@/lib/navigation'
@@ -198,26 +198,16 @@ export function useStartNewProjectChat({
       const deviceWorkspaceId = getDefaultProjectDeviceWorkspaceId(state.runtimeWork, projectId)
       const project = findSelectableProject(state.projects, state.runtimeWork, projectId)
       if (!project) return
-      const blankScopeKey = getProjectChatScopeKey({
-        currentRuntimeTask: null,
-        standaloneChatKey: state.standaloneChatKey,
-      })
-      const blankAttachmentState = attachmentSelection.stateByScope[blankScopeKey]
-      const hasPreservedBlankComposerState =
-        Boolean(draftStore.read(blankScopeKey).value) ||
-        Boolean(
-          blankAttachmentState &&
-          (blankAttachmentState.attachments.length > 0 ||
-            blankAttachmentState.uploadingFiles.size > 0 ||
-            blankAttachmentState.errors.size > 0)
-        )
       projectSelectionStartedRef.current = true
       writeLastProjectId(ownershipKey, project.id)
       dispatch({
         type: 'project_workspace_selected',
         project,
         deviceWorkspaceId,
-        startFreshChat: Boolean(state.currentRuntimeTask && !hasPreservedBlankComposerState),
+        startFreshChat: Boolean(
+          state.currentRuntimeTask &&
+          !hasBlankComposerContent(state.standaloneChatKey, draftStore, attachmentSelection.model)
+        ),
       })
       navigateTo('/')
       requestNewChatComposerFocus(workspaceTabId)
@@ -227,7 +217,7 @@ export function useStartNewProjectChat({
       state.projects,
       state.standaloneChatKey,
       state.currentRuntimeTask,
-      attachmentSelection.stateByScope,
+      attachmentSelection.model,
       draftStore,
       projectSelectionStartedRef,
       ownershipKey,

@@ -151,6 +151,7 @@ import {
   installLocalHarnessDiagnostics,
 } from './local-harness-diagnostics'
 import { requestLocalExecutor } from '@/desktop/localExecutor'
+import { notifyConnectorAuthorizationChanged } from '@/api/cloud/connectorApps'
 import { nextConnectorSyncRevision } from '@/features/cloud-connection/connectorSyncRevision'
 import { flushDesktopLocalStoragePersistence } from '@/desktop/localStoragePersistence'
 import type { LocalPluginInventoryRead } from '@/features/plugins/pluginInventorySources'
@@ -2688,6 +2689,11 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
           ifIdle: true,
         })
       )
+    case 'startConnectorCatalogSync': {
+      // The caller may hold the executor request while switching accounts.
+      if (!notifyConnectorAuthorizationChanged()) throw new Error('Connector sync is inactive')
+      return 'started'
+    }
     case 'configureLocalExecutorConnectors': {
       const input = JSON.parse(command.value ?? '{}') as {
         apiBaseUrl: string
@@ -2731,16 +2737,25 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       return JSON.stringify(root[E2E_DROPPED_RUNTIME_EVENT_COUNTS_KEY] ?? {})
     }
     case 'holdLocalExecutorRequests': {
-      const { method, phase, maxHeldCount } = JSON.parse(command.value ?? '{}') as {
+      const { method, phase, maxHeldCount, connectorSlug } = JSON.parse(command.value ?? '{}') as {
         method?: string
         phase?: 'before-dispatch' | 'after-response'
+        connectorSlug?: string
         maxHeldCount?: number
       }
       if (!method) throw new Error('holdLocalExecutorRequests requires a method')
       if (maxHeldCount !== undefined && (!Number.isSafeInteger(maxHeldCount) || maxHeldCount < 1)) {
         throw new Error('maxHeldCount must be a positive integer')
       }
-      holdLocalExecutorRequestsForE2E(method, phase, maxHeldCount)
+      holdLocalExecutorRequestsForE2E(
+        method,
+        phase,
+        maxHeldCount,
+        connectorSlug
+          ? params =>
+              Array.isArray(params.apps) && params.apps.some(app => app.slug === connectorSlug)
+          : undefined
+      )
       return ''
     }
     case 'awaitLocalExecutorRequestHold':
@@ -2854,6 +2869,10 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'activateSystemNotification':
       await invokeDesktopHost('e2e.activateNotification', { url: command.value ?? '' })
       return ''
+    case 'isWeworkSchemePending': {
+      const pending = await invokeDesktopHost<Array<{ url: string }>>('navigation.pendingSchemes')
+      return String(pending.some(request => request.url === command.value))
+    }
     case 'openWeworkScheme':
       await invokeDesktopHost('shell.openExternal', { url: command.value ?? '' })
       return ''

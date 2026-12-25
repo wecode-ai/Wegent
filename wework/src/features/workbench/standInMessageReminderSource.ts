@@ -14,6 +14,7 @@ import type { WorkbenchServices } from './workbenchServices'
 import type { ReceivedAssistantMessage } from './runtimeTaskLifecycle/RuntimeMessageReceipts'
 
 export interface StandInMessageReminderIdentity {
+  task: Pick<RuntimeTaskAddress, 'taskId' | 'runtimeHandle'>
   key: string
   address: RuntimeTaskAddress
   title: string
@@ -46,6 +47,7 @@ function completedReplies(address: RuntimeTaskAddress): ReceivedAssistantMessage
 }
 
 interface ReminderObservation {
+  directKeys: ReadonlySet<string>
   identities: StandInMessageReminderIdentity[]
   inApp: boolean
   system: boolean
@@ -66,16 +68,35 @@ export function createStandInMessageReminderSource(
       stop: () => void
     }
   >()
-  let input: ReminderObservation = { identities: [], inApp: false, system: false }
-  let snapshot = new Map<string, number>()
+  let input: ReminderObservation = {
+    identities: [],
+    directKeys: new Set(),
+    inApp: false,
+    system: false,
+  }
+  let snapshot = { unreadMessageCounts: new Map<string, number>(), standInUnreadCount: 0 }
+  let previousInput: ReminderObservation | undefined
+  let revision = -1
   let unsubscribeReceipts: (() => void) | undefined
   const getSnapshot = () => {
-    const next = new Map(input.identities.map(item => [item.key, receipts.unreadCount(item.key)]))
+    if (previousInput === input && revision === receipts.getSnapshot()) return snapshot
+    previousInput = input
+    revision = receipts.getSnapshot()
+    const unreadMessageCounts = new Map<string, number>()
+    let standInUnreadCount = 0
+    let changed = false
+    for (const { key } of input.identities) {
+      const count = receipts.unreadCount(key)
+      unreadMessageCounts.set(key, count)
+      if (input.directKeys.has(key)) standInUnreadCount += count
+      if (snapshot.unreadMessageCounts.get(key) !== count) changed = true
+    }
     if (
-      snapshot.size !== next.size ||
-      [...next].some(([key, count]) => snapshot.get(key) !== count)
+      changed ||
+      snapshot.unreadMessageCounts.size !== unreadMessageCounts.size ||
+      snapshot.standInUnreadCount !== standInUnreadCount
     )
-      snapshot = next
+      snapshot = { unreadMessageCounts, standInUnreadCount }
     return snapshot
   }
   const publish = () => {
@@ -162,7 +183,7 @@ export function createStandInMessageReminderSource(
           unsubscribeReceipts = undefined
           for (const entry of observed.values()) entry.stop()
           observed.clear()
-          input = { identities: [], inApp: false, system: false }
+          input = { identities: [], directKeys: new Set(), inApp: false, system: false }
         })
       }
     },

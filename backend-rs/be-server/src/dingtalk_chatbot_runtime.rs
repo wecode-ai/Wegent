@@ -328,6 +328,11 @@ impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> ProviderOwner
                         code: 200,
                         response: "OK".into(),
                     },
+                    Ok(ChatbotOutcome::RetryBinding) => CallbackResponse {
+                        code: 503,
+                        response: "DingTalk subscription confirmation temporarily unavailable"
+                            .into(),
+                    },
                     Err(error) => {
                         tracing::error!(channel_id, %error, "DingTalk chat could not be accepted");
                         CallbackResponse {

@@ -40,6 +40,7 @@ impl CalendarTimeline {
 #[derive(Clone, Default)]
 pub(super) struct CalendarIndex {
     entries: CalendarTimeline,
+    active_by_calendar: BTreeMap<String, OrderedIds>,
     // Onboarding and recovery clone the state but never modify run membership.
     runs: Arc<HashMap<String, CalendarTimeline>>,
 }
@@ -65,7 +66,30 @@ impl CalendarIndex {
         }
     }
 
+    // Completed runs awaiting evaluation are retained beyond the calendar history limit.
+    // Track active reviews separately so remote discovery never walks that backlog.
+    pub(super) fn update_active_run(&mut self, run: &AutomationRun) {
+        if run.coordination.is_none() {
+            return;
+        }
+        if matches!(
+            run.status,
+            AutomationRunStatus::Pending | AutomationRunStatus::Running
+        ) {
+            self.active_by_calendar
+                .entry(run.automation_id.clone())
+                .or_default()
+                .insert((Reverse(run.scheduled_for), run.id.clone()));
+        } else if let Some(ids) = self.active_by_calendar.get_mut(&run.automation_id) {
+            ids.remove(&(Reverse(run.scheduled_for), run.id.clone()));
+            if ids.is_empty() {
+                self.active_by_calendar.remove(&run.automation_id);
+            }
+        }
+    }
+
     pub(super) fn insert_run(&mut self, run: &AutomationRun) {
+        self.update_active_run(run);
         if let Some(binding) = &run.coordination {
             Arc::make_mut(&mut self.runs)
                 .entry(run.automation_id.clone())
@@ -164,6 +188,40 @@ impl AutomationStore {
             .get(automation_id)
             .filter(|item| self.permits(item))
             .cloned()
+    }
+
+    pub fn memory_review_due(&self, owner: i64) -> Result<bool, String> {
+        let state = self.lock_state()?;
+        Ok(state.pending_memory_evaluations.contains_key(&owner)
+            || self
+                .for_assistant_calendar(owner)
+                .next_review(&state)
+                .is_some())
+    }
+
+    pub fn next_memory_review(&self) -> Option<AutomationRun> {
+        let state = self.state.lock().ok()?;
+        self.next_review(&state).cloned()
+    }
+
+    // A backlog shares one source cursor. Finish the earliest window before
+    // preflighting another, including after a restart with an accepted command.
+    fn next_review<'a>(&self, state: &'a AutomationState) -> Option<&'a AutomationRun> {
+        let ScheduleScope::Calendar(owner) = self.scope else {
+            return None;
+        };
+        let id = super::stand_in_memory::review_id(owner);
+        let (_, key) = state.calendar_index.active_by_calendar.get(&id)?.last()?;
+        let run = state.run(key)?;
+        let binding = run.coordination.as_ref()?;
+        if binding.user_id != owner || binding.role_id != "@primary" {
+            return None;
+        }
+        let item = state.automations.get(&run.automation_id)?;
+        (self.permits(item)
+            && item.task_request["standInCalendar"]["template"] == MEMORY_REVIEW_TEMPLATE
+            && item.task_request["standInOwner"]["roleId"] == "@primary")
+            .then_some(run)
     }
 
     pub fn list_runs(&self, automation_id: Option<&str>) -> Vec<AutomationRun> {

@@ -1,3 +1,5 @@
+import { CapabilityTip } from '@/features/discovery/CapabilityTip'
+import { suggestedCapability } from '@/features/discovery/capabilitySuggestions'
 import { useDesktopPaneMessageSequence } from './useDesktopPaneMessageSequence'
 import { findRuntimeProvider, resolveRuntimeProvider, supportsRuntimeCapability } from '@/providers'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
@@ -315,6 +317,14 @@ function DesktopWorkbenchConversationSurface({
       pendingRequestUserInput?.questions?.[0]?.id === '__mcp_approval')
 
   const { messages: paneMessages, transcript } = paneSession
+  const suggestion =
+    paneActive &&
+    paneVisible &&
+    workbenchVisible &&
+    !rightPanelExpanded &&
+    !paneSession.status.isWaitingForAssistantIndicator
+      ? suggestedCapability(paneMessages.at(-1), { deviceCount: devices.length })
+      : undefined
   const hasTask = currentRuntimeTask !== null
   const newChatToolSelector = !hasTask && (
     <WorkbenchHarnessSelector
@@ -548,6 +558,9 @@ function DesktopWorkbenchConversationSurface({
                     <WorktreeCreationStatus className="py-8" />
                   ) : issueExecutionReadOnly ? null : (
                     <>
+                      {suggestion && currentRuntimeTask && (
+                        <CapabilityTip id={suggestion} source={currentRuntimeTask.taskId} />
+                      )}
                       <TemporaryConnectionApprovals
                         api={services.temporaryConnectionApprovalApi}
                         address={currentRuntimeTask}

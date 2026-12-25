@@ -260,7 +260,9 @@ function WorkItemComposerGuideContent({
   }
 
   const projectContextClassName = [
-    'flex h-9 w-full min-w-[44px] max-w-[48rem] items-center gap-2 overflow-hidden rounded-xl px-2 text-sm font-normal leading-[18px] text-text-secondary',
+    toolbar
+      ? 'flex h-11 w-full min-w-[44px] items-center gap-1.5 overflow-hidden rounded-full px-2 text-sm font-normal leading-[18px] text-text-primary md:h-7 [&_svg]:text-text-secondary'
+      : 'flex h-9 w-full min-w-[44px] max-w-[48rem] items-center gap-2 overflow-hidden rounded-xl px-2 text-sm font-normal leading-[18px] text-text-secondary',
     canChangeProject
       ? 'group transition-[background-color,color] hover:text-text-primary focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/30'
       : '',
@@ -303,18 +305,23 @@ function WorkItemComposerGuideContent({
   }
 
   if (toolbar && canChangeProject) {
+    const boardLabel = project?.name ?? t('workbench.default_work_item_board', '我的任务')
     return (
-      <div className="relative min-w-0 max-w-[12rem] shrink">
-        <ComposerContextButton {...projectTriggerProps}>
-          {projectContextContent}
-        </ComposerContextButton>
+      <div className="relative min-w-0 max-w-[10rem] shrink-0">
+        <Tooltip label={boardLabel} disabled={open} onlyWhenTruncated>
+          <ComposerContextButton {...projectTriggerProps} className="max-w-full">
+            {projectContextContent}
+          </ComposerContextButton>
+        </Tooltip>
         {projectMenu}
       </div>
     )
   }
 
   return (
-    <div className={toolbar ? 'relative min-w-0 max-w-[12rem] shrink' : 'relative min-w-0 flex-1'}>
+    <div
+      className={toolbar ? 'relative min-w-0 max-w-[10rem] shrink-0' : 'relative min-w-0 flex-1'}
+    >
       {canChangeProject ? (
         <ControlButton
           variant="unstyled"

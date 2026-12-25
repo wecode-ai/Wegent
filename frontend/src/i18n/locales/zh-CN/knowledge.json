@@ -16,6 +16,7 @@
   "document_count": "{{count}} 篇文档",
   "documents_count": "{{count}} 篇文档",
   "picker": {
+    "manageKnowledge": "管理知识库",
     "selectContent": "选择内容",
     "selectedCount": "已选择 {{count}} 项",
     "columns": {

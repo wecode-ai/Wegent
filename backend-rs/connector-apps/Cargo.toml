@@ -19,6 +19,8 @@ brz-json = { workspace = true }
 brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }
 brz-redis = { workspace = true }
 chrono = { workspace = true, features = ["clock", "serde"] }
+futures-util = { workspace = true, features = ["std"] }
+wegent-network-policy.workspace = true
 getrandom = { workspace = true }
 hmac = { workspace = true }
 jsonschema = { workspace = true }

@@ -116,34 +116,46 @@ async fn connectors_sse_post(
         }
     };
     let app_scope = app_scope.map(str::trim).filter(|slug| !slug.is_empty());
-    crate::with_request_id(request_id, async {
-        match request.method.as_str() {
-            "tools/list" => {
-                let tools = if loading == Some("lazy") {
-                    list_deferred_tools(state, authorization, app_scope).await
-                } else {
-                    list_tools(state, authorization, app_scope).await
-                };
-                transport::json_response(
-                    StatusCode::OK,
-                    protocol::success_body(&request.id, &json!({ "tools": tools })),
-                )
+    crate::with_request_id(
+        request_id,
+        crate::apps_installed::coordination::scope(state, async {
+            match request.method.as_str() {
+                "tools/list" => {
+                    let tools = match (
+                        app_scope,
+                        list_tools(state, authorization, app_scope, loading == Some("lazy")).await,
+                    ) {
+                        (_, Ok(tools)) => tools,
+                        (None, Err(_)) => Vec::new(),
+                        (Some(slug), Err(error)) => {
+                            let (status, message) = listing_error(slug, error);
+                            return transport::json_response(
+                                status,
+                                protocol::error_body(&request.id, -32000, &message),
+                            );
+                        }
+                    };
+                    transport::json_response(
+                        StatusCode::OK,
+                        protocol::success_body(&request.id, &json!({ "tools": tools })),
+                    )
+                }
+                "tools/call" => {
+                    let result = if loading == Some("lazy") {
+                        call_deferred_tool(state, authorization, app_scope, request.params.as_ref())
+                            .await
+                    } else {
+                        call_tool(state, authorization, app_scope, request.params.as_ref()).await
+                    };
+                    transport::json_response(
+                        StatusCode::OK,
+                        protocol::success_body(&request.id, &result),
+                    )
+                }
+                _ => transport::json_response(StatusCode::OK, dispatch(&request)),
             }
-            "tools/call" => {
-                let result = if loading == Some("lazy") {
-                    call_deferred_tool(state, authorization, app_scope, request.params.as_ref())
-                        .await
-                } else {
-                    call_tool(state, authorization, app_scope, request.params.as_ref()).await
-                };
-                transport::json_response(
-                    StatusCode::OK,
-                    protocol::success_body(&request.id, &result),
-                )
-            }
-            _ => transport::json_response(StatusCode::OK, dispatch(&request)),
-        }
-    })
+        }),
+    )
     .await
 }
 
@@ -172,24 +184,14 @@ fn connector_capabilities() -> Value {
     })
 }
 
-async fn list_deferred_tools(
-    state: &ConnectorState,
-    authorization: Option<&str>,
-    app_scope: Option<&str>,
-) -> Vec<Value> {
-    let Some(user) = resolve_user(state, authorization).await else {
-        tracing::warn!("deferred connector MCP listing could not resolve its user");
-        return vec![];
-    };
-    let rows = match db::list_connector_app_kinds(&state.mysql).await {
-        Ok(rows) => rows,
-        Err(error) => {
-            tracing::error!(%error, "deferred connector MCP catalog read failed");
-            return vec![];
+fn listing_error(slug: &str, error: mcp::McpError) -> (StatusCode, String) {
+    match error {
+        mcp::McpError::Unauthorized(_) => (StatusCode::UNAUTHORIZED, connector_auth_required(slug)),
+        mcp::McpError::Busy => (StatusCode::SERVICE_UNAVAILABLE, error.to_string()),
+        mcp::McpError::Transport(_) => {
+            (StatusCode::BAD_GATEWAY, "Connector discovery failed".into())
         }
-    };
-    let catalog = rows.iter().map(service::row_to_app).collect::<Vec<_>>();
-    deferred_tools_for_user(&state.mysql, &catalog, &user, app_scope).await
+    }
 }
 
 async fn deferred_tools_for_user<M: brz_mysql::Mysql>(
@@ -197,14 +199,26 @@ async fn deferred_tools_for_user<M: brz_mysql::Mysql>(
     catalog: &[ConnectorApp],
     user: &UserRow,
     app_scope: Option<&str>,
-) -> Vec<Value> {
-    let connected = match service::connected_apps(mysql, catalog, user).await {
-        Ok(connected) => connected,
-        Err(error) => {
-            tracing::error!(%error, "deferred connector MCP grant read failed");
-            return vec![];
-        }
-    };
+) -> Result<Vec<Value>, mcp::McpError> {
+    // A shared definition exposes the two deferred entry points before consent.
+    // Actual discovery and calls still require the recipient's own grant.
+    if let Some(slug) = app_scope.filter(|s| crate::oauth::personal::custom(s)) {
+        return Ok(catalog
+            .iter()
+            .filter(|app| {
+                app.slug == slug
+                    && service::is_visible(app, user)
+                    && app.tool_loading_mode == "lazy"
+            })
+            .flat_map(crate::connector_runtime::loading::deferred_tools)
+            .collect());
+    }
+    let connected = service::connected_apps(mysql, catalog, user)
+        .await
+        .map_err(|_| {
+            tracing::error!("deferred connector MCP grant read failed");
+            mcp::McpError::Busy
+        })?;
     let tools: Vec<_> = connected
         .into_iter()
         .filter(|app| {
@@ -218,7 +232,7 @@ async fn deferred_tools_for_user<M: brz_mysql::Mysql>(
         tool_count = tools.len(),
         "deferred connector MCP listing completed"
     );
-    tools
+    Ok(tools)
 }
 
 async fn call_deferred_tool(
@@ -243,19 +257,23 @@ async fn call_deferred_tool(
         return failure("Connector tool is outside this app scope");
     }
     if discover {
-        let Some(user) = resolve_user(state, authorization).await else {
+        let Ok(Some(user)) = resolve_user(state, authorization).await else {
             return failure("Connector user unavailable");
         };
         let Some(app) = visible_app(state, &user, slug).await else {
             return failure("Connector app not found");
         };
-        if let Err(error) = service::session_headers(&state.mysql, &app, &user).await {
-            return match error {
-                SessionError::AuthorizationRequired => failure(connector_auth_required(slug)),
-                other => failure(other.to_string()),
-            };
-        }
-        let mut tools = list_tools(state, authorization, Some(slug)).await;
+        let session = match service::session_for_call(&state.mysql, &app, &user).await {
+            Ok(session) => session,
+            Err(SessionError::AuthorizationRequired) => {
+                return failure(connector_auth_required(slug));
+            }
+            Err(_) => return failure("Connector session unavailable"),
+        };
+        let mut tools = match app_tools(&state.mysql, &app, &user, None, Some(session)).await {
+            Ok(tools) => tools,
+            Err(error) => return failure(listing_error(slug, error).1),
+        };
         add_upstream_names(&mut tools);
         if tools.is_empty() {
             return failure("Connector discovery returned no available tools");
@@ -284,23 +302,22 @@ async fn call_deferred_tool(
 pub(crate) async fn resolve_user(
     state: &ConnectorState,
     authorization: Option<&str>,
-) -> Option<UserRow> {
-    let identity = task_token::verify_personal_connector(&state.auth, authorization)?;
-    let user = match db::personal_connector_user(
+) -> Result<Option<UserRow>, mcp::McpError> {
+    let Some(identity) = task_token::verify_personal_connector(&state.auth, authorization) else {
+        return Ok(None);
+    };
+    db::personal_connector_user(
         &state.mysql,
         state.tasks_table,
         identity.user_id,
         identity.task_id,
     )
     .await
-    {
-        Ok(user) => user?,
-        Err(error) => {
-            tracing::error!(%error, "connector MCP user lookup failed");
-            return None;
-        }
-    };
-    user.users_is_active.then_some(user)
+    .map(|user| user.filter(|user| user.users_is_active))
+    .map_err(|_| {
+        tracing::error!("connector MCP user lookup failed");
+        mcp::McpError::Busy
+    })
 }
 
 /// `get_app_by_slug` + `list_visible_apps` for this caller.
@@ -313,35 +330,40 @@ async fn visible_app_for_user<M: brz_mysql::Mysql>(
     user: &UserRow,
     slug: &str,
 ) -> Option<ConnectorApp> {
-    let rows = db::list_connector_app_kinds(mysql).await.ok()?;
-    let apps: Vec<ConnectorApp> = rows.iter().map(service::row_to_app).collect();
-    service::list_visible_apps(&apps, user)
-        .into_iter()
-        .find(|app| app.slug == slug)
-        .cloned()
+    db::find_connector_app_by_slug(mysql, slug)
+        .await
+        .ok()?
+        .as_ref()
+        .map(service::row_to_app)
+        .filter(|app| app.slug == slug && service::is_visible(app, user))
 }
 
-/// `ConnectorRuntimeService.list_tools` restricted to this endpoint: per
-/// connected app, MCP tools filtered by the allowlist. Apps whose discovery
-/// fails are skipped with a warning, like the source's `except HTTPException`.
+/// Keep inventory best-effort while making scoped failures observable.
 async fn list_tools(
     state: &ConnectorState,
     authorization: Option<&str>,
     app_scope: Option<&str>,
-) -> Vec<Value> {
-    let Some(user) = resolve_user(state, authorization).await else {
-        return Vec::new();
+    lazy: bool,
+) -> Result<Vec<Value>, mcp::McpError> {
+    let Some(user) = resolve_user(state, authorization).await? else {
+        return Ok(Vec::new());
     };
-    let Ok(rows) = db::list_connector_app_kinds(&state.mysql).await else {
-        tracing::error!("connector MCP listing could not read the app catalog");
-        return Vec::new();
-    };
-    let apps: Vec<ConnectorApp> = rows.iter().map(service::row_to_app).collect();
-    let scoped: Vec<ConnectorApp> = apps
-        .into_iter()
-        .filter(|app| in_surface(app, app_scope))
+    let rows = db::scoped_catalog(&state.mysql, app_scope, user.users_id)
+        .await
+        .map_err(|_| {
+            tracing::error!("connector MCP listing could not read the app catalog");
+            mcp::McpError::Busy
+        })?;
+    let apps: Vec<_> = rows
+        .iter()
+        .map(service::row_to_app)
+        .filter(|app| lazy || in_surface(app, app_scope))
         .collect();
-    list_tools_for_user(&state.mysql, &scoped, &user).await
+    if lazy {
+        deferred_tools_for_user(&state.mysql, &apps, &user, app_scope).await
+    } else {
+        list_tools_for_user(&state.mysql, &apps, &user, app_scope.is_some()).await
+    }
 }
 
 /// Discover one authenticated user's connector surface. This is the production
@@ -351,121 +373,106 @@ pub(crate) async fn list_tools_for_user<M>(
     mysql: &M,
     scoped: &[ConnectorApp],
     user: &UserRow,
-) -> Vec<Value>
+    strict: bool,
+) -> Result<Vec<Value>, mcp::McpError>
 where
     M: brz_mysql::Mysql,
 {
-    let Ok(connected) = service::connected_apps(mysql, scoped, user).await else {
+    let visible = service::list_visible_apps(scoped, user);
+    let Ok(grants) = service::grants(mysql, visible.iter().copied(), user.users_id).await else {
         tracing::error!("connector MCP listing could not read connections");
-        return Vec::new();
+        return Err(mcp::McpError::Busy);
     };
-
+    let grants = &grants;
+    let available: Vec<_> = visible
+        .into_iter()
+        .filter(|app| service::available(app, grants))
+        .collect();
+    let batches = crate::apps_installed::directory::parallel(&available, |app| async move {
+        match app_tools(mysql, app, user, grants.get(&app.slug), None).await {
+            Err(error) if !strict => {
+                tracing::warn!(connector=%app.slug,%error,"skipping unavailable connector");
+                Ok(Vec::new())
+            }
+            result => result,
+        }
+    })
+    .await;
     let mut tools = Vec::new();
-    for app in connected {
-        if app.transport == "http" {
-            match http_tools::definitions(app) {
-                Ok(definitions) => {
-                    let entries: Vec<Value> = definitions
-                        .iter()
-                        .filter(|tool| {
-                            app.tool_allowlist.is_empty() || app.tool_allowlist.contains(&tool.name)
-                        })
-                        .map(|tool| http_tools::listing_entry(app, tool))
-                        .collect();
-                    tools.extend(entries.into_iter().map(listing_entry));
-                }
-                Err(error) => {
-                    tracing::warn!(connector = %app.slug, %error, "skipping invalid HTTP connector");
-                }
-            }
-            continue;
-        }
-        let row = if app.auth_type == "none" {
-            None
-        } else {
-            db::find_connector_connection(mysql, &app.slug, user.users_id)
-                .await
-                .ok()
-                .flatten()
-        };
-        let stored = row.as_ref().map(connection::ConnectorConnection::from_row);
-        if let Some(cached) = stored
-            .as_ref()
-            .and_then(|stored| stored.cached_tool_entries(&app.slug, &app.tool_allowlist))
-        {
-            tools.extend(cached);
-            continue;
-        }
-        let (headers, attempted_access) = match service::session_headers(mysql, app, user).await {
-            Ok(headers) => headers,
-            Err(error) => {
-                refresh::record_session_error(mysql, row.as_ref(), &error).await;
-                tracing::warn!(connector = %app.slug, %error, "skipping unavailable connector");
-                continue;
-            }
-        };
-        let upstream =
-            match mcp::list_tools_for_transport(&app.transport, &app.mcp_url, &headers).await {
-                Ok(tools) => tools,
-                Err(error) => {
-                    refresh::record_directory_error(
-                        mysql,
-                        row.as_ref(),
-                        attempted_access.as_deref(),
-                        &error,
-                    )
-                    .await;
-                    tracing::warn!(connector = %app.slug, %error, "skipping unavailable connector");
-                    continue;
-                }
-            };
-        let mut discovered = Vec::new();
-        for tool in upstream {
-            if !app.tool_allowlist.is_empty() && !app.tool_allowlist.contains(&tool.name) {
-                continue;
-            }
-            let schema = tool
-                .input_schema
-                .as_ref()
-                .map(brz_json::OpaqueJson::to_value)
-                .unwrap_or_else(connection::default_input_schema);
-            let mut entry = json!({
-                "name": wegent_protocol::connector::qualify_tool(&app.slug, &tool.name),
-                "description": tool.description.clone().unwrap_or_default(),
-                "rawToolName": tool.name,
-                "inputSchema": schema,
-            });
-            if let Some(title) = tool.title.clone().filter(|title| !title.is_empty()) {
-                entry["title"] = Value::String(title);
-            }
-            discovered.push(entry);
-        }
-        // `_cache_tool_summaries`: the settings view and the next listing read
-        // this surface instead of probing the upstream again.
-        if let (Some(row), Some(attempted_access)) = (row.as_ref(), attempted_access.as_deref()) {
-            let discovered_at = chrono::Utc::now().to_rfc3339();
-            let _ = refresh::write_discovery_state(
-                mysql,
-                row,
-                attempted_access,
-                &refresh::DiscoveryState {
-                    discovered_at: Some(&discovered_at),
-                    tool_summaries: Some(&discovered),
-                    last_error: None,
-                    expired: false,
-                },
-            )
-            .await;
-        }
-        tools.extend(discovered.into_iter().map(listing_entry));
+    for batch in batches {
+        tools.extend(batch?);
     }
-    tools
+    Ok(tools)
+}
+
+async fn app_tools<M: brz_mysql::Mysql>(
+    mysql: &M,
+    app: &ConnectorApp,
+    user: &UserRow,
+    grant: Option<&service::Grant>,
+    session: Option<service::CallSession>,
+) -> Result<Vec<Value>, mcp::McpError> {
+    if app.transport == "http" {
+        let definitions = http_tools::definitions(app)
+            .map_err(|_| mcp::McpError::Transport("Invalid HTTP connector".into()))?;
+        return Ok(definitions
+            .iter()
+            .filter(|tool| app.tool_allowlist.is_empty() || app.tool_allowlist.contains(&tool.name))
+            .map(|tool| listing_entry(http_tools::listing_entry(app, tool)))
+            .collect());
+    }
+    let grant = session.as_ref().and_then(|s| s.grant.as_ref()).or(grant);
+    if let Some(cached) = grant.filter(|g| g.fresh_for(app)).and_then(|g| {
+        g.connection
+            .cached_tool_entries(&app.slug, &app.tool_allowlist)
+    }) {
+        return Ok(cached);
+    }
+    let session = match session {
+        Some(session) => session,
+        None => match service::session_for_call(mysql, app, user).await {
+            Ok(session) => session,
+            Err(error) => {
+                refresh::record_session_error(mysql, grant.map(|g| &g.row), &error).await;
+                return match error {
+                    SessionError::AuthorizationRequired => Ok(Vec::new()),
+                    SessionError::Database(_) => Err(mcp::McpError::Busy),
+                    SessionError::Crypto | SessionError::Provider(_) => Err(
+                        mcp::McpError::Transport("Connector session unavailable".into()),
+                    ),
+                };
+            }
+        },
+    };
+    let upstream = crate::apps_installed::directory::discover(
+        mysql,
+        session.grant.as_ref(),
+        session.attempted_access.as_deref(),
+        user.users_id,
+        app,
+        &session.headers,
+    )
+    .await?;
+    let summaries = crate::apps_installed::refresh_endpoint::tool_summaries(app, &upstream);
+    Ok(summaries
+        .into_iter()
+        .map(|mut entry| {
+            if entry["inputSchema"].is_null() {
+                entry["inputSchema"] = connection::default_input_schema();
+            }
+            if entry["title"].as_str().is_none_or(str::is_empty) {
+                entry.as_object_mut().unwrap().remove("title");
+            }
+            listing_entry(entry)
+        })
+        .collect())
 }
 
 /// Drop the cache-only members the tool listing does not expose.
 fn listing_entry(mut entry: Value) -> Value {
     if let Some(object) = entry.as_object_mut() {
         object.remove("rawToolName");
+        object.remove("runtimeMetadata");
     }
     entry
 }
@@ -499,7 +506,7 @@ async fn call_tool(
     app_scope: Option<&str>,
     params: Option<&Value>,
 ) -> Value {
-    let Some(user) = resolve_user(state, authorization).await else {
+    let Ok(Some(user)) = resolve_user(state, authorization).await else {
         return failure("Connector user unavailable");
     };
     call_tool_for_user(&state.mysql, &user, app_scope, params).await
@@ -553,16 +560,22 @@ async fn call_tool_for_user<M: brz_mysql::Mysql>(
             }
         };
     }
-    match mcp::call_tool_for_transport(
-        &app.transport,
-        &app.mcp_url,
-        &headers,
-        upstream_name,
-        &arguments,
+    match crate::apps_installed::admission::run(
+        &app,
+        user.users_id,
+        false,
+        mcp::call_tool_for_transport(
+            &app.transport,
+            &app.mcp_url,
+            &headers,
+            upstream_name,
+            &arguments,
+        ),
     )
     .await
     {
         Ok(call) => success(&call),
+        Err(mcp::McpError::Busy) => failure("MCP upstream busy, try again later"),
         Err(mcp::McpError::Unauthorized(message)) => {
             unauthorized(mysql, &app, user.users_id, &message, attempted_access).await
         }

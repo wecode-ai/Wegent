@@ -4,6 +4,8 @@ sidebar_position: 12
 
 # My assistants
 
+During initial assistant setup, if only this computer is available, choose **How to connect** below the device picker to see [cross-device instructions](./tasks.md#delegate-to-another-computer). This leaves the assistant’s execution device unchanged.
+
 In the Chinese interface, the **My assistants** entry is labeled **我的助理**.
 
 Select **My assistants** in the Wework sidebar. In the desktop app, you can also open it from the sidebar while on **Plugins** or **Applications**. With the [Collaboration experience preview](./collaboration-experience.md) on, it opens the new assistant center. Turn the preview off to use the original assistant page. Existing assistant configuration, sources, and work history carry across.
@@ -36,13 +38,13 @@ Select **Work report** in the upper right of the assistant chat to see a brief a
 
 When work starts automatically from a collaboration project, DingTalk, email, GitHub, GitLab, another connection or a calendar schedule, successful runs appear in **Work report** and the original task. The assistant skips the extra completion message in chat. Replies in the original channel and approval flows stay the same. Reminders and reports you explicitly request still arrive in chat when due or when the requested condition is met. You still receive results for tasks you assign or run manually, along with alerts for failures, approvals and decisions that need your attention.
 
-A finished run can still need your attention. Unresolved requests, material risks and unconfirmed outcomes appear under **Needs you**. The assistant explains the next step in chat when you need to act. Work awaiting a reply or a handoff check stays **In progress**. When a handoff has an agreed checkpoint, the assistant schedules a progress check. A new run or resolution supersedes the old check. The report and recent activity reflect the same confirmed outcome.
+The assistant checks separately whether you still need to make a decision. If you do, it alerts you in its own chat even after completing a review, reassigning an Issue or creating an external to-do. If the completion report omits that check, the assistant reviews the original task first. Unresolved requests, material risks and unconfirmed outcomes appear under **Needs you**. The assistant explains the next step in chat when you need to act. AI delegations, pending replies, external events and follow-ups stay **In progress**. Expand **AI in progress** and select **View delegation progress** to open a single linked specialist task. For multiple specialists, open the original task and expand its delegation list. The report names the participant or event when known. Older runs without a target show **Awaiting result**. When a handoff has an agreed checkpoint, the assistant schedules a progress check. A new run or resolution supersedes the old check. The report and recent activity reflect the same confirmed outcome.
 
 Under **Today**, **Ongoing from earlier days** lists unresolved work separately. Expand a row to see the last run. Prior runs do not count toward today’s workload or duration. Without an agreed time the assistant keeps the work visible and schedules no default check or automatic nudge.
 
 Select **All sources** beside the search field in the work details and choose a source such as DingTalk or a collaboration project. The menu shows the number of tasks per source for the selected period. Status counts reflect the selected source. The brief and time summary cover all sources. Changing dates keeps your source selection. Choose **All sources** to clear it.
 
-You can also search by title or project, filter by status, or sort by duration or update time. Expand a task to view individual runs and open the original task or Issue. Each run counts on its local completion date. Active work appears today. A task counts once per period and its run times add up. Parallel tasks count separately. Each task retains up to 32 timed runs over seven days. Waiting time covers approvals and questions that paused execution. Durations without a breakdown appear separately. Tasks with no timing data do not affect the average.
+You can also search by title or project, filter by status, or sort by duration or update time. Expand a task to view individual runs and open the original task or Issue. Each run counts on its local completion date. Active work appears today. A task counts once per period and its run times add up. Parallel tasks count separately. Each task retains up to 32 timed runs over seven days. Approval and input wait covers only interruptions during the run. Asynchronous specialist work is excluded. Durations without a breakdown appear separately. Tasks with no timing data do not affect the average.
 
 <a id="assistant-execution-mentions"></a>
 
@@ -74,7 +76,9 @@ Open **Left sidebar → My assistants**, then select an assistant. Your messages
 
 The desktop prompt above the composer offers **Notification settings**, **Don't show again**, and **Dismiss for now**. Notification settings opens the OS notification settings on macOS and Windows and the bell's unified Wework settings. Allow OS notifications and check the system channel under **Stand-in alerts**. On Linux, enable notifications manually in your desktop environment. Opening settings does not establish that permission was granted. Temporary dismissal lasts for the app session; permanent dismissal is account-scoped on this device and hides only the prompt, without disabling notifications. You can always use **Top-right bell → Notification settings → Stand-in alerts**.
 
-The number beside **My assistants** in the sidebar shows the total number of unread AI messages. Open it to see each conversation’s unread count next to the assistant’s name. Counts above 99 display **99+**. When a count changes, screen readers can announce the assistant’s name and the full count. Viewing a conversation in the foreground clears only that assistant’s count. Background and hidden windows leave messages unread.
+The number beside **My assistants** in the sidebar counts unread messages in your current direct chats with assistants. It excludes previous sessions and separate collaboration chats. Open **My assistants** to see each conversation’s unread count next to the assistant’s name. Counts above 99 display **99+**. When a count changes, screen readers can announce the assistant’s name and the full count. Viewing a conversation in the foreground clears only that assistant’s count. Background and hidden windows leave messages unread.
+
+To find assistant notifications from collaboration chats, open **Title bar bell → Stand-in alerts**.
 
 A completed stand-in turn generates at most one desktop notification showing its final reply. Primary notifications use the title **My assistants** and open the corresponding device, account and identity conversation. Accounts do not share counts. Messages remain in the conversation and notification center even when OS delivery is blocked.
 

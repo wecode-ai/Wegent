@@ -19,12 +19,11 @@ window.addEventListener(
         },
         () => true
       )
-      if (!artifact) return
+      if (!artifact) return notify('error')
       const image = new Image()
-      image.onload = () => notify(artifact.src)
-      image.onerror = () => notify('error')
       image.src = artifact.src
-      document.body.replaceChildren(image)
+      await image.decode()
+      notify(artifact.src)
     } catch {
       notify('error')
     }

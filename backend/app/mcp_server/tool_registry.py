@@ -49,7 +49,7 @@ def register_tools_to_server(mcp_server: FastMCP, server_name: str) -> int:
 
     Args:
         mcp_server: FastMCP server instance
-        server_name: Server name to filter tools ("knowledge", "system")
+        server_name: Server name to filter tools ("knowledge", "knowledge_external")
 
     Returns:
         Number of tools registered
@@ -140,7 +140,7 @@ def _register_tool(
             # Inject token_info
             identity = ctx.token_info
             if (
-                server_name in {"subscription", "knowledge"}
+                server_name == "knowledge"
                 and identity.project_group_execution is not False
             ):
                 identity = await asyncio.to_thread(

@@ -28,7 +28,10 @@ async fn list_connector_tools(
 ) -> Result<ConnectorToolListResponse, FastApiError> {
     crate::with_request_id(
         request_id,
-        connector_tools(state, &user, app_scope, loading),
+        crate::apps_installed::coordination::scope(
+            state,
+            connector_tools(state, &user, app_scope, loading),
+        ),
     )
     .await
 }
@@ -41,7 +44,7 @@ async fn call_connector_tool(
     #[auth] user: super::auth::ConnectorUser,
     body: ConnectorToolCallRequest,
 ) -> Result<ConnectorToolCallResponse, FastApiError> {
-    connector_call(state, &user, &body).await
+    crate::apps_installed::coordination::scope(state, connector_call(state, &user, &body)).await
 }
 
 /// Handler body for `POST /api/connector-runtime/call`.
@@ -100,7 +103,7 @@ async fn connector_tools(
             .map_err(|error| scoped_session_error(slug, error))?;
         vec![app]
     } else {
-        db::list_connector_app_kinds(&state.mysql)
+        db::user_catalog(&state.mysql, user.users_id)
             .await
             .map_err(catalog_error)?
             .iter()
@@ -108,12 +111,14 @@ async fn connector_tools(
             .collect()
     };
     let compact = loading == Some("compact");
-    let connected = apps::connected_apps(&state.mysql, &catalog, user)
+    let visible = apps::list_visible_apps(&catalog, &**user);
+    let grants = apps::grants(&state.mysql, visible.iter().copied(), user.users_id)
         .await
-        .map_err(|error| {
-            tracing::error!(%error, "connector authorization lookup failed");
-            FastApiError::internal()
-        })?;
+        .map_err(catalog_error)?;
+    let connected: Vec<_> = visible
+        .into_iter()
+        .filter(|app| apps::available(app, &grants))
+        .collect();
     let deferred_tools = compact.then(|| {
         connected
             .iter()
@@ -125,7 +130,8 @@ async fn connector_tools(
     let eager = connected
         .into_iter()
         .filter(|app| !compact || app.tool_loading_mode != "lazy");
-    let tools = list_connected_tools(&state.mysql, eager, user).await?;
+    let tools =
+        list_connected_tools(&state.mysql, eager, user, &grants, app_scope.is_some()).await?;
     Ok(ConnectorToolListResponse {
         tools,
         deferred_tools,

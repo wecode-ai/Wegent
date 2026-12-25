@@ -1,3 +1,6 @@
+import { FollowUpEditor } from './FollowUpEditor'
+import type { MobileFollowUp } from '@/hooks/mobileFollowUp'
+import { editableGuidance } from '@/domain/editableGuidance'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { KeyboardAwareLegendList, useKeyboardScrollToEnd } from '@legendapp/list/keyboard'
 import type { LegendListRef } from '@legendapp/list/react-native'
@@ -37,6 +40,7 @@ import { useMobileFilePreview } from './files/FilePreviewContext'
 import { ConversationFollowingContext, useConversationFollowing } from './useConversationReading'
 
 interface MessageListProps extends RequestUserInputHandlers {
+  followUp?: MobileFollowUp
   dataKey: string
   configuration?: ReactElement
   contentInsetEndAdjustment: SharedValue<number>
@@ -55,6 +59,7 @@ interface MessageListProps extends RequestUserInputHandlers {
 interface MessageMenuSelection {
   anchor: MessageMenuAnchor
   content: string
+  message: ChatMessage
 }
 
 interface ConfigurationListItem {
@@ -67,6 +72,7 @@ const configurationItems: ConfigurationListItem[] = [
 ]
 
 export function MessageList({
+  followUp,
   dataKey,
   configuration,
   contentInsetEndAdjustment,
@@ -106,7 +112,25 @@ export function MessageList({
   })
   const [menuSelection, setMenuSelection] = useState<MessageMenuSelection | null>(null)
 
-  useEffect(() => setMenuSelection(null), [dataKey])
+  const [editing, setEditing] = useState<{ target: ChatMessage; append: boolean }>()
+  useEffect(() => {
+    setMenuSelection(null)
+    setEditing(undefined)
+  }, [dataKey])
+  const selected = menuSelection?.message
+  const correction =
+    selected?.runtimeGuidance &&
+    followUp?.canGuide &&
+    followUp.correct &&
+    (running || editableGuidance(messages, selected.id))
+      ? {
+          label: running ? '追加纠正' : '修改并继续',
+          open: () => {
+            setMenuSelection(null)
+            setEditing({ target: selected, append: running })
+          },
+        }
+      : undefined
 
   useEffect(() => {
     const previous = previousRef.current
@@ -168,8 +192,9 @@ export function MessageList({
   }, [diagnostics.reportUserScroll, listRef, loadEarlier])
 
   const openMessageMenu = useCallback((message: ChatMessage, event: GestureResponderEvent) => {
-    if (!message.content.trim()) return
+    if (!message.content.trim() && !message.runtimeGuidance) return
     setMenuSelection({
+      message,
       anchor: { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY },
       content: message.content,
     })
@@ -292,7 +317,23 @@ export function MessageList({
         style={styles.list}
         testID="message-list"
       />
+      {editing && followUp?.correct && (
+        <FollowUpEditor
+          title={editing.append ? '追加纠正引导' : '修改引导并继续'}
+          hint={
+            editing.append
+              ? '将追加一条引导，已执行的操作不会回滚。'
+              : '将更新这条引导并开始新一轮回复，已执行的操作不会回滚。'
+          }
+          content={editing.target.content}
+          allowEmpty={Boolean(editing.target.attachments?.length)}
+          action={editing.append ? '发送纠正' : '修改并继续'}
+          onClose={() => setEditing(undefined)}
+          onSave={text => followUp.correct!(editing.target, text, editing.append)}
+        />
+      )}
       <MessageContextMenu
+        correction={correction}
         anchor={menuSelection?.anchor ?? null}
         onCopy={copySelectedMessage}
         onDismiss={() => setMenuSelection(null)}
@@ -324,7 +365,7 @@ const Message = memo(
       return (
         <View style={styles.userRow}>
           <Pressable
-            accessibilityHint="长按可复制消息"
+            accessibilityHint={message.runtimeGuidance ? '长按管理引导' : '长按可复制消息'}
             delayLongPress={350}
             onLongPress={event => onLongPress(message, event)}
             onPress={Keyboard.dismiss}
