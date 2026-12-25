@@ -1,3 +1,4 @@
+import i18n from '@/i18n'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type { RuntimePaneQueuedMessage } from '@/types/workbench'
 import {
@@ -8,6 +9,7 @@ import {
   getRuntimeConversationQueuedMessages,
   getRuntimeConversationQueuePaused,
   getRuntimeConversationQueueDiagnosticSnapshotByKey,
+  removeRuntimeConversationTurn,
   runtimeConversationKey,
   runtimeConversationMessageHasStartedTurn,
   settleRuntimeConversationAcceptedMessage,
@@ -33,6 +35,7 @@ import {
   type RuntimeTaskLifecycleSnapshot,
 } from './runtimeTaskLifecycle'
 import type { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle/RuntimeTaskLifecycleStore'
+import { runtimeStartupFailure } from './runtimeTaskLifecycle/projection'
 
 interface QueueDependencies extends RuntimeQueuedMessageSenderDependencies {
   lifecycleStore: RuntimeTaskLifecycleStore
@@ -339,7 +342,7 @@ class RuntimeConversationQueueController {
     if (!this.dependencies) return
     this.clearInvalidatedRequest()
     const lifecycle = this.dependencies?.lifecycleStore.getTask(this.address) ?? null
-    this.reconcileStartedMessages(lifecycle)
+    this.reconcileMessageStarts(lifecycle)
     this.resumeAfterManualTurn(lifecycle)
     if (this.disposeIfUnused()) return
     const messages = this.messages()
@@ -389,43 +392,61 @@ class RuntimeConversationQueueController {
     void this.send(next, false, appendWhileBusy)
   }
 
-  private reconcileStartedMessages(lifecycle: RuntimeTaskLifecycleSnapshot | null): void {
-    for (const message of this.messages()) {
-      if (
+  private reconcileMessageStarts(lifecycle: RuntimeTaskLifecycleSnapshot | null): void {
+    const rejected = runtimeStartupFailure(lifecycle?.task)
+    const messages = this.messages()
+    let remaining: RuntimePaneQueuedMessage[] | undefined
+    for (const [index, message] of messages.entries()) {
+      const awaiting =
         message.status === 'sending' &&
         message.deliveryMode === 'message' &&
-        message.awaitingTurnStart &&
-        runtimeConversationMessageHasStartedTurn(this.address, message.id)
-      ) {
-        settleRuntimeConversationAcceptedMessage(this.address, message.id)
+        message.awaitingTurnStart
+      if (!message.runtimeQueued && !awaiting) {
+        remaining?.push(message)
+        continue
       }
-    }
-    const settled = this.messages().filter(
-      message =>
-        message.runtimeQueued &&
-        ((message.sequenceTransfer &&
-          hasObservedRuntimeSequenceTransfer(
+      const transferred =
+        message.sequenceTransfer &&
+        hasObservedRuntimeSequenceTransfer(
+          this.address,
+          message.id,
+          message.sequenceTransferRevision
+        )
+      if (transferred || runtimeConversationMessageHasStartedTurn(this.address, message.id)) {
+        remaining ??= messages.slice(0, index)
+        if (message.runtimeQueued && !message.sequenceTransfer) {
+          appendAcceptedRuntimeConversationMessage(
             this.address,
-            message.id,
-            message.sequenceTransferRevision
-          )) ||
-          runtimeConversationMessageHasStartedTurn(this.address, message.id))
-    )
-    if (settled.length === 0) return
-    for (const message of settled) {
-      if (message.sequenceTransfer) continue
-      appendAcceptedRuntimeConversationMessage(
-        this.address,
-        createRuntimeQueuedUserMessage(message),
-        lifecycle?.turn.id ?? null,
-        new Set(message.runtimeTurnIdsBeforeStart ?? [])
-      )
+            createRuntimeQueuedUserMessage(message),
+            lifecycle?.turn.id ?? null,
+            new Set(message.runtimeTurnIdsBeforeStart ?? [])
+          )
+        }
+        continue
+      }
+      // A terminal task or previous turn alone cannot identify a rejected follow-up.
+      if (!message.sequenceTransfer && rejected?.clientUserMessageId === message.id) {
+        remaining ??= messages.slice(0, index)
+        if (awaiting)
+          removeRuntimeConversationTurn(this.address, { clientUserMessageId: message.id })
+        remaining.push({
+          ...message,
+          status: 'failed',
+          runtimeQueued: false,
+          runtimeQueuePosition: undefined,
+          runtimeTurnIdsBeforeStart: undefined,
+          awaitingTurnStart: undefined,
+          deliveryMode: undefined,
+          notice: undefined,
+          error: i18n.t(
+            rejected.code === 'permission_denied'
+              ? 'workbench.queue_permission_denied'
+              : 'workbench.queue_start_failed'
+          ),
+        })
+      } else remaining?.push(message)
     }
-    const ids = new Set(settled.map(message => message.id))
-    cacheRuntimeConversationQueuedMessages(
-      this.address,
-      this.messages().filter(message => !ids.has(message.id))
-    )
+    if (remaining) cacheRuntimeConversationQueuedMessages(this.address, remaining)
   }
 
   private resumeAfterManualTurn(lifecycle: RuntimeTaskLifecycleSnapshot | null): void {

@@ -905,7 +905,11 @@ export function useWorkbenchRuntimeMessaging({
           lifecycleStore.userInputResponded(outboundRequest.address)
           if (response.status === 'queued') options?.onQueued?.(response)
         } else if (response.status === 'queued') {
-          lifecycleStore.sendQueued(outboundRequest.address, response.queuePosition)
+          lifecycleStore.sendQueued(
+            outboundRequest.address,
+            response.queuePosition,
+            outboundRequest.clientUserMessageId
+          )
           options?.onQueued?.(response)
         } else {
           lifecycleStore.sendAccepted(outboundRequest.address)

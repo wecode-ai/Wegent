@@ -12,6 +12,17 @@ use super::*;
 
 pub(super) use stand_in_task_permissions::{task_permissions, TASK_PERMISSIONS};
 
+fn queued_permission_policy(turn: &SpawnTurnRequest) -> StandInPermissionSource {
+    let source = StandInPermissionSource::from_queued_request(&turn.request);
+    // Claude owner continuations keep the provider's source policy even when
+    // the native queue identifies the sender for Issue authorization.
+    if source == StandInPermissionSource::OwnerTurn && is_claude_runtime(&turn.runtime) {
+        StandInPermissionSource::SourcePolicy
+    } else {
+        source
+    }
+}
+
 fn saved_permission_account(link: &RuntimeTaskLink) -> StandInPermissionSource {
     StandInPermissionSource::from_queued_value(
         link.runtime_handle.get("standInTaskPermissionsAccount"),
@@ -357,7 +368,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) fn bind_saved_task_grant_account(&self, turn: &mut SpawnTurnRequest, refresh: bool) {
         turn.request.extra.remove(SAVED_TASK_GRANT_ACCOUNT);
         let uses_role_grant = matches!(
-            StandInPermissionSource::from_queued_request(&turn.request),
+            queued_permission_policy(turn),
             StandInPermissionSource::SavedTask | StandInPermissionSource::OwnerTurn
         );
         let issue_origin = turn
@@ -510,7 +521,7 @@ impl RuntimeWorkRpcHandler {
         turn: &mut SpawnTurnRequest,
         issue_grant: Option<&IssueAccountGrant>,
     ) -> Result<(), AppIpcError> {
-        let permission_source = StandInPermissionSource::from_queued_request(&turn.request);
+        let permission_source = queued_permission_policy(turn);
         let resource_event_turn = turn.request.extra.contains_key("resource_event_keys");
         let use_saved_stand_in_permissions =
             permission_source != StandInPermissionSource::SourcePolicy && !resource_event_turn;

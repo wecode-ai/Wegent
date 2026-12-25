@@ -21,6 +21,7 @@ import { suppressesRuntimeTaskCompletionReminder } from '@/lib/runtime-task-visi
 import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
 import {
   emptyRuntimeTaskSummary,
+  runtimeStartupFailure,
   isRuntimeGoalExecutionActive,
   isRuntimeTaskAuthoritativeCompletion,
   isRuntimeTaskConfirmedActive,
@@ -451,7 +452,15 @@ export class RuntimeTaskLifecycleStore {
     this.dispatch(address, { type: 'send_accepted' })
   }
 
-  sendQueued(address: RuntimeTaskAddress, queuePosition?: number | null): void {
+  sendQueued(address: RuntimeTaskAddress, queuePosition?: number | null, messageId?: string): void {
+    // A snapshot can settle this admission before the queue receipt reaches the renderer.
+    if (
+      messageId &&
+      runtimeStartupFailure(this.getTask(address)?.task)?.clientUserMessageId === messageId
+    ) {
+      this.sendRejected(address)
+      return
+    }
     this.dispatch(address, { type: 'send_queued', queuePosition })
   }
 
