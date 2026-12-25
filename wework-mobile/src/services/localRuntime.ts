@@ -42,7 +42,7 @@ export interface NativeLocalRuntime {
   }): Promise<unknown>
   stopAsync(input: { accountScope: string }): Promise<void>
   importFileAsync(input: { accountScope: string; uri: string; name: string }): Promise<ImportedFile>
-  finishImport(accountScope: string, importId: string, keep: boolean): boolean
+  finishImports(accountScope: string, importIds: string[], keep: boolean): boolean
   getEventsAsync(input: { accountScope: string; afterSequence: number }): Promise<{
     events: LocalRuntimeEvent[]
     latestSequence: number
@@ -280,12 +280,15 @@ export class LocalRuntime {
     return this.requireNative().importFileAsync({ accountScope: this.accountScope, uri, name })
   }
 
-  finishImport(importId: string, generation: number, signal?: AbortSignal): void {
-    // A terminal decision consumes only this native copy, never a caller-supplied path.
+  discardImports(importIds: string[]): void {
+    this.requireNative().finishImports(this.accountScope, importIds, false)
+  }
+
+  finishImports(importIds: string[], generation: number, signal?: AbortSignal): void {
     const cancelled = signal?.aborted || this.lifetime.signal.aborted
     const keep =
       !cancelled && this.current.generation === generation && this.current.state === 'running'
-    const accepted = this.requireNative().finishImport(this.accountScope, importId, keep)
+    const accepted = this.requireNative().finishImports(this.accountScope, importIds, keep)
     if (cancelled) throw mobileAbortError()
     if (!keep || !accepted) throw new Error('导入期间本机执行环境已变化，请重新添加附件')
   }

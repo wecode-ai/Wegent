@@ -18,6 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { ErrorNotice } from './errors/ErrorNotice'
 
 import {
+  directApprovalKind,
   implementationPlanQuestion,
   isPendingRequestUserInputBlock,
   requestUserInputPayloadKey,
@@ -52,21 +53,18 @@ export function RequestUserInputCard({
   const insets = useSafeAreaInsets()
   const payload = block.renderPayload
   const questions = userInputQuestions(payload)
-  const implementation = implementationPlanQuestion(questions)
+  const approval = directApprovalKind(payload)
+  const implementation = approval ? undefined : implementationPlanQuestion(questions)
   const [open, setOpen] = useState(false)
   const [activeQuestionId, setActiveQuestionId] = useState(
     () => implementation?.id ?? questions[0]?.id ?? null
   )
   const [customQuestionIds, setCustomQuestionIds] = useState<Set<string>>(() => new Set())
-  const [answers, setAnswers] = useState<Record<string, string>>(() =>
-    Object.fromEntries(questions.map(question => [question.id, question.options[0]?.value ?? '']))
-  )
-  const selectedAnswers = {
-    ...Object.fromEntries(
-      questions.map(question => [question.id, question.options[0]?.value ?? ''])
-    ),
-    ...answers,
-  }
+  const defaults = approval
+    ? {}
+    : Object.fromEntries(questions.map(question => [question.id, question.options[0]?.value ?? '']))
+  const [answers, setAnswers] = useState<Record<string, string>>(defaults)
+  const selectedAnswers: Record<string, string> = approval ? {} : { ...defaults, ...answers }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [localResponse, setLocalResponse] = useState<RequestUserInputResponse | null>(null)
@@ -83,7 +81,10 @@ export function RequestUserInputCard({
     payload.requestUserInputResponse ??
     payload.request_user_input_response
   const pending = active && !response && !skipped && isPendingRequestUserInputBlock(block)
-  const supportsForm = (payload.interactionKind ?? payload.interaction_kind) !== 'mcp_url'
+  const singleQuestion = questions.length === 1 ? questions[0]! : null
+  const supportsForm =
+    (payload.interactionKind ?? payload.interaction_kind) !== 'mcp_url' &&
+    (!approval || Boolean(singleQuestion?.options.length))
   const canAnswer =
     pending &&
     supportsForm &&
@@ -112,13 +113,13 @@ export function RequestUserInputCard({
   }
 
   useEffect(() => {
-    const visible = open && pending
+    const visible = open && pending && !approval
     const closing = wasVisible.current && !visible
     wasVisible.current = visible
     if (!closing || Platform.OS !== 'android') return
     const frame = requestAnimationFrame(restoreFocus)
     return () => cancelAnimationFrame(frame)
-  }, [open, pending])
+  }, [open, pending, approval])
 
   useEffect(() => {
     if (payload.expiresAtUnixMs == null) return
@@ -131,12 +132,17 @@ export function RequestUserInputCard({
     return () => clearTimeout(timer)
   }, [payload.expiresAtUnixMs])
 
-  const submit = async (skip: boolean) => {
+  const submit = async (skip: boolean, decision?: string) => {
     if (busyRef.current || !pending) return
+    if (approval && (skip || !decision || !canAnswer)) return
     busyRef.current = true
     setBusy(true)
     setError(null)
-    const submitted = userInputResponse(payload, selectedAnswers, activeQuestionId)
+    const submitted = userInputResponse(
+      payload,
+      approval && singleQuestion && decision ? { [singleQuestion.id]: decision } : selectedAnswers,
+      activeQuestionId
+    )
     try {
       const accepted = skip
         ? await onRequestUserInputSkip?.(payload)
@@ -156,17 +162,14 @@ export function RequestUserInputCard({
     }
   }
 
-  const singleQuestion = questions.length === 1 ? questions[0]! : null
   const singleTextQuestion =
     singleQuestion && singleQuestion.options.length === 0 ? singleQuestion : null
-  const canInlineAnswer =
-    canAnswer && Boolean(singleQuestion && singleQuestion.options.length > 0)
-  const sheetTitle =
-    singleQuestion?.header?.trim()
-      ? singleQuestion.header.trim()
-      : singleTextQuestion
-        ? '请回复问题'
-        : '请确认以下问题'
+  const canInlineAnswer = canAnswer && Boolean(singleQuestion && singleQuestion.options.length > 0)
+  const sheetTitle = singleQuestion?.header?.trim()
+    ? singleQuestion.header.trim()
+    : singleTextQuestion
+      ? '请回复问题'
+      : '请确认以下问题'
   const showSheetSubtitle = Boolean(
     singleTextQuestion && singleTextQuestion.question.trim() !== sheetTitle
   )
@@ -189,7 +192,11 @@ export function RequestUserInputCard({
           <View
             ref={summaryHeadingRef}
             accessible
-            accessibilityLabel={showInlineStatusBadge ? `${status}：${singleQuestion.question}` : singleQuestion.question}
+            accessibilityLabel={
+              showInlineStatusBadge
+                ? `${status}：${singleQuestion.question}`
+                : singleQuestion.question
+            }
             style={styles.inlineTitleRow}
           >
             <Ionicons
@@ -229,7 +236,44 @@ export function RequestUserInputCard({
           </View>
         )}
 
-        {canInlineAnswer && singleQuestion ? (
+        {approval && canInlineAnswer && singleQuestion ? (
+          <View style={styles.inlineOptionsBlock}>
+            {singleQuestion.options.map((option, index) => (
+              <Pressable
+                key={option.value}
+                accessibilityRole="button"
+                accessibilityState={{ disabled: busy }}
+                disabled={busy}
+                onPress={() => void submit(false, option.value)}
+                style={({ pressed }) => [
+                  styles.approvalAction,
+                  { backgroundColor: tokens.compactTagBg },
+                  busy && styles.disabled,
+                  pressed && styles.pressed,
+                ]}
+                testID={`request-user-input-inline-option-${singleQuestion.id}-${index}`}
+              >
+                <Text style={[styles.inlineOptionLabel, { color: theme.colors.onSurface }]}>
+                  {option.label}
+                </Text>
+                {option.description ? (
+                  <Text
+                    style={[styles.optionDescription, { color: theme.colors.onSurfaceVariant }]}
+                  >
+                    {option.description}
+                  </Text>
+                ) : null}
+              </Pressable>
+            ))}
+            {error ? (
+              <ErrorNotice
+                error={error}
+                title="未能提交审批"
+                testID="request-user-input-inline-error"
+              />
+            ) : null}
+          </View>
+        ) : canInlineAnswer && singleQuestion ? (
           <View style={styles.inlineOptionsBlock}>
             <View accessibilityRole="radiogroup" style={styles.inlineOptionsList}>
               {singleQuestion.options.map((option, index) => {
@@ -293,7 +337,11 @@ export function RequestUserInputCard({
               })}
             </View>
             {error && !open ? (
-              <ErrorNotice error={error} title="未能提交回答" testID="request-user-input-inline-error" />
+              <ErrorNotice
+                error={error}
+                title="未能提交回答"
+                testID="request-user-input-inline-error"
+              />
             ) : null}
             <Pressable
               accessibilityRole="button"
@@ -328,7 +376,9 @@ export function RequestUserInputCard({
                 style={({ pressed }) => [styles.inlineFooterLink, pressed && styles.pressed]}
                 testID="request-user-input-open"
               >
-                <Text style={[styles.inlineFooterLinkText, { color: theme.colors.onSurfaceVariant }]}>
+                <Text
+                  style={[styles.inlineFooterLinkText, { color: theme.colors.onSurfaceVariant }]}
+                >
                   {singleQuestion.allowCustom ? '自定义回复' : '展开详情'}
                 </Text>
               </Pressable>
@@ -368,12 +418,10 @@ export function RequestUserInputCard({
                     <Text
                       style={[styles.summaryAnswerText, { color: theme.colors.onSurfaceVariant }]}
                     >
-                      {response.answers[question.id]!.answers
-                        .map(
-                          answer =>
-                            question.options.find(option => option.value === answer)?.label ?? answer
-                        )
-                        .join('\n')}
+                      {response.answers[question.id]!.answers.map(
+                        answer =>
+                          question.options.find(option => option.value === answer)?.label ?? answer
+                      ).join('\n')}
                     </Text>
                   </View>
                 ) : null}
@@ -408,7 +456,7 @@ export function RequestUserInputCard({
         navigationBarTranslucent
         statusBarTranslucent
         transparent
-        visible={open && pending}
+        visible={open && pending && !approval}
         onShow={() => {
           const target = findNodeHandle(sheetHeadingRef.current)
           if (target != null) AccessibilityInfo.setAccessibilityFocus(target)
@@ -481,7 +529,10 @@ export function RequestUserInputCard({
                   <View key={question.id} style={styles.questionGroup}>
                     {questions.length > 1 && question.header ? (
                       <Text
-                        style={[styles.questionSectionTitle, { color: theme.colors.onSurfaceVariant }]}
+                        style={[
+                          styles.questionSectionTitle,
+                          { color: theme.colors.onSurfaceVariant },
+                        ]}
                       >
                         {question.header}
                       </Text>
@@ -545,22 +596,18 @@ export function RequestUserInputCard({
                                     borderColor: selected
                                       ? tokens.primaryFill
                                       : theme.colors.outline,
-                                    backgroundColor: selected
-                                      ? tokens.primaryFill
-                                      : 'transparent',
+                                    backgroundColor: selected ? tokens.primaryFill : 'transparent',
                                   },
                                 ]}
                               >
                                 {selected ? (
-                                  <Ionicons
-                                    color={tokens.primaryInk}
-                                    name="checkmark"
-                                    size={14}
-                                  />
+                                  <Ionicons color={tokens.primaryInk} name="checkmark" size={14} />
                                 ) : null}
                               </View>
                               <View style={styles.optionText}>
-                                <Text style={[styles.optionLabel, { color: theme.colors.onSurface }]}>
+                                <Text
+                                  style={[styles.optionLabel, { color: theme.colors.onSurface }]}
+                                >
                                   {option.label}
                                 </Text>
                                 {option.description ? (
@@ -589,7 +636,9 @@ export function RequestUserInputCard({
                           setCustomQuestionIds(current => new Set(current).add(question.id))
                           setAnswers(current => ({ ...current, [question.id]: value }))
                         }}
-                        placeholder={question.options.length > 0 ? '或输入自定义回复…' : '输入你的回复…'}
+                        placeholder={
+                          question.options.length > 0 ? '或输入自定义回复…' : '输入你的回复…'
+                        }
                         placeholderTextColor={theme.colors.onSurfaceVariant}
                         style={[
                           styles.customInput,
@@ -718,6 +767,7 @@ const styles = StyleSheet.create({
   },
   statusChipText: { fontSize: 12, fontWeight: '600' },
   inlineOptionsBlock: { gap: 12 },
+  approvalAction: { minHeight: 48, justifyContent: 'center', padding: 12, borderRadius: 12 },
   inlineOptionsList: { gap: 2 },
   inlineOptionRow: {
     minHeight: 42,

@@ -171,9 +171,15 @@ export class LocalRuntimeApi {
     if (asset.size && asset.size > 100 * 1024 * 1024) throw new Error('附件不能超过 100 MB')
     const generation = this.runtime.status.generation
     const file = await this.runtime.importFile(asset.uri, asset.name, asset.signal)
-    this.runtime.finishImport(file.importId, generation, asset.signal)
+    let workspaceFile
+    try {
+      workspaceFile = localRuntimeFileReference(this.runtime.status.deviceId!, file.path)
+    } catch (error) {
+      this.runtime.discardImports([file.importId])
+      throw error
+    }
     const id = this.nextAttachmentId--
-    this.attachments.set(id, {
+    const attachment: Attachment = {
       id,
       filename: asset.name,
       file_size: file.size,
@@ -182,14 +188,21 @@ export class LocalRuntimeApi {
       local_path: file.path,
       file_extension: /\.[^.]+$/.exec(asset.name)?.[0] ?? '',
       created_at: new Date().toISOString(),
-    })
+    }
+    const register = () => this.attachments.set(id, attachment)
+    if (asset.stageLocalImport) {
+      asset.stageLocalImport(this.runtime, generation, file.importId, register)
+    } else {
+      this.runtime.finishImports([file.importId], generation, asset.signal)
+      register()
+    }
     return {
       id,
       filename: asset.name,
       fileSize: file.size,
       mimeType: asset.mimeType,
       localPath: file.path,
-      workspaceFile: localRuntimeFileReference(this.runtime.status.deviceId!, file.path),
+      workspaceFile,
     }
   }
 

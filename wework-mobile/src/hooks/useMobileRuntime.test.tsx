@@ -184,6 +184,61 @@ describe('creating a conversation on the only computer', () => {
     expect(mocks.sendMessage).not.toHaveBeenCalled()
   })
 
+  it('only forces guidance for the executing persistent turn while the work list is idle', async () => {
+    function QueueHarness() {
+      state = useMobileRuntime(config, 7)
+      return null
+    }
+    const work = workFor('app-record-11')
+    const task = work.chats[0]!.tasks[0]!
+    task.running = false
+    task.executionState = {
+      phase: 'idle',
+      revision: '1',
+      turnId: null,
+      latestTurnId: 'last',
+      outcome: 'succeeded',
+    }
+    mocks.listWork.mockResolvedValue(work)
+    mocks.transcript.mockResolvedValue({ taskId: 'task', running: false, messages: [] })
+    await act(() => {
+      renderer = create(<QueueHarness />)
+    })
+    await act(() => state.openConversation(state.conversations[0]!))
+    const emit = (name: string, payload: Record<string, unknown>) =>
+      mocks.lifecycleSubscribe.mock.lastCall![0](state.currentAddress, { name, payload })
+    for (const reasoning of ['persistent', 'high', 'persistent', 'high']) {
+      const persistent = reasoning === 'persistent'
+      await act(() => state.selectModel(state.selectedModel!, { reasoning }))
+      await act(async () => {
+        expect(await state.send('Continue')).toBe(true)
+      })
+      const modelSelection = mocks.sendMessage.mock.lastCall![3]
+      expect(modelSelection.options.reasoning).toBe(reasoning)
+      expect(state.followUp!.behavior).toBe('queue')
+      const subtaskId = String(mocks.sendMessage.mock.calls.length)
+      await act(() => emit('response.created', { subtaskId, data: { task: { modelSelection } } }))
+      expect(state.followUp!.behavior).toBe(persistent ? 'send-only' : 'queue')
+      await act(() =>
+        state.selectModel(state.selectedModel!, { reasoning: persistent ? 'high' : 'persistent' })
+      )
+      await act(() => emit('response.in_progress', { subtaskId }))
+      expect(state.followUp!.behavior).toBe(persistent ? 'send-only' : 'queue')
+      if (persistent) {
+        mocks.randomUUID.mockReturnValueOnce('guide-' + subtaskId)
+        await act(async () => {
+          await state.followUp!.submit('guide', 'steer', [])
+        })
+        expect(state.messages).toContainEqual(
+          expect.objectContaining({ runtimeGuidance: true, subtaskId })
+        )
+      }
+      await act(() => emit('response.completed', { subtaskId, modelSelection }))
+      expect(state.followUp!.behavior).toBe('queue')
+    }
+    expect(mocks.guideTask).toHaveBeenCalledTimes(2)
+  })
+
   it('sends between goal turns and guides a live turn even before the work list updates', async () => {
     const work = workFor('app-record-11')
     const task = work.chats[0]!.tasks[0]!

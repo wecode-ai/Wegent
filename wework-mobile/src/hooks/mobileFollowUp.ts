@@ -76,12 +76,18 @@ export function useMobileFollowUp(options: Options) {
     },
     [local, remote]
   )
-  if (!address || !queue) return { onIdle }
+  if (!address || !key || !queue) return { onIdle }
   const canGuide = (task?.runtime ?? address.runtime) === 'codex'
+  const turn = lifecycle.activeTurn(key)
+  const phase = task?.executionState?.phase
+  // The composer selection may already describe the next turn.
   const persistent =
     canGuide &&
-    (task?.executionState?.phase === 'starting' || task?.executionState?.phase === 'running') &&
-    task.modelSelection?.options?.reasoning === 'persistent'
+    running &&
+    (turn ||
+      ((phase === 'starting' || phase === 'running') &&
+        lifecycle.canGuideTurn(key, running, task))) &&
+    (turn?.persistent ?? task?.modelSelection?.options?.reasoning === 'persistent')
   const checkCurrent = () => {
     if (!registry.active || !current.current || runtimeTaskKey(current.current) !== key)
       throw new Error('会话已切换')

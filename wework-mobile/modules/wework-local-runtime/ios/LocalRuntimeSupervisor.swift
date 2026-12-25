@@ -637,15 +637,14 @@ final class LocalRuntimeSupervisor {
     }
   }
 
-  // Consume the one-shot receipt before publishing the attachment to the draft.
+  // Consume the draft's receipts together so a stop cannot split a committed batch.
   // Only the in-memory decision is synchronous. Guest I/O stays on the lifecycle queue.
-  func finishImport(accountScope: String, importId: String, keep: Bool) -> Bool {
+  func finishImports(accountScope: String, importIds: [String], keep: Bool) -> Bool {
     queue.sync {
-      guard accountScope == scope, let file = pendingImports.removeValue(forKey: importId) else {
-        return false
-      }
-      guard keep && state == "running" else {
-        lifecycle.async { self.discardImport(file) }
+      guard accountScope == scope else { return false }
+      let files = importIds.compactMap { pendingImports.removeValue(forKey: $0) }
+      guard keep && state == "running" && files.count == importIds.count else {
+        lifecycle.async { for file in files { self.discardImport(file) } }
         return false
       }
       return true

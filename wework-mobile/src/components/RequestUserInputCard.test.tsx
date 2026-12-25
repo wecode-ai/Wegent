@@ -145,6 +145,82 @@ describe('native request-user-input card', () => {
     })
   })
 
+  it('shows the exact command and submits only an explicit approval decision', async () => {
+    const command = "printf '%s' '$&'\n  git status --short"
+    const submit = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true)
+    await render({
+      onRequestUserInputSubmit: submit,
+      block: {
+        ...block,
+        renderPayload: {
+          ...payload,
+          interactionKind: 'approval',
+          approvalKind: 'command',
+          command,
+          questions: [
+            {
+              id: '__codex_approval',
+              question: 'command',
+              options: [{ label: 'allow_once' }, { label: 'decline' }],
+            },
+          ],
+        },
+      },
+    })
+    const text = () =>
+      renderer.root.findAllByType('Text' as never).map(node => node.children.join(''))
+    expect(text()).toContain(`是否允许运行此命令？\n${command}`)
+    expect(text()).toContain('仅允许一次')
+    expect(find('request-user-input-inline-submit')).toHaveLength(0)
+    expect(find('request-user-input-open')).toHaveLength(0)
+    expect(find('request-user-input-inline-skip')).toHaveLength(0)
+    expect(submit).not.toHaveBeenCalled()
+    await act(() => find('request-user-input-inline-option-__codex_approval-0')[0]!.props.onPress())
+    expect(submit).toHaveBeenCalledWith({
+      requestId: 0,
+      interactionScope: 'turn-one',
+      answers: { __codex_approval: { answers: ['allow_once'] } },
+    })
+    expect(find('request-user-input-inline-error')).toHaveLength(1)
+    await act(() => find('request-user-input-inline-option-__codex_approval-1')[0]!.props.onPress())
+    expect(submit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        answers: { __codex_approval: { answers: ['decline'] } },
+      })
+    )
+    expect(text()).toContain('拒绝')
+    expect(find('request-user-input-inline-option-__codex_approval-0')).toHaveLength(0)
+  })
+
+  it('keeps tool approvals explicit and sends the original decision value', async () => {
+    const props = await render({
+      block: {
+        ...block,
+        renderPayload: {
+          ...payload,
+          interaction_kind: 'mcp_form',
+          questions: [
+            {
+              id: '__mcp_approval',
+              question: 'Run the tool?',
+              options: [
+                { label: 'Allow', value: 'yes' },
+                { label: 'Decline', value: 'no' },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    expect(find('request-user-input-inline-submit')).toHaveLength(0)
+    await act(() => find('request-user-input-inline-option-__mcp_approval-1')[0]!.props.onPress())
+    expect(props.onRequestUserInputSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        answers: { __mcp_approval: { answers: ['no'] } },
+      })
+    )
+  })
+
   it('preserves a custom draft when closing and reopening the sheet', async () => {
     const props = await render()
     await open()

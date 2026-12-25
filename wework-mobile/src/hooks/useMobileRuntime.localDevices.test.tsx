@@ -170,7 +170,7 @@ function nativeFixture() {
     startAsync: vi.fn(async () => status),
     stopAsync: vi.fn(async () => undefined),
     importFileAsync: vi.fn(),
-    finishImport: vi.fn(() => true),
+    finishImports: vi.fn(() => true),
     requestAsync: vi.fn<NativeLocalRuntime['requestAsync']>(async input => ({
       type: 'response',
       id: 'native-test',

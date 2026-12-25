@@ -5,6 +5,7 @@ import {
   type LocalRuntimeStatus,
   type NativeLocalRuntime,
 } from './localRuntime'
+import { uploadAttachmentBatch } from './attachmentUploadBatch'
 import { LocalRuntimeApi } from './localRuntimeApi'
 import { RuntimeApi } from './runtimeApi'
 import { RuntimeStream } from './runtimeStream'
@@ -58,7 +59,7 @@ function fixture(initial: Partial<LocalRuntimeStatus> = {}) {
       path: '/root/attachments/1/note.txt',
       size: 12,
     })),
-    finishImport: vi.fn<NativeLocalRuntime['finishImport']>(() => true),
+    finishImports: vi.fn<NativeLocalRuntime['finishImports']>(() => true),
     getEventsAsync: vi.fn<NativeLocalRuntime['getEventsAsync']>(async () => ({
       events: [],
       latestSequence: 0,
@@ -643,6 +644,59 @@ describe('phone-local PC protocol adapter', () => {
     }
   )
 
+  it.each(['switch', 'failure', 'success'])(
+    'settles a whole local draft selection after out-of-order imports (%s)',
+    async outcome => {
+      const { api, native, local } = await setup()
+      const controller = new AbortController()
+      const assets = ['first.txt', 'second.txt'].map(name => ({
+        uri: 'file:///' + name,
+        name,
+        mimeType: 'text/plain',
+      }))
+      const slow = deferred<Awaited<ReturnType<NativeLocalRuntime['importFileAsync']>>>()
+      native.importFileAsync.mockReturnValueOnce(slow.promise)
+      const staged = deferred<number>()
+      const publish = vi.fn()
+      const pending = uploadAttachmentBatch(
+        assets,
+        controller.signal,
+        async asset => {
+          const attachment = await api.uploadAttachment(asset, deviceId)
+          if (asset.name === 'second.txt') staged.resolve(attachment.id)
+          return attachment
+        },
+        publish
+      )
+      const second = await staged.promise
+      expect(native.finishImports).not.toHaveBeenCalled()
+      expect(() => local.resolveAttachments([second])).toThrow('另一台设备')
+      if (outcome === 'switch') {
+        controller.abort()
+        expect(native.finishImports).toHaveBeenCalledExactlyOnceWith(scope, ['note'], false)
+      }
+      if (outcome === 'failure') slow.reject(new Error('copy failed'))
+      else slow.resolve({ importId: 'first', path: '/root/imports/first.txt', size: 8 })
+      if (outcome === 'success') {
+        await pending
+        expect(native.finishImports).toHaveBeenCalledExactlyOnceWith(scope, ['note', 'first'], true)
+        const ids = publish.mock.calls[0]![0].map((item: { id: number }) => item.id)
+        expect(local.resolveAttachments(ids).map(file => file.filename)).toEqual([
+          'first.txt',
+          'second.txt',
+        ])
+      } else {
+        await expect(pending).rejects.toThrow(outcome === 'switch' ? '操作已取消' : 'copy failed')
+        expect(publish).not.toHaveBeenCalled()
+        expect(native.finishImports.mock.calls).toEqual([
+          [scope, ['note'], false],
+          ...(outcome === 'switch' ? [[scope, ['first'], false]] : []),
+        ])
+        expect(() => local.resolveAttachments([second])).toThrow('另一台设备')
+      }
+    }
+  )
+
   it('discards only the cancelled copy when two native imports of one file finish out of order', async () => {
     const { api, native, local } = await setup()
     const asset = { uri: 'file:///document.txt', name: 'document.txt', mimeType: 'text/plain' }
@@ -654,9 +708,9 @@ describe('phone-local PC protocol adapter', () => {
     const accepted = await api.uploadAttachment(asset, deviceId)
     stale.resolve({ importId: 'cancelled', path: '/root/imports/cancelled-document.txt', size: 12 })
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
-    expect(native.finishImport.mock.calls).toEqual([
-      [scope, 'note', true],
-      [scope, 'cancelled', false],
+    expect(native.finishImports.mock.calls).toEqual([
+      [scope, ['note'], true],
+      [scope, ['cancelled'], false],
     ])
     expect(local.resolveAttachments([accepted.id])[0]?.local_path).toBe(
       '/root/attachments/1/note.txt'
@@ -666,7 +720,7 @@ describe('phone-local PC protocol adapter', () => {
 
   it('does not register a stale import if the native environment stopped before acceptance', async () => {
     const { api, native, local } = await setup()
-    native.finishImport.mockReturnValueOnce(false)
+    native.finishImports.mockReturnValueOnce(false)
     await expect(
       api.uploadAttachment(
         { uri: 'file:///note.txt', name: 'note.txt', mimeType: 'text/plain' },

@@ -1,5 +1,6 @@
 import { ComposerSurface } from './ComposerSurface'
 import { primaryComposerSubmitOptions } from '../../../packages/collaboration/src/composer/composerInputTypes'
+import { uploadAttachmentBatch } from '@/services/attachmentUploadBatch'
 import { showErrorAlert } from '@/services/errorAlerts'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import * as DocumentPicker from 'expo-document-picker'
@@ -408,35 +409,27 @@ export function ChatComposer({
     if (!draft.controller || !assets.length) return
     const batch = draft.controller
     const { signal } = batch
-    const uploaded: RuntimeAttachment[] = []
-    let next = 0
-    const uploadNext = async () => {
-      while (!signal.aborted && next < assets.length) {
-        const index = next++
-        uploaded[index] = await onUploadAttachment({ ...assets[index]!, signal })
-      }
-    }
     setUploading(true)
     try {
-      await Promise.all([uploadNext(), uploadNext()])
-      if (signal.aborted) return
-      const composerAttachments = uploaded.map<ComposerAttachmentItem>((attachment, index) => ({
-        id: attachment.id,
-        filename: assets[index]?.name || attachment.filename,
-        file_size: attachment.fileSize,
-        mime_type: attachment.mimeType,
-        status: 'ready',
-        file_extension: /\.[^.]+$/.exec(assets[index]?.name || attachment.filename)?.[0] ?? '',
-        created_at: new Date().toISOString(),
-        ...(attachment.localPath ? { local_path: attachment.localPath } : {}),
-        ...(attachment.workspaceFile ? { workspace_file: attachment.workspaceFile } : {}),
-        ...(assets[index]?.mimeType.startsWith('image/')
-          ? { previewUri: assets[index]?.uri, local_preview_url: assets[index]?.uri }
-          : {}),
-      }))
-      setAttachments(current => {
-        const ids = new Set(current.map(item => item.id))
-        return [...current, ...composerAttachments.filter(item => !ids.has(item.id))]
+      await uploadAttachmentBatch(assets, signal, onUploadAttachment, uploaded => {
+        const composerAttachments = uploaded.map<ComposerAttachmentItem>((attachment, index) => ({
+          id: attachment.id,
+          filename: assets[index]?.name || attachment.filename,
+          file_size: attachment.fileSize,
+          mime_type: attachment.mimeType,
+          status: 'ready',
+          file_extension: /\.[^.]+$/.exec(assets[index]?.name || attachment.filename)?.[0] ?? '',
+          created_at: new Date().toISOString(),
+          ...(attachment.localPath ? { local_path: attachment.localPath } : {}),
+          ...(attachment.workspaceFile ? { workspace_file: attachment.workspaceFile } : {}),
+          ...(assets[index]?.mimeType.startsWith('image/')
+            ? { previewUri: assets[index]?.uri, local_preview_url: assets[index]?.uri }
+            : {}),
+        }))
+        setAttachments(current => {
+          const ids = new Set(current.map(item => item.id))
+          return [...current, ...composerAttachments.filter(item => !ids.has(item.id))]
+        })
       })
     } catch (cause) {
       if (!signal.aborted) {

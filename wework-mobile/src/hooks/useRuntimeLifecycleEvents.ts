@@ -1,5 +1,9 @@
 import { useEffect, type RefObject } from 'react'
-import { eventBase } from '../../../packages/chat-core/src/response-api-decoder'
+import {
+  asRecord,
+  eventBase,
+  eventResult,
+} from '../../../packages/chat-core/src/response-api-decoder'
 import { modelSelectionFromRuntimeHandle } from '../../../packages/chat-core/src/runtime-model-selection'
 import {
   isRunningRuntimeEvent,
@@ -84,15 +88,21 @@ export function useRuntimeLifecycleEvents({
           setCurrentAddress(next)
         }
         if (isRunningRuntimeEvent(event.name)) {
-          const turn =
-            event.name === 'response.created' || event.name === 'response.in_progress'
-              ? { id: eventBase(event.payload).subtaskId?.trim() || undefined }
-              : null
-          const started = lifecycle.executorStarted(address, turn)
-          if (started) {
-            clearMobileTaskOutcome(address)
-            publishTaskLifecycle()
+          const key = runtimeTaskKey(address)
+          const previous = lifecycle.activeTurn(key)
+          let turn = null
+          if (event.name === 'response.created' || event.name === 'response.in_progress') {
+            // Codex embeds the admitted task in data.task, before the work list catches up.
+            const data = eventResult(event.payload)
+            const executing = modelSelectionFromRuntimeHandle(asRecord(data.task)) ?? selection
+            turn = {
+              id: eventBase(event.payload, data).subtaskId?.trim() || undefined,
+              persistent: executing ? executing.options.reasoning === 'persistent' : undefined,
+            }
           }
+          const started = lifecycle.executorStarted(address, turn)
+          if (started) clearMobileTaskOutcome(address)
+          if (started || previous !== lifecycle.activeTurn(key)) publishTaskLifecycle()
         }
         if (terminal) {
           recordMobileTaskOutcome(address, event.name)

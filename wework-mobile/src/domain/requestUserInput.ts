@@ -7,10 +7,12 @@ import {
   isPendingRequestUserInputBlock,
   isRequestUserInputBlock,
   preserveRequestUserInputResponse,
+  requestUserInputApprovalDescription,
   requestUserInputPayloadKey,
   resolveAsyncRequestUserInputAnswers,
 } from '../../../packages/chat-core/src/runtime-user-input'
 import type { WorkbenchMessage } from '../../../packages/chat-core/src/workbench-message-reducer'
+import { conversationMessages } from '../../../packages/collaboration/src/conversation/messages'
 import type {
   ChatMessage,
   ChatToolBlock,
@@ -176,21 +178,74 @@ export function preserveMobileUserInput(
   })
 }
 
+export function directApprovalKind(payload: RequestUserInputPayload) {
+  const id = payload.questions?.length === 1 ? payload.questions[0]?.id?.trim() : undefined
+  if (
+    (payload.interactionKind ?? payload.interaction_kind) === 'approval' ||
+    id === '__codex_approval'
+  )
+    return 'codex'
+  if (id === '__mcp_approval' || id?.startsWith('mcp_tool_call_approval_')) return 'mcp'
+  return null
+}
+
+const messages = conversationMessages['zh-CN']
+
+function approvalPrompt(payload: RequestUserInputPayload) {
+  const { key, detail } = requestUserInputApprovalDescription(payload)
+  return messages[`conversation.${key}`]!.replace(
+    '{{detail}}',
+    () => detail || messages['conversation.request_user_input.approval_no_detail']!
+  )
+}
+
+function approvalOption(value: string, description: string) {
+  const prefix = 'conversation.request_user_input.approval_'
+  if (value.startsWith('apply_network_policy:')) {
+    const separator = description.indexOf(':')
+    const deny = separator >= 0 && description.slice(0, separator) === 'deny'
+    const host = description.slice(separator + 1)
+    const key = prefix + (deny ? 'deny_network_host' : 'allow_network_host')
+    return {
+      value,
+      label: messages[key]!.replace('{{host}}', () => host),
+      description: messages[`${key}_description`]!.replace('{{host}}', () => host),
+    }
+  }
+  const key = prefix + (value.startsWith('allow_execpolicy:') ? 'allow_execpolicy' : value)
+  return {
+    value,
+    label: messages[key] ?? value,
+    description:
+      messages[`${key}_description`]?.replace('{{detail}}', () => description) ?? description,
+  }
+}
+
 export function userInputQuestions(payload: RequestUserInputPayload) {
+  const approval = directApprovalKind(payload)
   return (payload.questions ?? []).map((question, index) => {
     const options = (question.options ?? [])
-      .map(option => ({
-        label: option.label?.trim() ?? '',
-        value: option.value?.trim() || option.label?.trim() || '',
-        description: option.description?.trim() ?? '',
-      }))
+      .map(option => {
+        const label = option.label?.trim() ?? ''
+        if (approval === 'codex') return approvalOption(label, option.description ?? '')
+        return {
+          label,
+          value: option.value?.trim() || label,
+          description: option.description?.trim() ?? '',
+        }
+      })
       .filter(option => option.label)
     return {
-      id: question.id?.trim() || `question_${index + 1}`,
+      id:
+        approval === 'codex' ? '__codex_approval' : question.id?.trim() || `question_${index + 1}`,
       header: question.header?.trim() ?? '',
-      question: question.question?.trim() || question.id || `问题 ${index + 1}`,
+      question:
+        approval === 'codex'
+          ? approvalPrompt(payload)
+          : question.question?.trim() || question.id || `问题 ${index + 1}`,
       options,
-      allowCustom: Boolean(question.is_other ?? question.isOther ?? options.length === 0),
+      allowCustom:
+        !approval && Boolean(question.is_other ?? question.isOther ?? options.length === 0),
     }
   })
 }
@@ -201,7 +256,9 @@ export function userInputResponse(
   activeQuestionId?: string | null
 ): RequestUserInputResponse {
   const questions = userInputQuestions(payload)
-  const implementation = implementationPlanQuestion(questions)
+  const implementation = directApprovalKind(payload)
+    ? undefined
+    : implementationPlanQuestion(questions)
   const active = questions.find(question => question.id === activeQuestionId)
   const responseQuestions = implementation
     ? [active?.allowCustom ? active : implementation]

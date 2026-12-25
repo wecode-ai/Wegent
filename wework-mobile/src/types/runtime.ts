@@ -230,6 +230,12 @@ export interface RuntimeAttachment {
 }
 
 export interface RuntimeUploadAsset {
+  stageLocalImport?: (
+    runtime: import('@/services/localRuntime').LocalRuntime,
+    generation: number,
+    importId: string,
+    register: () => void
+  ) => void
   signal?: AbortSignal
   uri: string
   name: string

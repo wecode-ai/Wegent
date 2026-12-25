@@ -36,8 +36,8 @@ public final class WeworkLocalRuntimeModule: Module {
     AsyncFunction("getEventsAsync") { (options: [String: Any], promise: Promise) in
       self.runtime.events(options, promise: promise)
     }
-    Function("finishImport") { (accountScope: String, importId: String, keep: Bool) in
-      self.runtime.finishImport(accountScope: accountScope, importId: importId, keep: keep)
+    Function("finishImports") { (accountScope: String, importIds: [String], keep: Bool) in
+      self.runtime.finishImports(accountScope: accountScope, importIds: importIds, keep: keep)
     }
     AsyncFunction("importFileAsync") { (options: [String: Any], promise: Promise) in
       self.runtime.importFile(options, promise: promise)
