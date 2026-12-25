@@ -67,6 +67,7 @@ fn unavailable() -> FastApiError {
 // Only the account's exact primary reference can resolve a Team. Keep the
 // lookup on the member's personal namespace, where roles are capped at 101.
 // Only the address leaves MySQL, even for an account with many definitions.
+// As on the device, a portable settings object requires explicit enablement.
 const ADDRESS: &str = "(
     SELECT /*+ INDEX(a ix_kinds_user_kind_ns_active) INDEX(t ix_kinds_user_kind_ns_active) */
         IF(COUNT(*)=1, MIN(SHA2(CONCAT_WS(':','group-assistant',n.owner_user_id,n.id,
@@ -76,7 +77,8 @@ const ADDRESS: &str = "(
         role_id JSON PATH '$.roleId',
         team_name JSON PATH '$.teamRef.name',
         team_namespace JSON PATH '$.teamRef.namespace',
-        enabled JSON PATH '$.settings.enabled' DEFAULT 'true' ON EMPTY,
+        has_settings INT EXISTS PATH '$.settings',
+        enabled JSON PATH '$.settings.enabled',
         stopped JSON PATH '$.stopped' DEFAULT 'false' ON EMPTY,
         stop_pending JSON PATH '$.stopPending' DEFAULT 'false' ON EMPTY,
         start_pending JSON PATH '$.startPending' DEFAULT 'false' ON EMPTY
@@ -92,7 +94,8 @@ const ADDRESS: &str = "(
         AND CAST(JSON_UNQUOTE(i.team_namespace) AS BINARY)='personal-assistant'
         AND JSON_TYPE(i.team_name)='STRING'
         AND (a.json->'$.spec.groupVisibility' IS NULL OR CAST(a.json->>'$.spec.groupVisibility' AS BINARY)='owners')
-        AND i.enabled=CAST('true' AS JSON) AND i.stopped=CAST('false' AS JSON)
+        AND (i.has_settings=0 OR i.enabled=CAST('true' AS JSON))
+        AND i.stopped=CAST('false' AS JSON)
         AND i.stop_pending=CAST('false' AS JSON) AND i.start_pending=CAST('false' AS JSON)
 )";
 

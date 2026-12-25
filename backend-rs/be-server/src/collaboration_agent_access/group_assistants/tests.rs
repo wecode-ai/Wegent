@@ -53,13 +53,12 @@ fn only_structured_read_requests_are_accepted() {
 }
 
 async fn ask(state: &AppState, address: &str) -> Result<Value, FastApiError> {
+    send(state, request(address)).await
+}
+
+async fn send(state: &AppState, body: Value) -> Result<Value, FastApiError> {
     let actor = session(state, "qa-owner").await.into();
-    send_message(
-        state,
-        actor,
-        serde_json::from_value(request(address)).unwrap(),
-    )
-    .await
+    send_message(state, actor, serde_json::from_value(body).unwrap()).await
 }
 
 async fn seed(state: &AppState) -> anyhow::Result<()> {
@@ -76,8 +75,9 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
         "INSERT INTO knowledge_documents(kind_id,attachment_id,name,file_extension,file_size,status,user_id,is_active,
          index_status,index_generation,splitter_config,source_type,source_config,origin,folder_id,created_at,updated_at)
          SELECT 91001,0,title,'txt',1,'enabled',creator,TRUE,'success',1,JSON_OBJECT(),source_kind,JSON_OBJECT(),'user',0,created,NOW()
-         FROM (SELECT 'First' AS title,8 AS creator,'text' AS source_kind,'2026-12-14' AS created
-               UNION ALL SELECT 'Next',8,'text','2026-12-21'
+         FROM (SELECT 'First' AS title,8 AS creator,'text' AS source_kind,'2026-12-14 08:00:00' AS created
+               UNION ALL SELECT 'Before',8,'text','2026-12-14 07:59:59'
+               UNION ALL SELECT 'Next',8,'text','2026-12-21 08:00:00'
                UNION ALL SELECT 'Other',7,'file','2026-12-15'
                UNION ALL SELECT 'External',8,'external','2026-12-16') fixtures", ()
     ).await?;
@@ -104,7 +104,13 @@ pub(in crate::collaboration_agent_access) async fn verify(state: &AppState) -> a
     let data = &message["parts"][0]["data"];
     assert_eq!(data["results"][0]["items"].as_array().unwrap().len(), 1);
     assert_eq!(data["results"][0]["items"][0]["title"], "First");
+    assert_eq!(
+        data["results"][0]["items"][0]["createdAt"],
+        "2026-12-14T00:00:00Z"
+    );
     assert!(!reply.to_string().contains("private"));
+    verify_windows(state, address).await;
+    verify_portable_settings(state, address).await?;
     verify_batch(state, address).await?;
     state.mysql.execute("UPDATE resource_members SET status='rejected' WHERE resource_type='KnowledgeBase' AND resource_id=91001", ()).await?;
     assert_eq!(
@@ -118,6 +124,81 @@ pub(in crate::collaboration_agent_access) async fn verify(state: &AppState) -> a
             .await
             .is_err()
     );
+    Ok(())
+}
+
+async fn verify_windows(state: &AppState, address: &str) {
+    let window = |start: &str, end: &str| {
+        let mut body = request(address);
+        let data = &mut body["params"]["message"]["parts"][0]["data"];
+        data["start"] = json!(start);
+        data["end"] = json!(end);
+        send(state, body)
+    };
+    for (start, end, title, created) in [
+        (
+            "2026-12-07T00:00:00Z",
+            "2026-12-14T00:00:00Z",
+            "Before",
+            "2026-12-13T23:59:59Z",
+        ),
+        (
+            "2026-12-14T08:00:00+08:00",
+            "2026-12-21T08:00:00+08:00",
+            "First",
+            "2026-12-14T00:00:00Z",
+        ),
+        (
+            "2026-12-14T00:00:00.000000001Z",
+            "2026-12-21T00:00:00.000000001Z",
+            "Next",
+            "2026-12-21T00:00:00Z",
+        ),
+    ] {
+        let reply = window(start, end).await.unwrap();
+        let items = &reply["result"]["message"]["parts"][0]["data"]["results"][0]["items"];
+        assert_eq!(items.as_array().unwrap().len(), 1, "{start}");
+        assert_eq!(items[0]["title"], title);
+        assert_eq!(items[0]["createdAt"], created);
+    }
+    for (start, end) in [
+        ("0999-12-31T15:59:59Z", "0999-12-31T16:00:00Z"),
+        ("9999-12-31T15:59:59Z", "9999-12-31T16:00:00Z"),
+    ] {
+        assert_eq!(
+            window(start, end).await.unwrap_err().status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+}
+
+async fn verify_portable_settings(state: &AppState, address: &str) -> anyhow::Result<()> {
+    // The initial successful request used a primary without portable settings.
+    for (settings, enabled) in [
+        (json!({"preferences":"private"}), false),
+        (json!({"enabled":false}), false),
+        (json!({"enabled":true}), true),
+    ] {
+        state.mysql.execute(
+            "UPDATE kinds SET json=JSON_SET(json,'$.spec.identities[0].settings',CAST(? AS JSON))
+             WHERE user_id=8 AND kind='PersonalAssistantSettings' AND namespace='personal-assistant'
+               AND name='primary' AND is_active=TRUE AND json->>'$.spec.identities[0].roleId'='@primary'",
+            (settings.to_string(),)
+        ).await?;
+        let page = directory::page(state, 7, Some(81001), 0).await.unwrap();
+        let published = &page["items"][0]["address"];
+        if enabled {
+            assert_eq!(published, address);
+            ask(state, address).await.unwrap();
+        } else {
+            assert_eq!(page["items"][0]["userId"], "8");
+            assert!(published.is_null());
+            assert_eq!(
+                ask(state, address).await.unwrap_err().status(),
+                StatusCode::NOT_FOUND
+            );
+        }
+    }
     Ok(())
 }
 
@@ -142,10 +223,7 @@ async fn verify_batch(state: &AppState, address: &str) -> anyhow::Result<()> {
             0,
             json!({"userId":"91009","address":page["items"][1]["address"]}),
         );
-    let batch = async || {
-        let actor = session(state, "qa-owner").await.into();
-        send_message(state, actor, serde_json::from_value(body.clone()).unwrap()).await
-    };
+    let batch = || send(state, body.clone());
     let reply = batch().await.unwrap();
     let results = &reply["result"]["message"]["parts"][0]["data"]["results"];
     assert_eq!(results[0]["userId"], "91009");
