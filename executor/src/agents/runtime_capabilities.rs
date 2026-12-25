@@ -35,7 +35,7 @@ use crate::{
     },
 };
 
-use super::claude_code::has_task_skill_names;
+use super::{claude_code::has_task_skill_names, PreparedCommand};
 
 mod acp_skills;
 pub(crate) mod acp_tools;
@@ -382,7 +382,7 @@ pub(super) async fn prepare_claude_runtime(
     request: &ExecutionRequest,
     mut spec: CommandSpec,
     mut roles: Option<ClaudeCoordinate>,
-) -> Result<CommandSpec, String> {
+) -> Result<PreparedCommand, String> {
     let task_dir = spec
         .current_dir()
         .cloned()
@@ -485,13 +485,12 @@ pub(super) async fn prepare_claude_runtime(
     {
         mcp_environment::log_server_unavailable(request, "wework_space", "endpoint");
     }
-    let (prepared_spec, requires_role_exclusions) =
+    let (command, requires_role_exclusions) =
         claude_mcp::prepare(&config_dir, request, &global_mcps, spec, roles)?;
-    spec = prepared_spec;
     // Check the actual binary on each invocation, overlapping authorized downloads.
     let check_runtime = async {
         if requires_role_exclusions {
-            claude_mcp::validate_role_runtime(&spec).await?;
+            claude_mcp::validate_role_runtime(&command.spec).await?;
         }
         Ok::<(), String>(())
     };
@@ -508,7 +507,7 @@ pub(super) async fn prepare_claude_runtime(
         )],
     );
 
-    Ok(spec)
+    Ok(command)
 }
 
 pub(super) fn managed_mcp_configs_for_shell(
@@ -557,7 +556,7 @@ pub(super) fn managed_mcp_configs_for_shell(
 fn inject_managed_wework_mcps(
     request: &ExecutionRequest,
     mcp_servers: &mut BTreeMap<String, Value>,
-) -> Result<(), String> {
+) -> Result<Option<crate::task_runtime::mcp_http::ControlMcpExecution>, String> {
     for name in [
         crate::workbench_control::SERVER_NAME,
         crate::task_runtime::mcp::NOTIFICATIONS_MCP_SERVER_NAME,
@@ -566,11 +565,19 @@ fn inject_managed_wework_mcps(
     ] {
         mcp_servers.remove(name);
     }
+    let mut control = None;
     for (name, config) in managed_mcp_configs_for_shell(
         request,
         !crate::task_runtime::mcp::native_project_manager(request)?,
     )? {
         let timeout = if name == crate::workbench_control::SERVER_NAME {
+            match crate::task_runtime::mcp_http::retain_control_mcp_context(&config) {
+                Ok(lease) => control = lease,
+                Err(_) => {
+                    mcp_environment::log_server_unavailable(request, name, "context");
+                    continue;
+                }
+            }
             crate::workbench_control::read_budget::TOOL_TIMEOUT_SECONDS
         } else {
             crate::task_runtime::mcp::SPACE_MCP_TOOL_TIMEOUT_SECONDS
@@ -583,7 +590,7 @@ fn inject_managed_wework_mcps(
             }),
         );
     }
-    Ok(())
+    Ok(control)
 }
 
 /// Returns whether any optional MCP was skipped, for the execution's user hint.
@@ -2728,7 +2735,8 @@ mod tests {
                 let (roles, warnings) =
                     super::super::coordinate_dispatch::prepare(&mut request).unwrap();
                 assert!(warnings.is_empty());
-                let spec = prepare_claude_runtime(&request, spec, roles).await.unwrap();
+                let command = prepare_claude_runtime(&request, spec, roles).await.unwrap();
+                let spec = command.spec;
                 let mut requested = tokio::time::timeout(Duration::from_secs(5), server)
                     .await
                     .unwrap()

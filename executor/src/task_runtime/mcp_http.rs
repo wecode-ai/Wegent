@@ -86,7 +86,6 @@ struct RegisteredContext {
     expires_at: Instant,
     lifetime: ContextLifetime,
     active_executions: usize,
-    execution_ended: bool,
 }
 
 impl RegisteredContext {
@@ -115,8 +114,12 @@ impl Drop for ControlMcpExecution {
 }
 
 pub(crate) fn retain_control_mcp_context(
-    handle: &str,
+    config: &super::mcp::SpaceMcpClientConfig,
 ) -> Result<Option<ControlMcpExecution>, String> {
+    let handle = config
+        .headers
+        .get("X-Wework-Mcp-Context")
+        .ok_or_else(|| "Wework control MCP context is unavailable".to_owned())?;
     let contexts = {
         let registry = running_endpoint()
             .lock()
@@ -668,8 +671,9 @@ fn registered_context(
         }
         Some(registered) => {
             let mut context = registered.context.clone();
-            // A transport can outlive the turn that authorized the read.
-            if registered.execution_ended {
+            // Only a running execution can authorize a read. Registration and
+            // the idle transport both outlive the execution that uses them.
+            if registered.active_executions == 0 {
                 context.clear_direct_owner();
             }
             Ok(context)

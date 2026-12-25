@@ -32,7 +32,7 @@ pub(super) fn prepare(
     global_mcps: &BTreeMap<String, Value>,
     mut spec: CommandSpec,
     coordinate: Option<super::ClaudeCoordinate>,
-) -> Result<(CommandSpec, bool), String> {
+) -> Result<(super::PreparedCommand, bool), String> {
     crate::task_runtime::mcp::has_bound_issue_context(request)?;
     let manager = crate::task_runtime::mcp::native_project_manager(request)?;
     let original = request;
@@ -97,7 +97,7 @@ pub(super) fn prepare(
     if manager {
         spec = bind_manager_roles(request, spec, &servers, &environment)?;
     }
-    super::inject_managed_wework_mcps(original, &mut managed)?;
+    let control = super::inject_managed_wework_mcps(original, &mut managed)?;
     for (name, server) in &mut managed {
         bind_transport_environment(name, server, &["url", "headers"], &mut environment)?;
     }
@@ -171,7 +171,10 @@ pub(super) fn prepare(
             spec = spec.arg("--append-system-prompt").arg(hint);
         }
     }
-    Ok((spec, requires_role_exclusions))
+    Ok((
+        super::PreparedCommand { spec, control },
+        requires_role_exclusions,
+    ))
 }
 
 fn validate_tool_policy(name: &str, raw: &Value) -> Result<(), String> {
@@ -516,7 +519,7 @@ mod tests {
     ) -> Result<CommandSpec, String> {
         let mut request = request.clone();
         let (roles, _) = crate::agents::coordinate_dispatch::prepare(&mut request)?;
-        super::prepare(home, &request, global_mcps, spec, roles).map(|(spec, _)| spec)
+        super::prepare(home, &request, global_mcps, spec, roles).map(|(command, _)| command.spec)
     }
 
     #[test]

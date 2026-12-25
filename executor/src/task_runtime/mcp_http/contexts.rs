@@ -74,7 +74,6 @@ impl Registry {
         if let Some(entry) = self.entries.get_mut(handle) {
             entry.active_executions -= 1;
             if entry.active_executions == 0 {
-                entry.execution_ended = true;
                 self.deadlines
                     .remove(&(entry.expires_at, handle.to_owned()));
                 entry.expires_at = Instant::now() + control_context_idle_ttl();
@@ -152,7 +151,6 @@ pub(super) fn register_context_with_lifetime(
             .deadlines
             .remove(&(entry.expires_at, handle.clone()));
         entry.context = context;
-        entry.execution_ended = false;
         entry.expires_at = expires_at;
     } else {
         contexts.entries.insert(
@@ -162,7 +160,6 @@ pub(super) fn register_context_with_lifetime(
                 expires_at,
                 lifetime,
                 active_executions: 0,
-                execution_ended: false,
             },
         );
     }

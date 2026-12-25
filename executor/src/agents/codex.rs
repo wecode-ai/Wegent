@@ -6812,12 +6812,7 @@ fn configure_managed_mcp_server(
     launch: &mut CodexLaunchConfig,
 ) {
     if server_name == crate::workbench_control::SERVER_NAME {
-        let execution = config
-            .headers
-            .get("X-Wework-Mcp-Context")
-            .ok_or_else(|| "Wework control MCP context is unavailable".to_owned())
-            .and_then(|handle| crate::task_runtime::mcp_http::retain_control_mcp_context(handle));
-        match execution {
+        match crate::task_runtime::mcp_http::retain_control_mcp_context(&config) {
             Ok(execution) => launch.control_mcp_execution = execution.map(Arc::new),
             Err(_) => {
                 runtime_capabilities::mcp_environment::log_server_unavailable(

@@ -50,9 +50,13 @@ fn conversation_transport_dispatches_the_current_turn_context() {
                 .send().await.unwrap();
             assert_eq!(init.status(), StatusCode::OK);
             let session = init.headers()[MCP_SESSION_ID_HEADER].to_str().unwrap().to_owned();
+            let handle = &first.headers["X-Wework-Mcp-Context"];
+            let previous_execution = retain_control_mcp_context(&first).unwrap().unwrap();
             request.subtask_id = "second-turn".into();
             let next = super::super::mcp::control_mcp_client_config(&request).unwrap().unwrap();
             assert_eq!(next, first);
+            // The previous turn can finish between registration and the next retain.
+            drop(previous_execution);
             let called = client.post(&next.url).bearer_auth(&endpoint.token)
                 .header(CONTEXT_HANDLE_HEADER, &next.headers["X-Wework-Mcp-Context"])
                 .header(MCP_SESSION_ID_HEADER, &session)
@@ -60,9 +64,8 @@ fn conversation_transport_dispatches_the_current_turn_context() {
                 .send().await.unwrap();
             assert_eq!(called.status(), StatusCode::OK);
             assert_eq!(called.json::<Value>().await.unwrap()["result"]["structuredContent"]["turn"], "second-turn");
-            let handle = &next.headers["X-Wework-Mcp-Context"];
-            let first_execution = retain_control_mcp_context(handle).unwrap().unwrap();
-            let overlapping_execution = retain_control_mcp_context(handle).unwrap().unwrap();
+            let first_execution = retain_control_mcp_context(&next).unwrap().unwrap();
+            let overlapping_execution = retain_control_mcp_context(&next).unwrap().unwrap();
             let registry = {
                 let running = running_endpoint().lock().unwrap();
                 std::sync::Arc::clone(&running.as_ref().unwrap().contexts)
@@ -107,6 +110,11 @@ fn conversation_transport_dispatches_the_current_turn_context() {
             assert_eq!(idle["result"]["structuredContent"]["turn"], "second-turn");
             assert!(idle["result"]["structuredContent"]["owner"].is_null());
             assert!(registry.lock().unwrap().entries[handle].expires_at >= turn_end + CONTEXT_HANDLE_TTL);
+            // Preparing a transport alone must not reactivate a finished turn.
+            assert_eq!(super::super::mcp::control_mcp_client_config(&request).unwrap().unwrap(), first);
+            let prepared = list_providers().await.unwrap().json::<Value>().await.unwrap();
+            assert_eq!(prepared["result"]["structuredContent"]["turn"], "second-turn");
+            assert!(prepared["result"]["structuredContent"]["owner"].is_null());
             expire_idle_deadline();
             assert_eq!(
                 list_providers().await.unwrap().status(),
