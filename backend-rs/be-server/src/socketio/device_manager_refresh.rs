@@ -58,6 +58,13 @@ impl Round {
                     .as_i64()
                     .is_some_and(|id| id > 0))
             && batch["activity_type"] == "manager_assignment"
+            // Protocol v2 refresh requires server-tracked work for every assignment.
+            && batch["dispatch_assignments"].as_array().is_some_and(|entries| {
+                !entries.is_empty()
+                    && entries.iter().all(|entry| {
+                        entry["execution_id"].is_i64() || entry["human_assignment_id"].is_string()
+                    })
+            })
             && activity["activity_type"] == "manager_execution"
             && [batch, activity].iter().all(|m| {
                 m["dispatch_id"] == self.dispatch_id
@@ -407,10 +414,17 @@ mod tests {
             dispatch_task_id: "codex-queue-10".into(),
         };
         let root = json!({"last_batch":coordination_key("manager_assignment",&["7","P-1","dispatch","1"])});
-        let batch = json!({"activity_type":"manager_assignment","dispatch_id":"dispatch","coordination_round_id":"1","manager_runtime_task_id":r.runtime_task_id});
+        let batch = json!({
+            "activity_type":"manager_assignment","dispatch_id":"dispatch",
+            "coordination_round_id":"1","manager_runtime_task_id":r.runtime_task_id,
+            "dispatch_assignments":[{"execution_id":12},{"human_assignment_id":"human"}]
+        });
         let mut activity = batch.clone();
         activity["activity_type"] = json!("manager_execution");
         assert!(r.current(&root, &batch, &activity));
+        let mut untracked = batch.clone();
+        untracked["dispatch_assignments"][1] = json!({"status":"completed"});
+        assert!(!r.current(&root, &untracked, &activity));
         assert!(!r.current(&json!({"last_batch":"later"}), &batch, &activity));
         let mut invalid = batch.clone();
         invalid["manager_reply_execution_id"] = json!("invalid");

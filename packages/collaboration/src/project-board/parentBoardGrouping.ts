@@ -18,6 +18,32 @@ export interface ProjectBoardParentRow<T> {
   running: number
 }
 
+type BoardNode = Pick<ParentBoardItem, 'id' | 'parent_id' | 'can_view_detail'>
+
+/** Resolve navigation within the result set without changing any Issue's actual parent. */
+export function indexBoardHierarchy<T extends BoardNode>(items: readonly T[]) {
+  const children = new Map<string | null, T[]>()
+  for (const item of items) {
+    const siblings = children.get(item.parent_id)
+    if (siblings) siblings.push(item)
+    else children.set(item.parent_id, [item])
+  }
+  const direct = (parentId: string | null) => children.get(parentId) ?? []
+  function layer(parentId: string | null, matches?: (item: T) => boolean) {
+    if (parentId !== null) {
+      const siblings = direct(parentId)
+      return matches ? siblings.filter(matches) : siblings
+    }
+    const visible = matches ? items.filter(matches) : items
+    const parents = new Set<string>()
+    for (const item of visible) {
+      if (item.can_view_detail !== false) parents.add(item.id)
+    }
+    return visible.filter(item => item.parent_id === null || !parents.has(item.parent_id))
+  }
+  return { layer, direct }
+}
+
 /** Group direct children without deriving progress from repeated tag projections. */
 export function projectBoardParentRows<T extends ParentBoardItem>({
   items,
@@ -28,39 +54,28 @@ export function projectBoardParentRows<T extends ParentBoardItem>({
   items: readonly T[]
   currentParentId: string | null
   columns: readonly ProjectBoardColumn[]
-  getColumnItems(column: ProjectBoardColumn, parentId: string | null): readonly T[]
+  getColumnItems(column: ProjectBoardColumn, parentId: string | null, parent?: T): readonly T[]
 }): ProjectBoardParentRow<T>[] {
   const visible = items.filter(item => item.can_view_detail !== false)
-  const byId = new Map(visible.map(item => [item.id, item]))
-  const children = new Map<string | null, T[]>()
-  for (const item of visible) {
-    const siblings = children.get(item.parent_id) ?? []
-    siblings.push(item)
-    children.set(item.parent_id, siblings)
-  }
-  const layer = visible.filter(
-    item =>
-      item.parent_id === currentParentId ||
-      (currentParentId === null && item.parent_id !== null && !byId.has(item.parent_id))
-  )
+  const hierarchy = indexBoardHierarchy(visible)
   const result: ProjectBoardParentRow<T>[] = []
   const standalone = new Map<string | null, Set<string>>()
-  const project = (parentId: string | null, allowed: Set<string>) =>
+  const project = (parentId: string | null, allowed: Set<string>, parent?: T) =>
     new Map(
       columns.map(column => [
         column.key,
-        getColumnItems(column, parentId).filter(item => allowed.has(item.id)),
+        getColumnItems(column, parentId, parent).filter(item => allowed.has(item.id)),
       ])
     )
-  for (const parent of layer) {
-    const direct = children.get(parent.id) ?? []
+  for (const parent of hierarchy.layer(currentParentId)) {
+    const direct = hierarchy.direct(parent.id)
     if (!direct.length) {
       const ids = standalone.get(parent.parent_id) ?? new Set<string>()
       ids.add(parent.id)
       standalone.set(parent.parent_id, ids)
       continue
     }
-    const projected = project(parent.id, new Set(direct.map(item => item.id)))
+    const projected = project(parent.id, new Set(direct.map(item => item.id)), parent)
     if (![...projected.values()].some(values => values.length)) continue
     result.push({
       key: `parent:${parent.id}`,
@@ -72,8 +87,10 @@ export function projectBoardParentRows<T extends ParentBoardItem>({
       running: direct.filter(item => item.status === 'in_progress').length,
     })
   }
+  const currentParent =
+    currentParentId === null ? undefined : visible.find(item => item.id === currentParentId)
   for (const [parentId, ids] of standalone) {
-    const projected = project(parentId, ids)
+    const projected = project(parentId, ids, currentParent)
     if (![...projected.values()].some(values => values.length)) continue
     result.push({
       key: `standalone:${parentId ?? ''}`,
