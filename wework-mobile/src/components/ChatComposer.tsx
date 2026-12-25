@@ -22,7 +22,7 @@ import { chatComposerPresentation } from '@/domain/chatComposerPresentation'
 import { predictionEdit } from '@/domain/replyPrediction'
 import { useReplyPrediction } from '@/hooks/useReplyPrediction'
 import type { ReplyPredictionTarget } from '@/services/replyPredictions'
-import { useComposerText, type ComposerTextDraft } from '@/hooks/useComposerText'
+import { useComposerDraft, type ComposerDraft } from '@/hooks/useComposerDraft'
 import { useComposerVoiceInput } from '@/hooks/useComposerVoiceInput'
 import { mobileTokens } from '@/mobileTokens'
 import type {
@@ -65,7 +65,7 @@ interface ChatComposerProps {
   planModeActive: boolean
   conversationKey?: string
   draftEntry?: number
-  textDraft?: ComposerTextDraft
+  composerDraft?: ComposerDraft
   attachmentScopeKey?: string
   followUp?: import('@/hooks/mobileRuntimeTypes').MobileRuntimeState['followUp']
   running: boolean
@@ -130,7 +130,7 @@ export function ChatComposer({
   disabled: sending,
   conversationKey,
   draftEntry,
-  textDraft,
+  composerDraft,
   attachmentScopeKey = conversationKey,
   followUp,
   emptyContextPlaceholder = '跟进',
@@ -164,10 +164,12 @@ export function ChatComposer({
   useEffect(() => {
     setModeAnchor(null)
   }, [conversationKey, running, active])
-  const { message, setMessage, captureSubmission } = useComposerText(textDraft)
+  const { message, setMessage, attachments, setAttachments, captureSubmission } = useComposerDraft(
+    composerDraft,
+    attachmentScopeKey
+  )
   const [focused, setFocused] = useState(false)
   const [goalDraftActive, setGoalDraftActive] = useState(false)
-  const [attachments, setAttachments] = useState<ComposerAttachmentItem[]>([])
   const [reorderingAttachmentId, setReorderingAttachmentId] = useState<number | null>(null)
   const photoHintDismissed = useSyncExternalStore(
     subscribePhotoHintDismissed,
@@ -191,11 +193,10 @@ export function ChatComposer({
   }, [draftEntry, conversationKey])
   const draft = useMemo(
     () => ({ controller: null as AbortController | null }),
-    [attachmentScopeKey]
+    [attachmentScopeKey, composerDraft?.files]
   )
   useLayoutEffect(() => {
     draft.controller = new AbortController()
-    setAttachments(current => (current.length ? [] : current))
     setReorderingAttachmentId(null)
     setUploading(false)
     return () => {
@@ -275,7 +276,7 @@ export function ChatComposer({
     const value = composerMessage(override ?? message, selectedApps)
     if (!value && !hasFiles) return
     if (!draft.controller || disabled || sendDisabled || uploading || submitting.current) return
-    const clearSubmittedText = captureSubmission()
+    const clearSubmittedDraft = captureSubmission()
     const files = attachments.map(submittedAttachment)
     if (mode && canFollowUp) {
       const request = Symbol()
@@ -283,7 +284,10 @@ export function ChatComposer({
       setPending(true)
       try {
         const status = await followUp.submit(mode, value, files)
-        if (submitting.current !== request) return
+        if (submitting.current !== request) {
+          if (composerDraft) clearSubmittedDraft()
+          return
+        }
         setReceipt(mode === 'queue' ? '' : value ? status + ' · ' + value : status)
       } catch (cause) {
         if (submitting.current !== request) return
@@ -313,9 +317,8 @@ export function ChatComposer({
       }))
     )
       return
-    if (draft.controller || textDraft) clearSubmittedText()
+    if (draft.controller || composerDraft) clearSubmittedDraft()
     if (!draft.controller) return
-    setAttachments([])
     setReorderingAttachmentId(null)
     setSelectedApps([])
     setGoalDraftActive(false)
@@ -362,7 +365,14 @@ export function ChatComposer({
         onStopReorder={() => setReorderingAttachmentId(null)}
       />
     ) : null
-  }, [attachments, uploading, filePreview, reorderingAttachmentId, photoHintDismissed])
+  }, [
+    attachments,
+    setAttachments,
+    uploading,
+    filePreview,
+    reorderingAttachmentId,
+    photoHintDismissed,
+  ])
 
   const voice = useComposerVoiceInput({
     onTranscript: (text, send) => {

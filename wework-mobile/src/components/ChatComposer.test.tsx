@@ -13,7 +13,6 @@ import { ComposerSurface } from './ComposerSurface'
 import { useMobileFollowUp, type MobileFollowUp } from '@/hooks/mobileFollowUp'
 import { RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
 import type { MobileFilePreviewActions } from './files/FilePreviewContext'
-
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const preview = vi.hoisted(() => ({ current: null as MobileFilePreviewActions | null }))
 vi.mock('./files/FilePreviewContext', () => ({ useMobileFilePreview: () => preview.current }))
@@ -374,7 +373,7 @@ describe('ChatComposer', () => {
     })
   })
 
-  it('restores only the unsent text of the same device, account and new entry after reconnect', async () => {
+  it('restores only the unsent draft of the same device, account and new entry after reconnect', async () => {
     const phone = {
       ...worktreeDevice,
       device_id: 'mobile-local:phone',
@@ -442,13 +441,36 @@ describe('ChatComposer', () => {
     await act(() => {
       renderer = create(screen(true))
     })
+    const attach = async (firstId = 12) => {
+      const assets = ['one.png', 'two.png'].map(name => ({
+        name,
+        uri: 'file:///' + name,
+        mimeType: 'image/png',
+        size: 12,
+        lastModified: 1,
+      }))
+      vi.mocked(getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets })
+      for (const [index, asset] of assets.entries()) {
+        vi.mocked(props.onUploadAttachment).mockResolvedValueOnce({
+          id: firstId - index,
+          filename: asset.name,
+          fileSize: asset.size,
+          mimeType: asset.mimeType,
+        })
+      }
+      await act(async () => {
+        renderer.root.findByType('ComposerContextMenu' as never).props.onPickDocument()
+      })
+    }
     await act(() => input().onChangeText('For the computer'))
+    await attach()
     for (let cycle = 0; cycle < 2; cycle++) {
       await show(false)
       expect(input().value).toBe('')
       expect(element('new-chat-send')).toBeUndefined()
       await show(true)
       expect(input().value).toBe('For the computer')
+      expect(element('composer-attachment-preview-12')).toBeDefined()
     }
 
     const provisional = (sending: boolean, entry = 1) =>
@@ -477,7 +499,10 @@ describe('ChatComposer', () => {
       }
     }
     const rejectCreation = await beginSend()
-    expect(onSend).toHaveBeenCalledExactlyOnceWith('For the computer', expect.anything())
+    expect(onSend).toHaveBeenCalledExactlyOnceWith(
+      'For the computer',
+      expect.objectContaining({ attachmentIds: [12, 11] })
+    )
     await act(() => renderer.update(provisional(true)))
     expect(element('chat-input').props.value).toBe('For the computer')
     await rejectCreation(false)
@@ -485,6 +510,10 @@ describe('ChatComposer', () => {
     expect(input().value).toBe('For the computer')
 
     const finishCreation = await beginSend()
+    expect(onSend).toHaveBeenLastCalledWith(
+      'For the computer',
+      expect.objectContaining({ attachmentIds: [12, 11] })
+    )
     await show(false)
     await act(() => input().onChangeText('For the phone'))
     await finishCreation(true)
@@ -492,19 +521,32 @@ describe('ChatComposer', () => {
     await show(true)
     expect(input().value).toBe('')
 
+    expect(element('new-chat-send')).toBeUndefined()
+    await attach()
     await act(() => input().onChangeText('Private'))
     await show(false)
     await show(false, 'account-b')
     expect(input().value).toBe('For the phone')
     await show(true, 'account-b')
     expect(input().value).toBe('')
+    expect(element('new-chat-send')).toBeUndefined()
     await show(true)
     expect(input().value).toBe('')
+    await attach()
+    const delayed = await beginSend()
+    await show(false)
+    await show(true)
+    await attach(22)
+    await delayed(true)
+    expect(element('composer-attachment-preview-12')).toBeUndefined()
+    expect(element('composer-attachment-preview-22')).toBeDefined()
     await act(() => input().onChangeText('Old draft'))
     await show(false)
     await show(true, 'account-a', 2)
     expect(input().value).toBe('')
+    expect(element('new-chat-send')).toBeUndefined()
 
+    await attach()
     await act(() => input().onChangeText('Retired'))
     await act(() => element('new-chat-device').props.onPress())
     const choices = renderer.root.findByType('Choices' as never).props.choices
@@ -515,6 +557,7 @@ describe('ChatComposer', () => {
     await show(true, 'account-a', 2)
     expect(input().value).toBe('')
 
+    expect(element('new-chat-send')).toBeUndefined()
     await show(true, 'account-a', 3)
     await act(() => input().onChangeText('Create'))
     const finish = await beginSend()

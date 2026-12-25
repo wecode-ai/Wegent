@@ -64,7 +64,7 @@ import { ErrorNotice } from './errors/ErrorNotice'
 import { useProjectWorkPreference } from '@/hooks/useProjectWorkPreference'
 import { useWorkspaceWorktree } from '@/hooks/useWorkspaceWorktree'
 import { worktreeWorkspaceDeviceId } from '../../../packages/chat-core/src/worktree-availability'
-import { useConversationDrafts } from '@/hooks/useComposerText'
+import { useConversationDrafts } from '@/hooks/useComposerDraft'
 import pcMessages from '../../../wework/src/i18n/locales/zh-CN/common.json'
 import { ConversationEdgeMask } from './ConversationEdgeMask'
 import { ConversationChangesPill } from './ConversationChangesPill'
@@ -643,12 +643,9 @@ export function ConversationScreen(props: ConversationScreenProps) {
           ) : null}
           <ChatComposer
             key={isPhoneLocalPermission ? permissionDeviceId : props.backendSession}
-            textDraft={
+            composerDraft={
               permissionDeviceId
-                ? {
-                    store: isPhoneLocalPermission ? phoneDrafts : remoteDrafts,
-                    scope: permissionDeviceId,
-                  }
+                ? (isPhoneLocalPermission ? phoneDrafts : remoteDrafts)(permissionDeviceId)
                 : undefined
             }
             replyPrediction={props.replyPrediction}
