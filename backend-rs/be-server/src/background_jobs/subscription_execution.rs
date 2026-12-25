@@ -142,6 +142,21 @@ pub(crate) async fn mark_running(app: &AppState, task: i64, subtask: i64, user: 
 mod cancel;
 pub(crate) use cancel::cancel_task;
 
+pub(super) async fn cancel_linked_task(
+    app: &AppState,
+    task: i64,
+    owner: i64,
+    execution: i64,
+) -> Result<bool> {
+    cancel::cancel_scoped_task(
+        app,
+        task,
+        owner,
+        cancel::CancellationScope::Execution(execution),
+    )
+    .await
+}
+
 pub(super) async fn bots(
     app: &AppState,
     data: &context::ContextData,
@@ -198,7 +213,18 @@ async fn prepare_bound_task(app: &AppState, data: &mut context::ContextData) -> 
         crd["status"]["status"].as_str(),
         Some("RUNNING" | "PENDING")
     ) {
-        if !cancel_task(app, id, owner).await? {
+        if !cancel::cancel_scoped_task(
+            app,
+            id,
+            owner,
+            cancel::CancellationScope::Placement(&crd, data),
+        )
+        .await?
+        {
+            anyhow::ensure!(
+                !context::target_changed(&crd, data.device.as_deref()),
+                "Could not stop the old subscription execution before switching devices"
+            );
             return Ok(());
         }
         // Cancellation commits independently. Recheck ownership and reload

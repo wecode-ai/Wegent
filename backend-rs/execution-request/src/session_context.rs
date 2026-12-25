@@ -17,7 +17,9 @@ use wegent_task_store::task_store_statements::{
     SUBTASKS_TABLE, assistant_subtasks_by_task_statement, distinct_subtask_owners_statement,
     owner_matches_task_id_labeled_statement, owner_matches_task_id_statement,
 };
-use wegent_task_store::task_store_subscription_reads::recent_executor_sessions_text;
+use wegent_task_store::task_store_subscription_reads::{
+    recent_executor_sessions_text, session_start_message_id,
+};
 use wegent_task_store::task_store_tables::TableTemplates;
 
 /// One `_build_session_context` call's inputs.
@@ -116,16 +118,45 @@ pub(crate) fn context_from(
 
 /// `_extract_task_fork_runtime`: `spec.fork.runtime` when it is an object.
 pub(crate) fn fork_runtime(task_json: &Value) -> Option<Value> {
+    effective_fork_runtime(task_json).cloned()
+}
+
+fn effective_fork_runtime(task_json: &Value) -> Option<&Value> {
+    // A placement change leaves fork metadata intact for history and workspace
+    // archive readers. Execution must not restore the old device's runtime.
+    if session_start_message_id(task_json).is_some() {
+        return None;
+    }
     task_json
         .pointer("/spec/fork/runtime")
         .filter(|runtime| runtime.is_object())
-        .cloned()
+}
+
+#[cfg(test)]
+#[test]
+fn subscription_switch_keeps_the_fork_but_does_not_restore_its_runtime() {
+    let mut task = serde_json::json!({
+        "metadata": {"labels": {}},
+        "spec": {"fork": {
+            "sourceTaskId": 5, "afterMessageId": 8,
+            "runtime": {"sessions": [{"sessionId": "old"}]}
+        }}
+    });
+    assert!(fork_runtime(&task).is_some());
+    assert_eq!(fork_sessions(&task).len(), 1);
+    wegent_task_store::task_store_subscription_reads::set_session_start_message_id(&mut task, 15);
+    assert!(fork_runtime(&task).is_none());
+    assert!(fork_sessions(&task).is_empty());
+    assert_eq!(
+        task["spec"]["fork"]["runtime"]["sessions"][0]["sessionId"],
+        "old"
+    );
 }
 
 /// `_extract_inherited_sessions`: `spec.fork.runtime.sessions` objects.
 fn fork_sessions(task_json: &Value) -> Vec<Value> {
-    task_json
-        .pointer("/spec/fork/runtime/sessions")
+    effective_fork_runtime(task_json)
+        .and_then(|runtime| runtime.get("sessions"))
         .and_then(Value::as_array)
         .map(|sessions| {
             sessions
@@ -217,7 +248,13 @@ async fn subscription_sessions<M: Mysql>(
         .filter_map(|bot| bot.get("id"))
         .filter(|id| is_truthy(id))
         .map(wegent_python_compat::json_compat::python_str);
-    let sql = recent_executor_sessions_text(table, input.task_id, owner_filter, bot_ids);
+    let sql = recent_executor_sessions_text(
+        table,
+        input.task_id,
+        owner_filter,
+        bot_ids,
+        session_start_message_id(input.task_json),
+    );
     let rows: Vec<MysqlRow> = routed.fetch_all(sql, ()).await?;
     let mut sessions = Vec::with_capacity(rows.len());
     for row in rows {

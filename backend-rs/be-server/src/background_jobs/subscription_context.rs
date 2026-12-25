@@ -14,6 +14,8 @@ use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction, MysqlTransactionSer
 use serde_json::{Value, json};
 use wegent_python_compat::py_json::python_dumps;
 use wegent_task_store::projection::task_column;
+use wegent_task_store::task_store::task_for_update_first_statement;
+use wegent_task_store::task_store_subscription_reads::session_start_message_id;
 
 pub(super) struct ContextData {
     pub subscription: Subscription,
@@ -29,6 +31,7 @@ pub(super) struct ContextData {
     pub preserve_history: bool,
     pub bound_task: i64,
     pub device: Option<String>,
+    pub cold_dialogue: Option<Vec<Value>>,
 }
 #[derive(FromMysqlRow)]
 struct User {
@@ -232,6 +235,7 @@ pub(super) async fn load(
         Some(
             spec["executionTarget"]["device_id"]
                 .as_str()
+                .map(str::trim)
                 .filter(|v| !v.is_empty())
                 .context("Subscription is missing execution target device_id")?
                 .into(),
@@ -256,6 +260,7 @@ pub(super) async fn load(
         preserve_history,
         bound_task,
         device,
+        cold_dialogue: None,
     }))
 }
 pub(super) fn title(name: &str, prompt: &str) -> String {
@@ -274,6 +279,34 @@ pub(super) fn title(name: &str, prompt: &str) -> String {
 }
 #[path = "subscription_context/resume.rs"]
 mod resume;
+pub(super) use resume::reload_history;
+pub(super) use resume::target_changed;
+
+pub(super) fn execution_owns_placement(task: &Value, execution: i64) -> bool {
+    session_start_message_id(task).is_none()
+        || task["metadata"]["labels"]["backgroundExecutionId"]
+            .as_str()
+            .and_then(|id| id.parse().ok())
+            == Some(execution)
+}
+
+pub(super) async fn verify_execution_target(
+    tx: &mut MysqlTransactionService,
+    data: &ContextData,
+) -> Result<()> {
+    let current: Option<(Option<Json<Value>>,)> = tx
+        .fetch_optional(
+            "SELECT JSON_EXTRACT(json, '$.spec.executionTarget') FROM kinds \
+             WHERE id=? AND user_id=? AND kind='Subscription' AND is_active=true FOR SHARE",
+            (data.subscription.id, data.subscription.user_id),
+        )
+        .await?;
+    let (target,) = current.context("subscription disappeared before switching devices")?;
+    if target.map_or(Value::Null, |target| target.0) != data.spec["executionTarget"] {
+        bail!("subscription target changed before switching devices");
+    }
+    Ok(())
+}
 
 pub(super) async fn create(
     app: &AppState,
@@ -431,9 +464,6 @@ async fn finish_creation(
     transaction_outcome::run(
         &app.mysql,
         async |tx| {
-            let task = resume::refresh_task(tx, tables, setup.task_id)
-                .await?
-                .context("subscription task missing before labelling")?;
             let assistant = resume::refresh_subtask(tx, tables, setup.assistant_subtask_id)
                 .await?
                 .context("assistant subtask missing before labelling")?;
@@ -467,7 +497,7 @@ async fn finish_creation(
                 data.team = tx.fetch_one(&rows.team, ()).await?;
             }
             if data.preserve_history && !setup.existing_subtasks.is_empty() {
-                super::history::initialize(
+                let dialogue = super::history::initialize(
                     app,
                     tx,
                     &rows,
@@ -476,6 +506,9 @@ async fn finish_creation(
                     refreshed,
                 )
                 .await?;
+                if session_start_message_id(&setup.task_json) == Some(setup.user_message_id) {
+                    data.cold_dialogue = dialogue.and_then(super::history::retain_replay_messages);
+                }
             }
             link_contexts(tx, data, setup).await?;
             let current: Execution = tx.fetch_one(&rows.execution, ()).await?;
@@ -486,7 +519,20 @@ async fn finish_creation(
             {
                 bail!("subscription execution is no longer available for linking");
             }
+            // Label the current task document while holding the same row lock
+            // used to write a new placement and insert its message pair.
+            let task = tx
+                .fetch_one(
+                    task_for_update_first_statement(&tables.tasks),
+                    (setup.task_id,),
+                )
+                .await?;
             let mut payload = task_document(&task, data.subscription.user_id)?;
+            if session_start_message_id(&setup.task_json) != session_start_message_id(&payload)
+                || !execution_owns_placement(&payload, data.execution.id)
+            {
+                bail!("subscription execution placement changed before linking");
+            }
             labels(&mut payload, data.subscription.id, data.execution.id);
             let _json_updated = chrono::Local::now();
             let active = if already_subscription {

@@ -71,6 +71,20 @@ pub fn task_for_update_first_statement(table: &str) -> String {
 /// subtasks_0438.executor_name IS NOT NULL ORDER BY subtasks_0438.id DESC
 /// \n LIMIT 1`.
 pub fn latest_assistant_executor_statement(table: &str) -> String {
+    latest_bound_assistant_statement(table, false)
+}
+
+/// Latest bound assistant within the subscription's current placement.
+pub fn latest_assistant_executor_since_statement(table: &str) -> String {
+    latest_bound_assistant_statement(table, true)
+}
+
+fn latest_bound_assistant_statement(table: &str, placement: bool) -> String {
+    let (filter, order) = if placement {
+        (format!("AND {table}.message_id >= ? "), "message_id")
+    } else {
+        (String::new(), "id")
+    };
     format!(
         "SELECT {table}.executor_namespace AS {table}_executor_namespace, \
          {table}.executor_name AS {table}_executor_name, \
@@ -78,7 +92,7 @@ pub fn latest_assistant_executor_statement(table: &str) -> String {
          FROM {table} \n\
          WHERE {table}.task_id = ? AND {table}.`role` = 'ASSISTANT' \
          AND {table}.executor_name != '' AND {table}.executor_name IS NOT NULL \
-         ORDER BY {table}.id DESC \n LIMIT 1"
+         {filter}ORDER BY {table}.{order} DESC \n LIMIT 1"
     )
 }
 
