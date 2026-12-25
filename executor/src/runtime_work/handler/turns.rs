@@ -369,6 +369,23 @@ impl SpawnTurnRequest {
     }
 }
 
+/// Autonomous work reuses the execution profile, never the previous input or its grant.
+/// Keep the original command receipt intact for recovery and replay checks.
+pub(super) fn clear_previous_input(request: &mut ExecutionRequest) {
+    request.direct_owner_id = None;
+    for key in [
+        QUEUED_DIRECT_OWNER,
+        "runtime_command_id",
+        "runtime_command_input",
+        "client_user_message_id",
+        "clientUserMessageId",
+        "runtime_generated_user_message",
+        "resource_event_keys",
+    ] {
+        request.extra.remove(key);
+    }
+}
+
 fn initial_turn_presentation(request: &ExecutionRequest) -> Option<(String, Option<String>)> {
     // Native continuations have no new user input to present.
     if request.extra.contains_key(quota_recovery::MARKER)
@@ -1582,8 +1599,7 @@ impl RuntimeWorkRpcHandler {
             }
             request.subtask_id = format!("{local_task_id}-goal-recovery");
             request.prompt = Value::String(String::new());
-            request.extra.remove("runtime_command_id");
-            request.extra.remove("runtime_command_input");
+            clear_previous_input(&mut request);
             request
                 .extra
                 .insert(RESUME_GOAL_ONLY_MARKER.to_owned(), Value::Bool(true));

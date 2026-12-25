@@ -1224,9 +1224,7 @@ impl RuntimeWorkRpcHandler {
         for turn in persisted_turns.active_goal_turns.values_mut() {
             turn.initial_thread_goal = None;
             turn.request.prompt = Value::String(String::new());
-            // Goal continuation is not a resubmission of its original user command.
-            turn.request.extra.remove("runtime_command_id");
-            turn.request.extra.remove("runtime_command_input");
+            turns::clear_previous_input(&mut turn.request);
             turn.request
                 .extra
                 .insert(RESUME_GOAL_ONLY_MARKER.to_owned(), Value::Bool(true));
