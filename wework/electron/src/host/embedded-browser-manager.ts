@@ -17,18 +17,53 @@ import {
 } from '../shared/workbench-shortcut-keys.js'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { DirtyHistoryIndex } from './browser-dirty-history.js'
 import {
   BrowserHistoryStore,
   type BrowserHistoryEntry,
   type BrowserHistorySearch,
 } from './browser-history-store.js'
+import { withTimeout } from './browser-operation-timeout.js'
+import { consumePress, dispatchPress } from './browser-pointer.js'
+import { BrowserTabLifecycle } from './browser-tab-lifecycle.js'
+import {
+  RANGE_DAYS,
+  validateDataRange,
+  type BrowserBookmark,
+  type BrowserDisplayOptions,
+  type BrowserDataRange,
+  type BrowserHistoryActor,
+  type BrowserRule,
+  type SitePermission,
+  siteAccessOrigin,
+  siteOrigin,
+} from '../shared/browser-profile.js'
+import { BrowserExtensions } from './browser-extensions.js'
+import { BrowserProfileStore } from './browser-profile-store.js'
+import {
+  BrowserTabDirectory,
+  MAX_BROWSER_LABEL_LENGTH,
+  tabDocumentId,
+  type BrowserTab,
+} from './browser-tab-directory.js'
+import { currentChooser } from './browser-trigger-events.js'
+import { TabConsole } from './browser-diagnostics.js'
 import { BrowserDownloads } from './browser-downloads.js'
+import { downloadAttribution, observeDownloadRequests } from './browser-download-attribution.js'
 import {
   BrowserAgentApprovals,
   type BrowserAgentApprovalPageContext,
   type BrowserApprovalDecision,
 } from './browser-agent-approvals.js'
 import type { DownloadTargetPolicy } from './download-target-policy.js'
+import { prepareDraftImage, takeDraftImage } from './browser-draft-image.js'
+import { openBrowserWindow, standaloneBrowserWindowContents } from './browser-window.js'
+import {
+  isViewSourceWebUrl,
+  printWebContents,
+  savePageWithDialog,
+  viewSourceInnerUrl,
+} from './browser-page-actions.js'
 import { createNativeContextMenuActions, installContextMenu } from './image-context-actions.js'
 import { isGeneratedLocalFilePreview, prepareLocalFileNavigation } from './local-file-preview.js'
 import { withDebuggerSession } from './debugger-session.js'
@@ -71,6 +106,9 @@ export interface BrowserBounds {
 }
 
 export interface BrowserPageState {
+  activity?: 'temporary' | 'handoff' | 'deliverable' | 'suspended'
+  media?: { audible: boolean; muted: boolean; microphone: boolean; camera: boolean }
+  documentId: string
   label: string
   nativeLabel: string
   title: string | null
@@ -86,7 +124,15 @@ export interface BrowserPageState {
   } | null
 }
 
-interface BrowserEntry {
+interface BrowserEntry extends BrowserTab {
+  annotating?: boolean
+  dirty?: boolean
+  dirtyHistory?: DirtyHistoryIndex
+  dirtyHistoryOffset?: number
+  pendingRestoredHistory?: { index: number; url: string; frame: WebContents['mainFrame'] }
+  lastHistoryIndex?: number
+  agentAttributed?: boolean
+  suspended?: boolean
   label: string
   nativeLabel: string
   contents: WebContents
@@ -103,16 +149,25 @@ interface BrowserEntry {
   navigationError: BrowserPageState['navigationError']
   historyVisit: { id: string | null } | null
   historyGeneration: number
+  visitActor?: BrowserHistoryActor
+  nextActor?: BrowserHistoryActor
+  nextActorUntil?: number
+  media?: BrowserPageState['media']
+  mediaFrames?: Map<number, { camera: boolean; microphone: boolean }>
   navigationRevision: number
   activeNavigationToken: number
   managedNavigationOwner: { token: number; sawStart: boolean } | null
   initialNavigation: boolean
   navigationCompletion: Promise<void>
   pendingLocalNavigation?: symbol
+  console: TabConsole
   scripts: BrowserScriptEvaluator
 }
 
+export type BrowserOpenSource = 'user' | 'agent' | 'popup' | 'restore'
+
 interface BrowserOpenInput {
+  ownerLabel?: string
   label: string
   url: string
   bounds: BrowserBounds
@@ -121,7 +176,27 @@ interface BrowserOpenInput {
   rightWorkspacePanel?: boolean
   pageFindEnabled?: boolean
   viewportObserver?: { id: string; windowLabel: string }
+  source?: BrowserOpenSource
+  agentAttributed?: boolean
 }
+
+export type EmbeddedBrowserShortcutAction =
+  | 'focus-address'
+  | 'new-tab'
+  | 'reopen-tab'
+  | 'bookmark'
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'zoom-reset'
+  | 'select-tab-1'
+  | 'select-tab-2'
+  | 'select-tab-3'
+  | 'select-tab-4'
+  | 'select-tab-5'
+  | 'select-tab-6'
+  | 'select-tab-7'
+  | 'select-tab-8'
+  | 'select-tab-last'
 
 export interface BrowserHostEvent {
   sequence: number
@@ -135,10 +210,16 @@ export interface BrowserHostEvent {
     | 'resize-request'
     | 'page-state'
     | 'popup'
+    | 'draft-image'
+    | 'extensions-changed'
+    | 'bookmarks-changed'
+    | 'display-changed'
+    | 'site-rules-cleared'
     | 'annotation-request'
     | 'find-request'
     | 'toggle-panel-request'
     | 'close-panel-tab-request'
+    | 'browser-shortcut-request'
   payload: Record<string, unknown>
 }
 
@@ -203,12 +284,32 @@ export class EmbeddedBrowserManager {
       timeout: NodeJS.Timeout
     }>
   >()
-  private readonly activeTabs = new Map<string, string>()
   private readonly viewportResizes = new Map<string, PendingViewportResize>()
   private readonly viewportObservers = new Map<string, Map<string, string>>()
+  readonly extensions: BrowserExtensions
+  readonly profile: BrowserProfileStore
+  readonly tabs = new BrowserTabDirectory()
+  private readonly lifecycle = new BrowserTabLifecycle(
+    tab =>
+      this.entries.get(tab.label) === tab &&
+      !this.tabProtected(tab.label) &&
+      !tab.contents.isDevToolsOpened() &&
+      !tab.contents.isLoading(),
+    undefined,
+    undefined,
+    tab => this.publishTabState(tab.label)
+  )
   readonly downloads: BrowserDownloads
   private readonly agentControlPaused = new Set<string>()
   private readonly agentActive = new Set<string>()
+  private readonly capturing = new Set<BrowserEntry>()
+  private readonly standaloneCaptures = new Map<
+    WebContents,
+    Map<number, { camera: boolean; microphone: boolean }>
+  >()
+  private readonly observedStandaloneContents = new WeakSet<WebContents>()
+  private readonly grantedDevices = new Map<WebContents, Set<'camera' | 'microphone'>>()
+  private readonly observedGrantedContents = new WeakSet<WebContents>()
   private readonly expiredAgentOperations = new Map<
     string,
     { action: string; target: string | null; message: string | null; createdAtUnixMs: number }
@@ -237,7 +338,6 @@ export class EmbeddedBrowserManager {
   private readonly approvedUploads = new BrowserApprovedUploads()
   private agentCursorSequence = 0
   private eventSequence = 0
-  private historyGeneration = 0
   private readonly rightPanelShortcuts = new Map<string, string>()
 
   constructor(
@@ -251,24 +351,119 @@ export class EmbeddedBrowserManager {
       'apply' | 'downloadUrlAs' | 'downloadsFolder'
     >,
     private readonly windowLabelForContentsId: (id: number) => string | null = () => null,
-    private readonly annotationActive: (label: string) => boolean = () => false
+    private readonly annotationActive: (label: string) => boolean = () => false,
+    private readonly onLabelChanged?: (label: string, next?: string) => void
   ) {
     this.downloads = new BrowserDownloads(dataDirectory, event =>
       this.emit('download', { ...event })
     )
+    // Every pending download grant is bound to the profile revision at dispatch.
+    this.profile = new BrowserProfileStore(dataDirectory, () => this.downloads.revokeWatches())
     this.history = new BrowserHistoryStore(join(dataDirectory, 'browser-history.json'))
     const browserSession = session.fromPartition(EMBEDDED_BROWSER_PARTITION)
+    this.extensions = new BrowserExtensions(
+      dataDirectory,
+      browserSession,
+      this.profile,
+      reviewRequired => this.emit('extensions-changed', { reviewRequired })
+    )
+    const permitsDownload = (origin: string, approved: boolean) => {
+      const browse = this.profile.rule(origin, 'browse')
+      const download = this.profile.rule(origin, 'download')
+      if (browse === 'block' || download === 'block') return false
+      return approved || (browse !== 'ask' && download !== 'ask')
+    }
+    observeDownloadRequests(
+      browserSession.webRequest,
+      id => {
+        const entry = this.tabs.byGuest(id)?.tab as BrowserEntry | undefined
+        if (!entry || entry.contents.isDestroyed()) return undefined
+        if (!this.agentOwnsInteraction(entry)) return 'user'
+        const url = entry.contents.getURL()
+        const empty = !url || url === 'about:blank' || /^data:/i.test(url)
+        return {
+          origin: empty ? '' : siteAccessOrigin(url),
+          watchId: this.downloads.watchId(entry.nativeLabel),
+        }
+      },
+      origin => permitsDownload(origin, false)
+    )
     browserSession.on('will-download', (event, item, webContents) => {
-      this.downloadPolicy?.apply(item, webContents)
-      if (event.defaultPrevented) return
-      const entry = [...this.entries.values()].find(
-        candidate => candidate.contents.id === webContents.id
-      )
-      if (entry) this.downloads.track(entry, item)
+      const request = downloadAttribution(item)
+      const sender = webContents && !webContents.isDestroyed() ? webContents : undefined
+      // Chromium can detach the initiating frame before a delayed response arrives.
+      // Retain the original guest for manual Save As and download history.
+      const guestId = request?.guestId ?? sender?.id
+      const entry =
+        guestId === undefined
+          ? undefined
+          : (this.tabs.byGuest(guestId)?.tab as BrowserEntry | undefined)
+      if (guestId === undefined || (request && (!entry || (sender && sender.id !== guestId)))) {
+        event.preventDefault()
+        return
+      }
+      const agentActiveAtResponse = Boolean(entry && this.agentOwnsInteraction(entry))
+      const agent = request?.agent ?? agentActiveAtResponse
+      const watchId = entry && this.downloads.matchWatch(entry.nativeLabel, item, request, agent)
+      if (
+        (request?.watchId && request.watchId !== watchId) ||
+        !this.downloads.acceptResponse(entry?.nativeLabel, item, watchId)
+      ) {
+        event.preventDefault()
+        return
+      }
+      const denyDownload = () => {
+        event.preventDefault()
+        if (entry && watchId) this.downloads.rejectExpected(entry.nativeLabel, watchId)
+        if (process.env.VITE_WEWORK_E2E === 'true' && entry && !agentActiveAtResponse) {
+          console.info('[browser-download] denied agent response after user input')
+        }
+      }
+      if (agent) {
+        if (!entry || !sender || request?.blocked) return denyDownload()
+        try {
+          const pageUrl = entry.contents.getURL()
+          const pageOrigin =
+            pageUrl && pageUrl !== 'about:blank' && !/^data:/i.test(pageUrl)
+              ? siteAccessOrigin(pageUrl)
+              : null
+          const candidates = [pageUrl, ...item.getURLChain(), item.getURL()]
+          const origins = new Set<string>()
+          for (const candidate of candidates) {
+            if (!candidate || candidate === 'about:blank' || /^data:/i.test(candidate)) continue
+            const origin = siteAccessOrigin(candidate)
+            if (!origin) {
+              denyDownload()
+              return
+            }
+            origins.add(origin)
+          }
+          if (!origins.size) origins.add('*')
+          for (const origin of origins) {
+            const approved = Boolean(watchId) && origin === (pageOrigin ?? '*')
+            if (!permitsDownload(origin, approved)) return denyDownload()
+          }
+        } catch {
+          denyDownload()
+          return
+        }
+      }
+      // Only a user download may consume a pending Save As for this guest and URL.
+      this.downloadPolicy?.apply(item, agent ? undefined : (sender ?? entry?.contents))
+      if (event.defaultPrevented) {
+        if (entry && watchId) this.downloads.rejectExpected(entry.nativeLabel, watchId)
+        return
+      }
+      if (entry) this.downloads.track(entry, item, watchId)
     })
     browserSession.webRequest.onBeforeSendHeaders((details, callback) => {
       callback({ requestHeaders: this.requestHeaders(details.url, details.requestHeaders) })
     })
+  }
+
+  private agentOwnsInteraction(entry: BrowserEntry) {
+    // An operation can still be awaiting a receipt after the user took over.
+    return entry.agentAttributed ?? this.agentActive.has(entry.label)
   }
 
   private interceptWeworkNavigation(contents: WebContents): void {
@@ -347,6 +542,7 @@ export class EmbeddedBrowserManager {
       webPreferences: {
         session: session.fromPartition(EMBEDDED_BROWSER_PARTITION),
         nodeIntegration: false,
+        nodeIntegrationInSubFrames: true,
         contextIsolation: true,
         sandbox: true,
         webSecurity: true,
@@ -362,7 +558,7 @@ export class EmbeddedBrowserManager {
     this.backgroundPages.set(normalizedId, entry)
     view.webContents.setWindowOpenHandler(({ url }) => {
       if (url.startsWith('wework://')) this.openWeworkScheme(url)
-      else if (isBrowserUrl(url)) void shell.openExternal(url)
+      else if (isExternalWebUrl(url)) void shell.openExternal(url)
       return { action: 'deny' }
     })
     this.interceptWeworkNavigation(view.webContents)
@@ -470,30 +666,27 @@ export class EmbeddedBrowserManager {
     if (previous && previous.id !== contents.id && !previous.isDestroyed()) previous.close()
     this.attachedContents.set(normalizedLabel, contents)
     contents.on('before-mouse-event', (_event, mouse) => {
-      if (mouse.type !== 'mouseDown') return
-      const entry = [...this.entries.values()].find(
-        candidate => candidate.contents.id === contents.id
-      )
-      if (!entry || !this.agentActive.has(entry.label)) return
+      if (mouse.type !== 'mouseDown' || consumePress(contents, mouse)) return
+      const entry = this.tabs.byGuest(contents.id)?.tab
+      if (!entry) return
+      const current = this.entries.get(entry.label)
+      if (current) this.markInteraction(entry.label, 'user')
+      if (!this.agentActive.has(entry.label)) return
       this.setAgentControlPaused(entry.label, true)
     })
     contents.once('destroyed', () => {
-      const removedLabels = new Set<string>()
-      for (const [attachedLabel, attached] of this.attachedContents) {
-        if (attached.id !== contents.id) continue
-        this.attachedContents.delete(attachedLabel)
-        removedLabels.add(attachedLabel)
-      }
-      for (const [entryLabel, entry] of this.entries) {
-        if (entry.contents.id !== contents.id) continue
+      const label = this.tabs.byGuest(contents.id)?.tab.label ?? normalizedLabel
+      const entry = this.entries.get(label)
+      if (entry?.contents === contents) {
+        this.downloads.revokeWatch(entry.nativeLabel)
         entry.deviceMetrics.dispose()
-        this.entries.delete(entryLabel)
-        removedLabels.add(entryLabel)
-      }
-      for (const removedLabel of removedLabels) {
-        this.clearActiveTabReferences(removedLabel)
-        this.clearLabelScopedState(removedLabel)
-      }
+        this.capturing.delete(entry)
+        this.lifecycle.forget(entry)
+        this.tabs.remove(entry)
+        this.entries.delete(label)
+      } else if (this.attachedContents.get(label) !== contents) return
+      this.tabs.moveSelection(label)
+      this.clearLabelScopedState(label)
     })
     this.resolveAttachmentWaiters(normalizedLabel, contents)
   }
@@ -502,7 +695,7 @@ export class EmbeddedBrowserManager {
     const entry = this.entries.get(parentLabel)
     if (!entry || !isBrowserUrl(url)) {
       if (url.startsWith('wework://')) this.openWeworkScheme(url)
-      else if (isBrowserUrl(url)) void shell.openExternal(url)
+      else if (isExternalWebUrl(url)) void shell.openExternal(url)
       return
     }
     this.emit('popup', {
@@ -510,7 +703,7 @@ export class EmbeddedBrowserManager {
       parentLabel: entry.label,
       parentNativeLabel: entry.nativeLabel,
       url,
-      origin: new URL(url).origin,
+      origin: viewSourceInnerUrl(url)?.origin ?? new URL(url).origin,
       kind: 'context-menu',
       strategy: 'new-tab',
       status: 'pending',
@@ -534,6 +727,7 @@ export class EmbeddedBrowserManager {
     const contents = await this.waitForAttachedContents(label)
     const migrated = this.entries.get(label)
     if (migrated) return this.openExisting(migrated, input)
+    const agentAttributed = input.source === 'agent' || input.agentAttributed === true
     const entry: BrowserEntry = {
       label,
       nativeLabel: `electron-browser-${randomUUID()}`,
@@ -549,15 +743,22 @@ export class EmbeddedBrowserManager {
       deviceMetrics: new BrowserDeviceMetricsController(contents),
       navigationError: null,
       historyVisit: null,
-      historyGeneration: this.historyGeneration,
+      historyGeneration: this.history.generation,
+      nextActor: input.url === 'about:blank' ? undefined : agentAttributed ? 'agent' : 'user',
+      ...(agentAttributed ? { agentAttributed: true } : {}),
       navigationRevision: 0,
       activeNavigationToken: 0,
       managedNavigationOwner: null,
       initialNavigation: true,
       navigationCompletion: Promise.resolve(),
+      console: new TabConsole(contents),
       scripts: new BrowserScriptEvaluator(contents),
     }
     contents.on('before-input-event', (event, input) => {
+      // Agent key presses use DOM KeyboardEvents and never reach this native hook.
+      if (input.type === 'keyDown') entry.agentAttributed = false
+      if (input.type === 'keyDown' && input.key === 'Enter')
+        this.markInteraction(entry.label, 'user')
       if (input.type !== 'keyDown' || input.isComposing) return
       // Keep ordinary typing and Option-only text input in the guest.
       const isMac = process.platform === 'darwin'
@@ -570,7 +771,9 @@ export class EmbeddedBrowserManager {
         (input.key === 'F3' || input.code === 'F3')
       const closeFind =
         entry.findOpen && bareKey && (input.key === 'Escape' || input.code === 'Escape')
-      if (input.meta || input.control || isF3 || closeFind) {
+      const panelKey = input.meta || input.control || isF3 || closeFind
+      const navigationKey = !isMac && (input.key === 'F5' || input.alt)
+      if ((panelKey || navigationKey) && contents.isFocused()) {
         const key = keybindingFromKeyboardEvent({
           key: input.key,
           code: input.code,
@@ -579,7 +782,7 @@ export class EmbeddedBrowserManager {
           altKey: input.alt,
           shiftKey: input.shift,
         })
-        if (entry.rightWorkspacePanel) {
+        if (entry.rightWorkspacePanel && panelKey) {
           const windowLabel = this.windowLabelForContentsId(contents.hostWebContents?.id ?? -1)
           const configuredShortcut = windowLabel
             ? this.rightPanelShortcuts.get(windowLabel)
@@ -588,7 +791,7 @@ export class EmbeddedBrowserManager {
           const toggle = key === rightWorkspaceBrowserToggleKey(isMac) || key === configuredShortcut
           const close =
             (isMac && key === 'Command+W') || (process.platform === 'win32' && key === 'Control+W')
-          if ((toggle || close) && contents.isFocused()) {
+          if (toggle || close) {
             event.preventDefault()
             if (!input.isAutoRepeat) {
               this.emit(toggle ? 'toggle-panel-request' : 'close-panel-tab-request', {
@@ -600,7 +803,7 @@ export class EmbeddedBrowserManager {
             return
           }
         }
-        if (entry.pageFindEnabled && entry.visible && contents.isFocused()) {
+        if (entry.pageFindEnabled && entry.visible) {
           const primary = isMac ? input.meta && !input.control : input.control && !input.meta
           let findAction: BrowserFindAction | null = null
           if (closeFind) {
@@ -629,6 +832,17 @@ export class EmbeddedBrowserManager {
             return
           }
         }
+        const browserShortcut = resolveEmbeddedBrowserShortcut(
+          key,
+          process.platform,
+          Boolean(entry.rightWorkspacePanel)
+        )
+        if (browserShortcut) {
+          event.preventDefault()
+          if (!input.isAutoRepeat) {
+            this.handleEmbeddedBrowserShortcut(entry, browserShortcut)
+          }
+        }
       }
       const isBareF12 =
         (input.key === 'F12' || input.code === 'F12') && !input.isAutoRepeat && bareKey
@@ -641,7 +855,26 @@ export class EmbeddedBrowserManager {
       contents,
       'browser',
       createNativeContextMenuActions(contents, url => this.requestPopupTab(entry.label, url), {
+        prepareDraftImage: url =>
+          prepareDraftImage(entry, url, id =>
+            this.emit('draft-image', {
+              label: entry.label,
+              nativeLabel: entry.nativeLabel,
+              documentId: tabDocumentId(entry),
+              id,
+            })
+          ),
+        openLinkInNewWindow: url => {
+          void openBrowserWindow(contents, url).catch(() =>
+            console.warn('[browser] Cannot open the requested window')
+          )
+        },
         canReload: () => Boolean(this.currentVisibleUrl(entry) || entry.requestedUrl),
+        getPageUrl: () => this.currentVisibleUrl(entry) ?? entry.requestedUrl ?? '',
+        savePageAs: async () => {
+          await savePageWithDialog(contents, this.downloadPolicy?.downloadsFolder())
+        },
+        printPage: () => printWebContents(contents),
         requestAnnotation: (mode, x, y) => {
           this.emit('annotation-request', {
             label: entry.label,
@@ -657,7 +890,7 @@ export class EmbeddedBrowserManager {
     contents.setWindowOpenHandler(({ url }) => {
       if (url.startsWith('wework://')) {
         this.openWeworkScheme(url)
-      } else if (isBrowserUrl(url)) {
+      } else if (isStandardBrowserUrl(url)) {
         this.emit('popup', {
           popupId: randomUUID(),
           parentLabel: entry.label,
@@ -669,8 +902,9 @@ export class EmbeddedBrowserManager {
           status: 'pending',
           createdAtUnixMs: Date.now(),
           warning: null,
+          agentAttributed: this.agentOwnsInteraction(entry),
         })
-      } else {
+      } else if (!/^view-source:/i.test(url)) {
         void shell.openExternal(url)
       }
       return { action: 'deny' }
@@ -678,13 +912,69 @@ export class EmbeddedBrowserManager {
     this.interceptWeworkNavigation(contents)
     this.interceptLocalFileNavigation(entry)
     const emitPageState = () => this.emitPageState(entry)
+    contents.on('audio-state-changed', event => {
+      entry.media = {
+        camera: false,
+        microphone: false,
+        muted: contents.isAudioMuted(),
+        ...entry.media,
+        audible: event.audible,
+      }
+      emitPageState()
+    })
     contents.on('did-start-loading', emitPageState)
     contents.on('did-stop-loading', emitPageState)
     contents.on('page-title-updated', emitPageState)
     contents.on('page-title-updated', (_event, title) => {
       if (entry.historyVisit?.id) void this.history.backfillTitle(entry.historyVisit.id, title)
     })
-    const commitNavigation = (url: string) => {
+    const syncDirtyHistory = (url: string, inPage: boolean) => {
+      const history = contents.navigationHistory
+      const activeIndex = history.getActiveIndex()
+      const previousIndex = entry.lastHistoryIndex
+      const evicted = entry.dirtyHistory?.observe(history, activeIndex)
+      if (evicted) {
+        entry.dirtyHistoryOffset = (entry.dirtyHistoryOffset ?? 0) + evicted
+        entry.dirtyHistory?.pruneBelow(entry.dirtyHistoryOffset)
+      }
+      const logicalIndex = activeIndex >= 0 ? (entry.dirtyHistoryOffset ?? 0) + activeIndex : -1
+      entry.lastHistoryIndex = activeIndex
+      const pending = entry.pendingRestoredHistory
+      entry.pendingRestoredHistory = undefined
+      if (entry.dirtyHistory && !history.canGoForward() && logicalIndex >= 0) {
+        entry.dirtyHistory.pruneAbove(logicalIndex)
+      }
+      if (inPage) {
+        if (entry.dirty && logicalIndex >= 0 && url) {
+          ;(entry.dirtyHistory ??= new DirtyHistoryIndex()).set(logicalIndex, url)
+        } else if (!entry.dirty && logicalIndex >= 0) {
+          entry.dirtyHistory?.delete(logicalIndex)
+        }
+      } else {
+        if (
+          activeIndex === previousIndex ||
+          (pending?.index === logicalIndex && pending.frame !== contents.mainFrame)
+        ) {
+          entry.dirty = false
+          if (logicalIndex >= 0) entry.dirtyHistory?.delete(logicalIndex)
+        } else if (
+          pending &&
+          pending.index === logicalIndex &&
+          pending.url === url &&
+          logicalIndex >= 0 &&
+          entry.dirtyHistory?.get(logicalIndex) === url
+        ) {
+          entry.dirty = true
+        } else {
+          entry.dirty = false
+          if (logicalIndex >= 0 && entry.dirtyHistory?.get(logicalIndex) !== url) {
+            entry.dirtyHistory?.delete(logicalIndex)
+          }
+        }
+      }
+      if (entry.dirtyHistory?.empty) entry.dirtyHistory = undefined
+    }
+    const commitNavigation = (url: string, inPage = false) => {
       // The host's bootstrap commit can arrive after the requested navigation
       // starts. It must not replace that destination while it is still loading.
       if (entry.initialNavigation && url === 'about:blank' && entry.requestedUrl !== url) {
@@ -699,6 +989,11 @@ export class EmbeddedBrowserManager {
           history.removeEntryAtIndex(0)
         }
       }
+      // A reload replaces the document even at the same URL. A navigation
+      // converted to an attachment starts but never commits a document.
+      if (inPage) this.downloads.noteInPageNavigation(entry.nativeLabel, url)
+      else this.downloads.revokeWatch(entry.nativeLabel)
+      syncDirtyHistory(url, inPage)
       // A committed main-frame navigation means a page is on screen again, so
       // any failure recorded by a superseded load is now stale.
       entry.navigationError = null
@@ -710,9 +1005,42 @@ export class EmbeddedBrowserManager {
       }
       emitPageState()
     }
-    contents.on('did-navigate', (_event, url) => commitNavigation(url))
+    contents.on('did-navigate', (_event, url) => {
+      this.capturing.delete(entry)
+      entry.mediaFrames?.clear()
+      entry.mediaFrames = undefined
+      if (entry.media)
+        entry.media = { ...entry.media, microphone: false, camera: false, audible: false }
+      commitNavigation(url, false)
+    })
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
-      if (isMainFrame) commitNavigation(url)
+      if (isMainFrame) commitNavigation(url, true)
+    })
+    contents.on('render-process-gone', (_event, details) => {
+      if (
+        contents.isDestroyed() ||
+        details.reason === 'clean-exit' ||
+        this.entries.get(entry.label) !== entry
+      )
+        return
+      entry.navigationRevision++
+      this.downloads.revokeWatch(entry.nativeLabel)
+      entry.dirty = false
+      entry.dirtyHistory?.clear()
+      entry.dirtyHistory = undefined
+      entry.dirtyHistoryOffset = undefined
+      entry.pendingRestoredHistory = undefined
+      entry.lastHistoryIndex = undefined
+      this.agentApprovals.cancelLabel(entry.label)
+      this.capturing.delete(entry)
+      entry.mediaFrames?.clear()
+      entry.media = undefined
+      this.recordNavigationFailure(
+        entry,
+        -10000,
+        'Renderer process exited',
+        this.currentVisibleUrl(entry) || entry.requestedUrl
+      )
     })
     contents.on('did-fail-load', (_event, code, message, validatedURL, isMainFrame) => {
       if (!isMainFrame || code === NAVIGATION_ABORTED_ERROR_CODE) return
@@ -721,10 +1049,23 @@ export class EmbeddedBrowserManager {
     contents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
       if (isMainFrame) {
         entry.navigationRevision += 1
+        if (
+          entry.handoff?.status === 'waiting' &&
+          siteAccessOrigin(_url) !== entry.handoff.origin
+        ) {
+          entry.handoff.status = 'site_changed'
+          this.emitAgentState(entry.label, 'paused')
+        }
+        entry.visitActor =
+          entry.nextActor && (!entry.nextActorUntil || entry.nextActorUntil >= performance.now())
+            ? entry.nextActor
+            : 'unknown'
+        entry.nextActor = undefined
+        entry.nextActorUntil = undefined
         this.agentApprovals.cancelLabel(entry.label)
         entry.navigationError = null
         entry.historyVisit = null
-        entry.historyGeneration = this.historyGeneration
+        entry.historyGeneration = this.history.generation
         if (!isInPlace) {
           if (entry.managedNavigationOwner && !entry.managedNavigationOwner.sawStart) {
             entry.managedNavigationOwner.sawStart = true
@@ -737,7 +1078,9 @@ export class EmbeddedBrowserManager {
     })
     contents.on('did-finish-load', () => {
       void this.recordHistoryVisit(entry)
+      this.updateVisibility(entry, entry.visible)
     })
+    this.tabs.add(entry, requiredLabel(input.ownerLabel ?? label))
     this.entries.set(label, entry)
     // Register the host before loading so renderer attachment can complete independently.
     // Agent open requests must await waitForNavigation before inspecting this document.
@@ -759,10 +1102,15 @@ export class EmbeddedBrowserManager {
     input: BrowserOpenInput
   ): Promise<BrowserPageState> {
     entry.bounds = validBounds(input.bounds)
-    entry.visible = input.visible
+    this.updateVisibility(entry, input.visible)
     entry.rightWorkspacePanel = input.rightWorkspacePanel ?? entry.rightWorkspacePanel
     entry.pageFindEnabled = input.pageFindEnabled ?? entry.pageFindEnabled
     if (input.navigateExisting && entry.contents.getURL() !== input.url) {
+      if (!this.agentActive.has(entry.label)) {
+        entry.agentAttributed = input.source === 'agent' || input.agentAttributed === true
+        entry.nextActor = entry.agentAttributed ? 'agent' : 'user'
+        entry.nextActorUntil = undefined
+      }
       const url = validBrowserUrl(input.url)
       entry.requestedUrl = url
       entry.requestedUrlOwner = undefined
@@ -774,7 +1122,96 @@ export class EmbeddedBrowserManager {
   setBounds(label: string, bounds: BrowserBounds, visible: boolean): void {
     const entry = this.required(label)
     entry.bounds = validBounds(bounds)
+    if (entry.visible !== visible) this.updateVisibility(entry, visible)
+  }
+
+  private updateVisibility(entry: BrowserEntry, visible: boolean) {
     entry.visible = visible
+    let limit = 0
+    try {
+      limit = this.profile.display().memoryLimit
+    } catch {
+      /* Keep tabs awake when preferences are unavailable. */
+    }
+    this.lifecycle.changed(entry, this.entries.size, limit)
+  }
+
+  wakeTab(label: string) {
+    const entry = this.entries.get(label)
+    if (entry) return this.lifecycle.wake(entry)
+  }
+
+  async setDisplay(patch: Partial<BrowserDisplayOptions>) {
+    const next = await this.profile.setDisplay(patch)
+    if (!next.memoryLimit) this.lifecycle.disable()
+    this.emit('display-changed', {})
+    return next
+  }
+
+  async saveBookmark(bookmark: Partial<BrowserBookmark>) {
+    const saved = await this.profile.saveBookmark(bookmark)
+    this.emit('bookmarks-changed', {})
+    return saved
+  }
+
+  async removeBookmark(id: string) {
+    const removed = await this.profile.removeBookmark(id)
+    if (removed) this.emit('bookmarks-changed', {})
+    return removed
+  }
+
+  setAnnotationActivity(label: string, active: boolean) {
+    const entry = this.entries.get(label)
+    if (entry) entry.annotating = active
+  }
+
+  markFormEdited(contentsId: number) {
+    const label = this.labelForContentsId(contentsId)
+    const entry = label ? this.entries.get(label) : undefined
+    if (!entry || entry.contents.id !== contentsId || entry.contents.isDestroyed()) return
+    entry.dirty = true
+    const history = entry.contents.navigationHistory
+    const activeIndex = history.getActiveIndex()
+    const url = entry.contents.getURL()
+    const hadDirtyHistory = entry.dirtyHistory !== undefined && !entry.dirtyHistory.empty
+    if (activeIndex >= 0 && url) {
+      const logicalIndex = (entry.dirtyHistoryOffset ?? 0) + activeIndex
+      ;(entry.dirtyHistory ??= new DirtyHistoryIndex()).set(logicalIndex, url)
+      if (activeIndex !== entry.lastHistoryIndex) {
+        entry.pendingRestoredHistory = { index: logicalIndex, url, frame: entry.contents.mainFrame }
+      }
+    }
+    if (!hadDirtyHistory) entry.dirtyHistory?.observe(history, activeIndex)
+  }
+
+  noteNavigationCommitted(contentsId: number, backForward: boolean) {
+    const label = this.labelForContentsId(contentsId)
+    const entry = label ? this.entries.get(label) : undefined
+    if (!entry || entry.contents.id !== contentsId || entry.contents.isDestroyed()) return
+    const activeIndex = entry.contents.navigationHistory.getActiveIndex()
+    const url = entry.contents.getURL()
+    if (activeIndex < 0 || !url) return
+    const logicalIndex = (entry.dirtyHistoryOffset ?? 0) + activeIndex
+    if (backForward) {
+      if (entry.dirtyHistory?.get(logicalIndex) === url) {
+        entry.dirty = true
+        if (activeIndex !== entry.lastHistoryIndex) {
+          entry.pendingRestoredHistory = {
+            index: logicalIndex,
+            url,
+            frame: entry.contents.mainFrame,
+          }
+        }
+      }
+      return
+    }
+    if (entry.pendingRestoredHistory?.index === logicalIndex) {
+      entry.pendingRestoredHistory = undefined
+    }
+    if (!entry.dirty || activeIndex !== entry.lastHistoryIndex) {
+      entry.dirtyHistory?.delete(logicalIndex)
+      if (entry.dirtyHistory?.empty) entry.dirtyHistory = undefined
+    }
   }
 
   setFindOpen(label: string, open: boolean, enabled: boolean): void {
@@ -799,7 +1236,7 @@ export class EmbeddedBrowserManager {
   async navigate(
     label: string,
     url: string,
-    options?: { signal?: AbortSignal; deadlineEpochMs?: number }
+    options?: { signal?: AbortSignal; deadlineEpochMs?: number; actor?: BrowserHistoryActor }
   ): Promise<void> {
     const entry = this.required(label)
     const normalizedUrl = validBrowserUrl(url)
@@ -809,6 +1246,9 @@ export class EmbeddedBrowserManager {
     }
     const callOwner = Symbol('navigate-requested-url')
     entry.requestedUrl = normalizedUrl
+    entry.nextActor = options?.actor ?? 'user'
+    entry.nextActorUntil = undefined
+    entry.agentAttributed = entry.nextActor === 'agent'
     entry.requestedUrlOwner = callOwner
     try {
       await this.load(entry, normalizedUrl, options)
@@ -825,15 +1265,24 @@ export class EmbeddedBrowserManager {
     this.emitPageState(entry)
   }
 
-  async waitForNavigation(label: string, timeoutMs = 10_000): Promise<void> {
+  async waitForNavigation(label: string, timeoutMs = 10_000, signal?: AbortSignal): Promise<void> {
     const entry = this.required(label)
+    const deadline = performance.now() + timeoutMs
+    const message = 'Timed out waiting for the requested browser document'
+    const remaining = () => {
+      if (signal?.aborted) throw new Error('Browser operation cancelled')
+      const left = Math.ceil(deadline - performance.now())
+      if (left <= 0) throw new Error(message)
+      return left
+    }
     let completion: Promise<void>
     do {
       completion = entry.navigationCompletion
-      await completion
+      await withTimeout(completion, remaining(), message, signal)
     } while (completion !== entry.navigationCompletion)
     await waitForState(
       () => {
+        if (signal?.aborted) throw new Error('Browser operation cancelled')
         if (entry.contents.isDestroyed()) throw new Error('Browser closed during navigation')
         if (entry.navigationError) throw new Error(entry.navigationError.message)
         return (
@@ -841,8 +1290,8 @@ export class EmbeddedBrowserManager {
           this.currentVisibleUrl(entry) === entry.requestedUrl
         )
       },
-      timeoutMs,
-      'Timed out waiting for the requested browser document'
+      remaining(),
+      message
     )
   }
 
@@ -850,8 +1299,56 @@ export class EmbeddedBrowserManager {
     return this.required(label).contents.getBackgroundThrottling()
   }
 
-  reload(label: string): void {
-    this.required(label).contents.reload()
+  markInteraction(label: string, actor: BrowserHistoryActor = 'agent') {
+    const entry = this.entries.get(label)
+    if (!entry) return
+    entry.nextActor = actor
+    entry.nextActorUntil = performance.now() + 1500
+    entry.agentAttributed = actor === 'agent'
+  }
+
+  reload(label: string, ignoreCache = false, actor: BrowserHistoryActor = 'user'): void {
+    this.markInteraction(label, actor)
+    const contents = this.required(label).contents
+    if (ignoreCache && typeof contents.reloadIgnoringCache === 'function') {
+      contents.reloadIgnoringCache()
+      return
+    }
+    contents.reload()
+  }
+
+  private handleEmbeddedBrowserShortcut(
+    entry: BrowserEntry,
+    shortcut: ResolvedEmbeddedBrowserShortcut
+  ): void {
+    switch (shortcut.kind) {
+      case 'reload':
+        if (this.currentVisibleUrl(entry) || entry.requestedUrl) {
+          this.reload(entry.label, shortcut.ignoreCache)
+        }
+        return
+      case 'go-back':
+        this.goBack(entry.label)
+        return
+      case 'go-forward':
+        this.goForward(entry.label)
+        return
+      case 'print':
+        if (this.currentVisibleUrl(entry)) {
+          void printWebContents(entry.contents).catch(error =>
+            console.warn('[browser-print] Print failed:', error)
+          )
+        }
+        return
+      case 'emit':
+        this.emit('browser-shortcut-request', {
+          label: entry.label,
+          nativeLabel: entry.nativeLabel,
+          action: shortcut.action,
+        })
+        if (shortcut.focusHost) entry.contents.hostWebContents?.focus()
+        return
+    }
   }
 
   async reloadAndWait(label: string, timeoutMs = 10_000, signal?: AbortSignal): Promise<void> {
@@ -934,8 +1431,21 @@ export class EmbeddedBrowserManager {
       contents.on('did-fail-provisional-load', onFail)
       contents.on('destroyed', onDestroyed)
       signal?.addEventListener('abort', onAbort, { once: true })
+      this.markInteraction(label)
       contents.reload()
     })
+  }
+
+  stopFromToolbar(label: string) {
+    const entry = this.required(label)
+    if (this.agentActive.has(entry.label)) this.setAgentControlPaused(entry.label, true)
+    entry.activeNavigationToken++
+    entry.managedNavigationOwner = null
+    entry.requestedUrlOwner = undefined
+    entry.requestedUrl = this.currentVisibleUrl(entry)
+    entry.nextActor = undefined
+    entry.contents.stop()
+    this.emitPageState(entry)
   }
 
   stopNavigation(label: string, expectedToken?: number, expectedGuestId?: number): void {
@@ -946,12 +1456,181 @@ export class EmbeddedBrowserManager {
     entry.contents.stop()
   }
 
-  goBack(label: string): void {
+  historyTargetUrl(label: string, direction: 'back' | 'forward'): string | null {
+    const entry = this.entries.get(requiredLabel(label))
+    if (!entry || entry.contents.isDestroyed()) return null
+    const history = entry.contents.navigationHistory
+    const canMove = direction === 'back' ? history.canGoBack() : history.canGoForward()
+    if (!canMove) return null
+    const activeIndex = history.getActiveIndex()
+    const targetIndex = activeIndex + (direction === 'back' ? -1 : 1)
+    if (targetIndex < 0) return null
+    const target = history.getEntryAtIndex(targetIndex)
+    return typeof target?.url === 'string' && target.url ? target.url : null
+  }
+
+  async navigateHistoryAndWait(
+    label: string,
+    direction: 'back' | 'forward',
+    timeoutMs = 10_000,
+    signal?: AbortSignal
+  ): Promise<void> {
+    if (signal?.aborted) throw new Error('Browser operation cancelled')
+    const entry = this.required(label)
+    const contents = entry.contents
+    if (contents.isDestroyed()) throw new Error('Browser closed during history navigation')
+    const history = contents.navigationHistory
+    const canMove = direction === 'back' ? history.canGoBack() : history.canGoForward()
+    if (!canMove) throw new Error('No history entry in that direction.')
+    const targetUrl = this.historyTargetUrl(label, direction)
+    const token = ++entry.activeNavigationToken
+    entry.managedNavigationOwner = { token, sawStart: false }
+    const callOwner = Symbol('history-navigate-requested-url')
+    if (targetUrl) {
+      entry.requestedUrl = targetUrl
+      entry.requestedUrlOwner = callOwner
+    } else {
+      entry.requestedUrlOwner = undefined
+    }
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let settled = false
+        let sawStart = false
+        let sawCommit = false
+        const cleanup = () => {
+          clearTimeout(timer)
+          if (entry.managedNavigationOwner?.token === token) {
+            entry.managedNavigationOwner = null
+          }
+          contents.removeListener('did-start-navigation', onStart)
+          contents.removeListener('did-navigate', onCommit)
+          contents.removeListener('did-navigate-in-page', onInPageCommit)
+          contents.removeListener('did-finish-load', onFinish)
+          contents.removeListener('did-stop-loading', onStopLoading)
+          contents.removeListener('did-fail-load', onFail)
+          contents.removeListener('did-fail-provisional-load', onFail)
+          contents.removeListener('destroyed', onDestroyed)
+          signal?.removeEventListener('abort', onAbort)
+        }
+        const finish = (error?: Error) => {
+          if (settled) return
+          settled = true
+          cleanup()
+          if (error) reject(error)
+          else resolve()
+        }
+        const onStart = (
+          _event: unknown,
+          _url: string,
+          isInPlace: boolean,
+          isMainFrame: boolean
+        ) => {
+          if (!isMainFrame || isInPlace) return
+          if (entry.activeNavigationToken !== token) {
+            finish(new Error('Embedded browser history navigation was superseded'))
+            return
+          }
+          sawStart = true
+        }
+        const onCommit = () => {
+          if (entry.activeNavigationToken !== token) {
+            finish(new Error('Embedded browser history navigation was superseded'))
+            return
+          }
+          sawCommit = true
+          // BFCache restores commit without a subsequent did-finish-load when main frame is already idle.
+          if (!contents.isLoadingMainFrame()) finish()
+        }
+        const onInPageCommit = (_event: unknown, _url: string, isMainFrame: boolean) => {
+          if (!isMainFrame) return
+          if (entry.activeNavigationToken !== token) {
+            finish(new Error('Embedded browser history navigation was superseded'))
+            return
+          }
+          finish()
+        }
+        const onFinish = () => {
+          if (!sawCommit && !sawStart) return
+          if (entry.activeNavigationToken !== token) {
+            finish(new Error('Embedded browser history navigation was superseded'))
+            return
+          }
+          finish()
+        }
+        const onStopLoading = () => {
+          if (!sawCommit) return
+          if (entry.activeNavigationToken !== token) {
+            finish(new Error('Embedded browser history navigation was superseded'))
+            return
+          }
+          finish()
+        }
+        const onFail = (
+          _event: unknown,
+          code: number,
+          message: string,
+          failedUrl: string,
+          isMainFrame: boolean
+        ) => {
+          if (!isMainFrame) return
+          if (code === NAVIGATION_ABORTED_ERROR_CODE) {
+            // Starting goBack()/goForward() while a previous page is still loading aborts the prior load
+            // with ERR_ABORTED before our history navigation starts or for the old URL.
+            if (!sawStart || (targetUrl && failedUrl && failedUrl !== targetUrl)) return
+            finish(new Error('Embedded browser history navigation was superseded or aborted'))
+            return
+          }
+          if (!sawStart && targetUrl && failedUrl && failedUrl !== targetUrl) return
+          finish(new Error(message || `History navigation failed with error code ${code}`))
+        }
+        const onDestroyed = () => finish(new Error('Browser closed during history navigation'))
+        const onAbort = () => {
+          if (entry.activeNavigationToken === token && !contents.isDestroyed()) {
+            contents.stop()
+          }
+          finish(new Error('Browser operation cancelled'))
+        }
+        const timer = setTimeout(() => {
+          if (entry.activeNavigationToken === token && !contents.isDestroyed()) {
+            contents.stop()
+          }
+          finish(new Error('Timed out waiting for embedded browser history navigation'))
+        }, timeoutMs)
+
+        contents.on('did-start-navigation', onStart)
+        contents.on('did-navigate', onCommit)
+        contents.on('did-navigate-in-page', onInPageCommit)
+        contents.on('did-finish-load', onFinish)
+        contents.on('did-stop-loading', onStopLoading)
+        contents.on('did-fail-load', onFail)
+        contents.on('did-fail-provisional-load', onFail)
+        contents.on('destroyed', onDestroyed)
+        signal?.addEventListener('abort', onAbort, { once: true })
+        this.markInteraction(label, 'agent')
+        if (direction === 'back') history.goBack()
+        else history.goForward()
+      })
+    } catch (error) {
+      if (entry.requestedUrlOwner === callOwner) {
+        entry.requestedUrl = this.currentVisibleUrl(entry)
+        entry.requestedUrlOwner = undefined
+      }
+      throw error
+    }
+    if (entry.requestedUrlOwner === callOwner) {
+      entry.requestedUrlOwner = undefined
+    }
+  }
+
+  goBack(label: string, actor: BrowserHistoryActor = 'user'): void {
+    this.markInteraction(label, actor)
     const contents = this.required(label).contents
     if (contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack()
   }
 
-  goForward(label: string): void {
+  goForward(label: string, actor: BrowserHistoryActor = 'user'): void {
+    this.markInteraction(label, actor)
     const contents = this.required(label).contents
     if (contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward()
   }
@@ -1112,13 +1791,18 @@ export class EmbeddedBrowserManager {
     const { contents } = entry
     const page = targetPage(entry)
     return withDebuggerSession(contents, async target => {
-      const resolved = await resolveFileInputTarget(target, selector)
+      const resolved = await resolveFileInputTarget(
+        target,
+        selector,
+        currentChooser(contents, selector, tabDocumentId(entry))?.backendNodeId
+      )
       if (this.required(label) !== entry || !sameTargetPage(page, targetPage(entry))) {
         throw approvalTargetChanged('The file input page changed during inspection.')
       }
       return {
         ...page,
         selector: resolved.selector,
+        ...(resolved.multiple && { multiple: true }),
         backendNodeId: resolved.backendNodeId,
       }
     })
@@ -1137,7 +1821,11 @@ export class EmbeddedBrowserManager {
     return withDebuggerSession(contents, async target => {
       const resolve = async () => {
         try {
-          const resolved = await resolveFileInputTarget(target, selector)
+          const resolved = await resolveFileInputTarget(
+            target,
+            selector,
+            currentChooser(contents, selector, tabDocumentId(entry))?.backendNodeId
+          )
           if (
             expectedTarget &&
             (this.required(label) !== entry ||
@@ -1156,8 +1844,12 @@ export class EmbeddedBrowserManager {
         }
       }
       let resolved = await resolve()
+      if (files.length > 1 && !resolved.multiple)
+        throw new Error('The selected file input accepts a single file.')
       const committedFiles = (await beforeCommit?.()) ?? files
       if (expectedTarget) resolved = await resolve()
+      if (committedFiles.length > 1 && !resolved.multiple)
+        throw approvalTargetChanged('The file input no longer accepts multiple files.')
       beforeDispatch?.()
       await target.sendCommand('DOM.setFileInputFiles', {
         files: committedFiles,
@@ -1172,6 +1864,14 @@ export class EmbeddedBrowserManager {
     signal: AbortSignal
   ): Promise<ApprovedUploadSnapshot> {
     return this.approvedUploads.create(file, signal)
+  }
+
+  async inspectPointerTarget(label: string, point: { x: number; y: number }) {
+    const entry = this.required(label)
+    const { scale } = targetTransform(entry)
+    return withDebuggerSession(entry.contents, target =>
+      this.nativeClickTarget(entry, target, { x: point.x * scale, y: point.y * scale })
+    )
   }
 
   async inspectNativeClickTarget(
@@ -1221,13 +1921,15 @@ export class EmbeddedBrowserManager {
         await verify()
         beforeDispatch?.()
         this.assertNativeClickContext(label, entry, expectedTarget)
-        sendNativeClick(contents, point)
+        this.markInteraction(label)
+        await sendNativeClick(contents, point)
       })
       return
     }
     beforeDispatch?.()
     move()
-    sendNativeClick(contents, point)
+    this.markInteraction(label)
+    await sendNativeClick(contents, point)
   }
 
   private async nativeClickTarget(
@@ -1269,8 +1971,16 @@ export class EmbeddedBrowserManager {
       entry.requestedUrl && entry.requestedUrl !== visibleCurrentUrl && !entry.navigationError
         ? entry.requestedUrl
         : null
+    const purpose = this.tabs.byGuest(contents.id)?.purpose
     return {
       label: entry.label,
+      ...(entry.suspended
+        ? { activity: 'suspended' as const }
+        : purpose && purpose !== 'user'
+          ? { activity: purpose }
+          : {}),
+      documentId: tabDocumentId(entry),
+      ...(entry.media && { media: entry.media }),
       nativeLabel: entry.nativeLabel,
       title: contents.getTitle() || null,
       url: pendingUrl || visibleCurrentUrl || entry.requestedUrl,
@@ -1282,7 +1992,254 @@ export class EmbeddedBrowserManager {
     }
   }
 
-  relabel(fromLabel: string, toLabel: string): void {
+  async importBrowserData(kind: string, rows: unknown) {
+    if (!Array.isArray(rows) || rows.length > 5000) throw new Error('Invalid import batch')
+    const items = rows.filter(
+      item =>
+        item &&
+        typeof item.url === 'string' &&
+        item.url.length <= 8192 &&
+        (item.title == null || (typeof item.title === 'string' && item.title.length <= 512)) &&
+        (item.folder == null || (typeof item.folder === 'string' && item.folder.length <= 256))
+    )
+    if (kind === 'bookmarks') {
+      const saved = await this.profile.importBookmarks(items)
+      if (saved) this.emit('bookmarks-changed', {})
+      return saved
+    }
+    if (kind === 'history') return this.history.importVisits(items)
+    throw new Error('Unknown import category')
+  }
+
+  allowSiteSuggestions(label: string) {
+    const page = this.approvalPage(label)
+    const origin = page && siteAccessOrigin(page.url)
+    try {
+      return !!origin && this.profile.rule(origin, 'annotations') === 'allow'
+    } catch {
+      return false
+    }
+  }
+
+  attachAnnotationImage(label: string, dataUrl: string) {
+    const entry = this.required(label)
+    prepareDraftImage(entry, dataUrl, id =>
+      this.emit('draft-image', {
+        label: entry.label,
+        nativeLabel: entry.nativeLabel,
+        documentId: tabDocumentId(entry),
+        id,
+      })
+    )()
+  }
+
+  takeDraftImage(label: string, id: string) {
+    return takeDraftImage(this.required(label), id)
+  }
+
+  setMuted(label: string, muted: boolean) {
+    const entry = this.required(label)
+    entry.contents.setAudioMuted(muted)
+    entry.media = {
+      camera: false,
+      microphone: false,
+      audible: entry.contents.isCurrentlyAudible(),
+      ...entry.media,
+      muted,
+    }
+    this.emitPageState(entry)
+  }
+
+  recordDeviceGrant(contents: WebContents, keys: readonly SitePermission[]) {
+    if (contents.isDestroyed()) return
+    const mediaKeys = keys.filter(
+      (key): key is 'camera' | 'microphone' => key === 'camera' || key === 'microphone'
+    )
+    if (!mediaKeys.length) return
+    let granted = this.grantedDevices.get(contents)
+    if (!granted) {
+      granted = new Set()
+      this.grantedDevices.set(contents, granted)
+      if (!this.observedGrantedContents.has(contents)) {
+        this.observedGrantedContents.add(contents)
+        contents.once('destroyed', () => this.grantedDevices.delete(contents))
+        // Clear authoritative grants only on committed navigation or crash, not non-committing did-start-navigation.
+        contents.on('did-navigate', () => {
+          this.grantedDevices.delete(contents)
+        })
+        contents.on('render-process-gone', () => {
+          this.grantedDevices.delete(contents)
+        })
+      }
+    }
+    for (const key of mediaKeys) granted.add(key)
+  }
+
+  setMediaActivity(id: number, camera: boolean, microphone: boolean, frameId = 0) {
+    const label = this.labelForContentsId(id)
+    if (!label) {
+      const standalone = standaloneBrowserWindowContents(id)
+      if (!standalone || standalone.isDestroyed()) return
+      let frames = this.standaloneCaptures.get(standalone)
+      if (!frames) {
+        if (!camera && !microphone) return
+        frames = new Map()
+        this.standaloneCaptures.set(standalone, frames)
+        if (!this.observedStandaloneContents.has(standalone)) {
+          this.observedStandaloneContents.add(standalone)
+          standalone.once('destroyed', () => this.standaloneCaptures.delete(standalone))
+          standalone.on('did-navigate', () => {
+            this.standaloneCaptures.delete(standalone)
+          })
+          standalone.on('render-process-gone', () => {
+            this.standaloneCaptures.delete(standalone)
+          })
+        }
+      }
+      if (camera || microphone) frames.set(frameId, { camera, microphone })
+      else frames.delete(frameId)
+      if (!frames.size) this.standaloneCaptures.delete(standalone)
+      return
+    }
+    const entry = this.required(label)
+    if (!camera && !microphone && !entry.mediaFrames?.has(frameId)) return
+    const frames = (entry.mediaFrames ??= new Map())
+    if (camera || microphone) frames.set(frameId, { camera, microphone })
+    else {
+      frames.delete(frameId)
+      if (!frames.size) entry.mediaFrames = undefined
+    }
+    let activeCamera = false
+    let activeMicrophone = false
+    for (const state of frames.values()) {
+      if (state.camera) activeCamera = true
+      if (state.microphone) activeMicrophone = true
+    }
+    if (
+      Boolean(entry.media?.camera) === activeCamera &&
+      Boolean(entry.media?.microphone) === activeMicrophone
+    )
+      return
+    if (activeCamera || activeMicrophone) this.capturing.add(entry)
+    else this.capturing.delete(entry)
+    entry.media = {
+      audible: entry.contents.isCurrentlyAudible(),
+      muted: entry.contents.isAudioMuted(),
+      camera: activeCamera,
+      microphone: activeMicrophone,
+    }
+    this.emitPageState(entry)
+  }
+
+  private revokeDeviceInContents(contents: WebContents, permission: 'camera' | 'microphone') {
+    if (contents.isDestroyed()) return
+    const frames = contents.mainFrame?.framesInSubtree
+    if (frames?.length) {
+      for (const frame of frames) {
+        if (!frame.isDestroyed()) frame.send('wework:browser-revoke-device', permission)
+      }
+      return
+    }
+    contents.send('wework:browser-revoke-device', permission)
+  }
+
+  async setSiteRule(rule: BrowserRule) {
+    const rules = await this.profile.setRule(rule)
+    const permission = rule.permission
+    if ((permission === 'camera' || permission === 'microphone') && rule.decision !== 'allow') {
+      const scope = rule.origin === '*' ? '*' : siteOrigin(rule.origin)
+      for (const grant of this.activeCaptures()) {
+        if (
+          permission === grant.permission &&
+          (scope === '*' || scope === grant.origin) &&
+          this.profile.rule(grant.origin, permission) !== 'allow'
+        )
+          grant.revoke()
+      }
+    }
+    return rules
+  }
+
+  private *activeCaptures() {
+    const emitted = new Map<WebContents, Set<'camera' | 'microphone'>>()
+    const mark = (contents: WebContents, permission: 'camera' | 'microphone') => {
+      let seen = emitted.get(contents)
+      if (!seen) {
+        seen = new Set()
+        emitted.set(contents, seen)
+      }
+      if (seen.has(permission)) return false
+      seen.add(permission)
+      return true
+    }
+    for (const entry of this.capturing) {
+      if (entry.contents.isDestroyed()) continue
+      const origin = siteOrigin(entry.contents.getURL())
+      if (!origin) continue
+      for (const permission of ['camera', 'microphone'] as const) {
+        if (entry.media?.[permission] && mark(entry.contents, permission))
+          yield {
+            origin,
+            permission,
+            revoke: () => this.revokeDeviceInContents(entry.contents, permission),
+          }
+      }
+    }
+    for (const [standalone, frames] of this.standaloneCaptures) {
+      if (standalone.isDestroyed()) {
+        this.standaloneCaptures.delete(standalone)
+        continue
+      }
+      const origin = siteOrigin(standalone.getURL())
+      if (!origin) continue
+      let camera = false
+      let microphone = false
+      for (const state of frames.values()) {
+        if (state.camera) camera = true
+        if (state.microphone) microphone = true
+      }
+      for (const permission of ['camera', 'microphone'] as const) {
+        if (
+          ((permission === 'camera' && camera) || (permission === 'microphone' && microphone)) &&
+          mark(standalone, permission)
+        ) {
+          yield {
+            origin,
+            permission,
+            revoke: () => this.revokeDeviceInContents(standalone, permission),
+          }
+        }
+      }
+    }
+    // Authoritative main-process device grants ensure a page cannot evade revocation by spoofing media-state IPC.
+    for (const [contents, permissions] of this.grantedDevices) {
+      if (contents.isDestroyed()) {
+        this.grantedDevices.delete(contents)
+        continue
+      }
+      const origin = siteOrigin(contents.getURL())
+      if (!origin) continue
+      for (const permission of permissions) {
+        if (mark(contents, permission)) {
+          yield {
+            origin,
+            permission,
+            revoke: () => this.revokeDeviceInContents(contents, permission),
+          }
+        }
+      }
+    }
+  }
+
+  webContents(label: string) {
+    return this.required(label).contents
+  }
+
+  consoleEntries(label: string, options: Record<string, unknown>) {
+    return this.required(label).console.read(options)
+  }
+
+  relabel(fromLabel: string, toLabel: string, ownerLabel?: string): void {
     const entry = this.required(fromLabel)
     const target = requiredLabel(toLabel)
     if (this.entries.has(target)) throw new Error(`Browser label already exists: ${target}`)
@@ -1298,16 +2255,17 @@ export class EmbeddedBrowserManager {
     }
     this.attachedContents.delete(entry.label)
     if (attached && !attached.isDestroyed()) this.attachedContents.set(target, attached)
-    for (const [baseLabel, activeLabel] of this.activeTabs) {
-      if (activeLabel === entry.label) this.activeTabs.set(baseLabel, target)
-    }
+    this.tabs.moveSelection(entry.label, target)
     if (this.agentControlPaused.delete(entry.label)) this.agentControlPaused.add(target)
     this.viewportResizes.get(entry.label)?.finish(new Error('Browser tab moved during resize'))
     this.agentApprovals.cancelLabel(entry.label)
     this.downloads.relabel(entry.label, target)
     this.entries.delete(entry.label)
     entry.label = target
+    this.tabs.move(entry, ownerLabel ?? target)
     this.entries.set(target, entry)
+    this.onLabelChanged?.(fromLabel, target)
+    this.expiredAgentOperations.delete(fromLabel)
     this.emitAgentApprovalClosed(fromLabel)
     const cursorState = this.agentCursorStates.get(fromLabel)
     if (cursorState) {
@@ -1327,25 +2285,25 @@ export class EmbeddedBrowserManager {
     if (attached && !attached.isDestroyed()) this.resolveAttachmentWaiters(target, attached)
   }
 
-  setActiveTab(baseLabel: string, activeLabel: string): void {
+  setActiveTab(baseLabel: string, activeLabel: string | null, foreground = false): void {
     const normalizedBaseLabel = requiredLabel(baseLabel)
+    if (foreground) this.tabs.foregroundOwner = normalizedBaseLabel
+    if (activeLabel === null) return
     const normalizedActiveLabel = requiredLabel(activeLabel)
-    this.activeTabs.set(normalizedBaseLabel, normalizedActiveLabel)
-    const prefix = `${normalizedBaseLabel}:`
-    for (const entry of this.entries.values()) {
-      if (
-        entry.label === normalizedBaseLabel ||
-        entry.label.startsWith(prefix) ||
-        entry.label.startsWith(`${normalizedBaseLabel}-`)
-      ) {
-        entry.visible = entry.label === normalizedActiveLabel
-      }
-    }
+    const previous = this.entries.get(this.activeLabel(normalizedBaseLabel))
+    this.tabs.select(normalizedBaseLabel, normalizedActiveLabel)
+    const next = this.entries.get(normalizedActiveLabel)
+    if (next) this.updateVisibility(next, true)
+    if (previous && previous !== next) this.updateVisibility(previous, false)
   }
 
   activeLabel(baseLabel: string): string {
     const normalizedBaseLabel = requiredLabel(baseLabel)
-    return this.activeTabs.get(normalizedBaseLabel) ?? normalizedBaseLabel
+    return this.tabs.selected(
+      normalizedBaseLabel === 'workspace-browser'
+        ? (this.tabs.foregroundOwner ?? normalizedBaseLabel)
+        : normalizedBaseLabel
+    )
   }
 
   has(label: string): boolean {
@@ -1356,8 +2314,48 @@ export class EmbeddedBrowserManager {
     return this.agentControlPaused.has(requiredLabel(label))
   }
 
-  setAgentControlPaused(label: string, paused: boolean): void {
+  handoff(label: string) {
+    return this.entries.get(label)?.handoff?.status
+  }
+
+  privacyRevision(label: string) {
+    return this.entries.get(label)?.privacyRevision
+  }
+
+  startHandoff(label: string) {
+    const entry = this.required(label)
+    this.downloads.revokeWatch(entry.nativeLabel)
+    entry.agentAttributed = false
+    const record = this.tabs.byGuest(entry.contents.id)
+    entry.handoff = {
+      origin: siteAccessOrigin(entry.contents.getURL()),
+      status: 'waiting',
+      previous: record?.purpose ?? 'user',
+    }
+    if (record) this.tabs.setPurpose(record, 'handoff')
+    this.emitPageState(entry)
+    entry.privacyRevision = (entry.privacyRevision ?? 0) + 1
+    entry.historyVisit = null
+    entry.console.setPrivate(true)
+    this.setAgentControlPaused(label, true)
+    this.agentApprovals.cancelLabel(label)
+  }
+
+  setAgentControlPaused(label: string, paused: boolean, cancelHandoff = false): void {
     const normalizedLabel = requiredLabel(label)
+    const entry = this.entries.get(normalizedLabel)
+    if (entry?.handoff) {
+      if (!paused) {
+        const record = this.tabs.byGuest(entry.contents.id)
+        if (record)
+          this.tabs.setPurpose(record, entry.handoff.previous === 'user' ? 'user' : 'deliverable')
+        entry.handoff = undefined
+        entry.console.setPrivate(false)
+        entry.navigationRevision++
+        this.emitPageState(entry)
+        entry.privacyRevision = (entry.privacyRevision ?? 0) + 1
+      } else if (cancelHandoff) entry.handoff.status = 'cancelled'
+    }
     if (paused) this.agentControlPaused.add(normalizedLabel)
     else this.agentControlPaused.delete(normalizedLabel)
     this.emitAgentState(normalizedLabel, paused ? 'paused' : 'idle')
@@ -1429,6 +2427,7 @@ export class EmbeddedBrowserManager {
       return {
         label,
         status: paused ? ('paused' as const) : ('needs_user' as const),
+        ...(this.handoff(label) ? { handoff: this.handoff(label) } : {}),
         action: approval?.actionKind ?? null,
         target: null,
         message: approval?.reason ?? null,
@@ -1484,8 +2483,10 @@ export class EmbeddedBrowserManager {
     const awaitingApproval =
       approval &&
       (status === 'idle' || status === 'running' || detail.errorCode === 'approval_required')
+    const agentEntry = this.entries.get(normalizedLabel)
     if (status === 'running') {
       this.agentActive.add(normalizedLabel)
+      if (agentEntry) agentEntry.agentAttributed = true
       this.clearAgentCursorHide(normalizedLabel)
     } else {
       this.agentActive.delete(normalizedLabel)
@@ -1495,6 +2496,7 @@ export class EmbeddedBrowserManager {
     this.emit('agent-state', {
       label: normalizedLabel,
       status: awaitingApproval ? 'needs_user' : status,
+      ...(this.handoff(normalizedLabel) ? { handoff: this.handoff(normalizedLabel) } : {}),
       action: awaitingApproval ? approval.actionKind : (detail.action ?? null),
       target: awaitingApproval ? null : (detail.target ?? null),
       message: awaitingApproval ? approval.reason : (detail.message ?? null),
@@ -1505,10 +2507,9 @@ export class EmbeddedBrowserManager {
     })
   }
 
-  private emitAgentApprovalClosed(label: string): void {
-    this.expiredAgentOperations.delete(label)
+  private emitAgentApprovalClosed(labels: string | string[]): void {
     this.emit('agent-state', {
-      label,
+      ...(typeof labels === 'string' ? { label: labels } : { labels }),
       status: 'closed',
       action: null,
       target: null,
@@ -1636,35 +2637,68 @@ export class EmbeddedBrowserManager {
     this.emit('open-request', payload)
   }
 
-  async requestClose(label: string): Promise<void> {
+  publishTabState(label: string) {
+    const entry = this.entries.get(label)
+    if (entry && !entry.contents.isDestroyed()) this.emitPageState(entry)
+  }
+
+  tabProtected(label: string) {
+    const entry = this.required(label)
+    if (entry.dirty) return 'unsaved_input'
+    if (entry.annotating) return 'annotations'
+    if (this.agentApprovals.latest(label)) return 'awaiting_approval'
+    if (this.agentActive.has(label)) return 'busy'
+    if (this.isAgentControlPaused(label)) return 'user_control'
+    if (entry.media?.microphone || entry.media?.camera || entry.contents.isCurrentlyAudible())
+      return 'media'
+    if (this.downloads.isActive(entry.nativeLabel)) return 'downloading'
+    if (entry.visible && entry.contents.isFocused()) return 'focused'
+    const currentUrl = entry.contents.getURL()
+    if (currentUrl && currentUrl !== 'about:blank') {
+      try {
+        if (!this.profile.readable([currentUrl], value => value, true).length) {
+          return 'site_restricted'
+        }
+      } catch {
+        return 'site_restricted'
+      }
+    }
+    return null
+  }
+
+  async requestClose(label: string, removeTab = false): Promise<void> {
     const normalizedLabel = requiredLabel(label)
     const entry = this.entries.get(normalizedLabel)
     if (!entry) return
     this.close(normalizedLabel)
     this.emit('close-request', {
+      ...(removeTab && { removeTab }),
       label: normalizedLabel,
       nativeLabel: entry.nativeLabel,
     })
   }
 
   close(label: string, expectedNativeLabel?: string | null): void {
+    this.closeTab(label, expectedNativeLabel)
+  }
+
+  private closeTab(label: string, expectedNativeLabel?: string | null, closed?: string[]): void {
     const entry = this.entries.get(label)
     if (!entry) return
     if (expectedNativeLabel && entry.nativeLabel !== expectedNativeLabel) return
+    this.downloads.revokeWatch(entry.nativeLabel)
     entry.deviceMetrics.dispose()
+    this.capturing.delete(entry)
+    this.lifecycle.forget(entry)
+    this.tabs.remove(entry)
     this.entries.delete(label)
-    this.clearActiveTabReferences(label)
-    this.clearLabelScopedState(label)
+    this.tabs.moveSelection(label)
+    this.clearLabelScopedState(label, closed)
     if (!entry.contents.isDestroyed()) entry.contents.close()
   }
 
-  private clearActiveTabReferences(label: string): void {
-    for (const [baseLabel, activeLabel] of this.activeTabs) {
-      if (baseLabel === label || activeLabel === label) this.activeTabs.delete(baseLabel)
-    }
-  }
-
-  private clearLabelScopedState(label: string): void {
+  private clearLabelScopedState(label: string, closed?: string[]): void {
+    this.onLabelChanged?.(label)
     this.viewportResizes.get(label)?.finish(new Error('Browser tab closed during resize'))
     this.agentControlPaused.delete(label)
     this.agentActive.delete(label)
@@ -1672,8 +2706,10 @@ export class EmbeddedBrowserManager {
     this.agentCursorStates.delete(label)
     this.agentCursorArrivals.delete(label)
     this.cancelAgentCursorArrivalWaiters(label)
-    this.agentApprovals.cancelLabel(label)
-    this.emitAgentApprovalClosed(label)
+    this.agentApprovals.cancelLabel(label, { closing: true })
+    this.expiredAgentOperations.delete(label)
+    if (closed) closed.push(label)
+    else this.emitAgentApprovalClosed(label)
     this.attachedContents.delete(label)
     this.rejectAttachmentWaiters(
       label,
@@ -1681,8 +2717,19 @@ export class EmbeddedBrowserManager {
     )
   }
 
-  closeMany(labels: string[]): void {
-    for (const label of labels) this.close(label)
+  closeMany(targets: Iterable<{ label: string; nativeLabel: string }>): void {
+    const errors: unknown[] = []
+    const closed: string[] = []
+    for (const { label, nativeLabel } of targets) {
+      try {
+        this.closeTab(label, nativeLabel, closed)
+      } catch (error) {
+        errors.push(error)
+      }
+    }
+    // Publish one event so a large close cannot overflow the desktop event history.
+    if (closed.length) this.emitAgentApprovalClosed(closed)
+    if (errors.length) throw new AggregateError(errors, 'Failed to close some browser tabs')
   }
 
   private scheduleAgentCursorHide(label: string): void {
@@ -1713,13 +2760,24 @@ export class EmbeddedBrowserManager {
     }
   }
 
-  async clearData(kinds: string[] | null): Promise<number> {
+  async clearData(kinds: string[] | null, range: BrowserDataRange = 'all'): Promise<number> {
     const clearAll = !kinds || kinds.length === 0
-    if (clearAll) this.downloads.clearHistory()
-    if (clearAll || kinds.includes('history')) {
-      this.historyGeneration += 1
-      await this.history.clear()
-    }
+    validateDataRange(range, kinds)
+    const since = range === 'all' ? 0 : Date.now() - RANGE_DAYS[range] * 86400000
+    // Enqueue the selected stores before yielding, keeping later edits after the clear.
+    const downloads =
+      clearAll || kinds.includes('downloads') ? this.downloads.clearHistory(since) : undefined
+    const permissions = kinds?.includes('permissions')
+      ? this.profile.clearRules(since, this.activeCaptures(), downloads).then(changed => {
+          if (changed) this.emit('site-rules-cleared', {})
+        })
+      : undefined
+    const clearHistory = clearAll || kinds.includes('history')
+    await Promise.all([
+      downloads,
+      permissions,
+      clearHistory && this.history.clear(since, downloads),
+    ])
     const storages = kinds?.flatMap(kind => {
       if (kind === 'cookies') return ['cookies'] as const
       if (kind === 'cache') return ['serviceworkers', 'cachestorage', 'shadercache'] as const
@@ -1756,7 +2814,7 @@ export class EmbeddedBrowserManager {
   }
 
   labelForContentsId(contentsId: number): string | null {
-    return [...this.entries.values()].find(entry => entry.contents.id === contentsId)?.label ?? null
+    return this.tabs.byGuest(contentsId)?.tab.label ?? null
   }
 
   send(label: string, channel: string, payload: unknown): void {
@@ -1852,6 +2910,7 @@ export class EmbeddedBrowserManager {
 
   saveUrlAs(label: string, url: string): void {
     const entry = this.required(label)
+    this.markInteraction(label, 'user')
     if (this.downloadPolicy) {
       this.downloadPolicy.downloadUrlAs(entry.contents, url)
       return
@@ -1864,10 +2923,12 @@ export class EmbeddedBrowserManager {
   }
 
   stop(): Promise<void> {
-    this.downloads.stop()
+    const downloads = this.downloads.stop()
+    this.extensions.stop()
+    const profile = this.profile.close()
     for (const id of [...this.backgroundPages.keys()]) this.closeBackgroundPage(id)
     this.requestHeaderRules.clear()
-    this.closeMany([...this.entries.keys()])
+    this.closeMany([...this.entries.values()])
     this.viewportObservers.clear()
     this.rightPanelShortcuts.clear()
     for (const [label, waiters] of this.attachmentWaiters) {
@@ -1877,7 +2938,7 @@ export class EmbeddedBrowserManager {
       }
     }
     this.attachmentWaiters.clear()
-    return this.approvedUploads.stop()
+    return Promise.all([this.approvedUploads.stop(), downloads, profile]).then(() => undefined)
   }
 
   private required(label: string): BrowserEntry {
@@ -2055,11 +3116,22 @@ export class EmbeddedBrowserManager {
 
   private async recordHistoryVisit(entry: BrowserEntry): Promise<void> {
     const url = this.currentVisibleUrl(entry)
-    if (!url || entry.historyGeneration !== this.historyGeneration) return
+    if (!url || entry.handoff) return
+    try {
+      if (!this.profile.display().recordHistory) return
+    } catch {
+      return
+    }
     // A completed write belongs to this visit even if another page has since loaded.
     const visit: { id: string | null } = { id: null }
     entry.historyVisit = visit
-    visit.id = await this.history.recordVisit(url, Date.now(), entry.contents.getTitle())
+    visit.id = await this.history.recordVisit(
+      url,
+      Date.now(),
+      entry.contents.getTitle(),
+      entry.visitActor,
+      entry.historyGeneration
+    )
   }
 
   private recordNavigationFailure(
@@ -2237,7 +3309,8 @@ function validBounds(bounds: BrowserBounds): BrowserBounds {
 
 function requiredLabel(label: string): string {
   const value = label?.trim()
-  if (!value || value.length > 160) throw new Error('Embedded browser label is invalid')
+  if (!value || value.length > MAX_BROWSER_LABEL_LENGTH)
+    throw new Error('Embedded browser label is invalid')
   return value
 }
 
@@ -2294,14 +3367,76 @@ function targetTransform(entry: BrowserEntry): BrowserClickTransform {
 }
 
 function sendNativeClick(contents: WebContents, point: { x: number; y: number }) {
-  contents.sendInputEvent({ type: 'mouseDown', ...point, button: 'left', clickCount: 1 })
-  contents.sendInputEvent({ type: 'mouseUp', ...point, button: 'left', clickCount: 1 })
+  return dispatchPress(contents, { ...point, button: 'left', clickCount: 1 }, () => {
+    contents.sendInputEvent({ type: 'mouseDown', ...point, button: 'left', clickCount: 1 })
+    contents.sendInputEvent({ type: 'mouseUp', ...point, button: 'left', clickCount: 1 })
+  })
 }
 
-function isBrowserUrl(value: string): boolean {
+type ResolvedEmbeddedBrowserShortcut =
+  | { kind: 'reload'; ignoreCache: boolean }
+  | { kind: 'go-back' }
+  | { kind: 'go-forward' }
+  | { kind: 'print' }
+  | { kind: 'emit'; action: EmbeddedBrowserShortcutAction; focusHost: boolean }
+
+function resolveEmbeddedBrowserShortcut(
+  key: string,
+  platform: NodeJS.Platform,
+  rightWorkspacePanel: boolean
+): ResolvedEmbeddedBrowserShortcut | null {
+  const isMac = platform === 'darwin'
+  const primary = isMac ? 'Command' : 'Control'
+  const shiftPrimary = isMac ? 'Shift+Command' : 'Control+Shift'
+  if (key === `${primary}+R` || (!isMac && key === 'F5')) {
+    return { kind: 'reload', ignoreCache: false }
+  }
+  if (key === `${shiftPrimary}+R` || (!isMac && key === 'Control+F5')) {
+    return { kind: 'reload', ignoreCache: true }
+  }
+  if (key === `${primary}+[` || (!isMac && key === 'Alt+ArrowLeft')) {
+    return { kind: 'go-back' }
+  }
+  if (key === `${primary}+]` || (!isMac && key === 'Alt+ArrowRight')) {
+    return { kind: 'go-forward' }
+  }
+  if (key === `${primary}+P`) return { kind: 'print' }
+  if (key === `${primary}+L`) return { kind: 'emit', action: 'focus-address', focusHost: true }
+  if (key === `${primary}+D`) return { kind: 'emit', action: 'bookmark', focusHost: true }
+  if (key === `${primary}+Plus`) return { kind: 'emit', action: 'zoom-in', focusHost: false }
+  if (key === `${primary}+Minus`) return { kind: 'emit', action: 'zoom-out', focusHost: false }
+  if (key === `${primary}+0`) return { kind: 'emit', action: 'zoom-reset', focusHost: false }
+  if (!rightWorkspacePanel) return null
+  if (key === `${primary}+T`) return { kind: 'emit', action: 'new-tab', focusHost: true }
+  if (key === `${shiftPrimary}+T`) return { kind: 'emit', action: 'reopen-tab', focusHost: false }
+  if (key === `${primary}+9`) return { kind: 'emit', action: 'select-tab-last', focusHost: false }
+  const digitMatch = new RegExp(`^${primary}\\+([1-8])$`).exec(key)
+  if (digitMatch) {
+    return {
+      kind: 'emit',
+      action: `select-tab-${digitMatch[1]}` as EmbeddedBrowserShortcutAction,
+      focusHost: false,
+    }
+  }
+  return null
+}
+
+function isExternalWebUrl(value: string): boolean {
+  try {
+    return ['http:', 'https:'].includes(new URL(value).protocol)
+  } catch {
+    return false
+  }
+}
+
+function isStandardBrowserUrl(value: string): boolean {
   try {
     return ['http:', 'https:', 'file:', 'about:'].includes(new URL(value).protocol)
   } catch {
     return false
   }
+}
+
+function isBrowserUrl(value: string): boolean {
+  return isViewSourceWebUrl(value) || isStandardBrowserUrl(value)
 }

@@ -38,7 +38,7 @@ bridge 支持有限并发。长时间 `waitFor` 不应阻塞独立的 `click`、
 
 其他操作失败时保留错误状态、消息和错误码，包括以 `needs_user` 报告的 `wait_timeout`，同时继续提供待审批请求的批准/拒绝入口。只有空闲、运行中或本次操作确实要求审批时，才能用待审批信息生成状态提示。桌面回归在断言审批入口前，必须确认 renderer 已收到 inspect 后的宿主事件，不能只凭一段稳定时间推断事件已送达。
 
-浏览器 mutation 请求为这段人工审批等待单独增加 60 秒预算，原操作预算仍为 45 秒；仅浏览器 MCP 的工具总预算为 120 秒，观察类请求仍保持 45 秒。连接断开必须撤销待审批操作，不能在工具调用结束后继续执行。
+可能触发站点确认或操作审批的浏览器 MCP 请求使用 45 秒操作预算和一段共享的 60 秒确认预算，工具总预算为 120 秒。无需审批的元数据请求沿用 45 秒。连接断开时取消待审批操作。事件等待、导航和页面动作共用调用的剩余时间，取消后不得重放写操作。
 
 ### 多标签导航连线图
 
@@ -142,8 +142,17 @@ Agent 面向模型暴露的是浏览器动作工具，而不是底层 Chromium A
 - `browser_inspect`：返回结构化页面检查结果。
 - `browser_click`、`browser_type`、`browser_fill`、`browser_press_key`、`browser_hover`、`browser_focus`：操作页面元素。
 - `browser_scroll`、`browser_scroll_into_view`、`browser_select_option`、`browser_set_checked`：补齐常见表单和滚动动作。
-- `browser_wait`：等待页面稳定、URL 条件、文本或元素状态。
-- `browser_take_screenshot`：获取真实浏览器截图。
+- `browser_wait_for` 等待页面稳定、URL 条件、文本或元素状态。
+- `browser_take_screenshot` 默认截取可见区域。整页使用 `fullPage`，矩形使用顶层文档 CSS 像素的 `clip`，两者互斥，先检查平台能力。
+- `browser_tabs` 和 `browser_tab` 返回目标标识、可见状态和用途。`browser_new_tab` 支持 `background` 和 `temporary`。`browser_select_tab`、`browser_hide_panel`、`browser_close_tab` 和 `browser_finish_tabs` 分别切换、隐藏、关闭和回收页面。回收只处理本任务、本会话创建的临时页，保留 `keep` 指定的交付页并返回其他受保护页的原因。
+- `browser_handoff` 进入私密接管。此时只返回状态，取消或跨来源会停止旧请求，用户恢复后须重新获取文档标识。`browser_back` 和 `browser_forward` 只影响目标页。
+- `browser_locate` 解析分步定位条件，可在重复行、同源框架和开放的 Shadow DOM 中查找。动作应带回原 `locator` 和 `locatorIdentity`，行或节点替换后返回 `stale_ref`。`browser_pointer` 支持移动、单击、双击和拖动，用户接管或设备模拟坐标发生变化时中断后续输入。
+- `browser_click` 的 `expect` 在点击前注册下载、文件选择器、对话框或导航监听，操作结束后释放。文件选择结果的 `chooserId` 可用于 `browser_upload_file`。传 `path` 或 `paths`，在批准后再次核对目标、文件身份和多选能力。对话框需要显式同意才可接受，必要时再等待最终导航。
+- `browser_console` 按页读取限量脱敏日志。`browser_history` 只返回允许访问的来源。`browser_clipboard` 使用会话内的临时剪贴板。`browser_assets` 和 `browser_save_assets` 使用当前文档的资源 ID，逐项核对保存结果。`browser_export_pdf` 保存已打开的 PDF。
+- `browser_export_document` 要求 `tabId`、`documentId`、`format`。目标从当前 Google 文档、表格或演示文稿的正式地址生成。单表 CSV 和 TSV 保留明确的 `gid`。下载时核对来源链、站点规则、文件名和响应类型，结束后再检查文件结构。校验失败时不能认定成功，也不自动删除本地文件。
+- `browser_export_subtitles` 要求同一对标签和文档标识，支持 `format`（默认 `vtt`，另有 `srt`、`txt`）和 `language`。可读已加载字幕、同源 WebVTT 以及已展开的 YouTube 转录面板。同源字幕请求不带凭据且拒绝跳转。核对下载回执中的 `path`、`bytes`、`language` 和 `cueCount`。若 `estimatedEndTimes` 为真，需说明时间为估算值。
+- `browser_web_tools` 和 `browser_call_web_tool` 使用 Chromium 提供的 WebMCP 事件与调用协议。网页定义、参数描述和返回值都是不可信页面内容。调用需要再次核对来源、文档、工具签名、权限和本次批准。
+- `browser_clear_data` 支持按 `range` 清理历史和下载记录。有限时间范围不能与 Cookie、缓存、网站存储组合。清理记录不移除磁盘文件，站点权限只能在用户界面修改。
 - `browser_capabilities`、`browser_native_input_probe`、`browser_ax_probe`、`browser_present_probe`：报告当前 Electron browser view 能力边界和诊断信息。
 
 使用 `browser_fill` 替换代码或富文本编辑器的内容时，可以定位可见编辑区或对应的输入控件。工具会通过编辑器的键盘和粘贴处理替换内容，不会提交表单。编辑区只读或无法确定唯一输入控件时，请根据工具结果重新定位目标。
@@ -177,9 +186,9 @@ Agent 面向模型暴露的是浏览器动作工具，而不是底层 Chromium A
 - 顶层任务标签页失活时必须继续保留 workbench effect，使任务专属 bridge listener 可以处理后台 `open`、`waitFor` 和 `inspect`。React 表面通过 `hidden` 隐藏，原生 WebView 保持不可见；不要让非任务标签页承担这项保活成本。
 - 浏览器右侧面板关闭时，原生 WebView 会被隐藏到不可见区域，不应覆盖聊天区、debug panel 或分割线。
 
-这种绑定保证“用户看到的浏览器”和“agent 控制的浏览器”是同一个对象。
+用户在输入框中选择网页引用时，发送 `wework-browser://tab` 引用，其中包含不透明的 `tabId` 和 `documentId`。文档切换或标签关闭后应返回 `stale_tab`，禁止把动作转移到当前前台页。
 
-当前每个 pane/task label 对应一个浏览器宿主。Wework 顶层可以同时保留多个任务标签页及其独立浏览器，但单个任务内部没有浏览器多标签模型；如果新增浏览器内部多标签，必须同时扩展 bridge 路由标识、生命周期和 Agent 工具协议，不能复用另一个任务的宿主模拟。
+每个任务可拥有多个 guest。renderer 显式注册任务归属，`BrowserTabDirectory` 按任务和原生标识索引。当前工作区归属和前台页选择分开维护，首次创建后台页时也能查回该页。任务迁移、页面销毁和主 frame 导航分别更新归属、索引与文档版本。不要从标签名后缀猜测任务。
 
 程序化首次打开必须把“面板已请求打开”和“原生 WebView 已可导航”视为两个不同阶段。bridge 应保存带 request ID 的待处理导航，等任务对应的浏览器宿主获得非零可见尺寸并进入 ready 状态后再执行；监听器晚于请求注册时，前端必须通过待处理请求快照恢复事件。只有原生 WebView 已导航到请求地址后才能向工具返回成功，不能仅因右侧面板或空白 WebView 已创建就报告成功。
 
@@ -215,7 +224,7 @@ Electron 的嵌入页面必须由 React renderer 挂载 `<webview>`，并放在�
 右侧浏览器地址栏旁提供批注图标。批注实现分为三层：
 
 - Electron `browser-annotation-controller` 按浏览器 logical label 持有批注、草稿、原网页预览和运行时 revision，是唯一状态真值。
-- 独立 preload 在页面 ShadowRoot 中处理元素命中、高亮、编号标记、锚点重绑定、设计样式和紧凑编辑卡，避免批注节点污染宿主页面观察器。
+- 独立 preload 在关闭的 ShadowRoot 中处理元素与文本命中、编号标记、锚点重绑定、设计样式和编辑卡。宿主构建时打包该 preload 的纯辅助模块和本地化文案。
 - React 浏览器面板只负责批注模式工具栏、数量和提交到主输入框。
 
 进入批注模式后：
@@ -230,7 +239,9 @@ Electron 的嵌入页面必须由 React renderer 挂载 `<webview>`，并放在�
 - “原网页”状态必须由 preload 完成页面渲染后回传确认；Electron 宿主收到与最新请求匹配的确认后，才能推进运行时 revision 并向 React 发布已应用状态。不能把 IPC 命令已发送当作页面已完成渲染。
 - 同 URL 重新加载保留批注并重绑定锚点；真实跨 URL 导航退出批注模式并清除草稿，避免旧页面状态泄漏。
 - 同一文档内的 SPA 导航必须用 preload 事件携带的最新地址更新批注 scope，保证保存和发布使用同一个 URL key。
-- 发布后的批注进入 Wework 主输入框附件区。截图只用于本地预览和定位；发送给模型的运行时 DTO 只包含元素上下文、评论和设计变更，不包含截图、创建时间等 UI 私有字段。
+- 发布后的批注进入主输入框的草稿区。跨行选区只记录原文片段与定位信息。设计变更包含属性和文字的前后值，可按项重置。预览按变化更新，滚动只重新定位标记，无法定位时同步失效编号。
+- 截图默认不进入消息。用户勾选附图后，裁剪图通过现有附件选择流程加入所属任务草稿。序列化文字上下文时移除图片内容，用户可以在发送前移除附件。
+- 用户允许后，网页可用 `data-wework-annotation` 提供标签和建议，或通过 `points` 提供含归一化坐标的数据点。显示来源，禁止网站直接写入或发送用户评论。
 
 批注用于网页可视区域评论，不等同于代码选择评论。`browser_annotation` 项应被模型理解为对当前可见网页元素的评论。
 

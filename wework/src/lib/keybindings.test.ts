@@ -140,7 +140,7 @@ test('browser find releases shortcuts on internal pages and discards late replie
     value => value === internal
   )
   vi.spyOn(browser, 'canUseEmbeddedBrowser').mockReturnValue(true)
-  vi.spyOn(browser, 'setEmbeddedBrowserViewportObserver').mockResolvedValue()
+  vi.spyOn(browser, 'setEmbeddedBrowserViewportObservers').mockResolvedValue()
   vi.spyOn(browser, 'setEmbeddedBrowserBounds').mockResolvedValue()
   vi.spyOn(browser, 'navigateEmbeddedBrowser').mockImplementation(async next => {
     url = next
