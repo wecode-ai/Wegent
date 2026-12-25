@@ -1210,16 +1210,35 @@ async fn idle_restart_preserves_pending_reads_until_the_native_response() {
             .expect("optional read exceeded its own deadline")
             .unwrap_err();
         assert!(error.contains("timed out"));
-        assert!(pending.lock().await.is_empty());
     };
     let state = client.state.lock().await;
     let handle = state.process.as_ref().unwrap().handle();
+    // Preparation can expire before a pending request is registered.
     assert_timeout().await;
     drop(state);
     let writer = handle.stdin.lock().await;
     assert_timeout().await;
+    assert!(pending.lock().await.is_empty());
+    // A shorter admission deadline can cancel a queued mutation before dispatch.
+    let mut resume =
+        Box::pin(client.request_existing("thread/resume", json!({"threadId": "thread-1"})));
+    assert!(futures_util::poll!(&mut resume).is_pending());
+    assert_eq!(pending.lock().await.len(), 1);
+    drop(resume);
+    assert!(pending.lock().await.is_empty());
+    // A stalled frame must also release callers with the normal RPC budget.
+    tokio::time::pause();
+    let queued = client.request_existing("thread/goal/get", json!({"threadId": "thread-1"}));
+    let error = timeout(Duration::from_secs(codex_rpc_timeout_seconds() + 1), queued)
+        .await
+        .expect("queued request did not expire")
+        .unwrap_err();
+    tokio::time::resume();
+    assert!(error.contains("stdin writer"));
+    assert!(pending.lock().await.is_empty());
     drop(writer);
     assert_timeout().await;
+    assert!(pending.lock().await.is_empty());
     assert_eq!(client.restart_if_idle().await, Ok(()));
     assert!(client.state.lock().await.process.is_none());
 }

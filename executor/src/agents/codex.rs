@@ -2278,6 +2278,20 @@ struct CodexAppServerHandle {
 }
 
 impl CodexAppServerHandle {
+    // Never interrupt a partial frame or terminate a shared process on behalf of
+    // one caller. A stalled writer must still let queued requests time out.
+    async fn lock_stdin(&self) -> Result<tokio::sync::OwnedMutexGuard<ChildStdin>, String> {
+        if let Ok(writer) = Arc::clone(&self.stdin).try_lock_owned() {
+            return Ok(writer);
+        }
+        timeout(
+            Duration::from_secs(codex_rpc_timeout_seconds()),
+            Arc::clone(&self.stdin).lock_owned(),
+        )
+        .await
+        .map_err(|_| self.transport_error("timed out waiting for the Codex stdin writer".into()))
+    }
+
     fn pending_request(&self, request_id: u64) -> PendingCodexRequest {
         PendingCodexRequest {
             request_id: Some(request_id),
@@ -2296,7 +2310,7 @@ impl CodexAppServerHandle {
         let queued = self.pending_request(request_id);
         let line =
             Self::encode_message(json!({"method": method, "id": request_id, "params": params}))?;
-        let mut writer = Arc::clone(&self.stdin).lock_owned().await;
+        let mut writer = self.lock_stdin().await?;
         tokio::spawn(async move {
             queued.handle.write_line(&mut writer, &line).await?;
             queued.dispatched();
@@ -2318,8 +2332,14 @@ impl CodexAppServerHandle {
                 .dispatch_owned_request(request_id, method, params)
                 .await;
         }
-        let message = json!({"method": method, "id": request_id, "params": params});
-        let result = self.write_admitted_message(message, admission).await;
+        let queued = self.pending_request(request_id);
+        let line =
+            Self::encode_message(json!({"method": method, "id": request_id, "params": params}))?;
+        let mut writer = self.admitted_stdin(admission).await?;
+        // Once admitted, a mutation can still complete after its caller leaves.
+        queued.dispatched();
+        let result = self.write_line(&mut writer, &line).await;
+        drop(writer);
         if result.is_err() {
             self.remove_pending(request_id).await;
         }
@@ -2327,25 +2347,24 @@ impl CodexAppServerHandle {
     }
 
     async fn write_message(&self, message: Value) -> Result<(), String> {
-        self.write_admitted_message(message, None).await
+        let line = Self::encode_message(message)?;
+        self.write_line(&mut *self.lock_stdin().await?, &line).await
     }
 
-    async fn write_admitted_message(
+    async fn admitted_stdin(
         &self,
-        message: Value,
         admission: Option<&CodexScopedInputAdmission>,
-    ) -> Result<(), String> {
-        let line = Self::encode_message(message)?;
+    ) -> Result<tokio::sync::OwnedMutexGuard<ChildStdin>, String> {
         let Some(admission) = admission else {
-            return self.write_line(&mut *self.stdin.lock().await, &line).await;
+            return self.lock_stdin().await;
         };
         for _ in 0..SCOPED_ADMISSION_ATTEMPTS {
             admission.prepare().await?;
-            let mut writer = self.stdin.lock().await;
+            let writer = self.lock_stdin().await?;
             // This is the dispatch admission point. A changed index or busy
             // lifecycle gate must be resolved without holding the native writer.
             if (admission.try_admit)()? {
-                return self.write_line(&mut writer, &line).await;
+                return Ok(writer);
             }
         }
         Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned())
@@ -2481,7 +2500,7 @@ impl CodexAppServerHandle {
         request_id: &Value,
         result: impl FnOnce() -> Value,
     ) -> Result<bool, String> {
-        let mut stdin = self.stdin.lock().await;
+        let mut stdin = self.lock_stdin().await?;
         if !self.take_server_interaction(request_id) {
             return Ok(false);
         }
