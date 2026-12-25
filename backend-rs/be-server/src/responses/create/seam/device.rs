@@ -37,8 +37,7 @@ pub(super) async fn resolve_device_route_id(
         return Ok(Some(device_id.to_string()));
     }
     let registration = if request.is_subscription {
-        crate::device_identity::resolve_session_device(&state.mysql, owner_user_id, device_id)
-            .await
+        crate::device_identity::resolve_session_device(&state.mysql, owner_user_id, device_id).await
     } else {
         crate::device_identity::resolve_owned_device_alias(&state.mysql, owner_user_id, device_id)
             .await
@@ -114,7 +113,7 @@ pub(super) async fn dispatch_device_turn(
         "task:execute",
         &payload,
         "/local-executor",
-        &format!("device:{}:{device_route}", owner_user_id),
+        &format!("device:{owner_user_id}:{device_route}"),
         &host,
     );
     use brz_redis::Redis as _;
@@ -251,7 +250,8 @@ pub(crate) async fn dispatch_responses_device(
     retry_index_write: bool,
 ) -> Result<(), FastApiError> {
     recover_before_dispatch(state, request, Some(device_route)).await?;
-    let dispatched = dispatch_device_turn(state, request, None, device_route, request.user_id).await;
+    let dispatched =
+        dispatch_device_turn(state, request, None, device_route, request.user_id).await;
     if let Err(error) = &dispatched {
         settle_responses_device_failure(
             state,
@@ -333,9 +333,10 @@ fn device_binding_overwrites_stale_executor_and_preserves_public_user_order() {
         "executor_name": "old",
         "executor_namespace": ""
     });
-    apply_device_binding(&mut payload, 7, "app-record-42");
+    apply_device_binding(&mut payload, 11, "app-record-42");
     assert_eq!(payload["executor_name"], "device-app-record-42");
-    assert_eq!(payload["executor_namespace"], "user-7");
+    assert_eq!(payload["executor_namespace"], "user-11");
+    assert_eq!(payload["user"]["id"], 7);
     assert_eq!(payload["git_auth_transport"], "device_local");
     assert_eq!(
         payload["user"]
