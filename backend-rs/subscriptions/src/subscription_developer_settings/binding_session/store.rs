@@ -36,9 +36,8 @@ if redis.call('get', KEYS[4]) ~= ARGV[3] then return 0 end
 local function snapshot(key)
   return {redis.call('get', key) or '', redis.call('pttl', key)}
 end
-local now = redis.call('time')
 local saved = cjson.encode({
-  snapshot(KEYS[1]), snapshot(KEYS[2]), now[1] * 1000 + math.floor(now[2] / 1000), ARGV[3]
+  snapshot(KEYS[1]), snapshot(KEYS[2]), tonumber(ARGV[2]) * 1000, ARGV[3]
 })
 -- One undo record per user also covers a lost START response.
 redis.call('setex', KEYS[3], ARGV[2], saved)
@@ -55,8 +54,8 @@ if ARGV[2] ~= '' and redis.call('get', KEYS[1]) == KEYS[2]
   local encoded = redis.call('get', KEYS[3])
   if encoded then
     local saved = cjson.decode(encoded)
-    local now = redis.call('time')
-    local elapsed = math.max(0, now[1] * 1000 + math.floor(now[2] / 1000) - saved[3])
+    -- The undo key's TTL tracks elapsed time without invoking TIME in a write script.
+    local elapsed = math.max(0, saved[3] - redis.call('pttl', KEYS[3]))
     local function restore(key, entry)
       local ttl = entry[2]
       if ttl == -1 then
