@@ -63,7 +63,8 @@ pub(crate) async fn require_parent(
         .fetch_optional(
             format!(
                 "SELECT id, cloud_project_id AS project, NULLIF(parent_id,'') AS ancestor,
-                 JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.security_level')) AS security
+                 CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.security_level'))
+                   AS CHAR CHARACTER SET utf8mb4) AS security
                  FROM loop_items WHERE id=? AND resource_type='task' AND {LIVE}
                  AND cloud_project_id<>'' FOR SHARE NOWAIT"
             ),
