@@ -1,8 +1,13 @@
-import type { CollaborationPlatformLocation, SharedWorkspaceApi } from '@wegent/collaboration'
-import type { PersonalIssuesApi } from '@/api/personalIssues'
+import type {
+  CollaborationIssue,
+  CollaborationPlatformLocation,
+  SharedWorkspaceApi,
+} from '@wegent/collaboration'
+import type { IndependentIssueInput, PersonalIssuesApi } from '@/api/personalIssues'
 import type { ProjectSpaceDetailServices } from '@/features/workbench/workbenchServices'
 import { trackBusinessEvent } from '@/telemetry/businessEvents'
 import type { AnalyticsEventMap } from '@/telemetry/events'
+import { isPeerAccount } from './peerIssueActivity'
 
 type Action = AnalyticsEventMap['collaboration_action']['action']
 type Store = 'local' | 'cloud'
@@ -64,22 +69,67 @@ export function createCollaborationVisit() {
   }
 }
 
+type Step = AnalyticsEventMap['collaboration_funnel']['step']
+type Handoff<T> = boolean | ((result: T) => boolean)
+
+// The draft keeps direct users (excluding its owner) separate from agent/group grants.
+function invitesOther(actor: number | undefined, input: IndependentIssueInput) {
+  return isPeerAccount(actor, input.assignee_id) || isPeerAccount(actor, input.participants[0])
+}
+
+function assignment(
+  actor: number | undefined,
+  target?: number | null
+): Handoff<CollaborationIssue> {
+  return isPeerAccount(actor, target) && (issue => issue.assignee_user_id === target)
+}
+
+function reportStatus(actor: number | undefined, status: string, issue: CollaborationIssue) {
+  const last = issue?.status_history?.at(-1)
+  if (
+    !issue ||
+    !isPeerAccount(actor, issue.created_by_user_id) ||
+    issue.status !== status ||
+    !last ||
+    last.automation ||
+    last.by_user_id !== actor ||
+    last.trigger !== 'user_update' ||
+    last.to_status !== status ||
+    last.from_status === status
+  )
+    return
+  trackBusinessEvent('collaboration_funnel', {
+    source: 'cloud',
+    step: status === 'completed' ? 'peer_completed' : 'peer_status_succeeded',
+  })
+}
+
 // Observe only UI writes. Keep the original promise and never serialize request data.
 function observe(source: Store) {
   return function action<Args extends unknown[], Result>(
     name: Action,
-    run: (...args: Args) => Promise<Result>
+    run: (...args: Args) => Promise<Result>,
+    handoff?: Handoff<Result>,
+    onSuccess?: (result: Result) => void
   ) {
     return (...args: Args) => {
-      const report = (stage: AnalyticsEventMap['collaboration_action']['stage']) =>
-        queueMicrotask(() =>
+      const report = (stage: AnalyticsEventMap['collaboration_action']['stage'], value?: Result) =>
+        queueMicrotask(() => {
           trackBusinessEvent('collaboration_action', { action: name, source, stage })
-        )
+          if (source !== 'cloud') return
+          if (handoff) {
+            const unconfirmed =
+              stage === 'succeeded' && (value == null || (handoff !== true && !handoff(value)))
+            const step: Step = unconfirmed ? 'handoff_unconfirmed' : `handoff_${stage}`
+            trackBusinessEvent('collaboration_funnel', { step, source })
+          }
+          if (stage === 'succeeded' && value != null) onSuccess?.(value)
+        })
       report('requested')
       try {
         const result = run(...args)
         void result.then(
-          () => report('succeeded'),
+          value => report('succeeded', value),
           () => report('failed')
         )
         return result
@@ -91,7 +141,7 @@ function observe(source: Store) {
   }
 }
 
-export function observeTaskSharing(api: PersonalIssuesApi): PersonalIssuesApi {
+export function observeTaskSharing(api: PersonalIssuesApi, actor?: number): PersonalIssuesApi {
   const observeAction = observe('cloud')
   return {
     ...api,
@@ -103,19 +153,46 @@ export function observeTaskSharing(api: PersonalIssuesApi): PersonalIssuesApi {
         : issue.participants.length || issue.resource_participants?.length
           ? 'task_share_invited'
           : 'task_share_private'
-      return observeAction(action, api.createShared)(...args)
+      return observeAction(action, api.createShared, invitesOther(actor, issue))(...args)
     },
   }
 }
 
-export function observePersonalIssues(api: PersonalIssuesApi): PersonalIssuesApi {
+export function observePersonalIssues(api: PersonalIssuesApi, actor?: number): PersonalIssuesApi {
   const observeAction = observe('cloud')
   return {
     ...api,
-    create: observeAction('issue_create', api.create),
-    createInProject: observeAction('issue_create', api.createInProject),
-    createShared: observeAction('issue_share', api.createShared),
-    addCollaborator: observeAction('collaborator_add', api.addCollaborator),
+    create(input) {
+      return observeAction('issue_create', api.create, invitesOther(actor, input))(input)
+    },
+    createInProject(...args) {
+      return observeAction(
+        'issue_create',
+        api.createInProject,
+        invitesOther(actor, args[0])
+      )(...args)
+    },
+    createShared(...args) {
+      return observeAction('issue_share', api.createShared, invitesOther(actor, args[2]))(...args)
+    },
+    addCollaborator(id, userId) {
+      return observeAction(
+        'collaborator_add',
+        api.addCollaborator,
+        isPeerAccount(actor, userId) && (result => result.user_id === userId)
+      )(id, userId)
+    },
+    updateDetail(id, fields) {
+      const target = fields.assignee_user_id
+      const status = fields.status
+      if (!target && !status) return api.updateDetail(id, fields)
+      return observeAction(
+        target ? 'assign_human' : 'issue_update',
+        api.updateDetail,
+        isPeerAccount(actor, target) && (result => result.assignee_id === target),
+        status ? result => reportStatus(actor, status, result.detail) : undefined
+      )(id, fields)
+    },
     comment: observeAction('issue_comment', api.comment),
   }
 }
@@ -144,7 +221,11 @@ export function observeProjectChat(
   }
 }
 
-export function observeWorkspace(api: SharedWorkspaceApi, source: Store): SharedWorkspaceApi {
+export function observeWorkspace(
+  api: SharedWorkspaceApi,
+  source: Store,
+  actor?: number
+): SharedWorkspaceApi {
   const observeAction = observe(source)
   const { projects, workspaces, issues, assignments, members, collaborators, comments } = api
   return {
@@ -171,7 +252,26 @@ export function observeWorkspace(api: SharedWorkspaceApi, source: Store): Shared
     },
     issues: issues && {
       ...issues,
-      create: observeAction('issue_create', issues.create),
+      create(...args) {
+        const input = args[1]
+        const handoff =
+          !input.personalTask && !input.assignmentPending && assignment(actor, input.assigneeUserId)
+        return observeAction('issue_create', issues.create, handoff)(...args)
+      },
+      assign(...args) {
+        const input = args[2]
+        const human = input.assigneeType === 'user'
+        const action = human
+          ? 'assign_human'
+          : input.assigneeType === 'group'
+            ? 'assign_group'
+            : 'assign_agent'
+        return observeAction(
+          action,
+          issues.assign,
+          human && assignment(actor, Number(input.assigneeId))
+        )(...args)
+      },
       update(...args) {
         const input = args[1]
         const action = input.assigneeUserId
@@ -181,7 +281,13 @@ export function observeWorkspace(api: SharedWorkspaceApi, source: Store): Shared
             : input.assigneeAgentId
               ? 'assign_agent'
               : 'issue_update'
-        return observeAction(action, issues.update)(...args)
+        const status = input.status
+        return observeAction(
+          action,
+          issues.update,
+          !input.redeliver && assignment(actor, input.assigneeUserId),
+          status ? issue => reportStatus(actor, status, issue) : undefined
+        )(...args)
       },
     },
     assignments: assignments && {
@@ -189,14 +295,23 @@ export function observeWorkspace(api: SharedWorkspaceApi, source: Store): Shared
       create(id, input) {
         return observeAction(
           input.targetType === 'human' ? 'assign_human' : 'assign_agent',
-          assignments.create
+          assignments.create,
+          input.targetType === 'human' &&
+            isPeerAccount(actor, Number(input.targetId)) &&
+            (result => result.issue?.assignee_user_id === Number(input.targetId))
         )(id, input)
       },
     },
     members: members && { ...members, add: observeAction('member_add', members.add) },
     collaborators: collaborators && {
       ...collaborators,
-      add: observeAction('collaborator_add', collaborators.add),
+      add(id, userId) {
+        return observeAction(
+          'collaborator_add',
+          collaborators.add,
+          isPeerAccount(actor, userId) && (result => result.userId === userId)
+        )(id, userId)
+      },
     },
     comments: comments && { ...comments, create: observeAction('issue_comment', comments.create) },
   }

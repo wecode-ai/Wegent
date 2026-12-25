@@ -18,6 +18,7 @@ import type {
   ProjectCreateCollaborationGroupGenerationEvent,
   ProjectCreateGenerationModelCatalog,
   ProjectCreateGenerationProgressPhase,
+  ProjectCreateResourceSetup,
 } from "../project-create/types";
 
 export type InitialIssueAssignee =
@@ -65,6 +66,7 @@ export interface CollaborationPlatformLocation {
 
 export interface CollaborationPlatformHostAdapter {
   onInvitedIssueViewed?(): void;
+  onProjectCreationStep?: ProjectCreateResourceSetup["onCreationStep"];
   sidebarHeaderActions?: ReactNode;
   mainRef?: React.Ref<HTMLElement>;
   renderProjectWorkbench?(project: CollaborationProject, native: ReactNode): ReactNode;

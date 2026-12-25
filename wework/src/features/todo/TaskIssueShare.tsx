@@ -144,9 +144,10 @@ export function TaskIssueShare({
   const linksTrigger = useRef<HTMLButtonElement>(null)
   const personal = apis?.personal
   const sharing = Boolean(draft)
+  const actor = cloud.user?.id
   const shareApi = useMemo(
-    () => (sharing && personal ? observeTaskSharing(personal) : null),
-    [sharing, personal]
+    () => (sharing && personal ? observeTaskSharing(personal, actor) : null),
+    [sharing, personal, actor]
   )
   const loadLinks = useCallback(
     () =>

@@ -6,7 +6,7 @@ import {
 import type { WorkingMethodsReview } from './workingMethodsReview'
 import { leaveWorkbench } from '@wegent/collaboration/project-workbench'
 import type { InitialIssueAssignee } from '@wegent/collaboration/platform'
-import { reportInvitedIssueViewed } from '@/telemetry/businessEvents'
+import { reportInvitedIssueViewed, trackBusinessEvent } from '@/telemetry/businessEvents'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -194,9 +194,10 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
     : null
   const [appliedFocus, setAppliedFocus] = useState<{ scope: string; key: string | null }>()
   const personal = useCloudIssueApis(cloudConnection)?.personal
+  const cloudUserId = cloudConnection.user?.id
   const personalIssuesApi = useMemo(
-    () => (personal ? observePersonalIssues(personal) : null),
-    [personal]
+    () => (personal ? observePersonalIssues(personal, cloudUserId) : null),
+    [personal, cloudUserId]
   )
   const templateScope = `${templateBackend}:${cloudConnection.user?.id ? 'account' : 'local'}:${templateOwnerId}`
   if (
@@ -288,7 +289,10 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
     [templateScope]
   )
   const cloudApi = props.services.sharedWorkspaceApi
-  const api = useMemo(() => cloudApi && observeWorkspace(cloudApi, 'cloud'), [cloudApi])
+  const api = useMemo(
+    () => cloudApi && observeWorkspace(cloudApi, 'cloud', cloudUserId),
+    [cloudApi, cloudUserId]
+  )
   const details = props.services.projectSpaceDetailServices
   const observedDetails = useMemo(
     () => ({
@@ -679,6 +683,8 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
             mainRef: setMainPanel,
             settingsPages: DesktopProjectSettingsPages,
             onInvitedIssueViewed: reportInvitedIssueViewed,
+            onProjectCreationStep: (source, step) =>
+              queueMicrotask(() => trackBusinessEvent('collaboration_funnel', { source, step })),
             convertLocalProjectToCloud: project => {
               migration.select(project)
               if (!cloudConnection.isConnected) setCloudLoginIntent('general')
