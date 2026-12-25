@@ -68,9 +68,8 @@ fn callback(spec: &Value, uri: &str) -> Result<Url> {
     Ok(url)
 }
 
-#[brz_http_server::get("/api/external/oauth/delegated/authorize",access=public,api_log=false)]
-async fn authorize(
-    #[inject(state)] app: &AppState,
+#[derive(Deserialize)]
+struct AuthorizationQuery {
     client_id: String,
     redirect_uri: String,
     response_type: String,
@@ -78,7 +77,22 @@ async fn authorize(
     state: String,
     code_challenge: String,
     code_challenge_method: String,
+}
+
+#[brz_http_server::get("/api/external/oauth/delegated/authorize",access=public,api_log=false)]
+async fn authorize(
+    #[inject(state)] app: &AppState,
+    query: brz_http_server::Query<AuthorizationQuery>,
 ) -> Result<brz_http_server::Redirect> {
+    let AuthorizationQuery {
+        client_id,
+        redirect_uri,
+        response_type,
+        scope,
+        state,
+        code_challenge,
+        code_challenge_method,
+    } = query.0;
     if response_type != "code"
         || state.is_empty()
         || state.len() > 1024
