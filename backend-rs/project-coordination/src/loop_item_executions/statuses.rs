@@ -207,34 +207,6 @@ async fn human_progress<M: Mysql>(
     Ok(rows.into_iter().collect())
 }
 
-/// Check a locked assignment batch without loading member output or delivery content.
-pub async fn manager_round_finished<M: Mysql>(
-    mysql: &M,
-    project: &str,
-    issue: &str,
-    batch: &Value,
-) -> MysqlResult<bool> {
-    let Some(entries) = batch["dispatch_assignments"]
-        .as_array()
-        .filter(|v| !v.is_empty())
-    else {
-        return Ok(false);
-    };
-    let agents = agent_progress(mysql, project, issue, entries, false).await?;
-    let humans = human_progress(mysql, project, issue, entries).await?;
-    Ok(entries.iter().all(|entry| {
-        if let Some(id) = entry["execution_id"].as_i64() {
-            agents.get(&id).is_some_and(|(_, status, _)| {
-                matches!(status.as_str(), "completed" | "failed" | "cancelled")
-            })
-        } else if let Some(id) = entry["human_assignment_id"].as_str() {
-            humans.get(id).is_some_and(Option::is_some)
-        } else {
-            false
-        }
-    }))
-}
-
 async fn batch_progress<M: Mysql>(
     mysql: &M,
     project: &str,
@@ -250,6 +222,17 @@ async fn batch_progress<M: Mysql>(
         return Ok((true, Vec::new()));
     };
     assignment_outcomes(mysql, project, issue, &metadata, include_evidence).await
+}
+
+/// Check the already loaded batch without retrieving member results.
+pub async fn manager_round_finished<M: Mysql>(
+    mysql: &M,
+    project: &str,
+    issue: &str,
+    metadata: &Value,
+) -> MysqlResult<bool> {
+    let (waiting, _) = assignment_outcomes(mysql, project, issue, metadata, false).await?;
+    Ok(!waiting)
 }
 
 async fn assignment_outcomes<M: Mysql>(
