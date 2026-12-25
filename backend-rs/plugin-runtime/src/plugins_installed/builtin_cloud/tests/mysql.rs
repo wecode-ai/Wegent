@@ -865,9 +865,18 @@ async fn periodic_round_trip(state: &PluginState, observed: &std::sync::Mutex<Ve
         auth::SyncDeviceUser, plugin_sync_protocol::periodic::Report,
         sync_device::reconcile_device_plugins,
     };
+    use brz_redis::Redis;
+    state.mysql.execute("CREATE TABLE api_keys (id BIGINT PRIMARY KEY,user_id BIGINT,key_hash VARCHAR(64),key_prefix VARCHAR(10),name VARCHAR(255),key_type VARCHAR(32),description TEXT,expires_at DATETIME,last_used_at DATETIME,is_active BOOLEAN,created_at DATETIME,updated_at DATETIME)",()).await.unwrap();
+    state.mysql.execute("INSERT INTO api_keys (id,user_id,key_hash,key_type,is_active) VALUES (42,7,SHA2('wg-fixture',256),'personal',true),(43,7,SHA2('wg-other',256),'personal',true)",()).await.unwrap();
+    state.mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.runtimeInstanceId','pinned') WHERE id=9001 AND user_id=7 AND kind='Device' AND namespace='default'",()).await.unwrap();
+    state.redis.as_ref().unwrap().set("device:online:7:runtime-route",json!({
+        "socket_id":"builtin-registration-socket","runtime_instance_id":"pinned","personal_key_id":42,
+        "runtime_features":{"pluginSync":{"protocolVersion":2}}
+    }).to_string()).await.unwrap();
     let actor = SyncDeviceUser {
         user_name: "list-fixture".into(),
         api_key: None,
+        legacy_candidate: false,
     };
     let run = async |report: Option<&Report>| {
         reconcile_device_plugins(state, &actor, Ok("runtime-route"), None, report)
@@ -906,6 +915,28 @@ async fn periodic_round_trip(state: &PluginState, observed: &std::sync::Mutex<Ve
         state.mysql.fetch_one::<_,_,String>("SELECT CAST(json AS CHAR CHARACTER SET utf8mb4) FROM kinds WHERE user_id=7 AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account'",()).await.unwrap()
     };
     let before = metadata().await;
+    let keyed = async |key: &str, bare: bool| {
+        let request_id = "1234abcd";
+        let legacy_candidate = crate::plugins_installed::auth::legacy_timer_request(
+            "device_id=runtime-route&reconcile=true",
+            |name| match name {
+                "accept" => Some(b"*/*"),
+                "x-request-id" => Some(request_id.as_bytes()),
+                "content-length" => Some(b"0"),
+                "content-type" if !bare => Some(b"application/json"),
+                _ => None,
+            },
+        );
+        let actor = SyncDeviceUser {
+            user_name: String::new(),
+            api_key: Some(key.into()),
+            legacy_candidate,
+        };
+        reconcile_device_plugins(state, &actor, Ok("runtime-route"), Some(request_id), None)
+            .await
+            .unwrap()
+    };
+    assert_eq!(keyed("wg-fixture", true).await["unchanged"], true);
     for report in [&legacy, &current] {
         let result = run(Some(report)).await;
         assert_eq!(
@@ -920,6 +951,16 @@ async fn periodic_round_trip(state: &PluginState, observed: &std::sync::Mutex<Ve
         "hits do not advance generation or metadata"
     );
     assert!(observed.lock().unwrap().is_empty());
+    for (key, bare) in [("wg-fixture", false), ("wg-other", true)] {
+        let result = keyed(key, bare).await;
+        assert_ne!(result["unchanged"], true);
+        assert_eq!(
+            observed.lock().unwrap().len(),
+            1,
+            "active calls and other keys still reach the socket"
+        );
+        observed.lock().unwrap().clear();
+    }
     current.healthy = Some("false".into());
     run(Some(&current)).await;
     assert_eq!(
@@ -928,5 +969,6 @@ async fn periodic_round_trip(state: &PluginState, observed: &std::sync::Mutex<Ve
         "a local anomaly forces repair"
     );
     observed.lock().unwrap().clear();
+    state.mysql.execute("UPDATE kinds SET json=JSON_REMOVE(json,'$.spec.runtimeInstanceId') WHERE id=9001 AND user_id=7 AND kind='Device' AND namespace='default'",()).await.unwrap();
     state.mysql.execute(synthetic, (true,)).await.unwrap();
 }

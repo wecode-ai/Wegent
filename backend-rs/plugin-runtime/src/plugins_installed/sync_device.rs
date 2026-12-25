@@ -86,51 +86,9 @@ struct DesiredInstalledKind {
     json: Value,
 }
 
-/// POST /api/plugins/installed/sync-device: push the account's desired plugins
-/// to one device (source `sync_installed_plugins_to_device`).
-#[brz_http_server::post("/api/plugins/installed/sync-device")]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Breeze binds each optional query parameter separately"
-)]
-async fn sync_installed_plugins_to_device(
-    #[inject(state)] state: &PluginState,
-    #[auth] actor: auth::SyncDeviceUser,
-    #[header("x-request-id")] request_id: Option<&str>,
-    device_id: Option<String>,
-    reconcile: Option<String>,
-    trigger: Option<String>,
-    applied_revision: Option<String>,
-    healthy: Option<String>,
-) -> Result<Value, FastApiError> {
-    let flag = auth::reconcile_flag(reconcile.as_deref());
-    let device_id = sync_query(device_id.as_deref(), flag);
-    match flag {
-        Ok(true) => {
-            let started = Instant::now();
-            let report = super::plugin_sync_protocol::periodic::Report::for_trigger(
-                trigger.as_deref(),
-                applied_revision,
-                healthy,
-            );
-            let result =
-                reconcile_device_plugins(state, &actor, device_id, request_id, report.as_ref())
-                    .await;
-            tracing::info!(
-                periodic = report.is_some(),
-                success = result.is_ok(),
-                http_elapsed_ms = started.elapsed().as_millis() as u64,
-                "plugin_reconcile_http"
-            );
-            result
-        }
-        Ok(false) => {
-            let user_id = request_session_user(state, &actor.user_name).await?;
-            sync_device(state, user_id, device_id?).await
-        }
-        Err(_) => Err(device_id.expect_err("invalid reconcile flag")),
-    }
-}
+#[path = "sync_device_http.rs"]
+mod http;
+pub(super) use http::source;
 
 pub(super) fn sync_query<'a>(
     device_id: Option<&'a str>,
@@ -603,7 +561,7 @@ pub(super) async fn sync_routed_payload(
         socket_id,
         Some((socket_id, call.id())),
     );
-    tracing::info!(retry = false, "plugin_sync_rpc_publish");
+    tracing::info!(source = source(), retry = false, "plugin_sync_rpc_publish");
     if let Err(error) = redis
         .publish(crate::socketio_emit::SOCKETIO_CHANNEL, message)
         .await
@@ -623,6 +581,7 @@ pub(super) async fn sync_routed_payload(
     let outcome =
         await_acknowledgement(state, user_id, &route, call, timeout, &dispatch, versioned).await;
     tracing::info!(
+        source = source(),
         ack_elapsed_ms = ack_started.elapsed().as_millis() as u64,
         received = outcome.is_ok(),
         "plugin_sync_rpc_ack"
