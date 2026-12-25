@@ -47,8 +47,6 @@ export function projectIterationSteps(space) {
             'system/product-lifecycle',
             'system/research-analysis',
             'system/content-creation',
-            'system/review-handoff',
-            'system/feedback-decision',
           ])
         )
       },

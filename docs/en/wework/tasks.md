@@ -114,8 +114,6 @@ Messages retain transcript order. An empty checkbox means excluded, a minus mean
 
 In a desktop task, select **Share as issue** above the composer. It opens the same creation view as the collaboration sidebar. Edit the title at the top. On the left, choose participants, assign the issue and optionally link a project. On the right, choose what to share and enter a **Description**. Sign in to your team's Wework service if prompted.
 
-For business review, choose **Insert review request** next to **Description**. Add the version, acceptance criteria and the decision you need. You can edit or remove the request. Inserting it sends nothing and leaves participants unchanged. Check the assignee, audience and selected excerpts before submitting.
-
 You start as the assignee. The first person you invite directly becomes the assignee. If you remove them, the next person in invitation order takes over. When no invitees remain other than groups or agents, the assignment returns to you. Choosing or clearing the assignee manually overrides this default for the rest of the draft. Removing a manually chosen assignee leaves the issue unassigned.
 
 Tasks in the same local project preselect the last project you chose for sharing, even if you canceled. Choose the independent issue option to clear that preference.

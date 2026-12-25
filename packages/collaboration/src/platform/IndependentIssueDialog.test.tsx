@@ -644,20 +644,13 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
       if (mode !== 'plain') await act(async () => find('select-source-file')?.click())
       expect(find('independent-issue-title')).toHaveProperty('value', title)
       expect(find('independent-issue-description')).toHaveProperty('value', description)
-      const review = find('task-share-insert-review-request')
       if (mode === 'share') {
-        await act(async () => review!.click())
-        expect(createShared).not.toHaveBeenCalled()
-        expect(review).toHaveProperty('disabled', true)
         loadFile.mockRejectedValueOnce(new Error('unavailable'))
         await act(async () => find('independent-issue-save')?.click())
         expect(onAttachmentReadFailure).toHaveBeenCalledTimes(1)
         expect(createShared).not.toHaveBeenCalled()
-        expect(find('independent-issue-description')).toHaveProperty(
-          'value',
-          expect.stringContaining(description + '\n\nPlease check')
-        )
-      } else if (!share) expect(review).toBeNull()
+        expect(find('independent-issue-description')).toHaveProperty('value', description)
+      }
       await act(async () => find('independent-issue-save')?.click())
       if (share) {
         expect(createShared).toHaveBeenCalledExactlyOnceWith(
@@ -674,9 +667,6 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
           'ready'
         )
         expect(createShared.mock.calls[0][2].description).toContain(description)
-        expect(createShared.mock.calls[0][2].description.includes('“Accepted”')).toBe(
-          mode === 'share'
-        )
         expect(createShared.mock.calls[0][2].description).not.toContain('only')
         expect(create).not.toHaveBeenCalled()
       } else if (mode === 'attachment') {

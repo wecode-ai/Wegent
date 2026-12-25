@@ -522,34 +522,12 @@ export function IndependentIssueEditor({
         )
       : undefined
   const blankCreation = creating && !shareDraft
-  const reviewRequest = sharing ? t('taskIssueShare.reviewRequest') : ''
-  const descriptionId = useId()
   const description = (
-    <div className={blankCreation ? 'flex min-h-0 flex-1 flex-col gap-1.5' : 'grid gap-1.5'}>
-      <div className={delegation ? 'sr-only' : 'flex items-center justify-between gap-2'}>
-        <label htmlFor={descriptionId} className="text-sm font-medium">
-          {t(delegation ? 'independentIssues.description' : 'taskIssueShare.description')}
-        </label>
-        {sharing && (
-          <ControlButton
-            type="button"
-            size="sm"
-            variant="ghost"
-            data-testid="task-share-insert-review-request"
-            disabled={busy || draft.description.endsWith(reviewRequest)}
-            onClick={() =>
-              set(
-                'description',
-                draft.description ? draft.description + '\n\n' + reviewRequest : reviewRequest
-              )
-            }
-          >
-            {t('taskIssueShare.insertReviewRequest')}
-          </ControlButton>
-        )}
-      </div>
+    <label className={blankCreation ? 'flex min-h-0 flex-1 flex-col gap-1.5' : 'grid gap-1.5'}>
+      <span className={delegation ? 'sr-only' : 'text-sm font-medium'}>
+        {t(delegation ? 'independentIssues.description' : 'taskIssueShare.description')}
+      </span>
       <ControlTextarea
-        id={descriptionId}
         data-testid="independent-issue-description"
         placeholder={delegation ? messages.outline : t('taskIssueShare.descriptionPlaceholder')}
         value={draft.description}
@@ -561,7 +539,7 @@ export function IndependentIssueEditor({
             : `rounded-lg px-3 py-2.5 text-sm leading-6 ${creating ? 'min-h-28 flex-1' : ''}`
         }`}
       />
-    </div>
+    </label>
   )
   const issueOptionsLabel = t('taskIssueShare.issueOptions')
   const submit = (status = projectStatus) => {
