@@ -1,7 +1,7 @@
 import { resolveDshAppRoute } from './dsh-app-route.js'
 
 export function isRetiredWorkspaceTabRoute(contentRoute: string): boolean {
-  return /^\/portable-history(?:[?#]|$)/.test(contentRoute)
+  return /^\/(?:portable-history|collaboration-exp)(?:[?#]|$)/.test(contentRoute)
 }
 
 export interface FixedWorkspaceWindowDescriptor {

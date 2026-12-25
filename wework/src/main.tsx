@@ -7,7 +7,6 @@ import '@xyflow/react/dist/style.css'
 import '@wegent/collaboration/styles.css'
 import './styles/globals.css'
 import App from './App.tsx'
-import { canonicalizeBrowserLocation } from './appLocation'
 import { DshContributionSlotSurface } from '@/features/dsh-runtime/DshContributionSlotSurface'
 import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { WorkbenchErrorBoundary } from '@/components/common/WorkbenchErrorBoundary'
@@ -84,7 +83,6 @@ const performanceDiagnostics = isSystemDragPanel ? null : installPerformanceDiag
 
 async function mountApp(container: HTMLElement, context: Context | null): Promise<() => void> {
   logRendererStartupStep('react-mount', 'started')
-  canonicalizeBrowserLocation()
   const root = createRoot(container)
   root.render(
     <StrictMode>

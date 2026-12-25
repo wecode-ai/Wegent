@@ -591,7 +591,6 @@ export function GeneralSettingsPage() {
           <GeneralFixedWorkspaceTabs
             fixedWorkspaceTabs={fixedWorkspaceTabs}
             startupWorkspaceTabId={startupWorkspaceTabId}
-            collaborationExperienceEnabled={preferences.collaborationExperienceEnabled}
             experimentalFeaturesEnabled={preferences.experimentalFeaturesEnabled}
             installedSmartApps={installedSmartApps}
             disabled={loading || saving}
@@ -632,14 +631,6 @@ export function GeneralSettingsPage() {
             label: t('workbench.general_settings_experimental_features'),
             description: t('workbench.general_settings_experimental_features_description'),
           })}
-          {preferences.experimentalFeaturesEnabled || preferences.collaborationExperienceEnabled
-            ? renderSwitchRow({
-                preferenceKey: 'collaborationExperienceEnabled',
-                testId: 'general-collaboration-experience-toggle',
-                label: t('workbench.general_settings_collaboration_experience'),
-                description: t('workbench.general_settings_collaboration_experience_description'),
-              })
-            : null}
           <SettingsRow
             label={t('workbench.external_import_row_title')}
             description={t('workbench.external_import_row_description')}
