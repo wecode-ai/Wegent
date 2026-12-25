@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 pub(super) enum Stage {
     Outcomes,
     Publication,
+    Profiles,
     Continuation,
 }
 
@@ -17,6 +18,7 @@ impl Stage {
         match self {
             Self::Outcomes => "负责人暂时无法读取本轮成员状态。",
             Self::Publication => "成员已结束，暂时无法登记负责人的后续会话。",
+            Self::Profiles => "负责人会话已登记，暂时无法刷新本轮运行配置。",
             Self::Continuation => "成员已结束，负责人后续会话尚未成功启动。",
         }
     }
