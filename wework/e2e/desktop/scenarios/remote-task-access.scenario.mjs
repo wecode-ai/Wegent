@@ -178,7 +178,18 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         })
       const cancelPrediction = () =>
         rpc('runtime.text.cancel', { deviceId: route, taskId: predictionId })
+      const readComposerCatalog = (device = route) =>
+        rpc(
+          'runtime.composer.catalog.read',
+          { taskId: address.taskId, forceRefresh: false },
+          device
+        )
+      const outsidePluginImagePath = join(workspacePath, 'outside-plugin-image.png')
+      const readComposerPluginImage = (device = route) =>
+        rpc('runtime.composer.plugin_image.read', { path: outsidePluginImagePath }, device)
       assert.equal((await predict()).error?.code, 'remote_control_disabled')
+      assert.equal((await readComposerCatalog()).error?.code, 'remote_control_disabled')
+      assert.equal((await readComposerPluginImage()).error?.code, 'remote_control_disabled')
       const catalogParams = { catalogSource: 'device', checkAccounts: false }
       const catalogDenied = await rpc('runtime.connections.catalog', catalogParams)
       assert.equal(catalogDenied.error?.code, 'remote_control_disabled')
@@ -217,6 +228,21 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       const cancellation = await cancelPrediction()
       assert.equal(cancellation.ok, true, JSON.stringify(cancellation.error))
       assert.equal(decode(cancellation.result).cancelled, false)
+      const composerCatalog = await readComposerCatalog()
+      assert.equal(composerCatalog.ok, true, JSON.stringify(composerCatalog.error))
+      const decodedComposerCatalog = decode(composerCatalog.result)
+      assert.equal(decodedComposerCatalog.taskId, address.taskId)
+      assert.ok(Array.isArray(decodedComposerCatalog.marketplaces))
+      assert.ok(Array.isArray(decodedComposerCatalog.store?.plugins))
+      assert.equal(
+        (await readComposerCatalog(peer.execution_target_id)).error?.code,
+        'remote_control_disabled'
+      )
+      assert.equal((await readComposerPluginImage()).error?.code, 'plugin_image_read_failed')
+      assert.equal(
+        (await readComposerPluginImage(peer.execution_target_id)).error?.code,
+        'remote_control_disabled'
+      )
       const generate = await rpc('runtime.text.generate')
       assert.equal(generate.error?.code, 'remote_control_disabled')
       const catalog = await rpc('runtime.connections.catalog', catalogParams)
@@ -481,6 +507,8 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       )
       assert.equal((await predict()).error?.code, 'remote_control_disabled')
       assert.equal((await cancelPrediction()).error?.code, 'remote_control_disabled')
+      assert.equal((await readComposerCatalog()).error?.code, 'remote_control_disabled')
+      assert.equal((await readComposerPluginImage()).error?.code, 'remote_control_disabled')
       const catalogRevoked = await rpc('runtime.connections.catalog', catalogParams)
       assert.equal(catalogRevoked.error?.code, 'remote_control_disabled')
       const emailRevoked = await rpc('runtime.connections.email.accounts', { action: 'list' })

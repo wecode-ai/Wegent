@@ -1,10 +1,17 @@
+import type { RuntimeComposerPluginImage } from '@wegent/chat-core/runtime-composer-api'
 import { splitAbsoluteWorkspaceFilePath } from '@wegent/chat-core/workspace-file-contract'
 import type { SharedWorkspaceRuntimeApi } from '../ports/SharedWorkspaceApi'
 
-/** Resolve device-owned images through the same addressed file reader as attachments. */
+function rpcErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object' || !('code' in error)) return undefined
+  return typeof error.code === 'string' ? error.code : undefined
+}
+
+/** Resolve device-owned plugin images via the registered plugin image RPC or workspace reader. */
 export function createComposerPluginAssetReader(
   read: SharedWorkspaceRuntimeApi['readWorkspaceFile'],
-  deviceId: string
+  deviceId: string,
+  readPluginImage?: (deviceId: string, path: string) => Promise<RuntimeComposerPluginImage>
 ) {
   const pending = new Map<string, Promise<string>>()
   return (value: string): Promise<string> => {
@@ -14,23 +21,23 @@ export function createComposerPluginAssetReader(
     const path = value.startsWith('file:')
       ? decodeURIComponent(new URL(value).pathname).replace(/^\/([a-zA-Z]:\/)/, '$1')
       : value
-    const { parentPath, fileName } = splitAbsoluteWorkspaceFilePath(path)
-    const extension = fileName.split('.').pop()?.toLowerCase()
-    const mimeTypes: Record<string, string> = {
-      svg: 'image/svg+xml',
-      png: 'image/png',
-      jpg: 'image/jpeg',
-      jpeg: 'image/jpeg',
-      webp: 'image/webp',
-      gif: 'image/gif',
-      avif: 'image/avif',
-      ico: 'image/x-icon',
-    }
-    const result = read(
-      { device_id: deviceId, workspace_path: parentPath, path: fileName },
-      mimeTypes[extension ?? '']
-    )
-      .then(
+    const readViaWorkspaceFile = () => {
+      const { parentPath, fileName } = splitAbsoluteWorkspaceFilePath(path)
+      const extension = fileName.split('.').pop()?.toLowerCase()
+      const mimeTypes: Record<string, string> = {
+        svg: 'image/svg+xml',
+        png: 'image/png',
+        jpg: 'image/jpeg',
+        jpeg: 'image/jpeg',
+        webp: 'image/webp',
+        gif: 'image/gif',
+        avif: 'image/avif',
+        ico: 'image/x-icon',
+      }
+      return read(
+        { device_id: deviceId, workspace_path: parentPath, path: fileName },
+        mimeTypes[extension ?? '']
+      ).then(
         blob =>
           new Promise<string>((resolve, reject) => {
             const reader = new FileReader()
@@ -39,7 +46,19 @@ export function createComposerPluginAssetReader(
             reader.readAsDataURL(blob)
           })
       )
-      .finally(() => pending.delete(value))
+    }
+    const readAsset = readPluginImage
+      ? readPluginImage(deviceId, path).then(
+          image => `data:${image.mimeType};base64,${image.bytesBase64}`,
+          (error: unknown) => {
+            const code = rpcErrorCode(error)
+            if (code === 'plugin_image_read_failed') return ''
+            if (code === 'unsupported_method') return readViaWorkspaceFile()
+            throw error
+          }
+        )
+      : readViaWorkspaceFile()
+    const result = readAsset.finally(() => pending.delete(value))
     pending.set(value, result)
     return result
   }

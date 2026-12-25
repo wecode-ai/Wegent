@@ -1869,6 +1869,7 @@ fn should_resume_persisted_turns_before_rpc(method: &str) -> bool {
             | "runtime.tasks.get"
             | "runtime.tasks.list"
             | "runtime.composer.catalog.read"
+            | "runtime.composer.plugin_image.read"
             | "runtime.worktrees.capabilities"
             | "runtime.worktrees.preflight"
             | "runtime.codex.runtime_config.update"
