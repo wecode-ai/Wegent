@@ -199,7 +199,7 @@ impl Cancellation {
                 vec![DateTime(now), DateTime(now)],
             ),
             Self::RequestStop => (
-                "status='cancel_requested', cancel_requested_at=?, sync_state='pending',",
+                "status='cancel_requested', cancel_requested_at=?, sync_state='pending', next_dispatch_at=UTC_TIMESTAMP(6),",
                 vec![DateTime(now)],
             ),
             Self::RevokeStop => ("", vec![]),
