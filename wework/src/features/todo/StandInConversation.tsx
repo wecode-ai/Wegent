@@ -1,3 +1,4 @@
+import { useActivePaneDiagnostics } from '@/components/layout/activePaneDiagnostics'
 import type { ScrollableMessageAreaProps } from '@wegent/collaboration/conversation'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
 import { standInConversationTaskId, type StandInConversationScope } from '@/api/personalStandIn'
@@ -204,6 +205,18 @@ export function StandInConversation({
   const snapshot = useSyncExternalStore(subscribe, resource.getSnapshot, resource.getSnapshot)
   const taskId = snapshot.data?.taskId ?? identityTaskId
   const address = snapshot.data?.address
+  const feedbackDeviceId = address?.deviceId || deviceId
+  const feedbackTaskId = address?.taskId ?? null
+  const feedbackDiagnostics = useMemo(
+    () => ({
+      hasActiveTask: false,
+      deviceId: feedbackDeviceId,
+      taskId: feedbackTaskId,
+      getTaskContext: () => Promise.resolve({}),
+    }),
+    [feedbackDeviceId, feedbackTaskId]
+  )
+  useActivePaneDiagnostics(active && Boolean(feedbackDeviceId), feedbackDiagnostics)
   const detailActiveModel = useMemo<ConversationActiveModelState | undefined>(
     () =>
       snapshot.data ? detailActiveModelFromSnapshot(snapshot.data, address ?? null) : undefined,

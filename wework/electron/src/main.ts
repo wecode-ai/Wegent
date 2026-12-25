@@ -71,7 +71,7 @@ import { existsSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { release } from 'node:os'
+import { homedir, release } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import {
@@ -2919,6 +2919,23 @@ async function configureDesktopRuntime(): Promise<void> {
     logDirectories: runtimeLogDirectories,
     captureScreenshot: () => captureFeedbackScreenshot(mainWindow),
     channel: new FeedbackChannel(environment.VITE_WEWORK_FEEDBACK_URL),
+    diagnosticsDirectories: [join(app.getPath('userData'), 'diagnostics')],
+    childLogDirectories: [
+      {
+        prefix: 'codex',
+        directory: join(
+          environment.WEGENT_CODEX_HOME?.trim() || join(executorHome, 'codex'),
+          'log'
+        ),
+      },
+      {
+        prefix: 'claude',
+        directory: join(
+          environment.WEGENT_CLAUDE_HOME?.trim() || join(homedir(), '.claude'),
+          'logs'
+        ),
+      },
+    ],
   })
   const secureStorage = new SecureValueStore(app.getPath('userData'))
   const modelDataDirectory = realModelProfile || app.getPath('userData')

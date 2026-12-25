@@ -8,6 +8,10 @@ import {
   resetRuntimeTransportGates,
 } from '@/e2e/runtime-transport-gates'
 import { describe, expect, it, vi } from 'vitest'
+import {
+  getNetworkDiagnosticsSnapshot,
+  resetFeedbackDiagnosticsForTests,
+} from '@/lib/feedbackDiagnostics'
 import { createCloudRuntimeIpcClient, RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS } from './runtimeIpc'
 
 vi.mock('@wegent/chat-core', () => ({
@@ -16,7 +20,8 @@ vi.mock('@wegent/chat-core', () => ({
 }))
 
 describe('desktop runtime IPC adapter', () => {
-  it('uses the shared client with the desktop socket configuration and token', () => {
+  it('uses the shared client with the desktop socket configuration and records failed RPC diagnostics', async () => {
+    resetFeedbackDiagnosticsForTests()
     let token: string | null = 'desktop-token'
     const client = createCloudRuntimeIpcClient({
       socketBaseUrl: 'https://cloud.example.com',
@@ -24,6 +29,10 @@ describe('desktop runtime IPC adapter', () => {
       getToken: () => token,
     })
     const shared = vi.mocked(createSharedCloudRuntimeIpcClient)
+    const sharedClient = shared.mock.results[0].value as {
+      request: ReturnType<typeof vi.fn>
+      dispose: ReturnType<typeof vi.fn>
+    }
     const options = shared.mock.calls[0][0]
     expect(options.socketBaseUrl).toBe('https://cloud.example.com')
     expect(options.socketPath).toBe('/socket.io')
@@ -32,8 +41,28 @@ describe('desktop runtime IPC adapter', () => {
     expect(options.getToken()).toBe('refreshed')
     token = null
     expect(options.getToken()).toBeNull()
-    expect(client).toBe(shared.mock.results[0].value)
+    expect(client.dispose).toBe(sharedClient.dispose)
     expect(RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS).toBe(15_000)
+
+    sharedClient.request.mockRejectedValueOnce(new Error('device offline'))
+    await expect(client.request('runtime.tasks.list', {}, 'cloud-1')).rejects.toThrow(
+      'device offline'
+    )
+    const snapshot = getNetworkDiagnosticsSnapshot()
+    expect(snapshot.events).toHaveLength(1)
+    expect(snapshot.events[0]).toMatchObject({
+      kind: 'rpc_error',
+      method: 'RPC',
+      path: '/runtime.tasks.list',
+      message: 'device offline',
+    })
+
+    // Do not recursively record failures from the diagnostics log RPC itself.
+    sharedClient.request.mockRejectedValueOnce(new Error('tail unavailable'))
+    await expect(client.request('runtime.diagnostics.tail_logs', {}, 'cloud-1')).rejects.toThrow(
+      'tail unavailable'
+    )
+    expect(getNetworkDiagnosticsSnapshot().events).toHaveLength(1)
   })
 
   it('holds the cloud MCP initialize response until the E2E gate releases it', async () => {
