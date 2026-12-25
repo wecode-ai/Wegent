@@ -581,17 +581,35 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         // Only refresh the accepted task. Never repeat delivery on a slow recipient.
         // Coordinated requests can require a lead, parallel peer calls and a
-        // synthesis. Keep the same read budget with a longer final backoff.
+        // synthesis. Await the shared task here: returning a working receipt
+        // after one short read window can end the caller's turn before any
+        // real replies arrive. Reauthorize on each bounded, spaced read.
         let coordinated = args["peers"]
             .as_array()
             .is_some_and(|peers| !peers.is_empty());
-        let deadline = start + Duration::from_secs(if coordinated { 28 } else { 20 });
-        // Schedule from entry so authorization and transport latency do
+        // The backend starts the coordination clock only after accepting
+        // the message. Allow for the submission timeout, while bounding
+        // the total even if local authorization was unusually slow.
+        let start = if coordinated {
+            tokio::time::Instant::now().min(start + Duration::from_secs(15))
+        } else {
+            start
+        };
+        let deadline = start
+            + Duration::from_secs(if coordinated {
+                crate::task_runtime::mcp::COORDINATED_REPLY_SECONDS
+            } else {
+                20
+            });
+        // Use absolute offsets so authorization and transport latency do
         // not accumulate between reads. Leave time to return a pending receipt.
         let offsets_ms: &[u64] = if name == "get_agent_task" {
             &[2000, 6000, 12000, 19000]
         } else if coordinated {
-            &[500, 2000, 5000, 9000, 14000, 20000, 26000]
+            &[
+                1000, 3000, 7000, 13000, 21000, 31000, 44000, 59000, 76000, 95000, 116000, 139000,
+                164000, 191000, 220000, 252000,
+            ]
         } else {
             &[500, 1500, 3500, 7500, 11500, 15500, 19500]
         };
