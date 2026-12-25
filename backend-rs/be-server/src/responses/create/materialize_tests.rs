@@ -42,7 +42,21 @@ async fn materialize_auth_and_native_compile() {
             );
             return (vec![("id", SqlValue::I64(1))], vec![]);
         }
-        assert!(sql.contains("FROM kinds"));
+        if sql.contains("FROM resource_members") || sql.contains("FROM namespace") {
+            return (
+                vec![("namespace_name", SqlValue::Text(String::new()))],
+                vec![],
+            );
+        }
+        if sql.contains("kinds.kind = 'Model'")
+            || sql.contains("kinds.kind = 'RuntimeConfig'")
+            || sql.contains("kinds.kind = 'ProxyConfig'")
+            || sql.contains("kind = 'RuntimeConfig'")
+            || sql.contains("kind = 'ProxyConfig'")
+        {
+            return (vec![("kinds_id", SqlValue::I64(0))], vec![]);
+        }
+        assert!(sql.contains("FROM kinds"), "unexpected sql: {sql}");
         if sql.contains("kinds.kind = 'Team'") {
             return (vec![("kinds_id", SqlValue::I64(17))], vec![]);
         }
@@ -253,18 +267,91 @@ async fn materialize_auth_and_native_compile() {
         "ACP model does not belong to the selected instance"
     );
 
+    let codex_native_intent = json!({
+        "schemaVersion": 2,
+        "taskId": "remote-codex",
+        "compileOnDevice": false,
+        "newSession": true,
+        "workspacePath": "/workspace/",
+        "deviceId": "local",
+        "runtime": "codex",
+        "message": "hello codex",
+        "modelType": "runtime",
+        "modelId": "gpt-6.3-astra",
+        "modelOptions": {
+            "codexProviderId": "openai",
+            "reasoning": "xhigh"
+        },
+        "modelSelection": {
+            "modelName": "gpt-6.3-astra",
+            "modelType": "runtime",
+            "options": {
+                "codexProviderId": "openai",
+                "reasoning": "xhigh"
+            }
+        }
+    });
+    let codex_native_response = client
+        .post(&url)
+        .unwrap()
+        .bearer_auth("wg-test-device-key")
+        .json(&codex_native_intent)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(codex_native_response.status().as_u16(), 200);
+    let codex_native_result = codex_native_response.json::<Value>().await.unwrap();
+    let codex_execution = &codex_native_result["payload"]["executionRequest"];
+    assert_eq!(codex_execution["model_config"]["model_id"], "gpt-6.3-astra");
+    assert_eq!(codex_execution["model_config"]["model_provider"], "openai");
+    assert_eq!(
+        codex_execution["model_config"]["protocol"],
+        "openai-responses"
+    );
+    assert_eq!(
+        codex_execution["model_config"]["reasoning"]["effort"],
+        "xhigh"
+    );
+    assert_eq!(codex_execution["reasoning_config"]["effort"], "xhigh");
+    assert!(codex_execution["model_config"]["runtime_config"]["codex"].is_object());
+
     drop(client);
     stop.send(()).unwrap();
     serving.await.unwrap();
 }
 
 #[test]
-fn native_team_models_are_not_cloud_identities() {
-    let mut intent:Intent=serde_json::from_value(json!({"schemaVersion":3,"runtime":"codex","wegentTeamId":17,"deviceId":"local","workspacePath":"/work","modelType":"runtime","modelId":"native","message":"hello"})).unwrap();
-    assert_eq!(intent.native_team_model(), Some("native"));
-    intent.model_type = Some("public".into());
-    assert_eq!(intent.native_team_model(), None);
-    assert!(intent.cloud_model().is_err());
+fn native_codex_models_are_not_cloud_identities() {
+    let mut direct: Intent = serde_json::from_value(json!({
+        "schemaVersion": 2,
+        "runtime": "codex",
+        "deviceId": "local",
+        "workspacePath": "/work",
+        "modelType": "runtime",
+        "modelId": "gpt-6.3-astra",
+        "message": "hello"
+    }))
+    .unwrap();
+    assert_eq!(direct.native_codex_model(), Some("gpt-6.3-astra"));
+    direct.model_type = Some("public".into());
+    assert_eq!(direct.native_codex_model(), None);
+    assert!(direct.cloud_model().is_err());
+
+    let mut team: Intent = serde_json::from_value(json!({
+        "schemaVersion": 3,
+        "runtime": "codex",
+        "wegentTeamId": 17,
+        "deviceId": "local",
+        "workspacePath": "/work",
+        "modelType": "runtime",
+        "modelId": "native",
+        "message": "hello"
+    }))
+    .unwrap();
+    assert_eq!(team.native_codex_model(), Some("native"));
+    team.model_type = Some("public".into());
+    assert_eq!(team.native_codex_model(), None);
+    assert!(team.cloud_model().is_err());
 }
 
 #[test]

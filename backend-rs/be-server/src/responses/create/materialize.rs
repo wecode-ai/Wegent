@@ -296,10 +296,9 @@ impl Intent {
             })
     }
 
-    fn native_team_model(&self) -> Option<&str> {
+    fn native_codex_model(&self) -> Option<&str> {
         self.model_id.as_deref().filter(|name| {
             !name.is_empty()
-                && self.wegent_team_id.is_some()
                 && self.runtime == "codex"
                 && self.model_type.as_deref() == Some("runtime")
         })
@@ -514,7 +513,7 @@ async fn compile(
         .get("runnerModelProvider")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty());
-    let native = intent.native_team_model().filter(|_| !on_device);
+    let native = intent.native_codex_model().filter(|_| !on_device);
     let model = if intent.runtime != "acp" && (runner.is_some() || native.is_some()) {
         Ok(None)
     } else {
@@ -522,12 +521,19 @@ async fn compile(
     };
     let cloud = model.as_ref().is_ok_and(Option::is_some);
     let title = intent.title();
-    let (mut execution, shared) = if let Some(team_id) = intent.wegent_team_id {
-        Box::pin(team::build(state, owner, team_id, intent, workspace, model)).await?
+    let (mut execution, shared, account_context) = if let Some(team_id) = intent.wegent_team_id {
+        let (execution, shared) =
+            Box::pin(team::build(state, owner, team_id, intent, workspace, model)).await?;
+        (execution, shared, None)
     } else {
         // Compilation resolves the execution account before rejecting an
         // incomplete cloud identity, independently of endpoint authentication.
         let account = super::user_row(state, owner).await?;
+        let context = (
+            account.user_name.clone(),
+            account.role.clone(),
+            account.preferences.clone(),
+        );
         let model = model?;
         (
             compile_execution(
@@ -544,6 +550,7 @@ async fn compile(
             )
             .await?,
             false,
+            Some(context),
         )
     };
     if let Some(path) = workspace {
@@ -566,13 +573,30 @@ async fn compile(
         && let Some(name) = native
     {
         let options = Value::Object(intent.model_options.clone());
-        let config = crate::responses::create::socket_runtime_model::runtime_config(
-            state,
-            (!shared).then_some(owner),
-            name,
-            Some(&options),
-        )
-        .await?;
+        let config =
+            if let Some((user_name, role, _)) = account_context.as_ref().filter(|_| !shared) {
+                wegent_execution_preparation::subscription::generation_scope(
+                    state.mysql.clone(),
+                    owner,
+                    user_name.clone(),
+                    role.clone(),
+                    crate::responses::create::socket_runtime_model::runtime_config(
+                        state,
+                        Some(owner),
+                        name,
+                        Some(&options),
+                    ),
+                )
+                .await?
+            } else {
+                crate::responses::create::socket_runtime_model::runtime_config(
+                    state,
+                    (!shared).then_some(owner),
+                    name,
+                    Some(&options),
+                )
+                .await?
+            };
         execution["model_config"] = Value::Object(config);
     }
     if cloud && intent.runtime == "claude_code" {
@@ -594,6 +618,18 @@ async fn compile(
         execution["model_config"] = json!({"model_id": intent.model_id, "model_provider": runner});
     }
     apply_runtime_options(&mut execution, options)?;
+    if runner.is_none()
+        && native.is_some()
+        && let Some((_, _, preferences)) = account_context.as_ref().filter(|_| !shared)
+    {
+        crate::responses::create::runtime_config::apply_user_runtime_config(
+            &state.mysql,
+            &mut execution["model_config"],
+            owner,
+            Some(preferences.as_str()),
+        )
+        .await?;
+    }
     execution["client_user_message_id"] = json!(intent.client_user_message_id);
     execution["backend_url"] = json!(
         crate::config::env_or_dotenv("BACKEND_INTERNAL_URL")

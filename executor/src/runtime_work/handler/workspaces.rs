@@ -77,6 +77,69 @@ impl RuntimeWorkRpcHandler {
         ))
     }
 
+    pub(super) async fn directories_home(&self) -> Result<Value, AppIpcError> {
+        let path = crate::local::command::configured_home_dir()
+            .or_else(dirs::home_dir)
+            .ok_or_else(|| {
+                AppIpcError::new(
+                    "home_directory_unavailable",
+                    "Home directory is unavailable",
+                )
+            })?;
+        Ok(json!({
+            "success": true,
+            "path": path.to_string_lossy().to_string(),
+        }))
+    }
+
+    pub(super) async fn directories_workspace_root(&self) -> Result<Value, AppIpcError> {
+        let path = resolve_project_workspace_root().ok_or_else(|| {
+            AppIpcError::new(
+                "workspace_root_unavailable",
+                "Project workspace root is unavailable",
+            )
+        })?;
+        Ok(json!({
+            "success": true,
+            "path": path.to_string_lossy().to_string(),
+        }))
+    }
+
+    pub(super) async fn directories_list(&self, payload: Value) -> Result<Value, AppIpcError> {
+        let raw_path = string_field(&payload, "path")
+            .ok_or_else(|| AppIpcError::new("bad_request", "path is required"))?;
+        let dir_path = validate_directory_path(&raw_path)?;
+        let entries = tokio::task::spawn_blocking(move || list_subdirectories(&dir_path))
+            .await
+            .map_err(|error| AppIpcError::new("internal_error", error.to_string()))??;
+        Ok(json!({
+            "success": true,
+            "path": raw_path,
+            "directories": entries,
+        }))
+    }
+
+    pub(super) async fn directories_create(&self, payload: Value) -> Result<Value, AppIpcError> {
+        let raw_path = string_field(&payload, "path")
+            .ok_or_else(|| AppIpcError::new("bad_request", "path is required"))?;
+        let dir_path = validate_directory_path(&raw_path)?;
+        tokio::task::spawn_blocking(move || {
+            fs::create_dir_all(&dir_path).map_err(|error| {
+                AppIpcError::new(
+                    "directory_create_failed",
+                    format!("Failed to create directory: {error}"),
+                )
+            })
+        })
+        .await
+        .map_err(|error| AppIpcError::new("internal_error", error.to_string()))??;
+        Ok(json!({
+            "success": true,
+            "created": true,
+            "path": raw_path,
+        }))
+    }
+
     pub(super) async fn open_workspace(&self, payload: Value) -> Result<Value, AppIpcError> {
         let workspace_path = workspace_path(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "workspacePath is required"))?;
@@ -145,6 +208,84 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
+fn resolve_project_workspace_root() -> Option<PathBuf> {
+    if let Ok(configured) = std::env::var("WEGENT_EXECUTOR_PROJECTS_DIR") {
+        let trimmed = configured.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    let base = std::env::var("WECODE_HOME")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            crate::local::command::configured_home_dir()
+                .or_else(dirs::home_dir)
+                .map(|home| home.join(".wecode"))
+        })?;
+    Some(
+        base.join("wegent-executor")
+            .join("workspace")
+            .join("projects"),
+    )
+}
+
+fn validate_directory_path(raw: &str) -> Result<PathBuf, AppIpcError> {
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Err(AppIpcError::new(
+            "bad_request",
+            "Directory path must be absolute",
+        ));
+    }
+    if path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(AppIpcError::new(
+            "bad_request",
+            "Directory path must not contain parent traversal segments",
+        ));
+    }
+    Ok(path.to_path_buf())
+}
+
+fn list_subdirectories(dir: &Path) -> Result<Vec<String>, AppIpcError> {
+    let entries = fs::read_dir(dir).map_err(|error| {
+        AppIpcError::new(
+            "directory_read_failed",
+            format!("Failed to list directories: {error}"),
+        )
+    })?;
+    let mut names = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == "." || name == ".." {
+            continue;
+        }
+        let is_dir = entry
+            .file_type()
+            .ok()
+            .map(|ft| {
+                if ft.is_dir() {
+                    true
+                } else if ft.is_symlink() {
+                    fs::metadata(entry.path()).is_ok_and(|meta| meta.is_dir())
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+        if is_dir {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
 fn project_response(request: &Value, mut response: Value) -> Value {
     // Older clients sent a Codex discriminator and expect it back.
     if request["runtime"]
@@ -154,4 +295,26 @@ fn project_response(request: &Value, mut response: Value) -> Value {
         response["runtime"] = json!("codex");
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directory_helpers_validate_list_and_create_subdirectories() {
+        let root = tempfile::tempdir().unwrap();
+        let nested = root.path().join("alpha");
+        let hidden = root.path().join(".hidden");
+        fs::create_dir(&nested).unwrap();
+        fs::create_dir(&hidden).unwrap();
+        fs::write(root.path().join("file.txt"), b"hi").unwrap();
+
+        let listed = list_subdirectories(root.path()).unwrap();
+        assert_eq!(listed, vec![".hidden", "alpha"]);
+
+        assert!(validate_directory_path("relative/path").is_err());
+        assert!(validate_directory_path("/tmp/../etc").is_err());
+        assert!(validate_directory_path(nested.to_str().unwrap()).is_ok());
+    }
 }
