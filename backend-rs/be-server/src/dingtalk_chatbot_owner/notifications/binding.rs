@@ -26,7 +26,7 @@ if not index then return nil end
 local undo = redis.call("get",KEYS[4])
 local lease = undo and redis.call("get",KEYS[5])
 if lease then
-  local saved = cmsgpack.unpack(undo)
+  local saved = cjson.decode(undo)
   if (not saved[4] or saved[4] == lease) and (index == KEYS[2] or saved[1][1] == KEYS[2]) then
     return redis.error_reply("Subscription binding start is still settling")
   end
@@ -56,7 +56,7 @@ if not index then return 0 end
 local undo = redis.call("get",KEYS[3])
 local lease = undo and redis.call("get",KEYS[4])
 if lease then
-  local saved = cmsgpack.unpack(undo)
+  local saved = cjson.decode(undo)
   if (not saved[4] or saved[4] == lease) and (index == KEYS[2] or saved[1][1] == KEYS[2]) then
     return redis.error_reply("Subscription binding start is still settling")
   end

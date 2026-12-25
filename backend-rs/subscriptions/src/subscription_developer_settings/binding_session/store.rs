@@ -37,7 +37,7 @@ local function snapshot(key)
   return {redis.call('get', key) or '', redis.call('pttl', key)}
 end
 local now = redis.call('time')
-local saved = cmsgpack.pack({
+local saved = cjson.encode({
   snapshot(KEYS[1]), snapshot(KEYS[2]), now[1] * 1000 + math.floor(now[2] / 1000), ARGV[3]
 })
 -- One undo record per user also covers a lost START response.
@@ -52,9 +52,9 @@ if redis.call('get', KEYS[4]) ~= ARGV[1] then return 0 end
 -- A cancel or callback may have consumed the current attempt after commit.
 if ARGV[2] ~= '' and redis.call('get', KEYS[1]) == KEYS[2]
   and redis.call('get', KEYS[2]) == ARGV[2] then
-  local packed = redis.call('get', KEYS[3])
-  if packed then
-    local saved = cmsgpack.unpack(packed)
+  local encoded = redis.call('get', KEYS[3])
+  if encoded then
+    local saved = cjson.decode(encoded)
     local now = redis.call('time')
     local elapsed = math.max(0, now[1] * 1000 + math.floor(now[2] / 1000) - saved[3])
     local function restore(key, entry)
