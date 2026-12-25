@@ -385,7 +385,7 @@ export function createAntigravityScopedEventFixture(externalPath) {
             key: config.changedKey,
             continuation: config.changedContinuation,
             token: config.changedArmedToken,
-            query: '0.2',
+            query: '0.25',
           }
         : userText.includes(config.policyArmPrompt)
           ? {
@@ -393,7 +393,7 @@ export function createAntigravityScopedEventFixture(externalPath) {
               key: config.policyKey,
               continuation: config.policyContinuation,
               token: config.policyArmedToken,
-              query: '0.2',
+              query: '0.25',
             }
           : null
 
@@ -689,7 +689,7 @@ export async function verifyAntigravityScopedEvents({
     uiTimeoutMs
   )
   assert.equal(
-    delegatedFailed.task.runtimeHandle?.lastErrorCode,
+    delegatedFailed.task.runtimeHandle?.startupFailure?.code,
     'unsupported_execution_policy',
     JSON.stringify(delegatedFailed.task)
   )
@@ -791,7 +791,7 @@ export async function verifyAntigravityScopedEvents({
     Math.max(modelResponseTimeoutMs, 45_000)
   )
   assert.equal(
-    rejectedPolicyWakeup.task.runtimeHandle?.lastErrorCode,
+    rejectedPolicyWakeup.task.runtimeHandle?.startupFailure?.code,
     'unsupported_execution_policy',
     JSON.stringify(rejectedPolicyWakeup.task)
   )
