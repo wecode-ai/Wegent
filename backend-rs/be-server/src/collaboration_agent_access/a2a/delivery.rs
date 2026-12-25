@@ -205,10 +205,10 @@ impl Batch<'_> {
                 .filter(|s| valid_text(s))
                 .ok_or_else(failed)?;
             let index = peer + self.route.targets.len();
-            if let Target::External { approved_text, .. } = self.target(index) {
-                if message != approved_text {
-                    return Err(invalid());
-                }
+            if let Target::External { approved_text, .. } = self.target(index)
+                && message != approved_text
+            {
+                return Err(invalid());
             }
             work.push((index, message.to_owned()))
         }
