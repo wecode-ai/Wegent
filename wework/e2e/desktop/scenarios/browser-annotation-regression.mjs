@@ -516,29 +516,46 @@ export async function verifyBrowserAnnotationWorkflow({
       document.body.style.minHeight = ''
     })()`)
 
-    // The text is inside both scrollers, but only the outer one positions it.
+    // The static inner scroller must not move the absolute text. Reassign its
+    // containing block between two slots with identical initial geometry.
     await evalPage(`(() => {
       const text = document.getElementById('annotation-text')
+      const host = document.createElement('div')
+      host.style.cssText = 'position:relative;height:112px'
+      const shadow = host.attachShadow({ mode: 'open' })
+      for (const name of ['first', 'second']) {
+        const pane = document.createElement('div')
+        pane.style.cssText = 'position:absolute;inset:0;overflow:auto'
+        const slot = document.createElement('slot')
+        slot.name = name
+        pane.append(slot)
+        shadow.append(pane)
+      }
       const outer = document.createElement('div')
+      outer.slot = 'first'
       outer.style.cssText = 'position:relative;overflow:auto;height:144px'
       const inner = document.createElement('div')
       inner.style.cssText = 'overflow:auto;height:240px'
       const spacer = document.createElement('div')
       spacer.style.height = '400px'
-      text.before(outer)
+      text.before(host)
+      host.append(outer)
       outer.append(inner)
       inner.append(text, spacer)
       text.style.cssText = 'position:absolute;top:72px;left:0'
     })()`)
-    for (const [outerY, innerY] of [
-      [0, 0],
-      [12, 36],
-      [0, 0],
-      [24, 20],
-      [0, 0],
+    for (const [slot, paneY, outerY, innerY] of [
+      ['first', 0, 0, 0],
+      ['first', 8, 12, 36],
+      ['first', 0, 0, 0],
+      ['second', 16, 24, 20],
+      ['second', 0, 0, 0],
+      ['first', 12, 0, 0],
     ]) {
       await evalPage(`(() => {
         const inner = document.getElementById('annotation-text').parentElement
+        if (inner.parentElement.slot !== '${slot}') inner.parentElement.slot = '${slot}'
+        inner.parentElement.assignedSlot.parentElement.scrollTop = ${paneY}
         inner.parentElement.scrollTop = ${outerY}
         inner.scrollTop = ${innerY}
       })()`)
@@ -547,7 +564,7 @@ export async function verifyBrowserAnnotationWorkflow({
           withShadowNode('browser-annotation-marker-' + textMarkerId, objectId =>
             callOnObject(
               objectId,
-              `function (outerY, innerY) {
+              `function (slot, paneY, outerY, innerY) {
                 const text = document.getElementById('annotation-text')
                 const inner = text.parentElement
                 const outer = inner.parentElement
@@ -555,20 +572,21 @@ export async function verifyBrowserAnnotationWorkflow({
                 range.selectNodeContents(text)
                 const marker = this.getBoundingClientRect()
                 return getComputedStyle(text).position === 'absolute' && text.offsetParent === outer &&
+                  outer.assignedSlot.name === slot && outer.assignedSlot.parentElement.scrollTop === paneY &&
                   outer.scrollTop === outerY && inner.scrollTop === innerY &&
                   Math.abs(marker.top + marker.height / 2 - range.getClientRects()[0].top) < 1
               }`,
-              [outerY, innerY]
+              [slot, paneY, outerY, innerY]
             )
           ),
         aligned => aligned,
-        'Absolute text marker drifted at scroll offsets ' + outerY + ', ' + innerY,
+        'Absolute text marker drifted in slot ' + slot + ' at offsets ' + [paneY, outerY, innerY],
         uiTimeoutMs
       )
     }
     await evalPage(`(() => {
       const text = document.getElementById('annotation-text')
-      text.parentElement.parentElement.replaceWith(text)
+      text.parentElement.parentElement.parentElement.replaceWith(text)
       text.style.cssText = ''
     })()`)
 

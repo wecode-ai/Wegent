@@ -516,8 +516,9 @@ export class IncrementalTabIndex<K extends string, T> {
   }
 }
 
-function parseMentionUrl(url: string) {
-  if (!isMentionUrl(url)) return null
+function parseMentionUrl(tab: RightWorkspaceBrowserState & { url: string }) {
+  if (!isMentionUrl(tab)) return null
+  const { url } = tab
   const parsed = new URL(url)
   return {
     url,
@@ -538,7 +539,7 @@ function buildMentionEntry(
   build: () => { item: ComposerExternalMentionCandidate; terms: string[] }
 } | null {
   if (!mentionableTab(tab)) return null
-  const address = previous?.url === tab.url ? previous : parseMentionUrl(tab.url)
+  const address = previous?.url === tab.url ? previous : parseMentionUrl(tab)
   if (!address) return null
   const { host, searchableUrl } = address
   const fullTitle = sanitizeSegment(tab.customTitle || tab.title || host)

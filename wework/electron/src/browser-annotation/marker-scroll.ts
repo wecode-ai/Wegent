@@ -39,6 +39,26 @@ function viewportMatrix(style: CSSStyleDeclaration, parent?: DOMMatrixReadOnly) 
 
 const EDGE = 4
 
+// Flatten only boxes that cannot establish their own absolute containing block.
+function sharesProjection(style: CSSStyleDeclaration) {
+  return (
+    style.display === 'contents' ||
+    (style.position === 'static' &&
+      style.transform === 'none' &&
+      style.translate === 'none' &&
+      style.rotate === 'none' &&
+      style.scale === 'none' &&
+      style.perspective === 'none' &&
+      style.filter === 'none' &&
+      style.backdropFilter === 'none' &&
+      style.contain === 'none' &&
+      style.willChange === 'auto' &&
+      style.containerType === 'normal' &&
+      style.contentVisibility === 'visible' &&
+      style.transformStyle === 'flat')
+  )
+}
+
 // Mirror the scroll hierarchy. Each layer contributes only its local offset.
 // Left/top clamping drops the corresponding axis throughout the parent chain.
 export class MarkerMovement {
@@ -228,13 +248,15 @@ export class MarkerScroll {
   private readonly edges: Edges[] = []
   private tree?: Edges
   private readonly shadowRoots = new Set<ShadowRoot>()
+  private readonly slots = new Set<HTMLSlotElement>()
   private readonly onScroll = (event: Event) => this.scroll(event.target)
   private observer?: IntersectionObserver
   private frame?: number
 
   constructor(
     private readonly layer: HTMLElement,
-    previous?: MarkerScroll
+    previous: MarkerScroll | undefined,
+    private readonly onSlotChange: () => void
   ) {
     this.layers = previous?.layer === layer ? previous.layers : []
   }
@@ -252,6 +274,7 @@ export class MarkerScroll {
 
   dispose() {
     for (const root of this.shadowRoots) root.removeEventListener('scroll', this.onScroll, true)
+    for (const slot of this.slots) slot.removeEventListener('slotchange', this.onSlotChange)
     this.observer?.disconnect()
     this.observer = undefined
     if (this.frame !== undefined) cancelAnimationFrame(this.frame)
@@ -331,6 +354,10 @@ export class MarkerScroll {
     if (!position) {
       const root = element.parentElement ? null : element.getRootNode()
       const slot = element.assignedSlot
+      if (slot && !this.slots.has(slot)) {
+        this.slots.add(slot)
+        slot.addEventListener('slotchange', this.onSlotChange)
+      }
       const parent =
         slot ?? element.parentElement ?? (root instanceof ShadowRoot ? root.host : null)
       const style = getComputedStyle(element)
@@ -369,9 +396,7 @@ export class MarkerScroll {
         /auto|scroll|hidden/.test(style.overflowX + style.overflowY)
       const contents = scrollable ? this.scroller(element, box, matrix) : box
       position = { box, matrix, contents, slot: nearestSlot }
-      // A display:contents slot has no box of its own. Sibling slots therefore
-      // share the same projection when they flatten into the same parent.
-      if (style.display === 'contents' && contents === inherited) {
+      if (contents === inherited && sharesProjection(style)) {
         position.projection = ancestor?.projection ?? ancestor
       }
       this.positions.set(element, position)

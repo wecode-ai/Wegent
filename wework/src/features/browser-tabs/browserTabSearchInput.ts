@@ -70,16 +70,21 @@ function sameSearchInput(
       )
     if (mode === 'switch') return same
     // Loading and handoff transitions can change eligibility without changing the URL.
-    const valid = validMentionUrls.get(before) ?? (same ? undefined : isMentionUrl(before.url))
+    const valid = validMentionUrls.get(before) ?? (same ? undefined : isMentionUrl(before))
     if (valid !== undefined) validMentionUrls.set(after, valid)
     return same || valid === false
   }
   if (a === b) return true
-  return mode === 'mention' && !(a && isMentionUrl(a.url)) && !(b && isMentionUrl(b.url))
+  return mode === 'mention' && !(a && isMentionUrl(a)) && !(b && isMentionUrl(b))
 }
 
-export function isMentionUrl(url: string) {
-  return /^https?:\/\//i.test(url) && URL.canParse(url)
+export function isMentionUrl(tab: RightWorkspaceBrowserState) {
+  let valid = validMentionUrls.get(tab)
+  if (valid === undefined) {
+    valid = !!tab.url && /^https?:\/\//i.test(tab.url) && URL.canParse(tab.url)
+    validMentionUrls.set(tab, valid)
+  }
+  return valid
 }
 
 interface SearchSubscriber {
@@ -100,7 +105,8 @@ export function recordSearchChanges<T extends SearchSubscriber>(
     for (const key of keys) {
       if (!revision && !subscribers.size) break
       const present = Object.hasOwn(next, key)
-      const changed = !sameSearchInput(prev[key as BrowserTabKey], next[key as BrowserTabKey], mode)
+      const tab = next[key as BrowserTabKey]
+      const changed = !sameSearchInput(prev[key as BrowserTabKey], tab, mode)
       if (!changed && present) continue
       if (changed && revision) {
         // Only the most recently changed tab can have changed alone since a prior snapshot.
@@ -113,9 +119,13 @@ export function recordSearchChanges<T extends SearchSubscriber>(
             : undefined
         revision = { version: Symbol(), except, current: next }
       }
+      // Retire entries as soon as they leave the searchable set. Closing an
+      // already hidden tab does not cause a new subscription or another prune.
+      const indexed =
+        mode === 'mention' ? mentionableTab(tab) && isMentionUrl(tab) : searchableTab(tab)
       for (const ref of subscribers) {
         const index = ref.deref()
-        if (index) index.recordChange(key, present, version)
+        if (index) index.recordChange(key, indexed, version)
         else subscribers.delete(ref)
       }
     }
