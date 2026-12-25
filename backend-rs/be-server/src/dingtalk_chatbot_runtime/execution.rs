@@ -327,14 +327,13 @@ pub(super) async fn submit(
     });
     if target.mode != CommunicationMode::HttpCallback {
         let request_id = request.request_id.clone();
-        let task_owner_user_id = request.user_id;
         seam::dispatch_chat_turn(
             state,
             &mut request,
-            task_owner_user_id,
             &request_id,
             None,
             device_id.as_deref(),
+            request.user_id,
         )
         .await
         .map_err(|error| anyhow!("DingTalk turn dispatch failed: {error:?}"))?;
