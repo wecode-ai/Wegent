@@ -855,6 +855,23 @@ export async function verifyPersonalPluginVersionSubmission({
     })
   await grant()
   await pluginApi(recipientCloud, `${pluginPath}/install`, 'POST')
+  // A legacy account install without a catalog ID must not mask a different revocation.
+  const legacyKey = 'unlinked-recipient-install'
+  await cloudEnvironment.executeDatabase(
+    "INSERT INTO kinds (user_id,kind,namespace,name,json,is_active,created_at,updated_at) VALUES (%s,'InstalledPlugin','default',%s,%s,1,NOW(),NOW())",
+    [
+      recipient.id,
+      legacyKey,
+      JSON.stringify({
+        metadata: { name: legacyKey, namespace: 'default' },
+        spec: {
+          source: { type: 'marketplace', providerKey: 'codex-local', pluginKey: legacyKey },
+          displayName: legacyKey,
+          installState: 'installed',
+        },
+      }),
+    ]
+  )
   // The offline device cannot complete a sync. Wait for the HTTP inventory itself.
   await control.command('clickWhenEnabled', testId('plugins-refresh-button'))
   await control.command('waitFor', testId(rowId))
@@ -870,7 +887,12 @@ export async function verifyPersonalPluginVersionSubmission({
   await request(`${pluginPath}/access`, 'PUT', { scope: 'private', targets: [] })
   await grant()
   assert.equal(await revalidation(), applied, 'Catalog refreshed between revocation and regrant')
-  assert.equal(await accountPlugin(recipientCloud, slug), undefined)
+  const account = await pluginApi(recipientCloud, '/plugins/installed')
+  assert.equal(
+    account.items.find(item => item.spec.source.pluginKey === slug),
+    undefined
+  )
+  assert.ok(account.items.some(item => item.spec.source.pluginKey === legacyKey))
   await waitForSnapshot(
     control,
     snapshot =>

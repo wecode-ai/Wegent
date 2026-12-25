@@ -44,6 +44,33 @@ test('regrant before refresh restores visibility without restoring an old accoun
   expect(read).toHaveBeenCalledTimes(2)
 })
 
+test('an unlinked account row protects only its own installation during revocation', async () => {
+  const market = (id: string, pluginId: number | null) => {
+    const plugin = installedItem(id, 'wegent', 'same-name').raw
+    plugin.spec.source.type = 'marketplace'
+    plugin.spec.pluginId = pluginId
+    return plugin
+  }
+  const revoked = market('4819', 43)
+  const retained = market('local-copy', 44)
+  retained.spec.sourcePayload = { cloudInstalledPluginId: 7200 }
+  const active = market('7201', 45)
+  const unlinked = market('7200', null)
+  unlinked.spec.sourcePayload = { localId: '4819' }
+  const cached = [revoked, retained, active]
+  const account = [unlinked, active]
+  const read = vi.fn().mockResolvedValue({ items: account })
+  const refreshed = await reconcileMissingInstallations(cached, { items: [] }, read)
+  expect(refreshed).toEqual([retained, active])
+  expect(read).toHaveBeenCalledTimes(1)
+  const response = { items: [], accountInstallations: [active, unlinked] }
+  expect(await reconcileMissingInstallations(cached, response, read)).toEqual([retained, active])
+  const old = market('7199', 44)
+  expect(await reconcileMissingInstallations([retained, old], response, read)).toEqual([retained])
+  expect(await reconcileMissingInstallations(refreshed, response, read)).toBe(refreshed)
+  expect(read).toHaveBeenCalledTimes(1)
+})
+
 test('late or failed account reads cannot retire a newer installation, and the next refresh retries', async () => {
   const key = 'recipient'
   const local = installedItem('original', 'wework-personal', 'shared').raw

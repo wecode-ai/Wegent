@@ -63,10 +63,17 @@ export async function reconcileMissingInstallations(
           .catch(() => null)
   if (!Array.isArray(account)) return installed
   const replacements = new Map<number, InstalledPlugin>()
+  const unlinkedInstallIds = new Set<number>()
   for (const plugin of account) {
     if (plugin?.spec?.source?.type === 'upload') continue
     const id = managedPluginId(plugin)
-    if (id === undefined) return installed
+    if (id === undefined) {
+      // Only the server's row ID can identify this installation. Local aliases may be stale.
+      const labels = plugin?.metadata?.labels as Record<string, unknown> | undefined
+      const installId = Number(labels?.id)
+      if (Number.isSafeInteger(installId) && installId > 0) unlinkedInstallIds.add(installId)
+      continue
+    }
     const current = accountInstallId(plugin)
     if (current > 0 && missing.has(id) && missing.get(id) !== current) {
       replacements.set(id, plugin)
@@ -75,11 +82,16 @@ export async function reconcileMissingInstallations(
     }
     if (!missing.size) return installed
   }
-  return installed.flatMap(plugin => {
+  let changed = false
+  const next = installed.flatMap(plugin => {
     const id = managedPluginId(plugin)
     if (id === undefined || !missing.has(id)) return plugin
-    return replacements.get(id) ?? []
+    const replacement = replacements.get(id)
+    if (!replacement && unlinkedInstallIds.has(accountInstallId(plugin))) return plugin
+    changed = true
+    return replacement ?? []
   })
+  return changed ? next : installed
 }
 
 type PersonalMarketplaceRefreshResult =
