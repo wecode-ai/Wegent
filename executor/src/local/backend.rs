@@ -75,7 +75,7 @@ pub use upgrade::{LocalDeviceUpgradeHandler, LocalUpgradeService};
 
 use capability::{default_capability_sync_handler, DefaultCapabilityReporter};
 use extension::default_extension_handler;
-use runtime_rpc_encoding::encode_runtime_rpc_response;
+use runtime_rpc_encoding::SocketResponseEncoder;
 use session_events::{
     app_sidecar_session_handler, default_session_handler, session_result_payload,
     session_start_request, value_string, value_u16,

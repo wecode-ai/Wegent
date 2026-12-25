@@ -351,6 +351,13 @@ where
                         "Portable transcript turns are available only on the local device",
                     )));
                 }
+                // Wait before authorizing so queued reads see the latest consent.
+                let Ok(encoder) = SocketResponseEncoder::acquire(&method).await else {
+                    return Some(runtime_error_response(AppIpcError::new(
+                        "plugin_image_read_failed",
+                        "Plugin image is unavailable",
+                    )));
+                };
                 let mut payload = payload;
                 if config.device_type == "app" {
                     if let Err(error) = remote_task_access.authorize_request(&method, &mut payload)
@@ -454,7 +461,7 @@ where
                     .unwrap_or(true);
                 let logical_error = response.get("error").cloned();
                 let logical_error_code = response.get("code").cloned();
-                let response = encode_runtime_rpc_response(&method, response);
+                let response = encoder.encode(response).await;
                 write_executor_log_line(&format_executor_log(
                     "runtime:rpc responded",
                     &[
