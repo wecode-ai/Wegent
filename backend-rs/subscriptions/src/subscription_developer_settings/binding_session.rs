@@ -347,10 +347,8 @@ fn rewrite_binding(
     });
     if let Some(session) = session {
         binding["binding_session_id"] = json!(session);
-    } else if !clear_group {
-        if let Some(completed) = existing.get("completed_binding_session_id") {
-            binding["completed_binding_session_id"] = completed.clone();
-        }
+    } else if !clear_group && let Some(completed) = existing.get("completed_binding_session_id") {
+        binding["completed_binding_session_id"] = completed.clone();
     }
     *existing = binding;
     document["_internal"]["notification_channel_binding_revision"] =
