@@ -1,5 +1,5 @@
 {
-  "revision": "bf523619da80",
+  "revision": "f6b93ce284a1",
   "tables": [
     {
       "table": "background_executions",
@@ -33,6 +33,7 @@
         "CREATE INDEX ix_kinds_id ON kinds (id)",
         "CREATE INDEX ix_kinds_kind ON kinds (kind)",
         "CREATE INDEX ix_kinds_kind_ns_active ON kinds (kind, namespace, is_active)",
+        "CREATE INDEX ix_kinds_owner_page ON kinds (user_id, kind, namespace, id)",
         "CREATE INDEX ix_kinds_user_kind_ns_active ON kinds (user_id, kind, namespace, is_active)"
       ]
     },
@@ -116,6 +117,30 @@
         "CREATE INDEX ix_namespace_members_group_name ON namespace_members (group_name)",
         "CREATE INDEX ix_namespace_members_id ON namespace_members (id)",
         "CREATE INDEX ix_namespace_members_user_id ON namespace_members (user_id)"
+      ]
+    },
+    {
+      "table": "oauth_reviews",
+      "statements": [
+        "CREATE TABLE oauth_reviews (\n\tid BIGINT NOT NULL AUTO_INCREMENT UNIQUE, \n\towner_id INT NOT NULL, \n\tclient_kind_id INT NOT NULL, \n\tclient_id VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin, \n\tfingerprint CHAR(64), \n\tdeveloper_version CHAR(43), \n\tversion CHAR(43) NOT NULL, \n\tstatus VARCHAR(12) COLLATE utf8mb4_unicode_ci NOT NULL, \n\tpurpose VARCHAR(500) COLLATE utf8mb4_unicode_ci NOT NULL, \n\treviewer_id INT, \n\tupdated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, \n\tPRIMARY KEY(owner_id,client_kind_id), \n\tUNIQUE KEY(client_id), \n\tUNIQUE KEY(version), \n\tKEY(owner_id,id)\n) ENGINE=InnoDB CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "table": "oauth_model_grants",
+      "statements": [
+        "CREATE TABLE oauth_model_grants (\n  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,\n  user_id INT NOT NULL,\n  review_version CHAR(43) NOT NULL,\n  cleanup_after DATETIME NOT NULL,\n  UNIQUE KEY(user_id,review_version),\n  KEY user_page(user_id,id),\n  KEY(cleanup_after)\n) ENGINE=InnoDB CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "table": "oauth_model_sessions",
+      "statements": [
+        "CREATE TABLE oauth_model_sessions (\n  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,\n  grant_id BIGINT NOT NULL,\n  access_hash CHAR(64) NOT NULL UNIQUE,\n  refresh_hash CHAR(64) NOT NULL UNIQUE,\n  expires_at DATETIME NOT NULL,\n  refresh_until DATETIME NOT NULL,\n  KEY(grant_id,refresh_until),\n  KEY(refresh_until)\n) ENGINE=InnoDB CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "table": "oauth_model_usage",
+      "statements": [
+        "CREATE TABLE oauth_model_usage (\n  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,\n  client_kind_id INT NOT NULL,\n  grant_id BIGINT NOT NULL,\n  tokens BIGINT NULL,\n  completed_at DATETIME NOT NULL,\n  KEY client_page(client_kind_id,id),\n  KEY grant_page(grant_id,id)\n) ENGINE=InnoDB CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
       ]
     },
     {

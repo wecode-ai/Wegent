@@ -14,14 +14,16 @@
 //! `OAuthClient` CRDs
 //! (`kinds.kind = 'OAuthClient' AND kinds.namespace = 'system' AND
 //! kinds.user_id = <current user>`, ordered `created_at` descending); each row
-//! renders as an `OAuthClientResponse`, resolving the owner's `user_name` with
-//! one `users` lookup per row, wrapped in an `OAuthClientListResponse`
+//! renders as an `OAuthClientResponse`, reusing the authenticated owner's name, wrapped in an `OAuthClientListResponse`
 //! (`app/schemas/oauth_provider.py`).
 //!
 //! Recorded source evidence (`api-oauth-clients/dbccb0a8`): the authenticated
 //! `users` lookup by user name, the `kinds` client scan returning no rows, and
 //! the two trailing `ROLLBACK` session cleanups. The body is the empty list
 //! `{"items":[],"total":0}`.
+
+mod catalog;
+mod register;
 
 use brz_json::FieldState as _;
 use brz_json::OpaqueJson;
@@ -32,7 +34,6 @@ use serde::{Deserialize, Serialize};
 use crate::auth::{SessionUser, UserRow};
 use crate::http_compat::FastApiError;
 use crate::state::AppState;
-use crate::user_reader::USER_BY_ID_QUERY;
 
 /// `oauth_provider_service.OAUTH_CLIENT_KIND` (`app/schemas/oauth_provider.py`).
 const OAUTH_CLIENT_KIND: &str = "OAuthClient";
@@ -150,7 +151,12 @@ async fn list_oauth_clients(
 
     let mut items = Vec::with_capacity(rows.len());
     for row in rows {
-        items.push(to_client_response(state, row).await?);
+        let spec = parse_spec(&row)?;
+        items.push(build_response(
+            row,
+            spec,
+            Some(current_user.user_name.clone()),
+        )?);
     }
     let total = items.len();
     Ok(OAuthClientListResponse { items, total })
@@ -164,22 +170,6 @@ fn clients_sql() -> String {
          AND kinds.namespace = '{SYSTEM_NAMESPACE}' AND kinds.user_id = ? \
          ORDER BY kinds.created_at DESC"
     )
-}
-
-/// `_to_client_response`: parse the row's CRD, resolve its owner, and render
-/// the response item.
-async fn to_client_response(
-    state: &AppState,
-    row: ClientKindRow,
-) -> Result<OAuthClientResponse, FastApiError> {
-    let spec = parse_spec(&row)?;
-    // `db.query(User).filter(User.id == row.user_id).first()`.
-    let owner: Option<UserRow> = state
-        .mysql
-        .fetch_optional(USER_BY_ID_QUERY, (row.user_id,))
-        .await
-        .map_err(internal)?;
-    build_response(row, spec, owner.map(|user| user.user_name))
 }
 
 /// Parse `kinds.json` and its `spec` member. A non-object document or a present

@@ -769,3 +769,6 @@ async fn fresh_schema_can_roll_back_past_team_assignee_sentinels() -> Result<()>
     })
     .await
 }
+
+#[path = "delegated_oauth.rs"]
+mod delegated_oauth;
