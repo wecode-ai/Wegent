@@ -252,7 +252,7 @@ export async function refreshInstalledPluginInventory(options: {
   cacheKey: string
   deviceId?: string
   readLocal: () => Promise<LocalPluginInventoryRead>
-  readCloud: (deviceId: string | undefined) => Promise<{ items: InstalledPlugin[] }>
+  readCloud?: (deviceId: string | undefined) => Promise<{ items: InstalledPlugin[] }>
   isCurrent: () => boolean
 }): Promise<void> {
   let expected = getPluginMarketplaceCache(options.cacheKey)
@@ -319,30 +319,31 @@ export async function refreshInstalledPluginInventory(options: {
   const initialDeviceId = deviceId
   let localItemsRead: InstalledPlugin[] | undefined
   let cloudItemsRead: InstalledPlugin[] | undefined
-  // A known device lets the independent cloud read proceed during a slow local read.
-  const cloudRead = deviceId
-    ? Promise.allSettled([
-        Promise.resolve()
-          .then(() => options.readCloud(initialDeviceId))
-          .then(validate)
-          .then(cloud => {
-            cloudItemsRead = cloud.items
-            if (!options.deviceId || initialDeviceId !== deviceId || !canPublish()) return cloud
-            const current = getPluginMarketplaceCache(options.cacheKey)
-            const previous = current?.deviceId === deviceId ? current.installedPlugins : []
-            // A healthy cloud source must not wait for local membership to settle.
-            publishInventory(
-              mergeInstalledPlugins(
-                cloud.items,
-                localItemsRead ?? previous.filter(plugin => !isCloudManagedInstalledPlugin(plugin)),
-                deviceId,
-                true
-              )
-            )
-            return cloud
-          }),
-      ])
-    : null
+  async function readAccountInventory(id: string) {
+    const { readCloud } = options
+    if (!readCloud) return
+    const [result] = await Promise.allSettled([
+      Promise.resolve()
+        .then(() => readCloud(id || undefined))
+        .then(validate),
+    ])
+    if (result.status === 'rejected' || !id || id !== initialDeviceId) return result
+    cloudItemsRead = result.value.items
+    if (!options.deviceId || id !== deviceId || !canPublish()) return result
+    const current = getPluginMarketplaceCache(options.cacheKey)
+    const previous = current?.deviceId === id ? current.installedPlugins : []
+    // A healthy cloud source must not wait for local membership to settle.
+    publishInventory(
+      mergeInstalledPlugins(
+        cloudItemsRead,
+        localItemsRead ?? previous.filter(plugin => !isCloudManagedInstalledPlugin(plugin)),
+        id,
+        true
+      )
+    )
+    return result
+  }
+  const cloudRead = deviceId && options.readCloud ? readAccountInventory(deviceId) : null
   let [local] = await Promise.allSettled([Promise.resolve().then(options.readLocal).then(validate)])
   if (
     local.status === 'fulfilled' &&
@@ -372,7 +373,7 @@ export async function refreshInstalledPluginInventory(options: {
   }
   // Replace only the successful source while the other membership read is pending.
   // Partial publication must not claim that the complete inventory was refreshed.
-  if (local.status === 'fulfilled') {
+  if (options.readCloud && local.status === 'fulfilled') {
     const current = getPluginMarketplaceCache(options.cacheKey)
     const previous = current?.deviceId === deviceId ? current.installedPlugins : []
     const cloudItems = initialDeviceId === deviceId ? cloudItemsRead : undefined
@@ -385,13 +386,9 @@ export async function refreshInstalledPluginInventory(options: {
       )
     )
   }
-  const [cloud] = await (cloudRead && initialDeviceId === deviceId
+  const cloud = await (cloudRead && initialDeviceId === deviceId
     ? cloudRead
-    : Promise.allSettled([
-        Promise.resolve()
-          .then(() => options.readCloud(deviceId || undefined))
-          .then(validate),
-      ]))
+    : readAccountInventory(deviceId))
   if (!canPublish()) {
     logPluginRefreshPhase('installed-inventory-complete-publication-discarded', { current: false })
     return
@@ -404,25 +401,26 @@ export async function refreshInstalledPluginInventory(options: {
       ? localItemsRead!
       : previous.filter(plugin => !isCloudManagedInstalledPlugin(plugin))
   const cloudItems =
-    cloud.status === 'fulfilled'
+    cloud?.status === 'fulfilled'
       ? cloud.value.items
       : previous.filter(isCloudManagedInstalledPlugin)
   const complete =
     local.status === 'fulfilled' &&
     !local.value.partial &&
     !Object.values(localInventory?.localInstalledSourceStatus ?? {}).includes('rejected') &&
-    cloud.status === 'fulfilled'
+    cloud?.status !== 'rejected'
   const installedPlugins = mergeInstalledPlugins(
     cloudItems,
     localItems,
     deviceId,
-    cloud.status === 'fulfilled'
+    cloud?.status === 'fulfilled'
   )
-  publishInventory(installedPlugins, complete)
+  // A local-only refresh cannot verify or expire account membership.
+  publishInventory(installedPlugins, complete && cloud?.status === 'fulfilled')
   if (!complete) {
     if (local.status === 'rejected')
       throw local.reason ?? new Error('Local plugin list unavailable')
-    if (cloud.status === 'rejected')
+    if (cloud?.status === 'rejected')
       throw cloud.reason ?? new Error('Cloud plugin list unavailable')
     throw new Error('Local plugin inventory is incomplete')
   }
