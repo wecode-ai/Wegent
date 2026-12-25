@@ -47,6 +47,7 @@ from app.core.exceptions import CustomHTTPException
 from app.db.session import SessionLocal
 from app.models.knowledge import DocumentIndexStatus, KnowledgeDocument
 from app.models.user import User
+from app.schemas.base_role import BaseRole
 from app.schemas.knowledge import (
     AccessibleKnowledgeResponse,
     AllGroupedKnowledgeResponse,

@@ -15,6 +15,7 @@ import {
   ResizableSidebar,
   CollapsedSidebarButtons,
 } from '@/features/tasks/components/sidebar'
+import { DeviceOverview } from '@/features/devices/components/DeviceOverview'
 import { GithubStarButton } from '@/features/layout/GithubStarButton'
 import WorkbenchToggle from '@/features/layout/WorkbenchToggle'
 import { OpenMenu } from '@/features/tasks/components/input'
@@ -451,6 +452,7 @@ export function ChatPageDesktop() {
               taskStatus={selectedTaskDetail?.status}
             />
           )}
+          <DeviceOverview />
           {shareButton}
           <GithubStarButton />
           {hasOpenTask && isCodeTaskOpen && <OpenMenu openLinks={openLinks} />}

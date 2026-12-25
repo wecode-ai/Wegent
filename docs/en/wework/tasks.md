@@ -4,13 +4,23 @@ sidebar_position: 4
 
 # Working with AI
 
+<a id="delegate-to-another-computer"></a>
+
+## Delegate to another computer
+
+When AI checks devices in a desktop task and only this computer is connected, **How to connect** may appear below the reply. Sign in to Wework with the same account on the other computer and [enable remote access](./devices.md). Keep it online, then ask AI to run a task there, for example “Run the tests on my office computer.” Expanding or dismissing the tip does not send tasks or change permissions.
+
+The tip appears once per task. Tasks and assistant setup share a limit of three impressions per account on this computer, at least 14 days apart or 30 days after dismissal.
+
 <a id="task-controls"></a>
 
-<a id="platform-task-continuation"></a>
+<a id="device-overview"></a>
 
-## Continue a device task in Wework
+## Device overview and resource management
 
-Open a device task in the Wegent web app and select **Continue in Wework** above the conversation. Wegent task cards in Issue activity also offer this action alongside **Open in task page**. Connect Wework to the same backend and sign in with the same account. The original conversation opens when you have access to the execution device, it is online, and the task has a resumable session.
+In Wegent on desktop, open **My devices** at the top of a chat or device task to see online, busy and offline devices. Busy devices count as online. When the list is empty, you can download Wework. The link icon on your own device task or an Issue activity task card copies its web address without granting access.
+
+In the Wework desktop composer, open the project and device picker and choose **Manage devices** for cloud connections. When models and a settings action are available, choose **Manage models** in the model picker to open model settings.
 
 ## Individual composer controls
 

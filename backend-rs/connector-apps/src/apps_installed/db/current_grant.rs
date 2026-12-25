@@ -31,7 +31,7 @@ fn statement(slug: &str, user_id: i64, app_id: i64) -> String {
          WHERE kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' AND kinds.name = {slug} \
          AND kinds.user_id = {user_id} AND kinds.is_active = 1 AND kinds_1.kind = 'ConnectorOAuthRegistration' \
          AND kinds_1.namespace = 'system' AND kinds_1.user_id = 0 AND kinds_1.is_active = 1 \
-         AND kinds_2.kind = 'ConnectorApp' AND kinds_2.namespace = 'system' AND kinds_2.user_id = 0 \
+         AND (kinds_2.kind = 'ConnectorApp' OR kinds_2.kind = 'PersonalConnectorApp') AND kinds_2.namespace = 'system' AND kinds_2.user_id = 0 \
          AND kinds_2.name = {slug} AND kinds_2.is_active = 1 AND CASE {auth} WHEN 'null' THEN NULL \
          ELSE JSON_UNQUOTE({auth}) END = 'oauth2' \n LIMIT 1"
     )

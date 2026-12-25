@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { X } from 'lucide-react'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { DialogForm } from '../controls/DialogForm'
 import { DialogSurface } from '../controls/DialogSurface'
@@ -11,6 +11,17 @@ import { SegmentedControl } from '../controls/SegmentedControl'
 import type { CollaborationLocale } from '../i18n'
 import { Button } from '../markdown/Button'
 import { useCollaborationPortalTheme } from '../theme'
+import { AgentMcpConnection, type AppMatch } from './AgentMcpConnection'
+import { AgentMcpAuthentication, AgentMcpHeaders } from './AgentMcpAuthentication'
+import {
+  managedServer,
+  managedSlug,
+  editableHttp,
+  headerAuth,
+  serviceAuth,
+  validHeaders,
+  type HttpService,
+} from './mcpAuthentication'
 import type { AgentFormField } from './AgentFormDialog'
 import { TextInput, TextareaInput } from './AgentFormInputs'
 import { CapabilityHeader, CapabilityItem } from './CapabilityList'
@@ -72,10 +83,11 @@ export function AgentMcpServices({
 
   const rows = useMemo(() => {
     if (!servers) return []
-    return servers.slice(current * pageSize, (current + 1) * pageSize).map(([name]) => (
+    return servers.slice(current * pageSize, (current + 1) * pageSize).map(([name, config]) => (
       <CapabilityItem
         key={name}
         label={name}
+        detail={labels.auth[serviceAuth(config)]}
         testId={`${field.testId}-${name}`}
         disabled={disabled}
         edit={{ label: labels.edit, onClick: () => setEditor({ name }) }}
@@ -152,16 +164,6 @@ export function AgentMcpServices({
   )
 }
 
-// Other transports and provider-specific options must round-trip without normalization.
-function simpleHttp(config: unknown): config is { type?: 'http'; url: string } {
-  if (!config || typeof config !== 'object' || !('url' in config)) return false
-  return (
-    typeof config.url === 'string' &&
-    (!('type' in config) || config.type === 'http') &&
-    Object.keys(config).every(key => key === 'url' || key === 'type')
-  )
-}
-
 function ServiceEditor({
   field,
   disabled,
@@ -185,9 +187,25 @@ function ServiceEditor({
     originalName === undefined
       ? undefined
       : servers?.getAt(servers.indexOf([originalName, undefined]))?.[1]
-  const [http, setHttp] = useState(() =>
-    adding ? { type: 'http', url: '' } : simpleHttp(original) ? original : undefined
+  const [initial, setInitial] = useState<AppMatch>()
+  const [slug, setSlug] = useState(() => managedSlug(original))
+  const [http, setHttp] = useState<HttpService | undefined>(() =>
+    adding ? { type: 'http', url: '' } : editableHttp(original) ? original : undefined
   )
+  const [headers, setHeaders] = useState(() => Object.entries(http?.headers ?? {}))
+  // A submit or JSON switch can precede blur. Read the latest edit without rerendering each keystroke.
+  const liveHeaders = useRef(headers)
+  const auth = useMemo(() => headerAuth(headers) ?? 'unknown', [headers])
+  const replaceHeaders = useCallback((rows: [string, string][]) => {
+    liveHeaders.current = rows
+    setHeaders(rows)
+  }, [])
+  function withHeaders(config: HttpService) {
+    const next = { ...config }
+    if (liveHeaders.current.length) next.headers = Object.fromEntries(liveHeaders.current)
+    else if (config.headers && Object.keys(config.headers).length) delete next.headers
+    return next
+  }
   const [name, setName] = useState(originalName ?? '')
   const [json, setJson] = useState(() => {
     if (!servers && typeof field.value === 'string') return field.value
@@ -202,16 +220,23 @@ function ServiceEditor({
 
   function changeMode(next: 'address' | 'json') {
     setError('')
-    if (next === 'json' && !json && (name || http?.url)) {
-      setJson(JSON.stringify({ [name]: http }, null, 2))
+    if (next === 'json' && http && (name || http.url || headers.length)) {
+      if (!validHeaders(liveHeaders.current)) return setError(labels.invalidHeaders)
+      setJson(JSON.stringify({ [name]: withHeaders(http) }, null, 2))
     }
-    if (next === 'address' && json) {
+    if (next === 'address') {
       // Only translate lossless configurations. Keep any other JSON draft intact.
       const [entry, second] = Object.entries(readServers(json) ?? {})
-      if (entry && !second && simpleHttp(entry[1])) {
+      if (entry && !second && editableHttp(entry[1])) {
+        replaceHeaders(Object.entries(entry[1].headers ?? {}))
         setName(entry[0])
         setHttp(entry[1])
         setJson('')
+      } else if (json.trim()) return setError(labels.jsonOnly)
+      else {
+        setHttp({ type: 'http', url: '' })
+        setName('')
+        replaceHeaders([])
       }
     }
     setMode(next)
@@ -220,12 +245,17 @@ function ServiceEditor({
   function apply() {
     if (disabled) return
     let incoming: Servers | null
-    if (mode === 'address') {
+    if (slug) {
+      if (!name.trim()) return setError(labels.invalidAddress)
+      incoming = { [name.trim()]: managedServer(slug) }
+    } else if (mode === 'address') {
       const url = http?.url.trim()
       if (!name.trim() || !url || !URL.canParse(url) || !/^https?:\/\//i.test(url)) {
         return setError(labels.invalidAddress)
       }
-      incoming = { [name.trim()]: { ...http, url } }
+      if (!http) return setError(labels.invalidAddress)
+      if (!validHeaders(liveHeaders.current)) return setError(labels.invalidHeaders)
+      incoming = { [name.trim()]: withHeaders({ ...http, url }) }
     } else {
       incoming = readServers(json)
       if (!incoming) return setError(labels.invalidConfig)
@@ -236,6 +266,14 @@ function ServiceEditor({
       const config = incoming[key]
       if (!key.trim() || !config || typeof config !== 'object' || Array.isArray(config)) {
         return setError(labels.invalidConfig)
+      }
+      if (
+        mode === 'json' &&
+        editableHttp(config) &&
+        config.headers &&
+        !validHeaders(Object.entries(config.headers))
+      ) {
+        return setError(labels.invalidHeaders)
       }
       if (servers && key !== originalName && servers.indexOf([key, undefined]) >= 0) {
         return setError(labels.duplicate)
@@ -284,7 +322,7 @@ function ServiceEditor({
           className="min-h-0 space-y-4 overflow-y-auto px-6 pb-5 text-sm text-text-secondary"
           onChange={() => setError('')}
         >
-          {http && (
+          {!slug && http && (
             <SegmentedControl
               className="md:w-full"
               label={title}
@@ -292,16 +330,62 @@ function ServiceEditor({
               disabled={disabled}
               onChange={changeMode}
               options={[
-                { value: 'address', label: labels.address, testId: `${id}-mode-address` },
-                { value: 'json', label: labels.json, testId: `${id}-mode-json` },
+                {
+                  value: 'address',
+                  label: labels.address,
+                  testId: `${id}-mode-address`,
+                },
+                {
+                  value: 'json',
+                  label: labels.json,
+                  testId: `${id}-mode-json`,
+                },
               ]}
             />
           )}
-          {mode === 'address' && http ? (
+          {slug ? (
             <>
               <TextInput
                 busy={disabled}
-                field={{ label: labels.name, testId: `${id}-name`, value: name, onChange: setName }}
+                field={{
+                  label: labels.name,
+                  testId: id + '-name',
+                  value: name,
+                  onChange: setName,
+                }}
+              />
+              <AgentMcpConnection
+                id={id}
+                initial={initial}
+                slug={slug}
+                labels={labels}
+                disabled={disabled}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid={id + '-change'}
+                onClick={() => {
+                  if (!http) setHttp({ type: 'http', url: '' })
+                  setMode('address')
+                  setInitial(undefined)
+                  setSlug(undefined)
+                }}
+              >
+                {labels.change}
+              </Button>
+            </>
+          ) : mode === 'address' && http ? (
+            <>
+              <TextInput
+                busy={disabled}
+                field={{
+                  label: labels.name,
+                  testId: `${id}-name`,
+                  value: name,
+                  onChange: setName,
+                }}
               />
               <TextInput
                 busy={disabled}
@@ -313,15 +397,47 @@ function ServiceEditor({
                   onChange: url => setHttp({ ...http, url }),
                 }}
               />
+              <AgentMcpAuthentication
+                key={http.url}
+                url={http.url}
+                auth={auth}
+                bind={
+                  headers.length
+                    ? undefined
+                    : match => {
+                        setInitial(match)
+                        const slug = match.app.slug
+                        setSlug(slug)
+                        if (!name.trim()) setName(match.app.name)
+                      }
+                }
+                id={id}
+                labels={labels}
+                disabled={disabled}
+              />
+              <AgentMcpHeaders
+                rows={headers}
+                onChange={replaceHeaders}
+                liveHeaders={liveHeaders}
+                id={id}
+                labels={labels}
+                disabled={disabled}
+              />
             </>
           ) : (
             <TextareaInput
               busy={disabled}
               code
               rows={8}
-              field={{ ...field, label: labels.jsonHint, value: json, onChange: setJson }}
+              field={{
+                ...field,
+                label: labels.jsonHint,
+                value: json,
+                onChange: setJson,
+              }}
             />
           )}
+          {!slug && mode === 'json' && <p className="text-xs">{labels.headerHelp}</p>}
           {error && (
             <p role="alert" className="text-destructive">
               {error}

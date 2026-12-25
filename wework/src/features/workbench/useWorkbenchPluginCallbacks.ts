@@ -203,7 +203,11 @@ export function useListLocalApps({
                 snapshot.connectorAppsFetchedAt + LOCAL_SKILLS_CACHE_TTL_MS <= Date.now())
             ) {
               observe(
-                listWegentInstalledConnectorApps(cloudConnection.apiBaseUrl, cloudConnection.token)
+                listWegentInstalledConnectorApps(
+                  cloudConnection.apiBaseUrl,
+                  cloudConnection.token,
+                  { loading: 'cached' }
+                )
                   .then(async installedConnectors => {
                     if (!isCurrent() || !pluginInventoryReadIsCurrent(cacheKey, snapshot)) return
                     const connected = installedConnectors.apps.filter(

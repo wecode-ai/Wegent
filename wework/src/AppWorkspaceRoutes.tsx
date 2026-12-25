@@ -535,7 +535,6 @@ export function AppRoutes({
           ? {
               tabs: workspaceTabs,
               connection: cloudConnection,
-              openPlatformTask: services.runtimeWorkApi?.openPlatformTask,
               readStandInTask: services.standInApi?.readTask,
               experiment: { loaded: preferencesLoaded, enabled: experienceAvailable },
               t,

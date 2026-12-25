@@ -15,4 +15,4 @@
 
 mod handler;
 pub mod models;
-mod service;
+pub(crate) mod service;

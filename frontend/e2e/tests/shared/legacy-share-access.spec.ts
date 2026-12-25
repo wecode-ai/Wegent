@@ -31,7 +31,7 @@ const test = base.extend<{
             ['run', '--no-sync', 'python', '../backend-rs/tests/e2e/legacy_share_state.py'],
             {
               cwd: resolve(process.cwd(), '../backend'),
-              env: { ...process.env, PYTHONPATH: '.:..' },
+              env: { ...process.env, PYTHONPATH: '../backend-rs/tests/.legacy:.:..' },
               encoding: 'utf8',
               timeout: 30_000,
               input: JSON.stringify({

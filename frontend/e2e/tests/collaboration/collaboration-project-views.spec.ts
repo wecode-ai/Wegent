@@ -624,7 +624,7 @@ async function dragBefore(
     .getByTestId(`cloud-todo-card-${id}`)
   const target = beforeId
     ? page.getByTestId(`cloud-todo-column-${lane}`).getByTestId(`collaboration-issue-${beforeId}`)
-    : page.getByTestId(`cloud-todo-column-dropzone-${lane}-content`)
+    : page.getByTestId(`cloud-todo-column-dropzone-${lane}-viewport`)
   // Resolve the actionable card after any saved-order refresh or layout change.
   await source.hover({ position: { x: 20, y: 20 } })
   const from = (await source.boundingBox())!
@@ -634,6 +634,12 @@ async function dragBefore(
     await page.mouse.move(from.x + 30, from.y + 20)
     await expect(page.getByTestId('project-board-drag-overlay')).toBeVisible()
     await target.scrollIntoViewIfNeeded()
+    if (!beforeId) {
+      // The content can extend below the lane. Drop inside its visible tail.
+      await target.evaluate(viewport => {
+        viewport.scrollTop = viewport.scrollHeight
+      })
+    }
     const to = (await target.boundingBox())!
     await page.mouse.move(
       beforeId ? to.x + to.width / 2 : to.x + 2,

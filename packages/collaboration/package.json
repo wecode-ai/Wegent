@@ -10,7 +10,6 @@
     "./project-integrations": "./src/project-integrations/index.ts",
     "./project-workbench": "./src/project-workbench/index.ts",
     "./weworkLinks": "./src/weworkLinks.ts",
-    "./platform-task-continuation": "./src/platform-task-continuation.ts",
     "./workbench-layout": "./src/workbench-layout.ts",
     "./tailwind-preset": "./tailwind-preset.js",
     ".": {

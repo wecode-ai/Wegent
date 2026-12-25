@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils'
 import { ProjectFolderIcon } from '@/components/projects/ProjectFolderIcon'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Popover, PopoverContent } from '@wegent/collaboration/controls/Popover'
+import { useCommitFocusRequest } from '@wegent/collaboration/dom-events'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
 import { Check } from 'lucide-react'
 import {
@@ -136,6 +137,9 @@ export function ProjectAppearancePicker({
   const { t } = useTranslation('common')
   const theme = useCollaborationPortalTheme()
   const rootRef = useRef<HTMLDivElement>(null)
+  // Focus while the popup commits so the closing menu sees focus moved into
+  // the picker and skips restoring focus to the page.
+  useCommitFocusRequest(rootRef, anchor ?? undefined, { preventScroll: true })
   useEscapeKey(onClose, Boolean(anchor), rootRef)
 
   const options = FAN_OPTIONS.map((option, index) => {
@@ -238,7 +242,6 @@ export function ProjectAppearancePicker({
         align="center"
         sideOffset={-16}
         collisionPadding={8}
-        initialFocus={() => rootRef.current}
         finalFocus={() => (anchor.isConnected ? (anchor.closest('button') ?? anchor) : null)}
         data-testid="project-appearance-picker"
         aria-label={t('workbench.change_project_appearance')}
@@ -321,9 +324,10 @@ function firstSwatch(root: HTMLElement) {
 function focusRelativeSwatch(root: HTMLElement, delta: number) {
   const swatches = swatchesOf(root)
   const index = swatches.findIndex(swatch => swatch === document.activeElement)
-  // From the panel container, ArrowUp/Left enters from the end so the
-  // selection starts on the tile nearest the keyboard user's flow.
-  const start = index === -1 ? (delta < 0 ? swatches.length - 1 : 0) : index
-  const next = (start + delta + swatches.length) % swatches.length
-  swatches[next]?.focus()
+  if (index === -1) {
+    // The first arrow key enters at the boundary tile in its direction.
+    swatches[delta < 0 ? swatches.length - 1 : 0]?.focus()
+    return
+  }
+  swatches[(index + delta + swatches.length) % swatches.length]?.focus()
 }

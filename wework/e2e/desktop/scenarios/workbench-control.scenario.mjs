@@ -403,6 +403,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         const result = findValue(value, item => Array.isArray(item.items))
         assert.ok(result?.items.length)
         assert.ok(result.items.every(item => item.status === 'online'))
+        assert.doesNotMatch(value, /capabilitySuggestion/, 'UI tips must stay out of model input')
         assert.equal(result.total, result.items.length)
       },
     ],
