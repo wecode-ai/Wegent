@@ -34,14 +34,14 @@ impl EntityResolver<brz_redis::RedisService> for TestDepartment {
                 .execute("UPDATE plugins SET allow_copy=true WHERE id=991002", ())
                 .await?;
         }
-        if ids == ["during-install"] || ids == ["during-sweep"] {
+        if ids == ["during-install"] || ids == ["during-reactivation"] {
             // Take the installer's shared lock on another connection during each
             // directory lookup. NOWAIT proves the editor released its row lock.
             self.0.with_transaction(async |tx| {
                 let _: (i64,) = tx.fetch_one(
                     "SELECT id FROM plugins WHERE id=991002 FOR SHARE NOWAIT", ()
                 ).await?;
-                if ids == ["during-sweep"] && users == [81004] {
+                if ids == ["during-reactivation"] && users == [81004] {
                     // Reactivate a legacy alias under a still-valid direct grant.
                     tx.execute("UPDATE kinds SET is_active=true WHERE user_id=81003 AND kind='InstalledPlugin' \
                         AND namespace='default' AND name='second'",()).await?;
@@ -452,21 +452,24 @@ async fn verify_plugin_sharing(
             "PRIVATE_FIRST_INSTALL_CONFLICT"
         );
     }
-    // A legacy release may have replaced the grants before retiring its aliases.
-    // The first edit must find them even if no prior grant survives.
     let private = read(&access).await?;
     assert_eq!(private["scope"], "private");
+    // A pre-existing direct share has no PluginAccessState. Its two aliases
+    // must be retired, without sweeping aliases outside the previous grant.
+    mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,user_id,status,requested_at,created_at,updated_at) VALUES ('Plugin',991002,'user','81004',81004,'approved',NOW(),NOW(),NOW())",()).await?;
     // This account has never synchronized. Its stale installation predates PluginSyncState.
     mysql.execute("INSERT INTO users (id,user_name,password_hash,email,is_active,role,auth_source,preferences,git_info,created_at,updated_at) VALUES (81004,'stale-account','unused','',1,'user','password','{}','{}',NOW(),NOW())",()).await?;
     mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES \
-        (81004,'InstalledPlugin','default','orphan',JSON_OBJECT('spec',JSON_OBJECT('source',JSON_OBJECT('catalogItemId','991002'))),1),\
+        (81004,'InstalledPlugin','default','previous',JSON_OBJECT('spec',JSON_OBJECT('source',JSON_OBJECT('catalogItemId','991002'))),1),\
         (81004,'InstalledPlugin','default','zero',JSON_OBJECT('spec',JSON_OBJECT('pluginId',0,'source',JSON_OBJECT('catalogItemId','991002'))),1)",()).await?;
+    mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES (81001,'InstalledPlugin','default','legacy-alias',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1)",()).await?;
+    let previous = read(&access).await?;
     let first = json!({"scope":"restricted","targets":[{"entityType":"user","entityId":"81003"}],
-        "expectedAccessRevision":private["accessRevision"]});
+        "expectedAccessRevision":previous["accessRevision"]});
     let initial = save(first.clone(), 200).await?;
     assert_eq!(initial["revocationPendingCount"], 2);
-    let (orphans,):(i64,)=mysql.fetch_one("SELECT COUNT(*) FROM kinds WHERE user_id=81004 AND kind='InstalledPlugin' AND namespace='default' AND name IN ('orphan','zero') AND is_active=true",()).await?;
-    assert_eq!(orphans, 0);
+    let (aliases,):(i64,)=mysql.fetch_one("SELECT COUNT(*) FROM kinds WHERE user_id=81004 AND kind='InstalledPlugin' AND namespace='default' AND name IN ('previous','zero') AND is_active=true",()).await?;
+    assert_eq!(aliases, 0);
     let states:Vec<(Value,)> =mysql.fetch_all("SELECT json FROM kinds WHERE user_id=81004 AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account' AND is_active=true",()).await?;
     assert_eq!(states.len(), 1);
     assert_eq!(states[0].0["spec"]["revision"], 1);
@@ -582,15 +585,16 @@ async fn verify_plugin_sharing(
     )
     .await?;
     assert_eq!(read(&access).await?, copy_off);
-    // The previous writer left an alias behind while changing its direct user.
+    // An external grant edit invalidates the revision. A canonical installation
+    // remains discoverable even after the original grant is gone.
     mysql.execute("UPDATE resource_members SET entity_id='81003', user_id=81003 WHERE resource_type='Plugin' AND resource_id=991002",()).await?;
-    mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES (81001,'InstalledPlugin','default','former',JSON_OBJECT('spec',JSON_OBJECT('pluginId','991002')),1)",()).await?;
+    mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES (81001,'InstalledPlugin','default','one-skill-f58497ad28',JSON_OBJECT('spec',JSON_OBJECT('pluginId','991002')),1)",()).await?;
     let other = read(&access).await?;
+    assert_ne!(other["accessRevision"], copy_off["accessRevision"]);
     let cleaned=save(json!({"scope":"restricted","targets":other["targets"],"expectedAccessRevision":other["accessRevision"]}),200).await?;
     assert_eq!(cleaned["revocationPendingCount"], 1);
     mysql.execute("INSERT INTO namespace (id,name,display_name,owner_user_id,visibility,description,is_active) VALUES (21,'team','Team',81002,'private','',1),(22,'team/sub','Child',81001,'private','',1)",()).await?;
     mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,requested_at,created_at,updated_at) VALUES ('Namespace',22,'user','81001','approved',NOW(),NOW(),NOW())",()).await?;
-    mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES (81001,'InstalledPlugin','default','legacy-alias',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1)",()).await?;
     let group = json!({"entityType":"namespace","entityId":"21","displayName":"spoof"});
     let shared = save(
         json!({"scope":"restricted","targets":[group,group],"allowCopy":true}),
@@ -721,29 +725,26 @@ async fn verify_plugin_sharing(
     assert_eq!(doc["spec"]["revision"], 3);
     assert_eq!(doc["spec"]["writeRevision"], 4);
 
-    // An out-of-band grant change leaves an orphan outside the current
-    // audience. The locked pass must also see an install made after the sweep.
+    // Check a second account reactivating a previously authorized alias
+    // while the directory is checking the first account.
     save(
-        json!({"scope":"restricted","targets":[{"entityType":"user","entityId":"81003"}]}),
+        json!({"scope":"restricted","targets":[{"entityType":"user","entityId":"81003"},{"entityType":"user","entityId":"81004"}]}),
         200,
     )
     .await?;
     mysql
-        .execute("UPDATE plugins SET allow_copy=true WHERE id=991002", ())
-        .await?;
-    mysql
         .execute(
             "UPDATE kinds SET is_active=true WHERE user_id=81004 AND kind='InstalledPlugin' \
-        AND namespace='default' AND name='orphan'",
+        AND namespace='default' AND name='previous'",
             (),
         )
         .await?;
-    let swept = save(change_department("during-sweep"), 200).await?;
-    assert_eq!(swept["revocationPendingCount"], 2);
+    let revoked = save(change_department("during-reactivation"), 200).await?;
+    assert_eq!(revoked["revocationPendingCount"], 2);
     let (remaining,): (i64,) = mysql
         .fetch_one(
             "SELECT COUNT(*) FROM kinds WHERE kind='InstalledPlugin' \
-        AND namespace='default' AND is_active=true AND ((user_id=81004 AND name='orphan') \
+        AND namespace='default' AND is_active=true AND ((user_id=81004 AND name='previous') \
         OR (user_id=81003 AND name='second'))",
             (),
         )

@@ -985,7 +985,16 @@ export function usePluginsWorkspaceController({
     searchPluginShareGroups,
     pluginPublishTarget,
     pluginPublishError,
-    pluginPublishAccess,
+    pluginPublishAccess:
+      pluginPublishAccess &&
+      pluginPublishOwnedListing &&
+      Number(pluginPublishOwnedListing.id) === pluginPublishAccess.pluginId
+        ? {
+            ...pluginPublishAccess,
+            sharedVersion:
+              pluginPublishOwnedListing.sharedVersion ?? pluginPublishOwnedListing.version,
+          }
+        : pluginPublishAccess,
     pluginPublishPublication,
     setPluginPublishTarget,
     setPluginPublishAccess,

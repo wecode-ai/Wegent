@@ -89,7 +89,6 @@ struct Edit<'a> {
     plugin: i64,
     req: &'a Update,
     prior: Option<String>,
-    history: Vec<i64>,
     membership: BTreeMap<i64, bool>,
     directory_deadline: Instant,
 }
@@ -99,12 +98,10 @@ impl Edit<'_> {
         &self,
         tx: &mut MysqlTransactionService,
         state: &PluginState,
-        preflight: Option<grants::Snapshot>,
+        preflight: bool,
     ) -> Result<(grants::Snapshot, grants::Access), FastApiError> {
         let (owner, plugin, req) = (self.owner, self.plugin, self.req);
-        let current = if let Some(snapshot) = preflight {
-            snapshot
-        } else {
+        if !preflight {
             let locked: Option<(i64,)> = tx
                 .fetch_optional(
                     "SELECT id FROM plugins WHERE id=? AND owner_user_id=? FOR UPDATE",
@@ -113,8 +110,8 @@ impl Edit<'_> {
                 .await
                 .map_err(db_error)?;
             locked.ok_or_else(|| FastApiError::not_found("Owned plugin not found"))?;
-            grants::snapshot(&mut &mut *tx, owner, plugin).await?
-        };
+        }
+        let current = grants::snapshot(&mut &mut *tx, owner, plugin).await?;
         if req
             .expected_revision
             .as_ref()
@@ -156,26 +153,18 @@ impl Edit<'_> {
         held: &mut Vec<Lease<'a>>,
     ) -> Result<Completion<Phase>, FastApiError> {
         let (owner, plugin, req) = (self.owner, self.plugin, self.req);
-        // Historical aliases can outlive their direct grants. Discover them
-        // before taking the catalog lock, then recheck the audience and rows.
-        let initial = if self.prior.is_none() {
-            let snapshot = grants::snapshot(&mut &mut *tx, owner, plugin).await?;
-            let directory = matches!(req.scope, Scope::Restricted)
-                && req
-                    .targets
-                    .iter()
-                    .any(|t| t.entity_type == "org_department");
-            (directory || (snapshot.needs_sweep && !snapshot.broad)).then_some(snapshot)
-        } else {
-            None
-        };
-        let preflight = initial.is_some();
-        let (current, access) = self.validate_access(tx, state, initial).await?;
+        let preflight = self.prior.is_none()
+            && matches!(req.scope, Scope::Restricted)
+            && req
+                .targets
+                .iter()
+                .any(|t| t.entity_type == "org_department");
+        let (current, access) = self.validate_access(tx, state, preflight).await?;
         let name =
             crate::plugins_installed::auto_update::kind_name(&current.namespace, &current.slug);
         let departments: Vec<_> = access.ids("org_department").map(str::to_owned).collect();
         let (mut rows, mut missing) =
-            revocation::candidates(tx, self, &name, &access, &current, preflight)
+            revocation::candidates(tx, owner, plugin, &name, &access, current.broad, preflight)
                 .await
                 .map_err(http_error)?;
         // End the read transaction before any directory I/O. A concurrent install
@@ -267,7 +256,6 @@ async fn update_marketplace_plugin_access(
             plugin: plugin_id,
             req: &req,
             prior: None,
-            history: Vec::new(),
             membership: BTreeMap::new(),
             directory_deadline: Instant::now() + OPERATION_BUDGET,
         }

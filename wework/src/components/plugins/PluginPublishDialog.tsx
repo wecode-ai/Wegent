@@ -215,9 +215,7 @@ export function PluginPublishDialog({
   }
 
   const displayedVersion =
-    screen === 'restricted' && loadAccess && initialAccess
-      ? initialAccess.sharedVersion
-      : pluginVersion
+    intent === 'restricted' && initialAccess ? initialAccess.sharedVersion : pluginVersion
   const normalizedPluginVersion = pluginVersion.trim().replace(/^v/i, '')
   const normalizedPublicationVersion = activePublication?.version.trim().replace(/^v/i, '')
   const publicationRequiresProgress = Boolean(

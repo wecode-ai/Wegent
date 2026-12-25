@@ -40,7 +40,6 @@ pub struct Snapshot {
     pub targets: Vec<Target>,
     pub revision: String,
     pub broad: bool,
-    pub needs_sweep: bool,
     fingerprint: String,
     state_id: Option<i64>,
     generation: i64,
@@ -55,7 +54,6 @@ struct AccessRow {
     allow_copy: bool,
     state_id: Option<i64>,
     generation: i64,
-    recorded: String,
     entity_type: Option<String>,
     entity_id: Option<String>,
     entity_display_name: Option<String>,
@@ -70,7 +68,6 @@ pub async fn snapshot<Q: brz_mysql::MysqlExecutor>(
     let rows: Vec<AccessRow> = query.fetch_all(
         "SELECT p.status,p.visibility,p.catalog_namespace,p.slug,p.allow_copy,k.id AS state_id, \
          CAST(COALESCE(k.json->>'$.spec.generation','0') AS SIGNED) AS generation, \
-         CAST(COALESCE(k.json->>'$.spec.revision','') AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_general_ci AS recorded, \
          m.entity_type,m.entity_id,m.entity_display_name FROM plugins p \
          LEFT JOIN kinds k ON k.user_id=p.owner_user_id AND k.kind='PluginAccessState' \
          AND k.namespace='plugin-access' AND k.name=? AND k.is_active=true \
@@ -106,9 +103,6 @@ pub async fn snapshot<Q: brz_mysql::MysqlExecutor>(
         }
     }
     let fingerprint = fingerprint(plugin, row.allow_copy, &targets);
-    // Until a successful sweep, and after out-of-band grant replacements,
-    // prior direct grants cannot account for all historical installation aliases.
-    let needs_sweep = row.recorded != fingerprint;
     Ok(Snapshot {
         namespace: row.catalog_namespace.clone(),
         slug: row.slug.clone(),
@@ -117,7 +111,6 @@ pub async fn snapshot<Q: brz_mysql::MysqlExecutor>(
         revision: format!("{}:{fingerprint}", row.generation),
         fingerprint,
         broad,
-        needs_sweep,
         state_id: row.state_id,
         generation: row.generation,
     })
@@ -139,32 +132,6 @@ pub(crate) fn fingerprint(plugin: i64, copy: bool, targets: &[Target]) -> String
         }
     }
     format!("{:x}", digest.finalize())
-}
-
-async fn insert_state<T: MysqlTransaction>(
-    tx: &mut T,
-    plugin: i64,
-    owner: i64,
-    generation: i64,
-    token: String,
-) -> Result<(), FastApiError> {
-    tx.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active,created_at,updated_at) VALUES \
-        (?,'PluginAccessState','plugin-access',?,JSON_OBJECT('spec',JSON_OBJECT('generation',?,'revision',?)),1,NOW(),NOW())",
-        (owner,plugin.to_string(),generation,token)).await.map_err(db_error)?;
-    Ok(())
-}
-
-pub(super) async fn initialize<T: MysqlTransaction>(
-    tx: &mut T,
-    plugin: i64,
-    owner: i64,
-    access: Option<&Access>,
-) -> Result<(), FastApiError> {
-    let token = match access {
-        Some(a) => fingerprint(plugin, a.allow_copy, &a.targets),
-        None => fingerprint(plugin, false, &[]),
-    };
-    insert_state(tx, plugin, owner, 0, token).await
 }
 
 impl Access {
@@ -197,8 +164,7 @@ impl Access {
         owner: i64,
         before: &Snapshot,
     ) -> Result<(), FastApiError> {
-        let token = fingerprint(plugin, self.allow_copy, &self.targets);
-        let changed = before.fingerprint != token;
+        let changed = before.fingerprint != fingerprint(plugin, self.allow_copy, &self.targets);
         if changed {
             self.replace(tx, plugin, owner).await?;
         }
@@ -210,20 +176,24 @@ impl Access {
             .await
             .map_err(db_error)?;
         }
-        if !changed && !before.needs_sweep {
+        if !changed {
             return Ok(());
         }
-        let generation = before.generation + i64::from(changed);
+        let generation = before.generation + 1;
 
         if let Some(id) = before.state_id {
-            let result=tx.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.generation',?,'$.spec.revision',?),updated_at=NOW() \
+            let result=tx.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.generation',?),updated_at=NOW() \
                 WHERE id=? AND user_id=? AND kind='PluginAccessState' AND namespace='plugin-access' AND name=? AND is_active=true",
-                (generation,token,id,owner,plugin.to_string())).await.map_err(db_error)?;
+                (generation,id,owner,plugin.to_string())).await.map_err(db_error)?;
             if result.rows_affected != 1 {
                 return Err(FastApiError::unhandled());
             }
         } else {
-            insert_state(tx, plugin, owner, generation, token).await?;
+            tx.execute(
+                "INSERT INTO kinds (user_id,kind,namespace,name,json,is_active,created_at,updated_at) VALUES \
+                 (?,'PluginAccessState','plugin-access',?,JSON_OBJECT('spec',JSON_OBJECT('generation',?)),1,NOW(),NOW())",
+                (owner,plugin.to_string(),generation),
+            ).await.map_err(db_error)?;
         }
         Ok(())
     }
@@ -418,14 +388,14 @@ pub(super) async fn apply<T: MysqlTransaction>(
     plugin: i64,
     owner: i64,
     pending: &serde_json::Value,
-) -> Result<Access, FastApiError> {
+) -> Result<(), FastApiError> {
     let access: Access = serde_json::from_value(pending.clone())
         .map_err(|_| invalid("Invalid pending plugin access"))?;
     if access.targets.is_empty() {
         tx.execute("UPDATE plugins SET allow_copy=false WHERE id=?", (plugin,))
             .await
             .map_err(db_error)?;
-        return Ok(access);
+        return Ok(());
     }
     let access = validate(tx, resolvers, owner, &access.targets, access.allow_copy).await?;
     access.replace(tx, plugin, owner).await?;
@@ -435,7 +405,7 @@ pub(super) async fn apply<T: MysqlTransaction>(
     )
     .await
     .map_err(db_error)?;
-    Ok(access)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -488,7 +458,7 @@ mod tests {
             tx.execute(sql, ()).await.unwrap();
         }
         let legacy = snapshot(&mut &mut *tx, 1, 9).await?;
-        assert!(legacy.needs_sweep && legacy.targets.is_empty());
+        assert!(legacy.state_id.is_none() && legacy.targets.is_empty() && !legacy.broad);
         check_access(tx, 9, 1).await?;
         tx.execute("INSERT INTO plugin_releases VALUES (20,9,1,'processing',JSON_OBJECT('pendingAccess',JSON_OBJECT('allowCopy',true)),'plugins/staging/20/fixture.zip')",()).await.unwrap();
         assert!(check_access(tx, 9, 1).await.is_err());
@@ -515,8 +485,7 @@ mod tests {
         ]))
         .unwrap();
         let single = json!(validate(tx, resolvers, 1, &raw[1..2], false).await?);
-        let shared = apply(tx, resolvers, 9, 1, &single).await?;
-        initialize(tx, 9, 1, Some(&shared)).await?;
+        apply(tx, resolvers, 9, 1, &single).await?;
         let fresh = snapshot(&mut &mut *tx, 1, 9).await?;
         assert!(!fresh.broad);
         assert_eq!(fresh.targets.len(), 1);
