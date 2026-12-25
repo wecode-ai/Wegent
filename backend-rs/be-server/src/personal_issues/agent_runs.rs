@@ -203,6 +203,14 @@ async fn device(
     Ok((owner, route))
 }
 
+pub(crate) async fn a2a_instructions(
+    state: &AppState,
+    team: i64,
+    owner: i64,
+) -> Result<String, FastApiError> {
+    Ok(definition(state, team, owner).await?.prompt)
+}
+
 struct Definition {
     runtime: &'static str,
     prompt: String,

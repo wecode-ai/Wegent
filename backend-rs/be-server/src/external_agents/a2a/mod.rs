@@ -332,3 +332,87 @@ fn registered_cancel_action() {
         .any(|route|route.path=="/api/v1/cloud-projects/:project_id/external-agents/:agent_id/invocations/:invocation_id/cancel" && route.methods&(1<<5)!=0);
     assert!(registered);
 }
+
+// An interactive delegation uses the registered project binding and principal.
+// It must not manufacture an Issue or post a private reply to the project.
+pub(crate) async fn recipient(
+    state: &AppState,
+    actor: i32,
+    project: &str,
+    agent: &str,
+) -> Result<(String, Endpoint), FastApiError> {
+    let unavailable = || FastApiError::not_found("A2A binding unavailable");
+    let config = store::get(&state.mysql, AGENT_KIND, &registration::config_id(agent))
+        .await
+        .map_err(database)?
+        .ok_or_else(unavailable)?;
+    if config.cloud_project_id != project || config.loop_item_id != agent {
+        return Err(unavailable());
+    }
+    let identity = registration::active_agent(state, &config, i64::from(actor))
+        .await
+        .ok_or_else(unavailable)?;
+    if identity.metadata.0["external_transport"] != "a2a" {
+        return Err(unavailable());
+    }
+    crate::background_jobs::project::authority::execution_access_on(
+        &mut &state.mysql,
+        &config.cloud_project_id,
+        actor.into(),
+    )
+    .await
+    .map_err(|_| unavailable())?;
+    let endpoint = config.metadata.0["a2a"]
+        .as_str()
+        .and_then(|encrypted| hook::unprotect(&state.auth.jwt_key, agent, encrypted))
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(unavailable)?;
+    Ok((identity.name, endpoint))
+}
+
+pub(crate) async fn send_direct<F: std::future::Future<Output = Result<(), FastApiError>>>(
+    state: &AppState,
+    actor: i32,
+    project: &str,
+    agent: &str,
+    input: &str,
+    invocation: &str,
+    active: impl Fn() -> F,
+) -> Result<String, FastApiError> {
+    let failed = || FastApiError::detail(StatusCode::BAD_GATEWAY, "External A2A execution failed");
+    let mut metadata = json!({"input":input});
+    let mut operation = Operation::Send;
+    let mut delay = 2;
+    loop {
+        let (_, endpoint) = recipient(state, actor, project, agent).await?;
+        if active().await.is_err() {
+            if operation == Operation::Send {
+                return Err(failed());
+            }
+            operation = Operation::Cancel;
+        }
+        let id = messages::uuid4();
+        let response = endpoint
+            .invoke(
+                &registration::allowed_origins(),
+                operation.request(&id, invocation, &metadata),
+            )
+            .await
+            .map_err(|_| failed())?;
+        if operation == Operation::Cancel {
+            return Err(failed());
+        }
+        let update =
+            protocol::decode(operation, &id, &metadata["a2a"], &response).ok_or_else(failed)?;
+        match update.phase {
+            Phase::Finished if update.status == "completed" => return Ok(update.text),
+            Phase::Active => {
+                metadata["a2a"] = update.reference;
+                operation = Operation::Get;
+                tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                delay = (delay * 2).min(10);
+            }
+            _ => return Err(failed()),
+        }
+    }
+}

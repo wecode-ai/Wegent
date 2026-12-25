@@ -2,15 +2,30 @@
 
 use super::*;
 use crate::collaboration_agent_access::tests::session;
+use evidence::Targets;
 
 fn request(address: &str) -> Value {
     json!({"jsonrpc":"2.0","id":"request","method":"SendMessage","params":{"message":{
-        "role":"ROLE_USER","messageId":"message","parts":[{"data":{
-            "targets":[{"userId":"8","address":address}],"groupId":"81001",
+        "role":"ROLE_USER","messageId":"message","parts":[{"text":"Select documents for this period"},{"data":{"deviceId":"sender",
+            "targets":[{"kind":"assistant","userId":"8","address":address,"groupId":"81001",
             "start":"2026-12-14T00:00:00Z","end":"2026-12-21T00:00:00Z",
-            "source":{"knowledgeBaseId":91001}
+            "source":{"knowledgeBaseId":91001}}]
         }}]
     }}})
+}
+
+#[test]
+fn external_addresses_preserve_large_project_ids() {
+    let mut target = json!({"kind":"external","agentId":"service",
+        "projectId":"9007199254740993","approvedText":"Check staging"});
+    let parsed: Target = serde_json::from_value(target.clone()).unwrap();
+    assert_eq!(
+        parsed.identity().unwrap(),
+        "external:9007199254740993:service"
+    );
+    assert_eq!(serde_json::to_value(parsed).unwrap(), target);
+    target["projectId"] = json!(9007199254740992_i64);
+    assert!(serde_json::from_value::<Target>(target).is_err());
 }
 
 #[test]
@@ -20,8 +35,7 @@ fn only_structured_read_requests_are_accepted() {
             .into_iter()
             .flat_map(|entry| (entry.0.routes)().iter())
             .any(
-                |route| route.path == "/api/v1/collaboration-agents/group-assistants/a2a"
-                    && route.methods == 1 << 5
+                |route| route.path == "/api/v1/collaboration-agents/a2a" && route.methods == 1 << 5
             )
     );
     for (path, value) in [
@@ -30,35 +44,56 @@ fn only_structured_read_requests_are_accepted() {
             json!({"role":"ROLE_USER","messageId":"x","parts":[{"text":"read history"}]}),
         ),
         (
-            "/params/message/parts/0/data/source",
+            "/params/message/parts/1/data/targets/0/source",
             json!({"knowledgeBaseId":1,"repository":"a/b"}),
         ),
         (
-            "/params/message/parts/0/data/source",
+            "/params/message/parts/1/data/targets/0/source",
             json!({"privateConversationId":"x"}),
         ),
-        ("/params/message/parts/0/data/groupId", json!("081001")),
         (
-            "/params/message/parts/0/data/end",
+            "/params/message/parts/1/data/targets/0/groupId",
+            json!("081001"),
+        ),
+        (
+            "/params/message/parts/1/data/targets/0/end",
             json!("2026-12-01T00:00:00Z"),
         ),
     ] {
         let mut body = request("address");
         *body.pointer_mut(path).unwrap() = value;
-        assert!(
-            !serde_json::from_value::<Request>(body).is_ok_and(|r| r.validate().is_ok()),
-            "{path}"
-        );
+        assert!(parse(body).is_err(), "{path}");
     }
 }
 
-async fn ask(state: &AppState, address: &str) -> Result<Value, FastApiError> {
+fn parse(body: Value) -> Result<Message> {
+    let req: Request = serde_json::from_value(body).map_err(|_| invalid())?;
+    let params: SendParams = serde_json::from_value(req.params).map_err(|_| invalid())?;
+    params.message.validate()?;
+    Ok(params.message)
+}
+
+async fn ask(state: &AppState, address: &str) -> Result<Value> {
     send(state, request(address)).await
 }
 
-async fn send(state: &AppState, body: Value) -> Result<Value, FastApiError> {
+async fn send(state: &AppState, body: Value) -> Result<Value> {
     let actor = session(state, "qa-owner").await.into();
-    send_message(state, actor, serde_json::from_value(body).unwrap()).await
+    let message = parse(body)?;
+    let route = &message.parts.1.data;
+    let recipients = registry::resolve(state, &actor, route).await?;
+    let results = route
+        .targets
+        .iter()
+        .zip(recipients)
+        .map(|(t, r)| {
+            let Target::Assistant { user_id, .. } = t else {
+                panic!("expected assistant")
+            };
+            json!({"userId":user_id,"items":r.items})
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({"results":results}))
 }
 
 async fn seed(state: &AppState) -> anyhow::Result<()> {
@@ -98,10 +133,7 @@ pub(in crate::collaboration_agent_access) async fn verify(state: &AppState) -> a
     );
     assert!(ask(state, "different").await.is_err());
     let reply = ask(state, address).await.unwrap();
-    let message = &reply["result"]["message"];
-    assert_eq!(message["contextId"], "message");
-    assert_eq!(message["role"], "ROLE_AGENT");
-    let data = &message["parts"][0]["data"];
+    let data = &reply;
     assert_eq!(data["results"][0]["items"].as_array().unwrap().len(), 1);
     assert_eq!(data["results"][0]["items"][0]["title"], "First");
     assert_eq!(
@@ -130,7 +162,7 @@ pub(in crate::collaboration_agent_access) async fn verify(state: &AppState) -> a
 async fn verify_windows(state: &AppState, address: &str) {
     let window = |start: &str, end: &str| {
         let mut body = request(address);
-        let data = &mut body["params"]["message"]["parts"][0]["data"];
+        let data = &mut body["params"]["message"]["parts"][1]["data"]["targets"][0];
         data["start"] = json!(start);
         data["end"] = json!(end);
         send(state, body)
@@ -156,7 +188,7 @@ async fn verify_windows(state: &AppState, address: &str) {
         ),
     ] {
         let reply = window(start, end).await.unwrap();
-        let items = &reply["result"]["message"]["parts"][0]["data"]["results"][0]["items"];
+        let items = &reply["results"][0]["items"];
         assert_eq!(items.as_array().unwrap().len(), 1, "{start}");
         assert_eq!(items[0]["title"], title);
         assert_eq!(items[0]["createdAt"], created);
@@ -216,16 +248,16 @@ async fn verify_batch(state: &AppState, address: &str) -> anyhow::Result<()> {
     crate::stand_in_account::verify_group_visibility(state, 91009, false).await;
     let page = directory::page(state, 7, Some(81001), 0).await.unwrap();
     let mut body = request(address);
-    body["params"]["message"]["parts"][0]["data"]["targets"]
+    let targets = body["params"]["message"]["parts"][1]["data"]["targets"]
         .as_array_mut()
-        .unwrap()
-        .insert(
-            0,
-            json!({"userId":"91009","address":page["items"][1]["address"]}),
-        );
+        .unwrap();
+    let mut second = targets[0].clone();
+    second["userId"] = json!("91009");
+    second["address"] = page["items"][1]["address"].clone();
+    targets.insert(0, second);
     let batch = || send(state, body.clone());
     let reply = batch().await.unwrap();
-    let results = &reply["result"]["message"]["parts"][0]["data"]["results"];
+    let results = &reply["results"];
     assert_eq!(results[0]["userId"], "91009");
     assert_eq!(results[0]["items"], json!([]));
     assert_eq!(results[1]["userId"], "8");

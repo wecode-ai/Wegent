@@ -18,7 +18,7 @@ fn only_supported_methods_are_selected_and_registered() {
         (":team_id/routing", false),
         ("access-groups", false),
         ("instances", false),
-        ("group-assistants", false),
+        ("a2a/cards", false),
     ] {
         let pattern = format!("/api/v1/collaboration-agents/{operation}");
         let mut methods = 0;
@@ -310,7 +310,21 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
         .execute("UPDATE users SET is_active=TRUE WHERE id=8", ())
         .await?;
     access_groups::verify(&state).await?;
-    super::group_assistants::tests::verify(&state).await?;
+    super::a2a::tests::verify(&state).await?;
+    // Exercise the indexed directory against the migrated database.
+    let owner = || session(&state, "qa-owner");
+    let observer = || session(&state, "qa-observer");
+    a2a::verify_card(&state, owner().await.into(), 3001, None).await;
+    let address = instance::set(&state, owner().await, 3001, None, true)
+        .await
+        .unwrap()
+        .unwrap();
+    a2a::verify_card(&state, owner().await.into(), 3001, Some(&address)).await;
+    a2a::verify_card(&state, observer().await.into(), 3001, None).await;
+    assert_eq!(user(3001, Some("Developer")).await, StatusCode::NO_CONTENT);
+    a2a::verify_card(&state, observer().await.into(), 3001, Some(&address)).await;
+    assert_eq!(user(3001, None).await, StatusCode::NO_CONTENT);
+    a2a::verify_card(&state, observer().await.into(), 3001, None).await;
     Ok(())
 }
 

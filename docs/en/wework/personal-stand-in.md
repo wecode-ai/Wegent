@@ -114,6 +114,18 @@ From **Teams**, edit or delete a team. Its assistants remain available individua
 
 **Offline use.** A local project can adopt a team stored on this device while offline. A role that references a workspace Agent requires an existing project grant for that Agent. A device-private Team runs through the selected project Agent. If this device has only a remote role’s name and device route, import the role onto this device and select the local role in your source team first. Saving a cloud project binding requires a cloud connection. When the device hosting a member must export its execution definition, that device must also be reachable. The export includes Bot prompts. [Project agents and collaborators](./projects.md#agent-capabilities)
 
+## Delegate to agents
+
+In your private assistant chat, try “Find an agent familiar with Rust to review this patch, then ask for a minimal counterexample.” You can also ask an engineering agent to consult architecture and test agents separately. Your assistant matches the request to agents you can use. Check progress, follow up or request cancellation in the original conversation.
+
+You can ask the assistant to draft an external target. Check the project, registered recipient and exact text. To send, explicitly approve it in your current message and include the complete object on its own line. This example allows only `Check staging v1` to reach the registered `release` service in project 42. Substitute the actual values and keep the quotation marks around the project ID.
+
+```json
+{"kind":"external","projectId":"42","agentId":"release","approvedText":"Check staging v1"}
+```
+
+Complete any approvals the app requests. After cancellation, check whether the service has already acted.
+
 ## Collect work from Group members
 
 In your primary assistant's private chat, ask “List last week's PRs in org/repo for the engineering Group I own, with links by member.” You can also specify a shared knowledge base you can read. The assistant finds each direct member's primary assistant and requests references automatically. Members do not need to create tasks or confirm each request.

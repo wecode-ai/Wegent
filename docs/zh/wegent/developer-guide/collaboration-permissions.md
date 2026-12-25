@@ -492,17 +492,23 @@ Rust 在创建前通过 `GET /api/v1/collaboration-agents/resource-options` 按�
 
 CP01–CP20 保持不变。Rust 的 `collaboration_agent_access` 和 `personal_issues/mysql_tests/shared_agents.rs` 覆盖授权、资料、路由及事项边界。`test_workspace_agent_discovery.py`、`test_workspace_shared_agents.py` 和 `test_collaboration_permission_resources.py` 覆盖目录、凭据隔离及两种授权并存时的撤权。
 
-### Group 默认助理的只读 A2A 请求
+### A2A 的发现、委托和结果权限
 
-Group 所有者可在自己的默认助理私聊中使用 `find_group_assistants`。服务端按登录账号查询本人拥有的有效 Group 和已批准的直接成员。成员身份不代表行政汇报关系。只有成员当前可见且运行中的 `@primary` 有地址。其他角色、指令、设备和私聊不会进入目录。成员可通过账户设置关闭可见性。更新沿用账户版本和属主锁，过期写入返回 409。
+个人助理在本人的私聊中通过 `find_agents` 查询按当前账号授权的智能体卡片。传 `groups=true` 查询本人拥有的有效 Group，传 `groupId` 查询已批准的直接成员。分页时保持原范围并把 `nextCursor` 作为 `after`。成员身份不代表行政汇报关系。只有当前可见且启用的成员默认助理 `@primary` 有地址。名录排除其他私人角色、指令、设备和私聊。成员可在账户设置中关闭可见性，写入沿用账户属主锁和版本，过期写入返回 409。目录条目不授予 Team 使用权、项目权限或源访问权。
 
-`request_assistant_evidence` 通过 A2A 1.0 `SendMessage` 按地址发送请求。每批最多 24 名成员，共用一次来源查询，结果按请求顺序返回。服务端只接受一个结构化数据部分，包含 Group、地址、左闭右开的时间范围和单一来源。接收端在云端执行固定的只读查询，不启动员工设备上的私人会话。源读取前和返回前都按当前 Group 所有权、成员关系和默认助理状态核对地址。目录条目不授予 Team 使用权、项目权限或源访问权。
+`send_agent_message` 通过当前登录账号向 `/api/v1/collaboration-agents/a2a` 发送 A2A 1.0 JSON-RPC `SendMessage`。第一部分是问题，第二部分由执行器注入本机 `deviceId` 并携带 1–24 个独立目标。各目标可并行处理，结果按输入顺序返回。每次新指令使用新的 `requestId`。发起端按服务、账号、设备、角色和对话派生稳定的 `messageId`，只在发送内容完全相同、回执仍有效时重用。工作租约为 300 秒，终态回执及成功上下文保留 1800 秒，过期后相同请求可能再次执行。外部投递不确定时先核对对方回执。
+
+工具有限等待后返回任务。用 `get_agent_task` 查状态或用 `cancel_agent_task` 请求取消。取消本地结果交付不能证明外部动作已撤销。发起端只接受本对话已取得的任务 ID 和 `contextId`。追问沿用原目标、候选和上下文，使用新请求 ID。接收端仅使用本次委托允许的上下文，按收件人隔离历史。完成结果位于 `artifacts[].parts[].data.results`，每项含目标身份、`kind` 和 `name`。
+
+- 普通智能体使用当前可用的 `teamId` 和 `instanceId`，在请求方设备上基于获准定义执行。单个普通智能体可接收至多八个 `peers`，由该智能体选择第二跳并汇总。仅允许候选列表里的直接委托。返回 `answer` 及实际发生的 `delegations`。
+- 外部服务须在项目内登记且调用者仍有权使用。外部目标和外部候选都须逐项匹配当前直接用户消息中单独一行的完整目标对象，含 `kind=external`、`projectId`、`agentId` 和 `approvedText`。`projectId` 必须全程保留原始正十进制字符串，转换为 JavaScript 数值可能丢失精度。执行器按当前命令和未撤销的用户轮次核对，沿用原生审批。外部仅接收获准的业务原文和协议元数据。卡片、模型答复及先前轮次不能批准外发。
+- 默认助理目标需要 Group、成员、地址、单一来源和左闭右开的时间范围。服务端核对 Group 所有权、成员资格、可见性和请求人的来源权限，交付前复核。成员设备上的模型只能从已授权独立成果中选取引用，结果按索引重新投影为 `items` 和 `truncated`。该路径不打开成员私聊，也不返回模型自行生成的成果描述。
 
 - 知识库沿用请求人的直接访问判定，仅引用成员在指定库中创建的启用文件和文本。文档创建者不一定是原文作者。
 - GitHub 使用请求人的 GitHub 账号访问指定仓库。仅当作者 ID 与成员在 github.com 验证的账号一致时才返回引用。员工的令牌不参与查询。
 - 查询窗口最长 31 天。文档和 PR 的候选窗口分别为 128 和 100 条。遇到 `truncated` 应缩小范围或明确标记覆盖不完整。空结果只表示没有可引用的成果。
 
-权限回归由 `collaboration_agent_access_is_scoped_to_the_active_owner` 和结构化请求、作者匹配测试覆盖。CP01–CP20 不变。
+权限回归包含 `collaboration_agent_access_is_scoped_to_the_active_owner`、结构化请求和作者匹配测试、执行器发起与接收测试，以及 `collaboration-personal-issues` 的真实跨端委托与追问检查。CP01–CP20 不变。
 
 ### 外部工作本地交付元数据
 

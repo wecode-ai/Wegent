@@ -17,7 +17,7 @@ pub(in crate::external_agents) struct Registration {
 // Pin the negotiated interface (including tenant) at registration. An Agent Card
 // update cannot silently redirect the project's credential or existing tasks.
 #[derive(Serialize, Deserialize)]
-pub(super) struct Endpoint {
+pub(crate) struct Endpoint {
     url: String,
     tenant: Option<String>,
     bearer: Option<String>,

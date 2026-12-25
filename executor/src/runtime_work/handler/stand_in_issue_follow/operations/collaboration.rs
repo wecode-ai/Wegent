@@ -6,7 +6,7 @@ use reqwest::Method;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-mod group_assistants;
+mod a2a;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -258,13 +258,10 @@ impl RuntimeWorkRpcHandler {
             return Err(denied("The connected account changed"));
         }
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
-        if matches!(name, "find_group_assistants" | "request_assistant_evidence") {
-            self.require_group_owner_chat(&store, identity, command, &connection)
-                .await?;
-            let result = group_assistants::read(&connection, name, args).await?;
-            self.require_group_owner_chat(&store, identity, command, &connection)
-                .await?;
-            return Ok(result);
+        if crate::task_runtime::mcp::stand_in_tasks::is_agent_tool(name) {
+            return self
+                .agent_operation(&store, identity, command, &connection, name, args)
+                .await;
         }
         self.collaboration_context(&store, identity, command)
             .await?;

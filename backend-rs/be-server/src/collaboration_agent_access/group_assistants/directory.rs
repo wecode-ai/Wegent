@@ -9,20 +9,12 @@ use super::super::{
     authorization::{ACTIVE_GROUP, GROUP_MEMBER, GROUP_WRITER},
     internal_error,
 };
-use crate::{auth::RuntimeAccount, http_compat::FastApiError, state::AppState};
-use brz_http_server::{Query, StatusCode};
+use crate::{http_compat::FastApiError, state::AppState};
+use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DirectoryQuery {
-    group_id: Option<String>,
-    after: Option<String>,
-}
-
-pub(super) fn positive_id(value: &str) -> Result<i64, FastApiError> {
+pub(in crate::collaboration_agent_access) fn positive_id(value: &str) -> Result<i64, FastApiError> {
     value
         .parse::<i64>()
         .ok()
@@ -33,23 +25,6 @@ pub(super) fn positive_id(value: &str) -> Result<i64, FastApiError> {
                 "Invalid group directory ID",
             )
         })
-}
-
-#[brz_http_server::get("/api/v1/collaboration-agents/group-assistants", api_log = false)]
-async fn directory(
-    #[inject(state)] state: &AppState,
-    #[auth] user: RuntimeAccount,
-    query: Query<DirectoryQuery>,
-) -> Result<Value, FastApiError> {
-    let group = query.0.group_id.as_deref().map(positive_id).transpose()?;
-    let after = query
-        .0
-        .after
-        .as_deref()
-        .map(positive_id)
-        .transpose()?
-        .unwrap_or(0);
-    page(state, user.id, group, after).await
 }
 
 #[derive(FromMysqlRow)]
@@ -165,12 +140,12 @@ async fn members(
     Ok(rows)
 }
 
-pub(super) async fn require_targets(
+pub(in crate::collaboration_agent_access) async fn require_targets(
     state: &AppState,
     actor: i32,
     group: i64,
     targets: &super::Targets<'_>,
-) -> Result<(), FastApiError> {
+) -> Result<std::collections::BTreeMap<i32, String>, FastApiError> {
     let rows = members(state, actor, group, Lookup::Targets(targets)).await?;
     if rows.len() != targets.len()
         || rows.iter().any(|row| {
@@ -181,10 +156,17 @@ pub(super) async fn require_targets(
     {
         return Err(unavailable());
     }
-    Ok(())
+    rows.into_iter()
+        .map(|row| {
+            Ok((
+                row.user_id.ok_or_else(unavailable)?,
+                row.name.ok_or_else(unavailable)?,
+            ))
+        })
+        .collect()
 }
 
-pub(super) async fn page(
+pub(in crate::collaboration_agent_access) async fn page(
     state: &AppState,
     actor: i32,
     group: Option<i64>,

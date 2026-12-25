@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-mod a2a;
+pub(crate) mod a2a;
 mod hook;
 mod protocol;
 mod queue;

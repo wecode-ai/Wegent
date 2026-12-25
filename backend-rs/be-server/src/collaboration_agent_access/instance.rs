@@ -273,6 +273,7 @@ pub(crate) async fn verify_direct_visibility(
     actor: impl Fn() -> SessionUser,
     expected: Option<&str>,
 ) {
+    super::a2a::verify_address(state, actor().into(), 3101, expected).await;
     let found = find(state, actor(), "Direct").await;
     let lookup = read_instance(state, actor(), 3101).await;
     if let Some(address) = expected {

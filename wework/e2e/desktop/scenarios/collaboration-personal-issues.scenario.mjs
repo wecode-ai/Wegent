@@ -47,6 +47,7 @@ export function createDesktopScenario({
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
   resultDir,
+  verifyPublishedAgent,
 }) {
   let deviceEnvironment
   let cloud,
@@ -216,6 +217,7 @@ export function createDesktopScenario({
         wait,
         capture: steps.capture,
       })
+      await verifyPublishedAgent?.(control, deviceEnvironment, sharingDevice)
       await navigate(control, 'collaboration-primary-home')
       await wait(control, `${sidebar('collaboration-primary-home')}[aria-expanded="true"]`)
       for (const scope of ['assigned', 'created', 'participating']) {

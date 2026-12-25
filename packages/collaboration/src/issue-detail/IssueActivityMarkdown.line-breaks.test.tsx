@@ -272,6 +272,21 @@ it.each([
   }
 )
 
+it('preserves a half-open range when a streamed reply becomes final', async () => {
+  const content = 'Delivered in [2026-12-14, 2026-12-21) UTC.\n\nSee [report](https://example.test/)'
+  for (const isStreaming of [true, false]) {
+    await act(() =>
+      root.render(
+        <MarkdownServicesProvider value={browserMarkdownServices}>
+          <AssistantMarkdown content={content} isStreaming={isStreaming} />
+        </MarkdownServicesProvider>
+      )
+    )
+  }
+  expect(container.textContent).toContain('[2026-12-14, 2026-12-21) UTC.')
+  expect(container.textContent).not.toContain('streamdown:incomplete-link')
+})
+
 it('does not remeasure a single visible Markdown chunk when its stream ends', async () => {
   const content = 'First paragraph.\n\nSecond paragraph.'
   const render = (isStreaming: boolean) =>

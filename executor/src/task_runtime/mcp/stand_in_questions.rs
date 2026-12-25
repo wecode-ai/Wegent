@@ -97,8 +97,10 @@ mod tests {
         assert!(available(&owner));
         let private = [
             "answer_im_question",
-            "find_group_assistants",
-            "request_assistant_evidence",
+            "find_agents",
+            "send_agent_message",
+            "get_agent_task",
+            "cancel_agent_task",
         ];
         let tools = super::super::stand_in::tools(&owner);
         for name in private {

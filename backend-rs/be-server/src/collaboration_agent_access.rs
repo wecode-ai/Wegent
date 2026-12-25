@@ -5,6 +5,7 @@
 //! Owner-managed collaboration grants stay separate from Team and project access.
 pub(crate) mod access_groups;
 pub(crate) use wegent_project_coordination::agent_authorization as authorization;
+mod a2a;
 mod group_assistants;
 pub(crate) mod instance;
 mod profile;

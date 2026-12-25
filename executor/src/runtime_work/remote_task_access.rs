@@ -238,6 +238,7 @@ impl RemoteTaskAccess {
                 | "runtime.tasks.project_snapshot"
         );
         if method == "runtime.runner.catalog"
+            || (method == "runtime.a2a.turn" && access_scope.is_none() && self.enabled())
             || (access_scope
                 == Some(wegent_protocol::assistant_share::ASSISTANT_SHARE_DEFINITION_SCOPE)
                 && method == wegent_protocol::assistant_share::ASSISTANT_SHARE_DEFINITION_METHOD)
@@ -299,6 +300,19 @@ fn access_error(message: String) -> AppIpcError {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn a2a_requires_device_consent_and_rejects_unrelated_scopes() {
+        let home = tempfile::tempdir().unwrap();
+        let access = RemoteTaskAccess::new(home.path().join("settings.json"));
+        for enabled in [false, true] {
+            access.update(json!({"enabled":enabled})).unwrap();
+            assert_eq!(access.authorize("runtime.a2a.turn", None).is_ok(), enabled);
+            for scope in ["stand-in-role-task", "stand-in-owner", "project-session"] {
+                assert!(access.authorize("runtime.a2a.turn", Some(scope)).is_err());
+            }
+        }
+    }
 
     #[test]
     fn remote_cancellation_only_targets_remote_predictions() {
