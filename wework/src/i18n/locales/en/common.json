@@ -1118,6 +1118,7 @@
     "workspace_file_preview_loading": "Loading file...",
     "workspace_file_preview_loading_progress": "Loading file… {{progress}}%",
     "workspace_file_preview_empty": "Select a file to preview",
+    "workspace_line_outside_page": "The referenced lines extend beyond the first page. Use the page controls to continue reading.",
     "workspace_previous_page": "Previous",
     "workspace_next_page": "Next",
     "workspace_last_page": "Last",

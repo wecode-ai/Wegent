@@ -18,7 +18,7 @@ it('preserves split multibyte characters and line boundaries across independentl
       readTextPage(
         { url: 'fixture', size: bytes.length, close() {} },
         index,
-        false,
+        undefined,
         new AbortController().signal
       )
     const last = await page(2)
@@ -45,11 +45,11 @@ it.each([1, PAGE_BYTES])(
       readRange: async (start: number, end: number) => bytes.slice(start, end).buffer,
     }
     const prefix = new TextDecoder('gb18030').decode(bytes.slice(0, PAGE_BYTES), { stream: true })
-    const last = await readTextPage(stream, 2, count === 1, new AbortController().signal)
+    const last = await readTextPage(stream, 2, prefix, new AbortController().signal)
     expect(last.endsWith('中国内容'.repeat(10))).toBe(true)
     let actual = prefix
     for (let page = 1; page * PAGE_BYTES < bytes.length; page++)
-      actual += await readTextPage(stream, page, count === 1, new AbortController().signal)
+      actual += await readTextPage(stream, page, prefix, new AbortController().signal)
     expect(actual === 'a'.repeat(count) + '中国内容'.repeat(80000)).toBe(true)
   }
 )
@@ -76,5 +76,12 @@ it('uses the prefix encoding for pages valid in both encodings', async () => {
     close() {},
     readRange: async (start: number, end: number) => bytes.slice(start, end).buffer,
   }
-  expect(await readTextPage(stream, 1, true, new AbortController().signal)).toBe('隆')
+  expect(
+    await readTextPage(stream, 1, '中'.repeat(PAGE_BYTES / 2), new AbortController().signal)
+  ).toBe('隆')
+  bytes.fill(65)
+  bytes.set([0, 0xff, 0xc3, 0xa9])
+  bytes.set([0xc3, 0xa9], PAGE_BYTES)
+  const prefix = new TextDecoder().decode(bytes.subarray(0, PAGE_BYTES))
+  expect(await readTextPage({ ...stream }, 1, prefix, new AbortController().signal)).toBe('é')
 })

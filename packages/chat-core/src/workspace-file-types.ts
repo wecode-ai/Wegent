@@ -15,8 +15,6 @@ const TEXT_FILE_EXTENSIONS = new Set([
   'go',
   'h',
   'hpp',
-  'htm',
-  'html',
   'java',
   'js',
   'json',
@@ -25,8 +23,6 @@ const TEXT_FILE_EXTENSIONS = new Set([
   'jsx',
   'kt',
   'log',
-  'md',
-  'markdown',
   'mjs',
   'py',
   'rb',
@@ -115,7 +111,7 @@ export function workspaceFilePreviewKind(path: string, contentType = ''): Worksp
 
   const dotIndex = name.lastIndexOf('.')
   const extension = dotIndex >= 0 ? name.slice(dotIndex + 1) : ''
-  if (TEXT_FILE_EXTENSIONS.has(extension)) return 'text'
+  if (isPreviewableTextFile(name) || TEXT_FILE_EXTENSIONS.has(extension)) return 'text'
   if (BINARY_FILE_EXTENSIONS.has(extension)) return 'binary'
 
   const normalizedContentType = contentType.toLowerCase()

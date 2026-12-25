@@ -100,7 +100,7 @@ async function gbStart(
 export async function readTextPage(
   stream: PreviewStream,
   page: number,
-  nonAsciiPrefix: boolean,
+  prefix: string | undefined,
   signal: AbortSignal
 ) {
   const offset = page * PAGE_BYTES - OVERLAP
@@ -112,9 +112,14 @@ export async function readTextPage(
   const utf8 = bytes.subarray(utf8Boundary(bytes, left), utf8Boundary(bytes, right))
   const index: PageIndex = indexes.get(stream) ?? { splits: new Map() }
   indexes.set(stream, index)
-  if (!index.encoding && nonAsciiPrefix) {
+  if (!index.encoding && prefix && /[\u0080-\uffff]/.test(prefix)) {
     const first = await block(stream, 0, PAGE_BYTES, signal)
-    index.encoding = previewEncoding(first, true)
+    // Match the executor's decoded prefix, including its lossy UTF-8 fallback.
+    const utf8Prefix = new TextDecoder('utf-8', { ignoreBOM: true }).decode(first, { stream: true })
+    index.encoding =
+      utf8Prefix !== prefix && new TextDecoder('gb18030').decode(first, { stream: true }) === prefix
+        ? 'gb18030'
+        : 'utf-8'
     if (index.encoding === 'gb18030')
       index.splits.set(1, gbBoundary(first, 0, PAGE_BYTES) - PAGE_BYTES + OVERLAP)
   }

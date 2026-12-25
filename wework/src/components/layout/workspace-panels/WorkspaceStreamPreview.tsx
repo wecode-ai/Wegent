@@ -9,6 +9,15 @@ import type { WorkspaceFilePreviewProps } from './WorkspaceFilePreview'
 
 type Props = WorkspaceFilePreviewProps & { source: WorkspacePreviewSource }
 
+function containsLine(content: string, line: number) {
+  let start = 0
+  for (let i = 1; i < line; i++) {
+    start = content.indexOf('\n', start) + 1
+    if (!start || start === content.length) return false
+  }
+  return true
+}
+
 export function WorkspaceStreamPreview({
   source,
   render,
@@ -23,6 +32,12 @@ export function WorkspaceStreamPreview({
   const text = props.file
   const document = text && isHtmlFile(text.name) && props.previewMode !== 'source'
   const media = /^(video|audio)\//.test(source.type)
+  const prefix = source.prefix
+  const target = Math.max(props.targetLineStart ?? 0, props.targetLineEnd ?? 0)
+  const outside = useMemo(
+    () => page === 0 && target > 0 && prefix != null && !containsLine(prefix, target),
+    [page, target, prefix]
+  )
   const sourceMode = Boolean(text && !document)
   const streamOnly = Boolean(text || media)
   const resource = useMemo(
@@ -59,14 +74,13 @@ export function WorkspaceStreamPreview({
   )
   const state = useSyncExternalStore(resource.subscribe, resource.getSnapshot)
   const stream = state.data?.stream
-  const nonAsciiPrefix = source.nonAsciiPrefix
   const paged = Boolean(page > 0 && text && !document && stream)
   const pages = useMemo(
     () =>
       createAsyncResource(String(page), signal =>
-        paged && stream ? readTextPage(stream, page, nonAsciiPrefix, signal) : Promise.resolve(null)
+        paged && stream ? readTextPage(stream, page, prefix, signal) : Promise.resolve(null)
       ),
-    [stream, page, paged, nonAsciiPrefix]
+    [stream, page, paged, prefix]
   )
   const content = useSyncExternalStore(pages.subscribe, pages.getSnapshot)
   const error = failed === source || state.status === 'error'
@@ -97,6 +111,11 @@ export function WorkspaceStreamPreview({
   const total = Math.ceil(stream.size / PAGE_BYTES)
   return (
     <div className="flex min-w-0 flex-1 flex-col">
+      {outside && (
+        <div role="status" className="px-3 py-1 text-xs text-muted-foreground">
+          {t('workbench.workspace_line_outside_page')}
+        </div>
+      )}
       <div key={source.traceId + '/' + page} className="flex min-h-0 flex-1">
         {paged && content.data == null
           ? render({
@@ -115,8 +134,8 @@ export function WorkspaceStreamPreview({
                 truncated: false,
               },
               editedContent: pageText,
-              targetLineStart: page ? undefined : props.targetLineStart,
-              targetLineEnd: page ? undefined : props.targetLineEnd,
+              targetLineStart: page || outside ? undefined : props.targetLineStart,
+              targetLineEnd: page || outside ? undefined : props.targetLineEnd,
               onAddCodeComment: page ? undefined : props.onAddCodeComment,
             })}
       </div>

@@ -5,6 +5,7 @@ export function previewEncoding(bytes: Uint8Array, partial: boolean) {
     new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: partial })
     return 'utf-8'
   } catch {
+    if (bytes.includes(0)) return 'utf-8'
     let nonAscii = 0
     for (const byte of bytes) if (byte >= 128) nonAscii++
     let valid = 0

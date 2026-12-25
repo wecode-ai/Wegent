@@ -1116,6 +1116,7 @@
     "workspace_file_preview_loading": "正在加载文件...",
     "workspace_file_preview_loading_progress": "正在加载文件… {{progress}}%",
     "workspace_file_preview_empty": "选择文件查看内容",
+    "workspace_line_outside_page": "引用的行超出首页范围，请翻页查看。",
     "workspace_previous_page": "上一页",
     "workspace_next_page": "下一页",
     "workspace_last_page": "末页",
