@@ -28,6 +28,8 @@
   "paths": [
     "backend-rs/be-server/src/external_agents/**",
     "packages/wework-worker/**",
-    "wework/src/features/collaboration/ExternalProjectAgentForm.tsx"
+    "packages/collaboration/src/project-agent-config/ExternalProjectAgentForm.tsx",
+    "packages/collaboration/src/project-agent-config/externalAgentApi.ts",
+    "packages/collaboration/src/issue-detail/ExternalTaskActions.tsx"
   ]
 }

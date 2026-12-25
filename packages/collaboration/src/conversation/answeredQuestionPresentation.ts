@@ -1,9 +1,12 @@
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
+import { lastHistoryIndex } from '@wegent/chat-core/runtime-conversation-turns'
 import { getGeneratedImages } from '@wegent/chat-core/generated-images'
 import {
   isAsyncRequestUserInputPayload,
   isDeliveredHumanMessage,
+  isPendingRequestUserInputBlock,
   requestUserInputPayloadKey,
+  visitAsyncQuestionMessages,
 } from '@wegent/chat-core/runtime-user-input'
 import {
   getAssistantContentPresentation,
@@ -13,9 +16,68 @@ import {
 } from './assistantMessagePresentation'
 import { isHostActivityMessage } from './standInActivity'
 
+const filteredMessages = new WeakMap<
+  WorkbenchMessage,
+  { hidden: Set<string>; visible: WorkbenchMessage; blocks: WorkbenchMessage['blocks'] }
+>()
+
+/** Only explicit replies answer questions. A delivered human message ends older async forms. */
+export function questionPresentationOverrides(
+  source: WorkbenchMessage[],
+  resolved: WorkbenchMessage[],
+  hideAnswered: boolean
+) {
+  const hidden = new Map<number, Set<string>>()
+  const lastHuman = lastHistoryIndex(source, isDeliveredHumanMessage)
+  if (lastHuman > 0) {
+    visitAsyncQuestionMessages(source, (_, index) => {
+      if (index >= lastHuman) return
+      for (const block of resolved[index].blocks ?? []) {
+        if (
+          !isPendingRequestUserInputBlock(block) ||
+          !isAsyncRequestUserInputPayload(block.renderPayload)
+        )
+          continue
+        const ids = hidden.get(index) ?? new Set<string>()
+        ids.add(block.id)
+        hidden.set(index, ids)
+      }
+    })
+  }
+  if (hideAnswered) collectAnsweredSummaries(resolved, hidden)
+
+  const overrides = new Map<number, WorkbenchMessage>()
+  for (const [index, ids] of hidden) {
+    overrides.set(index, withoutQuestionBlocks(source[index], resolved[index], ids))
+  }
+  return overrides
+}
+
+function withoutQuestionBlocks(
+  source: WorkbenchMessage,
+  resolved: WorkbenchMessage,
+  hidden: Set<string>
+) {
+  const cached = filteredMessages.get(source)
+  if (
+    cached &&
+    cached.hidden.size === hidden.size &&
+    [...hidden].every(id => cached.hidden.has(id)) &&
+    (cached.blocks === resolved.blocks ||
+      resolved.blocks?.every((block, i) => block === cached.blocks?.[i] || hidden.has(block.id)))
+  )
+    return cached.visible
+  const visible = {
+    ...resolved,
+    blocks: resolved.blocks?.filter(block => !hidden.has(block.id)),
+    runtimeDisplayItems: resolved.runtimeDisplayItems?.filter(item => !hidden.has(item.id)),
+  }
+  filteredMessages.set(source, { hidden, visible, blocks: resolved.blocks })
+  return visible
+}
+
 /** Hide redundant question summaries only after a later assistant reply is visible. */
-export function hideAnsweredQuestionSummaries(messages: WorkbenchMessage[]): WorkbenchMessage[] {
-  const visible = [...messages]
+function collectAnsweredSummaries(messages: WorkbenchMessage[], hidden: Map<number, Set<string>>) {
   const turnsWithResult = new Set<string>()
   let resultBeforeNextUser = false
   const answeredItemsWithResult = new Set<string>()
@@ -57,7 +119,7 @@ export function hideAnsweredQuestionSummaries(messages: WorkbenchMessage[]): Wor
       let resultFollows = message.turnId
         ? turnsWithResult.has(message.turnId)
         : resultBeforeNextUser
-      const hiddenIds = new Set<string>()
+      const hiddenIds = hidden.get(index) ?? new Set<string>()
       for (const segment of [...getAssistantRenderProjection(message).segments].reverse()) {
         if (segment.kind === 'content') {
           resultFollows ||= hasTextResult && Boolean(segment.content.trim())
@@ -75,18 +137,11 @@ export function hideAnsweredQuestionSummaries(messages: WorkbenchMessage[]): Wor
           }
         }
       }
-      if (hiddenIds.size) {
-        visible[index] = {
-          ...message,
-          blocks: message.blocks.filter(block => !hiddenIds.has(block.id)),
-          runtimeDisplayItems: message.runtimeDisplayItems?.filter(item => !hiddenIds.has(item.id)),
-        }
-      }
+      if (hiddenIds.size) hidden.set(index, hiddenIds)
     }
     if (hasTextResult || imageResults.size) {
       if (message.turnId) turnsWithResult.add(message.turnId)
       resultBeforeNextUser = true
     }
   }
-  return visible
 }

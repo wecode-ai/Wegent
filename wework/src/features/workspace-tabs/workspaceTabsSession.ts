@@ -1,6 +1,6 @@
-import { isRetiredWorkspaceTabRoute } from '../../../electron/src/host/fixed-workspace-window-restore'
 import type { ReactNode } from 'react'
 import { isSettingsRoute, navigateTo } from '@/lib/navigation'
+import { isRetiredWorkspaceTabRoute } from '../../../electron/src/host/fixed-workspace-window-restore'
 import { resolveDshRoute } from '@/features/dsh-runtime/dshRoutes'
 import { projectSpaceRouteRequestsDefaultProject } from '@/features/todo/projectSpaceRoute'
 import {
@@ -368,8 +368,8 @@ function workspaceTabsReducer(
 type SessionOptions = Omit<WorkspaceTabsProviderProps, 'children'>
 
 function persistSession(state: WorkspaceTabsState, options: SessionOptions): void {
-  const { storageScope } = options
-  if (options.restoreSessionTabs === false) return
+  const { restoreSessionTabs = true, storageScope } = options
+  if (!restoreSessionTabs) return
   try {
     const tabs = sessionRestorableTabs(state.tabs)
     const activeTabId = tabs.some(tab => tab.id === state.activeTabId)

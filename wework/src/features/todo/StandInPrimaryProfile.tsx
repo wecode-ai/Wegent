@@ -27,6 +27,10 @@ import { StandInBackgroundModel } from './StandInBackgroundModel'
 import type { StandInConnectionNavigationHandle } from './StandInConnectionSettings'
 import { StandInConnectionSettings } from './StandInConnectionSettings'
 import { StandInDeviceSelect } from './StandInDeviceSelect'
+import {
+  StandInGroupVisibilitySetting,
+  type GroupVisibilitySource,
+} from './StandInGroupVisibilitySetting'
 import { StandInSelfLearningSetting } from './StandInSelfLearningSetting'
 import { StandInTaskPermissionSettings } from './StandInTaskPermissionSettings'
 import {
@@ -75,6 +79,8 @@ function rebasePrimaryDraft(
 
 interface StandInPrimaryProfileProps {
   settings: PersonalStandInSettings
+  groupVisibility?: GroupVisibilitySource
+  onVisibilitySaved(previous: string, revision: string): void
   executionDeviceId?: string
   saving: boolean
   loading?: boolean
@@ -118,6 +124,8 @@ export function StandInPrimaryProfile(props: StandInPrimaryProfileProps) {
 
 function StandInPrimaryProfileEditor({
   settings: incomingSettings,
+  groupVisibility,
+  onVisibilitySaved,
   executionDeviceId = incomingSettings.executionDeviceId,
   saving,
   loading = false,
@@ -183,6 +191,7 @@ function StandInPrimaryProfileEditor({
     before: StandInIdentity['taskPermissions']
     revision: string | undefined
   }>()
+  const [visibilityPending, setVisibilityPending] = useState(false)
   if (!dequal(baseline, original)) {
     setBaseline(original)
     const rebased = rebasePrimaryDraft(baseline, draft, original)
@@ -359,6 +368,7 @@ function StandInPrimaryProfileEditor({
       disabled={blocked}
       saveDisabled={
         blocked ||
+        visibilityPending ||
         scheduleDirty ||
         connectionDraftDirty ||
         !(scopeView ? hasConnectionDraft(draft, original, scopeView) : profileDirty)
@@ -507,6 +517,20 @@ function StandInPrimaryProfileEditor({
               )}
             </span>
           </label>
+          {groupVisibility && (
+            <StandInGroupVisibilitySetting
+              source={groupVisibility}
+              disabled={blocked || visibilityPending}
+              onPendingChange={setVisibilityPending}
+              onSaved={(previous, revision) => {
+                onVisibilitySaved(previous, revision)
+                setPermissionEdit(edit =>
+                  edit?.revision === previous ? { ...edit, revision } : edit
+                )
+              }}
+              onReload={onReload}
+            />
+          )}
           <div className="mt-6">
             <StandInSettingsEntry
               label={t('standIn.workspace.connections')}

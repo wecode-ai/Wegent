@@ -627,18 +627,34 @@ fn responses_merges_exec_result_and_notify_for_one_call() {
         {"type":"function_call","call_id":"call_a","name":"exec","arguments":"{}"},
         {"type":"function_call_output","call_id":"call_a","output":"next invocation"}
     ]});
-    let (prepared, _, _) = prepare_request(
-        "openai-responses",
-        false,
-        None,
-        &serde_json::to_vec(&body).unwrap(),
-    )
-    .unwrap();
+    let input = serde_json::to_vec(&body).unwrap();
+    let (prepared, _, _) = prepare_request("openai-responses", false, None, &input).unwrap();
     let prepared: Value = serde_json::from_slice(&prepared).unwrap();
     let items = prepared["input"].as_array().unwrap();
     assert_eq!(items.len(), 4);
     assert_eq!(items[3]["output"], "next invocation");
     assert_eq!(items[1]["output"], "cell running\nqueued");
+
+    for protocol in ["anthropic-messages", "openai-chat-completions"] {
+        let (bytes, _, _) = prepare_request(protocol, false, None, &input).unwrap();
+        let adapted: Value = serde_json::from_slice(&bytes).unwrap();
+        let mut results = Vec::new();
+        for message in adapted["messages"].as_array().unwrap() {
+            if message["role"] == "tool" {
+                results.push(message["content"].as_str().unwrap());
+            } else if let Some(blocks) = message["content"].as_array() {
+                for block in blocks.iter().filter(|block| block["type"] == "tool_result") {
+                    assert_eq!(block["tool_use_id"], "call_a");
+                    results.push(block["content"].as_str().unwrap());
+                }
+            }
+        }
+        assert_eq!(
+            results,
+            ["cell running\nqueued", "next invocation"],
+            "{protocol}"
+        );
+    }
 }
 
 #[test]

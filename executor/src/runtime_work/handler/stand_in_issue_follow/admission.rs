@@ -210,6 +210,9 @@ impl RuntimeWorkRpcHandler {
         participant: &mut Option<bool>,
     ) -> Result<Option<Value>, AppIpcError> {
         let IssueFeedbackContext { user, role, issue } = context;
+        if !current_outcome(feedback, issue) {
+            return Ok(None);
+        }
         let source = event_source(&feedback["event"]);
         let canonical = canonical_source(origin, &source);
         if canonical && source["store"] == "cloud" && issue["permissions"]["execute"] != true {
@@ -221,7 +224,12 @@ impl RuntimeWorkRpcHandler {
                 if self.close_terminal_issue_follow(store, subscription, &issue["status"])? {
                     continue;
                 }
-                if origin.is_null() || subscription["taskId"] != feedback["taskId"] {
+                if origin.is_null()
+                    || subscription["taskId"] != feedback["taskId"]
+                    || !self
+                        .authorized_agent_result(user, subscription, feedback)
+                        .await?
+                {
                     continue;
                 }
                 if matches!(

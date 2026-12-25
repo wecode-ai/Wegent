@@ -16,7 +16,6 @@ mod stale_executor;
 pub(crate) mod stalled_sweep;
 pub use stale_executor::cleanup_stale_task_executor;
 pub(crate) mod robot;
-pub use robot::register_managed_issues;
 pub(crate) mod subscription;
 
 pub(crate) mod plugins;
@@ -82,15 +81,6 @@ pub(crate) fn register_public_jobs(
     Ok(())
 }
 
-/// Register collaboration workers owned by the standalone server.
-pub fn register_standalone_jobs(
-    registry: &mut BackgroundJobRegistry,
-    state: Arc<crate::AppState>,
-) -> anyhow::Result<()> {
-    register_managed_issues(registry, state.clone())?;
-    crate::external_agents::register_jobs(registry, state)
-}
-
 #[allow(dead_code)]
 fn register_native_jobs(
     registry: &mut BackgroundJobRegistry,
@@ -101,6 +91,15 @@ fn register_native_jobs(
     device::register_native(registry, state.clone())?;
     project::register_workbench(registry, state.clone())?;
     Ok(())
+}
+
+/// Only the standalone server runs managed Issues and external Agent delivery.
+pub fn register_standalone_jobs(
+    registry: &mut BackgroundJobRegistry,
+    state: Arc<crate::AppState>,
+) -> anyhow::Result<()> {
+    robot::register_managed_issues(registry, state.clone())?;
+    crate::external_agents::register_jobs(registry, state)
 }
 
 #[tokio::test]
@@ -144,8 +143,10 @@ async fn cutover_keeps_queue_refresh_and_migrated_jobs_only() -> anyhow::Result<
         assert_eq!(shared.contains(&"runtime_observation_deliveries"), enabled);
         register_standalone_jobs(&mut registry, state.clone())?;
         let standalone = registry.registered_names().collect::<Vec<_>>();
-        assert_eq!(standalone.len(), shared_count + if enabled { 5 } else { 3 });
+        assert_eq!(standalone.len(), shared_count + if enabled { 7 } else { 5 });
         assert!(standalone.contains(&"external_agent_delivery"));
+        assert!(standalone.contains(&"external_agent_a2a"));
+        assert!(standalone.contains(&"external_agent_expiry"));
         assert!(standalone.contains(&"wegent.managed_issue.scan"));
         assert!(standalone.contains(&"wegent.managed_issue.execute"));
         assert_eq!(

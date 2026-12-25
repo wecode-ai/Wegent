@@ -72,6 +72,20 @@ const SPACE_MCP_LOG_FILE: &str = "space-mcp.log";
 pub const SPACE_CONTEXT_GRANT_ENV: &str = "WEWORK_SPACE_CONTEXT_GRANT";
 const SPACE_CONTEXT_GRANT_TTL_SECONDS: i64 = 60 * 60;
 pub(crate) const SPACE_MCP_TOOL_TIMEOUT_SECONDS: u64 = 60;
+pub(crate) const COORDINATED_REPLY_SECONDS: u64 = 255;
+
+pub(crate) fn managed_tool_timeout_seconds(name: &str) -> u64 {
+    match name {
+        crate::workbench_control::SERVER_NAME => {
+            crate::workbench_control::read_budget::TOOL_TIMEOUT_SECONDS
+        }
+        // MCP clients set deadlines per server. Allow the coordinated call
+        // 15s for submission and 15s to finish authorization and delivery.
+        STAND_IN_MCP_SERVER_NAME => COORDINATED_REPLY_SECONDS + 30,
+        _ => SPACE_MCP_TOOL_TIMEOUT_SECONDS,
+    }
+}
+
 static SPACE_MCP_LOG_WRITE_ERROR_REPORTED: AtomicBool = AtomicBool::new(false);
 #[cfg(not(test))]
 static ACTIVE_SPACE_CONTEXT_GRANT: OnceLock<Option<SpaceContextGrant>> = OnceLock::new();

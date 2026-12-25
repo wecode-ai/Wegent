@@ -294,11 +294,13 @@ fn comment_fields(scope: &Scope<'_>, id: &str, metadata: &Value) -> BTreeMap<&'s
     ])
 }
 
+/// Return the last indexed recipient from the same ordered event snapshot.
+/// The marker row is not an assignment, even on schemas with sentinel references.
 pub(super) async fn refresh_index(
     tx: &mut brz_mysql::MysqlTransactionService,
     schema: &LoopNodeSchema,
     issue_id: &str,
-) -> MysqlResult<()> {
+) -> MysqlResult<Option<(&'static str, String)>> {
     let comments: Vec<_> = comments_on(tx, issue_id)
         .await?
         .into_iter()
@@ -325,7 +327,15 @@ pub(super) async fn refresh_index(
         ("parent_id", parent_id.clone()),
         ("version", "2".into()),
     ])];
-    for (position, event) in active_events(&comments).into_iter().enumerate() {
+    let active = active_events(&comments);
+    let latest = active.last().and_then(|event| {
+        let target = event.metadata;
+        Some((
+            member_type_key(target.target_type.as_deref()),
+            target.target_id.clone()?,
+        ))
+    });
+    for (position, event) in active.into_iter().enumerate() {
         rows.push(BTreeMap::from([
             (
                 "id",
@@ -338,8 +348,9 @@ pub(super) async fn refresh_index(
             ("sort_order", position.to_string()),
         ]));
     }
+    drop(comments);
     schema.insert_many(tx, rows).await?;
-    Ok(())
+    Ok(latest)
 }
 
 /// The round already admitted agents and sent human notices. Only replace
