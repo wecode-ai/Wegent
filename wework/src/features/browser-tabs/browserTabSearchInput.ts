@@ -10,8 +10,8 @@ export type SearchMode = 'mention' | 'switch'
 export type TabSearchInput = { current: BrowserStatesMap }
 
 interface SearchRevision {
-  current: BrowserStatesMap
   version: symbol
+  closed?: number
   except?: { key: string; version: symbol }
 }
 
@@ -24,10 +24,15 @@ function tabSearchRevision(states: BrowserStatesMap, mode: SearchMode) {
   const revisions = searchRevisions[mode]
   let revision = revisions.get(states)
   if (!revision) {
-    revision = { version: Symbol(), current: states }
+    revision = { version: Symbol() }
     revisions.set(states, revision)
   }
   return revision
+}
+
+export function sameMentionVersion(states: BrowserStatesMap, latest: BrowserStatesMap) {
+  const revision = searchRevisions.mention.get(states)
+  return !!revision && revision.version === searchRevisions.mention.get(latest)?.version
 }
 
 export function searchableTab(
@@ -117,32 +122,37 @@ export function recordSearchChanges<T extends SearchSubscriber>(
               ? revision.except
               : { key, version: revision.version }
             : undefined
-        revision = { version: Symbol(), except, current: next }
+        revision = { version: Symbol(), except, closed: revision.closed }
       }
-      // Retire entries as soon as they leave the searchable set. Closing an
-      // already hidden tab does not cause a new subscription or another prune.
-      const indexed =
-        mode === 'mention' ? mentionableTab(tab) && isMentionUrl(tab) : searchableTab(tab)
+      // Closing a hidden tab still needs to prune its index. Loading and
+      // handoff are temporary and can coalesce until the next search.
+      if (!present && revision && revision.closed !== version)
+        revision = { ...revision, closed: version }
       for (const ref of subscribers) {
         const index = ref.deref()
-        if (index) index.recordChange(key, indexed, version)
+        if (index) index.recordChange(key, present, version)
         else subscribers.delete(ref)
       }
     }
-    if (revision) {
-      // Advance pending list slices before React has a chance to bind the new snapshot.
-      revision.current = next
-      searchRevisions[mode].set(next, revision)
-    }
+    if (revision) searchRevisions[mode].set(next, revision)
   }
 }
 
-export function bindSearch<Args extends [string, ...unknown[]], Source>(
-  mode: SearchMode,
-  bind: (input: TabSearchInput, ...args: Args) => Source
-) {
+type SearchSubscription = (listener: () => void) => () => void
+
+export function bindSearch<
+  Args extends [string, ...unknown[]],
+  Source extends { subscribe: SearchSubscription },
+>(mode: SearchMode, bind: (input: TabSearchInput, ...args: Args) => Source) {
   let previous:
-    | { version: symbol; input: { revision: SearchRevision }; args: Args; source: Source }
+    | {
+        version: symbol
+        closed?: number
+        input: TabSearchInput
+        args: Args
+        source: Source
+        subscribe: SearchSubscription
+      }
     | undefined
   return (states: BrowserStatesMap, ...args: Args) => {
     const revision = tabSearchRevision(states, mode)
@@ -152,17 +162,24 @@ export function bindSearch<Args extends [string, ...unknown[]], Source>(
       previous?.version === version &&
       args.every((value, index) => value === previous?.args[index])
     ) {
-      previous.input.revision = revision
+      previous.input.current = states
+      if (previous.closed !== revision.closed) {
+        previous.closed = revision.closed
+        // Let React prune the committed closure without replacing the search snapshot.
+        previous.source = { ...previous.source, subscribe: previous.subscribe.bind(null) }
+      }
       return previous.source
     }
-    const input = {
-      revision,
-      get current() {
-        return this.revision.current
-      },
-    }
+    const input = { current: states }
     const source = bind(input, ...args)
-    previous = { version, input, args, source }
+    previous = {
+      version,
+      closed: revision.closed,
+      input,
+      args,
+      source,
+      subscribe: source.subscribe,
+    }
     return source
   }
 }

@@ -7,6 +7,7 @@ import {
   isMentionUrl,
   mentionableTab,
   recordSearchChanges,
+  sameMentionVersion,
   searchableTab,
   type SearchMode,
   type TabSearchInput,
@@ -28,6 +29,7 @@ type BrowserTabKey = keyof BrowserStatesMap
 
 interface BrowserStateTimeline {
   version: number
+  current: BrowserStatesMap
   keys: Set<string>
   subscribers: Record<SearchMode, Set<WeakRef<TimelineSyncedIndex>>>
 }
@@ -39,6 +41,7 @@ const stateVersions = new WeakMap<BrowserStatesMap, number>()
 export function registerBrowserStates(states: BrowserStatesMap, keys: Set<string>) {
   const timeline: BrowserStateTimeline = {
     version: 0,
+    current: states,
     keys,
     subscribers: { mention: new Set(), switch: new Set() },
   }
@@ -73,6 +76,7 @@ export function recordBrowserStatesDelta<T extends BrowserStatesMap>(
     return next
   }
   timeline.version += 1
+  timeline.current = next
   for (const key of keys) {
     if (Object.hasOwn(next, key)) timeline.keys.add(key)
     else timeline.keys.delete(key)
@@ -591,9 +595,10 @@ export function createBrowserMentionList(
   let keys: Iterator<string> | undefined
   return {
     sync(batchSize: number) {
-      const states = input.current
-      const { timeline, version } = ensureTimeline(states)
-      if (version !== timeline.version) {
+      const { timeline, version } = ensureTimeline(input.current)
+      // A slice can run before React binds a newer, equivalent snapshot.
+      const states = timeline.current
+      if (version !== timeline.version && !sameMentionVersion(input.current, states)) {
         items = []
         keys = undefined
         return true

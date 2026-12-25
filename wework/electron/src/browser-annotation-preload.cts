@@ -947,7 +947,16 @@ function observePage() {
   observer.observe(document.documentElement, {
     characterData: true,
     attributes: true,
-    attributeFilter: ['class', 'id', 'name', 'data-testid', 'aria-label', 'hidden', 'style'],
+    attributeFilter: [
+      'class',
+      'id',
+      'name',
+      'slot',
+      'data-testid',
+      'aria-label',
+      'hidden',
+      'style',
+    ],
     childList: true,
     subtree: true,
   })

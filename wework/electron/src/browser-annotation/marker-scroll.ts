@@ -376,14 +376,10 @@ export class MarkerScroll {
         // hides its containing block, both sides may share the same movement.
         box = container?.contents ?? this.scroller(window)
         if (crossesSlot) {
-          const projected = this.coordinates(nearestSlot)
-          if (projected.contents !== box) {
-            box = this.position(
-              element,
-              projected.contents.scope,
-              projected.projection ?? projected
-            )
-          }
+          const slotPosition = this.coordinates(nearestSlot)
+          const projected = slotPosition.projection ?? slotPosition
+          if (projected.contents !== box)
+            box = this.position(element, projected.contents.scope, projected)
         }
       } else if (htmlBox && !crossesSlot) {
         box = this.position(element, container?.contents.scope ?? new PinScope())
@@ -396,7 +392,8 @@ export class MarkerScroll {
         /auto|scroll|hidden/.test(style.overflowX + style.overflowY)
       const contents = scrollable ? this.scroller(element, box, matrix) : box
       position = { box, matrix, contents, slot: nearestSlot }
-      if (contents === inherited && sharesProjection(style)) {
+      // Overflow alone never establishes an absolute containing block.
+      if (sharesProjection(style)) {
         position.projection = ancestor?.projection ?? ancestor
       }
       this.positions.set(element, position)
