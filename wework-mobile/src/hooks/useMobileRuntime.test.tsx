@@ -875,6 +875,26 @@ describe('creating a conversation on the only computer', () => {
     expect(mocks.preflight).not.toHaveBeenCalled()
   })
 
+  it('cannot change a cached computer grant while the connection is unavailable', async () => {
+    await mount()
+    await act(() => state.selectPermissionMode('workspace-write', 'manual'))
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await act(() => {
+        mocks.cloudConnection = { connected: false, error: new Error('Socket unavailable') }
+        mocks.cloudListeners.forEach(listener => listener())
+      })
+      expect(state.devices).toEqual([])
+      await act(() => state.selectPermissionMode('full-access', 'automatic'))
+      expect(state.permissionMode).toBe('read-only')
+      await act(() => {
+        mocks.cloudConnection = { connected: true, error: null }
+        mocks.cloudListeners.forEach(listener => listener())
+      })
+      expect(state.permissionMode).toBe('workspace-write')
+      expect(state.commandApproval).toBe('manual')
+    }
+  })
+
   it('shows an App conversation from history while its realtime connection is unavailable', async () => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     await mount()

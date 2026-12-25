@@ -18,7 +18,7 @@ import { KeyboardGestureArea, KeyboardStickyView } from 'react-native-keyboard-c
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { reduceModelControlLayer } from '@/domain/modelControlPresentation'
-import { mobileCreatableDevices, selectedOnlineDeviceId } from '@/domain/deviceOrdering'
+import { mobileConfigurationDevice, mobileCreatableDevices } from '@/domain/deviceOrdering'
 import {
   modelLabel,
   modelSupportsPersistentMode,
@@ -201,17 +201,11 @@ export function ConversationScreen(props: ConversationScreenProps) {
 
   const onlineDevices = mobileCreatableDevices(props.devices)
   const configurationDevice =
-    onlineDevices.find(
-      device =>
-        device.device_id ===
-        (worktreeWorkspaceDeviceId(props.selectedWorkspace) ??
-          selectedOnlineDeviceId(onlineDevices, props.selectedDeviceId))
-    ) ?? null
-  const permissionDevice =
-    props.devices.find(
-      device =>
-        device.device_id === (props.currentAddress?.deviceId ?? configurationDevice?.device_id)
-    ) ?? null
+    mobileConfigurationDevice(onlineDevices, branchDeviceId, props.selectedDeviceId) ?? null
+  const permissionDevice = props.currentAddress
+    ? props.devices.find(device => device.device_id === props.currentAddress?.deviceId)
+    : configurationDevice
+  const canEditPermissions = Boolean(permissionDevice && permissionDevice.status !== 'offline')
   const permissionDeviceId =
     permissionDevice?.device_id ??
     props.currentAddress?.deviceId ??
@@ -253,14 +247,14 @@ export function ConversationScreen(props: ConversationScreenProps) {
   })
   latestPermissionContextRef.current = {
     conversationKey,
-    deviceId: permissionDeviceId,
+    deviceId: canEditPermissions ? permissionDeviceId : null,
     isFocused,
   }
 
   useEffect(() => {
     setSelector(null)
     setPendingPermissionConfirm(null)
-  }, [conversationKey, isFocused, permissionDeviceId])
+  }, [conversationKey, isFocused, permissionDeviceId, canEditPermissions])
 
   const choices: Choice[] =
     selector === 'device'
@@ -333,7 +327,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
                   ]
                 : []),
             ]
-          : selector === 'permission'
+          : selector === 'permission' && canEditPermissions
             ? permissionChoices(
                 props.permissionMode,
                 props.onSelectPermissionMode,
@@ -684,6 +678,8 @@ export function ConversationScreen(props: ConversationScreenProps) {
                 }
                 accessibilityRole="button"
                 hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                disabled={!canEditPermissions}
+                accessibilityState={{ disabled: !canEditPermissions }}
                 onPress={() => openSelector('permission')}
                 style={({ pressed }) => [styles.permissionAction, pressed && styles.pressed]}
                 testID={props.isNew ? 'new-chat-permission' : 'conversation-permission'}

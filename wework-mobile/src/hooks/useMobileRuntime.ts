@@ -105,23 +105,30 @@ export function useMobileRuntime(
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null)
   const [allDevicesSelected, setAllDevicesSelected] = useState(false)
   const [cloudModels, setCloudModels] = useState<UnifiedModel[]>([])
+  const visibleDevices = useMemo(
+    () =>
+      cloudConnection.connected
+        ? devices
+        : devices.filter(device => local?.ownsDevice(device.device_id)),
+    [devices, cloudConnection.connected, local, local?.status.deviceId, local?.status.accountScope]
+  )
   const target = mobileModelTarget({
     address: currentAddress,
-    devices,
+    devices: visibleDevices,
     selectedWorkspace,
     selectedDeviceId,
   })
   const permissionScope = useMemo(
     () =>
-      target.deviceId
+      target.permissionDeviceId
         ? JSON.stringify([
             // Keep the existing signed-out phone key across Backend account changes.
             target.isPhoneLocal ? null : backendIdentity,
             target.isPhoneLocal ? 'phone' : 'remote',
-            target.deviceId,
+            target.permissionDeviceId,
           ])
         : null,
-    [backendIdentity, target.deviceId, target.isPhoneLocal]
+    [backendIdentity, target.permissionDeviceId, target.isPhoneLocal]
   )
   const permissionPreference = useRuntimePermissionPreference(permissionScope)
   const { tasks, items } = useMemo(() => indexConversations(work), [work])
@@ -950,13 +957,6 @@ export function useMobileRuntime(
     setError,
   })
 
-  const visibleDevices = useMemo(
-    () =>
-      cloudConnection.connected
-        ? devices
-        : devices.filter(device => local?.ownsDevice(device.device_id)),
-    [devices, cloudConnection.connected, local, local?.status.deviceId, local?.status.accountScope]
-  )
   const { device } = deviceModels
   const available =
     device &&
