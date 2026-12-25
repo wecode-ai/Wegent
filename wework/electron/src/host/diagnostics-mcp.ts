@@ -1,5 +1,7 @@
+export const feedbackProjectId = /^[0-9]{1,20}$/
+
 const feedbackIdentity = {
-  projectId: { type: 'string', pattern: '^[0-9]{1,20}$' },
+  projectId: { type: 'string', pattern: feedbackProjectId.source },
   destinationId: { type: 'string', pattern: '^(bundle|text)\\.[a-f0-9]{64}$' },
   reportId: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,64}$' },
 } as const

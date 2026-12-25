@@ -233,7 +233,48 @@ pub async fn external_item(
             execute: false,
         };
     }
+    if with_detail {
+        let metadata = super::loop_repository::item_metadata_for_ids_on(
+            &mut &*state.mysql,
+            std::slice::from_ref(&item.id),
+        )
+        .await
+        .map_err(HttpError::internal)?;
+        if let Some(Some(shadow)) = metadata.get(&item.id) {
+            enrich_external_detail(state.mysql, &mut item, shadow, current_user.id).await?;
+        }
+    }
     Ok(item)
+}
+
+async fn enrich_external_detail(
+    mysql: &impl brz_mysql::Mysql,
+    item: &mut super::item_response::LoopItemResponse,
+    shadow: &serde_json::Value,
+    viewer: i32,
+) -> Result<(), HttpError> {
+    item.badges = super::item_response::issue_badges_value(shadow.get("badges"));
+    let Some(group) = item.assignee_group_id.as_deref() else {
+        return Ok(());
+    };
+    if !item.permissions.execute
+        || group != crate::project_group_access::member_id(&shadow["collaboration_group"])
+    {
+        return Ok(());
+    }
+    if let Some(dispatch) = crate::project_group_access::current_dispatch_id(shadow) {
+        item.coordination = super::item_response::coordination_view(
+            mysql,
+            &item.cloud_project_id,
+            &item.id,
+            &dispatch,
+            viewer,
+            item.permissions.execute,
+            true,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// `_config`'s credential/repository failures: `409` with the source message.
@@ -249,6 +290,103 @@ mod tests {
         loop_item_pages::projection::issue_response_with_on,
         sql_test_support::KindQueryCapture,
     };
+
+    #[tokio::test]
+    async fn external_detail_only_exposes_current_group_progress_to_executors() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+        use serde_json::json;
+        let project = ProjectRow::with_task_provider("gitlab");
+        let issue = serde_json::from_value(json!({
+            "iid": 6, "labels": ["wegent:assignee:group:42","wegent:status:in_progress"]
+        }))
+        .unwrap();
+        let mut detail = super::visible_issue_response(
+            &KindQueryCapture::default(),
+            &project,
+            "Maintainer",
+            (5, "owner"),
+            &issue,
+            false,
+            true,
+        )
+        .await
+        .unwrap()
+        .into_loop_items();
+        let shadow =
+            json!({"collaboration_group":{"id":42},"collaboration_group_assignment_key":"current"});
+        let snapshot = |status: &'static str| {
+            MysqlRows::start_results(move |sql| {
+                let row = if sql.contains("project_chat_messages_status") {
+                    vec![("project_chat_messages_status",Cell::Text(status.into())),
+                     ("project_chat_messages_metadata",Cell::Text(json!({
+                        "group":{"leader":{"kind":"agent","id":"7"}}, "round":2,"last_batch":"batch"
+                     }).to_string()))]
+                } else if sql.contains("project_chat_messages") {
+                    vec![("metadata",Cell::Text(json!({"dispatch_assignments":[
+                    {"assignment_id":"dev","assignee_type":"agent","execution_id":665},
+                    {"assignment_id":"qa","assignee_type":"agent","execution_id":666},
+                    {"assignment_id":"review","assignee_type":"human","human_assignment_id":"human"}
+                ]}).to_string()))]
+                } else if sql.contains("loop_item_executions") {
+                    let agent = |id| {
+                        vec![
+                            ("id", Cell::I64(id)),
+                            ("latest", Cell::I64(id + 10)),
+                            ("status", Cell::Text("completed".into())),
+                            (
+                                "evidence",
+                                Cell::Text(json!({"result":"private"}).to_string()),
+                            ),
+                        ]
+                    };
+                    return (agent(0), vec![agent(665), agent(666)]);
+                } else {
+                    vec![
+                        ("assignment", Cell::Text("human".into())),
+                        ("delivery", Cell::Text("reviewed".into())),
+                    ]
+                };
+                (row.clone(), vec![row])
+            })
+        };
+        let db = snapshot("active").await;
+        detail.permissions.execute = false;
+        super::enrich_external_detail(&db.mysql, &mut detail, &shadow, 5)
+            .await
+            .unwrap();
+        detail.permissions.execute = true;
+        let mut stale = shadow.clone();
+        stale["collaboration_group"]["id"] = json!(43);
+        super::enrich_external_detail(&db.mysql, &mut detail, &stale, 5)
+            .await
+            .unwrap();
+        assert!(db.queries().is_empty() && detail.coordination.is_none());
+        let closed = snapshot("completed").await;
+        super::enrich_external_detail(&closed.mysql, &mut detail, &shadow, 5)
+            .await
+            .unwrap();
+        assert!(detail.coordination.is_none());
+        super::enrich_external_detail(&db.mysql, &mut detail, &shadow, 5)
+            .await
+            .unwrap();
+        let view = detail.coordination.unwrap();
+        assert_eq!(view["dispatchId"], "collaboration-group:42:current");
+        assert_eq!(view["waitingForMembers"], false);
+        assert_eq!(view["assignments"][1]["executionId"], 676);
+        assert!(view["assignments"][0].get("result").is_none());
+        assert!(view["assignments"][2].get("deliveryId").is_none());
+        assert_eq!(db.queries().len(), 4);
+        let (_, outcomes) = crate::loop_item_executions::manager_round_outcomes(
+            &db.mysql,
+            &detail.cloud_project_id,
+            &detail.id,
+            "batch",
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcomes[0]["result"], "private");
+        assert_eq!(outcomes[2]["deliveryId"], "reviewed");
+    }
 
     #[tokio::test]
     async fn invited_detail_keeps_body_and_participant_check_skips_enrichment() {

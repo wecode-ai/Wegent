@@ -83,6 +83,7 @@ const BATCH_ALLOWED_ACTIONS = new Set([
   'reload',
   'click',
   'nativeClick',
+  'pointer',
   'typeText',
   'fill',
   'hover',

@@ -20,6 +20,8 @@ fn engine(link: &RuntimeTaskLink) -> Option<&'static str> {
         Some("ClaudeCode")
     } else if is_codex_runtime(&link.runtime) {
         Some("Codex")
+    } else if link.runtime == "acp" {
+        Some("Acp")
     } else {
         None
     }
@@ -27,12 +29,14 @@ fn engine(link: &RuntimeTaskLink) -> Option<&'static str> {
 
 pub(super) fn binding(link: &RuntimeTaskLink) -> Result<Value, AppIpcError> {
     let engine = engine(link).ok_or_else(unavailable)?;
-    let id = if engine == "ClaudeCode" {
-        let mut request = runtime_event_request_from_link(link);
-        request.new_session = false;
-        crate::agent_session::load_saved_session_id(&request)
-    } else {
-        runtime_session_id_from_link(link)
+    let id = match engine {
+        "ClaudeCode" => {
+            let mut request = runtime_event_request_from_link(link);
+            request.new_session = false;
+            crate::agent_session::load_saved_session_id(&request)
+        }
+        "Acp" => super::super::super::providers::stored_session_id(link).map(str::to_owned),
+        _ => runtime_session_id_from_link(link),
     };
     let id = id.filter(|id| !id.is_empty()).ok_or_else(unavailable)?;
     Ok(json!({"engine":engine,"id":id}))
@@ -207,6 +211,68 @@ mod tests {
         );
         let saved = event_store::transact(&handler.event_subscription_path(), |state| {
             Ok(state["operations"]["wait"].clone())
+        })
+        .unwrap();
+        assert_eq!(saved["status"], "cancelled");
+        assert_eq!(saved["error_code"], "native_session_changed");
+    }
+
+    #[test]
+    fn acp_session_binding_uses_executor_session_and_rejects_session_replacement() {
+        let _lock = crate::test_env::lock();
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::home(root.path().to_str().unwrap());
+        let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+        let mut link = RuntimeTaskLink::new_pending_with_runtime(
+            "acp-caller".into(),
+            root.path().display().to_string(),
+            "Antigravity".into(),
+            "acp",
+        );
+        assert_eq!(
+            binding(&link).unwrap_err().code,
+            "native_session_unavailable"
+        );
+        link.runtime_handle = json!({
+            "providerInstanceId": "antigravity",
+            "providerRevision": "rev-1",
+            "executorSession": {"sessionId": "acp-session-1", "modelId": "gemini-pro"}
+        });
+        handler.store.upsert_task(link.clone());
+        let bound = binding(&link).unwrap();
+        assert_eq!(bound, json!({"engine": "Acp", "id": "acp-session-1"}));
+
+        handler
+            .save_event_subscription(
+                "acp-wait",
+                &json!({
+                    "task_id": "acp-caller",
+                    "subscription_key": "acp-wait",
+                    "status": "delivered",
+                    "operation_id": "acp-event-op",
+                    "session": bound,
+                    "source": {"name": "PR"}
+                }),
+            )
+            .unwrap();
+        let mut request = ExecutionRequest::default();
+        request
+            .extra
+            .insert("resource_event_keys".into(), json!(["a".repeat(64)]));
+        request
+            .extra
+            .insert("client_user_message_id".into(), json!("acp-event-op"));
+        let admit = handler
+            .automatic_input_admission("acp-caller", &request)
+            .unwrap();
+        admit().unwrap();
+
+        handler.store.update_task("acp-caller", |link| {
+            link.runtime_handle["executorSession"]["sessionId"] = json!("acp-session-2");
+        });
+        assert!(admit().is_err());
+        let saved = event_store::transact(&handler.event_subscription_path(), |state| {
+            Ok(state["operations"]["acp-wait"].clone())
         })
         .unwrap();
         assert_eq!(saved["status"], "cancelled");

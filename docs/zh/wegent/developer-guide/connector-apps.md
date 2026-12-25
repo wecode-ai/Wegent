@@ -31,7 +31,7 @@ Connector Apps 让 Wework 在不修改 Codex 源码、也不依赖 ChatGPT 登�
 
 - Chat 中未命中的 lazy App 通过 `load_skill` 挂载 MCP；显式选择文档 Provider 时直接挂载其已授权、可见且启用的 App，未挂载时不能标记为 ready。
 - 云端 Codex/ClaudeCode 中，即使没有关键词或没有命中，lazy App 仍提供 `_wegent_discover__<slug>` 和 `_wegent_call__<slug>` 两个轻量工具。请求头 `X-Connector-Loading: lazy` 让目录不探测上游；discover 返回实际白名单工具、schema 和 `rawToolName`，call 的 `name` 使用该原始上游名字，并执行原有权限检查。ClaudeCode 所有已授权 lazy App 共用短名称 `wca`、`alwaysLoad: true` 的服务器，包括关键词命中和显式 Skill 加载；关键词命中仍预加载完整 schema，其轻量调用入口保持可用。该服务器不带 App scope，列表只包含当前用户可见且已授权的 lazy App。这样即使 slug 达到 100 字符，完整 `mcp__wca___wegent_discover__<slug>` 名称也不超过 Claude 的 128 字符限制。
-- 桌面同步使用 `X-Connector-Loading: compact` 读取已安装应用和 Runtime 目录。目录只含 static 工具和 lazy 轻量入口，lazy 上游仅在 discover 时连接。设置页仍默认读取完整目录；模式切换会更新本地 Skill 和工具目录。
+- 桌面同步使用 `X-Connector-Loading: compact` 读取已安装应用和 Runtime 目录。目录只含 static 工具和 lazy 轻量入口，lazy 上游仅在 discover 时连接。输入框插件列表使用 `X-Connector-Loading: cached`，按完整目录判断可用性。两种后台请求都复用有效缓存。设置页默认向上游实时读取完整目录；模式切换会更新本地 Skill 和工具目录。
 
 管理后台新增应用时，`keywords` 默认填入应用的显示名和标识名；标识名中的 `-`、`_` 会替换为空格（例如 slug `dingtalk_ai_table` 生成 `dingtalk ai table`）。管理员手动修改关键词后，不会再随名称自动变化。
 
@@ -150,3 +150,13 @@ GIT_TOKEN_AES_IV="$(openssl rand -base64 12 | head -c 16)"
 **历史 API Key 配置保持兼容**：如果用户此前为这些服务保存过个人 Streamable HTTP 地址（形如 `https://mcp-gw.dingtalk.com/server/<token>?key=<key>`），运行时仍保留 Skill 的 `mcpServers` 占位符并在构建请求时沿用该地址，不会要求重新授权，对话引导也不会提示授权。只有没有个人地址时，工具才来自 Connector App；一旦该 Connector App 完成 OAuth 授权，则由它接管工具面，避免同一批工具重复暴露。
 
 这个设计不使用 Codex 的原生 `codex_apps` Server。原生 Server 的 ChatGPT 认证和远端 App 目录属于 Codex 自身能力；Wegent 在 Executor 边界统一转换成标准 MCP，因此上游无论是 MCP 还是 HTTP API，都无需修改或登录 Codex。
+
+## 个人 MCP 与局部同步
+
+登录用户可以向 `POST /api/connector-apps/personal` 提交仅包含 `url` 的 JSON 对象。Backend 对公网 HTTPS 服务执行 OAuth 发现，要求支持动态客户端注册。地址不可包含用户信息、查询参数或片段。需要预注册的服务仍由管理员配置。
+
+Backend 在现有 `kinds` 中保存 `PersonalConnectorApp` 和用户关联 `PersonalConnectorLink`。同一用户重复提交相同地址时复用原定义。分享的智能体通过 `X-Connector-App` 引用服务，接收人可读取服务信息并建立自己的授权。服务地址中不得放入凭据。运行时按当前用户读取授权，断开只影响该用户。
+
+个人服务默认按需加载。Wework 续期运行时令牌时无需重建目录。授权变化后按应用查询，Executor 用 `appScope` 更新单个应用，空列表只移除该应用。Backend 合并同一授权的并发工具发现。配置 Redis 后可跨实例协调发现，并限制同一来源的并发。Redis 不可用时仅保留进程内限制。
+
+共享详情仅向有委托权限的接收人返回主机器人引用的连接器标识。展开“管理我的连接”后，客户端每批查询最多 32 个标识，分别展示当前用户的授权状态。客户端每 15 分钟独立同步目录，令牌续期不触发目录同步。

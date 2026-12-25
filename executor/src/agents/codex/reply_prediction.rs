@@ -95,12 +95,12 @@ impl CodexAppServerClient {
         request: &ExecutionRequest,
         mut cancellation: oneshot::Receiver<()>,
     ) -> Result<Value, String> {
-        let launch_config = tokio::select! {
+        let mut launch_config = tokio::select! {
             biased;
             _ = &mut cancellation => return Ok(json!({"suggestion": null})),
             launch = prepare_codex_fork_launch_config(self, request, source_thread_id) => launch?,
         };
-        self.ensure_process_for_launch_config(&launch_config)
+        self.prepare_thread_policy(request, &mut launch_config)
             .await?;
         self.predict_reply_with_launch_config(
             source_thread_id,

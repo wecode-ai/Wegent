@@ -227,7 +227,53 @@ async fn execute_tool(
     sequence: u64,
     started: Instant,
 ) -> Value {
+    if name == "browser_click"
+        && arguments["expect"] == "dialog"
+        && arguments["accept"] == true
+        && arguments["dialogText"].as_str().is_none_or(str::is_empty)
+    {
+        return text_result(
+            "Accepting a dialog requires the exact expected dialogText.",
+            true,
+        );
+    }
+    if name == "browser_upload_file"
+        && (arguments.get("path").is_some() == arguments.get("paths").is_some()
+            || arguments.get("chooserId").is_some() && arguments.get("selector").is_some())
+    {
+        return text_result(
+            "Specify exactly one of path or paths, and at most one of selector or chooserId.",
+            true,
+        );
+    }
     let bridge_payload = match name {
+        "browser_history" => json!({"action":"history","options":arguments}),
+        "browser_assets" => json!({"action":"assets","options":arguments}),
+        "browser_save_assets" => json!({"action":"saveAssets","options":arguments}),
+        "browser_export_pdf" => json!({"action":"export","options":arguments}),
+        "browser_export_document" => json!({"action":"exportDocument","options":arguments}),
+        "browser_export_subtitles" => json!({"action":"exportSubtitles","options":arguments}),
+        "browser_clipboard" => json!({"action":"clipboard","options":arguments}),
+        "browser_web_tools" => json!({"action":"webTools","options":arguments}),
+        "browser_call_web_tool" => json!({"action":"callWebTool","options":arguments}),
+        "browser_locate" => json!({"action":"locate","options":arguments}),
+        "browser_tabs" => json!({"action":"tabs"}),
+        "browser_tab" => json!({"action":"tab"}),
+        "browser_new_tab" => {
+            json!({"action":"newTab","url":arguments["url"],"options":arguments,"timeoutMs":optional_u64_arg(arguments,"timeoutMs")})
+        }
+        "browser_select_tab" => json!({"action":"selectTab"}),
+        "browser_hide_panel" => json!({"action":"hidePanel"}),
+        "browser_handoff" => json!({"action":"handoff"}),
+        "browser_close_tab" => json!({"action":"closeTab"}),
+        "browser_back" => {
+            json!({"action":"back","timeoutMs":optional_u64_arg(arguments,"timeoutMs")})
+        }
+        "browser_forward" => {
+            json!({"action":"forward","timeoutMs":optional_u64_arg(arguments,"timeoutMs")})
+        }
+        "browser_finish_tabs" => json!({"action":"finishTabs","options":arguments}),
+        "browser_console" => json!({"action":"console","options":arguments}),
         "browser_open" | "browser_navigate" => {
             json!({ "action": "open", "url": string_arg(arguments, "url") })
         }
@@ -255,7 +301,7 @@ async fn execute_tool(
                 "expression": expression
             })
         }
-        "browser_take_screenshot" => json!({ "action": "screenshot" }),
+        "browser_take_screenshot" => json!({ "action": "screenshot", "options":arguments }),
         "browser_capabilities" => json!({ "action": "capabilities" }),
         "browser_native_input_probe" => json!({
             "action": "nativeInputProbe",
@@ -277,6 +323,9 @@ async fn execute_tool(
         }),
         "browser_present_probe" => json!({ "action": "present" }),
         "browser_click" => action_target_payload("click", arguments),
+        "browser_pointer" => {
+            json!({"action":"pointer","options":arguments,"timeoutMs":optional_u64_arg(arguments,"timeoutMs")})
+        }
         "browser_click_coordinates" => json!({
             "action": "click",
             "x": number_arg(arguments, "x"),
@@ -342,6 +391,7 @@ async fn execute_tool(
         started,
         None,
     );
+    let bridge_payload = scoped_payload(bridge_payload, arguments, true);
     let result = match call_bridge(client, bridge_payload, context, sequence, name, started).await {
         Ok(value) => {
             let is_error = bridge_value_is_error(name, &value);
@@ -374,6 +424,18 @@ async fn execute_tool(
     result
 }
 
+fn scoped_payload(mut payload: Value, arguments: &Value, guard_document: bool) -> Value {
+    if let Some(tab_id) = arguments.get("tabId") {
+        payload["tabId"] = tab_id.clone();
+    }
+    if guard_document {
+        if let Some(document_id) = arguments.get("documentId") {
+            payload["documentId"] = document_id.clone();
+        }
+    }
+    payload
+}
+
 async fn execute_combined_tool(
     client: &reqwest::Client,
     name: &str,
@@ -389,7 +451,15 @@ async fn execute_combined_tool(
     let mut error = None;
 
     if let Some(payload) = combined_action_payload(name, arguments) {
-        let result = call_bridge(client, payload, context, sequence, name, started).await;
+        let result = call_bridge(
+            client,
+            scoped_payload(payload, arguments, true),
+            context,
+            sequence,
+            name,
+            started,
+        )
+        .await;
         match result {
             Ok(value) => {
                 collect_warnings(&mut warnings, value.get("warnings"));
@@ -412,17 +482,25 @@ async fn execute_combined_tool(
         }
     }
 
-    let stopped = error
-        .as_ref()
-        .and_then(|value| value.get("code"))
-        .and_then(Value::as_str)
-        .is_some_and(|code| result_text::approval_error_guidance(Some(code)).is_some());
+    let is_terminal_stop = |err: Option<&Value>| {
+        err.and_then(|value| value.get("code"))
+            .and_then(Value::as_str)
+            .is_some_and(|code| {
+                result_text::approval_error_guidance(Some(code)).is_some()
+                    || matches!(code, "stale_tab" | "site_denied" | "user_control")
+            })
+    };
+    let stopped = is_terminal_stop(error.as_ref());
     let (wait, inspect) = if stopped {
         (None, None)
     } else {
         let wait = match call_bridge(
             client,
-            wait_payload(name, arguments),
+            scoped_payload(
+                wait_payload(name, arguments),
+                arguments,
+                name == "browser_wait_and_inspect",
+            ),
             context,
             sequence,
             name,
@@ -453,25 +531,34 @@ async fn execute_combined_tool(
             error = wait.get("error").cloned();
         }
 
-        let inspect = match call_bridge(
-            client,
-            combined_inspect_payload(arguments),
-            context,
-            sequence,
-            name,
-            started,
-        )
-        .await
-        {
-            Ok(value) => {
-                collect_warnings(&mut warnings, value.get("warnings"));
-                Some(value)
-            }
-            Err(message) => {
-                if error.is_none() {
-                    error = Some(json!({ "code": "bridge_inspect_failed", "message": message }));
+        let inspect = if is_terminal_stop(wait.get("error")) {
+            None
+        } else {
+            match call_bridge(
+                client,
+                scoped_payload(
+                    combined_inspect_payload(arguments),
+                    arguments,
+                    name == "browser_wait_and_inspect",
+                ),
+                context,
+                sequence,
+                name,
+                started,
+            )
+            .await
+            {
+                Ok(value) => {
+                    collect_warnings(&mut warnings, value.get("warnings"));
+                    Some(value)
                 }
-                None
+                Err(message) => {
+                    if error.is_none() {
+                        error =
+                            Some(json!({ "code": "bridge_inspect_failed", "message": message }));
+                    }
+                    None
+                }
             }
         };
 
@@ -685,8 +772,11 @@ async fn send_bridge_request(
 }
 
 fn bridge_request_timeout(payload: &Value) -> Duration {
-    // Mutating calls retain their original action budget while a human approves.
-    let approval_seconds = if bridge_payload_is_read_only(payload) {
+    // Reading a document can require origin approval, independently of replay safety.
+    let approval_seconds = if matches!(
+        payload.get("action").and_then(Value::as_str),
+        Some("status" | "tabs" | "capabilities" | "nativeInputProbe" | "hidePanel" | "finishTabs")
+    ) {
         0
     } else {
         BROWSER_APPROVAL_TIMEOUT_SECONDS
@@ -699,6 +789,11 @@ fn bridge_payload_is_read_only(payload: &Value) -> bool {
         payload.get("action").and_then(Value::as_str),
         Some(
             "status"
+                | "locate"
+                | "assets"
+                | "tabs"
+                | "tab"
+                | "console"
                 | "pageState"
                 | "capabilities"
                 | "inspect"
@@ -814,29 +909,20 @@ fn error_response(id: Value, code: i64, message: impl Into<String>) -> Value {
 }
 
 fn bridge_value_is_error(tool: &str, value: &Value) -> bool {
-    value.get("ok").and_then(Value::as_bool) == Some(false)
-        && matches!(
-            tool,
-            "browser_open"
-                | "browser_navigate"
-                | "browser_reload"
-                | "browser_click"
-                | "browser_click_coordinates"
-                | "browser_type"
-                | "browser_fill"
-                | "browser_press_key"
-                | "browser_wait_for"
-                | "browser_resize"
-                | "browser_hover"
-                | "browser_focus"
-                | "browser_scroll_into_view"
-                | "browser_scroll"
-                | "browser_select_option"
-                | "browser_set_checked"
-                | "browser_batch"
-                | "browser_upload_file"
-                | "browser_clear_data"
-        )
+    if tool == "browser_native_input_probe"
+        && value.pointer("/error/code").and_then(Value::as_str) == Some("requires_trusted_input")
+    {
+        return false;
+    }
+    if value
+        .pointer("/error/code")
+        .and_then(Value::as_str)
+        .is_some()
+    {
+        return value["ok"] == false;
+    }
+    // A diagnostic expression can legitimately evaluate to an object containing ok:false.
+    tool != "browser_evaluate" && value["ok"] == false
 }
 
 #[cfg(test)]

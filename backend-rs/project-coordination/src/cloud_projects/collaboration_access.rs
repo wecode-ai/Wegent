@@ -20,12 +20,22 @@ pub struct CollaborativeProject {
     permission_sources: Vec<Value>,
 }
 
+// uniq_resource_members_entity guarantees one row per resource and entity.
+// Keep the grant lookups mergeable: grouping the shared CTEs forces MySQL
+// to materialize temporary tables even for point reads. The anti-join rejects
+// ambiguous parents before a project can be authorized.
 pub fn access_sql(user_id: i32, project_id: Option<i64>, workspace_id: Option<i64>) -> String {
+    // Sort the indexed project rows before joining grants on full catalog reads.
+    // Let MySQL choose the driving table for selective workspace and ID reads.
+    let columns = if project_id.is_none() && workspace_id.is_none() {
+        format!("/*+ JOIN_PREFIX(loop_items) */ {LOOP_ITEMS_COLUMNS}")
+    } else {
+        LOOP_ITEMS_COLUMNS.to_owned()
+    };
     let sql = include_str!("collaboration_access.sql")
         .replace("{parent_filter}", "")
-        .replace("{membership_filter}", "")
         .replace("{candidate_filter}", "")
-        .replace("{columns}", LOOP_ITEMS_COLUMNS)
+        .replace("{columns}", &columns)
         .replace("{user_id}", &user_id.to_string())
         .replace(
             "{project_filter}",
@@ -55,17 +65,10 @@ pub fn access_sql_for_project_ids(user_id: i32, project_ids: &[i64]) -> String {
         .map(|id| format!("'{id}'"))
         .collect::<Vec<_>>()
         .join(",");
-    // The parents CTE yields at most one row per project. For a single
-    // project, scalar equality lets MySQL seek the workspace grant by key.
-    let parent_operator = if project_ids.len() == 1 { "=" } else { "IN" };
     include_str!("collaboration_access.sql")
         .replace("{columns}", LOOP_ITEMS_COLUMNS)
         .replace("{user_id}", &user_id.to_string())
         .replace("{parent_filter}", &format!(" AND resource_id IN ({ids})"))
-        .replace(
-            "{membership_filter}",
-            &format!("AND ((resource_type='CloudProject' AND resource_id IN ({ids})) OR (resource_type='Workspace' AND resource_id {parent_operator} (SELECT workspace_id FROM parents)))"),
-        )
         .replace(
             "{candidate_filter}",
             &format!(" AND loop_items.id IN ({quoted})"),

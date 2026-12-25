@@ -204,7 +204,7 @@ async fn scan(app: &Arc<AppState>, context: &JobContext) -> Result<Value> {
     REQUEUED.fetch_add(requeued as u64, Ordering::Relaxed);
     UNKNOWN.fetch_add(unknown as u64, Ordering::Relaxed);
     let stalled = state::stalled(app).await?;
-    wake::cancels(app, &stalled).await;
+    wake::cancels(app, &stalled, "stalled").await;
     DEPTH.store(queue_count(app, "queued").await?, Ordering::Relaxed);
     RUNNING.store(queue_count(app, "running").await?, Ordering::Relaxed);
     let devices = ready_targets(app).await?;

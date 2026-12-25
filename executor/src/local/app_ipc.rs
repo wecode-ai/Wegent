@@ -100,7 +100,10 @@ fn app_ipc_request_timeout_seconds(method: Option<&str>) -> u64 {
             crate::plugin_configuration::REQUEST_TIMEOUT_SECONDS
         }
         Some(
-            "executor.plugin_auth.migrate" | "executor.plugin_auth.run" | "runtime.connections.cli",
+            "executor.plugin_auth.migrate"
+            | "executor.plugin_auth.run"
+            | "runtime.connections.cli"
+            | "runtime.connections.cliAction",
         ) => PYTHON_AUTH_REQUEST_TIMEOUT_SECONDS,
         Some(method) if method.starts_with("runtime.local_connector_auth.") => {
             PYTHON_AUTH_REQUEST_TIMEOUT_SECONDS
@@ -623,14 +626,18 @@ impl AppIpcServer {
         }
         if self.connection_read_only && method == "runtime.connections.host" {
             // The caller can publish its address, never its own tool authority.
-            if !params.is_object() {
+            let Some(object) = params.as_object_mut() else {
                 return Err(AppIpcError::new(
                     "bad_request",
                     "Connection host must be an object",
                 ));
-            }
-            params["dependencyReferences"] =
-                json!(self.connection_provider_declarations.references());
+            };
+            object.remove("providers");
+            object.remove("cliActionTools");
+            object.insert(
+                "dependencyReferences".into(),
+                json!(self.connection_provider_declarations.references()),
+            );
         }
         if self.connection_read_only
             && matches!(
@@ -649,9 +656,25 @@ impl AppIpcServer {
                 .handle_connection_read_rpc(method, params, grant)
                 .await;
         }
+        if self.connection_read_only && method == "runtime.connections.cliAction" {
+            let declarations = Arc::clone(&self.connection_provider_declarations);
+            let account = crate::plugin_account_auth::broker::account_scope();
+            return Box::pin(
+                crate::runtime_work::connection_action_lease::handle_cli_action(
+                    params,
+                    account,
+                    move |provider, source, alias, action_id| {
+                        declarations.action_tool(provider, source, alias, action_id)
+                    },
+                ),
+            )
+            .await;
+        }
         if matches!(
             method,
-            "runtime.connections.packages" | "runtime.connections.temporary.approved"
+            "runtime.connections.managedPackages"
+                | "runtime.connections.packages"
+                | "runtime.connections.temporary.approved"
         ) {
             let handler = self.runtime_work_handler.as_ref().ok_or_else(|| {
                 AppIpcError::new(

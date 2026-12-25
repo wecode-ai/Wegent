@@ -23,6 +23,9 @@ pub trait EntityQuery: Send {
     /// Passing the value as a bind argument would prepend a
     /// `COM_STMT_PREPARE` the recorded session does not contain.
     async fn fetch_optional_row(&mut self, sql: &str) -> MysqlResult<Option<MysqlRow>>;
+
+    /// Read a projected batch on the caller's handle.
+    async fn fetch_rows(&mut self, sql: &str) -> MysqlResult<Vec<MysqlRow>>;
 }
 
 /// The shared pool handle used by the HTTP-driven callers.
@@ -30,6 +33,10 @@ pub trait EntityQuery: Send {
 impl<M: Mysql> EntityQuery for &M {
     async fn fetch_optional_row(&mut self, sql: &str) -> MysqlResult<Option<MysqlRow>> {
         Mysql::fetch_optional(*self, sql, ()).await
+    }
+
+    async fn fetch_rows(&mut self, sql: &str) -> MysqlResult<Vec<MysqlRow>> {
+        Mysql::fetch_all(*self, sql, ()).await
     }
 }
 
@@ -42,5 +49,9 @@ impl<M: Mysql> EntityQuery for &M {
 impl EntityQuery for &mut MysqlTransactionService {
     async fn fetch_optional_row(&mut self, sql: &str) -> MysqlResult<Option<MysqlRow>> {
         MysqlTransaction::fetch_optional(*self, sql, ()).await
+    }
+
+    async fn fetch_rows(&mut self, sql: &str) -> MysqlResult<Vec<MysqlRow>> {
+        MysqlTransaction::fetch_all(*self, sql, ()).await
     }
 }

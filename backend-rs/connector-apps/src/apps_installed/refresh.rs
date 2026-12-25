@@ -768,6 +768,10 @@ where
         (Some(discovered_at), Some(tool_summaries), None) => {
             let summaries =
                 crate::json_compat::python_json_value(&Value::Array(tool_summaries.to_vec()));
+            // Compare UTC ISO timestamps without their suffix so optional fractions sort correctly.
+            let marker = discovered_at
+                .trim_end_matches('Z')
+                .trim_end_matches("+00:00");
             mysql
                 .execute(
                     "UPDATE kinds SET json = JSON_SET(json, \
@@ -775,11 +779,17 @@ where
                      '$.spec.toolSummaries', CAST(? AS JSON), \
                      '$.spec.lastError', CAST('null' AS JSON)), \
                      updated_at = NOW() WHERE id = ? AND is_active = 1 \
-                     AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.accessTokenEncrypted')), '') = ?",
-                    (discovered_at.to_string(), summaries.as_str(), row.kinds_id, expected_access),
+                     AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.accessTokenEncrypted')), '') = ? \
+                     AND COALESCE(REGEXP_SUBSTR(JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.toolsDiscoveredAt')), \
+                         '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?'), '') < ?",
+                    (discovered_at.to_string(), summaries.as_str(), row.kinds_id, expected_access, marker),
                 )
                 .await
-                .map(|_| ())
+                .map(|outcome| {
+                    if outcome.rows_affected == 0 {
+                        tracing::warn!(connection_id=row.kinds_id,"connector directory publication superseded or grant changed");
+                    }
+                })
                 .map_err(RefreshError::Database)
         }
         (None, None, Some(message)) => {
@@ -867,6 +877,7 @@ pub(crate) async fn record_directory_error<M>(
         return;
     };
     let result = match error {
+        super::mcp::McpError::Busy => return,
         super::mcp::McpError::Unauthorized(message) => {
             let Some(attempted_access) = attempted_access else {
                 return;

@@ -260,7 +260,7 @@ jobs:
           echo 'cargo test --locked' > ../.ci-artifacts/backend-rs-tests/command.txt
           cargo test --locked 2>&1 | tee ../.ci-artifacts/backend-rs-tests/cargo-test.log
 
-      - name: Verify Socket.IO device registration and heartbeat
+      - name: Verify Socket.IO devices and DingTalk callbacks
         working-directory: backend-rs
         env:
           REDIS_URL: redis://127.0.0.1:6379/0
@@ -272,6 +272,7 @@ jobs:
           set -o pipefail
           cargo test --locked --test device_heartbeat_redis -- --ignored --nocapture 2>&1 | tee ../.ci-artifacts/backend-rs-tests/device-heartbeat-redis.log
           cargo test --locked --lib im_callback_redis_tests -- --ignored --nocapture 2>&1 | tee ../.ci-artifacts/backend-rs-tests/im-callback-redis.log
+          cargo test --locked --lib dingtalk_chatbot_runtime:: -- --ignored --nocapture 2>&1 | tee ../.ci-artifacts/backend-rs-tests/dingtalk-chatbot-runtime.log
 
       - name: Verify DingTalk result delivery with Redis
         working-directory: backend-rs
@@ -1010,10 +1011,6 @@ jobs:
       - name: Verify delegated work command and history contracts
         if: matrix.shard == 1
         run: node --test wework/scripts/dots-command-result.test.mjs wework/scripts/dots-history-navigation.test.mjs
-
-      - name: Verify collaboration experiment desktop contracts
-        if: matrix.shard == 1
-        run: node --test wework/scripts/collaboration-exp-registration.test.mjs wework/scripts/collaboration-exp-viewport-flows.test.mjs
 
       - name: Run Wework tests
         env:

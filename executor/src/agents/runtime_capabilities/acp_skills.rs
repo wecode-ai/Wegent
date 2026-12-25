@@ -30,8 +30,7 @@ pub(crate) async fn stage_acp_bot_skills(
         .prefix("wework-acp-skills-")
         .tempdir()
         .map_err(|_| "Could not prepare ACP Team Skills")?;
-    let Some((plan, report)) = deploy_bot_skills(request, bot, directory.path(), true).await?
-    else {
+    let Some((plan, report)) = deploy_bot_skills(request, bot, directory.path()).await? else {
         return Err("The ACP Team Skills have no authorized download identity".into());
     };
     let active = preloaded_bot_skills(bot, &plan.skills);

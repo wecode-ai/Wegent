@@ -58,6 +58,18 @@ fn normalize_wework_codex_config(codex_home: &Path) -> Result<(), String> {
     let _publication = crate::local::personal_marketplace_lock::acquire_personal_marketplace_lock(
         &codex_home.join("plugins/cache/wework-personal"),
     )?;
+    if let Some(source) = crate::local::bundled_plugins::desktop_runtime_source() {
+        if let Err(error) = crate::local::plugin_cache::refresh_installed_local_plugin(
+            codex_home,
+            crate::local::bundled_plugins::MARKETPLACE_ID,
+            &source,
+        ) {
+            super::log_executor_event(
+                "could not refresh bundled runtime skills",
+                &[("error", error)],
+            );
+        }
+    }
     let config_path = codex_home.join("config.toml");
     let content = crate::local::codex_home::read_optional_config(&config_path)?;
     let mut document = content.parse::<DocumentMut>().map_err(|error| {

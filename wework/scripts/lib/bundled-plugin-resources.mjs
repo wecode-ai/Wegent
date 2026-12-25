@@ -1,10 +1,21 @@
-import { cp, readFile, readdir, rm } from 'node:fs/promises'
+import { cp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 
+import { hashComponentPath } from './component-content-hash.mjs'
 import { stageImageMcpBinary } from './image-mcp-binary.mjs'
 
 export async function materializeBundledPluginResources(weworkRoot, destination) {
   const pluginNames = await copyBundledPluginResources(weworkRoot, destination)
+  if (pluginNames.has('wework-runtime')) {
+    const runtime = join(destination, 'wework-personal/plugins/wework-runtime')
+    // Codex uses the manifest version as the directory in its native skill catalog.
+    const manifestPath = join(runtime, '.codex-plugin/plugin.json')
+    const manifest = await readJson(manifestPath)
+    manifest.version = 'local'
+    await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
+    const revision = await hashComponentPath(runtime)
+    await writeFile(join(runtime, '.wework-runtime-skill-sha256'), revision + '\n')
+  }
   if (pluginNames.has('wework-image-generation-builtin')) {
     await stageImageMcpBinary(weworkRoot, destination)
   }

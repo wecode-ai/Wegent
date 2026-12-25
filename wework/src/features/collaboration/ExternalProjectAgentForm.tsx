@@ -45,7 +45,7 @@ type Props = {
 }
 
 export function ExternalProjectAgentForm({ create, checkConnection, onBack, onCreated }: Props) {
-  const { t, i18n } = useTranslation('collaborationExp')
+  const { t, i18n } = useTranslation('common')
   const [name, setName] = useState('')
   const [type, setType] = useState<'hook' | 'worker'>('hook')
   const [url, setUrl] = useState('')

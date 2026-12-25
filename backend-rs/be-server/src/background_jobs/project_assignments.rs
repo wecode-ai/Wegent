@@ -336,6 +336,47 @@ pub(super) async fn lock_for_dispatch_on(
     Ok(Some((issue, attempt)))
 }
 
+pub(super) fn changed_since_creation(run: &Node, issue: &Node) -> bool {
+    creation_snapshot(run).is_some_and(|snapshot| assignment_changed(snapshot, issue))
+}
+
+pub(super) async fn sync_external_assignment(
+    state: &AppState,
+    project: &Node,
+    run: &Node,
+    issue: &Node,
+    kind: &str,
+    id: &str,
+    changed: bool,
+) -> Result<bool> {
+    // Provider labels are authoritative. Check them before replacing labels,
+    // then recheck the local journal under lock before admitting execution.
+    if matches!(
+        project.metadata.0["task_provider"].as_str(),
+        Some("github" | "gitlab")
+    ) {
+        if changed
+            || !issues::assign_external(
+                &state.project_issues(),
+                project,
+                issue,
+                kind,
+                id,
+                creation_snapshot(run).map(|_| run),
+            )
+            .await?
+        {
+            state
+                .mysql
+                .with_transaction(async |tx| skip_changed_assignment_on(tx, run).await)
+                .await?;
+            return Ok(false);
+        }
+        state.issue_page_cache.invalidate_project(&project.id);
+    }
+    Ok(true)
+}
+
 pub(super) async fn assign(
     state: &AppState,
     project: &Node,
@@ -414,30 +455,18 @@ pub(super) async fn assign(
             )
         }
     };
-    // Provider labels are authoritative. Check them before replacing labels,
-    // then recheck the local journal under lock before admitting execution.
-    if matches!(
-        project.metadata.0["task_provider"].as_str(),
-        Some("github" | "gitlab")
-    ) {
-        let creation = creation_snapshot(run);
-        if creation.is_some_and(|snapshot| assignment_changed(snapshot, &issue))
-            || !issues::assign_external(
-                &state.project_issues(),
-                project,
-                &issue,
-                kind,
-                &id,
-                creation.is_some(),
-            )
-            .await?
-        {
-            state
-                .mysql
-                .with_transaction(async |tx| skip_changed_assignment_on(tx, run).await)
-                .await?;
-            return Ok(());
-        }
+    if !sync_external_assignment(
+        state,
+        project,
+        run,
+        &issue,
+        kind,
+        &id,
+        changed_since_creation(run, &issue),
+    )
+    .await?
+    {
+        return Ok(());
     }
     let notify = true;
     let trigger = if kind == "agent" {

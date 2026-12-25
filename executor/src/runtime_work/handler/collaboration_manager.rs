@@ -14,7 +14,9 @@ impl RuntimeWorkRpcHandler {
         let task_id = &command.manager_runtime_task_id;
         let legacy_task_id = fresh_cloud_manager_task_id(command);
         let turn_id = cloud_manager_round_turn_id(command);
+        let mut failures = 0;
         loop {
+            self.ensure_current_round(command)?;
             if self
                 .local_task_link(&legacy_task_id)
                 .is_some_and(|link| fresh_cloud_manager_task_started(&link))
@@ -40,6 +42,7 @@ impl RuntimeWorkRpcHandler {
                 .await?;
             apply_fresh_cloud_manager_profiles(&mut payload, profiles)?;
 
+            self.ensure_current_round(command)?;
             match self.send_message(payload).await {
                 Ok(value)
                     if value.get("success").and_then(Value::as_bool) == Some(true)
@@ -74,7 +77,8 @@ impl RuntimeWorkRpcHandler {
                     );
                 }
             }
-            sleep(CLOUD_COLLABORATION_LAUNCH_RETRY_INTERVAL).await;
+            self.delay_round_retry(command, Stage::Continuation, &mut failures)
+                .await;
         }
     }
 
@@ -111,7 +115,13 @@ impl RuntimeWorkRpcHandler {
         if refresh_profiles {
             payload["refresh_runtime_profiles"] = json!(true);
         }
+        let mut failures = 0;
         loop {
+            let permit = recovery::ROUND_REQUESTS
+                .acquire()
+                .await
+                .map_err(|e| e.to_string())?;
+            self.ensure_current_round(command)?;
             match self
                 .report_cloud_collaboration_activity(command, &payload)
                 .await
@@ -151,7 +161,9 @@ impl RuntimeWorkRpcHandler {
                     }
                 }
             }
-            sleep(CLOUD_COLLABORATION_LAUNCH_RETRY_INTERVAL).await;
+            drop(permit);
+            self.delay_round_retry(command, Stage::Publication, &mut failures)
+                .await;
         }
     }
 
@@ -247,7 +259,7 @@ pub(super) fn fresh_cloud_manager_payload(
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "Collaboration manager context is unavailable".to_owned())?;
     let prompt = format!(
-        "{manager_context}\n\n<collaboration_round_results>\n上一轮任务已经全部结束。请读取以下执行结果，综合判断是否需要分配下一轮任务；如 Issue 已达到待确认或完成条件，请显式调用 update_issue_status。不要直接执行成员工作。\n\n{}\n</collaboration_round_results>",
+        "{manager_context}\n\n<collaboration_round_results>\n上一轮任务已经全部结束。若成员取消或失败，请核对原因和已有交付并在当前 Issue 说明阻塞，不得将取消视为验收通过，也不得自动重启人工停止的任务。请读取以下执行结果，综合判断是否需要分配下一轮任务；如 Issue 已达到待确认或完成条件，请显式调用 update_issue_status。不要直接执行成员工作。\n\n{}\n</collaboration_round_results>",
         serde_json::to_string_pretty(outcomes).unwrap_or_else(|_| "[]".to_owned()),
     );
     let mut request = runtime_event_request_from_link(source_link);

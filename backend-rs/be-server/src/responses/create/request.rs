@@ -43,7 +43,26 @@ pub(crate) async fn authorize_pipeline(
     team: &wegent_execution_preparation::resolution::KindRow,
     task: Option<(i64, &Value)>,
 ) -> Result<(), FastApiError> {
-    let allowed = if let Some((id, document)) = task
+    authorize_pipeline_with_admission(state, user, team, task, false).await
+}
+
+/// Reuse admission performed on the current request transaction. The caller
+/// still checks the current grant again after the transaction commits.
+pub(super) async fn authorize_pipeline_with_admission(
+    state: &AppState,
+    user: i64,
+    team: &wegent_execution_preparation::resolution::KindRow,
+    task: Option<(i64, &Value)>,
+    team_admitted: bool,
+) -> Result<(), FastApiError> {
+    let bound_task = task.and_then(|(_, document)| {
+        super::marketplace::bound_team_id(document).map(|id| (id, document))
+    });
+    let allowed = if bound_task.is_some_and(|(id, document)| {
+        id != team.id || !super::marketplace::matches_reference(document, team)
+    }) {
+        false
+    } else if let Some((id, document)) = task
         && document
             .pointer("/metadata/labels/projectRobotExecutionId")
             .is_some()
@@ -62,7 +81,7 @@ pub(crate) async fn authorize_pipeline(
                     FastApiError::internal()
                 })?
         }
-    } else if team.user_id == user || team.user_id == 0 {
+    } else if team_admitted || team.user_id == user || team.user_id == 0 {
         true
     } else {
         let cache = crate::task_skills::kinds::KindCacheStore::new(
@@ -71,15 +90,23 @@ pub(crate) async fn authorize_pipeline(
             state.erp.as_ref(),
             &state.entity_resolvers,
         );
-        cache
-            .resolve_team(user, &team.namespace, &team.name)
-            .await
-            .map_err(wegent_execution_preparation::dependency)?
-            .is_some_and(|row| row.kinds_id == team.id)
-            || cache
-                .team_share_permission(team.id, user)
+        if bound_task.is_some() {
+            cache
+                .resolve_bound_team_on(&mut &state.mysql, user, team.id)
                 .await
                 .map_err(wegent_execution_preparation::dependency)?
+                .is_some()
+        } else {
+            cache
+                .resolve_team(user, &team.namespace, &team.name)
+                .await
+                .map_err(wegent_execution_preparation::dependency)?
+                .is_some_and(|row| row.kinds_id == team.id)
+                || cache
+                    .team_share_permission(team.id, user)
+                    .await
+                    .map_err(wegent_execution_preparation::dependency)?
+        }
     };
     if team.is_active != 1 || !allowed {
         return Err(FastApiError::detail(
@@ -93,15 +120,17 @@ pub(crate) async fn authorize_pipeline(
 async fn authorize_pipeline_turn(
     state: &AppState,
     input: &BuildExecutionRequestInput<'_>,
+    marketplace_execution: bool,
 ) -> Result<(), FastApiError> {
     if input.task_json["spec"]["currentStage"].is_number()
         || input.team.json.0["spec"]["collaborationModel"] == "pipeline"
     {
-        authorize_pipeline(
+        authorize_pipeline_with_admission(
             state,
             input.user_id,
             input.team,
             Some((input.task_id, input.task_json)),
+            marketplace_execution,
         )
         .await?;
     }
@@ -113,8 +142,9 @@ pub async fn build_execution_request(
     input: &BuildExecutionRequestInput<'_>,
     preload_skills: &[String],
     generation: Option<&Value>,
+    marketplace_execution: bool,
 ) -> Result<ExecutionRequest, FastApiError> {
-    authorize_pipeline_turn(state, input).await?;
+    authorize_pipeline_turn(state, input, marketplace_execution).await?;
     request::build_execution_request(&services(state), input, preload_skills, generation).await
 }
 
@@ -122,7 +152,7 @@ pub(crate) async fn prepare_chat_turn(
     state: &AppState,
     input: &BuildExecutionRequestInput<'_>,
 ) -> Result<ExecutionRequest, FastApiError> {
-    authorize_pipeline_turn(state, input).await?;
+    authorize_pipeline_turn(state, input, false).await?;
     let runtime_model = super::socket_runtime_model::resolve(state, input, None).await?;
     request::prepare_chat_turn(&services(state), input, runtime_model).await
 }
@@ -160,7 +190,7 @@ pub(crate) async fn build_chat_for_caller(
     created_git_repository: Option<&Value>,
     device_caller: Option<&crate::user_reader::UserRecord>,
 ) -> Result<ExecutionRequest, FastApiError> {
-    authorize_pipeline_turn(state, input).await?;
+    authorize_pipeline_turn(state, input, false).await?;
     let runtime_model = super::socket_runtime_model::resolve(state, input, model_options).await?;
     let mut context = services(state);
     context.device_caller = device_caller;
@@ -199,7 +229,7 @@ pub(crate) async fn build_background_execution_request(
     input: &BuildExecutionRequestInput<'_>,
     lead_model: Option<serde_json::Map<String, Value>>,
 ) -> Result<ExecutionRequest, FastApiError> {
-    authorize_pipeline_turn(state, input).await?;
+    authorize_pipeline_turn(state, input, false).await?;
     request::build_background_execution_request(&services(state), input, lead_model).await
 }
 

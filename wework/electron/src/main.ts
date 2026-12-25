@@ -1,3 +1,4 @@
+import { installDevicePermissions } from './host/browser-device-permissions.js'
 import { ModelConfigurationStore } from './host/model-configuration-store.js'
 import { ModelRuntimeRequest } from './host/model-runtime-request.js'
 import { CloudModelRuntime } from './host/cloud-model-runtime.js'
@@ -70,7 +71,7 @@ import { existsSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { release } from 'node:os'
+import { homedir, release } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import {
@@ -149,6 +150,7 @@ import { DesktopRuntime } from './runtime/desktop-runtime.js'
 import { detectCoreDshStartupPluginFailure } from './host/core-dsh-startup-failure.js'
 import { startStartupMaintenance } from './host/startup-tasks.js'
 import { prepareDevelopmentHistory } from './runtime/development-history-migration.js'
+import { confirmFeedback } from './host/feedback-confirmation.js'
 import { captureFeedbackScreenshot } from './host/feedback-screenshot.js'
 import { acceptsBundle, FeedbackChannel } from './host/feedback-channel.js'
 import { FeedbackBundleManager } from './host/feedback-bundle-manager.js'
@@ -960,13 +962,17 @@ function secureDshContents(contents: WebContents, dshUrl: string | (() => string
       params.partition = EMBEDDED_BROWSER_PARTITION
       webPreferences.session = session.fromPartition(EMBEDDED_BROWSER_PARTITION)
       webPreferences.preload = browserAnnotationPreloadPath
+      // Only the browser guest can register page tools. The testing API stays off.
+      webPreferences.enableBlinkFeatures = 'WebMCP'
     }
     webPreferences.backgroundThrottling = workbenchBackgroundThrottling(process.platform)
     delete params.allowpopups
     delete params.disablewebsecurity
     delete params.webpreferences
     webPreferences.nodeIntegration = false
-    webPreferences.nodeIntegrationInSubFrames = false
+    // Required with sandbox + contextIsolation so the browser session's frame preload runs inside
+    // embedded browser iframes (form draft protection and subframe media revocation). Node stays off.
+    webPreferences.nodeIntegrationInSubFrames = !isolatedSurface
     webPreferences.nodeIntegrationInWorker = false
     webPreferences.contextIsolation = true
     webPreferences.sandbox = true
@@ -1020,7 +1026,39 @@ function secureDshContents(contents: WebContents, dshUrl: string | (() => string
   contents.once('destroyed', () => pendingEmbeddedBrowserAttachments.delete(contents.id))
 }
 
+ipcMain.on('wework:browser-form-edited', event => {
+  if (!event.senderFrame) return
+  embeddedBrowser?.markFormEdited(event.sender.id)
+})
+
+ipcMain.on('wework:browser-navigation-committed', (event, payload: unknown) => {
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return
+  const backForward =
+    payload !== null &&
+    typeof payload === 'object' &&
+    'backForward' in payload &&
+    payload.backForward === true
+  embeddedBrowser?.noteNavigationCommitted(event.sender.id, backForward)
+})
+
+ipcMain.on('wework:browser-media-state', (event, state: unknown) => {
+  if (!event.senderFrame || !state || typeof state !== 'object') return
+  if (
+    event.senderFrame !== event.sender.mainFrame &&
+    (event.senderFrame.origin === 'null' ||
+      event.senderFrame.origin !== event.sender.mainFrame.origin)
+  )
+    return
+  embeddedBrowser?.setMediaActivity(
+    event.sender.id,
+    'camera' in state && state.camera === true,
+    'microphone' in state && state.microphone === true,
+    event.senderFrame.frameTreeNodeId
+  )
+})
+
 ipcMain.on('wework:browser-annotation-event', (event, payload: unknown) => {
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return
   browserAnnotations?.handleRuntimeEvent(event.sender.id, payload)
 })
 
@@ -2184,6 +2222,43 @@ function installApplicationMenu(): void {
         windowLabel: menuLabelForWindow(window),
       })
     },
+    refreshWindow: window => {
+      // Only run workbench DOM focus detection inside trusted Wework workbench windows;
+      // standalone browser windows and extension popups reload natively without script injection.
+      if (!dshWindowLabels.has(window.webContents.id)) {
+        if (!window.isDestroyed()) window.webContents.reload()
+        return
+      }
+      // Electron's <webview> guest WebContents.isFocused() stays true even after focus returns
+      // to the host page (e.g. clicking conversation text or composer), so check the host DOM's
+      // document.activeElement to distinguish browser focus from workbench focus accurately.
+      void window.webContents
+        .executeJavaScript(
+          `(() => {
+            const active = document.activeElement
+            if (!(active instanceof Element)) return false
+            const findBar = active.closest('[data-testid="workspace-browser-find-bar"]')
+            const label = findBar
+              ? findBar.getAttribute('data-browser-find-owner')
+              : active.tagName === 'WEBVIEW'
+                ? active.getAttribute('data-wework-browser-label')
+                : active.closest('[data-testid="workspace-browser-panel"]')?.getAttribute('data-embedded-browser-label')
+            // A detached find owner must never redirect a refresh to the entire workbench.
+            if (!label) return Boolean(findBar)
+            const handled = !window.dispatchEvent(
+              new CustomEvent('wework:browser-reload-request', { detail: label, cancelable: true })
+            )
+            return handled || Boolean(findBar)
+          })()`,
+          true
+        )
+        .then(handled => {
+          if (!handled && !window.isDestroyed()) window.webContents.reload()
+        })
+        .catch(() => {
+          if (!window.isDestroyed()) window.webContents.reload()
+        })
+    },
     openDevTools: window => openWindowDevTools(window),
     openLogDirectory: openApplicationLogDirectory,
     openProcessExplorer: openProcessExplorerWindow,
@@ -2845,6 +2920,23 @@ async function configureDesktopRuntime(): Promise<void> {
     logDirectories: runtimeLogDirectories,
     captureScreenshot: () => captureFeedbackScreenshot(mainWindow),
     channel: new FeedbackChannel(environment.VITE_WEWORK_FEEDBACK_URL),
+    diagnosticsDirectories: [join(app.getPath('userData'), 'diagnostics')],
+    childLogDirectories: [
+      {
+        prefix: 'codex',
+        directory: join(
+          environment.WEGENT_CODEX_HOME?.trim() || join(executorHome, 'codex'),
+          'log'
+        ),
+      },
+      {
+        prefix: 'claude',
+        directory: join(
+          environment.WEGENT_CLAUDE_HOME?.trim() || join(homedir(), '.claude'),
+          'logs'
+        ),
+      },
+    ],
   })
   const secureStorage = new SecureValueStore(app.getPath('userData'))
   const modelDataDirectory = realModelProfile || app.getPath('userData')
@@ -2909,11 +3001,29 @@ async function configureDesktopRuntime(): Promise<void> {
     openSchemeInMainWindow,
     desktopDownloadPolicy,
     contentsId => dshWindowLabels.get(contentsId) ?? null,
-    label => browserAnnotations?.isActive(label) === true
+    label => browserAnnotations?.isActive(label) === true,
+    (label, next) =>
+      next ? browserAnnotations?.moveLabel(label, next) : browserAnnotations?.closeLabel(label)
   )
+  const browserSession = session.fromPartition(EMBEDDED_BROWSER_PARTITION)
+  installDevicePermissions(
+    browserSession,
+    embeddedBrowser.profile,
+    () => nativeDialogLanguage ?? app.getLocale(),
+    (page, keys) => embeddedBrowser?.recordDeviceGrant(page, keys)
+  )
+  browserSession.registerPreloadScript({
+    type: 'frame',
+    filePath: resolve(packageRoot, 'dist/browser-media-preload.cjs'),
+  })
   browserAnnotations = new BrowserAnnotationController({
     browser: embeddedBrowser,
+    language: () => nativeDialogLanguage ?? app.getLocale(),
     publish: state => {
+      embeddedBrowser?.setAnnotationActivity(
+        state.label,
+        state.mode !== 'off' || state.comments.length > 0
+      )
       desktopHostEvents.publish(
         'browser.annotation-state',
         state as unknown as Record<string, unknown>
@@ -2951,6 +3061,7 @@ async function configureDesktopRuntime(): Promise<void> {
   )
   desktopControlBridge = new WeworkDesktopControlBridge({
     instanceId,
+    feedback: feedback.channel,
     diagnostics: async input => {
       if (input.action === 'feedback-destination') return feedback.channel.destination()
       if (input.action === 'feedback-receipt') {
@@ -2966,16 +3077,12 @@ async function configureDesktopRuntime(): Promise<void> {
         >
         const target = { projectId, destinationId }
         const host = feedback.channel.confirmationHost(target)
-        const copy = await readNativeDialogCopy(nativeDialogLanguage)
-        const { response } = await dialog.showMessageBox(window, {
-          type: 'question',
-          message: copy.feedback_submit_native_confirmation,
-          detail: `${host} · ${projectId}\n\n${acceptsBundle(target) ? copy.feedback_submit_native_bundle_notice : copy.feedback_submit_native_text_notice}\n\n${title}\n\n${description}`,
-          buttons: [copy.cancel, copy.feedback_submit],
-          defaultId: 0,
-          cancelId: 0,
-        })
-        if (response !== 1) return { state: 'cancelled' }
+        const confirmed = await confirmFeedback(
+          window,
+          { host, projectId, title, description, bundle: acceptsBundle(target) },
+          nativeDialogLanguage
+        )
+        if (!confirmed) return { state: 'cancelled' }
         return feedback.submitReport(target, reportId, title, description)
       }
       if (input.action === 'inspect-conversation') {

@@ -123,6 +123,18 @@ describe('getRecommendedModelsForError', () => {
     ).toEqual([])
   })
 
+  test('does not request recommendations until enabled', async () => {
+    mockGetErrorRecommendations.mockResolvedValue({ data: {} })
+    const { rerender } = renderHook(({ enabled }) => useErrorRecommendations(enabled), {
+      initialProps: { enabled: false },
+    })
+
+    expect(mockGetErrorRecommendations).not.toHaveBeenCalled()
+
+    rerender({ enabled: true })
+    await waitFor(() => expect(mockGetErrorRecommendations).toHaveBeenCalledTimes(1))
+  })
+
   test('deduplicates concurrent initial fetches across hook instances', async () => {
     const responseData: Record<string, ErrorRecommendationEntry> = {
       rate_limit: {

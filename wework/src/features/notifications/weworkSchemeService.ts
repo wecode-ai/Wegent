@@ -17,17 +17,9 @@ import { parseWeworkScheme, weworkDestinationRoute } from './scheme'
 import { standInConversationTaskId } from '@/api/personalStandIn'
 import { isStandInConversationInstance } from '@/lib/runtime-task-visibility'
 import { openRuntimeInteractionsTab } from './runtimeInteractionsNavigation'
-import { resolveDshRoute } from '@/features/dsh-runtime/dshRoutes'
 import { getDshApps, resolveDshApp } from '@/features/dsh-runtime/dshApps'
 import { subscribeDshSlot, WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { openHarnessAppTab } from '@/features/harness-apps/harnessAppTabs'
-import type { AppPreferenceFeatureState } from '@/features/experimental-features/useAppPreferenceFeatureState'
-import {
-  COLLABORATION_EXP_PATH,
-  buildCollaborationExpRoute,
-  isCollaborationExpPath,
-  canonicalAssistantRoute,
-} from '../../../dsh/ui-collaboration-exp/routing'
 
 function openAuxiliaryRoute(tabs: WorkspaceTabsContextValue, title: string, contentRoute: string) {
   const pathname = new URL(contentRoute, 'https://wework.invalid').pathname
@@ -35,11 +27,7 @@ function openAuxiliaryRoute(tabs: WorkspaceTabsContextValue, title: string, cont
     navigateWorkspaceTab(tabs, inferWorkspaceTabKind(pathname), contentRoute)
     return
   }
-  const existing = tabs.tabs.find(tab =>
-    isCollaborationExpPath(contentRoute)
-      ? isCollaborationExpPath(tab.contentRoute)
-      : tab.contentRoute === contentRoute
-  )
+  const existing = tabs.tabs.find(tab => tab.contentRoute === contentRoute)
   if (existing) tabs.selectTab(existing.id, { title, contentRoute })
   else tabs.openTab('auxiliary', { title, contentRoute })
 }
@@ -48,7 +36,6 @@ export interface WeworkSchemeInput {
   tabs: WorkspaceTabsContextValue
   readStandInTask?: NonNullable<WorkbenchServices['standInApi']>['readTask']
   connection: CloudConnectionContextValue | null
-  experiment: AppPreferenceFeatureState
   t: TFunction<'common'>
 }
 
@@ -64,7 +51,6 @@ export function createWeworkSchemeService() {
   let running = false
   let requested = false
   let previousCloud = ''
-  let previousExperiment = ''
   const deferForCloud = (
     url: string,
     deferInRenderer: boolean,
@@ -89,35 +75,6 @@ export function createWeworkSchemeService() {
       return true
     }
     const order = ++navigationOrder
-    if (destination.kind === 'collaboration-exp') {
-      const assistantRoute = canonicalAssistantRoute(destination.contentRoute)
-      if (assistantRoute !== destination.contentRoute) {
-        navigateWorkspaceTab(input.tabs, 'task', assistantRoute)
-        return navigated()
-      }
-      if (!input.experiment.loaded) {
-        if (deferInRenderer) pendingUrls.add(url)
-        return false
-      }
-      if (!input.experiment.enabled || !resolveDshRoute(COLLABORATION_EXP_PATH)) return true
-      const params = new URLSearchParams(destination.contentRoute.split('?')[1])
-      if (
-        params.get('projectStore') === 'backend' &&
-        (!input.connection?.isConnected || !input.connection.token)
-      ) {
-        return deferForCloud(url, deferInRenderer, input.connection)
-      }
-      openAuxiliaryRoute(
-        input.tabs,
-        input.t('workbench.workspace_tab_collaboration_exp'),
-        params.has('issueId') || params.has('nodeId')
-          ? buildCollaborationExpRoute(params, {
-              focusRequest: `${Date.now()}-${++focusRequest}`,
-            })
-          : destination.contentRoute
-      )
-      return navigated()
-    }
     if (destination.kind === 'interaction') {
       const currentTabs = input.tabs
       const contentRoute = weworkDestinationRoute(destination)
@@ -199,32 +156,6 @@ export function createWeworkSchemeService() {
           itemId: issueId,
         }
       }
-    }
-    const experimentTab =
-      destination.kind === 'board' &&
-      input.experiment.enabled &&
-      resolveDshRoute(COLLABORATION_EXP_PATH)
-        ? input.tabs.tabs.find(tab => isCollaborationExpPath(tab.contentRoute))
-        : undefined
-    if (destination.kind === 'board' && experimentTab) {
-      const contentRoute = buildCollaborationExpRoute(experimentTab.contentRoute.split('?')[1], {
-        view: 'tasks',
-        projectStore: destination.projectStore ?? 'backend',
-        projectId: destination.projectId,
-        issueId: destination.itemId ?? null,
-        nodeId: null,
-        discussion: null,
-        inspector: null,
-        timelineFilter: null,
-        projectView: destination.itemId ? null : 'overview',
-        ...(destination.itemId ? {} : { taskMode: 'projects' }),
-        assistantDeviceId: null,
-        assistantTaskId: null,
-        commentId: destination.commentId ?? null,
-        focusRequest: destination.itemId ? `${Date.now()}-${++focusRequest}` : null,
-      })
-      input.tabs.selectTab(experimentTab.id, { contentRoute })
-      return navigated()
     }
     if (
       destination.kind === 'task' &&
@@ -370,15 +301,10 @@ export function createWeworkSchemeService() {
         }
       }
       const cloud = JSON.stringify([next.connection?.isConnected, next.connection?.token])
-      const experiment = JSON.stringify([next.experiment.loaded, next.experiment.enabled])
-      if (
-        (cloud !== previousCloud && next.connection?.isConnected && next.connection.token) ||
-        (experiment !== previousExperiment && next.experiment.loaded)
-      )
+      if (cloud !== previousCloud && next.connection?.isConnected && next.connection.token)
         retryPendingSchemes()
       else if (starting) void drain()
       previousCloud = cloud
-      previousExperiment = experiment
     },
     suspend() {
       input = null
@@ -390,7 +316,6 @@ export function createWeworkSchemeService() {
       dispose?.()
       dispose = undefined
       previousCloud = ''
-      previousExperiment = ''
     },
   }
 }

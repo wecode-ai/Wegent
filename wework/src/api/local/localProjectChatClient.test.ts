@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LocalCommentRecord } from './localProjectChatClient'
 import { createLocalProjectChatClient } from './localProjectChatClient'
-import { timelineMessageKind } from '../../../dsh/ui-collaboration-exp/src/model/messageLayer'
 
 const request = vi.fn()
 
@@ -86,7 +85,7 @@ describe('createLocalProjectChatClient', () => {
       })
       const subscription = await client.subscribe('p1', 't1', 0, vi.fn())
       const message = subscription.snapshot.messages[0]
-      expect(timelineMessageKind(message)).toBe('execution')
+      expect(message.type).toBe('agent_chunk')
       expect(message.actorUserId).toBe('8')
       expect(message.content).toBe(id === 7 ? 'private output' : '')
       expect(message.runtimeAddress).toEqual(

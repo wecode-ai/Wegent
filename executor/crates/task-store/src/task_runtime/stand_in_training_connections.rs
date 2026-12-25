@@ -77,9 +77,11 @@ impl LocalTaskStore {
         if identity_task(source).is_some() || !source["enabledAfter"].is_string() {
             return Ok(());
         }
+        let is_email = super::personal_stand_in::is_email_source(source);
         self.record_delivery(
             actor,
             &delivery_source(source),
+            is_email,
             reply,
             chrono::Utc::now().timestamp_millis(),
         )
@@ -99,6 +101,7 @@ impl LocalTaskStore {
         self.record_delivery(
             actor,
             &identity_source(task),
+            false,
             AcceptedReply {
                 request: turn,
                 text: "",
@@ -119,6 +122,7 @@ impl LocalTaskStore {
             role,
         }: DeliveryRole<'_>,
         source: &Value,
+        is_email: bool,
         AcceptedReply {
             request,
             text,
@@ -170,7 +174,7 @@ impl LocalTaskStore {
         if let Some(task) = provider_task_id {
             metadata["providerTaskId"] = json!(task);
         }
-        if source["providerId"] == super::personal_stand_in::EMAIL_PROVIDER {
+        if is_email || super::personal_stand_in::is_email_source(source) {
             metadata["bodyDigest"] = json!(email_body_digest(text));
         }
         // An idempotent retry preserves the first receipt's versions, timestamp and evidence.
@@ -228,11 +232,12 @@ impl LocalTaskStore {
             thread,
         }: ObservedReply<'_>,
     ) -> Result<bool, TaskRuntimeError> {
+        let is_email = super::personal_stand_in::is_email_source(source);
         let source = delivery_source(source);
         let mut connection = self.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some((key, row)) = native_receipt(&tx, user, &source, native_id)? {
-            let valid_content = source["providerId"] != super::personal_stand_in::EMAIL_PROVIDER
+            let valid_content = !(is_email || row["bodyDigest"].is_string())
                 || (!quoted.is_empty() && row["bodyDigest"] == email_body_digest(text));
             let matches = row["roleId"] == role
                 && row["userId"] == user

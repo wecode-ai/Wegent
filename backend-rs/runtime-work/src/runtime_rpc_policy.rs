@@ -12,7 +12,7 @@ use crate::remote_control_is_enabled;
 use super::runtime_rpc::Route;
 use super::runtime_work_project_snapshot::PROJECT_TASK_SNAPSHOT_METHOD;
 
-const PERSONAL_TASK_METHODS: [&str; 32] = [
+const PERSONAL_TASK_METHODS: [&str; 34] = [
     "runtime.tasks.create",
     "runtime.tasks.open_platform_task",
     "runtime.tasks.list",
@@ -25,6 +25,8 @@ const PERSONAL_TASK_METHODS: [&str; 32] = [
     "runtime.tasks.cancel",
     "runtime.text.predict_reply",
     "runtime.text.cancel",
+    "runtime.composer.catalog.read",
+    "runtime.composer.plugin_image.read",
     "runtime.tasks.sequence.get",
     "runtime.tasks.sequence.append",
     "runtime.tasks.sequence.change",
@@ -321,6 +323,7 @@ mod tests {
         for method in [
             "executor.remote_task_access.update",
             "device.execute_command",
+            "runtime.diagnostics.tail_logs",
             "runtime.connections.subscriptions.cancel",
             "runtime.connections.observations.refresh",
             "runtime.connections.observers.start",
