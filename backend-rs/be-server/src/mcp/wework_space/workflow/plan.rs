@@ -187,7 +187,7 @@ impl Round<'_> {
         );
         let mut context = json!({
             "dispatch_kind":"collaboration_group","collaboration_dispatch_execution_id":self.manager.execution,
-            "dispatch_role":"member","automatic":true,"runner_selection":null,"dispatch_task_id":self.issue.id,
+            "dispatch_role":"member","runner_selection":null,"dispatch_task_id":self.issue.id,
             "manager_agent_id":self.manager.agent,"dispatch_protocol_version":2,
             "assignment_key":self.issue.metadata.0["collaboration_group_assignment_key"],
             "collaboration_group_id":self.manager.group["id"],"dispatch_id":self.manager.dispatch,
@@ -197,24 +197,34 @@ impl Round<'_> {
         if self.manager.human() {
             context["manager_agent_id"] = Value::Null;
             context["collaboration_dispatch_execution_id"] = Value::Null;
-            context["runner_selection"] =
-                self.manager.intent["origin_context"]["runner_selection"].clone();
         }
-        let mut plan = Box::pin(assignments::admit_agent(
+        let mut plan = match Box::pin(assignments::admit_agent(
             self.state,
             self.issue,
             agent,
             self.actor.into(),
             context,
             &instruction,
-            if self.manager.human() {
-                assignments::Selection::Session(None)
-            } else {
-                assignments::Selection::Manager(&self.manager.intent)
+            assignments::Selection::GroupMember {
+                leader: &self.manager.intent,
+                automatic: !self.manager.human(),
             },
         ))
         .await
-        .map_err(|_| invalid("Member runtime unavailable"))?;
+        {
+            Ok(plan) => plan,
+            Err(error)
+                if self.manager.human()
+                    && error.is::<crate::background_jobs::project::routing::DeferredChoice>() =>
+            {
+                return Err(
+                    issue_assignment::routing_error(tx, self.state, self.actor, error)
+                        .await
+                        .map_err(internal)?,
+                );
+            }
+            Err(_) => return Err(invalid("Member runtime unavailable")),
+        };
         // Revalidate permissions on the same connection as the queue insert.
         queue::prepare_on(&mut &mut *tx, self.issue, &mut plan)
             .await

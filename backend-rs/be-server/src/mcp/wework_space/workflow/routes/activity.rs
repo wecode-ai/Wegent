@@ -23,6 +23,16 @@ struct Report<'a> {
     body: &'a Value,
 }
 impl<'a> Report<'a> {
+    fn activity_key(&self, message_id: &str) -> Result<String, Error> {
+        if self.manager {
+            // The initial execution already owns the session key. Each resumed
+            // turn has its own deterministic message within that conversation.
+            Ok(message_activity_key(message_id))
+        } else {
+            runtime_activity_key(self.device, self.runtime, "").ok_or_else(denied)
+        }
+    }
+
     fn parse(body: &'a Value) -> Result<Self, Error> {
         let manager = body["role"] == "manager";
         if !manager {
@@ -53,6 +63,27 @@ impl<'a> Report<'a> {
             body,
         })
     }
+}
+
+#[test]
+fn manager_rounds_share_a_session_but_only_retries_share_an_activity() {
+    let body = json!({
+        "loop_item_id":"issue", "role":"manager", "dispatch_id":"d",
+        "round_id":"r1", "runtime_device_id":"device", "runtime_task_id":"session"
+    });
+    let report = Report::parse(&body).unwrap();
+    let key = |round| {
+        report
+            .activity_key(&manager_resume_id(report.dispatch, round))
+            .unwrap()
+    };
+    let initial = runtime_activity_key("device", "session", "").unwrap();
+    assert_ne!(key("r1"), initial);
+    assert_ne!(key("r1"), key("r2"));
+    assert_eq!(
+        key("r1"),
+        hash("message\0".to_owned() + &hash("manager-resume:d:r1"))
+    );
 }
 
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/executions/assignment-status")]
@@ -151,15 +182,8 @@ async fn apply(
         &[&project, r.issue, r.dispatch, r.round],
     );
     let (card, mut data) = if r.manager {
-        let (Json(meta),):(Json<Value>,)=tx.fetch_optional(
-            "SELECT JSON_OBJECT('manager_runtime_task_id',metadata->'$.manager_runtime_task_id') FROM project_chat_messages
-            WHERE message_id=? AND project_id=? AND task_id=? AND agent_id=?
-              AND metadata->>'$.activity_type'='manager_assignment' AND metadata->>'$.dispatch_id'=?
-              AND metadata->>'$.coordination_round_id'=? FOR UPDATE",
-            (batch.as_str(),project.as_str(),r.issue,run.agent_id.as_str(),r.dispatch,r.round)
-        ).await.map_err(internal)?.ok_or_else(||Error::not_found("Collaboration round was not found"))?;
         (
-            resume(tx, board, &issue, r, &batch, &meta, &run).await?,
+            resume(tx, board, &issue, r, &batch, &run).await?,
             Value::Null,
         )
     } else {
@@ -254,7 +278,7 @@ FOR UPDATE OF m",
     if previous.is_some() {
         tx.execute("UPDATE project_chat_messages SET metadata=JSON_MERGE_PATCH(metadata,CAST(? AS JSON)),status=?,content=?,updated_at=now() WHERE message_id=?",(Json(meta),card.status,card.content,card.id.as_str())).await.map_err(internal)?;
     } else {
-        let key = runtime_activity_key(r.device, r.runtime, "").ok_or_else(denied)?;
+        let key = r.activity_key(&card.id)?;
         tx.execute("INSERT INTO project_chat_messages(message_id,client_message_id,project_id,task_id,sender_type,sender_id,sender_name,message_type,content,metadata,agent_id,runtime_device_id,runtime_task_id,runtime_activity_key,status,trigger_message_id,reply_to_message_id,thread_root_message_id) VALUES(?,?,?,?,'agent',?,?,'text',?,?,?,?,?,?,?,'','','')",(card.id.as_str(),card.id.as_str(),project,r.issue,card.agent.as_str(),card.name,card.content,Json(meta),card.agent.as_str(),r.device,r.runtime,key,card.status)).await.map_err(internal)?;
     }
     let row = tx
@@ -330,7 +354,6 @@ async fn resume(
     issue: &store::Node,
     r: &Report<'_>,
     batch: &str,
-    data: &Value,
     run: &robot::model::Execution,
 ) -> Result<Card, Error> {
     let root = coordination_key(
@@ -338,22 +361,34 @@ async fn resume(
         &[&issue.cloud_project_id, r.issue, r.dispatch],
     );
     let (Json(meta),):(Json<Value>,)=tx.fetch_optional("SELECT metadata FROM project_chat_messages WHERE message_id=? AND message_type='coordination' AND status='active' FOR UPDATE",(root,)).await.map_err(internal)?.ok_or_else(denied)?;
+    if meta["last_batch"] != batch || !meta["manager_reply_execution_id"].is_null() {
+        return Err(Error::detail(
+            StatusCode::CONFLICT,
+            "Manager resume does not match a finished round",
+        ));
+    }
+    let batch = load_batch(tx, &issue.cloud_project_id, r.issue, batch).await?;
+    let data = &batch.metadata;
+    if batch.agent != run.agent_id
+        || data["activity_type"] != "manager_assignment"
+        || data["dispatch_id"] != r.dispatch
+        || data["coordination_round_id"] != r.round
+    {
+        return Err(Error::not_found("Collaboration round was not found"));
+    }
     let base = data["manager_runtime_task_id"]
         .as_str()
         .unwrap_or(&run.runtime_task_id);
-    if meta["last_batch"] != batch
-        || !meta["manager_reply_execution_id"].is_null()
-        || (base != r.runtime
-            && crate::project_activity_comments::next_manager(base, r.round) != r.runtime)
-        || manager_round_outcomes(
+    if (base != r.runtime
+        && crate::project_activity_comments::next_manager(base, r.round) != r.runtime)
+        || !manager_round_finished(
             &TransactionView::new(tx, &board.state.mysql),
             &issue.cloud_project_id,
             r.issue,
-            batch,
+            data,
         )
         .await
         .map_err(internal)?
-        .0
     {
         return Err(Error::detail(
             StatusCode::CONFLICT,
@@ -366,7 +401,7 @@ async fn resume(
         .filter(|a| a.cloud_project_id == issue.cloud_project_id && a.status == "active")
         .ok_or_else(denied)?;
     Ok(Card {
-        id: hash(format!("manager-resume:{}:{}", r.dispatch, r.round)),
+        id: manager_resume_id(r.dispatch, r.round),
         agent: run.agent_id.clone(),
         name: if agent.title.is_empty() {
             agent.name

@@ -210,6 +210,7 @@ pub(super) async fn authorize_http(
             execution: 0,
             intent: json!({"origin_context":{"dispatch_protocol_version":2,"runner_selection":cmd.runner}}),
             first: turn.clone(),
+            has_device_turn: false,
             turn,
             live: true,
         });
@@ -264,6 +265,7 @@ pub(super) async fn authorize_http(
         intent: row.intent(),
         turn: runtime.clone(),
         first: cmd.turn.clone().unwrap_or_else(|| runtime.clone()),
+        has_device_turn: cmd.turn.is_some(),
         live: matches!(row.status.as_str(), "claimed" | "running" | "completed"),
     })
 }

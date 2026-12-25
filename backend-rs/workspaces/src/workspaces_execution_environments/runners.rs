@@ -209,7 +209,9 @@ async fn legacy(
       AND COALESCE(a.metadata->>'$.authorization_version','') IN ('','0','false','null')
       AND a.cloud_project_id IN ({projects})
       AND NOT EXISTS (SELECT 1 FROM resource_members g WHERE g.resource_type='Device' AND g.resource_id={device}
-      AND ((g.entity_type='workspace' AND g.entity_id='{workspace}') OR (g.entity_type='project' AND g.entity_id=a.cloud_project_id))
+      AND ((g.entity_type='workspace' AND g.entity_id='{workspace}') OR (g.entity_type='project'
+      AND g.entity_id=a.cloud_project_id COLLATE utf8mb4_unicode_ci
+      AND CAST(g.entity_id AS BINARY)=CAST(a.cloud_project_id AS BINARY)))
       AND (g.status<>'approved' OR g.`role` NOT IN ('Owner','Maintainer','Developer')))) affected ON affected.id=p.id
       SET p.metadata=JSON_SET(COALESCE(p.metadata,JSON_OBJECT()),'$.legacy_device_revocations',JSON_ARRAY_APPEND(COALESCE(p.metadata->'$.legacy_device_revocations',JSON_ARRAY()),'$',{device})),
       p.version=p.version+1,p.updated_at=NOW()

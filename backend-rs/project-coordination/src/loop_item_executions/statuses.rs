@@ -136,6 +136,27 @@ async fn batch_progress<M: Mysql>(
     let Some((Json(metadata),)) = row else {
         return Ok((true, Vec::new()));
     };
+    assignment_outcomes(mysql, project, issue, &metadata, include_evidence).await
+}
+
+/// Check the already loaded batch without retrieving member results.
+pub async fn manager_round_finished<M: Mysql>(
+    mysql: &M,
+    project: &str,
+    issue: &str,
+    metadata: &Value,
+) -> MysqlResult<bool> {
+    let (waiting, _) = assignment_outcomes(mysql, project, issue, metadata, false).await?;
+    Ok(!waiting)
+}
+
+async fn assignment_outcomes<M: Mysql>(
+    mysql: &M,
+    project: &str,
+    issue: &str,
+    metadata: &Value,
+    include_evidence: bool,
+) -> MysqlResult<(bool, Vec<Value>)> {
     let mut progress = Vec::new();
     let mut waiting = false;
     let mut bindings = None;

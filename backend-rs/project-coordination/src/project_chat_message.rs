@@ -169,6 +169,12 @@ pub const INSERT_MESSAGE_SQL: &str = "INSERT INTO project_chat_messages (message
                runtime_device_id, runtime_task_id, runtime_activity_key, status) \
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
+/// Activity identity for a message that does not own a Runtime session.
+pub fn message_activity_key(message_id: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    format!("{:x}", Sha256::digest(format!("message\0{message_id}")))
+}
+
 pub fn insert_message_args(message: &InsertMessage<'_>) -> Vec<StatementArg> {
     vec![
         StatementArg::Str(message.message_id.to_string()),
@@ -188,11 +194,7 @@ pub fn insert_message_args(message: &InsertMessage<'_>) -> Vec<StatementArg> {
         StatementArg::Str(message.runtime_device_id.to_string()),
         StatementArg::Str(message.runtime_task_id.to_string()),
         StatementArg::Str(if message.runtime_activity_key.is_empty() {
-            use sha2::{Digest as _, Sha256};
-            format!(
-                "{:x}",
-                Sha256::digest(format!("message\0{}", message.message_id))
-            )
+            message_activity_key(message.message_id)
         } else {
             message.runtime_activity_key.to_string()
         }),

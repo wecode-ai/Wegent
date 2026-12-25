@@ -13,7 +13,8 @@ use brz_mysql::{Json, MysqlTransaction, MysqlTransactionService as Tx};
 use sha2::{Digest, Sha256};
 use wegent_backend_persistence::transaction_outcome::{Completion, run};
 use wegent_project_coordination::{
-    loop_item_executions::{TransactionView, manager_round_outcomes},
+    loop_item_executions::{TransactionView, manager_round_finished},
+    project_chat_message::message_activity_key,
     project_group_access::{coordination_key, current_dispatch_id, member_id},
 };
 mod plan;
@@ -32,6 +33,7 @@ struct Manager {
     intent: Value,
     turn: String,
     first: String,
+    has_device_turn: bool,
     live: bool,
 }
 fn invalid(msg: &str) -> Error {
@@ -45,6 +47,14 @@ fn denied() -> Error {
 }
 fn hash(bytes: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+fn manager_resume_id(dispatch: &str, round: &str) -> String {
+    hash(format!("manager-resume:{dispatch}:{round}"))
+}
+
+fn manager_round_turn(dispatch: &str, round: &str) -> String {
+    hash(json!([dispatch, round]).to_string())
 }
 pub(super) async fn execute(
     state: &AppState,
@@ -180,7 +190,16 @@ async fn admit(
                 Vec::new(),
             )));
         }
-        manager.open(tx, state, &issue, &root, &status).await?;
+        let previous_batch = manager
+            .open(
+                tx,
+                state,
+                &issue.cloud_project_id,
+                &issue.id,
+                &root,
+                &status,
+            )
+            .await?;
         if manager.intent["origin_context"]["dispatch_protocol_version"] != 2 {
             let old:Option<(Json<Value>,)>=tx.fetch_optional("SELECT metadata FROM project_chat_messages WHERE project_id=? AND task_id=? AND sender_id=? AND JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.activity_type'))='manager_assignment' AND JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.dispatch_id'))=? AND JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.coordination_round_id'))=? LIMIT 1",(issue.cloud_project_id.as_str(),key,manager.agent.as_str(),manager.dispatch.as_str(),round)).await.map_err(internal)?;
             if let Some((Json(meta),)) = old {
@@ -198,7 +217,6 @@ async fn admit(
                 )));
             }
         }
-        let previous_batch = root["last_batch"].as_str().map(str::to_owned);
         let (result, assignments, notices) =
             Box::pin(plan::submit(tx, state, user, &issue, &manager, &plan, &mid)).await?;
         pending = notices;
@@ -211,9 +229,9 @@ async fn admit(
         let execution_url = task_id.map(|task_id| format!("{frontend}/chat?taskId={task_id}"));
         let data = json!({"execution_url":execution_url,"request_digest":digest,"submission_result":result,"dispatch_role":"manager","activity_type":"manager_assignment","dispatch_id":manager.dispatch,"manager_runtime_task_id":manager.turn,"coordination_round_id":round,"dispatch_assignments":assignments,"backend_task_id":task_id});
         manager.message(tx, &issue, &mid, &mid, "", data).await?;
-        if let Some(batch_id) = previous_batch.as_deref()
+        if let Some(batch) = previous_batch
             && let Some(planning) =
-                finish_planning(tx, &issue.cloud_project_id, &issue.id, batch_id).await?
+                finish_planning(tx, &issue.cloud_project_id, &issue.id, batch).await?
         {
             publish.push(planning);
         }
@@ -250,7 +268,16 @@ async fn admit(
                 Vec::new(),
             )));
         }
-        manager.open(tx, state, &issue, &root, &status).await?;
+        let previous_batch = manager
+            .open(
+                tx,
+                state,
+                &issue.cloud_project_id,
+                &issue.id,
+                &root,
+                &status,
+            )
+            .await?;
         let item = if *target == issue.status {
             board.read(tx, key).await?
         } else {
@@ -278,9 +305,9 @@ async fn admit(
             comment_id = Some(inserted);
             publish.push(message_id);
         }
-        if let Some(batch_id) = root["last_batch"].as_str()
+        if let Some(batch) = previous_batch
             && let Some(planning) =
-                finish_planning(tx, &issue.cloud_project_id, &issue.id, batch_id).await?
+                finish_planning(tx, &issue.cloud_project_id, &issue.id, batch).await?
         {
             publish.insert(0, planning);
         }
@@ -288,46 +315,76 @@ async fn admit(
         root["final_decision"] = json!({"digest":digest,"manager_runtime_task_id":manager.turn,"comment_id":comment_id,"response":{"item":item,"comment":null}});
         json!(item)
     };
-    let activity = hash(format!("message\0{root_id}"));
+    let activity = message_activity_key(&root_id);
     tx.execute("INSERT INTO project_chat_messages(project_id,sender_type,sender_id,sender_name,message_id,runtime_activity_key,message_type,status,content,metadata) VALUES('','','','',?,?,'coordination',?,'',?) ON DUPLICATE KEY UPDATE status=VALUES(status),metadata=VALUES(metadata)",(root_id,activity,next,Json(root))).await.map_err(internal)?;
     Ok(Completion::Commit((result, wake, pending, publish)))
 }
 
-/// Python `finish_manager_planning`: close the pending planning card for the
-/// round that just handed off work, returning its message ID for publication.
-async fn finish_planning(
+struct Batch {
+    agent: String,
+    metadata: Value,
+}
+
+struct Planning {
+    agent: String,
+    dispatch: String,
+    round: String,
+    runtime_task: String,
+}
+
+impl Batch {
+    fn planning(&self) -> Option<Planning> {
+        let field = |key: &str| {
+            self.metadata[key]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        if self.agent.is_empty() {
+            return None;
+        }
+        Some(Planning {
+            agent: self.agent.clone(),
+            dispatch: field("dispatch_id")?,
+            round: field("coordination_round_id")?,
+            runtime_task: field("manager_runtime_task_id")?,
+        })
+    }
+}
+
+async fn load_batch(
     tx: &mut Tx,
     project_id: &str,
     issue_id: &str,
     batch_id: &str,
-) -> Result<Option<String>, Error> {
+) -> Result<Batch, Error> {
     let batch: Option<(String, Json<Value>)> = tx
         .fetch_optional(
             "SELECT agent_id, metadata FROM project_chat_messages \
-             WHERE message_id=? AND project_id=? AND task_id=? LIMIT 1",
+             WHERE message_id=? AND project_id=? AND task_id=? LIMIT 1 FOR UPDATE",
             (batch_id, project_id, issue_id),
         )
         .await
         .map_err(internal)?;
-    let Some((agent, Json(meta))) = batch else {
-        return Ok(None);
-    };
-    let (Some(dispatch), Some(round)) = (
-        meta["dispatch_id"].as_str().filter(|v| !v.is_empty()),
-        meta["coordination_round_id"]
-            .as_str()
-            .filter(|v| !v.is_empty()),
-    ) else {
-        return Ok(None);
-    };
-    let runtime_task = meta["manager_runtime_task_id"]
-        .as_str()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_default();
-    if agent.is_empty() || runtime_task.is_empty() {
-        return Ok(None);
-    }
-    let resume_id = hash(format!("manager-resume:{dispatch}:{round}"));
+    let (agent, Json(metadata)) = batch.ok_or_else(|| invalid("Assigned work is still pending"))?;
+    Ok(Batch { agent, metadata })
+}
+
+/// Close the pending planning card for the round that just handed off work.
+async fn finish_planning(
+    tx: &mut Tx,
+    project_id: &str,
+    issue_id: &str,
+    planning: Planning,
+) -> Result<Option<String>, Error> {
+    let Planning {
+        agent,
+        dispatch,
+        round,
+        runtime_task,
+    } = &planning;
+    let (dispatch, round) = (dispatch.as_str(), round.as_str());
+    let resume_id = manager_resume_id(dispatch, round);
     let row: Option<(String, Json<Value>)> = tx
         .fetch_optional(
             "SELECT status,metadata FROM project_chat_messages \
@@ -340,7 +397,7 @@ async fn finish_planning(
                 project_id,
                 issue_id,
                 agent.as_str(),
-                runtime_task,
+                runtime_task.as_str(),
             ),
         )
         .await
@@ -366,9 +423,8 @@ async fn finish_planning(
 }
 
 fn complete_planning_metadata(mut activity: Value, dispatch: &str, round: &str) -> Value {
-    let turn = serde_json::to_string(&json!([dispatch, round])).unwrap_or_default();
     activity["run_status"] = json!("succeeded");
-    activity["runtime_turn_id"] = json!(hash(turn));
+    activity["runtime_turn_id"] = json!(manager_round_turn(dispatch, round));
     activity["activity_at"] =
         json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, false));
     activity
@@ -459,6 +515,7 @@ async fn authorize(
         dispatch,
         turn,
         first,
+        has_device_turn: false,
         live,
     })
 }
@@ -474,36 +531,55 @@ impl Manager {
         }
         Ok(())
     }
+    fn follows_batch(&self, batch: &Batch) -> bool {
+        let meta = &batch.metadata;
+        batch.agent == self.agent
+            && meta["dispatch_id"] == self.dispatch
+            && meta["coordination_round_id"].as_str().is_some_and(|round| {
+                !round.is_empty() && self.first == manager_round_turn(&self.dispatch, round)
+            })
+    }
+
     async fn open(
         &self,
         tx: &mut Tx,
         state: &AppState,
-        issue: &store::Node,
+        project: &str,
+        issue: &str,
         root: &Value,
         status: &str,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<Planning>, Error> {
         if !self.live
             || status != "active"
             || (self.human() && root["round"].as_u64().unwrap_or(1).to_string() != self.turn)
             || root["last_manager_turn"] == self.first
-            || root["last_manager_run"] == self.turn
+            || (root["last_manager_run"] == self.turn
+                && (!self.has_device_turn || !root["last_batch"].is_string()))
         {
             return Err(invalid("Manager turn is closed"));
         }
-        if let Some(batch) = root["last_batch"].as_str()
-            && manager_round_outcomes(
-                &TransactionView::new(tx, &state.mysql),
-                &issue.cloud_project_id,
-                &issue.id,
-                batch,
-            )
-            .await
-            .map_err(internal)?
-            .0
+        let Some(id) = root["last_batch"].as_str() else {
+            return Ok(None);
+        };
+        let batch = load_batch(tx, project, issue, id).await?;
+        if self.has_device_turn && !self.follows_batch(&batch) {
+            return Err(Error::detail(
+                StatusCode::CONFLICT,
+                "Manager turn does not follow the current round",
+            ));
+        }
+        if !manager_round_finished(
+            &TransactionView::new(tx, &state.mysql),
+            project,
+            issue,
+            &batch.metadata,
+        )
+        .await
+        .map_err(internal)?
         {
             return Err(invalid("Assigned work is still pending"));
         }
-        Ok(())
+        Ok(batch.planning())
     }
     async fn message(
         &self,
@@ -514,7 +590,7 @@ impl Manager {
         content: &str,
         data: Value,
     ) -> Result<u64, Error> {
-        let result = tx.execute("INSERT INTO project_chat_messages(message_id,client_message_id,project_id,task_id,sender_type,sender_id,sender_name,message_type,content,metadata,agent_id,runtime_task_id,runtime_activity_key,status,runtime_device_id,trigger_message_id,reply_to_message_id,thread_root_message_id) VALUES(?,?,?,?,?,?,?,'text',?,?,?,?,?,'completed','','','','')",(id,client,issue.cloud_project_id.as_str(),issue.id.as_str(),if self.human(){"user"}else{"agent"},self.agent.as_str(),self.name.as_str(),content,Json(data),if self.human(){""}else{self.agent.as_str()},if self.human(){""}else{self.turn.as_str()},hash(format!("message\0{id}")))).await.map_err(internal)?;
+        let result = tx.execute("INSERT INTO project_chat_messages(message_id,client_message_id,project_id,task_id,sender_type,sender_id,sender_name,message_type,content,metadata,agent_id,runtime_task_id,runtime_activity_key,status,runtime_device_id,trigger_message_id,reply_to_message_id,thread_root_message_id) VALUES(?,?,?,?,?,?,?,'text',?,?,?,?,?,'completed','','','','')",(id,client,issue.cloud_project_id.as_str(),issue.id.as_str(),if self.human(){"user"}else{"agent"},self.agent.as_str(),self.name.as_str(),content,Json(data),if self.human(){""}else{self.agent.as_str()},if self.human(){""}else{self.turn.as_str()},message_activity_key(id))).await.map_err(internal)?;
         Ok(result.last_insert_id)
     }
 }
@@ -530,6 +606,7 @@ fn closed_turn_can_only_replay_its_original_receipt() {
         intent: json!({}),
         turn: "8".into(),
         first: "2".into(),
+        has_device_turn: false,
         live: false,
     };
     let value = json!({"manager_runtime_task_id":"8","digest":"original"});
@@ -547,7 +624,7 @@ fn closed_turn_can_only_replay_its_original_receipt() {
 }
 
 #[tokio::test]
-async fn finish_planning_closes_the_pending_round_card() {
+async fn only_the_completed_round_turn_can_resume_and_close_its_planning_card() {
     use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Sql};
     let db = MysqlRows::start_results_with_text_updates(|sql| {
         if sql.contains("SELECT agent_id, metadata") {
@@ -559,7 +636,8 @@ async fn finish_planning_closes_the_pending_round_card() {
                         json!({
                             "dispatch_id": "d",
                             "coordination_round_id": "r1",
-                            "manager_runtime_task_id": "turn"
+                            "manager_runtime_task_id": "turn",
+                            "dispatch_assignments": [{"status":"completed"}]
                         })
                         .to_string(),
                     ),
@@ -592,7 +670,26 @@ async fn finish_planning_closes_the_pending_round_card() {
     let (planning, ()) = run(
         &state.mysql,
         async |tx| {
-            let planning = finish_planning(tx, "7", "issue", "batch").await?;
+            let mut manager = Manager {
+                agent: "agent".into(),
+                name: "manager".into(),
+                dispatch: "d".into(),
+                group: json!({}),
+                execution: 1,
+                intent: json!({}),
+                turn: "turn".into(),
+                first: hash("[\"d\",\"r0\"]"),
+                has_device_turn: true,
+                live: true,
+            };
+            let root = json!({"last_batch":"batch","last_manager_run":"turn","last_manager_turn":"initial"});
+            assert!(manager.open(tx, &state,"7","issue",&root,"active").await.is_err());
+            manager.first = hash("[\"d\",\"r1\"]");
+            manager.has_device_turn = false;
+            assert!(manager.open(tx, &state,"7","issue",&root,"active").await.is_err());
+            manager.has_device_turn = true;
+            let batch = manager.open(tx, &state,"7","issue",&root,"active").await?.unwrap();
+            let planning = finish_planning(tx, "7", "issue", batch).await?;
             Ok(Completion::Commit((planning, ())))
         },
         Error::internal,

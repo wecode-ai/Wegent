@@ -30,6 +30,7 @@ pub(crate) use repository::{active_assignee, refresh_on};
 mod request;
 mod runner;
 pub(crate) use initial::{InitialAssignment, InitialEffects, initial_assignment};
+pub(crate) use runner::routing_error;
 
 use std::sync::Arc;
 
