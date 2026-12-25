@@ -9,10 +9,7 @@ import {
   getConversationViewportCacheStats,
 } from '@wegent/collaboration/conversation/conversationViewportCache'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
-import {
-  logRuntimeTaskCreateStage,
-  runtimeSubscriberSources,
-} from '@/lib/runtime-create-diagnostics'
+import { logSlowRuntimeSubscriber } from '@/lib/runtime-create-diagnostics'
 import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
 import type {
   DeviceInfo,
@@ -441,14 +438,12 @@ export function notifyRuntimeConversation(
     if (coalesced) subscription.listener(action, true)
     else subscription.listener(action)
     if (registration) {
-      const durationMs = performance.now() - startedAt
-      if (durationMs >= 16) {
-        logRuntimeTaskCreateStage('slow-conversation-start-subscriber', {
-          startedAt,
-          durationMs,
-          sources: runtimeSubscriberSources(registration),
-        })
-      }
+      logSlowRuntimeSubscriber(
+        'slow-conversation-start-subscriber',
+        registration,
+        startedAt,
+        performance.now() - startedAt
+      )
     }
   })
 }
