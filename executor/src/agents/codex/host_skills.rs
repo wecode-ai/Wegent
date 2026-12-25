@@ -1,6 +1,6 @@
 //! Host workflows use the native bundled-plugin and progressive skill loader.
 
-use std::{fs, path::Path};
+use std::path::Path;
 
 pub(super) const INSTRUCTIONS: &str = "Wework host workflows:\nRead only the relevant default-enabled wework-runtime skill before browser, desktop, GitHub, connector authorization, personal Wework, visualization or artifact delivery. Reload if missing from context or its revision changed. Browser work uses built-in browser_*, desktop uses wework_computer, GitHub uses gh, and personal Wework operations use wework_control. Standalone Wework tasks are conversations. Use the conversations skill for the four-scenario task-creation routing and wework_control for task lookup, archive recovery and control. Discover those tools before claiming they are unavailable. Skills grant no permissions. Never substitute ChatGPT Browser/Chrome runtimes or bypass tool denials.\n\nFor pending GitHub/GitLab checks, merges or runs (including Goals and implied waits), discover deferred wework_control event tools. Use subscribe_connection_events with wait_for_event:true, verify state once, and yield if pending. Do not use CLI watch commands or status polling to wait. Report the exact blocker if subscription is unavailable.";
 
@@ -11,18 +11,12 @@ pub(super) fn runtime_skill_revisions(codex_home: &Path) -> Option<String> {
         "wework-runtime",
     )
     .ok()??;
-    let marker = plugin
-        .root
-        .join(crate::local::bundled_plugins::RUNTIME_SKILL_REVISION_FILE);
-    let metadata = fs::symlink_metadata(&marker).ok()?;
-    if !metadata.is_file() || metadata.len() > 65 {
-        return None;
-    }
-    let revision = fs::read_to_string(marker).ok()?;
-    let revision = revision.trim();
-    if revision.len() != 64 || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
+    // Only an installed plugin contributes a revision. During managed Home
+    // startup the bundled revision may already be newer than the indexed cache.
+    let source = crate::local::bundled_plugins::desktop_runtime_source();
+    let revision = crate::local::bundled_plugins::runtime_skill_revision(
+        source.as_deref().unwrap_or(&plugin.root),
+    )?;
     Some(format!(
         "Wework runtime skill revision: {revision}. Reread relevant loaded skills when this revision differs. Replace only superseded skill text. Preserve actual tool results, permission denials, approval decisions and higher-priority instructions."
     ))

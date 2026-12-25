@@ -660,3 +660,46 @@ fn updated_wework_runtime_skill_rotates_policy_revision_for_resumed_threads() {
     assert!(!text_only.contains("Wework runtime skill revision:"));
     assert!(!text_only.contains("Wework stand-in action review:"));
 }
+
+#[test]
+fn product_feedback_is_offered_only_in_direct_conversations_with_diagnostics() {
+    let _environment = LaunchEnvironment::new();
+    let key = "WEWORK_DIAGNOSTICS_MCP_FILE";
+    let _restore = EnvRestore::capture(key);
+    let home = tempfile::tempdir().unwrap();
+    let endpoint = home.path().join("diagnostics.json");
+    env::set_var(key, &endpoint);
+    let mut request = ExecutionRequest::default();
+    request
+        .extra
+        .insert("runtimeDeviceId".into(), json!("device"));
+    request
+        .extra
+        .insert("runtimeLocalTaskId".into(), json!("task"));
+    let offers_feedback = |request: &ExecutionRequest| {
+        let mut launch = CodexLaunchConfig::default();
+        mcp_config::configure_task_mcp(request, &mut launch).unwrap();
+        let policy = effective_instructions::text(request, &launch);
+        assert!(!policy.contains("submit_feedback_report"));
+        policy.contains("references/feedback.md")
+    };
+    assert!(!offers_feedback(&request));
+    let mut record = json!({"url":"http://127.0.0.1:1234/diagnostics","token":"test"});
+    std::fs::write(&endpoint, record.to_string()).unwrap();
+    assert!(!offers_feedback(&request));
+    record["feedbackIncludesDiagnostics"] = json!(false);
+    std::fs::write(&endpoint, record.to_string()).unwrap();
+    assert!(offers_feedback(&request));
+    record["feedbackIncludesDiagnostics"] = json!(true);
+    std::fs::write(&endpoint, record.to_string()).unwrap();
+    assert!(offers_feedback(&request));
+    request
+        .extra
+        .insert("automation_info".into(), json!({"runId":"run"}));
+    assert!(!offers_feedback(&request));
+    request.extra.remove("automation_info");
+    request
+        .extra
+        .insert("origin".into(), json!({"type":"stand_in_task"}));
+    assert!(!offers_feedback(&request));
+}

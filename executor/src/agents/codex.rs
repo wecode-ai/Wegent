@@ -5243,6 +5243,7 @@ struct CodexLaunchConfig {
     auth_mode: Option<CodexAuthMode>,
     env: BTreeMap<String, String>,
     user_developer_instructions: String,
+    feedback_includes_diagnostics: Option<bool>,
     mcp_unavailable: bool,
     runtime_policy_root: Option<PathBuf>,
     runtime_skill_revisions: Option<String>,
@@ -6706,10 +6707,10 @@ fn codex_base_process_environment() -> BTreeMap<String, String> {
             format!("Bearer {}", endpoint.token),
         );
     }
-    if let Some((_, token)) = mcp_config::diagnostics_mcp_endpoint() {
+    if let Some(endpoint) = mcp_config::diagnostics_mcp_endpoint() {
         environment.insert(
             mcp_config::DIAGNOSTICS_MCP_AUTH_ENV.to_owned(),
-            format!("Bearer {token}"),
+            format!("Bearer {}", endpoint.token),
         );
     }
     // Auxiliary RPCs and turns must compare the same effective CLI directories.
