@@ -221,7 +221,9 @@ impl RuntimeWorkRpcHandler {
                 return false;
             }
         };
-        let connection = match self.refresh_source_policy(&turn.local_task_id, &mut turn.request) {
+        let source =
+            self.refresh_source_policy(&turn.local_task_id, &turn.runtime, &mut turn.request);
+        let connection = match source {
             Ok(true) => connection,
             Ok(false) => None,
             Err(error) => {

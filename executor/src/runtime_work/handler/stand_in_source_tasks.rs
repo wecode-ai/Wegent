@@ -90,7 +90,7 @@ impl RuntimeWorkRpcHandler {
                 return Err(denied());
             }
             let mut request = request.clone();
-            self.refresh_stand_in_confirmation(&link.local_task_id, &mut request)?;
+            self.refresh_stand_in_confirmation(&link.local_task_id, &link.runtime, &mut request)?;
             return Ok(true);
         }
         Ok(false)

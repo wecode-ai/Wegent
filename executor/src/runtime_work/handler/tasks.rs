@@ -2442,7 +2442,7 @@ impl RuntimeWorkRpcHandler {
             self.apply_shared_stand_in_prompt(&mut request, payload["assistantPrompt"].as_str())?;
             self.refresh_shared_conversation_request(&mut request)
                 .await?;
-            self.refresh_stand_in_confirmation(&local_task_id, &mut request)?;
+            self.refresh_stand_in_confirmation(&local_task_id, &link.runtime, &mut request)?;
         }
         let identity_history_over_capacity = existing_link
             .as_ref()
@@ -3108,7 +3108,7 @@ impl RuntimeWorkRpcHandler {
         self.refresh_identity_conversation_origin(&mut request, &existing_link)?;
         self.refresh_shared_conversation_request(&mut request)
             .await?;
-        self.refresh_stand_in_confirmation(&local_task_id, &mut request)?;
+        self.refresh_stand_in_confirmation(&local_task_id, &existing_link.runtime, &mut request)?;
         request.new_session = false;
         if !workspace_path.is_empty() {
             request.project_workspace_path = Some(workspace_path.clone());

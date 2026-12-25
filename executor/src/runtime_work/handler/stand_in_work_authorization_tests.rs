@@ -8,14 +8,14 @@ fn personal_delegation_is_not_rebound_to_an_unrelated_project_confirmation_polic
         "origin":{"type":"stand_in_task","initiatedBy":"stand_in","userId":7,"standInId":"@primary","askBeforeAct":false}
     })).unwrap();
     handler
-        .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+        .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
         .unwrap();
     assert!(!crate::runtime_work::stand_in_requires_confirmation(
         &request
     ));
     request.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(true);
     handler
-        .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+        .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
         .unwrap();
     assert!(crate::runtime_work::stand_in_requires_confirmation(
         &request
@@ -90,7 +90,7 @@ fn one_time_confirmation_keeps_the_original_task_and_does_not_replay_sent_messag
         .extra
         .insert("standInAutomatic".into(), json!(true));
     handler
-        .refresh_stand_in_confirmation(&prepared.task_id.clone(), &mut prepared)
+        .refresh_stand_in_confirmation(&prepared.task_id.clone(), "codex", &mut prepared)
         .unwrap();
     assert_eq!(prepared.extra["origin"]["manual"], false);
     assert_eq!(prepared.extra["origin"]["askBeforeAct"], false);
@@ -107,13 +107,17 @@ fn manual_custom_dispatch_uses_live_confirmation_even_when_automation_is_off() {
     request.extra.get_mut("origin").unwrap()["sourceProvider"] = json!("example/mr");
     let id = request.task_id.clone();
 
-    assert!(handler.refresh_source_policy(&id, &mut request).is_err());
+    assert!(handler
+        .refresh_source_policy(&id, "codex", &mut request)
+        .is_err());
 
     crate::runtime_work::util::apply_runtime_payload_metadata(
         &mut request,
         &json!({"manualStandInDispatch":true}),
     );
-    assert!(handler.refresh_source_policy(&id, &mut request).unwrap());
+    assert!(handler
+        .refresh_source_policy(&id, "codex", &mut request)
+        .unwrap());
     assert_eq!(request.extra["origin"]["manual"], true);
     assert_eq!(request.extra["origin"]["askBeforeAct"], false);
 
@@ -122,9 +126,37 @@ fn manual_custom_dispatch_uses_live_confirmation_even_when_automation_is_off() {
         &json!({"manualStandInConfirmation":true}),
     );
     assert!(request.extra.get("standInManualDispatch").is_none());
-    assert!(handler.refresh_source_policy(&id, &mut request).unwrap());
+    assert!(handler
+        .refresh_source_policy(&id, "codex", &mut request)
+        .unwrap());
     assert_eq!(request.extra["origin"]["manual"], true);
     assert_eq!(request.extra["origin"]["askBeforeAct"], true);
+}
+
+#[test]
+fn custom_scope_cannot_disable_other_runtimes_tool_confirmation() {
+    let (_root, handler, _store, _settings, mut request) =
+        source_fixture_for_provider("default", "example/mr");
+    request.extra.get_mut("origin").unwrap()["sourceProvider"] = json!("example/mr");
+    let id = request.task_id.clone();
+    for manual in [false, true] {
+        if manual {
+            crate::runtime_work::util::apply_runtime_payload_metadata(
+                &mut request,
+                &json!({"manualStandInConfirmation":true}),
+            );
+        }
+        for runtime in ["claude_code", "acp"] {
+            assert!(!handler
+                .refresh_source_policy(&id, runtime, &mut request)
+                .unwrap());
+            assert_eq!(request.extra["origin"]["manual"], manual);
+            assert!(crate::runtime_work::stand_in_requires_confirmation(
+                &request
+            ));
+            assert_eq!(request.extra["standInDelegation"]["askBeforeAct"], true);
+        }
+    }
 }
 
 #[test]
@@ -393,7 +425,7 @@ async fn custom_connection_uses_current_environment_independently_of_reply_confi
         settings["roles"][0]["connections"][0]["policy"]["askBeforeAct"] = json!(ask);
         settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
         assert!(handler
-            .refresh_source_policy(&turn.local_task_id, &mut turn.request)
+            .refresh_source_policy(&turn.local_task_id, &turn.runtime, &mut turn.request)
             .unwrap());
         handler.apply_connection_grant(&mut turn, Some(&grant));
         assert_eq!(
@@ -482,7 +514,7 @@ async fn custom_connection_uses_current_environment_independently_of_reply_confi
     settings["roles"][0]["connections"] = json!([]);
     store.save_personal_stand_in(7, "mac", settings).unwrap();
     assert!(handler
-        .refresh_source_policy(&turn.local_task_id, &mut turn.request)
+        .refresh_source_policy(&turn.local_task_id, &turn.runtime, &mut turn.request)
         .is_err());
     server.abort();
 }
@@ -549,14 +581,14 @@ fn primary_source_confirmation_tracks_the_live_scope_policy() {
         source_confirmation_fixture_for("@primary");
     let task_id = request.task_id.clone();
     handler
-        .refresh_stand_in_confirmation(&task_id, &mut request)
+        .refresh_stand_in_confirmation(&task_id, "codex", &mut request)
         .unwrap();
     assert_eq!(request.extra["origin"]["askBeforeAct"], false);
 
     settings["primary"]["connections"][0]["policy"]["askBeforeAct"] = json!(true);
     store.save_personal_stand_in(7, "mac", settings).unwrap();
     handler
-        .refresh_stand_in_confirmation(&task_id, &mut request)
+        .refresh_stand_in_confirmation(&task_id, "codex", &mut request)
         .unwrap();
     assert_eq!(request.extra["origin"]["askBeforeAct"], true);
 }
@@ -568,7 +600,7 @@ fn source_confirmation_uses_the_host_task_address_for_local_execution() {
     request.task_id.clear();
     request.subtask_id.clear();
     handler
-        .refresh_stand_in_confirmation(&local_task_id, &mut request)
+        .refresh_stand_in_confirmation(&local_task_id, "codex", &mut request)
         .unwrap();
     assert_eq!(request.extra["origin"]["askBeforeAct"], false);
     assert_eq!(request.extra["standInDelegation"]["askBeforeAct"], false);
@@ -583,7 +615,7 @@ fn source_confirmation_rejects_a_different_host_task_address() {
         .insert("runtimeLocalTaskId".into(), json!(claimed_task_id));
     assert_eq!(
         handler
-            .refresh_stand_in_confirmation("different-host-task", &mut request)
+            .refresh_stand_in_confirmation("different-host-task", "codex", &mut request)
             .unwrap_err()
             .code,
         "source_removed"
@@ -598,7 +630,7 @@ async fn manual_source_followup_restores_host_bindings_before_queueing() {
     handler.worktrees = WorktreeManager::new(root.path().join("worktrees.json"));
     handler.turn_scheduler.lock().unwrap().queued_turns.clear();
     handler
-        .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+        .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
         .unwrap();
     let original = original_source_task(&mut request);
     let id = original.local_task_id.clone();
@@ -707,7 +739,7 @@ async fn manual_source_followup_rechecks_live_authorization_after_restoring_bind
 fn source_confirmation_uses_only_the_current_work_and_live_authorization() {
     let (_root, handler, store, mut settings, mut request) = source_confirmation_fixture();
     handler
-        .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+        .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
         .unwrap();
     assert_eq!(request.extra["origin"]["askBeforeAct"], false);
     assert_eq!(request.extra["standInDelegation"]["askBeforeAct"], false);
@@ -735,7 +767,7 @@ fn source_confirmation_uses_only_the_current_work_and_live_authorization() {
         json!([{"recordId":messages_b[0]["recordId"],"source":messages_b[0]["source"]}]),
     );
     handler
-        .refresh_stand_in_confirmation(&request_b.task_id.clone(), &mut request_b)
+        .refresh_stand_in_confirmation(&request_b.task_id.clone(), "codex", &mut request_b)
         .unwrap();
     assert_eq!(request_b.extra["origin"]["askBeforeAct"], true);
 
@@ -744,7 +776,7 @@ fn source_confirmation_uses_only_the_current_work_and_live_authorization() {
         request.extra["origin"]["workId"].clone();
     assert_eq!(
         handler
-            .refresh_stand_in_confirmation(&request.task_id.clone(), &mut foreign_binding)
+            .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut foreign_binding)
             .unwrap_err()
             .code,
         "source_removed"
@@ -753,14 +785,14 @@ fn source_confirmation_uses_only_the_current_work_and_live_authorization() {
     settings["roles"][0]["connections"][0]["policy"]["askBeforeAct"] = json!(true);
     settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
     handler
-        .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+        .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
         .unwrap();
     assert_eq!(request.extra["origin"]["askBeforeAct"], true);
     assert_eq!(request.extra["standInDelegation"]["askBeforeAct"], true);
     settings["roles"][0]["connections"][0]["policy"]["askBeforeAct"] = json!(false);
     store.save_personal_stand_in(7, "mac", settings).unwrap();
     handler
-        .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+        .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
         .unwrap();
     assert_eq!(request.extra["origin"]["askBeforeAct"], false);
     assert_eq!(request.extra["standInDelegation"]["askBeforeAct"], false);
@@ -773,7 +805,7 @@ fn source_confirmation_rejects_removed_or_paused_sources_before_resuming() {
     settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
     assert_eq!(
         handler
-            .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+            .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
             .unwrap_err()
             .code,
         "source_removed"
@@ -785,7 +817,7 @@ fn source_confirmation_rejects_removed_or_paused_sources_before_resuming() {
     store.save_personal_stand_in(7, "mac", settings).unwrap();
     assert_eq!(
         handler
-            .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+            .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
             .unwrap_err()
             .code,
         "source_removed"
@@ -803,7 +835,7 @@ fn source_confirmation_cannot_be_downgraded_using_forged_or_missing_binding_fiel
     );
     assert_eq!(
         handler
-            .refresh_stand_in_confirmation(&id, &mut request)
+            .refresh_stand_in_confirmation(&id, "codex", &mut request)
             .unwrap_err()
             .code,
         "source_removed"
@@ -816,7 +848,7 @@ fn source_confirmation_cannot_be_downgraded_using_forged_or_missing_binding_fiel
         settings["roles"][0]["connections"][1].clone();
     assert_eq!(
         handler
-            .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+            .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
             .unwrap_err()
             .code,
         "source_removed"
@@ -828,7 +860,7 @@ fn source_confirmation_cannot_be_downgraded_using_forged_or_missing_binding_fiel
         json!("invented-message");
     assert_eq!(
         handler
-            .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+            .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
             .unwrap_err()
             .code,
         "source_removed"
@@ -836,7 +868,7 @@ fn source_confirmation_cannot_be_downgraded_using_forged_or_missing_binding_fiel
     request.extra.remove("standInSourceBindings");
     assert_eq!(
         handler
-            .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+            .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
             .unwrap_err()
             .code,
         "source_removed"
@@ -850,7 +882,7 @@ fn collection_partition_changes_do_not_change_existing_work_authority_or_live_co
     settings["roles"][0]["connections"][0]["policy"]["askBeforeAct"] = json!(true);
     settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
     handler
-        .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+        .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
         .unwrap();
     assert!(crate::runtime_work::stand_in_requires_confirmation(
         &request
@@ -859,7 +891,7 @@ fn collection_partition_changes_do_not_change_existing_work_authority_or_live_co
     settings["roles"][0]["connections"][0]["policy"]["askBeforeAct"] = json!(false);
     settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
     handler
-        .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+        .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
         .unwrap();
     assert!(!crate::runtime_work::stand_in_requires_confirmation(
         &request
@@ -868,7 +900,7 @@ fn collection_partition_changes_do_not_change_existing_work_authority_or_live_co
     store.save_personal_stand_in(7, "mac", settings).unwrap();
     assert_eq!(
         handler
-            .refresh_stand_in_confirmation(&request.task_id.clone(), &mut request)
+            .refresh_stand_in_confirmation(&request.task_id.clone(), "codex", &mut request)
             .unwrap_err()
             .code,
         "source_removed"

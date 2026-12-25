@@ -381,7 +381,9 @@ function StandInSourceConnectionsContent({
     ? undefined
     : dingTalk
       ? 'dingtalk'
-      : 'custom'
+      : (role.model?.runtime ?? 'codex') === 'codex'
+        ? 'custom'
+        : undefined
   const policyRows = (combinePolicies ? accountRows.slice(0, 1) : visiblePolicies).map(row => ({
     key: identity(row),
     name: combinePolicies ? t('standIn.workspace.dingtalk_every_message') : row.name,

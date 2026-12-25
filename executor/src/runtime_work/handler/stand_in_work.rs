@@ -142,9 +142,10 @@ impl RuntimeWorkRpcHandler {
     pub(super) fn refresh_stand_in_confirmation(
         &self,
         local_task_id: &str,
+        runtime: &str,
         request: &mut ExecutionRequest,
     ) -> Result<(), AppIpcError> {
-        self.refresh_source_policy(local_task_id, request)
+        self.refresh_source_policy(local_task_id, runtime, request)
             .map(|_| ())
     }
 
@@ -152,6 +153,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) fn refresh_source_policy(
         &self,
         local_task_id: &str,
+        runtime: &str,
         request: &mut ExecutionRequest,
     ) -> Result<bool, AppIpcError> {
         request.verified_dingtalk_source = None;
@@ -220,7 +222,7 @@ impl RuntimeWorkRpcHandler {
             Some("dingtalk_work" | "connection_work")
         ) {
             let (confirm, profile, inherit) =
-                self.connection_work_confirmation(&store, user, local_task_id, request)?;
+                self.connection_work_confirmation(&store, user, local_task_id, runtime, request)?;
             request.verified_dingtalk_source = profile.map(|profile| (user, profile));
             let manual = manual_source_processing(request);
             request.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(confirm);
@@ -261,6 +263,7 @@ impl RuntimeWorkRpcHandler {
         store: &LocalTaskStore,
         user: i64,
         local_task_id: &str,
+        runtime: &str,
         request: &ExecutionRequest,
     ) -> Result<(bool, Option<String>, bool), AppIpcError> {
         let unavailable = || {
@@ -308,13 +311,17 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(unavailable)?;
         let manual = manual_source_processing(request);
         let custom = crate::runtime_work::custom_connection_work(origin);
+        let codex = is_codex_runtime(runtime);
         let mut inherit = custom
+            && codex
             && role["enabled"] == true
             && settings["lifecycle"]["status"].is_null()
             && !request.extra.contains_key("resource_event_keys");
         let mut confirm = request.extra.get("standInManualConfirmation")
             == Some(&Value::Bool(true))
-            || (manual && !custom);
+            || (manual && !custom)
+            // Other runtimes still couple source confirmation to native tool approval.
+            || (custom && !codex);
         let mut profile = messages
             .first()
             .and_then(|message| message["source"]["profile"].as_str());
@@ -637,7 +644,7 @@ impl RuntimeWorkRpcHandler {
                 .map(|message| json!({"recordId":message["recordId"],"source":message["source"]}))
                 .collect::<Vec<_>>()),
         );
-        self.refresh_stand_in_confirmation(&task.local_task_id, &mut request)?;
+        self.refresh_stand_in_confirmation(&task.local_task_id, &task.runtime, &mut request)?;
         Ok(request)
     }
 

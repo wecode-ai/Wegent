@@ -72,7 +72,9 @@ export function createConnectionPermissionsStory(options, providerId) {
       const input = latestModelInputText(body)
       const phase = input.includes(ONCE_PROMPT)
         ? 'once'
-        : ['missing', 'held', 'queued', 'denied'].find(name => input.includes(`${MARKER} ${name}`))
+        : ['missing', 'held', 'queued', 'read-ai', 'denied'].find(name =>
+            input.includes(`${MARKER} ${name}`)
+          )
       if (!phase) return false
       modelRequests.add(phase)
       await holds.get(phase)?.promise
@@ -184,6 +186,7 @@ export function createConnectionPermissionsStory(options, providerId) {
           accountRoleSaved = true
           const grant = await request(`/v1/personal-assistant?roleId=${ROLE}`)
           assert.equal(grant.taskPermissions?.permissionMode, taskPermissions.permissionMode)
+          assert.equal(grant.taskPermissions?.commandApproval, taskPermissions.commandApproval)
         }
 
         await publish('missing')
@@ -204,9 +207,14 @@ export function createConnectionPermissionsStory(options, providerId) {
           false,
           'The second run must wait for the first turn'
         )
-        await setGrant({ permissionMode: 'read-only', commandApproval: 'ai' })
+        await setGrant({ permissionMode: 'read-only', commandApproval: 'manual' })
         holds.get('held').resolve()
         await observe('queued', 'wework-source-read', 'user')
+
+        await setGrant({ permissionMode: 'read-only', commandApproval: 'ai' })
+        await publish('read-ai')
+        await run()
+        await observe('read-ai', 'wework-source-read', 'auto_review')
 
         await setGrant(WORKSPACE_AI)
         await run({ confirmThisRun: true })

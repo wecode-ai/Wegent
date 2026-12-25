@@ -79,6 +79,29 @@ export async function verifyStandInResourceScopes(control, rpc, providerId) {
         row => row.scope === undefined && row.profile === 'fixture' && row.kind === 'record'
       )
     )
+    const switched = await rpc(control, 'runtime.stand_in.personal.save', {
+      userId: user,
+      settings: {
+        ...selected,
+        primary: {
+          ...selected.primary,
+          model: { runtime: 'claude_code', provider: 'fixture', model_id: 'fixture' },
+        },
+      },
+    })
+    assert.equal(switched.primary.model.runtime, 'claude_code')
+    await reloadMainWindow(control, 'The primary assistant runtime change did not reload')
+    await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+    await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+    await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
+    await open()
+    await control.command('clickWhenEnabled', '[data-testid="stand-in-processing-settings-toggle"]')
+    await control.command('waitFor', `[data-testid="${policyId}"]`)
+    assert.equal(
+      await control.command('getElementCount', confirm),
+      '0',
+      'A custom scope on Claude must not offer to disable confirmation'
+    )
   } finally {
     const current = await rpc(control, 'runtime.stand_in.personal.get', { userId: user })
     await rpc(control, 'runtime.stand_in.personal.save', {

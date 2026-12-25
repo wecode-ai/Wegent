@@ -37,9 +37,7 @@ pub(super) fn native_reviewer(request: &ExecutionRequest) -> Option<&'static str
     if uses_source_reviewer(request) {
         let origin = request.extra.get("origin").unwrap_or(&Value::Null);
         let manual = (crate::runtime_work::custom_connection_work(origin)
-            && request.stand_in_task_permissions.is_none_or(|permissions| {
-                permissions.permission_mode == crate::protocol::StandInPermissionMode::ReadOnly
-            }))
+            && request.stand_in_task_permissions.is_none())
             || super::external_work::git_work(request)
             || crate::runtime_work::calendar_confirmation(request) == Some(true)
             // Codex selects a reviewer per turn. One-time source sends must reach the owner.
@@ -375,23 +373,18 @@ mod tests {
             }))
             .unwrap();
             assert_eq!(native_reviewer(&request), Some("user"));
-            for approval in [Ai, Manual] {
-                request.stand_in_task_permissions = Some(StandInTaskPermissions {
-                    permission_mode: WorkspaceWrite,
-                    command_approval: Some(approval),
-                });
-                let reviewer = if ask || approval == Manual {
-                    "user"
-                } else {
-                    "auto_review"
-                };
-                assert_eq!(native_reviewer(&request), Some(reviewer));
+            for mode in [ReadOnly, WorkspaceWrite] {
+                for (approval, reviewer) in [(Ai, "auto_review"), (Manual, "user")] {
+                    request.stand_in_task_permissions = Some(StandInTaskPermissions {
+                        permission_mode: mode,
+                        command_approval: Some(approval),
+                    });
+                    assert_eq!(
+                        native_reviewer(&request),
+                        Some(if ask { "user" } else { reviewer })
+                    );
+                }
             }
-            request.stand_in_task_permissions = Some(StandInTaskPermissions {
-                permission_mode: ReadOnly,
-                command_approval: Some(Ai),
-            });
-            assert_eq!(native_reviewer(&request), Some("user"));
         }
     }
 

@@ -947,7 +947,11 @@ impl RuntimeWorkRpcHandler {
         if turn.request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true))
             || refresh_connection_confirmation
         {
-            self.refresh_stand_in_confirmation(&turn.local_task_id, &mut turn.request)?;
+            self.refresh_stand_in_confirmation(
+                &turn.local_task_id,
+                &turn.runtime,
+                &mut turn.request,
+            )?;
         }
         self.apply_project_workspace_roots(&mut turn.request);
         let (accepted, _) =
@@ -3481,7 +3485,8 @@ impl RuntimeWorkRpcHandler {
                     )
             })
         {
-            match self.refresh_source_policy(&turn.local_task_id, &mut turn.request) {
+            match self.refresh_source_policy(&turn.local_task_id, &turn.runtime, &mut turn.request)
+            {
                 Ok(true) => connection,
                 Ok(false) => None,
                 Err(error) => {
