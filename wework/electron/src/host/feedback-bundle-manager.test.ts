@@ -382,27 +382,38 @@ describe('FeedbackBundleManager', () => {
       )
     ).toBe('~: denied (~), next ~\\repo')
 
-    // Never swallow normal log text or sibling usernames after a home path.
+    // Sentence-ending periods redact cleanly while sibling/Unicode names and prose stay intact.
     expect(
       redactFeedbackText(
-        '{"msg":"open /home/alice failed"} workspace /home/alice opened successfully /home/alice_other/repo',
+        'failed at /home/alice. failed at /home/alice. next {"msg":"at /home/alice."} (/home/alice.) /home/alice/home/alice',
         '/home/alice'
       )
-    ).toBe('{"msg":"open ~ failed"} workspace ~ opened successfully /home/alice_other/repo')
+    ).toBe('failed at ~. failed at ~. next {"msg":"at ~."} (~.) ~/home/alice')
     expect(
       redactFeedbackText(
-        'open C:\\Users\\alice failed to load C:\\Users\\alice_other\\repo',
+        '{"msg":"open /home/alice failed"} workspace /home/alice opened successfully /home/alice.local /home/alice2 /home/alice_other/repo /home/alice用户',
+        '/home/alice'
+      )
+    ).toBe(
+      '{"msg":"open ~ failed"} workspace ~ opened successfully /home/alice.local /home/alice2 /home/alice_other/repo /home/alice用户'
+    )
+    expect(
+      redactFeedbackText(
+        'failed in C:\\Users\\alice. open C:\\Users\\alice failed to load C:\\Users\\alice.local C:\\Users\\alice_other\\repo',
         'C:\\Users\\alice'
       )
-    ).toBe('open ~ failed to load C:\\Users\\alice_other\\repo')
+    ).toBe('failed in ~. open ~ failed to load C:\\Users\\alice.local C:\\Users\\alice_other\\repo')
 
-    // Linear-time behavior on a 5 MiB pathological input (no stack overflow or backtracking cliff).
+    // Linear-time behavior on pathological inputs: 5 MiB spaces and long backslash near-misses.
     const pathological = `/Users/${'a '.repeat(2_500_000)}`
+    const backslashNearMiss = `${'\\'.repeat(65_536)}homeX`
     const started = performance.now()
     const perfResult = redactFeedbackText(pathological, '/Users/Alice Smith')
+    const nearMissResult = redactFeedbackText(backslashNearMiss, '/home/ubuntu')
     const elapsedMs = performance.now() - started
     expect(perfResult.length).toBe(pathological.length)
-    expect(elapsedMs).toBeLessThan(500)
+    expect(nearMissResult.length).toBe(backslashNearMiss.length)
+    expect(elapsedMs).toBeLessThan(200)
   })
 
   it('discards incomplete leading credential lines when tail truncation splits a line', async () => {

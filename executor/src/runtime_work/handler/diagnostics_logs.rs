@@ -38,10 +38,39 @@ struct RedactionPatterns {
     prefixed_key: Regex,
     sensitive_header: Regex,
     email: Regex,
-    current_home: Option<Regex>,
+    current_home: Option<HomeDirMatcher>,
 }
 
-fn compile_home_dir_redaction_pattern(home_path: &str) -> Option<Regex> {
+struct HomeDirMatcher {
+    is_windows: bool,
+    search_segments: Vec<String>,
+}
+
+fn is_ident_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_' || ch == '-'
+}
+
+fn is_home_path_right_boundary(text: &str, byte_index: usize) -> bool {
+    let Some(rest) = text.get(byte_index..) else {
+        return true;
+    };
+    let mut chars = rest.chars();
+    let Some(ch) = chars.next() else {
+        return true;
+    };
+    if ch == '.' {
+        let Some(after_dot) = chars.next() else {
+            return true;
+        };
+        if after_dot == '.' {
+            return false;
+        }
+        return !is_ident_char(after_dot);
+    }
+    !is_ident_char(ch)
+}
+
+fn build_home_dir_matcher(home_path: &str) -> Option<HomeDirMatcher> {
     let normalized = home_path.trim_end_matches(['/', '\\']);
     if normalized.is_empty() {
         return None;
@@ -59,20 +88,117 @@ fn compile_home_dir_redaction_pattern(home_path: &str) -> Option<Regex> {
     let segments: Vec<String> = normalized
         .split(['/', '\\'])
         .filter(|segment| !segment.is_empty())
-        .map(regex::escape)
+        .map(|segment| {
+            if is_windows {
+                segment.to_ascii_lowercase()
+            } else {
+                segment.to_owned()
+            }
+        })
         .collect();
     if segments.is_empty() {
         return None;
     }
-    let sep = if is_windows {
-        r"(?:\\+|/)"
-    } else {
-        r"(?:\\?/|\\+)"
+    Some(HomeDirMatcher {
+        is_windows,
+        search_segments: segments,
+    })
+}
+
+fn replace_home_dir_linear(text: &str, matcher: &HomeDirMatcher) -> String {
+    let Some(first_segment) = matcher.search_segments.first() else {
+        return text.to_owned();
     };
-    let prefix = if is_windows { "" } else { sep };
-    let flags = if is_windows { "(?i)" } else { "" };
-    let pattern = format!("{flags}{prefix}{}($|[^A-Za-z0-9._-])", segments.join(sep));
-    Regex::new(&pattern).ok()
+    let lowercase_buf;
+    let haystack: &str = if matcher.is_windows {
+        lowercase_buf = text.to_ascii_lowercase();
+        &lowercase_buf
+    } else {
+        text
+    };
+    let bytes = text.as_bytes();
+    let mut out = String::new();
+    let mut out_cursor = 0usize;
+    let mut search_pos = 0usize;
+    let mut last_match_end: Option<usize> = None;
+
+    while search_pos < haystack.len() {
+        let Some(rel_idx) = haystack[search_pos..].find(first_segment.as_str()) else {
+            break;
+        };
+        let idx = search_pos + rel_idx;
+
+        let mut match_start = idx;
+        let mut valid_prefix = true;
+        if !matcher.is_windows {
+            if idx == 0 || bytes[idx - 1] != b'/' {
+                valid_prefix = false;
+            } else {
+                match_start = if idx >= 2 && bytes[idx - 2] == b'\\' {
+                    idx - 2
+                } else {
+                    idx - 1
+                };
+            }
+        }
+
+        if !valid_prefix || match_start < out_cursor || last_match_end == Some(match_start) {
+            search_pos = idx + first_segment.len().min(1);
+            while search_pos < haystack.len() && !haystack.is_char_boundary(search_pos) {
+                search_pos += 1;
+            }
+            continue;
+        }
+
+        let mut pos = idx + first_segment.len();
+        let mut matched = true;
+        for segment in &matcher.search_segments[1..] {
+            if matcher.is_windows {
+                if pos < bytes.len() && bytes[pos] == b'/' {
+                    pos += 1;
+                } else if pos < bytes.len() && bytes[pos] == b'\\' {
+                    while pos < bytes.len() && bytes[pos] == b'\\' {
+                        pos += 1;
+                    }
+                } else {
+                    matched = false;
+                    break;
+                }
+            } else if pos < bytes.len() && bytes[pos] == b'/' {
+                pos += 1;
+            } else if pos + 1 < bytes.len() && bytes[pos] == b'\\' && bytes[pos + 1] == b'/' {
+                pos += 2;
+            } else {
+                matched = false;
+                break;
+            }
+
+            if !haystack[pos..].starts_with(segment.as_str()) {
+                matched = false;
+                break;
+            }
+            pos += segment.len();
+        }
+
+        if matched && is_home_path_right_boundary(text, pos) {
+            out.push_str(&text[out_cursor..match_start]);
+            out.push('~');
+            out_cursor = pos;
+            last_match_end = Some(pos);
+            search_pos = pos;
+        } else {
+            search_pos = idx + 1;
+            while search_pos < haystack.len() && !haystack.is_char_boundary(search_pos) {
+                search_pos += 1;
+            }
+        }
+    }
+
+    if out_cursor == 0 {
+        return text.to_owned();
+    }
+    out.push_str(&text[out_cursor..]);
+    out
 }
 
 fn redaction_patterns() -> &'static RedactionPatterns {
@@ -114,7 +240,7 @@ fn redaction_patterns() -> &'static RedactionPatterns {
         email: Regex::new(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
             .expect("email regex"),
         current_home: dirs::home_dir()
-            .and_then(|path| path.to_str().map(compile_home_dir_redaction_pattern))
+            .and_then(|path| path.to_str().map(build_home_dir_matcher))
             .flatten(),
     })
 }
@@ -135,10 +261,13 @@ fn preserve_quote_replacement(captures: &Captures<'_>) -> String {
 }
 
 pub(crate) fn redact_diagnostic_text(content: &str) -> String {
-    redact_diagnostic_text_with_home_pattern(content, redaction_patterns().current_home.as_ref())
+    redact_diagnostic_text_with_home_matcher(content, redaction_patterns().current_home.as_ref())
 }
 
-fn redact_diagnostic_text_with_home_pattern(content: &str, home_pattern: Option<&Regex>) -> String {
+fn redact_diagnostic_text_with_home_matcher(
+    content: &str,
+    home_matcher: Option<&HomeDirMatcher>,
+) -> String {
     let patterns = redaction_patterns();
     let value = patterns
         .authorization
@@ -162,8 +291,8 @@ fn redact_diagnostic_text_with_home_pattern(content: &str, home_pattern: Option<
     let value = patterns.jwt.replace_all(&value, "[REDACTED_JWT]");
     let value = patterns.prefixed_key.replace_all(&value, "[REDACTED_KEY]");
     let value = patterns.email.replace_all(&value, "[REDACTED_EMAIL]");
-    if let Some(home_regex) = home_pattern {
-        return home_regex.replace_all(&value, "~${1}").into_owned();
+    if let Some(matcher) = home_matcher {
+        return replace_home_dir_linear(&value, matcher);
     }
     value.into_owned()
 }
@@ -553,8 +682,8 @@ mod tests {
         // Exact current-user home directory redaction: handles spaces, double spaces,
         // apostrophes, punctuation delimiters, cross-platform slashes, and arbitrary JSON
         // backslash escaping without swallowing trailing log text.
-        let win_space = compile_home_dir_redaction_pattern(r"C:\Users\Alice Smith\");
-        let win_out = redact_diagnostic_text_with_home_pattern(
+        let win_space = build_home_dir_matcher(r"C:\Users\Alice Smith\");
+        let win_out = redact_diagnostic_text_with_home_matcher(
             concat!(
                 "err=C:\\Users\\Alice Smith: denied\n",
                 "PATH=C:\\Users\\Alice Smith;C:\\Windows\n",
@@ -576,50 +705,57 @@ mod tests {
             "{\"cwd\":\"~\\\\repo\",\"nested\":\"~\\\\\\\\repo\",\"deep\":\"~\\\\\\\\\\\\\\\\repo\"}"
         ));
 
-        let win_double_space = compile_home_dir_redaction_pattern(r"C:\Users\Alice  Smith");
+        let win_double_space = build_home_dir_matcher(r"C:\Users\Alice  Smith");
         assert_eq!(
-            redact_diagnostic_text_with_home_pattern(
+            redact_diagnostic_text_with_home_matcher(
                 r"C:\Users\Alice  Smith\repo",
                 win_double_space.as_ref()
             ),
             r"~\repo"
         );
 
-        let win_apos = compile_home_dir_redaction_pattern(r"C:\Users\O'Brien");
+        let win_apos = build_home_dir_matcher(r"C:\Users\O'Brien");
         assert_eq!(
-            redact_diagnostic_text_with_home_pattern(
+            redact_diagnostic_text_with_home_matcher(
                 "C:\\Users\\O'Brien: denied C:\\Users\\O'Brien\\repo",
                 win_apos.as_ref()
             ),
             "~: denied ~\\repo"
         );
 
-        let custom_unix = compile_home_dir_redaction_pattern("/opt/My Home/alice/");
+        let custom_unix = build_home_dir_matcher("/opt/My Home/alice/");
         assert_eq!(
-            redact_diagnostic_text_with_home_pattern(
+            redact_diagnostic_text_with_home_matcher(
                 "/opt/My Home/alice: denied (/opt/My Home/alice), next /opt/My Home/alice\\repo",
                 custom_unix.as_ref()
             ),
             "~: denied (~), next ~\\repo"
         );
 
-        // Must never swallow normal log prose or sibling usernames after a home path.
-        let unix_alice = compile_home_dir_redaction_pattern("/home/alice");
+        // Sentence-ending periods redact cleanly while sibling/Unicode names and prose stay intact.
+        let unix_alice = build_home_dir_matcher("/home/alice");
         assert_eq!(
-            redact_diagnostic_text_with_home_pattern(
-                "{\"msg\":\"open /home/alice failed\"} workspace /home/alice opened successfully /home/alice_other/repo",
+            redact_diagnostic_text_with_home_matcher(
+                "failed at /home/alice. failed at /home/alice. next {\"msg\":\"at /home/alice.\"} (/home/alice.) /home/alice/home/alice",
                 unix_alice.as_ref()
             ),
-            "{\"msg\":\"open ~ failed\"} workspace ~ opened successfully /home/alice_other/repo"
+            "failed at ~. failed at ~. next {\"msg\":\"at ~.\"} (~.) ~/home/alice"
+        );
+        assert_eq!(
+            redact_diagnostic_text_with_home_matcher(
+                "{\"msg\":\"open /home/alice failed\"} workspace /home/alice opened successfully /home/alice.local /home/alice2 /home/alice_other/repo /home/alice用户",
+                unix_alice.as_ref()
+            ),
+            "{\"msg\":\"open ~ failed\"} workspace ~ opened successfully /home/alice.local /home/alice2 /home/alice_other/repo /home/alice用户"
         );
 
-        let win_alice = compile_home_dir_redaction_pattern(r"C:\Users\alice");
+        let win_alice = build_home_dir_matcher(r"C:\Users\alice");
         assert_eq!(
-            redact_diagnostic_text_with_home_pattern(
-                r"open C:\Users\alice failed to load C:\Users\alice_other\repo",
+            redact_diagnostic_text_with_home_matcher(
+                r"failed in C:\Users\alice. open C:\Users\alice failed to load C:\Users\alice.local C:\Users\alice_other\repo",
                 win_alice.as_ref()
             ),
-            r"open ~ failed to load C:\Users\alice_other\repo"
+            r"failed in ~. open ~ failed to load C:\Users\alice.local C:\Users\alice_other\repo"
         );
     }
 
