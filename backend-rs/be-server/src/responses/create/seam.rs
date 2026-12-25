@@ -184,6 +184,7 @@ pub async fn dispatch_create(
         state,
         &BuildExecutionRequestInput {
             user_id: input.user_id,
+            task_owner_user_id: input.user_id,
             user_name: input.user_name,
             user_git_info: input.user_git_info,
             user_preferences: input.user_preferences,

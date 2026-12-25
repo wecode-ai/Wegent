@@ -58,6 +58,8 @@ pub(super) mod coordinate;
 /// The inputs the create flow has after the session setup and team resolution.
 pub struct BuildExecutionRequestInput<'a> {
     pub user_id: i64,
+    /// Owner of the persisted Task and its workspace and project references.
+    pub task_owner_user_id: i64,
     pub user_name: &'a str,
     /// The request user's `users.git_info` (the reloaded ORM row the source
     /// hands to `_build_user_info`). The create path classifies it into the

@@ -71,6 +71,7 @@ async fn dispatch(
             app,
             &BuildExecutionRequestInput {
                 user_id: data.subscription.user_id,
+                task_owner_user_id: data.subscription.user_id,
                 user_name: &objects.user_name,
                 user_git_info: &objects.git_info,
                 user_preferences: Some(&objects.preferences),

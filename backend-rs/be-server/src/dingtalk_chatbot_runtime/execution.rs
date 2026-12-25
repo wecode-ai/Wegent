@@ -74,6 +74,7 @@ pub(super) async fn build(state: &AppState, mysql: &MysqlService, plan: &Plan) -
         team_member_context(&team.json.0, &turn.task_json, &bot.name, &bot.namespace);
     let input = BuildExecutionRequestInput {
         user_id,
+        task_owner_user_id: user_id,
         user_name: &user.user_name,
         user_git_info: &user.git_info,
         user_preferences: Some(&user.preferences),

@@ -688,6 +688,7 @@ pub(super) async fn persist_turn(
             let turn = ChatTurn {
                 device_bot: device_rest.then(|| Arc::new(first_bot)),
                 task_id: setup.task_id,
+                task_owner_user_id: owner_user_id,
                 is_subscription: scope.is_subscription,
                 user_subtask_id: setup.user_subtask_id,
                 assistant_subtask_id: setup.assistant_subtask_id,
