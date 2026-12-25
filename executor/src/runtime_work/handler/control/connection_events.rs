@@ -457,8 +457,8 @@ impl RuntimeWorkRpcHandler {
             .store
             .get_task(task)
             .ok_or_else(|| invalid("Conversation not found"))?;
-        self.authorize_control_target(context, &link).await?;
         if operation == "start_temporary_connection" {
+            self.authorize_control_target(context, &link).await?;
             return self
                 .start_temporary_connection(
                     task,
@@ -468,6 +468,8 @@ impl RuntimeWorkRpcHandler {
                 )
                 .await;
         }
+        self.authorize_connection_event_target(context, &link)
+            .await?;
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
         let _guard = gate.lock().await;
         if operation == "list_connection_event_subscriptions" {
@@ -829,9 +831,10 @@ impl RuntimeWorkRpcHandler {
             &self.device_id,
             &task,
         );
-        let context = ControlContext::from_request(&request)
-            .ok_or_else(|| invalid("Conversation no longer permits personal control"))?;
-        self.validate_control_context(&context)?;
+        let context = ControlContext::for_connection_events(&request).ok_or_else(|| {
+            invalid("Conversation no longer permits connection event subscriptions")
+        })?;
+        self.validate_connection_events_context(&context)?;
         if record["status"] == "preparing" {
             self.prepare_event_subscription(id, &mut record).await?;
             if record["status"] == "cancelled" {
