@@ -49,10 +49,11 @@ vi.mock('react-native', () => ({
 vi.mock('@/services/runtimePermissionPreference', () => ({
   DEFAULT_RUNTIME_PERMISSION_MODE: 'full-access',
   DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE: 'ai',
-  loadRuntimePermissionMode: async () => 'full-access',
-  saveRuntimePermissionMode: async () => undefined,
-  loadRuntimeCommandApprovalMode: async () => 'ai',
-  saveRuntimeCommandApprovalMode: async () => undefined,
+  loadRuntimePermissionPreference: async () => ({
+    permissionMode: 'full-access',
+    commandApproval: 'ai',
+  }),
+  saveRuntimePermissionPreference: async () => undefined,
 }))
 vi.mock('@/services/runtimeCache', () => ({
   MobileRuntimeCache: class {

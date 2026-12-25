@@ -464,6 +464,7 @@ export function ProjectDialog(props: ProjectDialogProps) {
                     testID="project-create-cancel"
                   >
                     <Text
+                      testID="project-create-close"
                       style={[styles.actionLabel, { color: theme.colors.onSurface }]}
                       variant="labelLarge"
                     >

@@ -246,6 +246,7 @@ export function WorkbenchSidebar({
             style={styles.body}
           >
             <Pressable
+              accessibilityLabel="返回 Wework，关闭侧边栏"
               accessibilityRole="button"
               accessibilityState={{ selected: true }}
               onPress={onDismiss}
@@ -259,7 +260,7 @@ export function WorkbenchSidebar({
                 source={require('../../assets/wework-logo-transparent.png')}
                 style={styles.logo}
               />
-              <Text variant="bodyLarge" style={styles.entryTitle}>
+              <Text variant="bodyLarge" style={styles.entryTitle} testID="workbench-sidebar-close">
                 Wework
               </Text>
             </Pressable>

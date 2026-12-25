@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createReplyPredictions } from '@/services/replyPredictions'
 import { ChatComposer, resetComposerPhotoHintForTest } from './ChatComposer'
+import { ConversationScreen } from './ConversationScreen'
+import { worktreeDevice } from '@/testing/worktreeFixtures'
 import { ComposerSurface } from './ComposerSurface'
 import { useMobileFollowUp, type MobileFollowUp } from '@/hooks/mobileFollowUp'
 import { RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
@@ -129,6 +131,35 @@ vi.mock('./LiquidGlass', () => ({
   LiquidGlassSurface: 'LiquidGlassSurface',
 }))
 vi.mock('./ComposerContextMenu', () => ({ ComposerContextMenu: 'ComposerContextMenu' }))
+
+vi.mock('@react-navigation/native', () => ({
+  useIsFocused: () => true,
+  useNavigation: () => ({}),
+  useFocusEffect: vi.fn(),
+}))
+vi.mock('@legendapp/list/keyboard', () => ({ useKeyboardChatComposerInset: () => ({}) }))
+vi.mock('react-native-keyboard-controller', () => ({
+  KeyboardGestureArea: 'KeyboardGestureArea',
+  KeyboardStickyView: 'KeyboardStickyView',
+}))
+vi.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
+}))
+vi.mock('./ConversationHeader', () => ({
+  ConversationHeader: 'Header',
+  CONVERSATION_HEADER_HEIGHT: 44,
+}))
+vi.mock('./ConversationMenu', () => ({ ConversationMenu: 'Menu' }))
+vi.mock('./MessageList', () => ({
+  MessageList: ({ configuration }: { configuration: React.ReactNode }) => configuration,
+}))
+vi.mock('./QuickModelSelector', () => ({ QuickModelSelector: 'QuickSelector' }))
+vi.mock('./ConversationChangesPill', () => ({ ConversationChangesPill: 'Changes' }))
+vi.mock('./ConversationAgentsPill', () => ({ ConversationAgentsPill: 'Agents' }))
+vi.mock('./ConversationEdgeMask', () => ({ ConversationEdgeMask: 'Mask' }))
+vi.mock('./ChoiceSheet', () => ({ ChoiceSheet: 'Choices' }))
+vi.mock('./ConfirmActionSheet', () => ({ ConfirmActionSheet: 'Confirm' }))
+vi.mock('./WorktreeBranchSheet', () => ({ WorktreeBranchSheet: 'Branches' }))
 
 describe('ChatComposer', () => {
   let renderer: ReactTestRenderer
@@ -341,6 +372,160 @@ describe('ChatComposer', () => {
       attachments: [],
       pursueGoal: false,
     })
+  })
+
+  it('restores only the unsent text of the same device, account and new entry after reconnect', async () => {
+    const phone = {
+      ...worktreeDevice,
+      device_id: 'mobile-local:phone',
+      device_type: 'local' as const,
+      runtime_features: { schemaVersion: 1, embeddedRuntime: { version: 1 } } as const,
+    }
+    const onSend = vi.fn()
+    const props = {
+      ...composerProps({}),
+      onSend,
+      api: {
+        getSubagentTranscript: vi.fn(),
+        getWorktreeCapabilities: vi.fn(),
+        preflightWorkspace: vi.fn(),
+        listWorkspaceGitBranches: vi.fn(),
+      },
+      currentAddress: null,
+      currentTitle: '',
+      isNew: true,
+      loading: false,
+      beforeCursor: null,
+      historyLoaded: false,
+      loadingMoreMessagesBefore: false,
+      messages: [],
+      model: { name: 'device-model', type: 'runtime', provider: 'local', config: {} },
+      modelOptions: {},
+      permissionMode: 'workspace-write',
+      selectedProjectId: null,
+      selectedProjectName: null,
+      selectedWorkspace: null,
+      workspaces: [],
+      sending: false,
+      onBack: vi.fn(),
+      onComposerFocusHandled: vi.fn(),
+      onLoadMoreMessagesBefore: vi.fn(),
+      onNewConversation: vi.fn(),
+      onOpenAdvancedModel: vi.fn(),
+      onSelectDevice: vi.fn(),
+      onSelectWorkspace: vi.fn(),
+      onSelectPermissionMode: vi.fn(),
+      conversationActions: {
+        onSettings: vi.fn(),
+        threadId: null,
+        canPin: false,
+        pinned: false,
+        onPin: vi.fn(),
+        onRename: vi.fn(),
+        onArchive: vi.fn(),
+      },
+    } satisfies Omit<
+      React.ComponentProps<typeof ConversationScreen>,
+      'devices' | 'backendSession' | 'entryRevision' | 'selectedDeviceId'
+    >
+    const screen = (connected: boolean, account = 'account-a', entry = 1) => (
+      <ConversationScreen
+        {...props}
+        devices={connected ? [worktreeDevice, phone] : [phone]}
+        selectedDeviceId={connected ? worktreeDevice.device_id : phone.device_id}
+        backendSession={account}
+        entryRevision={entry}
+      />
+    )
+    const show = (...args: Parameters<typeof screen>) => act(() => renderer.update(screen(...args)))
+    const input = () => element('new-chat-input').props
+    await act(() => {
+      renderer = create(screen(true))
+    })
+    await act(() => input().onChangeText('For the computer'))
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await show(false)
+      expect(input().value).toBe('')
+      expect(element('new-chat-send')).toBeUndefined()
+      await show(true)
+      expect(input().value).toBe('For the computer')
+    }
+
+    const provisional = (sending: boolean, entry = 1) =>
+      React.cloneElement(screen(true, 'account-a', entry), {
+        currentAddress: { deviceId: worktreeDevice.device_id, taskId: 'created' },
+        sending,
+        isNew: false,
+      })
+    let accept!: (accepted: boolean) => void
+    const beginSend = async () => {
+      onSend.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            accept = resolve
+          })
+      )
+      let pending!: Promise<void>
+      await act(() => {
+        pending = element('new-chat-send').props.onPress()
+      })
+      return async (accepted: boolean) => {
+        await act(async () => {
+          accept(accepted)
+          await pending
+        })
+      }
+    }
+    const rejectCreation = await beginSend()
+    expect(onSend).toHaveBeenCalledExactlyOnceWith('For the computer', expect.anything())
+    await act(() => renderer.update(provisional(true)))
+    expect(element('chat-input').props.value).toBe('For the computer')
+    await rejectCreation(false)
+    await show(true)
+    expect(input().value).toBe('For the computer')
+
+    const finishCreation = await beginSend()
+    await show(false)
+    await act(() => input().onChangeText('For the phone'))
+    await finishCreation(true)
+    expect(input().value).toBe('For the phone')
+    await show(true)
+    expect(input().value).toBe('')
+
+    await act(() => input().onChangeText('Private'))
+    await show(false)
+    await show(false, 'account-b')
+    expect(input().value).toBe('For the phone')
+    await show(true, 'account-b')
+    expect(input().value).toBe('')
+    await show(true)
+    expect(input().value).toBe('')
+    await act(() => input().onChangeText('Old draft'))
+    await show(false)
+    await show(true, 'account-a', 2)
+    expect(input().value).toBe('')
+
+    await act(() => input().onChangeText('Retired'))
+    await act(() => element('new-chat-device').props.onPress())
+    const choices = renderer.root.findByType('Choices' as never).props.choices
+    await act(() =>
+      choices.find((choice: { id: string }) => choice.id === phone.device_id).onPress()
+    )
+    await show(false, 'account-a', 2)
+    await show(true, 'account-a', 2)
+    expect(input().value).toBe('')
+
+    await show(true, 'account-a', 3)
+    await act(() => input().onChangeText('Create'))
+    const finish = await beginSend()
+    await act(() => renderer.update(provisional(true, 3)))
+    expect(element('chat-input').props.value).toBe('Create')
+    await finish(true)
+    await act(() => renderer.update(provisional(false, 3)))
+    expect(element('chat-input').props.value).toBe('')
+    await act(() => element('chat-input').props.onChangeText('Follow up'))
+    await act(() => renderer.update(provisional(false, 4)))
+    expect(element('chat-input').props.value).toBe('Follow up')
   })
 
   it.each([true, false])('clears the draft only after an accepted send (%s)', async accepted => {

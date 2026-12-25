@@ -29,7 +29,7 @@ const mocks = vi.hoisted(() => ({
   listWork: vi.fn(),
   unsubscribe: vi.fn(),
   send: vi.fn(),
-  loadPermission: vi.fn(),
+  preferences: new Map<string, string>(),
 }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'local-device-test-message' }))
 vi.mock('@/services/phoneLocalProfile', () => ({
@@ -38,13 +38,12 @@ vi.mock('@/services/phoneLocalProfile', () => ({
 vi.mock('react-native', () => ({
   AppState: { currentState: 'active', addEventListener: () => ({ remove: vi.fn() }) },
 }))
-vi.mock('@/services/runtimePermissionPreference', () => ({
-  DEFAULT_RUNTIME_PERMISSION_MODE: 'full-access',
-  DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE: 'ai',
-  loadRuntimePermissionMode: mocks.loadPermission,
-  saveRuntimePermissionMode: async () => undefined,
-  loadRuntimeCommandApprovalMode: async () => 'ai',
-  saveRuntimeCommandApprovalMode: async () => undefined,
+vi.mock('expo-secure-store', () => ({
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'device',
+  getItemAsync: async (key: string) => mocks.preferences.get(key) ?? null,
+  setItemAsync: async (key: string, value: string) => {
+    mocks.preferences.set(key, value)
+  },
 }))
 vi.mock('@/services/runtimeCache', () => ({
   MobileRuntimeCache: class {
@@ -228,7 +227,7 @@ describe('native phone device inventory publication', () => {
   }
 
   beforeEach(async () => {
-    mocks.loadPermission.mockReset().mockResolvedValue('full-access')
+    mocks.preferences.clear()
     mocks.cloudConnection = { connected: true, error: null }
     mocks.cloudListeners.clear()
     fixture = nativeFixture()
@@ -696,7 +695,7 @@ describe('native phone device inventory publication', () => {
 
   it('retains an explicit phone choice across login, account switch and logout', async () => {
     // Upgraded devices can still have a restrictive legacy preference.
-    mocks.loadPermission.mockResolvedValue('read-only')
+    mocks.preferences.set('wegent.mobile.runtime-permission-mode.v1', 'read-only')
     fixture.publish('running')
     await mount(null)
     await act(() => state.selectDevice(phoneId))
@@ -990,6 +989,7 @@ describe('native phone device inventory publication', () => {
       await state.openConversation(state.conversations[0]!)
     })
     const address = state.currentAddress
+    await act(() => state.selectPermissionMode('full-access', 'manual'))
     await publish('starting')
     await publish('running')
     expect(state.currentAddress).toEqual(address)
@@ -1002,6 +1002,12 @@ describe('native phone device inventory publication', () => {
       expect(await state.send('Continue on the original executor')).toBe(true)
     })
     expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({ address }))
+    const sent = mocks.send.mock.calls[0]![0]
+    expect(sent.modelOptions).toMatchObject({
+      permissionMode: 'full-access',
+      commandApproval: 'manual',
+    })
+    expect(sent.modelSelection.options).toEqual(sent.modelOptions)
     expect(
       fixture.native.requestAsync.mock.calls.some(
         ([input]) => input.method === 'runtime.tasks.send'

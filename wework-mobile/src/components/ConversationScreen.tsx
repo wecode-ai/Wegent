@@ -63,6 +63,7 @@ import { ErrorNotice } from './errors/ErrorNotice'
 import { useProjectWorkPreference } from '@/hooks/useProjectWorkPreference'
 import { useWorkspaceWorktree } from '@/hooks/useWorkspaceWorktree'
 import { worktreeWorkspaceDeviceId } from '../../../packages/chat-core/src/worktree-availability'
+import { useConversationDrafts } from '@/hooks/useComposerText'
 import pcMessages from '../../../wework/src/i18n/locales/zh-CN/common.json'
 import { ConversationEdgeMask } from './ConversationEdgeMask'
 import { ConversationChangesPill } from './ConversationChangesPill'
@@ -127,7 +128,10 @@ interface ConversationScreenProps {
   onOpenAdvancedModel: () => void
   onSelectDevice: (deviceId: string) => void
   onSelectModel: (model: UnifiedModel, options?: ModelOptions) => void
-  onSelectPermissionMode: (mode: RuntimePermissionMode) => void
+  onSelectPermissionMode: (
+    mode: RuntimePermissionMode,
+    commandApproval?: RuntimeCommandApprovalMode
+  ) => void
   onSelectCommandApproval?: (mode: RuntimeCommandApprovalMode) => void
   onSelectWorkspace: (workspace: RuntimeDeviceWorkspace | null) => void
   followUp?: import('@/hooks/mobileRuntimeTypes').MobileRuntimeState['followUp']
@@ -237,6 +241,11 @@ export function ConversationScreen(props: ConversationScreenProps) {
   const conversationKey = props.currentAddress
     ? `${props.currentAddress.deviceId}:${props.currentAddress.taskId}`
     : `new:${props.selectedWorkspace?.deviceId ?? props.selectedDeviceId ?? ''}:${props.selectedWorkspace?.workspacePath ?? ''}`
+  const { phoneDrafts, remoteDrafts, changeDeviceChoice } = useConversationDrafts(
+    props.entryRevision,
+    conversationKey,
+    props.backendSession
+  )
   const latestPermissionContextRef = useRef({
     conversationKey,
     deviceId: permissionDeviceId,
@@ -260,6 +269,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
           label: device.name,
           selected: device.device_id === configurationDevice?.device_id,
           onPress: () => {
+            if (device.device_id !== configurationDevice?.device_id) changeDeviceChoice()
             props.onSelectDevice(device.device_id)
             props.onSelectWorkspace(null)
           },
@@ -629,6 +639,14 @@ export function ConversationScreen(props: ConversationScreenProps) {
           ) : null}
           <ChatComposer
             key={isPhoneLocalPermission ? permissionDeviceId : props.backendSession}
+            textDraft={
+              permissionDeviceId
+                ? {
+                    store: isPhoneLocalPermission ? phoneDrafts : remoteDrafts,
+                    scope: permissionDeviceId,
+                  }
+                : undefined
+            }
             replyPrediction={props.replyPrediction}
             active={
               isFocused && !quickModelVisible && selector === null && !pendingPermissionConfirm
@@ -851,11 +869,10 @@ export function ConversationScreen(props: ConversationScreenProps) {
             if (showConfirmCommandApproval) {
               props.onSelectCommandApproval?.(pendingPermissionConfirm.approval)
             }
+          } else if (showConfirmCommandApproval) {
+            props.onSelectPermissionMode('full-access', pendingPermissionConfirm.approval)
           } else {
             props.onSelectPermissionMode('full-access')
-            if (showConfirmCommandApproval) {
-              props.onSelectCommandApproval?.(pendingPermissionConfirm.approval)
-            }
           }
         }}
         onDismiss={() => setPendingPermissionConfirm(null)}

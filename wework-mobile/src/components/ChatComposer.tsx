@@ -22,6 +22,7 @@ import { chatComposerPresentation } from '@/domain/chatComposerPresentation'
 import { predictionEdit } from '@/domain/replyPrediction'
 import { useReplyPrediction } from '@/hooks/useReplyPrediction'
 import type { ReplyPredictionTarget } from '@/services/replyPredictions'
+import { useComposerText, type ComposerTextDraft } from '@/hooks/useComposerText'
 import { useComposerVoiceInput } from '@/hooks/useComposerVoiceInput'
 import { mobileTokens } from '@/mobileTokens'
 import type {
@@ -64,6 +65,7 @@ interface ChatComposerProps {
   planModeActive: boolean
   conversationKey?: string
   draftEntry?: number
+  textDraft?: ComposerTextDraft
   attachmentScopeKey?: string
   followUp?: import('@/hooks/mobileRuntimeTypes').MobileRuntimeState['followUp']
   running: boolean
@@ -128,6 +130,7 @@ export function ChatComposer({
   disabled: sending,
   conversationKey,
   draftEntry,
+  textDraft,
   attachmentScopeKey = conversationKey,
   followUp,
   emptyContextPlaceholder = '跟进',
@@ -161,7 +164,7 @@ export function ChatComposer({
   useEffect(() => {
     setModeAnchor(null)
   }, [conversationKey, running, active])
-  const [message, setMessage] = useState('')
+  const { message, setMessage, captureSubmission } = useComposerText(textDraft)
   const [focused, setFocused] = useState(false)
   const [goalDraftActive, setGoalDraftActive] = useState(false)
   const [attachments, setAttachments] = useState<ComposerAttachmentItem[]>([])
@@ -271,7 +274,8 @@ export function ChatComposer({
   ) => {
     const value = composerMessage(override ?? message, selectedApps)
     if (!value && !hasFiles) return
-    if (disabled || sendDisabled || uploading || submitting.current) return
+    if (!draft.controller || disabled || sendDisabled || uploading || submitting.current) return
+    const clearSubmittedText = captureSubmission()
     const files = attachments.map(submittedAttachment)
     if (mode && canFollowUp) {
       const request = Symbol()
@@ -309,8 +313,8 @@ export function ChatComposer({
       }))
     )
       return
+    if (draft.controller || textDraft) clearSubmittedText()
     if (!draft.controller) return
-    setMessage('')
     setAttachments([])
     setReorderingAttachmentId(null)
     setSelectedApps([])

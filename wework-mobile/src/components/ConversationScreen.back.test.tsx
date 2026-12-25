@@ -2,6 +2,7 @@ import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { useRuntimePermissionPreference } from '@/hooks/useRuntimePermissionPreference'
 import { ConversationScreen } from './ConversationScreen'
 import {
   worktreeCapability,
@@ -979,18 +980,25 @@ describe('conversation keyboard layout and model navigation', () => {
 
   it('shows command approval radio choices in full-access confirmation and in the full-access permission menu', async () => {
     environment.platform = 'ios'
-    const onSelectPermissionMode = vi.fn()
-    const onSelectCommandApproval = vi.fn()
+    let preference!: ReturnType<typeof useRuntimePermissionPreference>
+    function Harness() {
+      preference = useRuntimePermissionPreference('account/device')
+      return (
+        <ConversationScreen
+          {...baseProps}
+          permissionMode={preference.permissionMode}
+          commandApproval={preference.commandApproval}
+          onSelectPermissionMode={preference.selectPermissionMode}
+          onSelectCommandApproval={preference.selectCommandApproval}
+        />
+      )
+    }
     const baseProps = {
       ...props(),
       isNew: false,
       currentAddress: { deviceId: 'remote-pc', taskId: 'task-1' },
       selectedDeviceId: 'remote-pc',
       selectedWorkspace: null,
-      permissionMode: 'workspace-write' as const,
-      commandApproval: 'ai' as const,
-      onSelectPermissionMode,
-      onSelectCommandApproval,
       devices: [
         {
           id: 1,
@@ -1003,8 +1011,10 @@ describe('conversation keyboard layout and model navigation', () => {
       ],
     }
     await act(() => {
-      renderer = create(<ConversationScreen {...baseProps} />)
+      renderer = create(<Harness />)
     })
+    await act(() => preference.selectCommandApproval('automatic'))
+    await act(() => preference.selectPermissionMode('workspace-write'))
 
     const confirmModal = () => renderer.root.findAllByType('Modal' as never).at(-1)!
     const choiceModal = () => renderer.root.findAllByType('Modal' as never).at(-2)!
@@ -1025,20 +1035,26 @@ describe('conversation keyboard layout and model navigation', () => {
     await act(() =>
       renderer.root.findByProps({ testID: 'full-access-confirm-option-manual' }).props.onPress()
     )
-    await act(() =>
-      renderer.root.findByProps({ testID: 'full-access-confirm-confirm' }).props.onPress()
+    let writes = 0
+    await store.setItemAsync.withImplementation(
+      async (key, value) => {
+        if (++writes > 1) throw new Error('second write interrupted')
+        store.values.set(key, value)
+      },
+      async () => {
+        await act(() =>
+          renderer.root.findByProps({ testID: 'full-access-confirm-confirm' }).props.onPress()
+        )
+      }
     )
-    expect(onSelectPermissionMode).toHaveBeenCalledWith('full-access')
-    expect(onSelectCommandApproval).toHaveBeenCalledWith('manual')
+    await act(() => renderer.update(<Harness key="restart" />))
+    expect(preference.permissionMode).toBe('full-access')
+    expect(preference.commandApproval).toBe('manual')
+    expect(writes).toBe(1)
+    store.setItemAsync.mockClear()
 
     // Once full-access is active, the permission sheet lists all 3 command approval options,
     // and switching to automatic requires confirmation.
-    onSelectCommandApproval.mockClear()
-    await act(() =>
-      renderer.update(
-        <ConversationScreen {...baseProps} permissionMode="full-access" commandApproval="manual" />
-      )
-    )
     await act(() => composer().props.secondaryLeadingAction.props.onPress())
     await act(() => {
       renderer.root
@@ -1047,12 +1063,14 @@ describe('conversation keyboard layout and model navigation', () => {
       renderer.root.findByProps({ testID: 'conversation-choice-close' }).props.onPress()
     })
     await act(() => choiceModal().props.onRequestClose())
-    expect(onSelectCommandApproval).not.toHaveBeenCalled()
+    expect(preference.commandApproval).toBe('manual')
+    expect(store.setItemAsync).not.toHaveBeenCalled()
     await act(() => choiceModal().props.onDismiss())
     expect(confirmModal().props.visible).toBe(true)
     await act(() =>
       renderer.root.findByProps({ testID: 'full-access-confirm-confirm' }).props.onPress()
     )
-    expect(onSelectCommandApproval).toHaveBeenCalledExactlyOnceWith('automatic')
+    expect(preference.commandApproval).toBe('automatic')
+    expect(store.setItemAsync).toHaveBeenCalledOnce()
   })
 })

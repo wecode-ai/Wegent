@@ -75,7 +75,10 @@ export interface MobileRuntimeState {
   selectAllDevices: () => void
   selectWorkspace: (workspace: RuntimeDeviceWorkspace | null) => void
   selectModel: (model: UnifiedModel, options?: ModelOptions) => void
-  selectPermissionMode: (mode: RuntimePermissionMode) => void
+  selectPermissionMode: (
+    mode: RuntimePermissionMode,
+    commandApproval?: RuntimeCommandApprovalMode
+  ) => void
   selectCommandApproval?: (mode: RuntimeCommandApprovalMode) => void
   followUp?: import('./mobileFollowUp').MobileFollowUp
   send: (message: string, options?: NewConversationOptions) => Promise<boolean>
