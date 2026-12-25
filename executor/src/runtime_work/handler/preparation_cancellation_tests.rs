@@ -300,3 +300,175 @@ async fn preparation_stop_is_signalled_when_owner_persistence_fails() {
 async fn active_stop_is_signalled_when_owner_persistence_fails() {
     check_owner_persistence_failure(false).await;
 }
+
+#[tokio::test]
+async fn stale_native_subagent_resume_keeps_the_completed_connection_turn() {
+    check_expired_resume(false).await;
+    check_expired_resume(true).await;
+}
+
+async fn check_expired_resume(deferred: bool) {
+    use crate::runtime_work::lifecycle::{
+        begin_native_request, native_execution_state, settle_native_execution, NativeExecutionPhase,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let mut handler =
+        super::super::tests::isolated_runtime_work_handler_for_device(root.path(), "device");
+    handler.event_tx = Some(broadcast::channel(16).0);
+    let mut link =
+        RuntimeTaskLink::new_pending("task".into(), "/tmp/project".into(), "Task".into());
+    link.thread_id = Some("thread".into());
+    link.runtime_handle = json!({
+        "origin": {"type": "issue_dispatch", "initiatedBy": "stand_in",
+                   "publicConversation": true, "userId": 7, "deviceId": "device"},
+        "executionRequest": {"user_id": 7}, "lastTurnId": "parent"
+    });
+    handler.upsert_local_task(link);
+    let command = format!("{}thread:parent", stand_in_subagents::COMMAND_PREFIX);
+    let mut request = ExecutionRequest::default();
+    request.extra.extend([
+        ("user_id".into(), json!(7)),
+        ("runtime_command_id".into(), json!(command)),
+        ("runtime_command_input".into(), json!(["child result"])),
+        (stand_in_subagents::RESUME_MARKER.into(), json!(true)),
+    ]);
+    if deferred {
+        request.extra.insert(
+            super::super::project_preparation::DEFERRED_ENVIRONMENT.into(),
+            json!({}),
+        );
+    }
+    assert!(handler.stand_in_owner_request_matches(&request, "task"));
+    let wake = SpawnTurnRequest::new("task".into(), "codex".into(), request);
+    handler
+        .persist_turn_queue(VecDeque::from([wake.clone()]), None, &[])
+        .await
+        .unwrap();
+
+    // The earlier connection event completes before the child result gets its slot.
+    let completed = handler.store.update_task("task", |link| {
+        begin_native_request(link);
+        let state = link.execution_state.as_mut().unwrap();
+        state.latest_turn_id = Some("connection".into());
+        state.turn_id = Some("connection".into());
+        link.runtime_handle["executionRequest"]["runtime_command_id"] = json!("connection");
+        link.runtime_handle["messages"] = json!([{"role":"assistant","turnId":"connection","content":"merged","status":"done"}]);
+        settle_native_execution(link, "succeeded");
+    }).unwrap();
+    let reserved = handler.turn_scheduler.lock().unwrap().enqueue_forced(wake);
+    handler
+        .persist_turn_queue(VecDeque::new(), None, std::slice::from_ref(&reserved))
+        .await
+        .unwrap();
+    handler.reserve_turn_preparation(&reserved);
+    assert_eq!(
+        handler.issue_grant_preparation_cancelled(&reserved),
+        Some(false)
+    );
+    let mut events = handler.event_tx.as_ref().unwrap().subscribe();
+    if deferred {
+        assert!(!handler
+            .prepare_and_start_reserved_turn(reserved)
+            .await
+            .unwrap());
+        assert!(!handler.preparing_turns.lock().unwrap().contains_key("task"));
+    } else {
+        assert!(handler
+            .prepare_authorized_launch(reserved, None, None, None)
+            .is_none());
+    }
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            events.recv().await.unwrap();
+            if handler.get_runtime_capacity().await.unwrap()["active"] == 0 {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("cancelled resume must invalidate the session after releasing capacity");
+    let state = turns::read_runtime_turn_state(&handler.turn_queue_path).unwrap();
+    let receipt = &state.commands[&command_journal::key("task", &command)];
+    assert_eq!(receipt.state, command_journal::CommandState::Cancelled);
+    assert!(receipt.native.is_none());
+    let current = handler.local_task_link("task").unwrap();
+    // Codex keeps the transcript in the native thread, outside the runtime index.
+    assert_eq!(current.runtime_handle["messages"][0]["content"], "merged");
+    assert_eq!(
+        native_execution_state(&current).unwrap().phase,
+        NativeExecutionPhase::Idle
+    );
+    let reopened = RuntimeWorkStore::new(root.path().join("runtime-work/index.json"));
+    for task in [current, reopened.get_task("task").unwrap()] {
+        assert!(!task.running);
+        assert_eq!(task.status, "done");
+        assert_eq!(task.thread_status, "idle");
+        assert_eq!(task.completed_at, completed.completed_at);
+
+        assert_eq!(task.runtime_handle["lastTurnId"], "connection");
+        assert_eq!(task.thread_id.as_deref(), Some("thread"));
+        assert_eq!(
+            task.runtime_handle["executionRequest"]["runtime_command_id"],
+            "connection"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cancelled_resume_only_settles_its_own_unbound_admission() {
+    use crate::runtime_work::lifecycle::{begin_native_request, queue_native_execution};
+
+    for replacement in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let handler =
+            super::super::tests::isolated_runtime_work_handler_for_device(root.path(), "device");
+        let mut link =
+            RuntimeTaskLink::new_pending("task".into(), "/tmp/project".into(), "Task".into());
+        queue_native_execution(&mut link, 0, false);
+        handler.upsert_local_task(link);
+        let mut request = ExecutionRequest::default();
+        request
+            .extra
+            .insert(stand_in_subagents::RESUME_MARKER.into(), json!(true));
+        let mut turn =
+            handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .enqueue_forced(SpawnTurnRequest::new(
+                    "task".into(),
+                    "codex".into(),
+                    request,
+                ));
+        let old = turn.clone();
+        if replacement {
+            let mut scheduler = handler.turn_scheduler.lock().unwrap();
+            scheduler.release_session("task");
+            turn = scheduler.enqueue_forced(turn);
+        }
+        handler.store.update_task("task", begin_native_request);
+        assert!(handler.local_task_link("task").unwrap().running);
+        handler
+            .finish_prepared_command(&old, command_journal::CommandState::Cancelled)
+            .await;
+        let current = handler.local_task_link("task").unwrap();
+        assert_eq!(current.running, replacement);
+        assert_eq!(
+            current.thread_status,
+            if replacement { "active" } else { "idle" }
+        );
+        assert_eq!(
+            handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .reservation_owner("task"),
+            if replacement {
+                turn.reservation_owner()
+            } else {
+                None
+            }
+        );
+    }
+}

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { createRequire } from 'node:module'
 import { statSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { writeFile } from 'node:fs/promises'
 import { join, resolve as resolvePath } from 'node:path'
 import { gunzipSync } from 'node:zlib'
@@ -49,8 +49,16 @@ const PNG_1X1 = Buffer.from(
   'base64'
 )
 
+// Both desktop installations run on the test host. Select a real registered
+// icon whose base64 response fits below the 512 KiB RPC compression threshold.
+function transportableLogo(root, logo) {
+  if (!root || !logo || /^(?:https?:|data:)/.test(logo)) return null
+  const path = resolvePath(root, logo)
+  const file = statSync(path, { throwIfNoEntry: false })
+  return file?.isFile() && file.size > 0 && file.size <= 256 * 1024 ? path : null
+}
+
 function registeredPluginLogoPath(catalog) {
-  const candidates = []
   for (const marketplace of catalog?.marketplaces ?? []) {
     for (const plugin of marketplace?.plugins ?? []) {
       const root = typeof plugin?.source?.path === 'string' ? plugin.source.path.trim() : ''
@@ -60,34 +68,17 @@ function registeredPluginLogoPath(catalog) {
           : typeof plugin?.interface?.composerIcon === 'string'
             ? plugin.interface.composerIcon.trim()
             : ''
-      if (root && logo && !/^(?:https?:|data:)/.test(logo)) {
-        candidates.push(resolvePath(root, logo))
-      }
+      const path = transportableLogo(root, logo)
+      if (path) return path
     }
   }
   for (const plugin of catalog?.store?.plugins ?? []) {
     const root = typeof plugin?.pluginPath === 'string' ? plugin.pluginPath.trim() : ''
     const logo = typeof plugin?.logo === 'string' ? plugin.logo.trim() : ''
-    if (root && logo && !/^(?:https?:|data:)/.test(logo)) {
-      candidates.push(resolvePath(root, logo))
-    }
+    const path = transportableLogo(root, logo)
+    if (path) return path
   }
-  if (candidates.length === 0) return null
-  // Filesystem order varies across runners, and some bundled icons intentionally
-  // exceed the remote Socket.IO payload cap (degraded on the client). Pick the
-  // smallest readable registered icon deterministically for the remote RPC check.
-  const sized = candidates
-    .map(path => {
-      try {
-        const { size } = statSync(path)
-        return size > 0 ? { path, size } : null
-      } catch {
-        return null
-      }
-    })
-    .filter(Boolean)
-    .sort((left, right) => left.size - right.size || left.path.localeCompare(right.path))
-  return sized[0]?.path ?? candidates.sort()[0]
+  return null
 }
 
 function deferred() {
@@ -287,7 +278,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
           return decode(response.result)
         },
         catalog => Boolean(registeredPluginLogoPath(catalog)),
-        'The authorized desktop did not expose a registered plugin icon in its composer catalog',
+        'The authorized desktop did not expose a registered plugin icon within the RPC size budget in its composer catalog',
         workbenchReadyTimeoutMs
       )
       assert.equal(decodedComposerCatalog.taskId, address.taskId)
@@ -303,7 +294,9 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       assert.equal(registeredPluginImage.ok, true, JSON.stringify(registeredPluginImage.error))
       const decodedPluginImage = decode(registeredPluginImage.result)
       assert.match(decodedPluginImage.mimeType, /^image\//)
-      assert.ok(Buffer.from(decodedPluginImage.bytesBase64, 'base64').length > 0)
+      const imageBytes = Buffer.from(decodedPluginImage.bytesBase64, 'base64')
+      assert.ok(imageBytes.length > 0)
+      assert.equal(imageBytes.length, statSync(registeredPluginImagePath).size)
       assert.equal(
         (await readComposerPluginImage(registeredPluginImagePath, peer.execution_target_id)).error
           ?.code,

@@ -15,6 +15,31 @@ const WORKTREE_PREPARATION_STOP_WAIT_ATTEMPTS: usize = 600;
 const WORKTREE_PREPARATION_STOP_WAIT_MS: u64 = 50;
 const ISSUE_ACCOUNT_GRANT_TIMEOUT: Duration = Duration::from_secs(120);
 
+fn project_admitted_turn(link: &mut RuntimeTaskLink, turn: &SpawnTurnRequest) {
+    // A queued child result may have lost its parent while an earlier event ran.
+    // Keep the completed turn and its request intact until launch rejects the result.
+    if stand_in_proposal_continuations::stale_native_resume(link, &turn.request) {
+        return;
+    }
+    if let Some(next) = turn
+        .request
+        .extra
+        .get("standInDelegation")
+        .filter(|delegation| delegation["roleDelegation"].is_object())
+        .and_then(|delegation| delegation["attempt"].as_u64())
+    {
+        if next > super::stand_in_role_delegation::role_attempt(link) {
+            if let Some(handle) = link.runtime_handle.as_object_mut() {
+                handle.remove("standInResult");
+                handle.remove("standInResultReceipt");
+            }
+        }
+    }
+    // Admission owns capacity before preparation or the native RPC starts.
+    crate::runtime_work::lifecycle::begin_native_request(link);
+    store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
+}
+
 fn needs_restored_issue_credentials(request: &ExecutionRequest) -> bool {
     let credentials = [
         request.auth_token.as_deref(),
@@ -845,25 +870,10 @@ impl RuntimeWorkRpcHandler {
             .iter()
             .filter(|turn| turn.platform_command.is_none())
         {
-            self.store.update_task(&turn.local_task_id, |link| {
-                if let Some(next) = turn
-                    .request
-                    .extra
-                    .get("standInDelegation")
-                    .filter(|delegation| delegation["roleDelegation"].is_object())
-                    .and_then(|delegation| delegation["attempt"].as_u64())
-                {
-                    if next > super::stand_in_role_delegation::role_attempt(link) {
-                        if let Some(handle) = link.runtime_handle.as_object_mut() {
-                            handle.remove("standInResult");
-                            handle.remove("standInResultReceipt");
-                        }
-                    }
-                }
-                // Admission owns capacity before preparation or the native RPC starts.
-                crate::runtime_work::lifecycle::begin_native_request(link);
-                store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
-            });
+            self.store
+                .update_task_without_snapshot(&turn.local_task_id, |link| {
+                    project_admitted_turn(link, turn);
+                });
         }
         if let Some((previous, current)) = admissions {
             self.sync_native_queue_admissions(previous, current);
@@ -1920,8 +1930,11 @@ impl RuntimeWorkRpcHandler {
         if !setup && issue_grant_owner.is_none() {
             return;
         }
-        if setup || issue_grant_owner.is_some() {
-            self.store.update_task(&turn.local_task_id, |link| {
+        self.store
+            .update_task_without_snapshot(&turn.local_task_id, |link| {
+                if stand_in_proposal_continuations::stale_native_resume(link, &turn.request) {
+                    return;
+                }
                 if quota {
                     // Checking quota does not start the deferred native turn.
                     crate::runtime_work::lifecycle::queue_native_execution(link, 0, false);
@@ -1932,7 +1945,6 @@ impl RuntimeWorkRpcHandler {
                 }
                 link.updated_at = now_ms();
             });
-        }
         self.preparing_turns
             .lock()
             .expect("preparing turn map lock should not be poisoned")
@@ -2135,6 +2147,15 @@ impl RuntimeWorkRpcHandler {
         mut turn: SpawnTurnRequest,
         await_launch: bool,
     ) -> Result<bool, AppIpcError> {
+        // Deferred setup persists the request before the usual launch-time check.
+        if turn.request.extra.get(stand_in_subagents::RESUME_MARKER) == Some(&Value::Bool(true))
+            && !self.stand_in_owner_request_matches(&turn.request, &turn.local_task_id)
+        {
+            self.clear_unlaunched_turn_preparation(&turn);
+            self.finish_prepared_command(&turn, command_journal::CommandState::Cancelled)
+                .await;
+            return Ok(false);
+        }
         let workspace_policy = super::providers::unsupported_workspace_setup(&turn.runtime, || {
             self.store.read_loaded_task(&turn.local_task_id, |link| {
                 super::super::stand_in_task_permissions::task_permission_state(link).1
@@ -4181,36 +4202,22 @@ impl RuntimeWorkRpcHandler {
             .filter(|turn| turn.platform_command.is_none())
         {
             let quota_wait_update = delta.remaining_quota_waits.get(&turn.local_task_id);
-            self.store.update_task(&turn.local_task_id, |link| {
-                if let Some(next) = turn
-                    .request
-                    .extra
-                    .get("standInDelegation")
-                    .filter(|delegation| delegation["roleDelegation"].is_object())
-                    .and_then(|delegation| delegation["attempt"].as_u64())
-                {
-                    if next > super::stand_in_role_delegation::role_attempt(link) {
-                        if let Some(handle) = link.runtime_handle.as_object_mut() {
-                            handle.remove("standInResult");
-                            handle.remove("standInResultReceipt");
-                        }
-                    }
-                }
-                crate::runtime_work::lifecycle::begin_native_request(link);
-                store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
-                if let Some(next_wait) = quota_wait_update {
-                    match next_wait {
-                        Some(wait) => {
-                            link.runtime_handle["quotaWait"] = wait.clone();
-                        }
-                        None => {
-                            if let Some(handle) = link.runtime_handle.as_object_mut() {
-                                handle.remove("quotaWait");
+            self.store
+                .update_task_without_snapshot(&turn.local_task_id, |link| {
+                    project_admitted_turn(link, turn);
+                    if let Some(next_wait) = quota_wait_update {
+                        match next_wait {
+                            Some(wait) => {
+                                link.runtime_handle["quotaWait"] = wait.clone();
+                            }
+                            None => {
+                                if let Some(handle) = link.runtime_handle.as_object_mut() {
+                                    handle.remove("quotaWait");
+                                }
                             }
                         }
                     }
-                }
-            });
+                });
             emit_runtime_work_changed(&self.event_tx, &self.device_id, &turn.local_task_id);
             emitted = true;
         }
