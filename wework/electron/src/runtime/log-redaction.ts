@@ -15,32 +15,114 @@ const HOME_DIR = homedir()
 
 interface HomeDirMatcher {
   isWindows: boolean
-  segments: string[]
-  searchSegments: string[]
+  firstSegment: string
+  segmentUnits: Uint16Array[]
+  anchorPattern: RegExp | null
 }
 
 const UNICODE_IDENT_CHAR = /[\p{L}\p{N}_-]/u
 
-function isIdentChar(text: string, index: number): boolean {
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function parseHex4(text: string, pos: number): number {
+  if (pos + 4 > text.length) return -1
+  let value = 0
+  for (let i = 0; i < 4; i += 1) {
+    const c = text.charCodeAt(pos + i)
+    let digit: number
+    if (c >= 48 && c <= 57) digit = c - 48
+    else if (c >= 65 && c <= 70) digit = c - 55
+    else if (c >= 97 && c <= 102) digit = c - 87
+    else return -1
+    value = (value << 4) | digit
+  }
+  return value
+}
+
+function isIdentCodePoint(codePoint: number): boolean {
+  if (
+    (codePoint >= 48 && codePoint <= 57) ||
+    (codePoint >= 65 && codePoint <= 90) ||
+    (codePoint >= 97 && codePoint <= 122) ||
+    codePoint === 95 ||
+    codePoint === 45
+  ) {
+    return true
+  }
+  if (codePoint < 128) return false
+  return UNICODE_IDENT_CHAR.test(String.fromCodePoint(codePoint))
+}
+
+function isIdentCharAt(text: string, index: number): boolean {
   const codePoint = text.codePointAt(index)
   if (codePoint === undefined) return false
-  return UNICODE_IDENT_CHAR.test(String.fromCodePoint(codePoint))
+  if (codePoint === 92 && index + 5 < text.length && text.charCodeAt(index + 1) === 117) {
+    const escapedUnit = parseHex4(text, index + 2)
+    if (escapedUnit >= 0) {
+      if (
+        escapedUnit >= 0xd800 &&
+        escapedUnit <= 0xdbff &&
+        index + 11 < text.length &&
+        text.charCodeAt(index + 6) === 92 &&
+        text.charCodeAt(index + 7) === 117
+      ) {
+        const low = parseHex4(text, index + 8)
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          return isIdentCodePoint(((escapedUnit - 0xd800) << 10) + (low - 0xdc00) + 0x10000)
+        }
+      }
+      return isIdentCodePoint(escapedUnit)
+    }
+  }
+  return isIdentCodePoint(codePoint)
 }
 
 function isHomePathRightBoundary(text: string, index: number): boolean {
   if (index >= text.length) return true
-  const ch = text[index]
-  if (ch === '.') {
-    if (index + 1 >= text.length) return true
-    const afterDot = text[index + 1]
-    if (afterDot === '.') return false
-    return !isIdentChar(text, index + 1)
+  if (text.charCodeAt(index) === 46) {
+    let dotEnd = index
+    while (dotEnd < text.length && text.charCodeAt(dotEnd) === 46) {
+      dotEnd += 1
+    }
+    if (dotEnd >= text.length) return true
+    return !isIdentCharAt(text, dotEnd)
   }
-  return !isIdentChar(text, index)
+  return !isIdentCharAt(text, index)
 }
 
-function toAsciiLowerCase(value: string): string {
-  return value.replace(/[A-Z]+/g, chunk => chunk.toLowerCase())
+function matchSegmentAt(text: string, pos: number, units: Uint16Array, isWindows: boolean): number {
+  let p = pos
+  for (let i = 0; i < units.length; i += 1) {
+    if (p >= text.length) return -1
+    const expected = units[i]
+    let c = text.charCodeAt(p)
+    if (isWindows && c >= 65 && c <= 90) c += 32
+    if (c === expected) {
+      p += 1
+      continue
+    }
+    if (expected >= 0x80 && c === 92) {
+      if (p + 5 < text.length && text.charCodeAt(p + 1) === 117) {
+        if (parseHex4(text, p + 2) === expected) {
+          p += 6
+          continue
+        }
+      } else if (
+        p + 6 < text.length &&
+        text.charCodeAt(p + 1) === 92 &&
+        text.charCodeAt(p + 2) === 117
+      ) {
+        if (parseHex4(text, p + 3) === expected) {
+          p += 7
+          continue
+        }
+      }
+    }
+    return -1
+  }
+  return p
 }
 
 function buildHomeDirMatcher(homePath: string): HomeDirMatcher | null {
@@ -49,34 +131,59 @@ function buildHomeDirMatcher(homePath: string): HomeDirMatcher | null {
   const isWindows = normalized.includes('\\') || /^[A-Za-z]:/.test(normalized)
   const segments = normalized.split(/[/\\]+/).filter(Boolean)
   if (segments.length === 0) return null
-  return {
-    isWindows,
-    segments,
-    searchSegments: isWindows ? segments.map(toAsciiLowerCase) : segments,
+  const segmentUnits = segments.map(segment => {
+    const units = new Uint16Array(segment.length)
+    for (let i = 0; i < segment.length; i += 1) {
+      let c = segment.charCodeAt(i)
+      if (isWindows && c >= 65 && c <= 90) c += 32
+      units[i] = c
+    }
+    return units
+  })
+  const firstSegment = segments[0]
+  let anchorPattern: RegExp | null = null
+  if (isWindows) {
+    // Match drive prefix followed immediately by a path separator via native RegExp
+    // without allocating a lowercased copy of the input buffer.
+    anchorPattern = new RegExp(`${escapeRegExp(firstSegment)}[\\\\/]`, 'gi')
+  } else {
+    const firstUnit = segmentUnits[0][0]
+    if (firstUnit >= 0x80) {
+      const hex = firstUnit.toString(16).padStart(4, '0')
+      anchorPattern = new RegExp(`(?:${escapeRegExp(firstSegment[0])}|\\\\{1,2}u${hex})`, 'gi')
+    }
   }
+  return { isWindows, firstSegment, segmentUnits, anchorPattern }
 }
 
 function replaceHomeDirLinear(text: string, matcher: HomeDirMatcher): string {
-  const { isWindows, searchSegments } = matcher
-  const firstSegment = searchSegments[0]
-  if (!firstSegment) return text
-  const haystack = isWindows ? toAsciiLowerCase(text) : text
-  let out = ''
+  const { isWindows, firstSegment, segmentUnits, anchorPattern } = matcher
+  if (segmentUnits.length === 0) return text
+  const parts: string[] = []
   let outCursor = 0
   let searchPos = 0
   let lastMatchEnd = -1
+  if (anchorPattern) anchorPattern.lastIndex = 0
 
   while (searchPos < text.length) {
-    const idx = haystack.indexOf(firstSegment, searchPos)
-    if (idx === -1) break
+    let idx: number
+    if (anchorPattern) {
+      anchorPattern.lastIndex = searchPos
+      const found = anchorPattern.exec(text)
+      if (!found) break
+      idx = found.index
+    } else {
+      idx = text.indexOf(firstSegment, searchPos)
+      if (idx === -1) break
+    }
 
     let matchStart = idx
     let validPrefix = true
     if (!isWindows) {
-      if (idx === 0 || text[idx - 1] !== '/') {
+      if (idx === 0 || text.charCodeAt(idx - 1) !== 47) {
         validPrefix = false
       } else {
-        matchStart = idx >= 2 && text[idx - 2] === '\\' ? idx - 2 : idx - 1
+        matchStart = idx >= 2 && text.charCodeAt(idx - 2) === 92 ? idx - 2 : idx - 1
       }
     }
 
@@ -85,47 +192,64 @@ function replaceHomeDirLinear(text: string, matcher: HomeDirMatcher): string {
       continue
     }
 
-    let pos = idx + firstSegment.length
-    let matched = true
-    for (let segIndex = 1; segIndex < searchSegments.length; segIndex += 1) {
+    let pos = matchSegmentAt(text, idx, segmentUnits[0], isWindows)
+    let matched = pos !== -1
+    let firstSeparatorEnd = idx + 1
+    for (let segIndex = 1; matched && segIndex < segmentUnits.length; segIndex += 1) {
+      const seg = segmentUnits[segIndex]
       if (isWindows) {
-        if (pos < text.length && text[pos] === '/') {
+        if (pos < text.length && text.charCodeAt(pos) === 47) {
           pos += 1
-        } else if (pos < text.length && text[pos] === '\\') {
-          while (pos < text.length && text[pos] === '\\') pos += 1
+          if (segIndex === 1) firstSeparatorEnd = pos
+          pos = matchSegmentAt(text, pos, seg, true)
+          if (pos === -1) matched = false
+        } else if (pos < text.length && text.charCodeAt(pos) === 92) {
+          const bsStart = pos
+          while (pos < text.length && text.charCodeAt(pos) === 92) pos += 1
+          const bsCount = pos - bsStart
+          if (segIndex === 1) firstSeparatorEnd = pos
+          let nextPos = matchSegmentAt(text, pos, seg, true)
+          if (nextPos === -1 && bsCount >= 2 && seg[0] >= 0x80) {
+            nextPos = matchSegmentAt(text, pos - 1, seg, true)
+          }
+          if (nextPos === -1 && bsCount >= 3 && seg[0] >= 0x80) {
+            nextPos = matchSegmentAt(text, pos - 2, seg, true)
+          }
+          if (nextPos === -1) matched = false
+          else pos = nextPos
         } else {
           matched = false
-          break
         }
-      } else if (pos < text.length && text[pos] === '/') {
+      } else if (pos < text.length && text.charCodeAt(pos) === 47) {
         pos += 1
-      } else if (pos + 1 < text.length && text[pos] === '\\' && text[pos + 1] === '/') {
+        pos = matchSegmentAt(text, pos, seg, false)
+        if (pos === -1) matched = false
+      } else if (
+        pos + 1 < text.length &&
+        text.charCodeAt(pos) === 92 &&
+        text.charCodeAt(pos + 1) === 47
+      ) {
         pos += 2
+        pos = matchSegmentAt(text, pos, seg, false)
+        if (pos === -1) matched = false
       } else {
         matched = false
-        break
       }
-
-      const segment = searchSegments[segIndex]
-      if (!haystack.startsWith(segment, pos)) {
-        matched = false
-        break
-      }
-      pos += segment.length
     }
 
     if (matched && isHomePathRightBoundary(text, pos)) {
-      out += `${text.slice(outCursor, matchStart)}~`
+      parts.push(text.slice(outCursor, matchStart), '~')
       outCursor = pos
       lastMatchEnd = pos
       searchPos = pos
     } else {
-      searchPos = idx + 1
+      searchPos = isWindows ? Math.max(idx + 1, firstSeparatorEnd) : idx + 1
     }
   }
 
   if (outCursor === 0) return text
-  return `${out}${text.slice(outCursor)}`
+  parts.push(text.slice(outCursor))
+  return parts.join('')
 }
 
 const HOME_DIR_MATCHER = buildHomeDirMatcher(HOME_DIR)

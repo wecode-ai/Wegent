@@ -382,38 +382,78 @@ describe('FeedbackBundleManager', () => {
       )
     ).toBe('~: denied (~), next ~\\repo')
 
-    // Sentence-ending periods redact cleanly while sibling/Unicode names and prose stay intact.
+    // Sentence-ending periods and ellipses redact cleanly while sibling/Unicode names and prose stay intact.
     expect(
       redactFeedbackText(
-        'failed at /home/alice. failed at /home/alice. next {"msg":"at /home/alice."} (/home/alice.) /home/alice/home/alice',
+        'failed at /home/alice. failed at /home/alice... next {"msg":"at /home/alice."} (/home/alice.) /home/alice/home/alice',
         '/home/alice'
       )
-    ).toBe('failed at ~. failed at ~. next {"msg":"at ~."} (~.) ~/home/alice')
+    ).toBe('failed at ~. failed at ~... next {"msg":"at ~."} (~.) ~/home/alice')
     expect(
       redactFeedbackText(
-        '{"msg":"open /home/alice failed"} workspace /home/alice opened successfully /home/alice.local /home/alice2 /home/alice_other/repo /home/alice用户',
+        '{"msg":"open /home/alice failed"} workspace /home/alice opened successfully /home/alice.local /home/alice..cache /home/alice2 /home/alice_other/repo /home/alice用户 /home/alice\\u7528\\u6237',
         '/home/alice'
       )
     ).toBe(
-      '{"msg":"open ~ failed"} workspace ~ opened successfully /home/alice.local /home/alice2 /home/alice_other/repo /home/alice用户'
+      '{"msg":"open ~ failed"} workspace ~ opened successfully /home/alice.local /home/alice..cache /home/alice2 /home/alice_other/repo /home/alice用户 /home/alice\\u7528\\u6237'
     )
     expect(
       redactFeedbackText(
-        'failed in C:\\Users\\alice. open C:\\Users\\alice failed to load C:\\Users\\alice.local C:\\Users\\alice_other\\repo',
+        'failed in C:\\Users\\alice. failed in C:\\Users\\alice... open C:\\Users\\alice failed to load C:\\Users\\alice.local C:\\Users\\alice..cache C:\\Users\\alice_other\\repo',
         'C:\\Users\\alice'
       )
-    ).toBe('failed in ~. open ~ failed to load C:\\Users\\alice.local C:\\Users\\alice_other\\repo')
+    ).toBe(
+      'failed in ~. failed in ~... open ~ failed to load C:\\Users\\alice.local C:\\Users\\alice..cache C:\\Users\\alice_other\\repo'
+    )
 
-    // Linear-time behavior on pathological inputs: 5 MiB spaces and long backslash near-misses.
+    // Non-ASCII usernames in raw UTF-8 and JSON \uXXXX escapes (BMP + surrogate pairs).
+    expect(
+      redactFeedbackText(
+        '{"raw":"/home/张三/repo","lower":"/home/\\u5f20\\u4e09/repo","upper":"/home/\\u5F20\\u4E09/repo"}',
+        '/home/张三'
+      )
+    ).toBe('{"raw":"~/repo","lower":"~/repo","upper":"~/repo"}')
+    expect(
+      redactFeedbackText(
+        '{"raw":"C:\\\\Users\\\\张三\\\\repo","escaped":"C:\\\\Users\\\\\\u5f20\\u4e09\\\\repo","upper":"C:\\\\Users\\\\\\u5F20\\u4E09\\\\repo","double":"C:\\\\\\\\Users\\\\\\\\\\\\u5f20\\\\u4e09\\\\\\\\repo"}',
+        'C:\\Users\\张三'
+      )
+    ).toBe('{"raw":"~\\\\repo","escaped":"~\\\\repo","upper":"~\\\\repo","double":"~\\\\\\\\repo"}')
+    expect(
+      redactFeedbackText(
+        '{"raw":"/home/𠀀/repo","surrogate":"/home/\\ud840\\udc00/repo"}',
+        '/home/𠀀'
+      )
+    ).toBe('{"raw":"~/repo","surrogate":"~/repo"}')
+    expect(
+      redactFeedbackText('{"escaped":"/\\u7528\\u6237/\\u5f20\\u4e09/repo"}', '/用户/张三')
+    ).toBe('{"escaped":"~/repo"}')
+
+    // Linear-time behavior on pathological Unix & 5 MiB Windows inputs.
     const pathological = `/Users/${'a '.repeat(2_500_000)}`
     const backslashNearMiss = `${'\\'.repeat(65_536)}homeX`
+    const winMixedJson = '{"key":"AbCdEfGhIjKlMnOpQrStUvWxYz","val":12345}\n'.repeat(110_000)
+    const winRepeatC = 'C:'.repeat(2_600_000)
+    const winAltAa = 'Aa'.repeat(2_600_000)
+    const winRepeatHome = 'C:\\Users\\Alice Smith\\repo\n'.repeat(200_000)
+    const winBackslashNearMiss = `C:${'\\'.repeat(65_536)}UsersX`
     const started = performance.now()
     const perfResult = redactFeedbackText(pathological, '/Users/Alice Smith')
     const nearMissResult = redactFeedbackText(backslashNearMiss, '/home/ubuntu')
+    const winMixedOut = redactFeedbackText(winMixedJson, 'C:\\Users\\Alice Smith')
+    const winRepeatCOut = redactFeedbackText(winRepeatC, 'C:\\Users\\Alice Smith')
+    const winAltAaOut = redactFeedbackText(winAltAa, 'C:\\Users\\Alice Smith')
+    const winRepeatHomeOut = redactFeedbackText(winRepeatHome, 'C:\\Users\\Alice Smith')
+    const winNearMissOut = redactFeedbackText(winBackslashNearMiss, 'C:\\Users\\Alice Smith')
     const elapsedMs = performance.now() - started
     expect(perfResult.length).toBe(pathological.length)
     expect(nearMissResult.length).toBe(backslashNearMiss.length)
-    expect(elapsedMs).toBeLessThan(200)
+    expect(winMixedOut.length).toBe(winMixedJson.length)
+    expect(winRepeatCOut.length).toBe(winRepeatC.length)
+    expect(winAltAaOut.length).toBe(winAltAa.length)
+    expect(winRepeatHomeOut.startsWith('~\\repo\n')).toBe(true)
+    expect(winNearMissOut.length).toBe(winBackslashNearMiss.length)
+    expect(elapsedMs).toBeLessThan(400)
   })
 
   it('discards incomplete leading credential lines when tail truncation splits a line', async () => {

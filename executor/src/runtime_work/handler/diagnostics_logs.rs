@@ -43,31 +43,135 @@ struct RedactionPatterns {
 
 struct HomeDirMatcher {
     is_windows: bool,
-    search_segments: Vec<String>,
+    first_segment: String,
+    segment_units: Vec<Vec<u16>>,
+    anchor_regex: Option<Regex>,
+}
+
+fn parse_hex4(bytes: &[u8], pos: usize) -> Option<u16> {
+    if pos + 4 > bytes.len() {
+        return None;
+    }
+    let mut value = 0u16;
+    for &b in &bytes[pos..pos + 4] {
+        let digit = match b {
+            b'0'..=b'9' => (b - b'0') as u16,
+            b'A'..=b'F' => (b - b'A' + 10) as u16,
+            b'a'..=b'f' => (b - b'a' + 10) as u16,
+            _ => return None,
+        };
+        value = (value << 4) | digit;
+    }
+    Some(value)
 }
 
 fn is_ident_char(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_' || ch == '-'
 }
 
-fn is_home_path_right_boundary(text: &str, byte_index: usize) -> bool {
-    let Some(rest) = text.get(byte_index..) else {
-        return true;
-    };
-    let mut chars = rest.chars();
-    let Some(ch) = chars.next() else {
-        return true;
-    };
-    if ch == '.' {
-        let Some(after_dot) = chars.next() else {
-            return true;
-        };
-        if after_dot == '.' {
-            return false;
-        }
-        return !is_ident_char(after_dot);
+fn is_ident_at(text: &str, byte_index: usize) -> bool {
+    let bytes = text.as_bytes();
+    if byte_index >= bytes.len() {
+        return false;
     }
-    !is_ident_char(ch)
+    if bytes[byte_index] == b'\\' && byte_index + 5 < bytes.len() && bytes[byte_index + 1] == b'u' {
+        if let Some(unit) = parse_hex4(bytes, byte_index + 2) {
+            if (0xd800..=0xdbff).contains(&unit)
+                && byte_index + 11 < bytes.len()
+                && bytes[byte_index + 6] == b'\\'
+                && bytes[byte_index + 7] == b'u'
+            {
+                if let Some(low) = parse_hex4(bytes, byte_index + 8) {
+                    if (0xdc00..=0xdfff).contains(&low) {
+                        let cp =
+                            (((unit - 0xd800) as u32) << 10) + ((low - 0xdc00) as u32) + 0x10000;
+                        if let Some(ch) = char::from_u32(cp) {
+                            return is_ident_char(ch);
+                        }
+                    }
+                }
+            }
+            if let Some(ch) = char::from_u32(unit as u32) {
+                return is_ident_char(ch);
+            }
+        }
+    }
+    text.get(byte_index..)
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(is_ident_char)
+}
+
+fn is_home_path_right_boundary(text: &str, byte_index: usize) -> bool {
+    let bytes = text.as_bytes();
+    if byte_index >= bytes.len() {
+        return true;
+    }
+    if bytes[byte_index] == b'.' {
+        let mut dot_end = byte_index;
+        while dot_end < bytes.len() && bytes[dot_end] == b'.' {
+            dot_end += 1;
+        }
+        if dot_end >= bytes.len() {
+            return true;
+        }
+        return !is_ident_at(text, dot_end);
+    }
+    !is_ident_at(text, byte_index)
+}
+
+fn match_segment_at(text: &str, pos: usize, units: &[u16], is_windows: bool) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut p = pos;
+    let mut i = 0usize;
+    while i < units.len() {
+        if p >= bytes.len() {
+            return None;
+        }
+        let expected = units[i];
+        if expected < 0x80 {
+            let mut b = bytes[p];
+            if is_windows && b.is_ascii_uppercase() {
+                b = b.to_ascii_lowercase();
+            }
+            if b as u16 == expected {
+                p += 1;
+                i += 1;
+                continue;
+            }
+            return None;
+        }
+        // Check JSON \uXXXX or \\uXXXX escape for non-ASCII UTF-16 code units.
+        if bytes[p] == b'\\' {
+            if p + 5 < bytes.len()
+                && bytes[p + 1] == b'u'
+                && parse_hex4(bytes, p + 2) == Some(expected)
+            {
+                p += 6;
+                i += 1;
+                continue;
+            }
+            if p + 6 < bytes.len()
+                && bytes[p + 1] == b'\\'
+                && bytes[p + 2] == b'u'
+                && parse_hex4(bytes, p + 3) == Some(expected)
+            {
+                p += 7;
+                i += 1;
+                continue;
+            }
+        }
+        // Check raw UTF-8 character encoded as 1 or 2 UTF-16 code units.
+        let ch = text.get(p..)?.chars().next()?;
+        let mut utf16_buf = [0u16; 2];
+        let encoded = ch.encode_utf16(&mut utf16_buf);
+        if i + encoded.len() <= units.len() && &units[i..i + encoded.len()] == encoded {
+            p += ch.len_utf8();
+            i += encoded.len();
+            continue;
+        }
+        return None;
+    }
+    Some(p)
 }
 
 fn build_home_dir_matcher(home_path: &str) -> Option<HomeDirMatcher> {
@@ -85,48 +189,72 @@ fn build_home_dir_matcher(home_path: &str) -> Option<HomeDirMatcher> {
         || (normalized.len() >= 2
             && normalized.as_bytes()[0].is_ascii_alphabetic()
             && normalized.as_bytes()[1] == b':');
-    let segments: Vec<String> = normalized
+    let raw_segments: Vec<&str> = normalized
         .split(['/', '\\'])
         .filter(|segment| !segment.is_empty())
-        .map(|segment| {
-            if is_windows {
-                segment.to_ascii_lowercase()
-            } else {
-                segment.to_owned()
-            }
-        })
         .collect();
-    if segments.is_empty() {
+    if raw_segments.is_empty() {
         return None;
     }
+    let segment_units: Vec<Vec<u16>> = raw_segments
+        .iter()
+        .map(|segment| {
+            let normalized_seg = if is_windows {
+                segment.to_ascii_lowercase()
+            } else {
+                (*segment).to_owned()
+            };
+            normalized_seg.encode_utf16().collect()
+        })
+        .collect();
+    let first_segment = raw_segments[0].to_owned();
+    let anchor_regex = if is_windows {
+        Regex::new(&format!(r"(?i){}[\\/]", regex::escape(&first_segment))).ok()
+    } else if let Some(&first_unit) = segment_units[0].first() {
+        if first_unit >= 0x80 {
+            let first_char = first_segment.chars().next()?;
+            Regex::new(&format!(
+                r"(?i)(?:{}|\\{{1,2}}u{:04x})",
+                regex::escape(&first_char.to_string()),
+                first_unit
+            ))
+            .ok()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     Some(HomeDirMatcher {
         is_windows,
-        search_segments: segments,
+        first_segment,
+        segment_units,
+        anchor_regex,
     })
 }
 
 fn replace_home_dir_linear(text: &str, matcher: &HomeDirMatcher) -> String {
-    let Some(first_segment) = matcher.search_segments.first() else {
+    if matcher.segment_units.is_empty() {
         return text.to_owned();
-    };
-    let lowercase_buf;
-    let haystack: &str = if matcher.is_windows {
-        lowercase_buf = text.to_ascii_lowercase();
-        &lowercase_buf
-    } else {
-        text
-    };
+    }
     let bytes = text.as_bytes();
     let mut out = String::new();
     let mut out_cursor = 0usize;
     let mut search_pos = 0usize;
     let mut last_match_end: Option<usize> = None;
 
-    while search_pos < haystack.len() {
-        let Some(rel_idx) = haystack[search_pos..].find(first_segment.as_str()) else {
-            break;
+    while search_pos < text.len() {
+        let idx = if let Some(anchor) = &matcher.anchor_regex {
+            let Some(found) = anchor.find_at(text, search_pos) else {
+                break;
+            };
+            found.start()
+        } else {
+            let Some(rel_idx) = text[search_pos..].find(matcher.first_segment.as_str()) else {
+                break;
+            };
+            search_pos + rel_idx
         };
-        let idx = search_pos + rel_idx;
 
         let mut match_start = idx;
         let mut valid_prefix = true;
@@ -143,52 +271,78 @@ fn replace_home_dir_linear(text: &str, matcher: &HomeDirMatcher) -> String {
         }
 
         if !valid_prefix || match_start < out_cursor || last_match_end == Some(match_start) {
-            search_pos = idx + first_segment.len().min(1);
-            while search_pos < haystack.len() && !haystack.is_char_boundary(search_pos) {
+            search_pos = idx + 1;
+            while search_pos < text.len() && !text.is_char_boundary(search_pos) {
                 search_pos += 1;
             }
             continue;
         }
 
-        let mut pos = idx + first_segment.len();
-        let mut matched = true;
-        for segment in &matcher.search_segments[1..] {
+        let mut pos_opt =
+            match_segment_at(text, idx, &matcher.segment_units[0], matcher.is_windows);
+        let mut first_separator_end = idx + 1;
+        for (offset, seg) in matcher.segment_units[1..].iter().enumerate() {
+            let Some(mut pos) = pos_opt else {
+                break;
+            };
             if matcher.is_windows {
                 if pos < bytes.len() && bytes[pos] == b'/' {
                     pos += 1;
+                    if offset == 0 {
+                        first_separator_end = pos;
+                    }
+                    pos_opt = match_segment_at(text, pos, seg, true);
                 } else if pos < bytes.len() && bytes[pos] == b'\\' {
+                    let bs_start = pos;
                     while pos < bytes.len() && bytes[pos] == b'\\' {
                         pos += 1;
                     }
+                    let bs_count = pos - bs_start;
+                    if offset == 0 {
+                        first_separator_end = pos;
+                    }
+                    let mut next_pos = match_segment_at(text, pos, seg, true);
+                    if next_pos.is_none()
+                        && bs_count >= 2
+                        && seg.first().is_some_and(|&u| u >= 0x80)
+                    {
+                        next_pos = match_segment_at(text, pos - 1, seg, true);
+                    }
+                    if next_pos.is_none()
+                        && bs_count >= 3
+                        && seg.first().is_some_and(|&u| u >= 0x80)
+                    {
+                        next_pos = match_segment_at(text, pos - 2, seg, true);
+                    }
+                    pos_opt = next_pos;
                 } else {
-                    matched = false;
-                    break;
+                    pos_opt = None;
                 }
             } else if pos < bytes.len() && bytes[pos] == b'/' {
                 pos += 1;
+                pos_opt = match_segment_at(text, pos, seg, false);
             } else if pos + 1 < bytes.len() && bytes[pos] == b'\\' && bytes[pos + 1] == b'/' {
                 pos += 2;
+                pos_opt = match_segment_at(text, pos, seg, false);
             } else {
-                matched = false;
-                break;
+                pos_opt = None;
             }
-
-            if !haystack[pos..].starts_with(segment.as_str()) {
-                matched = false;
-                break;
-            }
-            pos += segment.len();
         }
 
-        if matched && is_home_path_right_boundary(text, pos) {
+        if let Some(end_pos) = pos_opt.filter(|&end_pos| is_home_path_right_boundary(text, end_pos))
+        {
             out.push_str(&text[out_cursor..match_start]);
             out.push('~');
-            out_cursor = pos;
-            last_match_end = Some(pos);
-            search_pos = pos;
+            out_cursor = end_pos;
+            last_match_end = Some(end_pos);
+            search_pos = end_pos;
         } else {
-            search_pos = idx + 1;
-            while search_pos < haystack.len() && !haystack.is_char_boundary(search_pos) {
+            search_pos = if matcher.is_windows {
+                first_separator_end.max(idx + 1)
+            } else {
+                idx + 1
+            };
+            while search_pos < text.len() && !text.is_char_boundary(search_pos) {
                 search_pos += 1;
             }
         }
@@ -732,30 +886,64 @@ mod tests {
             "~: denied (~), next ~\\repo"
         );
 
-        // Sentence-ending periods redact cleanly while sibling/Unicode names and prose stay intact.
+        // Sentence-ending periods and ellipses redact cleanly while sibling/Unicode names and prose stay intact.
         let unix_alice = build_home_dir_matcher("/home/alice");
         assert_eq!(
             redact_diagnostic_text_with_home_matcher(
-                "failed at /home/alice. failed at /home/alice. next {\"msg\":\"at /home/alice.\"} (/home/alice.) /home/alice/home/alice",
+                "failed at /home/alice. failed at /home/alice... next {\"msg\":\"at /home/alice.\"} (/home/alice.) /home/alice/home/alice",
                 unix_alice.as_ref()
             ),
-            "failed at ~. failed at ~. next {\"msg\":\"at ~.\"} (~.) ~/home/alice"
+            "failed at ~. failed at ~... next {\"msg\":\"at ~.\"} (~.) ~/home/alice"
         );
         assert_eq!(
             redact_diagnostic_text_with_home_matcher(
-                "{\"msg\":\"open /home/alice failed\"} workspace /home/alice opened successfully /home/alice.local /home/alice2 /home/alice_other/repo /home/alice用户",
+                "{\"msg\":\"open /home/alice failed\"} workspace /home/alice opened successfully /home/alice.local /home/alice..cache /home/alice2 /home/alice_other/repo /home/alice用户 /home/alice\\u7528\\u6237",
                 unix_alice.as_ref()
             ),
-            "{\"msg\":\"open ~ failed\"} workspace ~ opened successfully /home/alice.local /home/alice2 /home/alice_other/repo /home/alice用户"
+            "{\"msg\":\"open ~ failed\"} workspace ~ opened successfully /home/alice.local /home/alice..cache /home/alice2 /home/alice_other/repo /home/alice用户 /home/alice\\u7528\\u6237"
         );
 
         let win_alice = build_home_dir_matcher(r"C:\Users\alice");
         assert_eq!(
             redact_diagnostic_text_with_home_matcher(
-                r"failed in C:\Users\alice. open C:\Users\alice failed to load C:\Users\alice.local C:\Users\alice_other\repo",
+                r"failed in C:\Users\alice. failed in C:\Users\alice... open C:\Users\alice failed to load C:\Users\alice.local C:\Users\alice..cache C:\Users\alice_other\repo",
                 win_alice.as_ref()
             ),
-            r"failed in ~. open ~ failed to load C:\Users\alice.local C:\Users\alice_other\repo"
+            r"failed in ~. failed in ~... open ~ failed to load C:\Users\alice.local C:\Users\alice..cache C:\Users\alice_other\repo"
+        );
+
+        // Non-ASCII usernames in raw UTF-8 and JSON \uXXXX escapes (BMP + surrogate pairs).
+        let unix_cjk = build_home_dir_matcher("/home/张三");
+        assert_eq!(
+            redact_diagnostic_text_with_home_matcher(
+                r#"{"raw":"/home/张三/repo","lower":"/home/\u5f20\u4e09/repo","upper":"/home/\u5F20\u4E09/repo"}"#,
+                unix_cjk.as_ref()
+            ),
+            r#"{"raw":"~/repo","lower":"~/repo","upper":"~/repo"}"#
+        );
+        let win_cjk = build_home_dir_matcher(r"C:\Users\张三");
+        assert_eq!(
+            redact_diagnostic_text_with_home_matcher(
+                r#"{"raw":"C:\\Users\\张三\\repo","escaped":"C:\\Users\\\u5f20\u4e09\\repo","upper":"C:\\Users\\\u5F20\u4E09\\repo","double":"C:\\\\Users\\\\\\u5f20\\u4e09\\\\repo"}"#,
+                win_cjk.as_ref()
+            ),
+            r#"{"raw":"~\\repo","escaped":"~\\repo","upper":"~\\repo","double":"~\\\\repo"}"#
+        );
+        let unix_supp = build_home_dir_matcher("/home/𠀀");
+        assert_eq!(
+            redact_diagnostic_text_with_home_matcher(
+                r#"{"raw":"/home/𠀀/repo","surrogate":"/home/\ud840\udc00/repo"}"#,
+                unix_supp.as_ref()
+            ),
+            r#"{"raw":"~/repo","surrogate":"~/repo"}"#
+        );
+        let unix_cjk_first = build_home_dir_matcher("/用户/张三");
+        assert_eq!(
+            redact_diagnostic_text_with_home_matcher(
+                r#"{"escaped":"/\u7528\u6237/\u5f20\u4e09/repo"}"#,
+                unix_cjk_first.as_ref()
+            ),
+            r#"{"escaped":"~/repo"}"#
         );
     }
 
