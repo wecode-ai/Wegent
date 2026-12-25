@@ -197,6 +197,7 @@ mod models_available;
 mod models_error_recommendations;
 use wegent_models as models_unified;
 pub use wegent_onboarding::new_user_resources;
+mod delegated_oauth;
 mod oauth_clients;
 pub use wegent_access::permissions;
 pub use wegent_oidc::oidc_callback;

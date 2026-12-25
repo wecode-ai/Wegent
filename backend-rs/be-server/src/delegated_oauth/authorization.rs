@@ -1,0 +1,171 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use brz_redis::Redis;
+use url::Url;
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Request {
+    pub client_id: String,
+    pub version: String,
+    pub redirect_uri: String,
+    pub challenge: String,
+    state: String,
+    pub grant_id: Option<i64>,
+}
+
+fn cache(app: &AppState) -> Result<&brz_redis::RedisService> {
+    app.redis.as_ref().ok_or_else(|| {
+        FastApiError::detail(StatusCode::SERVICE_UNAVAILABLE, "OAuth storage unavailable")
+    })
+}
+
+async fn store(app: &AppState, kind: &str, request: &Request) -> Result<String> {
+    let id = format!("model_{}", nonce()?);
+    let key = format!("oauth:{kind}:{}", hex_sha256(id.as_bytes()));
+    cache(app)?
+        .set_ex(
+            key.as_str(),
+            300,
+            serde_json::to_string(request).map_err(internal)?,
+        )
+        .await
+        .map_err(internal)?;
+    Ok(id)
+}
+
+pub(super) async fn read(app: &AppState, kind: &str, id: &str, consume: bool) -> Result<Request> {
+    let key = format!("oauth:{kind}:{}", hex_sha256(id.as_bytes()));
+    let redis = cache(app)?;
+    let raw: Option<String> = redis.get(&key).await.map_err(internal)?;
+    let raw = raw.ok_or_else(|| invalid("invalid_grant"))?;
+    // Only the winner of DEL may decide a request or redeem a code.
+    if consume && redis.del(key.as_str()).await.map_err(internal)? != 1 {
+        return Err(invalid("invalid_grant"));
+    }
+    serde_json::from_str(&raw).map_err(internal)
+}
+
+fn callback(spec: &Value, uri: &str) -> Result<Url> {
+    let url = Url::parse(uri).map_err(|_| invalid("invalid_request"))?;
+    let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if !(url.scheme() == "https" || (url.scheme() == "http" && loopback))
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url
+            .query_pairs()
+            .any(|(k, _)| matches!(&*k, "code" | "state" | "error" | "iss"))
+        || !spec["redirectUris"]
+            .as_array()
+            .is_some_and(|uris| uris.iter().any(|v| v == uri))
+    {
+        return Err(invalid("invalid_request"));
+    }
+    Ok(url)
+}
+
+#[brz_http_server::get("/api/external/oauth/delegated/authorize",access=public,api_log=false)]
+async fn authorize(
+    #[inject(state)] app: &AppState,
+    client_id: String,
+    redirect_uri: String,
+    response_type: String,
+    scope: String,
+    state: String,
+    code_challenge: String,
+    code_challenge_method: String,
+) -> Result<brz_http_server::Redirect> {
+    if response_type != "code"
+        || state.is_empty()
+        || state.len() > 1024
+        || code_challenge_method != "S256"
+        || !URL_SAFE_NO_PAD
+            .decode(&code_challenge)
+            .is_ok_and(|v| v.len() == 32)
+    {
+        return Err(invalid("invalid_request"));
+    }
+    if scope != SCOPE && scope != "models.invoke userinfo.read" {
+        return Err(invalid("invalid_scope"));
+    }
+    let client = client(&app.mysql, &client_id).await?;
+    callback(&client.spec()?, &redirect_uri)?;
+    let request = Request {
+        client_id,
+        version: client.version,
+        redirect_uri,
+        challenge: code_challenge,
+        state,
+        grant_id: None,
+    };
+    let id = store(app, "request", &request).await?;
+    Ok(brz_http_server::Redirect::found(format!(
+        "{}/auth/oauth/authorize?request_id={id}",
+        app.oidc_config.frontend_url.trim_end_matches('/')
+    )))
+}
+
+async fn current(app: &AppState, id: &str, consume: bool) -> Result<(Request, Client)> {
+    let request = read(app, "request", id, consume).await?;
+    let client = client(&app.mysql, &request.client_id).await?;
+    if client.version != request.version {
+        return Err(invalid("invalid_grant"));
+    }
+    Ok((request, client))
+}
+
+#[brz_http_server::get("/api/external/oauth/delegated/requests/:id", api_log = false)]
+async fn preview(
+    #[inject(state)] app: &AppState,
+    #[auth] _user: SessionUser,
+    id: String,
+) -> Result<HttpResponse<Value>> {
+    let (request, client) = current(app, &id, false).await?;
+    private(
+        json!({"request_id":id,"client_id":request.client_id,"client_name":client.name,
+        "developer":client.developer,"purpose":client.purpose,"scope":SCOPE,"redirect_uri":request.redirect_uri}),
+    )
+}
+
+#[brz_http_server::post(
+    "/api/external/oauth/delegated/requests/:id/:decision",
+    api_log = false
+)]
+async fn consent(
+    #[inject(state)] app: &AppState,
+    #[auth] user: SessionUser,
+    id: String,
+    decision: String,
+) -> Result<HttpResponse<Value>> {
+    if !matches!(decision.as_str(), "approve" | "deny") {
+        return Err(invalid("invalid_request"));
+    }
+    let (mut request, client) = current(app, &id, true).await?;
+    let mut url = callback(&client.spec()?, &request.redirect_uri)?;
+    if decision == "approve" {
+        // Bind even unredeemed codes to the same revocable grant. The extra
+        // five minutes cover the code lifetime before the 30-day session starts.
+        let grant = app
+            .mysql
+            .execute(
+                "INSERT INTO oauth_model_grants(user_id,review_version,cleanup_after)
+             VALUES(?,?,UTC_TIMESTAMP()+INTERVAL 30 DAY+INTERVAL 5 MINUTE)
+             ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id),
+               cleanup_after=UTC_TIMESTAMP()+INTERVAL 30 DAY+INTERVAL 5 MINUTE",
+                (user.0.id, client.version.as_str()),
+            )
+            .await
+            .map_err(internal)?;
+        request.grant_id = Some(grant.last_insert_id as i64);
+        let code = store(app, "code", &request).await?;
+        url.query_pairs_mut().append_pair("code", &code);
+    } else {
+        url.query_pairs_mut().append_pair("error", "access_denied");
+    }
+    url.query_pairs_mut().append_pair("state", &request.state);
+    private(json!({"redirect_url":url.as_str()}))
+}

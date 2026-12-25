@@ -45,6 +45,8 @@ export interface OAuthAuthorizationRequest {
   request_id: string
   client_name: string
   client_id: string
+  developer?: string
+  purpose?: string
   scope: string
   redirect_uri: string
 }
@@ -53,7 +55,14 @@ export interface OAuthAuthorizationDecision {
   redirect_url: string
 }
 
+export type OAuthCatalog = {
+  items: Pick<OAuthClient, 'id' | 'name' | 'client_type' | 'is_active'>[]
+  next: number | null
+}
 export const oauthClientApis = {
+  catalog: (before?: number) =>
+    apiClient.get<OAuthCatalog>('/oauth-clients/catalog' + page(before)),
+  details: (id: number) => apiClient.get<OAuthClient>(`/oauth-clients/${id}`),
   async getOAuthClients(): Promise<OAuthClientListResponse> {
     return apiClient.get('/oauth-clients')
   },
@@ -89,20 +98,55 @@ export const oauthClientAdminApis = {
   },
 }
 
+function requestPath(id: string) {
+  const endpoint = id.startsWith('model_') ? 'delegated/requests' : 'authorization-requests'
+  return `/external/oauth/${endpoint}/${encodeURIComponent(id)}`
+}
+
 export const oauthAuthorizationApis = {
   async getRequest(requestId: string): Promise<OAuthAuthorizationRequest> {
-    return apiClient.get(`/external/oauth/authorization-requests/${encodeURIComponent(requestId)}`)
+    return apiClient.get(requestPath(requestId))
   },
 
   async approve(requestId: string): Promise<OAuthAuthorizationDecision> {
-    return apiClient.post(
-      `/external/oauth/authorization-requests/${encodeURIComponent(requestId)}/approve`
-    )
+    return apiClient.post(`${requestPath(requestId)}/approve`)
   },
 
   async deny(requestId: string): Promise<OAuthAuthorizationDecision> {
-    return apiClient.post(
-      `/external/oauth/authorization-requests/${encodeURIComponent(requestId)}/deny`
-    )
+    return apiClient.post(`${requestPath(requestId)}/deny`)
   },
+}
+
+export type OAuthReview = {
+  id: number
+  owner_id: number
+  owner: string
+  client_kind_id: number
+  name: string
+  purpose: string
+  status: 'pending' | 'approved' | 'rejected' | 'expired'
+  version: string
+}
+
+export type ModelGrant = { id: number; name: string; developer: string; expires: string }
+
+export type ModelGrantPage = { items: ModelGrant[]; next: number | null }
+
+const page = (before?: number) => (before ? '?before=' + before : '')
+
+export type AppUsage = { calls: number; reported: number; tokens: number }
+export type GrantCall = { completed_at: string; tokens: number | null }
+
+export const modelDelegationApis = {
+  appUsage: (id: number) => apiClient.get<AppUsage>(`/oauth-clients/${id}/usage`),
+  history: (id: number) => apiClient.get<GrantCall[]>(`/oauth-model-grants/${id}/usage`),
+  reviews: (before?: number) => apiClient.get<OAuthReview[]>('/admin/oauth-reviews' + page(before)),
+  review: async (id: number): Promise<OAuthReview | null> =>
+    (await apiClient.get<OAuthReview[]>('/oauth-reviews?client_kind_id=' + id))[0] ?? null,
+  apply: (client_kind_id: number, purpose: string) =>
+    apiClient.post('/oauth-reviews', { client_kind_id, purpose }),
+  decide: (version: string, approved: boolean) =>
+    apiClient.post(`/admin/oauth-reviews/${encodeURIComponent(version)}`, { approved }),
+  grants: (before?: number) => apiClient.get<ModelGrantPage>('/oauth-model-grants' + page(before)),
+  revoke: (id: number) => apiClient.delete(`/oauth-model-grants/${id}`),
 }
