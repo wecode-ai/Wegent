@@ -131,9 +131,15 @@ async fn dispatch(
         .filter(|id| !id.is_empty());
     create::recover_executor_if_needed(app, &mut request, device, false).await?;
     if let Some(device) = device {
-        if let Err(error) =
-            create::seam::dispatch_chat_turn(app, &mut request, &request_id, None, Some(device))
-                .await
+        if let Err(error) = create::seam::dispatch_chat_turn(
+            app,
+            &mut request,
+            data.subscription.user_id,
+            &request_id,
+            None,
+            Some(device),
+        )
+        .await
         {
             use crate::internal_callback::{completion, tables};
             let message = error.detail_message().unwrap_or("Device dispatch failed");

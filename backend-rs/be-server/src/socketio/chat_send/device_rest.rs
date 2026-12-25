@@ -347,14 +347,25 @@ mod tests {
         assert!(payload.user_result(None, None).is_none());
         assert!(payload.user_result(None, Some(43)).is_none());
         let group = json!({"spec":{"is_group_chat":true}});
-        assert!(payload.trigger_reply(&json!({}), "agent", echo).unwrap());
-        assert!(!payload.trigger_reply(&group, "agent", None).unwrap());
-        let ack = payload.trigger_reply(&group, "agent", echo).unwrap_err();
+        assert!(
+            payload
+                .trigger_reply(&json!({}), "agent", echo, false)
+                .unwrap()
+        );
+        assert!(!payload.trigger_reply(&group, "agent", None, false).unwrap());
+        assert!(payload.trigger_reply(&group, "agent", None, true).unwrap());
+        let ack = payload
+            .trigger_reply(&group, "agent", echo, false)
+            .unwrap_err();
         assert_eq!(ack["error"], "Group handoff requires an @team mention");
         assert_eq!(http_error(ack).status(), StatusCode::BAD_REQUEST);
         body["message"] = json!("@agent summary");
         let (mentioned, echo) = parse(&body).unwrap();
-        assert!(mentioned.trigger_reply(&group, "agent", echo).unwrap());
+        assert!(
+            mentioned
+                .trigger_reply(&group, "agent", echo, false)
+                .unwrap()
+        );
         body["echoUserMessage"] = json!("true");
         assert_eq!(
             parse(&body).unwrap_err().status(),

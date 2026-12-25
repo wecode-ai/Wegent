@@ -272,25 +272,7 @@ pub(super) async fn persist_turn(
                 }
             }
 
-            let should_trigger_ai = confirming_pipeline || match payload.trigger_reply(
-                &scope.task_json, &team.name, echo_task,
-            ) {
-                Ok(trigger) => trigger,
-                Err(ack) => return Ok(Completion::Rollback(Err(ack))),
-            };
-
-            let rag_prompt = match process_context_and_rag(
-                state,
-                &payload,
-                should_trigger_ai,
-                user_id,
-                &payload.message,
-            )
-            .await
-            {
-                Ok(prompt) => prompt,
-                Err(ack) => return Ok(Completion::Rollback(Err(ack))),
-            };
+            let owner_user_id = if device_rest { user_id } else { scope.task_owner_user_id };
 
             // `resolve_chat_task_device_id` (`chat_namespace.py:1105`): the
             // persisted Task carries the validated runtime route, not the raw
@@ -301,7 +283,7 @@ pub(super) async fn persist_turn(
             let mut device_result = crate::socketio::chat_device_resolution::
                 resolve_chat_task_device_id(
                     &mut device_query,
-                    user_id,
+                    owner_user_id,
                     payload.device_id.as_deref(),
                     existing_task,
                     payload.project_id.unwrap_or(0),
@@ -447,6 +429,67 @@ pub(super) async fn persist_turn(
             {
                 return Ok(Completion::Rollback(Err(error_ack("Project not found"))));
             }
+            // Serialize attempts to consume the same pending form.
+            let validated_form_answer = if !device_rest && let Some(task_id) = payload.task_id {
+                let answer = payload.interactive_form_answer_map();
+                if answer.is_some_and(|answer| !answer.is_empty())
+                    && let Err(error) = session::lock_continuable_task(
+                    &mut *sql,
+                    state.task_store.table_templates().tasks,
+                    scope.task_route,
+                    task_id,
+                    owner_user_id.try_into().map_err(|_| FastApiError::internal())?,
+                    scope.is_subscription && owner_user_id == user_id,
+                )
+                .await
+                {
+                    let message = error.detail_message().unwrap_or("Task not found");
+                    return Ok(Completion::Rollback(Err(error_ack(message))));
+                }
+                let use_candidate_query = scope.is_subscription
+                    || scope.task_json.pointer("/spec/is_group_chat").and_then(Value::as_bool) == Some(true);
+                match validate_interactive_form_answer_on(
+                    &mut *sql,
+                    state.task_store.table_templates().subtasks,
+                    scope.task_route,
+                    task_id,
+                    answer,
+                    use_candidate_query,
+                )
+                .await
+                {
+                    Ok(Ok(validated)) => validated,
+                    Ok(Err(ack)) => return Ok(Completion::Rollback(Err(ack))),
+                    Err(error) => {
+                        tracing::error!(%error, task_id, "chat:send form state read failed");
+                        return Ok(Completion::Rollback(Err(error_ack(
+                            "Internal server error",
+                        ))));
+                    }
+                }
+            } else {
+                false
+            };
+
+            let should_trigger_ai = confirming_pipeline || match payload.trigger_reply(
+                &scope.task_json, &team.name, echo_task, validated_form_answer,
+            ) {
+                Ok(trigger) => trigger,
+                Err(ack) => return Ok(Completion::Rollback(Err(ack))),
+            };
+
+            let rag_prompt = match process_context_and_rag(
+                state,
+                &payload,
+                should_trigger_ai,
+                user_id,
+                &payload.message,
+            )
+            .await
+            {
+                Ok(prompt) => prompt,
+                Err(ack) => return Ok(Completion::Rollback(Err(ack))),
+            };
             let generation = payload.generation_options();
             let user_result = payload.user_result(generation.as_ref(), echo_task);
             let initial = if device_rest && continuation.is_none() {
@@ -454,7 +497,6 @@ pub(super) async fn persist_turn(
             } else {
                 None
             };
-            let owner_user_id = if device_rest { user_id } else { scope.task_owner_user_id };
             let input = SetupChatSessionInput {
                 user_id,
                 owner_user_id: owner_user_id.try_into().map_err(|_| FastApiError::internal())?,
@@ -506,48 +548,6 @@ pub(super) async fn persist_turn(
                 completed_at: initial.as_ref().map_or(&row_ts, |v| &v.user_completed),
             };
             let _ = rag_prompt;
-            // Check the form under the continuation lock immediately before session writes.
-            if !device_rest && let Some(task_id) = payload.task_id {
-                let is_owner = scope.task_owner_user_id == user_id;
-                let owner_user_id: i32 = scope
-                    .task_owner_user_id
-                    .try_into()
-                    .map_err(|_| FastApiError::internal())?;
-                if let Err(error) = session::lock_continuable_task(
-                    &mut *sql,
-                    state.task_store.table_templates().tasks,
-                    scope.task_route,
-                    task_id,
-                    owner_user_id,
-                    scope.is_subscription && is_owner,
-                )
-                .await
-                {
-                    let message = error.detail_message().unwrap_or("Task not found");
-                    return Ok(Completion::Rollback(Err(error_ack(message))));
-                }
-                let use_candidate_query = scope.is_subscription
-                    || scope.task_json.pointer("/spec/is_group_chat").and_then(Value::as_bool) == Some(true);
-                match validate_interactive_form_answer_on(
-                    &mut *sql,
-                    state.task_store.table_templates().subtasks,
-                    scope.task_route,
-                    task_id,
-                    payload.interactive_form_answer_map(),
-                    use_candidate_query,
-                )
-                .await
-                {
-                    Ok(Ok(())) => {}
-                    Ok(Err(ack)) => return Ok(Completion::Rollback(Err(ack))),
-                    Err(error) => {
-                        tracing::error!(%error, task_id, "chat:send form state read failed");
-                        return Ok(Completion::Rollback(Err(error_ack(
-                            "Internal server error",
-                        ))));
-                    }
-                }
-            }
             let setup_result = match initial.as_ref() {
                 Some(values) => session::setup_with_writes(
                     state.task_store.as_ref(), &mut *sql, &input, &values.writes()

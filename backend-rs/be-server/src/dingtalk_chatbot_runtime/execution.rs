@@ -327,9 +327,17 @@ pub(super) async fn submit(
     });
     if target.mode != CommunicationMode::HttpCallback {
         let request_id = request.request_id.clone();
-        seam::dispatch_chat_turn(state, &mut request, &request_id, None, device_id.as_deref())
-            .await
-            .map_err(|error| anyhow!("DingTalk turn dispatch failed: {error:?}"))?;
+        let task_owner_user_id = request.user_id;
+        seam::dispatch_chat_turn(
+            state,
+            &mut request,
+            task_owner_user_id,
+            &request_id,
+            None,
+            device_id.as_deref(),
+        )
+        .await
+        .map_err(|error| anyhow!("DingTalk turn dispatch failed: {error:?}"))?;
         if let Some(device) = device_id.as_deref() {
             broadcast_slots(state, request.user_id, device).await;
         }

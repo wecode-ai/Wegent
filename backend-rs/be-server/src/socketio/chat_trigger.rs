@@ -621,6 +621,7 @@ async fn trigger_ai(
     seam::dispatch_chat_turn(
         state,
         &mut request,
+        turn.task_owner_user_id,
         &request_id,
         created_task,
         turn.device_id.as_deref(),

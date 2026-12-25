@@ -40,6 +40,11 @@ test('group chat stores a plain message and starts an assistant only on mention'
     expect(await subtasks()).toEqual([
       expect.objectContaining({ id: first.subtask_id, role: 'USER' }),
     ])
+    expect(
+      checked(
+        await history.api.get<{ task_status: string }>(`/api/tasks/${first.task_id}/runtime-check`)
+      ).task_status
+    ).toBe('COMPLETED')
 
     const second = (await socket.timeout(10_000).emitWithAck('chat:send', {
       task_id: first.task_id,

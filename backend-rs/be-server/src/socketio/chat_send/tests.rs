@@ -361,11 +361,11 @@ async fn an_expired_native_form_allows_a_new_message_and_rejects_a_late_answer()
             .await
             .unwrap();
             if expired {
-                assert!(send.is_ok(), "{send:?}");
+                assert!(!send.unwrap());
                 assert_eq!(submit.unwrap_err()["error"], "interactive_form_not_pending");
             } else {
                 assert_eq!(send.unwrap_err()["error"], "pending_interactive_form");
-                assert!(submit.is_ok(), "{submit:?}");
+                assert!(submit.unwrap());
             }
         }
     }

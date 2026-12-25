@@ -373,6 +373,12 @@ pub(crate) async fn setup_with_writes(
         ..input.crd
     };
     let mut task_json = build_task_crd(&crd_input);
+    if input.crd.is_group_chat && !input.create_assistant {
+        // A new plain group turn never emits an assistant completion event.
+        task_json["status"]["status"] = serde_json::json!("COMPLETED");
+        task_json["status"]["progress"] = serde_json::json!(100);
+        task_json["status"]["completedAt"] = serde_json::json!(input.crd.updated_at);
+    }
     if writes.reserved.is_some()
         && !input.crd.is_group_chat
         && let Some(spec) = task_json["spec"].as_object_mut()

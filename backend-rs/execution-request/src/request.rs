@@ -167,7 +167,9 @@ async fn with_web_runtime_guidance(
     // `_extract_task_device_id(task) or project_workspace.get("device_id")`.
     let task_device_id = execution_device_id(input.task_json, workspace);
     let device_type = match task_device_id {
-        Some(device_id) => web_runtime_device_type(state, input.user_id, device_id).await,
+        Some(device_id) => {
+            web_runtime_device_type(state, input.task_owner_user_id, device_id).await
+        }
         None => None,
     };
     let workspace_source = project_workspace

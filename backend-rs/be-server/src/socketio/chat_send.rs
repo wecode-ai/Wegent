@@ -204,8 +204,10 @@ impl ChatSendPayload {
         task: &Value,
         team: &str,
         echo_task: Option<i64>,
+        validated_form_answer: bool,
     ) -> Result<bool, Value> {
-        let trigger = should_trigger_ai_response(task, &self.message, team, self.is_group_chat);
+        let trigger = validated_form_answer
+            || should_trigger_ai_response(task, &self.message, team, self.is_group_chat);
         // A handoff is displayed by the assistant turn. Reject before writing
         // a silent group message that cannot produce that turn.
         if !trigger && self.echoes_user_message(echo_task) {
@@ -775,7 +777,7 @@ async fn validate_interactive_form_answer_on(
     task_id: i64,
     answer: Option<&Map<String, Value>>,
     use_candidate_query: bool,
-) -> Result<Result<(), Value>, anyhow::Error> {
+) -> Result<Result<bool, Value>, anyhow::Error> {
     let mut pending = if use_candidate_query {
         super::subscription_forms::pending_form_on(sql, subtasks_table, route, task_id).await?
     } else {
@@ -828,7 +830,7 @@ async fn validate_interactive_form_answer_on(
                 "No pending interactive form is waiting for an answer.",
             )));
         }
-        return Ok(Ok(()));
+        return Ok(Ok(false));
     };
     let Some(answer) = answer.filter(|answer| !answer.is_empty()) else {
         return Ok(Err(error_ack_with_message(
@@ -856,7 +858,7 @@ async fn validate_interactive_form_answer_on(
             "Interactive form answer does not match the pending tool call.",
         )));
     }
-    Ok(Ok(()))
+    Ok(Ok(true))
 }
 
 /// `_apply_artifact_node_scope`: the artifact-node source scope.

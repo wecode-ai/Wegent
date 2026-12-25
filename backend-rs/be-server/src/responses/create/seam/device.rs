@@ -25,6 +25,7 @@ return 1
 pub(super) async fn resolve_device_route_id(
     state: &AppState,
     request: &ExecutionRequest,
+    task_owner_user_id: i64,
     device_id: Option<&str>,
 ) -> Result<Option<String>, FastApiError> {
     let Some(device_id) = device_id else {
@@ -36,11 +37,15 @@ pub(super) async fn resolve_device_route_id(
         return Ok(Some(device_id.to_string()));
     }
     let registration = if request.is_subscription {
-        crate::device_identity::resolve_session_device(&state.mysql, request.user_id, device_id)
+        crate::device_identity::resolve_session_device(&state.mysql, task_owner_user_id, device_id)
             .await
     } else {
-        crate::device_identity::resolve_owned_device_alias(&state.mysql, request.user_id, device_id)
-            .await
+        crate::device_identity::resolve_owned_device_alias(
+            &state.mysql,
+            task_owner_user_id,
+            device_id,
+        )
+        .await
     };
     match registration {
         Ok(Some(device)) => Ok(Some(crate::device_identity::device_connection_route_id(
@@ -72,10 +77,11 @@ fn has_fork_workspace_archive(request: &ExecutionRequest) -> bool {
 pub(super) async fn dispatch_device_turn(
     state: &AppState,
     request: &ExecutionRequest,
+    task_owner_user_id: i64,
     created_task: Option<crate::internal_callback::emitter::CreatedTask>,
     device_route: &str,
 ) -> Result<(), FastApiError> {
-    set_subtask_executor(state, request, device_route).await?;
+    set_subtask_executor(state, request, task_owner_user_id, device_route).await?;
     let Some(redis) = state.redis.as_ref() else {
         tracing::error!(task_id = request.task_id, "device dispatch has no Redis");
         return Err(FastApiError::internal());
@@ -102,7 +108,7 @@ pub(super) async fn dispatch_device_turn(
         return Err(FastApiError::internal());
     }
     let mut payload = super::super::dispatch::device_execution_payload(request, device_route);
-    apply_device_binding(&mut payload, request.user_id, device_route);
+    apply_device_binding(&mut payload, task_owner_user_id, device_route);
     let host = crate::socketio_emit::uuid4_hex();
     if !request.request_id.is_empty() {
         let request_id = request.request_id.clone();
@@ -112,7 +118,7 @@ pub(super) async fn dispatch_device_turn(
         "task:execute",
         &payload,
         "/local-executor",
-        &format!("device:{}:{device_route}", request.user_id),
+        &format!("device:{task_owner_user_id}:{device_route}"),
         &host,
     );
     use brz_redis::Redis as _;
@@ -151,13 +157,14 @@ fn apply_device_binding(payload: &mut Value, owner: i64, route: &str) {
 async fn set_subtask_executor(
     state: &AppState,
     request: &ExecutionRequest,
+    task_owner_user_id: i64,
     runtime_device_id: &str,
 ) -> Result<(), FastApiError> {
     let redis = state.redis.as_ref().ok_or_else(FastApiError::internal)?;
     let turn = wegent_execution_completion::persist::DeviceTurn {
         task: request.task_id,
         assistant: request.subtask_id,
-        owner: request.user_id,
+        owner: task_owner_user_id,
     };
     let tables = state
         .task_store
@@ -184,7 +191,7 @@ async fn set_subtask_executor(
             let registration = crate::device_records::lock_online_device_for_binding(
                 transaction,
                 redis,
-                request.user_id,
+                task_owner_user_id,
                 runtime_device_id,
                 request.is_subscription,
             )
@@ -248,7 +255,8 @@ pub(crate) async fn dispatch_responses_device(
     retry_index_write: bool,
 ) -> Result<(), FastApiError> {
     recover_before_dispatch(state, request, Some(device_route)).await?;
-    let dispatched = dispatch_device_turn(state, request, None, device_route).await;
+    let dispatched =
+        dispatch_device_turn(state, request, request.user_id, None, device_route).await;
     if let Err(error) = &dispatched {
         settle_responses_device_failure(
             state,
@@ -330,9 +338,10 @@ fn device_binding_overwrites_stale_executor_and_preserves_public_user_order() {
         "executor_name": "old",
         "executor_namespace": ""
     });
-    apply_device_binding(&mut payload, 7, "app-record-42");
+    apply_device_binding(&mut payload, 11, "app-record-42");
     assert_eq!(payload["executor_name"], "device-app-record-42");
-    assert_eq!(payload["executor_namespace"], "user-7");
+    assert_eq!(payload["executor_namespace"], "user-11");
+    assert_eq!(payload["user"]["id"], 7);
     assert_eq!(payload["git_auth_transport"], "device_local");
     assert_eq!(
         payload["user"]
