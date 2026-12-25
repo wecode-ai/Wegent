@@ -1,5 +1,6 @@
 import { appendFile, mkdir, rename, stat, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { redactSecrets } from './log-redaction.js'
 
 export interface RotatingLogOptions {
   path: string
@@ -74,9 +75,21 @@ function formatLogLine(
   maxEntryBytes: number
 ): string {
   const prefix = `${new Date().toISOString()} [${source}] `
-  const content = redactLog(value).trimEnd()
+  // Redact full entries first when reasonably sized; for multi-MB bursts, slice on a
+  // newline boundary when possible and rely on redactSecrets' unclosed-quote matching so
+  // partial credentials can never leak through pre-truncation.
+  const preTruncateLimit = Math.max(maxEntryBytes * 2, 512 * 1024)
+  let preTruncated = false
+  let boundedInput = value
+  if (value.length > preTruncateLimit) {
+    preTruncated = true
+    const windowSlice = value.slice(0, preTruncateLimit)
+    const lastNewline = windowSlice.lastIndexOf('\n')
+    boundedInput = lastNewline >= maxEntryBytes ? windowSlice.slice(0, lastNewline) : windowSlice
+  }
+  const content = redactSecrets(boundedInput).trimEnd()
   const line = `${prefix}${content}\n`
-  if (Buffer.byteLength(line) <= maxEntryBytes) return line
+  if (!preTruncated && Buffer.byteLength(line) <= maxEntryBytes) return line
 
   const suffix = `${TRUNCATION_MARKER}\n`
   const contentBudget = maxEntryBytes - Buffer.byteLength(prefix) - Buffer.byteLength(suffix)
@@ -92,22 +105,7 @@ function truncateUtf8(value: string, maxBytes: number): string {
   return bytes.subarray(0, end).toString('utf8')
 }
 
-export function redactLog(value: string): string {
-  // Other raw authorization schemes may contain quoted parameters and commas.
-  return value
-    .replace(
-      /\b(authorization["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:basic|bearer)\s+[A-Za-z0-9._~+/-]+=*(?=$|[\s,;"'{}])|\[REDACTED\]|[^\r\n]+)/gi,
-      (_match, field: string, credential: string) => {
-        const quote = credential.startsWith('"') ? '"' : credential.startsWith("'") ? "'" : ''
-        return `${field}${quote}[REDACTED]${quote}`
-      }
-    )
-    .replace(
-      /(["']?(?:access_token|auth_token|api_key|cookie|password|refresh_token|secret|token)["']?\s*[:=]\s*["']?)[^"',\s}]+/gi,
-      '$1[REDACTED]'
-    )
-    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]')
-}
+export { redactSecrets as redactLog } from './log-redaction.js'
 
 function ignoreMissing(error: unknown): void {
   if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
