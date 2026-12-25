@@ -248,6 +248,15 @@ async fn group_revocation(state: &AppState, row: &Issue) {
 }
 
 async fn direct_revocation(state: &AppState, row: &Issue) {
+    use crate::collaboration_agent_access::instance::{set, verify_direct_visibility};
+
+    // Both users participate in the Issue, but only one has a direct grant.
+    let address = set(state, user(9), 3101, None, true)
+        .await
+        .unwrap()
+        .unwrap();
+    verify_direct_visibility(state, || user(7), Some(&address)).await;
+    verify_direct_visibility(state, || user(8), None).await;
     // A prior consistent read in the transaction must not preserve an old grant.
     state.mysql.with_transaction(async |tx| {
         let (status,): (String,) = tx.fetch_one(
@@ -262,6 +271,8 @@ async fn direct_revocation(state: &AppState, row: &Issue) {
         assert!(participants::resolve(tx, 7, &[agent(3101)], None).await?.is_none());
         Ok(())
     }).await.unwrap();
+    verify_direct_visibility(state, || user(7), None).await;
+    verify_direct_visibility(state, || user(9), Some(&address)).await;
     assert_eq!(
         processing_resource(state, user(7), &row.id, "agent", "3101")
             .await

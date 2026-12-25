@@ -253,25 +253,44 @@ pub(crate) async fn set(
 }
 
 #[cfg(test)]
+async fn find(state: &AppState, actor: SessionUser, name: &str) -> Value {
+    search(
+        state,
+        actor,
+        Query(Search {
+            name: name.into(),
+            namespace: Some("default".into()),
+            owner_id: Some(9),
+        }),
+    )
+    .await
+    .unwrap()
+}
+
+#[cfg(test)]
+pub(crate) async fn verify_direct_visibility(
+    state: &AppState,
+    actor: impl Fn() -> SessionUser,
+    expected: Option<&str>,
+) {
+    let found = find(state, actor(), "Direct").await;
+    let lookup = read_instance(state, actor(), 3101).await;
+    if let Some(address) = expected {
+        assert_eq!(found["instances"][0]["instance_id"], address);
+        assert_eq!(lookup.unwrap()["instance_id"], address);
+    } else {
+        assert_eq!(found["instances"], json!([]));
+        assert_eq!(lookup.unwrap_err().status(), StatusCode::NOT_FOUND);
+    }
+}
+
+#[cfg(test)]
 pub(crate) async fn verify_search(state: &AppState, user: fn(i32) -> SessionUser, address: &str) {
-    let find = async |actor, name: &str| {
-        search(
-            state,
-            user(actor),
-            Query(Search {
-                name: name.into(),
-                namespace: Some("default".into()),
-                owner_id: Some(9),
-            }),
-        )
-        .await
-        .unwrap()
-    };
-    let found = find(7, "By group").await;
+    let found = find(state, user(7), "By group").await;
     assert_eq!(found["instances"][0]["instance_id"], address);
     assert_eq!(found["instances"][0]["team_id"], 3102);
     assert_eq!(found["instances"][0]["owner_id"], "9");
-    assert_eq!(find(7, "Direct").await["instances"], json!([]));
+    assert_eq!(find(state, user(7), "Direct").await["instances"], json!([]));
     let live = read_instance(state, user(7), 3102).await.unwrap();
     assert_eq!(live["instance_id"], address);
     assert_eq!(live["can_manage"], true);
