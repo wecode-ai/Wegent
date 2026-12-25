@@ -118,7 +118,10 @@ fn overload_recovery_turn_ids(runtime_handle: &Value) -> std::collections::HashS
 }
 
 fn normalize_overload_recovery_thread(thread: &mut Value, runtime_handle: &Value) {
-    let ids = overload_recovery_turn_ids(runtime_handle);
+    normalize_recovered_turns(thread,&overload_recovery_turn_ids(runtime_handle));
+}
+
+fn normalize_recovered_turns(thread: &mut Value, ids: &HashSet<&str>) {
     if let Some(turns) = thread.get_mut("turns").and_then(Value::as_array_mut) {
         for turn in turns {
             if turn
@@ -595,7 +598,9 @@ fn transcript_canonical_turns(
 fn append_runtime_message_items(items: &mut Vec<Value>, message: &Value) {
     if let (Some(item_id), Some(content)) = (
         string_field(message, "assistantItemId").or_else(|| string_field(message, "id")),
-        string_field(message, "content"),
+        // Provisional Claude text is matched against the cached body byte for byte.
+        crate::runtime_work::util::raw_string_field_ref(message, "content")
+            .filter(|body| !body.trim().is_empty()),
     ) {
         let mut item = json!({
             "id": item_id,
@@ -642,6 +647,9 @@ fn transcript_turn_navigation(messages: &[Value]) -> Vec<Value> {
     let mut pending_response_turn_indexes: Vec<usize> = Vec::new();
 
     for (message_index, message) in messages.iter().enumerate() {
+        if message["suppressedUserMessage"] == true {
+            continue;
+        }
         let role = string_field(message, "role").unwrap_or_default();
         if !role.eq_ignore_ascii_case("user") {
             if role.eq_ignore_ascii_case("assistant") && !pending_response_turn_indexes.is_empty() {
@@ -869,24 +877,46 @@ fn transcript_navigation_message_id(message: &Value, message_index: usize) -> St
         .unwrap_or_else(|| format!("message-{message_index}"))
 }
 
+pub(super) fn navigation_message(message: &Value) -> Value {
+    let mut row = serde_json::Map::new();
+    for key in ["id", "role", "turnId", "turn_id", "subtaskId", "subtask_id",
+        "clientUserMessageId", "client_user_message_id", "createdAt", "suppressedUserMessage"] {
+        if let Some(value) = message.get(key) {
+            row.insert(key.into(), value.clone());
+        }
+    }
+    row.insert("content".into(), Value::String(transcript_message_preview(message)));
+    Value::Object(row)
+}
+
 fn transcript_message_preview(message: &Value) -> String {
-    let content = string_field(message, "content").unwrap_or_default();
-    let visible_content = string_field(message, "role")
-        .filter(|role| role.eq_ignore_ascii_case("user"))
-        .map(|_| normalized_user_request_content(&content))
-        .unwrap_or(content);
-    truncate_navigation_preview(&visible_content)
+    let content = message["content"].as_str().unwrap_or_default();
+    let visible_content = if message["role"].as_str().is_some_and(|role|role.trim().eq_ignore_ascii_case("user")) {
+        crate::runtime_work::transcript::visible_user_request_content(content.trim())
+    } else {
+        content
+    };
+    truncate_navigation_preview(visible_content)
 }
 
 fn truncate_navigation_preview(content: &str) -> String {
-    let normalized = content.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut preview = String::new();
-    for (index, ch) in normalized.chars().enumerate() {
-        if index >= TRANSCRIPT_NAVIGATION_PREVIEW_CHARS {
-            preview.push('…');
-            return preview;
+    let mut space = false;
+    let mut count = 0;
+    for ch in content.chars() {
+        if ch.is_whitespace() {
+            space = !preview.is_empty();
+            continue;
         }
-        preview.push(ch);
+        for next in space.then_some(' ').into_iter().chain(std::iter::once(ch)) {
+            if count == TRANSCRIPT_NAVIGATION_PREVIEW_CHARS {
+                preview.push('…');
+                return preview;
+            }
+            preview.push(next);
+            count += 1;
+        }
+        space = false;
     }
     preview
 }

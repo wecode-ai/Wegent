@@ -22,6 +22,8 @@ use crate::runtime_work::{
         TRIGGER_MODE_INTERVAL, TRIGGER_MODE_MANUAL, TRIGGER_MODE_ON_TURN_COMPLETE,
     },
 };
+mod resolution;
+
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -42,7 +44,7 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         self.require_device_task_address(&id, runtime_session_id_from_payload(payload).as_deref())?;
         self.store
-            .get_task_summary(&id)
+            .task_overview(&id)
             .or_else(|| self.local_task_by_thread_id(&id))
             .filter(|task| task.status != "archived")
             .ok_or_else(|| AppIpcError::new("not_found", "runtime task was not found"))
@@ -153,7 +155,7 @@ impl RuntimeWorkRpcHandler {
         Ok(supervisor_response(
             &self
                 .store
-                .get_task_summary(&link.local_task_id)
+                .task_overview(&link.local_task_id)
                 .unwrap_or(link),
         ))
     }
@@ -219,26 +221,21 @@ impl RuntimeWorkRpcHandler {
         let override_targets = payload
             .get("reviewTargets")
             .or_else(|| payload.get("review_targets"))
-            .filter(|v| !v.is_null())
-            .map(|v| {
-                ReviewTargets::from_value(Some(v))
-                    .map(|t| t.to_value())
-                    .map_err(|e| AppIpcError::new("bad_request", e))
-            })
-            .transpose()?
-            .flatten();
+            .filter(|v| !v.is_null());
         let effective_mode = override_review_mode
             .as_deref()
             .unwrap_or(supervisor.review_mode.as_str());
-        if !supervisor.data_egress_acknowledged
-            && (effective_mode == REVIEW_MODE_DEEP || override_targets.is_some())
-        {
-            return Err(AppIpcError::new(
-                "bad_request",
-                "Save supervisor settings before sharing workspace content",
-            ));
-        }
+        let targets = checked_review_targets(
+            effective_mode,
+            override_targets.or(supervisor.review_targets.as_ref()),
+            supervisor.data_egress_acknowledged,
+        )
+        .map_err(|e| AppIpcError::new("bad_request", e))?;
         if effective_mode == REVIEW_MODE_DEEP {
+            // A cold model lookup can do I/O before the evaluation is scheduled.
+            let _slot = Self::wait_for_supervisor_slot(&self.supervisor_preparation)
+                .await
+                .map_err(|error| AppIpcError::new("busy", error))?;
             let runtime_cfg = self.supervisor_runtime_config(&link).await?;
             if !supervisor_supports_deep_mode(
                 supervisor.model_selection.as_ref(),
@@ -252,7 +249,12 @@ impl RuntimeWorkRpcHandler {
         }
         let run_override = SupervisorRunOverride {
             review_mode: override_review_mode,
-            review_targets: override_targets,
+            expected_session: Some((
+                link.supervisor_config_revision,
+                link.active_segment_id.clone(),
+            )),
+            // An explicit opt-out must not inherit a saved opt-in.
+            review_targets: override_targets.map(|_| json!(targets)),
         };
         if !self.schedule_supervisor_evaluation_with_override(
             link.local_task_id.clone(),
@@ -360,185 +362,6 @@ impl RuntimeWorkRpcHandler {
         if cleared_checking {
             self.emit_supervisor_updated(local_task_id);
         }
-    }
-
-    pub(super) async fn resolve_task_supervisor(
-        &self,
-        payload: Value,
-    ) -> Result<Value, AppIpcError> {
-        let link = self.supervisor_task(&payload)?;
-        let suggestion_id = string_field(&payload, "suggestionId")
-            .or_else(|| string_field(&payload, "suggestion_id"))
-            .ok_or_else(|| AppIpcError::new("bad_request", "suggestionId is required"))?;
-        let status = string_field(&payload, "status").unwrap_or_else(|| "dismissed".to_owned());
-        if !["accepted", "dismissed"].contains(&status.as_str()) {
-            return Err(AppIpcError::new(
-                "bad_request",
-                "suggestion status must be accepted or dismissed",
-            ));
-        }
-        let send_on_accept = payload
-            .get("send")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if status == "accepted" && send_on_accept {
-            // Atomic backend adoption under `task_send_gate`: verify staleness and idempotency
-            // BEFORE sending, then invoke the already-locked inner send path (no re-entrant lock).
-            // Project only the lightweight task summary + the single matching suggestion (with
-            // `accepted_receipt`) under `store.index` lock to avoid cloning full message arrays.
-            let gate = self.task_send_gate(&link.local_task_id);
-            let _guard = gate.lock().await;
-            let (current, suggestion, current_turn_id) = self
-                .store
-                .read_task(&link.local_task_id, |task| {
-                    let matching = task
-                        .supervisor
-                        .as_ref()
-                        .and_then(|sup| sup.suggestions.iter().find(|s| s.id == suggestion_id))
-                        .cloned();
-                    let last_turn_id = task.runtime_handle["lastTurnId"]
-                        .as_str()
-                        .map(str::to_owned);
-                    (task.list_summary(), matching, last_turn_id)
-                })
-                .ok_or_else(|| AppIpcError::new("not_found", "runtime task was not found"))?;
-            let suggestion = suggestion.ok_or_else(|| {
-                AppIpcError::new("not_found", "supervisor suggestion was not found")
-            })?;
-            // Idempotent replay: return persisted receipt without resending.
-            if suggestion.status == "accepted" {
-                if let Some(receipt) = suggestion.accepted_receipt.clone() {
-                    let mut resp = supervisor_response(&current);
-                    resp["sendReceipt"] = receipt;
-                    resp["replayed"] = json!(true);
-                    return Ok(resp);
-                }
-            }
-            if suggestion.status != "pending" {
-                return Err(AppIpcError::new(
-                    "invalid_state",
-                    format!(
-                        "Supervisor suggestion is already '{}' and cannot be accepted",
-                        suggestion.status
-                    ),
-                ));
-            }
-            // Compare Option<String> directly so pre-handoff (None) suggestions fail closed
-            // once a handoff advances `active_segment_id` to `Some("seg-1")`.
-            let stale_segment = suggestion.segment_id != current.active_segment_id;
-            let stale_revision =
-                suggestion.config_revision.unwrap_or(0) != current.supervisor_config_revision;
-            let stale_turn = suggestion.target_turn_id != current_turn_id;
-            if stale_segment || stale_revision || stale_turn {
-                return Err(AppIpcError::new(
-                    "stale_suggestion",
-                    "This supervisor suggestion belongs to an earlier segment or turn and is no longer valid",
-                ));
-            }
-            let client_msg_id = string_field(&payload, "clientUserMessageId")
-                .or_else(|| string_field(&payload, "client_user_message_id"))
-                .unwrap_or_else(|| format!("supervisor-accept-{suggestion_id}"));
-            let mut send_receipt = if is_codex_runtime(&current.runtime)
-                && self.is_active_local_task(&current.local_task_id)
-            {
-                self.send_guidance(json!({
-                    "taskId": current.local_task_id,
-                    "message": suggestion.message,
-                    "clientGuidanceId": client_msg_id,
-                }))
-                .await?
-            } else {
-                json!({ "accepted": false, "fallback": true })
-            };
-            if send_receipt.get("accepted").and_then(Value::as_bool) != Some(true) {
-                let base_request = self
-                    .store
-                    .read_task(&current.local_task_id, runtime_event_request_from_link)
-                    .unwrap_or_else(|| runtime_event_request_from_link(&current));
-                let request = supervisor_correction_request(
-                    base_request,
-                    &current.local_task_id,
-                    &current,
-                    &suggestion.message,
-                    format!("supervisor-accept-{}", now_ms()),
-                );
-                // Already holding `task_send_gate`: call inner send path directly to avoid self-deadlock.
-                send_receipt = self
-                    .send_message_with_activity_checks(
-                        json!({
-                            "taskId": current.local_task_id,
-                            "message": suggestion.message,
-                            "source": {
-                                "source": "supervisor",
-                                "channel_type": "task_supervisor",
-                                "channel_label": "助理监督",
-                            },
-                            "clientUserMessageId": client_msg_id,
-                            "queueIfBusy": true,
-                            "executionRequest": request,
-                        }),
-                        super::tasks::MessageSendContext::default(),
-                    )
-                    .await?;
-            }
-            if send_receipt.get("accepted").and_then(Value::as_bool) != Some(true) {
-                let reason = send_receipt
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Could not dispatch accepted supervisor suggestion");
-                return Err(AppIpcError::new("send_not_accepted", reason));
-            }
-            let _ = self
-                .store
-                .update_task_metadata(&link.local_task_id, |task| {
-                    let Some(supervisor) = task.supervisor.as_mut() else {
-                        return;
-                    };
-                    if let Some(entry) = supervisor
-                        .suggestions
-                        .iter_mut()
-                        .find(|item| item.id == suggestion_id)
-                    {
-                        entry.status = "accepted".to_owned();
-                        entry.resolved_at = Some(now_ms());
-                        entry.accepted_client_message_id = Some(client_msg_id.clone());
-                        entry.accepted_receipt = Some(send_receipt.clone());
-                    }
-                    task.updated_at = now_ms();
-                });
-            self.emit_supervisor_updated(&link.local_task_id);
-            let mut resp = supervisor_response(
-                &self
-                    .store
-                    .get_task_summary(&link.local_task_id)
-                    .unwrap_or(current),
-            );
-            resp["sendReceipt"] = send_receipt;
-            return Ok(resp);
-        }
-        let _ = self
-            .store
-            .update_task_metadata(&link.local_task_id, |task| {
-                let Some(supervisor) = task.supervisor.as_mut() else {
-                    return;
-                };
-                if let Some(suggestion) = supervisor
-                    .suggestions
-                    .iter_mut()
-                    .find(|suggestion| suggestion.id == suggestion_id)
-                {
-                    suggestion.status = status.clone();
-                    suggestion.resolved_at = Some(now_ms());
-                }
-                task.updated_at = now_ms();
-            });
-        self.emit_supervisor_updated(&link.local_task_id);
-        Ok(supervisor_response(
-            &self
-                .store
-                .get_task_summary(&link.local_task_id)
-                .unwrap_or(link),
-        ))
     }
 
     pub(super) fn schedule_supervisor_evaluation(
@@ -705,6 +528,39 @@ impl RuntimeWorkRpcHandler {
         });
     }
 
+    async fn wait_for_supervisor_slot(
+        gate: &Arc<tokio::sync::Semaphore>,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
+        tokio::time::timeout(Duration::from_secs(30), Arc::clone(gate).acquire_owned())
+            .await
+            .map_err(|_| "Supervisor evaluation queue is busy; try again shortly".to_owned())?
+            .map_err(|_| "supervisor concurrency gate closed".to_owned())
+    }
+
+    async fn acquire_supervisor_slot(
+        gate: &Arc<tokio::sync::Semaphore>,
+        force: bool,
+        cancel: &mut watch::Receiver<bool>,
+    ) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, String> {
+        if *cancel.borrow() {
+            return Ok(None);
+        }
+        if !force {
+            return match Arc::clone(gate).try_acquire_owned() {
+                Ok(slot) => Ok(Some(slot)),
+                Err(tokio::sync::TryAcquireError::NoPermits) => Ok(None),
+                Err(tokio::sync::TryAcquireError::Closed) => {
+                    Err("supervisor concurrency gate closed".to_owned())
+                }
+            };
+        }
+        tokio::select! {
+            biased;
+            _ = cancel.changed() => Ok(None),
+            res = Self::wait_for_supervisor_slot(gate) => res.map(Some),
+        }
+    }
+
     async fn evaluate_task_supervisor(
         &self,
         local_task_id: &str,
@@ -717,20 +573,44 @@ impl RuntimeWorkRpcHandler {
         if *cancel_rx.borrow() {
             return Ok(());
         }
+        // Bound model resolution, history reads and blocking Git work together.
+        let admission = match Self::acquire_supervisor_slot(
+            &self.supervisor_preparation,
+            force,
+            &mut cancel_rx,
+        )
+        .await
+        {
+            Ok(Some(slot)) => Arc::new(slot),
+            Ok(None) => return Ok(()),
+            Err(error) => {
+                *evaluated_link_out = self.store.task_overview(local_task_id);
+                return Err(error);
+            }
+        };
         // Project only the lightweight task summary + bounded tail (<= 12 messages) under
         // `store.index.lock()` so evaluating a long conversation never clones full history.
         let (link, in_memory_tail) = self
             .store
-            .read_task(local_task_id, |task| {
+            .read_indexed_task(local_task_id, |task, index| {
                 let tail = task.runtime_handle["messages"]
                     .as_array()
                     .map(|msgs| {
                         msgs[msgs.len().saturating_sub(SUPERVISOR_VISIBLE_MESSAGES * 2)..].to_vec()
                     })
                     .unwrap_or_default();
-                (task.list_summary(), tail)
+                (task.indexed_overview(index), tail)
             })
             .ok_or_else(|| "runtime task was not found".to_owned())?;
+        if run_override
+            .expected_session
+            .as_ref()
+            .is_some_and(|(revision, segment)| {
+                link.supervisor_config_revision != *revision || link.active_segment_id != *segment
+            })
+        {
+            return Ok(());
+        }
         *evaluated_link_out = Some(link.clone());
         let supervisor = link
             .supervisor
@@ -750,21 +630,15 @@ impl RuntimeWorkRpcHandler {
             .as_deref()
             .unwrap_or(supervisor.review_mode.as_str())
             .to_owned();
-        if !supervisor.data_egress_acknowledged
-            && (effective_review_mode == REVIEW_MODE_DEEP || run_override.review_targets.is_some())
-        {
-            return Err("Save supervisor settings before sharing workspace content".to_owned());
-        }
-        let effective_review_targets_value = supervisor
-            .data_egress_acknowledged
-            .then_some(
-                run_override
-                    .review_targets
-                    .clone()
-                    .or_else(|| supervisor.review_targets.clone()),
-            )
-            .flatten();
-        let effective_targets = ReviewTargets::from_value(effective_review_targets_value.as_ref())?;
+        let effective_review_targets_value = run_override
+            .review_targets
+            .as_ref()
+            .or(supervisor.review_targets.as_ref());
+        let effective_targets = checked_review_targets(
+            &effective_review_mode,
+            effective_review_targets_value,
+            supervisor.data_egress_acknowledged,
+        )?;
         // Snapshot the runtime model config upfront (Clause #2) so a mid-flight model switch
         // can NEVER silently receive materials collected for the previous model.
         let snapshotted_runtime_model_config = self
@@ -787,20 +661,18 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         }
 
-        let admission = if !force {
-            let Ok(slot) = self.supervisor_preparation.clone().try_acquire_owned() else {
-                return Ok(());
-            };
-            Some(Arc::new(slot))
-        } else {
-            None
-        };
-        let completion_id = link.supervisor_completion_id();
+        let completion_id = supervisor_review_id(&link);
         let snapshot_at = now_ms();
         let messages = self
             .supervisor_messages(&link, in_memory_tail, completion_id.as_deref())
             .await?;
+        let explicit_targets = effective_targets != ReviewTargets::default();
         let Some(visible_ai_progress) = visible_ai_progress(messages)? else {
+            if explicit_targets {
+                return Err(
+                    "No visible output to supervise for the requested workspace review".to_owned(),
+                );
+            }
             if completion_id.is_some() {
                 return Err("completed turn has no visible output for supervision".to_owned());
             }
@@ -809,22 +681,24 @@ impl RuntimeWorkRpcHandler {
             }
             return Ok(());
         };
-        let content_hash = content_hash(&visible_ai_progress);
-        if should_skip_unchanged_content(
-            &supervisor,
-            &content_hash,
-            completion_id.as_deref(),
-            force,
-        ) {
-            if self.record_supervisor_evaluation(&link, snapshot_at, content_hash, None) {
+        let mut content_hash = content_hash(&visible_ai_progress);
+        let unchanged = |hash: &str| {
+            should_skip_unchanged_content(&supervisor, hash, completion_id.as_deref(), force)
+        };
+        let record_unchanged = |hash| {
+            if self.record_supervisor_evaluation(&link, snapshot_at, hash, None) {
                 self.emit_supervisor_updated(local_task_id);
             }
+        };
+        if !explicit_targets && unchanged(&content_hash) {
+            record_unchanged(content_hash);
             return Ok(());
         }
 
+        // An explicit range must be read even if a Deep model never calls read_diff.
         let bounded_diff = if supervisor.data_egress_acknowledged
-            && effective_review_mode == REVIEW_MODE_FAST
-            && !link.workspace_path.trim().is_empty()
+            && (effective_review_mode == REVIEW_MODE_FAST
+                || effective_targets.commit_range.is_some())
         {
             let ws = PathBuf::from(&link.workspace_path);
             let baseline = supervisor.baseline_commit_oid.clone();
@@ -849,14 +723,24 @@ impl RuntimeWorkRpcHandler {
                     abort_flag.store(true, std::sync::atomic::Ordering::Release);
                     return Ok(());
                 }
-                res = &mut diff_task => res
-                    .ok()
-                    .filter(|snap| !snap.diff.is_empty() || !snap.changed_files.is_empty()),
+                res = &mut diff_task => Some(res.map_err(|err| format!("Git review worker failed: {err}"))??)
+                    .filter(|snap| effective_targets.commit_range.is_some() || !snap.diff.is_empty() || !snap.changed_files.is_empty()),
             }
         } else {
             None
         };
 
+        if explicit_targets {
+            // A reference or working tree can change while the assistant text stays the same.
+            let mut hash = Sha256::new();
+            hash.update(content_hash.as_bytes());
+            hash.update(serde_json::to_vec(&bounded_diff).map_err(|error| error.to_string())?);
+            content_hash = format!("{:x}", hash.finalize());
+            if unchanged(&content_hash) {
+                record_unchanged(content_hash);
+                return Ok(());
+            }
+        }
         let mut visible_progress = json!({
             "task": {
                 "title": link.title,
@@ -890,32 +774,24 @@ impl RuntimeWorkRpcHandler {
             &effective_review_mode,
             &supervisor.instructions,
             &visible_progress,
-            effective_review_targets_value.as_ref(),
+            effective_review_targets_value,
         );
-        // Admit the prepared request before publishing its checking state.
+        // CLI queueing must not consume the preparation slots needed by HTTP reviews.
+        drop(admission);
         let cli_permit = if needs_cli_permit {
-            if force {
-                let permit = tokio::select! {
-                    biased;
-                    _ = cancel_rx.changed() => return Ok(()),
-                    res = tokio::time::timeout(
-                        Duration::from_secs(30),
-                        Arc::clone(&self.supervisor_cli_semaphore).acquire_owned(),
-                    ) => res
-                        .map_err(|_| "Supervisor evaluation queue is busy; try again shortly".to_owned())?
-                        .map_err(|_| "supervisor CLI concurrency gate closed".to_owned())?,
-                };
-                Some(permit)
-            } else {
-                match Arc::clone(&self.supervisor_cli_semaphore).try_acquire_owned() {
-                    Ok(permit) => Some(permit),
-                    Err(_) => return Ok(()),
-                }
-            }
+            let Some(slot) = Self::acquire_supervisor_slot(
+                &self.supervisor_cli_semaphore,
+                force,
+                &mut cancel_rx,
+            )
+            .await?
+            else {
+                return Ok(());
+            };
+            Some(slot)
         } else {
             None
         };
-        drop(admission);
         if *cancel_rx.borrow()
             || !self
                 .supervisor_snapshot_matches_live(&link, snapshotted_runtime_model_config.as_ref())
@@ -1084,18 +960,19 @@ impl RuntimeWorkRpcHandler {
             .as_str()
             .map(str::to_owned)
             .or_else(|| source_turn_id.clone());
-        let _ = self
+        let committed = self
             .store
             .update_task_metadata(&evaluated.local_task_id, |task| {
                 updated = false;
                 let Some(supervisor) = matching_supervisor(task, evaluated) else {
                     return;
                 };
+                supervisor.completion_failures = None;
                 supervisor.resume_auto_on_user_send = supervisor.mode == "auto";
                 supervisor.mode = "suggest".to_owned();
                 supervisor.last_error = notice.clone();
                 supervisor.suggestions.push(RuntimeSupervisorSuggestion {
-                    id: format!("supervisor-suggestion-{}", now_ms()),
+                    id: format!("supervisor-suggestion-{}", uuid::Uuid::new_v4()),
                     message: evaluation.correction.clone().unwrap_or_default(),
                     rationale: evaluation.rationale.clone(),
                     status: "pending".to_owned(),
@@ -1104,17 +981,16 @@ impl RuntimeWorkRpcHandler {
                     source_turn_id: source_turn_id.clone(),
                     segment_id: evaluated.active_segment_id.clone(),
                     target_turn_id: target_turn_id.clone(),
+                    target_request_id: resolution::request_id(evaluated).map(str::to_owned),
                     config_revision: Some(evaluated.supervisor_config_revision),
                     accepted_client_message_id: None,
                     accepted_receipt: None,
                 });
-                if supervisor.suggestions.len() > 50 {
-                    supervisor.suggestions.remove(0);
-                }
+                trim_suggestions(supervisor);
                 task.updated_at = now_ms();
                 updated = true;
             });
-        if updated {
+        if committed.is_some() && updated {
             self.emit_supervisor_updated(&evaluated.local_task_id);
         }
     }
@@ -1147,12 +1023,11 @@ impl RuntimeWorkRpcHandler {
             let store = self.store.clone();
             let task_id = link.local_task_id.clone();
             tokio::task::spawn_blocking(move || {
-                store
-                    .read_visible_messages_tail(&task_id, SUPERVISOR_VISIBLE_MESSAGES * 2)
-                    .unwrap_or_default()
+                store.read_visible_messages_tail(&task_id, SUPERVISOR_VISIBLE_MESSAGES * 2)
             })
             .await
-            .unwrap_or_default()
+            .map_err(|_| "History read was interrupted".to_owned())?
+            .map_err(|_| "Unable to read conversation history".to_owned())?
         };
         if let Some(turn_id) = completion_id.and_then(|id| id.strip_prefix("turn:")) {
             if !recent_owned
@@ -1175,7 +1050,7 @@ impl RuntimeWorkRpcHandler {
         approval: Option<bool>,
     ) -> bool {
         let mut recorded = false;
-        let _ = self
+        let committed = self
             .store
             .update_task_metadata(&evaluated.local_task_id, |task| {
                 recorded = false;
@@ -1187,7 +1062,7 @@ impl RuntimeWorkRpcHandler {
                     approval,
                 );
             });
-        recorded
+        committed.is_some() && recorded
     }
 
     async fn prepare_supervisor_model(
@@ -1399,7 +1274,7 @@ impl RuntimeWorkRpcHandler {
 
         // For Deep mode, register a per-evaluation host read-only MCP endpoint backed by
         // Clause #2 live re-verification on every tool call (dropped & revoked on exit).
-        let (_readonly_guard, readonly_mcp) = if is_deep {
+        let (readonly_guard, readonly_mcp) = if is_deep {
             crate::task_runtime::mcp_http::ensure_space_mcp_http_endpoint().await?;
             let verify_handler = self.clone();
             let verify_link = link.clone();
@@ -1442,8 +1317,14 @@ impl RuntimeWorkRpcHandler {
             (None, None)
         };
 
+        let verify_result = || {
+            if let Some(guard) = &readonly_guard {
+                guard.verify_result()?;
+            }
+            Ok::<_, String>(())
+        };
         if uses_claude {
-            return tokio::select! {
+            let result = tokio::select! {
                 biased;
                 _ = cancel_rx.changed() => Ok(String::new()),
                 res = run_isolated_claude_supervisor(
@@ -1456,6 +1337,8 @@ impl RuntimeWorkRpcHandler {
                     timeout_secs,
                 ) => res,
             };
+            verify_result()?;
+            return result;
         }
 
         let mut request = ExecutionRequest {
@@ -1498,6 +1381,7 @@ impl RuntimeWorkRpcHandler {
                 .map_err(|_| "runtime supervisor model request timed out".to_owned())?
                 .map_err(|error| format!("runtime supervisor model request failed: {error}"))?,
         };
+        verify_result()?;
         match turn.outcome {
             ExecutionOutcome::Completed { content } => Ok(content),
             ExecutionOutcome::Failed { message } => Err(format!(
@@ -1538,7 +1422,7 @@ impl RuntimeWorkRpcHandler {
             .as_str()
             .map(str::to_owned)
             .or_else(|| source_turn_id.clone());
-        let _ = self
+        let committed = self
             .store
             .update_task_metadata(&evaluated.local_task_id, |task| {
                 recorded = false;
@@ -1559,11 +1443,20 @@ impl RuntimeWorkRpcHandler {
                         .as_ref()
                         .is_some_and(|s| s.mode == "auto")
                 {
+                    if supervisor
+                        .completion_failures
+                        .as_ref()
+                        .is_some_and(|failure| {
+                            Some(&failure.id) == evaluated.finished_turn_id().as_ref()
+                        })
+                    {
+                        supervisor.completion_failures = None;
+                    }
                     supervisor.consecutive_auto_corrections =
                         supervisor.consecutive_auto_corrections.saturating_add(1);
                 }
                 supervisor.suggestions.push(RuntimeSupervisorSuggestion {
-                    id: format!("supervisor-suggestion-{}", now_ms()),
+                    id: format!("supervisor-suggestion-{}", uuid::Uuid::new_v4()),
                     message: evaluation.correction.clone().unwrap_or_default(),
                     rationale: evaluation.rationale.clone(),
                     status: status.to_owned(),
@@ -1572,17 +1465,16 @@ impl RuntimeWorkRpcHandler {
                     source_turn_id: source_turn_id.clone(),
                     segment_id: evaluated.active_segment_id.clone(),
                     target_turn_id: target_turn_id.clone(),
+                    target_request_id: resolution::request_id(evaluated).map(str::to_owned),
                     config_revision: Some(evaluated.supervisor_config_revision),
                     accepted_client_message_id: None,
                     accepted_receipt: None,
                 });
-                if supervisor.suggestions.len() > 50 {
-                    supervisor.suggestions.remove(0);
-                }
+                trim_suggestions(supervisor);
                 task.updated_at = now_ms();
                 recorded = true;
             });
-        if recorded {
+        if committed.is_some() && recorded {
             self.emit_supervisor_updated(&evaluated.local_task_id);
         }
     }
@@ -1594,11 +1486,7 @@ impl RuntimeWorkRpcHandler {
         message: &str,
     ) -> Result<(), String> {
         let client_user_message_id = format!("supervisor-correction-{}", now_ms());
-        let source = json!({
-            "source": "supervisor",
-            "channel_type": "task_supervisor",
-            "channel_label": "助理监督",
-        });
+        let source = supervisor_message_source();
         let created_at = now_ms();
         let base_request = self
             .store
@@ -1635,12 +1523,23 @@ impl RuntimeWorkRpcHandler {
                 .unwrap_or_else(|| "supervisor correction was rejected".to_owned()));
         }
         if self.is_active_local_task(local_task_id) {
+            let expected = link.runtime_handle["lastTurnId"]
+                .as_str()
+                .ok_or("Missing supervisor target turn")?;
             let response = self
-                .send_guidance(json!({
-                    "taskId": local_task_id,
-                    "message": message,
-                    "clientGuidanceId": client_user_message_id,
-                }))
+                .deliver_guidance(
+                    json!({
+                        "taskId": local_task_id,
+                        "message": message,
+                        "clientGuidanceId": client_user_message_id,
+                        "source": source,
+                    }),
+                    None,
+                    false,
+                    false,
+                    None,
+                    Some(expected),
+                )
                 .await
                 .map_err(|error| error.message)?;
             if response.get("accepted").and_then(Value::as_bool) == Some(true) {
@@ -1717,26 +1616,33 @@ impl RuntimeWorkRpcHandler {
 
     fn record_supervisor_error_guarded(&self, evaluated: &RuntimeTaskLink, error: String) {
         let mut recorded = false;
-        let _ = self
+        let committed = self
             .store
             .update_task_metadata(&evaluated.local_task_id, |task| {
                 recorded = false;
                 let Some(supervisor) = matching_supervisor(task, evaluated) else {
                     return;
                 };
+                if supervisor.trigger_mode == TRIGGER_MODE_ON_TURN_COMPLETE {
+                    if let Some(id) = evaluated.finished_turn_id() {
+                        let count = supervisor.failure_count(&id).saturating_add(1);
+                        supervisor.completion_failures =
+                            Some(crate::runtime_work::response::CompletionFailures { id, count });
+                    }
+                }
                 supervisor.status = "error".to_owned();
                 supervisor.last_error = Some(error.clone());
                 supervisor.last_evaluated_at = Some(now_ms());
                 supervisor.last_content_hash = None;
                 recorded = true;
             });
-        if recorded {
+        if committed.is_some() && recorded {
             self.emit_supervisor_updated(&evaluated.local_task_id);
         }
     }
 
     fn emit_supervisor_updated(&self, local_task_id: &str) {
-        let Some(link) = self.store.get_task_summary(local_task_id) else {
+        let Some(link) = self.store.task_overview(local_task_id) else {
             return;
         };
         let mut request = runtime_event_request_from_link(&link);
@@ -1750,6 +1656,23 @@ impl RuntimeWorkRpcHandler {
             &request,
             json!({"supervisor": link.supervisor.clone(), "task": self.local_task_json_with_permissions(link)}),
         );
+    }
+}
+
+fn supervisor_message_source() -> Value {
+    json!({"source":"supervisor","channel_type":"task_supervisor","channel_label":"助理监督"})
+}
+
+fn trim_suggestions(supervisor: &mut RuntimeSupervisorState) {
+    if supervisor.suggestions.len() > 50 {
+        // Never drop an outstanding delivery reservation to make room for another suggestion.
+        if let Some(index) = supervisor
+            .suggestions
+            .iter()
+            .position(|item| item.status != "pending" || item.accepted_client_message_id.is_none())
+        {
+            supervisor.suggestions.remove(index);
+        }
     }
 }
 
@@ -1864,6 +1787,20 @@ fn validate_supervisor_completion_transcript(
     Ok(())
 }
 
+// Suggest-only checks still need a current reply, but never gate notifications.
+fn supervisor_review_id(link: &RuntimeTaskLink) -> Option<String> {
+    let sup = link.supervisor.as_ref()?;
+    if sup.mode == "suggest"
+        && sup.trigger_mode == TRIGGER_MODE_ON_TURN_COMPLETE
+        && sup.status != "disabled"
+        && !link.running
+        && link.status == "done"
+    {
+        return link.finished_turn_id();
+    }
+    link.supervisor_completion_id()
+}
+
 fn apply_supervisor_evaluation(
     task: &mut RuntimeTaskLink,
     evaluated: &RuntimeTaskLink,
@@ -1874,11 +1811,16 @@ fn apply_supervisor_evaluation(
     let Some(supervisor) = matching_supervisor(task, evaluated) else {
         return false;
     };
+    // A proposed correction still needs to be dispatched. Only a completed
+    // evaluation or accepted delivery clears prior failures for this turn.
+    if approval != Some(false) || supervisor.mode != "auto" {
+        supervisor.completion_failures = None;
+    }
     supervisor.last_evaluated_at = Some(snapshot_at);
     supervisor.last_content_hash = Some(content_hash);
     supervisor.last_error = None;
     supervisor.status = "active".to_owned();
-    if let Some((completion_id, approved)) = evaluated.supervisor_completion_id().zip(approval) {
+    if let Some((completion_id, approved)) = supervisor_review_id(evaluated).zip(approval) {
         supervisor.completion_review = Some(RuntimeSupervisorCompletionReview::Reviewed {
             completion_id,
             approved,
@@ -1896,6 +1838,14 @@ fn supervisor_correction_request(
 ) -> ExecutionRequest {
     request.task_id = local_task_id.to_owned();
     request.subtask_id = subtask_id;
+    // The previous caller's journal identity cannot be reused by an automatic send.
+    for field in [
+        "runtime_command_id",
+        "runtime_command_input",
+        "client_user_message_id",
+    ] {
+        request.extra.remove(field);
+    }
     request.prompt = Value::String(message.to_owned());
     request.history.clear();
     request.new_session = false;
@@ -1910,6 +1860,18 @@ fn supervisor_correction_request(
     request.runtime_project_key = link.runtime_project_key.clone();
     request.ephemeral = link.ephemeral;
     request
+}
+
+fn checked_review_targets(
+    mode: &str,
+    raw: Option<&Value>,
+    acknowledged: bool,
+) -> Result<ReviewTargets, String> {
+    let targets = ReviewTargets::from_value(raw)?;
+    if !acknowledged && (mode == REVIEW_MODE_DEEP || targets != ReviewTargets::default()) {
+        return Err("Save supervisor settings before sharing workspace content".to_owned());
+    }
+    Ok(targets)
 }
 
 pub(super) fn configured_supervisor(
@@ -1988,15 +1950,10 @@ pub(super) fn configured_supervisor(
             "Interval trigger requires an interval of at least 60 seconds",
         ));
     }
-    let review_targets = match payload
+    let raw_targets = payload
         .get("reviewTargets")
         .or_else(|| payload.get("review_targets"))
-    {
-        Some(raw) => ReviewTargets::from_value(Some(raw))
-            .map_err(|e| AppIpcError::new("bad_request", e))?
-            .to_value(),
-        None => existing.as_ref().and_then(|s| s.review_targets.clone()),
-    };
+        .or_else(|| existing.as_ref().and_then(|s| s.review_targets.as_ref()));
     let max_auto_corrections_per_user_turn = payload
         .get("maxAutoCorrectionsPerUserTurn")
         .or_else(|| payload.get("max_auto_corrections_per_user_turn"))
@@ -2030,6 +1987,10 @@ pub(super) fn configured_supervisor(
                 .map(|s| s.data_egress_acknowledged)
                 .unwrap_or(false)
         });
+    let review_targets =
+        checked_review_targets(&review_mode, raw_targets, data_egress_acknowledged)
+            .map_err(|e| AppIpcError::new("bad_request", e))?
+            .to_value();
     let baseline_commit_oid = existing
         .as_ref()
         .and_then(|s| s.baseline_commit_oid.clone());
@@ -2053,6 +2014,7 @@ pub(super) fn configured_supervisor(
         last_content_hash: None,
         last_error: None,
         completion_review: None,
+        completion_failures: None,
         suggestions: existing
             .map(|supervisor| supervisor.suggestions)
             .unwrap_or_default(),
@@ -2272,18 +2234,27 @@ fn next_supervisor_check(link: &RuntimeTaskLink, active: bool) -> Option<i64> {
             return Some(0);
         }
         let backoff = interval.max(60_000);
-        let attempts = if sup.status == "error" && sup.last_error.is_some() {
-            3
-        } else {
-            let id = link.supervisor_completion_id()?;
-            match sup.reviewed_completion(&id) {
-                None => return Some(0),
-                Some(true) => return None,
-                Some(false) => 2,
+        if sup.status == "error" && sup.last_error.is_some() {
+            let id = link.finished_turn_id()?;
+            if sup.completion_failures.as_ref().is_some_and(|f| f.id != id) {
+                return Some(0);
             }
-        };
-        return (last.saturating_sub(completed) < backoff.saturating_mul(attempts))
-            .then(|| last.saturating_add(backoff));
+            return (!sup.retries_exhausted(&id)).then(|| last.saturating_add(backoff));
+        }
+        // Older suggest-only snapshots (including breaker notices) recorded
+        // a completed evaluation by timestamp without a per-turn decision.
+        if sup.mode == "suggest" && sup.status == "active" && sup.completion_review.is_none() {
+            return None;
+        }
+        let id = supervisor_review_id(link)?;
+        match sup.reviewed_completion(&id) {
+            Some(false) if sup.mode == "suggest" => return None,
+            None => return Some(0),
+            Some(true) => return None,
+            Some(false) => {
+                return (!sup.retries_exhausted(&id)).then(|| last.saturating_add(backoff))
+            }
+        }
     }
     if sup.review_mode == REVIEW_MODE_DEEP {
         return None;
@@ -2515,6 +2486,11 @@ mod tests {
             runtime_auth_token: Some("runtime-token".to_owned()),
             skill_identity_token: Some("skill-token".to_owned()),
             extra: serde_json::Map::from_iter([
+                ("runtime_command_id".to_owned(), json!("previous-command")),
+                (
+                    "client_user_message_id".to_owned(),
+                    json!("previous-message"),
+                ),
                 ("skill_names".to_owned(), json!(["project-skill"])),
                 (
                     "runtime_permission_profile".to_owned(),
@@ -2547,6 +2523,12 @@ mod tests {
             "supervisor-correction-1".to_owned(),
         );
 
+        assert_eq!(
+            link.runtime_handle["executionRequest"]["runtime_command_id"],
+            "previous-command"
+        );
+        assert!(!request.extra.contains_key("runtime_command_id"));
+        assert!(!request.extra.contains_key("client_user_message_id"));
         assert_eq!(request.task_id, "task-current");
         assert_eq!(request.subtask_id, "supervisor-correction-1");
         assert_eq!(request.prompt, "SUPERVISOR_CORRECTION");
@@ -2674,6 +2656,7 @@ mod tests {
                 source_turn_id: None,
                 segment_id: None,
                 target_turn_id: None,
+                target_request_id: None,
                 config_revision: None,
                 accepted_client_message_id: None,
                 accepted_receipt: None,
@@ -2708,6 +2691,136 @@ mod tests {
             supervisor: Some(supervisor),
             ..RuntimeTaskLink::default()
         }
+    }
+
+    #[test]
+    fn supervisor_suggest_requires_current_reply_without_blocking_notifications() {
+        let mut task = completed_supervised_task();
+        let sup = task.supervisor.as_mut().unwrap();
+        sup.mode = "suggest".into();
+        sup.trigger_mode = TRIGGER_MODE_ON_TURN_COMPLETE.into();
+        let id = supervisor_review_id(&task);
+        assert_eq!(id.as_deref(), Some("turn:first"));
+        assert!(validate_supervisor_completion_transcript(
+            id.as_deref(),
+            &json!({"turns":[{"id":"first","status":"completed"}]}),
+            &[json!({"role":"assistant","turnId":"previous"})]
+        )
+        .is_err());
+        assert_eq!(
+            local_task_json(task.clone())["supervisorCompletionPending"],
+            false
+        );
+        let first = task.clone();
+        assert!(apply_supervisor_evaluation(
+            &mut task,
+            &first,
+            300,
+            "unchanged".into(),
+            Some(false)
+        ));
+        assert_eq!(supervisor_deadline(&task), None);
+        task.runtime_handle["lastTurnId"] = json!("second");
+        assert_eq!(supervisor_deadline(&task), Some(0));
+        assert!(!should_skip_unchanged_content(
+            task.supervisor.as_ref().unwrap(),
+            "unchanged",
+            supervisor_review_id(&task).as_deref(),
+            false
+        ));
+    }
+
+    #[test]
+    fn supervisor_counts_failures_per_turn_across_restarts() {
+        crate::test_env::run_with_executor_home(async {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("index.json");
+            let (event_tx, _) = broadcast::channel(16);
+            let mut handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
+                "example",
+                "/bin/false",
+                event_tx,
+                None,
+                None,
+            );
+            let db = root.path().join("tasks.sqlite");
+            handler.store = RuntimeWorkStore::open_device(path.clone(), &db, true);
+            let mut task = completed_supervised_task();
+            task.workspace_path = root.path().to_string_lossy().into_owned();
+            let supervisor = task.supervisor.as_mut().unwrap();
+            supervisor.trigger_mode = TRIGGER_MODE_ON_TURN_COMPLETE.into();
+            supervisor.interval_seconds = 60;
+            handler.store.upsert_task(task);
+            let connection = rusqlite::Connection::open(&db).unwrap();
+            connection.execute_batch("CREATE TRIGGER reject_review BEFORE UPDATE ON runtime_work_tasks BEGIN SELECT RAISE(ABORT, 'reject review'); END;").unwrap();
+            let original = handler.store.get_task_summary("task").unwrap();
+            assert!(!handler.record_supervisor_evaluation(
+                &original,
+                now_ms(),
+                "unsaved".into(),
+                Some(false)
+            ));
+            assert_eq!(
+                handler
+                    .store
+                    .get_task_summary("task")
+                    .unwrap()
+                    .supervisor
+                    .unwrap()
+                    .last_evaluated_at,
+                Some(100)
+            );
+            connection
+                .execute_batch("DROP TRIGGER reject_review")
+                .unwrap();
+            for count in 1..=3 {
+                let evaluated = handler.store.get_task_summary("task").unwrap();
+                if count > 1 {
+                    let snapshot = now_ms();
+                    assert!(handler.record_supervisor_evaluation(
+                        &evaluated,
+                        snapshot,
+                        "correction".into(),
+                        Some(false)
+                    ));
+                    handler.store = RuntimeWorkStore::open_device(path.clone(), &db, false);
+                    let interrupted = handler.store.get_task_summary("task").unwrap();
+                    assert_eq!(supervisor_deadline(&interrupted), Some(snapshot + 60_000));
+                    assert_eq!(
+                        interrupted.supervisor.unwrap().failure_count("turn:first"),
+                        count - 1
+                    );
+                }
+                handler.record_supervisor_error_guarded(&evaluated, "Unavailable".to_owned());
+                handler.store = RuntimeWorkStore::open_device(path.clone(), &db, false);
+                let reloaded = handler.store.get_task_summary("task").unwrap();
+                let sup = reloaded.supervisor.as_ref().unwrap();
+                assert_eq!(sup.failure_count("turn:first"), count);
+                assert_eq!(
+                    supervisor_deadline(&reloaded),
+                    (count < 3).then(|| sup.last_evaluated_at.unwrap() + 60_000)
+                );
+                assert_eq!(
+                    local_task_json(reloaded)["supervisorCompletionPending"],
+                    count < 3
+                );
+            }
+            let old = handler.store.get_task_summary("task").unwrap();
+            handler.store.update_task("task", |task| {
+                task.runtime_handle["lastTurnId"] = json!("second")
+            });
+            handler.record_supervisor_error_guarded(&old, "Late failure".into());
+            let next = handler.store.get_task_summary("task").unwrap();
+            assert_eq!(
+                next.supervisor
+                    .as_ref()
+                    .unwrap()
+                    .failure_count("turn:second"),
+                0
+            );
+            assert_eq!(supervisor_deadline(&next), Some(0));
+            assert_eq!(local_task_json(next)["supervisorCompletionPending"], true);
+        });
     }
 
     #[test]
@@ -2931,9 +3044,12 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn supervisor_revision_is_monotonic_across_clear_and_rejects_stale_errors_and_suggestions(
-    ) {
+    #[test]
+    fn supervisor_revision_is_monotonic_across_clear_and_rejects_stale_errors_and_suggestions() {
+        crate::test_env::run_with_executor_home(verify_supervisor_revision());
+    }
+
+    async fn verify_supervisor_revision() {
         let root = tempfile::tempdir().unwrap();
         let workspace = root.path().join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
@@ -3005,6 +3121,23 @@ mod tests {
             .id
             .clone();
 
+        // Admission of a new request retains lastTurnId until native startup completes.
+        let mut starting = handler.store.get_task("task-sup-rev").unwrap();
+        starting.local_task_id = "task-next-request".into();
+        starting.runtime = "codex".into();
+        crate::runtime_work::lifecycle::begin_native_request(&mut starting);
+        assert_eq!(starting.runtime_handle["lastTurnId"], "first");
+        handler.store.upsert_task(starting);
+        let stale_accept = json!({"taskId":"task-next-request","suggestionId":suggestion_id,"status":"accepted","send":true});
+        assert_eq!(
+            handler
+                .resolve_task_supervisor(stale_accept)
+                .await
+                .unwrap_err()
+                .code,
+            "stale_suggestion"
+        );
+
         // Simulate handoff advancing active_segment_id to seg-1.
         handler.store.update_task("task-sup-rev", |t| {
             t.active_segment_id = Some("seg-1".to_owned());
@@ -3060,10 +3193,100 @@ mod tests {
             .unwrap();
         assert_eq!(replay["replayed"], json!(true));
         assert_eq!(replay["sendReceipt"], accepted_receipt);
+        let dismiss =
+            json!({"taskId":"task-sup-rev","suggestionId":suggestion_id,"status":"dismissed"});
+        assert_eq!(
+            handler
+                .resolve_task_supervisor(dismiss.clone())
+                .await
+                .unwrap_err()
+                .code,
+            "invalid_state"
+        );
+        let accept = json!({"taskId":"task-sup-rev","suggestionId":suggestion_id,"status":"accepted","send":true});
+        assert_eq!(
+            handler
+                .resolve_task_supervisor(accept.clone())
+                .await
+                .unwrap()["sendReceipt"],
+            accepted_receipt
+        );
+        // A separate suggestion was interrupted after reservation, before receipt persistence.
+        let interrupted = "interrupted-suggestion";
+        let client = format!("supervisor-accept-{interrupted}");
+        handler.store.update_task("task-sup-rev", |t| {
+            let suggestions = &mut t.supervisor.as_mut().unwrap().suggestions;
+            suggestions.push(RuntimeSupervisorSuggestion {
+                id: interrupted.into(),
+                status: "pending".into(),
+                accepted_client_message_id: Some(client.clone()),
+                accepted_receipt: None,
+                resolved_at: None,
+                ..suggestions[0].clone()
+            });
+        });
+        let dismiss =
+            json!({"taskId":"task-sup-rev","suggestionId":interrupted,"status":"dismissed"});
+        let accept = json!({"taskId":"task-sup-rev","suggestionId":interrupted,"status":"accepted","send":true});
+        assert_eq!(
+            handler
+                .resolve_task_supervisor(dismiss)
+                .await
+                .unwrap_err()
+                .code,
+            "invalid_state"
+        );
+        assert_eq!(
+            handler
+                .resolve_task_supervisor(accept.clone())
+                .await
+                .unwrap_err()
+                .code,
+            "command_recovery_required"
+        );
+        for presentation in [
+            json!({"clientUserMessageId":client,"turnId":"first","content":"correction"}),
+            json!({"clientUserMessageId":client,"turnId":"another","runtimeGuidance":true}),
+        ] {
+            handler.store.update_task("task-sup-rev", |t| {
+                append_runtime_handle_user_message_presentation(
+                    &mut t.runtime_handle,
+                    presentation.clone(),
+                );
+            });
+            assert_eq!(
+                handler
+                    .resolve_task_supervisor(accept.clone())
+                    .await
+                    .unwrap_err()
+                    .code,
+                "command_recovery_required"
+            );
+        }
+        handler.store.update_task("task-sup-rev", |t| {
+            append_runtime_handle_user_message_presentation(
+                &mut t.runtime_handle,
+                json!({"clientUserMessageId":client,"content":"correction","turnId":"first","runtimeGuidance":true,"guidance":true}),
+            );
+        });
+        let recovered = handler
+            .resolve_task_supervisor(accept.clone())
+            .await
+            .unwrap();
+        assert_eq!(recovered["replayed"], true);
+        assert_eq!(recovered["sendReceipt"]["accepted"], true);
+        assert_eq!(
+            handler.resolve_task_supervisor(accept).await.unwrap()["sendReceipt"],
+            recovered["sendReceipt"]
+        );
     }
 
-    #[tokio::test]
-    async fn non_codex_supervisor_correction_under_task_send_gate_does_not_deadlock() {
+    #[test]
+    fn non_codex_supervisor_correction_under_task_send_gate_does_not_deadlock() {
+        crate::test_env::run_with_executor_home(verify_non_codex_correction_under_send_gate());
+    }
+
+    async fn verify_non_codex_correction_under_send_gate() {
         let dir = tempfile::tempdir().unwrap();
         let workspace = dir.path().join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();

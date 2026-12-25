@@ -11,7 +11,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) fn transcript_identity(&self, task_id: &str) -> Result<Value, AppIpcError> {
         let link = self
             .store
-            .get_task_summary(task_id)
+            .task_overview(task_id)
             .filter(|link| link.status != "archived" && !self.archived_link_is_deleted(link))
             .ok_or_else(|| {
                 AppIpcError::new("not_found", "Conversation no longer exists on this Runtime")
@@ -34,49 +34,54 @@ impl RuntimeWorkRpcHandler {
         if thread["timeline"] != true || self.is_active_local_task(task_id) {
             return;
         }
-        self.store.update_task_without_snapshot(task_id, |link| {
-            if link.runtime != "codex"
-                || link.running
-                || link.status == "archived"
-                || link.execution_state.is_some()
-                || link.thread_id.as_deref() != thread["id"].as_str()
-            {
-                return;
-            }
-            let Some(turn) = thread["turns"]
-                .as_array()
-                .and_then(|turns| turns.last())
-                .filter(|turn| {
-                    turn["id"].as_str().is_some()
-                        && turn["id"] == link.runtime_handle["lastTurnId"]
-                        && turn["timelineCompleted"] == true
-                })
-            else {
-                return;
-            };
-            let (status, turn_status) = match turn["status"].as_str() {
-                Some("completed") => ("done", "completed"),
-                Some("failed") => ("failed", "failed"),
-                Some("interrupted" | "cancelled") => ("cancelled", "interrupted"),
-                _ => return,
-            };
-            let Some(completed_at) = timestamp_ms_field(turn, "completedAt") else {
-                return;
-            };
+        let Some(turn) = thread["turns"]
+            .as_array()
+            .and_then(|turns| turns.last())
+            .filter(|turn| turn["id"].is_string() && turn["timelineCompleted"] == true)
+        else {
+            return;
+        };
+        let (status, turn_status) = match turn["status"].as_str() {
+            Some("completed") => ("done", "completed"),
+            Some("failed") => ("failed", "failed"),
+            Some("interrupted" | "cancelled") => ("cancelled", "interrupted"),
+            _ => return,
+        };
+        let Some(completed_at) = timestamp_ms_field(turn, "completedAt") else {
+            return;
+        };
+        let needs_repair = |link: &RuntimeTaskLink| {
             let failure = &link.runtime_handle["startupFailure"];
-            if failure["subtaskId"].as_str().is_some()
+            let newer_failure = failure["subtaskId"].is_string()
                 && timestamp_ms_field(failure, "createdAt").is_some()
                 && timestamp_ms_field(failure, "failedAt")
-                    .is_some_and(|failed_at| failed_at > completed_at)
-            {
-                return;
-            }
-            // Only the exact persisted native completion boundary repairs cold metadata.
-            link.status = status.into();
-            link.turn_status = Some(turn_status.into());
-            link.completed_at = Some(completed_at);
-            link.thread_status = "idle".into();
-        });
+                    .is_some_and(|failed_at| failed_at > completed_at);
+            !newer_failure
+                && link.runtime == "codex"
+                && !link.running
+                && link.status != "archived"
+                && link.execution_state.is_none()
+                && link.thread_id.as_deref() == thread["id"].as_str()
+                && turn["id"] == link.runtime_handle["lastTurnId"]
+                && (link.status != status
+                    || link.turn_status.as_deref() != Some(turn_status)
+                    || link.completed_at != Some(completed_at)
+                    || link.thread_status != "idle")
+        };
+        if self.store.read_task(task_id, needs_repair) != Some(true) {
+            return;
+        }
+        if let Err(error) = self
+            .store
+            .update_task_metadata_when(task_id, needs_repair, |link| {
+                link.status = status.into();
+                link.turn_status = Some(turn_status.into());
+                link.completed_at = Some(completed_at);
+                link.thread_status = "idle".into();
+            })
+        {
+            eprintln!("[runtime-work] native terminal metadata repair failed: {error}");
+        }
     }
 
     pub(super) fn accepted_reconciliation_ids(
@@ -87,32 +92,14 @@ impl RuntimeWorkRpcHandler {
     ) -> Option<Vec<String>> {
         let thread_id = response["threadId"].as_str()?;
         self.store
-            .read_task(task_id, |link| {
+            .read_indexed_task(task_id, |link, index| {
                 if runtime_session_id_from_link(link).as_deref() != Some(thread_id) {
                     return None;
                 }
-                let requested_ids = requested.iter().map(String::as_str).collect::<HashSet<_>>();
-                let accepted = link.runtime_handle["userMessagePresentations"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|presentation| {
-                        presentation["turnId"]
-                            .as_str()
-                            .or_else(|| presentation["turn_id"].as_str())
-                            .is_some_and(|turn_id| !turn_id.trim().is_empty())
-                    })
-                    .filter_map(|presentation| {
-                        presentation["clientUserMessageId"]
-                            .as_str()
-                            .or_else(|| presentation["client_user_message_id"].as_str())
-                    })
-                    .filter(|id| requested_ids.contains(id))
-                    .collect::<HashSet<_>>();
                 Some(
                     requested
                         .iter()
-                        .filter(|id| accepted.contains(id.as_str()))
+                        .filter(|id| index.has_bound_client(&link.runtime_handle, id))
                         .cloned()
                         .collect(),
                 )
@@ -201,36 +188,15 @@ impl RuntimeWorkRpcHandler {
         )))
     }
 
-    pub(super) fn claude_cached_messages(
-        &self,
-        link: &RuntimeTaskLink,
-        include_pending: bool,
-    ) -> Vec<Value> {
-        let mut messages = cached_runtime_transcript_messages(link);
-        if include_pending {
-            messages.extend(self.pending_claude_approval_message(&link.local_task_id));
-        }
-        let page_messages = messages.clone();
-        attach_user_message_presentations_for_page(
-            &mut messages,
-            user_message_presentations(link),
-            &page_messages,
-            &[],
-            false,
-            false,
-        );
-        messages
-    }
-
     pub(super) fn bounded_native_link(&self, task_id: &str) -> Option<RuntimeTaskLink> {
         self.store
-            .read_task(task_id, |link| {
+            .read_indexed_task(task_id, |link, index| {
                 (runtime_has_provider_transcript_reader(&link.runtime)
                     && !link.has_platform_history()
                     && !link.ephemeral
                     && runtime_session_id_from_link(link).is_some()
                     && !provider_transcript_is_unmaterialized(link))
-                .then(|| link.list_summary())
+                .then(|| link.indexed_overview(index))
             })
             .flatten()
     }
@@ -256,7 +222,9 @@ impl RuntimeWorkRpcHandler {
         cancellation: &Cancellation,
     ) -> Result<Option<RuntimeTaskLink>, AppIpcError> {
         self.store
-            .read_task(task_id, |link| page_link(link, thread, cancellation))
+            .read_indexed_task(task_id, |link, index| {
+                page_link(link, index, thread, cancellation)
+            })
             .transpose()
     }
 }
@@ -308,11 +276,12 @@ fn parse_reconciliation_ids(
 
 fn page_link(
     link: &RuntimeTaskLink,
+    index: &crate::runtime_work::store::PresentationIndex,
     thread: &Value,
     cancellation: &Cancellation,
 ) -> Result<RuntimeTaskLink, AppIpcError> {
     cancellation.check()?;
-    let mut page = link.list_summary();
+    let mut page = link.indexed_overview(index);
     let turns = thread["turns"]
         .as_array()
         .into_iter()
@@ -363,23 +332,16 @@ fn page_link(
         })
         .collect::<HashSet<_>>();
     let mut presentations = Vec::new();
-    for presentation in link.runtime_handle["userMessagePresentations"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
+    for ordinal in index.matching(
+        thread["id"].as_str().or(link.thread_id.as_deref()),
+        &prompt_turns,
+        &user_ids,
+    ) {
         cancellation.check()?;
-        let turn = presentation["turnId"]
-            .as_str()
-            .or_else(|| presentation["turn_id"].as_str());
-        let client = presentation["clientUserMessageId"]
-            .as_str()
-            .or_else(|| presentation["client_user_message_id"].as_str());
-        if turn.is_some_and(|id| prompt_turns.contains(id))
-            || client.is_some_and(|id| user_ids.contains(id))
-        {
-            presentations.push(presentation.clone());
-        }
+        let row = link.runtime_handle["userMessagePresentations"]
+            .get(ordinal)
+            .ok_or_else(|| AppIpcError::new("storage_error", "Invalid presentation position"))?;
+        presentations.push(row.clone());
     }
     page.runtime_handle["userMessagePresentations"] = Value::Array(presentations);
     if link.runtime_handle["completedTranscriptThreadId"] == link.thread_id.as_deref().unwrap_or("")

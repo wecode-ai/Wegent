@@ -730,6 +730,53 @@ async fn guidance_steer_race_preserves_question_published_during_steer() {
         .into(),
     );
 
+    // A supervisor correction must not consume a question meant for the user.
+    use crate::runtime_work::response::RuntimeSupervisorState;
+    fs::write(
+        root.join("turn_steer.json"),
+        json!({"turnId":"turn-1"}).to_string(),
+    )
+    .unwrap();
+    handler.store.update_task("task-1", |task| {
+        let suggestion = serde_json::from_value(json!({
+            "id":"review","message":"Check the constraints","rationale":"Review",
+            "status":"pending","createdAt":now_ms(),"targetTurnId":"turn-1",
+            "targetRequestId":task.runtime_handle["executionRequest"]["subtask_id"],
+            "configRevision":task.supervisor_config_revision
+        }))
+        .unwrap();
+        task.supervisor = Some(RuntimeSupervisorState {
+            mode: "suggest".into(),
+            trigger_mode: "manual".into(),
+            suggestions: vec![suggestion],
+            ..Default::default()
+        });
+    });
+    let accepted = handler
+        .resolve_task_supervisor(json!({
+            "taskId":"task-1","suggestionId":"review","status":"accepted","send":true
+        }))
+        .await
+        .unwrap();
+    assert_eq!(accepted["sendReceipt"]["turnId"], "turn-1");
+    assert!(handler
+        .has_pending_async_question(
+            "task-1",
+            &json!({
+                "delivery":"async","itemId":"q-before","interactionScope":"turn-1"
+            })
+        )
+        .await
+        .unwrap());
+    assert_eq!(
+        handler
+            .local_task_link("task-1")
+            .unwrap()
+            .interaction_status
+            .as_deref(),
+        Some(INTERACTION_AWAITING_USER_REPLY)
+    );
+
     // Gate turn/steer on a FIFO so we can publish q-during while steer_turn is in flight.
     let steer_fifo = root.join("turn_steer.json");
     let _ = fs::remove_file(&steer_fifo);

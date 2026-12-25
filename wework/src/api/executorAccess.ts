@@ -159,7 +159,10 @@ export interface ExecutorRuntimeClient {
   resolveRuntimeSupervisor: (
     data: RuntimeSupervisorResolveRequest
   ) => Promise<RuntimeSupervisorResponse>
-  listHandoffSegments?: (address: RuntimeTaskAddress) => Promise<RuntimeHandoffSegmentsResponse>
+  listHandoffSegments?: (
+    address: RuntimeTaskAddress,
+    options?: { activeOnly?: boolean }
+  ) => Promise<RuntimeHandoffSegmentsResponse>
   retryHandoffSegment?: (data: RuntimeHandoffRetryRequest) => Promise<RuntimeSendResponse>
   openRuntimeWorkspace: (data: RuntimeWorkspaceOpenRequest) => Promise<RuntimeWorkspaceOpenResponse>
   upsertLocalRuntimeProject: ReturnType<typeof createRuntimeWorkApi>['upsertLocalRuntimeProject']

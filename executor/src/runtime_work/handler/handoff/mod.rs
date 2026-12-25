@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+mod history;
 mod policy;
 #[cfg(test)]
 mod policy_tests;
@@ -25,7 +26,7 @@ use crate::runtime_work::{
     },
     store::{
         HandoffCommitOutcome, HandoffCommitRequest, HandoffExecutionState,
-        HandoffInitialSegmentSeed, HandoffSegmentRecord,
+        HandoffInitialSegmentSeed, HandoffSegmentRecord, HandoffTaskMetadataPatch,
     },
 };
 
@@ -72,7 +73,7 @@ pub(super) fn inject_handoff_context_for_runtime(
 fn handoff_request_fingerprint(
     task_id: &str,
     target: &ParsedHandoffTarget,
-    message: &str,
+    content: &Value,
     claude_executable: Option<&str>,
     claude_mode: Option<&str>,
 ) -> String {
@@ -83,8 +84,17 @@ fn handoff_request_fingerprint(
         "modelSelection": target.model_selection,
         "modelOptions": target.model_options,
         "permissionProfile": target.permission_profile,
-        "message": message,
+        "message": content["message"],
     });
+    // Preserve the identity of plain text sends made by older builds.
+    if content["prompt"] != content["message"] {
+        input["prompt"] = content["prompt"].clone();
+    }
+    for key in ["attachments", "attachmentIds", "additionalContext"] {
+        if let Some(value) = content.get(key) {
+            input[key] = value.clone();
+        }
+    }
     if let Some(path) = claude_executable {
         input["runtimeExecutablePath"] = json!(path);
     }
@@ -106,54 +116,8 @@ pub(super) fn prepend_first_user_if_missing(messages: &mut Vec<Value>, first_use
     }
 }
 
-// Timeline pages can split a turn between the prompt, progress and final answer.
-// Project only after rejoining items, since projection assigns one ID per answer.
-fn join_codex_history_pages(mut pages: Vec<Value>, superseded: &HashSet<String>) -> Option<Value> {
-    let mut thread = pages.pop()?;
-    let mut turns: Vec<Value> = Vec::new();
-    let mut indexes = HashMap::<String, usize>::new();
-    let oldest = thread["turns"].take();
-    for page in
-        std::iter::once(oldest).chain(pages.into_iter().rev().map(|mut page| page["turns"].take()))
-    {
-        let Value::Array(page) = page else {
-            return None;
-        };
-        for mut turn in page {
-            let id = string_field(&turn, "id")?;
-            if superseded.contains(&id) {
-                continue;
-            }
-            let Some(&index) = indexes.get(&id) else {
-                indexes.insert(id, turns.len());
-                turns.push(turn);
-                continue;
-            };
-            let prior = &mut turns[index];
-            let Value::Array(items) = turn["items"].take() else {
-                return None;
-            };
-            let item_ids = items
-                .iter()
-                .map(|item| string_field(item, "id"))
-                .collect::<Option<Vec<_>>>()?;
-            super::command_items::merge_codex_turn_items(prior, items, &item_ids);
-            for key in [
-                "completedAt",
-                "durationMs",
-                "status",
-                "error",
-                "timelineCompleted",
-            ] {
-                if !turn[key].is_null() {
-                    prior[key] = turn[key].take();
-                }
-            }
-        }
-    }
-    thread["turns"] = Value::Array(turns);
-    Some(thread)
-}
+#[cfg(test)]
+use history::join_codex_history_pages;
 
 impl RuntimeWorkRpcHandler {
     fn check_live_handoff_eligibility(&self, id: &str) -> Result<(), AppIpcError> {
@@ -188,10 +152,14 @@ impl RuntimeWorkRpcHandler {
             runtime_session_id_from_payload(&payload).as_deref(),
         )?;
         let local_task_id = self.canonical_local_task_id(&task_id);
-        let segments = self
-            .store
-            .handoff_segments_for_task(&local_task_id)
-            .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
+        let segments = if payload["activeOnly"] == true {
+            self.store
+                .active_handoff_segment(&local_task_id)
+                .map(|active| active.into_iter().collect())
+        } else {
+            self.store.handoff_segments_for_task(&local_task_id)
+        }
+        .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
         let active_segment_id = segments.last().map(|s| s.segment_id.clone());
         Ok(json!({
             "success": true,
@@ -212,7 +180,7 @@ impl RuntimeWorkRpcHandler {
         request: &mut ExecutionRequest,
         was_busy: bool,
     ) -> Result<HandoffPreparation, AppIpcError> {
-        let user_message = crate::runtime_work::util::prompt_text(&request.prompt);
+        let retry_input = retry::original_input(request, payload)?;
         let client_msg_id = string_field(payload, "clientUserMessageId")
             .or_else(|| string_field(payload, "client_user_message_id"))
             .or_else(|| string_field(payload, "commandId"));
@@ -231,9 +199,7 @@ impl RuntimeWorkRpcHandler {
             }
             if let Some(mode) = request.extra.get("claude_permission_mode") {
                 match mode.as_str() {
-                    Some(
-                        mode @ ("default" | "plan" | "acceptEdits" | "auto" | "bypassPermissions"),
-                    ) => {
+                    Some(mode) if HandoffTaskMetadataPatch::valid_claude_mode(mode) => {
                         claude_mode = Some(mode.to_owned());
                     }
                     _ => {
@@ -249,7 +215,7 @@ impl RuntimeWorkRpcHandler {
         let fingerprint = handoff_request_fingerprint(
             local_task_id,
             target,
-            &user_message,
+            &retry_input,
             claude_executable.as_deref(),
             claude_mode.as_deref(),
         );
@@ -332,10 +298,10 @@ impl RuntimeWorkRpcHandler {
         // post-handoff and Segment 0 sources when `permissionProfile` is omitted,
         // and fail closed on runtimes (`acp`, `claude_code`) that cannot enforce
         // `:read-only` / `:workspace` sandboxes.
-        let effective_permission_profile = target
-            .permission_profile
-            .clone()
-            .or_else(|| policy::inherited_task_permission_profile(link));
+        let effective_permission_profile = match &target.permission_profile {
+            Some(profile) => Some(profile.clone()),
+            None => policy::inherited_task_permission_profile(link)?,
+        };
         if matches!(target.runtime.as_str(), "acp" | "claude_code")
             && effective_permission_profile
                 .as_ref()
@@ -356,71 +322,43 @@ impl RuntimeWorkRpcHandler {
             ));
         }
 
-        // Phase 1.4: Load outgoing history and workspace git state concurrently.
-        // For Codex, fetch multi-page history ONCE for materialization and slice the
-        // tail for bounded prompt context (eliminating duplicate Codex RPC batches).
-        let (materialize_messages, active_messages, git_summary) =
-            if is_codex_runtime(&link.runtime) {
-                let (full_codex, git) = tokio::join!(
-                    self.materialize_codex_segment_messages(link),
-                    collect_workspace_git_summary(&link.workspace_path)
-                );
-                let full_codex = full_codex?;
-                let active_slice = if full_codex.is_empty() {
-                    self.fallback_messages_for_handoff(link, HANDOFF_HISTORY_WINDOW)
-                } else {
-                    let window_cap = HANDOFF_HISTORY_WINDOW * 2;
-                    let start = full_codex.len().saturating_sub(window_cap);
-                    let mut slice = full_codex[start..].to_vec();
-                    // Multi-hop handoff out of a short Codex segment: backfill remaining
-                    // context slots from prior frozen segments so earlier turns aren't dropped.
-                    if link.handoff_count > 0 && slice.len() < window_cap {
-                        let need = window_cap - slice.len();
-                        let mut prior = self
-                            .store
-                            .read_frozen_handoff_messages(&link.local_task_id, need)
-                            .unwrap_or_default();
-                        prior.extend(slice);
-                        slice = prior;
-                    }
-                    slice
-                };
-                // Only materialize freshly fetched Codex rows; never re-feed already-persisted
-                // fallback SQLite rows back into `materialize_messages` (P2-3).
-                (full_codex, active_slice, git)
-            } else {
-                let active = self.fallback_messages_for_handoff(link, HANDOFF_HISTORY_WINDOW);
-                let git = collect_workspace_git_summary(&link.workspace_path).await;
-                (Vec::new(), active, git)
-            };
-        let mut context_messages = active_messages;
-        let first_user_from_materialized = is_codex_runtime(&link.runtime)
-            && link.handoff_count == 0
-            && !materialize_messages.is_empty();
-        if first_user_from_materialized {
-            if let Some(first_user) = materialize_messages
-                .iter()
-                .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
-                .cloned()
-            {
-                prepend_first_user_if_missing(&mut context_messages, first_user);
-            }
-        } else if let Ok(Some(first_user)) = self.store.read_first_user_message(&link.local_task_id)
-        {
-            prepend_first_user_if_missing(&mut context_messages, first_user);
-        } else if let Some(first_user) = materialize_messages
-            .iter()
-            .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
-            .cloned()
-            .or_else(|| {
-                link.runtime_handle["messages"].as_array().and_then(|arr| {
-                    arr.iter()
-                        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
-                        .cloned()
-                })
-            })
-        {
-            prepend_first_user_if_missing(&mut context_messages, first_user);
+        let (export, git_summary) = tokio::join!(
+            self.materialize_codex_segment_messages(link),
+            collect_workspace_git_summary(&link.workspace_path)
+        );
+        let history::Export {
+            prepared,
+            tail,
+            first_user,
+        } = export?;
+        let window = HANDOFF_HISTORY_WINDOW * 2;
+        let from_native = !tail.is_empty();
+        let storage_error =
+            |err: std::io::Error| AppIpcError::new("storage_error", err.to_string());
+        let mut context_messages = if !from_native {
+            self.store
+                .read_visible_messages_tail(&link.local_task_id, window)
+                .map_err(storage_error)?
+        } else if link.handoff_count > 0 && tail.len() < window {
+            let mut prior = self
+                .store
+                .read_frozen_handoff_messages(&link.local_task_id, window - tail.len())
+                .map_err(storage_error)?;
+            prior.extend(tail);
+            prior
+        } else {
+            tail.into()
+        };
+        let first = if from_native && link.handoff_count == 0 {
+            first_user
+        } else {
+            self.store
+                .read_first_user_message(&link.local_task_id)
+                .map_err(storage_error)?
+                .or(first_user)
+        };
+        if let Some(first) = first {
+            prepend_first_user_if_missing(&mut context_messages, first);
         }
         let outgoing_label = task_model_label(link);
         let turns = extract_handoff_turns(&context_messages, &outgoing_label);
@@ -451,8 +389,7 @@ impl RuntimeWorkRpcHandler {
         // turn IDs can never collide across multi-hop (`A -> B -> A -> B`) handoffs.
         let first_turn_id = uuid::Uuid::new_v4().to_string();
         request.subtask_id = first_turn_id.clone();
-        let launch_token = format!("{}:{}", self.boot_id, uuid::Uuid::new_v4());
-        let sync_account_scope = self.store.sync_enrollment(local_task_id).ok().flatten();
+        let launch_token = self.new_handoff_launch_token()?;
 
         let commit_now_ms = now_ms();
         // Re-verify mutable task preconditions after Phase 1.4 async I/O (`materialize_codex_segment_messages`
@@ -525,7 +462,8 @@ impl RuntimeWorkRpcHandler {
         }
         let mut exec_req_holder = json!({});
         store_runtime_execution_request(&mut exec_req_holder, &persisted_exec_req);
-        let task_metadata_patch = crate::runtime_work::store::HandoffTaskMetadataPatch {
+        let task_metadata_patch = HandoffTaskMetadataPatch {
+            source_revision: link.snapshot_revision.clone(),
             runtime: target.runtime.clone(),
             provider_instance_id: target.provider_instance_id.clone(),
             provider_revision: resolved_provider_revision.clone(),
@@ -567,38 +505,46 @@ impl RuntimeWorkRpcHandler {
             first_turn_id: first_turn_id.clone(),
             launch_token: launch_token.clone(),
             handoff_reason: target.reason.clone(),
-            retry_input: serde_json::to_vec(&json!({
-                "prompt": request.prompt,
-                "message": payload["message"].as_str().unwrap_or(&user_message),
-                "attachments": request.extra.get("attachments").or_else(||payload.get("attachments")),
-                "attachmentIds": payload.get("attachmentIds"),
-            })).map_err(|error|AppIpcError::new("storage_error",error.to_string()))?,
+            retry_input: serde_json::to_vec(&retry_input)
+                .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?,
             handoff_meta: {
-                let mut meta = serde_json::to_value(&built.metadata).ok();
-                if let Some(obj) = meta.as_mut().and_then(Value::as_object_mut) {
-                    if let Some(ref perm) = effective_permission_profile {
-                        obj.insert("permissionProfile".to_owned(), perm.clone());
-                    }
-                    if let Some(ref sel) = target.model_selection {
-                        obj.insert("modelSelection".to_owned(), sel.clone());
-                    }
-                    if let Some(ref opts) = target.model_options {
-                        if !opts.is_empty() {
-                            obj.insert("modelOptions".to_owned(), Value::Object(opts.clone()));
-                        }
+                let mut meta = serde_json::to_value(&built.metadata)
+                    .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
+                let obj = meta
+                    .as_object_mut()
+                    .ok_or_else(|| AppIpcError::new("storage_error", "Invalid handoff metadata"))?;
+                if let Some(ref perm) = effective_permission_profile {
+                    obj.insert("permissionProfile".to_owned(), perm.clone());
+                }
+                if let Some(ref sel) = target.model_selection {
+                    obj.insert("modelSelection".to_owned(), sel.clone());
+                }
+                if let Some(ref opts) = target.model_options {
+                    if !opts.is_empty() {
+                        obj.insert("modelOptions".to_owned(), Value::Object(opts.clone()));
                     }
                 }
-                meta
+                Some(meta)
             },
-            sync_account_scope,
-            materialize_messages,
+            #[cfg(test)]
+            materialize_messages: Vec::new(),
             task_metadata_patch: Some(task_metadata_patch),
             now_ms: commit_now_ms,
         };
 
-        let segment = match self
-            .store
-            .commit_handoff_segment(commit_req)
+        // Keep the send gate through commit, including cancellation. A detached
+        // blocking task could publish after the caller has released the gate.
+        let bulk = prepared.bulk();
+        let publish = || self.store.publish_handoff(commit_req, prepared);
+        let outcome = if bulk
+            && tokio::runtime::Handle::current().runtime_flavor()
+                == tokio::runtime::RuntimeFlavor::MultiThread
+        {
+            tokio::task::block_in_place(publish)
+        } else {
+            publish()
+        };
+        let segment = match outcome
             .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?
         {
             HandoffCommitOutcome::Committed { segment, .. } => segment,
@@ -758,128 +704,6 @@ impl RuntimeWorkRpcHandler {
             runtime: target.runtime.clone(),
             segment_id: segment.segment_id,
         })
-    }
-
-    /// Never replace the visible segment with a partial page sequence.
-    async fn materialize_codex_segment_messages(
-        &self,
-        link: &RuntimeTaskLink,
-    ) -> Result<Vec<Value>, AppIpcError> {
-        let incomplete = || {
-            AppIpcError::new("handoff_history_incomplete",
-            "Could not read the complete Codex history. The original conversation is unchanged.")
-        };
-        const MAX_MATERIALIZE_PAGES: usize = 10;
-        const MATERIALIZE_CODEX_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
-        let Some(thread_id) = runtime_session_id_from_link(link) else {
-            return Ok(Vec::new());
-        };
-        let codex_client = self
-            .conversation_history_client(link)
-            .map_err(|_| incomplete())?;
-        let prefer_rollout_history = super::queries::uses_rollout_history(link);
-        let deadline = tokio::time::Instant::now() + MATERIALIZE_CODEX_TIMEOUT;
-        let mut pages = Vec::new();
-        let mut cursor: Option<String> = None;
-        let mut seen_cursors: HashSet<String> = HashSet::new();
-        for page_index in 0..MAX_MATERIALIZE_PAGES {
-            let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now())
-            else {
-                return Err(incomplete());
-            };
-            let Ok(Ok(page)) = tokio::time::timeout(
-                remaining,
-                load_codex_transcript(
-                    &codex_client,
-                    CodexTranscriptRequest {
-                        thread_id: &thread_id,
-                        cursor: cursor.as_deref(),
-                        limit: CODEX_TRANSCRIPT_PAGE_SIZE,
-                        direction: CodexTranscriptDirection::Descending,
-                        full_content: false,
-                        bounded_items: true,
-                        prefer_rollout_history,
-                        include_context_usage: false,
-                    },
-                ),
-            )
-            .await
-            else {
-                return Err(incomplete());
-            };
-            pages.push(page.thread);
-            let Some(next_cursor) = page.before_cursor.filter(|c| !c.trim().is_empty()) else {
-                break;
-            };
-            if page_index + 1 == MAX_MATERIALIZE_PAGES || !seen_cursors.insert(next_cursor.clone())
-            {
-                return Err(incomplete());
-            }
-            cursor = Some(next_cursor);
-        }
-        let superseded = self
-            .store
-            .read_task(&link.local_task_id, |task| {
-                superseded_transcript_turn_ids(&task.runtime_handle)
-            })
-            .ok_or_else(incomplete)?;
-        let mut thread = join_codex_history_pages(pages, &superseded).ok_or_else(incomplete)?;
-        normalize_overload_recovery_thread(&mut thread, &link.runtime_handle);
-        let mut out = transcript_messages(&thread, &self.device_id);
-        let rows = self
-            .store
-            .read_task_presentations(&link.local_task_id)
-            .map_err(|_| incomplete())?;
-        let presentations = filter_presentations_for_codex_thread(
-            if rows.is_empty() {
-                user_message_presentations(link)
-            } else {
-                rows
-            },
-            &thread_id,
-        );
-        if !presentations.is_empty() {
-            bind_native_user_presentations(&mut out, &presentations);
-        }
-        // Namespace materialized Codex message/turn IDs with the outgoing thread ID so
-        // fresh Codex threads on later hops (`Codex -> Claude -> Codex`) never collide
-        // with prior segments' per-thread IDs (`turn-1`, `item-1`), while keeping
-        // `clientUserMessageId` untouched for presentation and divider binding.
-        let prefix = format!("{thread_id}:");
-        for msg in &mut out {
-            if let Some(obj) = msg.as_object_mut() {
-                if let Some(id) = obj.get("id").and_then(Value::as_str).map(str::to_owned) {
-                    if !id.starts_with(&prefix) {
-                        obj.insert("id".to_owned(), Value::String(format!("{prefix}{id}")));
-                    }
-                }
-                if let Some(tid) = obj.get("turnId").and_then(Value::as_str).map(str::to_owned) {
-                    if !tid.starts_with(&prefix) {
-                        obj.insert("turnId".to_owned(), Value::String(format!("{prefix}{tid}")));
-                    }
-                }
-            }
-        }
-        Ok(out)
-    }
-
-    fn fallback_messages_for_handoff(&self, link: &RuntimeTaskLink, limit: usize) -> Vec<Value> {
-        // `link` may come from `continuation_snapshot()`, which strips `runtime_handle["messages"]`.
-        // Read the bounded recent tail directly from SQLite first, falling back to in-memory
-        // `runtime_handle["messages"]` only when running against a non-SQLite store.
-        let selected = self
-            .store
-            .read_recent_messages(&link.local_task_id, limit * 2)
-            .unwrap_or_default();
-        if !selected.is_empty() {
-            return selected;
-        }
-        let msgs = link.runtime_handle["messages"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let start = msgs.len().saturating_sub(limit * 2);
-        msgs[start..].to_vec()
     }
 
     fn emit_handoff_event(

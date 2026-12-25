@@ -82,8 +82,11 @@ impl ReviewTargets {
         if let Some(paths) = obj
             .get("filePaths")
             .or_else(|| obj.get("file_paths"))
-            .and_then(Value::as_array)
+            .filter(|v| !v.is_null())
         {
+            let paths = paths
+                .as_array()
+                .ok_or("reviewTargets.filePaths must be an array")?;
             if paths.len() > FAST_MAX_FILES {
                 return Err(format!(
                     "reviewTargets.filePaths cannot exceed {FAST_MAX_FILES} paths"
@@ -100,25 +103,31 @@ impl ReviewTargets {
                 if raw.contains('\0') || raw.len() > 1024 {
                     return Err("reviewTargets.filePaths contains an invalid path".to_owned());
                 }
-                targets.file_paths.push(raw.to_owned());
+                targets
+                    .file_paths
+                    .push(sandbox::validate_relative_diff_path(raw)?);
             }
         }
         if let Some(range) = obj
             .get("commitRange")
             .or_else(|| obj.get("commit_range"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|v| !v.is_null())
         {
+            let range = range
+                .as_str()
+                .ok_or("reviewTargets.commitRange must be a string")?
+                .trim();
             diff_collector::validate_git_ref_or_range(range)?;
             targets.commit_range = Some(range.to_owned());
         }
         if let Some(include_untracked) = obj
             .get("includeUntracked")
             .or_else(|| obj.get("include_untracked"))
-            .and_then(Value::as_bool)
+            .filter(|v| !v.is_null())
         {
-            targets.include_untracked = include_untracked;
+            targets.include_untracked = include_untracked
+                .as_bool()
+                .ok_or("reviewTargets.includeUntracked must be boolean")?;
         }
         Ok(targets)
     }

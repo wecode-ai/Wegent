@@ -27,8 +27,7 @@ const DECISION_PROXY_REGISTER_FORBIDDEN_FIELDS: &[&str] = &[
 
 impl RuntimeWorkRpcHandler {
     pub(super) async fn reconcile_and_resume_persisted_turns(&self) -> bool {
-        // Reconcile stale handoff segments FIRST (pure local SQLite partial-index lookup)
-        // before waiting on worktree I/O so incoming sends never see a desynced task row.
+        // Check handoff ownership before restoring the queue or waiting for worktree I/O.
         self.reconcile_stale_handoff_segments_once();
         if !self.reconcile_worktrees_once().await {
             return false;
@@ -65,13 +64,10 @@ impl RuntimeWorkRpcHandler {
         if reconciliation.completed {
             return true;
         }
-        let now = Instant::now();
-        if reconciliation.last_attempt.is_some_and(|last_attempt| {
-            now.saturating_duration_since(last_attempt) < WORKTREE_RECONCILIATION_RETRY_INTERVAL
-        }) {
+        if !reconciliation.due() {
             return false;
         }
-        reconciliation.last_attempt = Some(now);
+        reconciliation.last_attempt = Some(Instant::now());
         let worktrees = self.worktrees.clone();
         let store = self.store.clone();
         let recoverable_goal_task_ids = self

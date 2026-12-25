@@ -98,7 +98,6 @@ fn sample_commit(
         launch_token: "boot-old:exec-1".to_owned(),
         handoff_reason: "provider_switch".to_owned(),
         handoff_meta: Some(serde_json::json!({"estimatedTokens": 2400, "omittedTurns": 0})),
-        sync_account_scope: None,
         materialize_messages: Vec::new(),
         retry_input: br#"{"message":"original","prompt":"original"}"#.to_vec(),
         task_metadata_patch: None,
@@ -235,16 +234,17 @@ fn frozen_segment_messages_survive_clear_and_task_truncation() {
         &db_path,
         true,
     );
-    let mut task = crate::runtime_work::store::RuntimeTaskLink::default();
-    task.local_task_id = "task-frozen".to_owned();
-    task.runtime = "claude_code".to_owned();
-    task.runtime_handle = serde_json::json!({
-        "messages": [
-            {"id": "m0", "role": "user", "content": "first"},
-            {"id": "m1", "role": "assistant", "content": "reply"}
-        ]
+    store.upsert_task(RuntimeTaskLink {
+        local_task_id: "task-frozen".to_owned(),
+        runtime: "claude_code".to_owned(),
+        runtime_handle: serde_json::json!({
+            "messages": [
+                {"id": "m0", "role": "user", "content": "first"},
+                {"id": "m1", "role": "assistant", "content": "reply"}
+            ]
+        }),
+        ..Default::default()
     });
-    store.upsert_task(task);
 
     let mut req = sample_commit("task-frozen", None, "seg-1", "msg-1");
     req.initial_segment.end_ordinal = Some(1);
@@ -263,6 +263,11 @@ fn frozen_segment_messages_survive_clear_and_task_truncation() {
     store.update_task("task-frozen", |t| {
         t.runtime_handle["messages"] = serde_json::json!([]);
     });
+    // Older segment rows have an end ordinal but no visible count.
+    Connection::open(&db_path)
+        .unwrap()
+        .execute_batch("ALTER TABLE runtime_work_handoff_segments DROP COLUMN frozen_message_count")
+        .unwrap();
     let reloaded = reopened_history(
         &crate::runtime_work::store::RuntimeWorkStore::open_device(index_path, &db_path, false),
         "task-frozen",
@@ -288,16 +293,17 @@ fn non_contiguous_frozen_ordinals_support_append_and_edit_without_collision_or_d
             &db_path,
             true,
         );
-        let mut task = crate::runtime_work::store::RuntimeTaskLink::default();
-        task.local_task_id = "task-sparse".to_owned();
-        task.runtime = "claude_code".to_owned();
-        task.runtime_handle = serde_json::json!({
-            "messages": [
-                {"id": "m0", "role": "user", "content": "first"},
-                {"id": "m1", "role": "assistant", "content": "second"}
-            ]
+        store.upsert_task(RuntimeTaskLink {
+            local_task_id: "task-sparse".to_owned(),
+            runtime: "claude_code".to_owned(),
+            runtime_handle: serde_json::json!({
+                "messages": [
+                    {"id": "m0", "role": "user", "content": "first"},
+                    {"id": "m1", "role": "assistant", "content": "second"}
+                ]
+            }),
+            ..Default::default()
         });
-        store.upsert_task(task);
     }
 
     // Create an explicit ordinal gap in frozen rows: ordinals [0, 5] (`frozen_end = 5`, `frozen_count = 2`).
@@ -382,10 +388,23 @@ fn retry_from_failed_or_recovery_required_transitions_with_fresh_turn_and_launch
             [],
         )
         .unwrap();
-    let mut req = sample_commit("task-retry", None, "seg-1", "msg-retry");
-    req.sync_account_scope = Some("acct-1".to_owned());
+    let req = sample_commit("task-retry", None, "seg-1", "msg-retry");
+    db.connection.execute("UPDATE runtime_work_sync_enrollments SET account_scope=CAST(x'FF' AS TEXT) WHERE task_id='task-retry'",[]).unwrap();
+    assert!(db.commit_handoff_segment(&req).is_err());
+    assert!(db.active_handoff_segment("task-retry").unwrap().is_none());
+    db.connection.execute("UPDATE runtime_work_sync_enrollments SET account_scope='acct-1' WHERE task_id='task-retry'",[]).unwrap();
     db.commit_handoff_segment(&req).unwrap();
 
+    db.connection
+        .execute(
+            "INSERT INTO runtime_work_presentations(task_id, ordinal, client_id, payload)
+         VALUES ('task-retry', 0, 'msg-retry', ?1)",
+            [
+                serde_json::to_vec(&serde_json::json!({"turnId":"native","ensureVisible":true}))
+                    .unwrap(),
+            ],
+        )
+        .unwrap();
     // Transition pending_launch -> failed -> pending_launch (explicit retry) -> running.
     assert!(db
         .finish_handoff_segment_first_turn(
@@ -402,14 +421,26 @@ fn retry_from_failed_or_recovery_required_transitions_with_fresh_turn_and_launch
     // Explicit retry transitions failed -> pending_launch with fresh launch_token and
     // fresh first_turn_id (including lineage table), while preserving the original
     // `source_client_message_id` divider anchor so failed attempt 1 stays inside seg-1.
+    assert!(!db
+        .prepare_handoff_segment_for_retry(
+            "task-retry",
+            ("seg-1", "stale-attempt"),
+            "boot-2:stale",
+            "stale-retry",
+            Some("stale-message"),
+        )
+        .unwrap());
     assert!(db
         .prepare_handoff_segment_for_retry(
             "task-retry",
-            "seg-1",
+            ("seg-1", &req.first_turn_id),
             "boot-2:retry-1",
             "turn-retry-1",
             Some("msg-retry-2"),
         )
+        .unwrap());
+    assert!(!db
+        .mark_single_handoff_segment_recovery_required("task-retry", "seg-1", &req.launch_token)
         .unwrap());
     assert!(db
         .mark_handoff_segment_running("task-retry", "seg-1", "boot-2:retry-1")
@@ -417,6 +448,11 @@ fn retry_from_failed_or_recovery_required_transitions_with_fresh_turn_and_launch
     let active = db.active_handoff_segment("task-retry").unwrap().unwrap();
     assert_eq!(active.execution_state, HandoffExecutionState::Running);
     assert_eq!(active.launch_token.as_deref(), Some("boot-2:retry-1"));
+    let visible: bool = db.connection.query_row(
+        "SELECT json_extract(CAST(payload AS TEXT), '$.ensureVisible') FROM runtime_work_presentations
+         WHERE task_id='task-retry' AND client_id='msg-retry'", [], |row| row.get(0)
+    ).unwrap();
+    assert!(!visible);
     assert_eq!(active.first_turn_id.as_deref(), Some("turn-retry-1"));
     assert_eq!(
         active.source_client_message_id.as_deref(),
@@ -447,7 +483,7 @@ fn retry_from_failed_or_recovery_required_transitions_with_fresh_turn_and_launch
     assert!(!db
         .prepare_handoff_segment_for_retry(
             "task-retry",
-            "seg-1",
+            ("seg-1", "turn-retry-1"),
             "boot-2:retry-2",
             "turn-retry-2",
             None,
@@ -456,6 +492,38 @@ fn retry_from_failed_or_recovery_required_transitions_with_fresh_turn_and_launch
     assert!(!db
         .mark_handoff_segment_running("task-retry", "seg-1", "boot-2:retry-2")
         .unwrap());
+
+    let failed = sample_commit("task-retry", Some("seg-1"), "seg-2", "second");
+    db.commit_handoff_segment(&failed).unwrap();
+    assert!(db
+        .finish_handoff_segment_first_turn(
+            "task-retry",
+            "seg-2",
+            HandoffExecutionState::Failed,
+            None
+        )
+        .unwrap());
+    let next = sample_commit("task-retry", Some("seg-2"), "seg-3", "third");
+    assert!(matches!(
+        db.commit_handoff_segment(&next).unwrap(),
+        HandoffCommitOutcome::Committed { .. }
+    ));
+    assert!(!db
+        .prepare_handoff_segment_for_retry(
+            "task-retry",
+            ("seg-2", &failed.first_turn_id),
+            "stale-token",
+            "stale-turn",
+            None
+        )
+        .unwrap());
+    assert_eq!(
+        db.active_handoff_segment("task-retry")
+            .unwrap()
+            .unwrap()
+            .segment_id,
+        "seg-3"
+    );
 }
 
 #[test]
@@ -469,10 +537,11 @@ fn open_migrated_ensures_handoff_and_portable_lineage_segment_tables() {
             &db_path,
             true,
         );
-        let mut task = crate::runtime_work::store::RuntimeTaskLink::default();
-        task.local_task_id = "task-upgrade".to_owned();
-        task.runtime = "codex".to_owned();
-        store.upsert_task(task);
+        store.upsert_task(RuntimeTaskLink {
+            local_task_id: "task-upgrade".to_owned(),
+            runtime: "codex".to_owned(),
+            ..Default::default()
+        });
     }
     // Simulate a pre-handoff migrated SQLite database that already has `runtime_work_import`
     // and `runtime_work_portable_lineage`, but predates the new segment tables.
@@ -508,10 +577,11 @@ fn write_replaced_task_preserves_active_rows_and_avoids_frozen_duplication() {
         &db_path,
         true,
     );
-    let mut task = crate::runtime_work::store::RuntimeTaskLink::default();
-    task.local_task_id = "task-codex-handoff".to_owned();
-    task.runtime = "codex".to_owned();
-    store.upsert_task(task);
+    store.upsert_task(RuntimeTaskLink {
+        local_task_id: "task-codex-handoff".to_owned(),
+        runtime: "codex".to_owned(),
+        ..Default::default()
+    });
 
     // 1. Codex -> ACP handoff materializes 2 frozen messages into SQLite and clears
     //    in-memory `messages` unconditionally so post-handoff segments run in active-only mode.
@@ -610,10 +680,11 @@ fn codex_to_codex_to_claude_handoff_and_empty_previous_never_duplicate_frozen_ro
         &db_path,
         true,
     );
-    let mut task = crate::runtime_work::store::RuntimeTaskLink::default();
-    task.local_task_id = "task-c2c2cl".to_owned();
-    task.runtime = "codex".to_owned();
-    store.upsert_task(task);
+    store.upsert_task(RuntimeTaskLink {
+        local_task_id: "task-c2c2cl".to_owned(),
+        runtime: "codex".to_owned(),
+        ..Default::default()
+    });
 
     // Hop 1: Codex -> Codex materializes [m0, m1] and mirrors them into in-memory messages.
     let mut req1 = sample_commit("task-c2c2cl", None, "seg-1", "msg-c1");
@@ -691,10 +762,11 @@ fn sync_enrolled_codex_handoff_hides_portable_shadow_rows_without_breaking_fks()
         &db_path,
         true,
     );
-    let mut task = crate::runtime_work::store::RuntimeTaskLink::default();
-    task.local_task_id = "task-sync-codex".to_owned();
-    task.runtime = "codex".to_owned();
-    store.upsert_task(task);
+    store.upsert_task(RuntimeTaskLink {
+        local_task_id: "task-sync-codex".to_owned(),
+        runtime: "codex".to_owned(),
+        ..Default::default()
+    });
 
     // Seed portable shadow rows through the REAL production write path (`record_shell_message`),
     // populating both SQLite and in-memory `runtime_handle["messages"]`.
@@ -765,6 +837,8 @@ fn sync_enrolled_codex_handoff_hides_portable_shadow_rows_without_breaking_fks()
         .filter_map(|(_, m)| m["id"].as_str())
         .collect();
     assert_eq!(visible_ids, vec!["item-u0", "item-a0"]);
+    assert_eq!(visible_rows[0].1["messageIndex"], 0);
+    assert_eq!(visible_rows[1].1["messageIndex"], 1);
 
     // Reopen across simulated restart: reloaded `runtime_handle["messages"]` MUST exclude
     // hidden portable shadow rows, and a post-restart non-pure-append edit on Seg-1 must
@@ -824,15 +898,39 @@ fn sync_enrolled_codex_handoff_hides_portable_shadow_rows_without_breaking_fks()
     assert_eq!(raw_count, 7);
 
     // Verify EXPLAIN QUERY PLAN for presentation lookup and first frozen message lookup.
-    let pres_plan: Vec<String> = conn
-        .prepare(
-            "EXPLAIN QUERY PLAN
-             SELECT payload FROM runtime_work_presentations INDEXED BY runtime_work_presentation_id
-             WHERE task_id = 'task-sync-codex' AND client_id = 'c1'
-             ORDER BY ordinal DESC LIMIT 1",
-        )
+    let restore_plan = conn
+        .prepare(&format!(
+            "EXPLAIN QUERY PLAN {}",
+            super::super::RESTORE_HANDOFF_MESSAGES
+        ))
         .unwrap()
-        .query_map([], |row| row.get::<_, String>(3))
+        .query_map(params![r#"["task-sync-codex"]"#, false], |row| {
+            row.get::<_, String>(3)
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert!(
+        restore_plan
+            .iter()
+            .any(|line| line.contains("SEARCH v") && line.contains("position>")),
+        "{restore_plan:?}"
+    );
+    assert!(
+        !restore_plan
+            .iter()
+            .any(|line| line.contains("TEMP B-TREE") || line.starts_with("SCAN t")),
+        "{restore_plan:?}"
+    );
+    let pres_plan: Vec<String> = conn
+        .prepare(&format!(
+            "EXPLAIN QUERY PLAN {}",
+            history::PRESENTATIONS_FOR_PAGE
+        ))
+        .unwrap()
+        .query_map(params!["task-sync-codex", r#"["c1","c2"]"#], |row| {
+            row.get::<_, String>(3)
+        })
         .unwrap()
         .map(Result::unwrap)
         .collect();
@@ -887,7 +985,7 @@ fn corrupt_handoff_meta_blob_is_isolated_without_blocking_sibling_recovery() {
         .unwrap();
 
     let stale = db
-        .stale_unfinished_handoff_segments("boot-new", &std::collections::HashSet::new(), 64)
+        .stale_unfinished_handoff_segments("boot-new", &std::collections::HashSet::new(), 64, None)
         .unwrap();
     let corrupt = stale
         .iter()
@@ -900,8 +998,7 @@ fn corrupt_handoff_meta_blob_is_isolated_without_blocking_sibling_recovery() {
         .expect("healthy sibling row must not be blocked by corrupt metadata");
     assert!(healthy.handoff_meta.is_some());
 
-    // Active lookup, segment listing, retry preparation, and subsequent handoff commit must
-    // also succeed on the corrupt row without failing with storage_error.
+    // Corrupt history remains visible, but a retry cannot replace the stored policy.
     let active_corrupt = db
         .active_handoff_segment("task-corrupt-meta")
         .unwrap()
@@ -910,32 +1007,117 @@ fn corrupt_handoff_meta_blob_is_isolated_without_blocking_sibling_recovery() {
     let listed = db.handoff_segments_for_task("task-corrupt-meta").unwrap();
     assert_eq!(listed.len(), 2);
     assert!(db
-        .mark_single_handoff_segment_recovery_required("task-corrupt-meta", "seg-corrupt")
+        .mark_single_handoff_segment_recovery_required(
+            "task-corrupt-meta",
+            "seg-corrupt",
+            &corrupt_req.launch_token
+        )
+        .unwrap());
+    for invalid in [b"{bad".as_slice(), b"[]", b"null"] {
+        db.connection
+            .execute(
+                "UPDATE runtime_work_handoff_segments SET handoff_meta=?1
+            WHERE task_id='task-corrupt-meta' AND segment_id='seg-corrupt'",
+                [invalid],
+            )
+            .unwrap();
+        let err = db
+            .prepare_handoff_segment_for_retry(
+                "task-corrupt-meta",
+                ("seg-corrupt", &corrupt_req.first_turn_id),
+                "boot-new:retry",
+                "turn-retry",
+                Some("msg-c-retry"),
+            )
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        let after = db
+            .active_handoff_segment("task-corrupt-meta")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            after.execution_state,
+            HandoffExecutionState::RecoveryRequired
+        );
+        assert_eq!(after.first_turn_id, active_corrupt.first_turn_id);
+        assert_eq!(after.launch_token, active_corrupt.launch_token);
+        let stored: Vec<u8> = db.connection.query_row(
+            "SELECT handoff_meta FROM runtime_work_handoff_segments WHERE task_id='task-corrupt-meta' AND segment_id='seg-corrupt'", [], |row| row.get(0)).unwrap();
+        assert_eq!(stored, invalid);
+    }
+    assert!(db
+        .mark_single_handoff_segment_recovery_required(
+            "task-healthy-meta",
+            "seg-healthy",
+            &healthy_req.launch_token
+        )
         .unwrap());
     assert!(db
         .prepare_handoff_segment_for_retry(
-            "task-corrupt-meta",
-            "seg-corrupt",
+            "task-healthy-meta",
+            ("seg-healthy", &healthy_req.first_turn_id),
             "boot-new:retry",
             "turn-retry",
-            Some("msg-c-retry"),
+            Some("msg-h-retry"),
         )
         .unwrap());
     db.finish_handoff_segment_first_turn(
-        "task-corrupt-meta",
-        "seg-corrupt",
+        "task-healthy-meta",
+        "seg-healthy",
         HandoffExecutionState::Completed,
         Some("sess-recovered"),
     )
     .unwrap();
     let follow_req = sample_commit(
-        "task-corrupt-meta",
-        Some("seg-corrupt"),
-        "seg-corrupt-2",
+        "task-healthy-meta",
+        Some("seg-healthy"),
+        "seg-healthy-2",
         "msg-c2",
     );
     assert!(matches!(
         db.commit_handoff_segment(&follow_req).unwrap(),
         HandoffCommitOutcome::Committed { .. }
     ));
+}
+
+#[test]
+fn handoff_page_seeks_only_visible_boundaries_and_latest_presentations() {
+    let db = test_db();
+    insert_task(&db, "history");
+    db.connection.execute_batch("
+        WITH RECURSIVE series(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM series WHERE n<199)
+        INSERT INTO runtime_work_handoff_segments(task_id,segment_seq,segment_id,runtime,model_label,source_client_message_id,first_turn_id,execution_state,handoff_reason,handoff_meta,started_at)
+        SELECT 'history',n,'seg-'||n,'codex','model','msg-'||n,'turn-'||n,'completed','switch',
+          CAST(json_object('retryClientMessageId','retry-'||n) AS BLOB),n FROM series;
+        INSERT INTO runtime_work_presentations VALUES ('history',1,'a',x'01'),('history',2,'b',x'02'),('history',3,'a',x'03');
+    ").unwrap();
+    let ids = r#"["msg-3","turn-22","retry-100","msg-100"]"#;
+    let page = db.handoff_page_rows("history", ids).unwrap();
+    assert_eq!(
+        page.iter().map(|r| r.segment_seq).collect::<Vec<_>>(),
+        [2, 3, 21, 22, 99, 100, 198, 199]
+    );
+    let plan = db
+        .connection
+        .prepare(&format!(
+            "EXPLAIN QUERY PLAN {}",
+            PAGE_SEGMENTS.replace("{columns}", SELECT_COLUMNS)
+        ))
+        .unwrap()
+        .query_map(params!["history", ids], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    for index in ["by_client_msg", "handoff_turn", "handoff_retry"] {
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("SEARCH s") && line.contains(index)),
+            "{plan:?}"
+        );
+    }
+    assert_eq!(
+        db.read_presentation_blobs_for_client_ids("history", r#"["b","missing","a"]"#)
+            .unwrap(),
+        [vec![2u8], vec![3u8]]
+    );
 }

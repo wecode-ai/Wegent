@@ -892,8 +892,16 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    #[tokio::test]
-    async fn account_team_handoff_uses_the_started_definition_offline() {
+    #[test]
+    fn account_team_handoff_uses_the_started_definition_offline() {
+        crate::test_env::run_with_executor_home(verify_offline_account_team_handoff());
+    }
+
+    async fn verify_offline_account_team_handoff() {
+        // Default model discovery reads the workbench home independently of the test client.
+        let codex_home = crate::agents::executor_home().join("codex");
+        let _home =
+            crate::test_env::ScalarEnv::set("WEGENT_CODEX_HOME", codex_home.to_str().unwrap());
         let (handler, root) =
             super::super::tests::isolated_runtime_work_handler("offline-account-pipeline");
         let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();

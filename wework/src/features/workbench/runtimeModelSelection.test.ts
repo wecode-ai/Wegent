@@ -4,6 +4,7 @@ import { conversationRunnerModels } from '@wegent/collaboration'
 import { modelFromTaskSnapshot } from '@wegent/chat-core/runtime-model-selection'
 import type { ModelSelectionConfig, UnifiedModel } from '@/types/api'
 import { describe, expect, test, vi } from 'vitest'
+import { normalizeModelOptions } from '@/lib/model-ui'
 import { projectAntigravityCatalogModel } from './antigravityCatalogModels'
 import { antigravityMenuToolId, withAntigravityBilling } from './antigravityBillingPicker'
 import {
@@ -15,10 +16,41 @@ import {
   modelForNewChatToolSwitch,
   defaultNewChatModelSelection,
   requiresNewConversationForModelSwitch,
+  restoreSessionPermissions,
+  restoreSessionModelSelection,
   selectedModelExecutionFields,
 } from './runtimeModelSelection'
 
 describe('runtimeModelSelection', () => {
+  test('restores session restrictions despite conflicting saved launcher and model options', () => {
+    const saved = {
+      permissionMode: 'full-access',
+      permission_mode: 'full-access',
+      reasoning: 'high',
+    }
+    const selection = restoreSessionModelSelection(
+      { modelName: 'example', modelType: 'runtime', options: saved },
+      ':danger-full-access',
+      'plan'
+    )
+    const plan = selection?.options
+    if (!plan) throw new Error('Missing restored session options')
+    const model: UnifiedModel = { name: 'example', type: 'runtime' }
+    const cached = normalizeModelOptions(model, plan)
+    expect(selectedModelExecutionFields(model, cached).modelOptions?.permissionMode).toBe(
+      'read-only'
+    )
+    expect(
+      selectedModelExecutionFields(model, { ...cached, permissionMode: 'workspace-write' })
+        .modelOptions?.permissionMode
+    ).toBe('workspace-write')
+    expect(plan).toEqual({ permissionMode: 'read-only', reasoning: 'high' })
+    const next = restoreSessionPermissions(plan, ':workspace', undefined)
+    expect(next).toEqual({ permissionMode: 'workspace-write', reasoning: 'high' })
+    expect(restoreSessionPermissions(next, undefined, undefined)).toBe(next)
+    expect(saved.permissionMode).toBe('full-access')
+  })
+
   test('restores only a selectable model from the same owner and tool after a round trip', () => {
     const values = new Map<string, string>()
     vi.stubGlobal('localStorage', {

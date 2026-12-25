@@ -26,6 +26,8 @@
     "guidance_unsupported": "当前智能体不支持引导，请编辑消息后排队发送。",
     "guidance_turn_ended": "当前回复已结束，请将引导作为新消息发送。",
     "disconnected": "连接已断开，请检查网络或执行设备状态后再试。",
+    "stale_suggestion": "对话或监督设置已更新，这条建议已过期。",
+    "command_recovery_required": "暂时无法确认消息是否已发送，请先检查对话，避免重复发送。",
     "question_expired": "问题已失效，回复未发送。请让助手重新提问后再回答。",
     "storage": "本地任务数据未能保存，请检查磁盘空间或重启 Wework 后重试。",
     "worktree_ref": "所选分支或引用不可用，请切换分支或改用本地目录后重试。",

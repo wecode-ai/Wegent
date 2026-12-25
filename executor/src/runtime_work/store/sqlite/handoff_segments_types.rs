@@ -45,6 +45,8 @@ impl HandoffExecutionState {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HandoffSegmentRecord {
+    #[serde(skip)]
+    pub(super) private_launch: Option<Value>,
     pub(crate) task_id: String,
     pub(crate) segment_seq: i64,
     pub(crate) segment_id: String,
@@ -98,6 +100,7 @@ pub(crate) struct HandoffInitialSegmentSeed {
 /// are never clobbered by a stale snapshot overwrite.
 #[derive(Clone, Debug)]
 pub(crate) struct HandoffTaskMetadataPatch {
+    pub(crate) source_revision: Option<String>,
     pub(crate) runtime: String,
     pub(crate) provider_instance_id: Option<String>,
     pub(crate) provider_revision: Option<String>,
@@ -111,35 +114,68 @@ pub(crate) struct HandoffTaskMetadataPatch {
 /// Removes per-session / per-thread cached handle fields on segment transitions so a
 /// subsequent Codex hop never inherits a prior segment's rollout path, turn ID, or
 /// completed-transcript snapshot (mirroring `conversation_sessions.rs`).
-pub(crate) fn clear_session_scoped_handle_keys(handle: &mut serde_json::Map<String, Value>) {
-    handle.remove("threadPath");
-    handle.remove(crate::runtime_work::conversation_sessions::ROLLOUT_OBSERVATION);
-    handle.remove(crate::runtime_work::conversation_sessions::SEGMENT_NATIVE_HOME);
-    handle.remove("lastTurnId");
-    handle.remove("completedTranscriptMessages");
-    handle.remove("completedTranscriptThreadId");
-    handle.remove("completedTranscriptBackgroundTerminalCount");
-    handle.remove("transcriptSnapshotMessages");
-    handle.remove("transcriptSnapshotThreadId");
-    handle.remove("transcriptSnapshotPagination");
+pub(crate) fn clear_session_scoped_handle_keys(
+    handle: &mut serde_json::Map<String, Value>,
+) -> Vec<Value> {
+    [
+        "threadPath",
+        crate::runtime_work::conversation_sessions::ROLLOUT_OBSERVATION,
+        crate::runtime_work::conversation_sessions::SEGMENT_NATIVE_HOME,
+        "lastTurnId",
+        "supersededTranscriptTurnIds",
+        crate::runtime_work::native_transcript::SUPERSEDED_TRANSCRIPT_RESTORES,
+        "overloadRecoveryTurnIds",
+        "completedTranscriptMessages",
+        "completedTranscriptThreadId",
+        "completedTranscriptBackgroundTerminalCount",
+        "transcriptSnapshotMessages",
+        "transcriptSnapshotThreadId",
+        "transcriptSnapshotPagination",
+    ]
+    .into_iter()
+    .filter_map(|key| handle.remove(key))
+    .collect()
 }
 
 impl HandoffTaskMetadataPatch {
-    pub(crate) fn apply_to_handle(&self, runtime_handle: &mut Value) {
+    pub(crate) fn canonical_permission(text: &str) -> Option<&'static str> {
+        use crate::agents::{
+            CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE as FULL,
+            CODEX_READ_ONLY_PERMISSION_PROFILE as READ,
+            CODEX_WORKSPACE_PERMISSION_PROFILE as WORKSPACE,
+        };
+        match text.trim() {
+            "read-only" | READ => Some(READ),
+            "workspace-write" | WORKSPACE => Some(WORKSPACE),
+            "full-access" | FULL => Some(FULL),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn valid_claude_mode(mode: &str) -> bool {
+        matches!(
+            mode,
+            "default" | "plan" | "acceptEdits" | "auto" | "bypassPermissions"
+        )
+    }
+
+    pub(crate) fn apply_to_handle(&self, runtime_handle: &mut Value) -> Vec<Value> {
+        let mut retired = Vec::new();
         if !runtime_handle.is_object() {
             *runtime_handle = serde_json::json!({});
         }
         if let Some(handle) = runtime_handle.as_object_mut() {
             handle.insert("runtime".to_owned(), Value::String(self.runtime.clone()));
             if !self.execution_request.is_null() {
+                handle.remove("execution_request");
                 handle.insert(
                     "executionRequest".to_owned(),
                     self.execution_request.clone(),
                 );
             }
-            handle.remove("messages");
-            handle.remove("executorSession");
-            clear_session_scoped_handle_keys(handle);
+            retired = clear_session_scoped_handle_keys(handle);
+            retired.extend(handle.remove("messages"));
+            retired.extend(handle.remove("executorSession"));
             handle.remove("providerInstanceId");
             handle.remove("providerRevision");
             handle.remove("modelSelection");
@@ -172,6 +208,7 @@ impl HandoffTaskMetadataPatch {
                 handle.insert("runtimePermissionProfile".to_owned(), perm.clone());
             }
         }
+        retired
     }
 }
 
@@ -195,9 +232,9 @@ pub(crate) struct HandoffCommitRequest {
     pub(crate) launch_token: String,
     pub(crate) handoff_reason: String,
     pub(crate) handoff_meta: Option<Value>,
-    pub(crate) sync_account_scope: Option<String>,
     /// Optional Codex messages to materialize into `runtime_work_messages` atomically
     /// inside the Phase 2 transaction ONLY after CAS validation succeeds.
+    #[cfg(test)]
     pub(crate) materialize_messages: Vec<Value>,
     /// Local only. Never serialized into segment metadata or events.
     pub(crate) retry_input: Vec<u8>,

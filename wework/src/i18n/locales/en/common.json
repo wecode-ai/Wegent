@@ -26,6 +26,8 @@
     "guidance_unsupported": "This agent does not support guidance. Edit the message and queue it instead.",
     "guidance_turn_ended": "The current reply ended. Send your guidance as a new message.",
     "disconnected": "The connection was interrupted. Check your network or execution device and try again.",
+    "stale_suggestion": "The conversation or supervisor settings changed. This suggestion has expired.",
+    "command_recovery_required": "Delivery is unconfirmed. Check the conversation before sending again.",
     "question_expired": "This question has expired and your reply was not sent. Ask the assistant to ask the question again.",
     "storage": "Local task data could not be saved. Check disk space or restart Wework, then try again.",
     "worktree_ref": "The selected branch or ref is unavailable. Choose another branch or use the local workspace, then try again.",

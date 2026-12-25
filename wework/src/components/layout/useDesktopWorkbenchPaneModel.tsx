@@ -104,6 +104,7 @@ import {
 import { isWorktreeCreationPending } from './worktreeCreationState'
 import {
   resolveAutomaticModel,
+  restoreSessionPermissions,
   selectedModelExecutionFields,
 } from '@/features/workbench/runtimeModelSelection'
 import { titleModelForGeneration } from '@/features/workbench/useWorkbenchRuntimeMessaging'
@@ -1501,7 +1502,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
           })
         : null
       void segment
-      commitRuntimeTaskModelAndOptions(retryAddress, matchedModel, restoredOptions)
+      commitRuntimeTaskModelAndOptions(retryAddress, matchedModel, restoredOptions, 'handoff')
     },
     [commitRuntimeTaskModelAndOptions, paneDeviceModels]
   )
@@ -1599,10 +1600,20 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       // `null` for native-fallback tools and across mid-flight tab switches), while scoping
       // pane-local draft clears via functional updaters so another tab's draft is untouched.
       if (accepted && pendingHandoffTarget) {
-        const nextOptions =
-          pendingHandoffTarget.modelOptions ?? activeHandoffDraftOptions ?? EMPTY_MODEL_OPTIONS
+        const nextOptions = restoreSessionPermissions(
+          pendingHandoffTarget.modelOptions ?? activeHandoffDraftOptions ?? EMPTY_MODEL_OPTIONS,
+          pendingHandoffTarget.permissionProfile,
+          pendingHandoffTarget.runtime === 'claude_code'
+            ? pendingHandoffTarget.runtimePermissionMode
+            : undefined
+        )
         if (submittedAddress && commitRuntimeTaskModelAndOptions) {
-          commitRuntimeTaskModelAndOptions(submittedAddress, pendingHandoffModel, nextOptions)
+          commitRuntimeTaskModelAndOptions(
+            submittedAddress,
+            pendingHandoffModel,
+            nextOptions,
+            'handoff'
+          )
         } else if (pendingHandoffModel) {
           if (commitModelOptions) {
             commitModelOptions(pendingHandoffModel, nextOptions)

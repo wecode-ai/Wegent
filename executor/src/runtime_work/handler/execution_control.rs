@@ -18,6 +18,13 @@ enum ActiveTurnStopState {
     Stopped,
 }
 
+pub(super) struct CodexTaskCompletion<'a> {
+    pub(super) status: &'a str,
+    pub(super) aborted_handoff_first_turn: bool,
+    pub(super) recovered: bool,
+    pub(super) parent_turn: Option<&'a str>,
+}
+
 pub(super) struct LocalExecutionReconciliationGuard {
     execution_id: Option<u64>,
     codex_turn_id: Option<String>,
@@ -941,11 +948,14 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         execution_id: u64,
         result: &crate::agents::CodexAppServerTurn,
-        aborted_handoff_first_turn: bool,
-        status: &str,
-        recovered: bool,
-        parent_turn: Option<&str>,
+        completion: CodexTaskCompletion<'_>,
     ) -> bool {
+        let CodexTaskCompletion {
+            status,
+            aborted_handoff_first_turn,
+            recovered,
+            parent_turn,
+        } = completion;
         let thread_id = (!aborted_handoff_first_turn).then(|| result.thread_id.clone());
         let outcome = Outcome::from_execution(&result.outcome);
         self.finish_local_task_with_update(local_task_id, execution_id, status, outcome, |link| {
@@ -968,7 +978,9 @@ impl RuntimeWorkRpcHandler {
             if thread_id.is_none() {
                 link.thread_id = None;
             }
-            if recovered {
+            // A failed first handoff has detached its thread. Its native terminal
+            // event can no longer settle a running request through that route.
+            if recovered || aborted_handoff_first_turn {
                 apply_terminal_execution_state(link, thread_id.clone(), status)
             } else {
                 complete_local_execution_link(link, thread_id.clone(), status)

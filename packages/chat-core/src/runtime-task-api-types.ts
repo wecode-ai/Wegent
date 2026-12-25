@@ -100,6 +100,7 @@ export interface RuntimeHandoffSegmentsResponse {
 export interface RuntimeHandoffRetryRequest {
   address: RuntimeTaskAddress
   segmentId: string
+  expectedFirstTurnId: string
   message: string
 }
 

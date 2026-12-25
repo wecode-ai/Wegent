@@ -17,6 +17,8 @@ const reasonByCode = new Map([
   ['runtime_rpc_response_too_large', 'response_too_large'],
   ['app_ipc_response_too_large', 'response_too_large'],
   ['RUNNER_MODEL_UNAVAILABLE', 'model'],
+  ['stale_suggestion', 'stale_suggestion'],
+  ['command_recovery_required', 'command_recovery_required'],
   ['missing_request_user_input', 'question_expired'],
   ['stale_request_user_input', 'question_expired'],
   ['closed_request_user_input', 'question_expired'],

@@ -655,6 +655,7 @@ export function createRuntimeTaskStreamHandlers(
             turnId: subtaskId,
             role: "user",
             content: user.message,
+            ...(user.attachments?.length ? { attachments: user.attachments } : {}),
             status: "done",
             source: user.source as MessageSource,
             createdAt: new Date(user.createdAt).toISOString(),

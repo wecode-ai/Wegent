@@ -129,8 +129,19 @@ test('lists and retries handoff segments through local RPC methods', async () =>
     success: true,
     activeSegmentId: 'seg-1',
   })
+  await api.listHandoffSegments!(address, { activeOnly: true })
+  expect(request).toHaveBeenCalledWith(
+    'runtime.tasks.handoff.segments',
+    { taskId: 'task-1', address, activeOnly: true },
+    'device'
+  )
   await expect(
-    api.retryHandoffSegment!({ address, segmentId: 'seg-1', message: 'Retry turn' })
+    api.retryHandoffSegment!({
+      address,
+      segmentId: 'seg-1',
+      expectedFirstTurnId: 'failed-turn',
+      message: 'Retry turn',
+    })
   ).resolves.toMatchObject({ success: true })
   expect(request).toHaveBeenCalledWith(
     'runtime.tasks.handoff.segments',
@@ -143,6 +154,7 @@ test('lists and retries handoff segments through local RPC methods', async () =>
       taskId: 'task-1',
       address,
       segmentId: 'seg-1',
+      expectedFirstTurnId: 'failed-turn',
       message: 'Retry turn',
       executionRequest: expect.objectContaining({
         new_session: true,

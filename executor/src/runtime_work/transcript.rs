@@ -191,11 +191,40 @@ pub(super) fn project_transcript_cancellable(
     project_transcript_checked(thread, device_id, options, &|| cancellation.check())
 }
 
+type RestoreOutput<'a> =
+    dyn FnMut(&str, &mut Value) -> Result<Option<String>, crate::local::app_ipc::AppIpcError> + 'a;
+
+pub(super) fn project_handoff_messages(
+    thread: &Value,
+    device_id: &str,
+    cancellation: &super::transcript_work::Cancellation,
+    restore: &mut RestoreOutput<'_>,
+) -> Result<Vec<Value>, crate::local::app_ipc::AppIpcError> {
+    Ok(project_with_outputs(
+        thread,
+        device_id,
+        TranscriptBuildOptions::full_content(),
+        &|| cancellation.check(),
+        restore,
+    )?
+    .messages)
+}
+
 fn project_transcript_checked(
     thread: &Value,
     device_id: &str,
     options: TranscriptBuildOptions,
     checkpoint: &dyn Fn() -> Result<(), crate::local::app_ipc::AppIpcError>,
+) -> Result<TranscriptProjection, crate::local::app_ipc::AppIpcError> {
+    project_with_outputs(thread, device_id, options, checkpoint, &mut |_, _| Ok(None))
+}
+
+fn project_with_outputs(
+    thread: &Value,
+    device_id: &str,
+    options: TranscriptBuildOptions,
+    checkpoint: &dyn Fn() -> Result<(), crate::local::app_ipc::AppIpcError>,
+    restore: &mut RestoreOutput<'_>,
 ) -> Result<TranscriptProjection, crate::local::app_ipc::AppIpcError> {
     let workspace_path = string_field(thread, "cwd").unwrap_or_default();
     let root_thread_id = string_field(thread, "id");
@@ -224,7 +253,7 @@ fn project_transcript_checked(
             root_thread_id.as_deref(),
             options,
         )
-        .project(checkpoint)?;
+        .project(checkpoint, restore)?;
         let error_type = turn.get("error").and_then(crate::agents::codex_error_type);
         for message in &mut messages[message_start..] {
             if message["role"] == "assistant" && message["status"] == "failed" {
@@ -363,17 +392,26 @@ impl<'a> TurnTranscriptProjector<'a> {
     fn project(
         mut self,
         checkpoint: &dyn Fn() -> Result<(), crate::local::app_ipc::AppIpcError>,
+        restore: &mut RestoreOutput<'_>,
     ) -> Result<Vec<Value>, crate::local::app_ipc::AppIpcError> {
         let message_start = self.messages.len();
         let mut positions = HashMap::new();
         let items = std::mem::take(&mut self.items);
-        for item in items {
+        for mut item in items {
             checkpoint()?;
+            let deferred = restore(&self.turn_id, &mut item)?;
             let previous_block_count = self.assistant.blocks.len();
             let previous_assistant_part_count = self.assistant.assistant_part_count();
             self.project_item(&item);
             self.assistant
                 .record_new_items(previous_block_count, previous_assistant_part_count);
+            if let Some(token) = deferred {
+                if let Some(block) = self.assistant.tool_block_mut(&tool_call_id(&item)) {
+                    if block["tool_output"].is_string() && block["tool_output"] == item["output"] {
+                        block["tool_output"] = Value::String(token);
+                    }
+                }
+            }
             if let Some(position) = item.get("position").and_then(Value::as_u64) {
                 if let Some(id) = string_field(&item, "id") {
                     positions.entry(id).or_insert(position);
@@ -802,13 +840,12 @@ impl<'a> TurnTranscriptProjector<'a> {
 }
 
 fn make_transcript_ids_unique(messages: &mut [Value]) {
-    let mut message_ids = HashSet::new();
+    reserve_message_ids(messages, &mut HashSet::new());
+}
+
+pub(super) fn reserve_message_ids(messages: &mut [Value], message_ids: &mut HashSet<String>) {
     for (message_index, message) in messages.iter_mut().enumerate() {
-        ensure_unique_id(
-            message,
-            &mut message_ids,
-            &format!("message-{message_index}"),
-        );
+        ensure_unique_id(message, message_ids, &format!("message-{message_index}"));
         let message_id =
             string_field(message, "id").unwrap_or_else(|| format!("message-{message_index}"));
 

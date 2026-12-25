@@ -10,7 +10,12 @@ import { modelSelectionKey, withoutPersistentMode } from '@/lib/model-ui'
 import { modelCatalogIndex } from '@wegent/collaboration/controls/model-selector-utils'
 import { usePersistentModeEnabled } from '@/features/app-preferences/useAppPreferencesState'
 import { isCloudModelType } from '@wegent/chat-core/local-runtime-model'
-import { inferRuntimeName, resolveAutomaticModel } from '@/features/workbench/runtimeModelSelection'
+import {
+  inferRuntimeName,
+  resolveAutomaticModel,
+  restoreSessionPermissions,
+  restoreSessionModelSelection,
+} from '@/features/workbench/runtimeModelSelection'
 import type { StandInExecutorApi } from '@/api/standIn'
 import { currentAntigravityBilling, deviceAntigravityBilling } from './useConversationToolSelection'
 import { billingModel, followsAntigravityBilling } from './antigravityBillingPicker'
@@ -19,10 +24,6 @@ import {
   providerExecutionToolId,
   restoreNativeModelOptions,
 } from '@wegent/chat-core/runtime-model-selection'
-import {
-  RUNTIME_PERMISSION_MODE_OPTION,
-  runtimePermissionModeFromProfile,
-} from '@wegent/chat-core/runtime-permission'
 import type {
   DeviceInfo,
   ModelOptions,
@@ -53,7 +54,7 @@ interface RuntimeTaskModelStore {
   hasSelectionForScope: (scopeKey: string) => boolean
   /** Resolve the scoped selection against the current catalog when available. */
   getSelectedModelForScope: (scopeKey: string) => UnifiedModel | null
-  getSelectedModelOptionsForScope: (scopeKey: string) => ModelOptions
+  getSelectedModelOptionsForScope: (scopeKey: string, sessionPermission?: string) => ModelOptions
   setSelectionForScope: (
     scopeKey: string,
     model: UnifiedModel | null,
@@ -136,16 +137,19 @@ export function useRuntimeTaskModelSelection({
       const handleSelection = modelSelectionFromRuntimeHandle(address.runtimeHandle)
       const selectionResolved = Boolean(task || handleSelection)
       // A loaded summary without a selection uses the runtime's native model.
-      const taskSelection = task ? (task.modelSelection ?? null) : (handleSelection ?? null)
       const taskHandle = task?.runtimeHandle ?? address.runtimeHandle
-      const persistedPermissionMode =
-        runtimePermissionModeFromProfile(taskHandle?.runtimePermissionProfile) ??
-        (taskHandle?.claudePermissionMode === 'plan' ? 'read-only' : null)
-      const rawStoredOptions = taskSelection?.options ?? {}
+      const taskSelection = restoreSessionModelSelection(
+        task ? (task.modelSelection ?? null) : handleSelection,
+        taskHandle?.runtimePermissionProfile,
+        taskHandle?.claudePermissionMode
+      )
       const storedOptions =
-        persistedPermissionMode && !rawStoredOptions[RUNTIME_PERMISSION_MODE_OPTION]
-          ? { ...rawStoredOptions, [RUNTIME_PERMISSION_MODE_OPTION]: persistedPermissionMode }
-          : rawStoredOptions
+        taskSelection?.options ??
+        restoreSessionPermissions(
+          {},
+          taskHandle?.runtimePermissionProfile,
+          taskHandle?.claudePermissionMode
+        )
       const taskOptions = persistentModeEnabled
         ? storedOptions
         : withoutPersistentMode(storedOptions)
@@ -240,7 +244,9 @@ export function useRuntimeTaskModelSelection({
         : catalogTaskModel
           ? !catalogTaskModel.compatibilityDisabled
           : Boolean(automaticModel) || nativeFallbackReady
-      const scopedModelOptions = hasScopedOptions ? getSelectedModelOptionsForScope(scopeKey) : null
+      const scopedModelOptions = hasScopedOptions
+        ? getSelectedModelOptionsForScope(scopeKey, taskOptions.permissionMode)
+        : null
       // The provider validates the focused task's persisted selection, which can
       // resolve a hidden cloud model that the discovery catalog omits. Reuse that
       // validation instead of treating the absent catalog entry as unavailable.
@@ -353,10 +359,18 @@ export function useRuntimeTaskModelSelection({
     [ensureTaskSelection, setSelectedModelForScope]
   )
   const setRuntimeTaskSelectedModelAndOptions = useCallback(
-    (address: RuntimeTaskAddress, model: UnifiedModel | null, options: ModelOptions) => {
+    (
+      address: RuntimeTaskAddress,
+      model: UnifiedModel | null,
+      options: ModelOptions,
+      origin?: 'handoff'
+    ) => {
       const scope = ensureTaskSelection(address)
       if (!scope) return
-      if (model) {
+      if (origin === 'handoff') {
+        // The accepted launch supersedes local edits even for a catalog match.
+        setSelectionForScope(scope, model, options)
+      } else if (model) {
         setSelectedModelAndOptionsForScope(scope, model, options)
       } else {
         setSelectionForScope(scope, null, options, null, false)

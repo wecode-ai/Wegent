@@ -130,6 +130,30 @@ fn configured_supervisor_enforces_interval_floor_deep_restriction_and_breaker_bo
     )
     .is_err());
 
+    let mut fast = json!({
+        "modelSelection": base_selection,
+        "reviewMode": "fast",
+        "reviewTargets": { "commitRange": "HEAD~1..HEAD" }
+    });
+    assert_eq!(
+        configured_supervisor(&fast, None).unwrap_err().code,
+        "bad_request"
+    );
+    fast["dataEgressAcknowledged"] = json!(true);
+    let saved = configured_supervisor(&fast, None).unwrap();
+    assert!(configured_supervisor(
+        &json!({"dataEgressAcknowledged": false}),
+        Some(saved.clone())
+    )
+    .is_err());
+    let chat_only = configured_supervisor(
+        &json!({"dataEgressAcknowledged": false, "reviewTargets": null}),
+        Some(saved),
+    )
+    .unwrap();
+    assert!(chat_only.review_targets.is_none());
+    assert!(!chat_only.data_egress_acknowledged);
+
     // Valid on_turn_complete + deep + targets + breaker succeeds.
     let ok = configured_supervisor(
         &json!({
@@ -251,6 +275,10 @@ fn manual_and_on_turn_complete_trigger_modes_respect_scheduling_boundaries() {
             trigger_mode: "on_turn_complete".to_owned(),
             interval_seconds: 60,
             last_evaluated_at: Some(182_000),
+            completion_failures: Some(crate::runtime_work::response::CompletionFailures {
+                id: "completed-at:1000".into(),
+                count: 3,
+            }),
             last_error: Some("persistent timeout".to_owned()),
             ..RuntimeSupervisorState::default()
         }),
@@ -322,15 +350,35 @@ fn evaluate_task_supervisor_trips_circuit_breaker_and_reset_clears_notice() {
                 "rationale": "Edge case was not checked"
             })
             .to_string();
-            let reply = format!(
-                "data: {}\n\ndata: {}\n\n",
-                json!({"type": "response.output_text.delta", "delta": output}),
-                json!({"type": "response.completed", "response": {"status": "completed"}})
-            );
+            let reply = |output: String| {
+                format!(
+                    "data: {}\n\ndata: {}\n\n",
+                    json!({"type": "response.output_text.delta", "delta": output}),
+                    json!({"type": "response.completed", "response": {"status": "completed"}})
+                )
+            };
+            let initial_reply = reply(output);
+            let manual_reply = reply(json!({"correction":null,"rationale":"Done"}).to_string());
+            let workspace = home.path().join("workspace");
+            std::fs::create_dir(&workspace).unwrap();
+            assert!(std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&workspace)
+                .status()
+                .unwrap()
+                .success());
+            std::fs::write(workspace.join("notes.txt"), "untracked-review-marker").unwrap();
+            let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
             let app = Router::new().route(
                 "/v1/responses",
-                post(move |Json(_body): Json<Value>| {
-                    let reply = reply.clone();
+                post(move |Json(body): Json<Value>| {
+                    let request = body.to_string();
+                    let reply = if request.contains("untracked-review-marker") {
+                        initial_reply.clone()
+                    } else {
+                        manual_reply.clone()
+                    };
+                    sent.send(request).unwrap();
                     async move { ([("content-type", "text/event-stream")], reply) }
                 }),
             );
@@ -348,6 +396,7 @@ fn evaluate_task_supervisor_trips_circuit_breaker_and_reset_clears_notice() {
             );
             let task = RuntimeTaskLink {
                 local_task_id: "task-eval-breaker".to_owned(),
+                workspace_path: workspace.to_str().unwrap().to_owned(),
                 runtime: "claude_code".to_owned(),
                 status: "done".to_owned(),
                 completed_at: Some(now_ms()),
@@ -367,6 +416,8 @@ fn evaluate_task_supervisor_trips_circuit_breaker_and_reset_clears_notice() {
                     status: "active".to_owned(),
                     trigger_mode: "on_turn_complete".to_owned(),
                     review_mode: "fast".to_owned(),
+                    data_egress_acknowledged: true,
+                    review_targets: Some(json!({"includeUntracked":true})),
                     max_auto_corrections_per_user_turn: 2,
                     consecutive_auto_corrections: 2,
                     model_selection: Some(json!({
@@ -412,7 +463,10 @@ fn evaluate_task_supervisor_trips_circuit_breaker_and_reset_clears_notice() {
                 .await
                 .unwrap();
             assert!(evaluated_link.is_some());
-            server.abort();
+            assert!(received
+                .try_recv()
+                .unwrap()
+                .contains("untracked-review-marker"));
 
             let after = handler.store.get_task_summary(&task.local_task_id).unwrap();
             let sup = after.supervisor.as_ref().unwrap();
@@ -433,6 +487,41 @@ fn evaluate_task_supervisor_trips_circuit_breaker_and_reset_clears_notice() {
             assert_eq!(reset_sup.consecutive_auto_corrections, 0);
             assert_eq!(reset_sup.last_error, None);
             assert_eq!(reset_sup.mode, "auto");
+
+            let mut updates = handler.event_tx.as_ref().unwrap().subscribe();
+            let response = handler
+                .run_task_supervisor_now(json!({
+                    "taskId": task.local_task_id,
+                    "reviewTargets": {"includeUntracked": false}
+                }))
+                .await
+                .unwrap();
+            assert_eq!(response["accepted"], true);
+            let request = tokio::time::timeout(std::time::Duration::from_secs(5), received.recv())
+                .await
+                .expect("manual review did not reach the model")
+                .unwrap();
+            assert!(request.contains("Implemented feature without bounds check"));
+            assert!(!request.contains("untracked-review-marker"));
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    updates.recv().await.unwrap();
+                    let state = handler
+                        .store
+                        .get_task_summary(&task.local_task_id)
+                        .unwrap()
+                        .supervisor
+                        .unwrap();
+                    if state.status != "checking" {
+                        assert_eq!(state.status, "active");
+                        assert_eq!(state.review_targets.unwrap()["includeUntracked"], true);
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("manual review did not finish");
+            server.abort();
         });
 }
 
@@ -681,6 +770,7 @@ fn repeat_suppressed_on_turn_complete_auto_correction_unblocks_completion_pendin
                         source_turn_id: None,
                         segment_id: None,
                         target_turn_id: None,
+                        target_request_id: None,
                         config_revision: Some(1),
                         accepted_client_message_id: None,
                         accepted_receipt: None,
@@ -839,6 +929,24 @@ fn global_cli_supervisor_semaphore_caps_six_concurrent_tasks_to_peak_two() {
         .build()
         .unwrap()
         .block_on(async {
+            // A manual evaluation must wait before even attempting a task read.
+            let held = handler.supervisor_preparation.clone().try_acquire_many_owned(2).unwrap();
+            let (cancel, receiver) = watch::channel(false);
+            let mut evaluated = None;
+            {
+                let manual = handler.evaluate_task_supervisor("missing-task", None, true, SupervisorRunOverride::default(), receiver, &mut evaluated);
+                tokio::pin!(manual);
+                tokio::select! {
+                    biased;
+                    result = &mut manual => panic!("manual preparation bypassed admission: {result:?}"),
+                    () = std::future::ready(()) => {}
+                }
+                cancel.send(true).unwrap();
+                tokio::time::timeout(Duration::from_secs(1), manual).await.unwrap().unwrap();
+            }
+            assert!(evaluated.is_none());
+            drop(held);
+            assert_eq!(handler.supervisor_preparation.available_permits(), 2);
             let active = Arc::new(AtomicUsize::new(0));
             let peak = Arc::new(AtomicUsize::new(0));
             let pair = Arc::new(tokio::sync::Barrier::new(2));

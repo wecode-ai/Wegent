@@ -3,7 +3,9 @@ import { cn } from '@/lib/utils'
 import type { HandoffContextMetadata, HandoffSegmentRecord } from '@/types/api'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowRightLeft, Check, ChevronDown, ChevronRight, Copy, RotateCcw } from 'lucide-react'
-import { memo, useCallback, useRef, useState } from 'react'
+import { memo, useCallback, useRef, useState, type ReactNode } from 'react'
+import { useElementGeometry } from '@wegent/collaboration/dom-events'
+import type { RuntimeHandoffIndex } from '@/features/workbench/runtimeHandoffIndex'
 
 function formatTokenCount(tokens: number): string {
   if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k`
@@ -73,6 +75,7 @@ export function PendingHandoffBanner({
 
 export interface HandoffRecoveryBannerProps {
   segment: HandoffSegmentRecord
+  busy?: boolean
   retrying?: boolean
   onRetry: () => void
   className?: string
@@ -80,6 +83,7 @@ export interface HandoffRecoveryBannerProps {
 
 export function HandoffRecoveryBanner({
   segment,
+  busy = false,
   retrying = false,
   onRetry,
   className,
@@ -105,7 +109,7 @@ export function HandoffRecoveryBanner({
       <ControlButton
         variant="unstyled"
         type="button"
-        disabled={retrying}
+        disabled={busy || retrying}
         data-testid="handoff-recovery-retry-button"
         onClick={onRetry}
         className="flex h-6 shrink-0 items-center gap-1 rounded bg-amber-500/20 px-2.5 text-xs font-medium text-text-primary hover:bg-amber-500/30 disabled:opacity-50"
@@ -268,7 +272,64 @@ export const HandoffSegmentDivider = memo(function HandoffSegmentDivider({
 })
 
 export interface HandoffSegmentsListProps {
-  segments: readonly HandoffSegmentRecord[]
+  segments: RuntimeHandoffIndex
+}
+
+// Use the existing summary scroll container, including the panels above this list.
+function VirtualHandoffRows({
+  segments,
+  render,
+}: HandoffSegmentsListProps & {
+  render: (segment: HandoffSegmentRecord) => ReactNode
+}) {
+  const host = useRef<HTMLElement | null>(null)
+  const firstRowBounds = useRef<HTMLDivElement | null>(null)
+  const attach = useCallback((node: HTMLDivElement | null) => {
+    firstRowBounds.current = node
+    host.current = node?.closest<HTMLElement>('[data-environment-info-popover]') ?? null
+  }, [])
+  const geometry = useElementGeometry([host, firstRowBounds])?.elements
+  const panel = geometry?.[0]
+  const bounds = geometry?.[1]
+  // Reserve two text lines even while a native session ID is pending. Measure
+  // the actual stride so zoom and text-size changes preserve scroll positions.
+  const stride = bounds?.height ?? 0
+  const overscan = 5
+  const start =
+    panel && bounds && stride > 0
+      ? Math.max(0, Math.floor((panel.top - bounds.top) / stride) - overscan)
+      : 0
+  const end = Math.min(
+    segments.length,
+    panel && bounds && stride > 0 ? Math.ceil((panel.bottom - bounds.top) / stride) + overscan : 16
+  )
+  const rows: ReactNode[] = []
+  for (let position = start; position < end; position++) {
+    const segment = segments.at(position)
+    if (!segment) continue
+    rows.push(
+      <div
+        key={segment.segmentId}
+        className="absolute inset-x-0 pb-1 [&>div]:h-full"
+        style={{ top: `calc(var(--handoff-row) * ${position})`, height: 'var(--handoff-row)' }}
+      >
+        {render(segment)}
+      </div>
+    )
+  }
+  return (
+    <div
+      className="relative text-xs [--handoff-row:calc(2lh_+_1rem_+_2px)]"
+      style={{ height: `calc(var(--handoff-row) * ${segments.length})` }}
+    >
+      <div
+        ref={attach}
+        aria-hidden="true"
+        className="pointer-events-none absolute top-0 h-[var(--handoff-row)]"
+      />
+      {rows}
+    </div>
+  )
 }
 
 export const HandoffSegmentsList = memo(function HandoffSegmentsList({
@@ -301,42 +362,46 @@ export const HandoffSegmentsList = memo(function HandoffSegmentsList({
       .catch(() => {})
   }
 
+  const render = (segment: HandoffSegmentRecord) => (
+    <div
+      key={segment.segmentId}
+      className="flex items-center justify-between gap-2 rounded-md border border-border/40 bg-muted/20 px-2.5 py-1.5 text-xs"
+    >
+      <div className="min-w-0 flex-1">
+        <div className="truncate font-medium text-text-primary">{segment.modelLabel}</div>
+        {segment.nativeSessionId && (
+          <div className="truncate font-mono text-text-muted">{segment.nativeSessionId}</div>
+        )}
+      </div>
+      {segment.nativeSessionId && (
+        <ControlButton
+          variant="unstyled"
+          type="button"
+          data-testid={`handoff-segment-copy-${segment.segmentSeq}`}
+          onClick={() => copySessionId(segment.nativeSessionId!)}
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-text-secondary hover:bg-hover hover:text-text-primary"
+          aria-label={t('common.copy', '复制')}
+        >
+          {copiedId === segment.nativeSessionId ? (
+            <Check className="h-3.5 w-3.5 text-success" />
+          ) : (
+            <Copy className="h-3.5 w-3.5" />
+          )}
+        </ControlButton>
+      )}
+    </div>
+  )
+
   return (
     <div ref={clearCopyTimerOnUnmount} data-testid="handoff-segments-list" className="space-y-1.5">
       <div className="text-xs font-medium text-text-secondary">
         {t('workbench.handoff_segments_title', '接力会话段')}
       </div>
-      <div className="space-y-1">
-        {segments.map(segment => (
-          <div
-            key={segment.segmentId}
-            className="flex items-center justify-between gap-2 rounded-md border border-border/40 bg-muted/20 px-2.5 py-1.5 text-xs"
-          >
-            <div className="min-w-0 flex-1">
-              <div className="truncate font-medium text-text-primary">{segment.modelLabel}</div>
-              {segment.nativeSessionId && (
-                <div className="truncate font-mono text-text-muted">{segment.nativeSessionId}</div>
-              )}
-            </div>
-            {segment.nativeSessionId && (
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid={`handoff-segment-copy-${segment.segmentSeq}`}
-                onClick={() => copySessionId(segment.nativeSessionId!)}
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-text-secondary hover:bg-hover hover:text-text-primary"
-                aria-label={t('common.copy', '复制')}
-              >
-                {copiedId === segment.nativeSessionId ? (
-                  <Check className="h-3.5 w-3.5 text-success" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-              </ControlButton>
-            )}
-          </div>
-        ))}
-      </div>
+      {segments.length > 48 ? (
+        <VirtualHandoffRows segments={segments} render={render} />
+      ) : (
+        <div className="space-y-1">{Array.from(segments.values(), render)}</div>
+      )}
     </div>
   )
 })

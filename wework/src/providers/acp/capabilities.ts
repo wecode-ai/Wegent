@@ -8,7 +8,7 @@ export const acpCapabilities: RuntimeProviderCapabilities = {
   supportsTaskFork: false,
   supportsReplyPrediction: false,
   supportsAgentPlugins: false,
-  supportsLazyTurnNavigation: false,
+  supportsLazyTurnNavigation: true,
   requiresExecutorWarmup: false,
   requiresModelCatalogReady: false,
   usesProxyResolution: false,

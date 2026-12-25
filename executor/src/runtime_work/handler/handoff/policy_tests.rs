@@ -4,8 +4,12 @@
 
 use super::*;
 
-#[tokio::test]
-async fn handoff_preserves_restricted_permission_mode_and_rejects_unknown_profiles() {
+#[test]
+fn handoff_preserves_restricted_permission_mode_and_rejects_unknown_profiles() {
+    crate::test_env::run_with_executor_home(verify_restricted_handoff_permissions());
+}
+
+async fn verify_restricted_handoff_permissions() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = dir.path().join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
@@ -22,11 +26,19 @@ async fn handoff_preserves_restricted_permission_mode_and_rejects_unknown_profil
         status: "done".to_owned(),
         runtime_handle: json!({
             "runtime": "claude_code",
+            "claudePermissionMode":"plan",
+            "modelSelection":{"options":{"permissionMode":"full-access"}},
             "executorSession": {"sessionId": "claude-sess-perm"}
         }),
         ..RuntimeTaskLink::default()
     };
     handler.store.upsert_task(task);
+    handler.store = RuntimeWorkStore::open_device(index_path.clone(), &db_path, false);
+    let initial = handler.store.get_task("task-perm-guard").unwrap();
+    assert_eq!(
+        super::policy::inherited_task_permission_profile(&initial).unwrap(),
+        Some(json!(CODEX_READ_ONLY_PERMISSION_PROFILE))
+    );
 
     // 1. Unknown permissionMode/permissionProfile must fail closed with `bad_request`
     //    across both `modelSelection.options` and native-fallback `modelOptions`.
@@ -119,19 +131,34 @@ async fn handoff_preserves_restricted_permission_mode_and_rejects_unknown_profil
         .active_handoff_segment("task-perm-guard")
         .unwrap()
         .unwrap();
+    for invalid in [
+        json!("unknown"),
+        json!({}),
+        json!(null),
+        json!(CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE),
+    ] {
+        let meta = json!({"permissionProfile":invalid});
+        assert_eq!(
+            super::policy::retry_permission_profile(&persisted, Some(&meta))
+                .unwrap_err()
+                .code,
+            "storage_error"
+        );
+    }
     let retry_ctx = crate::runtime_work::handler::handoff::retry::HandoffRetryContext {
         segment_id: active_seg.segment_id.clone(),
+        expected_first_turn_id: active_seg.first_turn_id.clone().unwrap(),
         runtime: active_seg.runtime.clone(),
         launch_token: "boot:retry-perm".to_owned(),
         first_turn_id: "turn-retry-perm".to_owned(),
         context_block: "ctx".to_owned(),
         provider_instance_id: None,
         provider_revision: None,
-        permission_profile: active_seg
-            .handoff_meta
-            .as_ref()
-            .and_then(|m| m.get("permissionProfile"))
-            .cloned(),
+        permission_profile: super::policy::retry_permission_profile(
+            &persisted,
+            active_seg.handoff_meta.as_ref(),
+        )
+        .unwrap(),
         model_selection: active_seg
             .handoff_meta
             .as_ref()
@@ -158,12 +185,21 @@ async fn handoff_preserves_restricted_permission_mode_and_rejects_unknown_profil
     retry_req
         .extra
         .insert("modelSelection".to_owned(), json!({"name": "spoofed"}));
-    let mut retry_payload = json!({});
+    let mut retry_payload = json!({
+        "clientUserMessageId":"retry",
+        "message":"",
+        "attachments":[{"id":1,"filename":"draft.txt"}],
+        "source":{"source":"handoff_retry"},
+    });
     crate::runtime_work::handler::handoff::retry::apply_handoff_retry_to_request(
         &retry_ctx,
         &mut retry_payload,
         &mut retry_req,
     );
+    let opening = &retry_req.extra["runtime_generated_user_message"];
+    assert_eq!(opening["message"], "");
+    assert_eq!(opening["attachments"][0]["filename"], "draft.txt");
+    assert_eq!(opening["attachments"][0]["status"], "ready");
     assert_eq!(
         retry_req
             .extra
@@ -225,6 +261,86 @@ async fn handoff_preserves_restricted_permission_mode_and_rejects_unknown_profil
         .expect_err("Claude Code handoff must reject inherited :read-only permission profile");
     assert_eq!(blocked_err.code, "unsupported_execution_policy");
 
+    // An admitted follow-up may change the original segment policy.
+    let mut followup = ExecutionRequest::default();
+    followup.extra.insert(
+        "runtime_permission_profile".into(),
+        json!(CODEX_WORKSPACE_PERMISSION_PROFILE),
+    );
+    handler
+        .store
+        .update_task("task-perm-guard", |task| {
+            store_runtime_execution_request(&mut task.runtime_handle, &followup);
+        })
+        .unwrap();
+    let current = handler.store.get_task("task-perm-guard").unwrap();
+    assert_eq!(
+        runtime_event_request_from_link(&current)
+            .extra
+            .get("runtime_permission_profile"),
+        Some(&json!(CODEX_WORKSPACE_PERMISSION_PROFILE))
+    );
+    assert_eq!(
+        crate::runtime_work::response::local_task_json(current.clone())["runtimeHandle"]
+            ["runtimePermissionProfile"],
+        CODEX_WORKSPACE_PERMISSION_PROFILE
+    );
+    assert_eq!(
+        super::policy::inherited_task_permission_profile(&current).unwrap(),
+        Some(json!(CODEX_WORKSPACE_PERMISSION_PROFILE))
+    );
+    // Older writers stored the admitted request under the snake_case key.
+    // A stale full-access launch must not override that later restriction.
+    rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .execute(
+            "UPDATE runtime_work_tasks SET metadata=CAST(json_remove(json_set(
+                CAST(metadata AS TEXT), '$.runtime_handle.runtimePermissionProfile', ?2,
+                '$.runtime_handle.execution_request',
+                json_extract(CAST(metadata AS TEXT), '$.runtime_handle.executionRequest')),
+                '$.runtime_handle.executionRequest') AS BLOB) WHERE task_id=?1",
+            [
+                "task-perm-guard",
+                CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
+            ],
+        )
+        .unwrap();
+    handler.store = RuntimeWorkStore::open_device(index_path.clone(), &db_path, false);
+    let legacy = handler.store.get_task("task-perm-guard").unwrap();
+    assert_eq!(
+        crate::runtime_work::response::local_task_json(legacy.clone())["runtimeHandle"]
+            ["runtimePermissionProfile"],
+        CODEX_WORKSPACE_PERMISSION_PROFILE
+    );
+    let err = handler
+        .prepare_and_commit_handoff(
+            "task-perm-guard",
+            &legacy,
+            &restricted_claude_target,
+            &mut restricted_claude_payload,
+            &mut ExecutionRequest::default(),
+            false,
+        )
+        .await
+        .expect_err("The later workspace restriction must block implicit full access");
+    assert_eq!(err.code, "unsupported_execution_policy");
+
+    rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .execute(
+            "UPDATE runtime_work_tasks SET metadata=CAST(json_remove(CAST(metadata AS TEXT),
+            '$.active_segment_id','$.active_segment_seq','$.handoff_count',
+            '$.runtime_handle.runtimePermissionProfile') AS BLOB),has_messages=0 WHERE task_id=?1",
+            ["task-perm-guard"],
+        )
+        .unwrap();
+    handler.store = RuntimeWorkStore::open_device(index_path.clone(), &db_path, false);
+    let link_for_hop2 = handler.store.get_task("task-perm-guard").unwrap();
+    assert_eq!(
+        super::policy::inherited_task_permission_profile(&link_for_hop2).unwrap(),
+        Some(json!(CODEX_WORKSPACE_PERMISSION_PROFILE))
+    );
+
     let mut payload2 = json!({
         "taskId": "task-perm-guard",
         "message": "Switch back to Claude",
@@ -258,9 +374,10 @@ async fn handoff_preserves_restricted_permission_mode_and_rejects_unknown_profil
     handler.store.update_task("task-perm-guard", |task| {
         task.title = "Updated after handoff".to_owned();
     });
-    let reopened = RuntimeWorkStore::open_device(index_path, &db_path, true);
+    let reopened = RuntimeWorkStore::open_device(index_path.clone(), &db_path, true);
     let restored = reopened.get_task("task-perm-guard").unwrap();
     assert_eq!(restored.title, "Updated after handoff");
+    assert!(restored.runtime_handle.get("execution_request").is_none());
     assert_eq!(
         restored.runtime_handle["runtimePermissionProfile"],
         CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
@@ -270,6 +387,68 @@ async fn handoff_preserves_restricted_permission_mode_and_rejects_unknown_profil
         "custom-claude"
     );
     assert_eq!(restored.runtime_handle["claudePermissionMode"], "plan");
+    assert_eq!(
+        super::policy::inherited_task_permission_profile(&restored).unwrap(),
+        Some(json!(CODEX_READ_ONLY_PERMISSION_PROFILE))
+    );
+    assert_eq!(
+        crate::runtime_work::response::local_task_json(restored.clone())["runtimeHandle"]
+            ["runtimePermissionProfile"],
+        CODEX_READ_ONLY_PERMISSION_PROFILE
+    );
+    let segment = reopened
+        .active_handoff_segment("task-perm-guard")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        segment.handoff_meta.as_ref().unwrap()["claudePermissionMode"],
+        "plan"
+    );
+    assert!(!serde_json::to_string(&segment)
+        .unwrap()
+        .contains("custom-claude"));
+    // Keep all three segment identifiers while losing just the cached mode.
+    rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .execute(
+            "UPDATE runtime_work_tasks SET metadata=CAST(json_remove(CAST(metadata AS TEXT),
+        '$.runtime_handle.claudePermissionMode') AS BLOB) WHERE task_id=?1",
+            ["task-perm-guard"],
+        )
+        .unwrap();
+    let partial = RuntimeWorkStore::open_device(index_path.clone(), &db_path, false);
+    let original = partial
+        .active_handoff_segment("task-perm-guard")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        original.claude_retry_settings().unwrap(),
+        (Some("custom-claude"), Some("plan"))
+    );
+    drop(partial);
+    // The legacy runtime handle allowlist drops the three launcher settings.
+    rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .execute(
+            "UPDATE runtime_work_tasks SET metadata=CAST(json_remove(CAST(metadata AS TEXT),
+            '$.active_segment_id','$.active_segment_seq','$.handoff_count',
+            '$.runtime_handle.runtimePermissionProfile','$.runtime_handle.runtimeExecutablePath',
+            '$.runtime_handle.claudePermissionMode') AS BLOB) WHERE task_id=?1",
+            ["task-perm-guard"],
+        )
+        .unwrap();
+    let recovered = RuntimeWorkStore::open_device(index_path, &db_path, false)
+        .get_task("task-perm-guard")
+        .unwrap();
+    assert_eq!(
+        recovered.runtime_handle["runtimeExecutablePath"],
+        "custom-claude"
+    );
+    assert_eq!(recovered.runtime_handle["claudePermissionMode"], "plan");
+    assert_eq!(
+        super::policy::retry_permission_profile(&recovered, segment.handoff_meta.as_ref()).unwrap(),
+        Some(json!(CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE))
+    );
     assert_ne!(
         req2.subtask_id, hop1_turn_id,
         "multi-hop handoff must never reuse a prior segment's subtask_id"
@@ -278,9 +457,11 @@ async fn handoff_preserves_restricted_permission_mode_and_rejects_unknown_profil
 
 #[test]
 fn restricted_task_guard_blocks_protected_acp_external_work_and_child_tasks() {
-    let mut base = RuntimeTaskLink::default();
-    base.local_task_id = "task-ordinary".to_owned();
-    base.runtime = "acp".to_owned();
+    let base = RuntimeTaskLink {
+        local_task_id: "task-ordinary".to_owned(),
+        runtime: "acp".to_owned(),
+        ..Default::default()
+    };
     assert!(is_handoff_restricted_task(&base).is_none());
 
     for handle in [

@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use crate::{agents::request_backend_url, protocol::ExecutionRequest};
 
-const CONTEXT_KEY: &str = "wework.session.current";
+pub(super) const CONTEXT_KEY: &str = "wework.session.current";
 pub(super) const PORTABLE_HANDOFF_CONTEXT_KEY: &str = "wework.portable.handoff";
 const GUIDANCE: &str = concat!(
     "Use wework_control for in-app operations when available; it does not need a personal API Key. ",

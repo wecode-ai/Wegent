@@ -258,7 +258,9 @@ export function useDesktopPaneConversationActions({
           : {}),
       })
       if (!response.accepted) {
-        throw new Error(response.error || t('workbench.supervisor_resolve_failed'))
+        throw Object.assign(new Error(response.error || t('workbench.supervisor_resolve_failed')), {
+          code: response.code,
+        })
       }
     },
     [currentRuntimeTask, runtimeWorkApi, t]

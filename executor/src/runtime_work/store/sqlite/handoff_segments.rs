@@ -8,15 +8,23 @@ use crate::runtime_work::store::portable_sync_feed;
 #[path = "handoff_segments_history.rs"]
 mod history;
 pub(in crate::runtime_work::store::sqlite) use history::first_frozen_message_payload_in_tx;
+#[cfg(test)]
+pub(in crate::runtime_work::store) use history::prepare_materialized_messages;
+pub(in crate::runtime_work) use history::PreparedHistory;
 use history::{materialize_messages_in_tx, task_message_count_in_tx};
-pub(in crate::runtime_work::store) use history::{
-    prepare_materialized_messages, PreparedMaterializedMessage,
-};
 
 pub(super) const FROZEN_CODEX_INDEX: &str = "runtime_work_handoff_frozen_codex";
 pub(super) const UNFINISHED_INDEX: &str = "runtime_work_handoff_segments_unfinished";
 
 const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS runtime_work_message_navigation (
+        task_id TEXT NOT NULL,
+        ordinal INTEGER NOT NULL,
+        preview BLOB NOT NULL,
+        PRIMARY KEY(task_id, ordinal),
+        FOREIGN KEY(task_id, ordinal) REFERENCES runtime_work_messages(task_id, ordinal)
+            ON UPDATE CASCADE ON DELETE CASCADE
+    ) STRICT, WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS runtime_work_handoff_segments (
         task_id TEXT NOT NULL REFERENCES runtime_work_tasks(task_id)
             ON UPDATE CASCADE ON DELETE CASCADE,
@@ -52,6 +60,17 @@ const SCHEMA: &str = "
         ON runtime_work_handoff_segments(task_id, source_client_message_id)
         WHERE source_client_message_id IS NOT NULL;
 
+    CREATE INDEX IF NOT EXISTS runtime_work_handoff_boundary
+        ON runtime_work_handoff_segments(task_id, segment_seq DESC)
+        WHERE ended_at IS NOT NULL AND end_ordinal IS NOT NULL;
+
+    CREATE INDEX IF NOT EXISTS runtime_work_handoff_turn
+        ON runtime_work_handoff_segments(task_id, first_turn_id)
+        WHERE first_turn_id IS NOT NULL;
+
+    CREATE INDEX IF NOT EXISTS runtime_work_handoff_retry
+        ON runtime_work_handoff_segments(task_id, CASE WHEN json_valid(CAST(handoff_meta AS TEXT)) THEN json_extract(CAST(handoff_meta AS TEXT), '$.retryClientMessageId') END);
+
     CREATE INDEX IF NOT EXISTS runtime_work_handoff_frozen_codex
         ON runtime_work_handoff_segments(native_session_id)
         WHERE runtime = 'codex' COLLATE NOCASE AND ended_at IS NOT NULL;
@@ -64,9 +83,8 @@ const SCHEMA: &str = "
 #[path = "handoff_segments_types.rs"]
 mod types;
 pub(crate) use types::{
-    clear_session_scoped_handle_keys, HandoffCommitOutcome, HandoffCommitRequest,
-    HandoffExecutionState, HandoffInitialSegmentSeed, HandoffSegmentRecord,
-    HandoffTaskMetadataPatch,
+    HandoffCommitOutcome, HandoffCommitRequest, HandoffExecutionState, HandoffInitialSegmentSeed,
+    HandoffSegmentRecord, HandoffTaskMetadataPatch,
 };
 
 pub(in crate::runtime_work::store) fn has_frozen_message_count_column(
@@ -98,6 +116,16 @@ pub(in crate::runtime_work::store) fn ensure(connection: &Connection) -> io::Res
             .execute(
                 "ALTER TABLE runtime_work_handoff_segments
                  ADD COLUMN frozen_message_count INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(io::Error::other)?;
+        connection
+            .execute(
+                "UPDATE runtime_work_handoff_segments AS s SET frozen_message_count=COALESCE((
+                SELECT position+1 FROM runtime_work_visible_messages AS v
+                WHERE v.task_id=s.task_id AND v.ordinal<=s.end_ordinal
+                ORDER BY v.ordinal DESC LIMIT 1),0)
+             WHERE s.ended_at IS NOT NULL AND s.end_ordinal IS NOT NULL",
                 [],
             )
             .map_err(io::Error::other)?;
@@ -161,9 +189,128 @@ pub(in crate::runtime_work::store) struct RawHandoffSegmentRow {
     ended_at: Option<i64>,
 }
 
+// Keep the original launcher private even when a legacy writer drops it
+// from task metadata. Never include the executable in segment responses.
+const PRIVATE_LAUNCH: &str = "_localClaudeLaunch";
+
+pub(super) fn recover_legacy_settings(
+    task: &mut PersistedRuntimeTask,
+    bytes: &[u8],
+    launched: bool,
+) -> io::Result<()> {
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid legacy handoff configuration",
+        )
+    };
+    let meta: serde_json::Map<String, Value> =
+        serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    let handle = task.runtime_handle.as_object_mut().ok_or_else(invalid)?;
+    let parse = |value: &Value| {
+        value
+            .as_str()
+            .and_then(HandoffTaskMetadataPatch::canonical_permission)
+            .ok_or_else(invalid)
+    };
+    let initial = meta.get("permissionProfile").map(parse).transpose()?;
+    let mut current = None;
+    let request = crate::runtime_work::util::execution_request_field(handle);
+    for key in ["runtime_permission_profile", "runtimePermissionProfile"] {
+        if let Some(value) = request.and_then(|req| req.get(key)) {
+            let saved = parse(value)?;
+            if current.is_some_and(|profile| profile != saved) {
+                return Err(invalid());
+            }
+            current = Some(saved);
+        }
+    }
+    // The first launch is pinned. A later admitted Codex turn may carry a
+    // different owner-selected policy in the persisted execution request.
+    if current.is_some() && current != initial && (!launched || task.runtime != "codex") {
+        return Err(invalid());
+    }
+    if let Some(profile) = current.or(initial) {
+        if task.runtime != "codex"
+            && profile != crate::agents::CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
+        {
+            return Err(invalid());
+        }
+        handle.insert("runtimePermissionProfile".into(), Value::from(profile));
+    }
+    if let Some(launch) = meta.get(PRIVATE_LAUNCH) {
+        if task.runtime != "claude_code" {
+            return Err(invalid());
+        }
+        let (executable, mode) = claude_launch_settings(launch)?;
+        for (field, value) in [
+            ("runtimeExecutablePath", executable),
+            ("claudePermissionMode", mode),
+        ] {
+            if let Some(text) = value {
+                handle.insert(field.into(), Value::from(text));
+            }
+        }
+    }
+    // Legacy supervisors have no trigger or consent record. Never start an
+    // automatic review until the owner explicitly configures it again.
+    if let Some(supervisor) = task.supervisor.as_mut() {
+        supervisor.trigger_mode =
+            crate::runtime_work::supervisor_review::TRIGGER_MODE_MANUAL.into();
+    }
+    Ok(())
+}
+
+fn claude_launch_settings(launch: &Value) -> io::Result<(Option<&str>, Option<&str>)> {
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid Claude handoff settings",
+        )
+    };
+    let field = |name: &str| match launch.get(name).ok_or_else(invalid)? {
+        Value::Null => Ok(None),
+        Value::String(text) if !text.trim().is_empty() => Ok(Some(text.as_str())),
+        _ => Err(invalid()),
+    };
+    let mode = field("mode")?;
+    if mode.is_some_and(|text| !HandoffTaskMetadataPatch::valid_claude_mode(text)) {
+        return Err(invalid());
+    }
+    Ok((field("executable")?, mode))
+}
+
+impl HandoffSegmentRecord {
+    pub(in crate::runtime_work) fn claude_retry_settings(
+        &self,
+    ) -> io::Result<(Option<&str>, Option<&str>)> {
+        let launch = self.private_launch.as_ref().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Missing Claude handoff settings",
+            )
+        })?;
+        claude_launch_settings(launch)
+    }
+}
+
 impl RawHandoffSegmentRow {
-    fn build(self, handoff_meta: Option<Value>) -> HandoffSegmentRecord {
+    fn build(self, mut handoff_meta: Option<Value>) -> HandoffSegmentRecord {
+        let mut launch = None;
+        if let Some(meta) = handoff_meta.as_mut().and_then(Value::as_object_mut) {
+            launch = meta.remove(PRIVATE_LAUNCH);
+            meta.remove("claudePermissionMode");
+            if self.runtime == "claude_code"
+                && launch
+                    .as_ref()
+                    .is_some_and(|settings| settings["mode"] == "plan")
+            {
+                // The picker needs the session restriction, never the executable path.
+                meta.insert("claudePermissionMode".into(), Value::from("plan"));
+            }
+        }
         HandoffSegmentRecord {
+            private_launch: launch,
             task_id: self.task_id,
             segment_seq: self.segment_seq,
             segment_id: self.segment_id,
@@ -243,6 +390,25 @@ const SELECT_ACTIVE_SEGMENT_SQL: &str = "SELECT task_id, segment_seq, segment_id
 const SELECT_PREVIOUS_SEGMENT_SQL: &str = "SELECT task_id, segment_seq, segment_id, runtime, provider_instance_id, provider_revision, model_label, native_session_id, baseline_commit_oid, start_ordinal, end_ordinal, source_client_message_id, request_fingerprint, first_turn_id, launch_token, execution_state, handoff_reason, handoff_meta, started_at, ended_at FROM runtime_work_handoff_segments WHERE task_id = ?1 ORDER BY segment_seq DESC LIMIT 1 OFFSET 1";
 const SELECT_SEGMENT_BY_CLIENT_MSG_SQL: &str = "SELECT task_id, segment_seq, segment_id, runtime, provider_instance_id, provider_revision, model_label, native_session_id, baseline_commit_oid, start_ordinal, end_ordinal, source_client_message_id, request_fingerprint, first_turn_id, launch_token, execution_state, handoff_reason, handoff_meta, started_at, ended_at FROM runtime_work_handoff_segments WHERE task_id = ?1 AND source_client_message_id = ?2";
 const SELECT_SEGMENT_BY_ID_SQL: &str = "SELECT task_id, segment_seq, segment_id, runtime, provider_instance_id, provider_revision, model_label, native_session_id, baseline_commit_oid, start_ordinal, end_ordinal, source_client_message_id, request_fingerprint, first_turn_id, launch_token, execution_state, handoff_reason, handoff_meta, started_at, ended_at FROM runtime_work_handoff_segments WHERE task_id = ?1 AND segment_id = ?2";
+// Each divider needs its own record and the preceding session. Drive all seeks
+// from the returned page, including the first turn of a retried segment.
+const PAGE_SEGMENTS: &str = "
+    WITH anchors AS MATERIALIZED (SELECT value FROM json_each(?2)),
+    hits(seq) AS (
+        SELECT MAX(segment_seq) FROM runtime_work_handoff_segments WHERE task_id = ?1
+        UNION ALL
+        SELECT segment_seq FROM anchors a CROSS JOIN runtime_work_handoff_segments s
+        WHERE s.task_id = ?1 AND s.source_client_message_id = a.value
+        UNION ALL
+        SELECT segment_seq FROM anchors a CROSS JOIN runtime_work_handoff_segments s
+        WHERE s.task_id = ?1 AND s.first_turn_id = a.value
+        UNION ALL
+        SELECT segment_seq FROM anchors a CROSS JOIN runtime_work_handoff_segments s
+        WHERE s.task_id = ?1 AND (CASE WHEN json_valid(CAST(handoff_meta AS TEXT)) THEN json_extract(CAST(handoff_meta AS TEXT), '$.retryClientMessageId') END) = a.value
+    ), wanted(seq) AS (SELECT seq FROM hits UNION SELECT seq - 1 FROM hits)
+    SELECT {columns} FROM wanted CROSS JOIN runtime_work_handoff_segments s
+    WHERE s.task_id = ?1 AND s.segment_seq = wanted.seq ORDER BY s.segment_seq";
+
 const SELECT_SEGMENTS_FOR_TASK_SQL: &str = "SELECT task_id, segment_seq, segment_id, runtime, provider_instance_id, provider_revision, model_label, native_session_id, baseline_commit_oid, start_ordinal, end_ordinal, source_client_message_id, request_fingerprint, first_turn_id, launch_token, execution_state, handoff_reason, handoff_meta, started_at, ended_at FROM runtime_work_handoff_segments WHERE task_id = ?1 ORDER BY segment_seq ASC";
 
 fn query_active_segment(
@@ -311,6 +477,24 @@ impl TaskDatabase {
         rows.collect::<Result<_, _>>().map_err(io::Error::other)
     }
 
+    pub(in crate::runtime_work::store) fn handoff_page_rows(
+        &self,
+        task_id: &str,
+        anchors: &str,
+    ) -> io::Result<Vec<RawHandoffSegmentRow>> {
+        static SQL: std::sync::LazyLock<String> =
+            std::sync::LazyLock::new(|| PAGE_SEGMENTS.replace("{columns}", SELECT_COLUMNS));
+        let mut stmt = self
+            .connection
+            .prepare_cached(&SQL)
+            .map_err(io::Error::other)?;
+        let rows = stmt
+            .query_map(params![task_id, anchors], read_raw_segment_row)
+            .map_err(io::Error::other)?;
+        rows.collect::<rusqlite::Result<_>>()
+            .map_err(io::Error::other)
+    }
+
     pub(in crate::runtime_work::store) fn handoff_segment_raw_rows_for_task(
         &self,
         task_id: &str,
@@ -366,6 +550,21 @@ impl TaskDatabase {
         Ok(raw.map(RawHandoffSegmentRow::into_record_tolerant))
     }
 
+    pub(in crate::runtime_work::store) fn active_handoff_attempt(
+        &self,
+        task_id: &str,
+    ) -> io::Result<Option<(String, Option<String>)>> {
+        self.connection
+            .prepare_cached(
+                "SELECT segment_id, first_turn_id FROM runtime_work_handoff_segments
+                 WHERE task_id = ?1 ORDER BY segment_seq DESC LIMIT 1",
+            )
+            .map_err(io::Error::other)?
+            .query_row([task_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()
+            .map_err(io::Error::other)
+    }
+
     pub(in crate::runtime_work::store) fn active_handoff_segment_raw(
         &self,
         task_id: &str,
@@ -413,14 +612,15 @@ impl TaskDatabase {
         &mut self,
         request: &HandoffCommitRequest,
     ) -> io::Result<HandoffCommitOutcome> {
-        let prepared = prepare_materialized_messages(&request.materialize_messages)?;
-        self.commit_handoff_segment_prepared(request, &prepared, None)
+        let mut prepared = prepare_materialized_messages(request.materialize_messages.clone())?;
+        self.commit_handoff_segment_prepared(request, &mut prepared, &mut BTreeSet::new(), None)
     }
 
     pub(in crate::runtime_work::store) fn commit_handoff_segment_prepared(
         &mut self,
         request: &HandoffCommitRequest,
-        prepared_messages: &[PreparedMaterializedMessage],
+        prepared_messages: &mut PreparedHistory,
+        retired_prompts: &mut BTreeSet<usize>,
         mut sync_ctx: Option<(&mut u64, &str)>,
     ) -> io::Result<HandoffCommitOutcome> {
         let tx = self
@@ -467,6 +667,41 @@ impl TaskDatabase {
                 actual_segment_id: current.map(|seg| seg.segment_id),
             });
         }
+
+        // The global generation may legitimately advance during export. Only
+        // publish if the original task snapshot still owns this segment.
+        let transition = if let Some(patch) = request.task_metadata_patch.as_ref() {
+            let (persisted, _) = read_task_metadata(&tx, &request.task_id)?.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "Runtime task row missing during atomic handoff commit",
+                )
+            })?;
+            // Re-verify mutable archive/interaction preconditions inside the IMMEDIATE tx
+            // so concurrent archive/approval writes cannot race past Phase 1 checks.
+            if persisted.archived {
+                return Ok(HandoffCommitOutcome::TaskRestricted(
+                    "Cannot switch execution tools on an archived task".to_owned(),
+                ));
+            }
+            if persisted
+                .interaction_status
+                .as_deref()
+                .is_some_and(|status| !status.trim().is_empty())
+            {
+                return Ok(HandoffCommitOutcome::PendingInteraction);
+            }
+            if persisted.snapshot_revision != patch.source_revision
+                || persisted.runtime != request.initial_segment.runtime
+            {
+                return Ok(HandoffCommitOutcome::SegmentConflict {
+                    actual_segment_id: persisted.active_segment_id,
+                });
+            }
+            Some((patch, persisted))
+        } else {
+            None
+        };
 
         let next_generation = if let Some((expected_generation, _)) = sync_ctx.as_ref() {
             let next_gen = expected_generation
@@ -589,9 +824,23 @@ impl TaskDatabase {
         let meta_bytes = request
             .handoff_meta
             .as_ref()
-            .map(serde_json::to_vec)
+            .map(|meta| {
+                if let Some(patch) = request
+                    .task_metadata_patch
+                    .as_ref()
+                    .filter(|p| p.runtime == "claude_code")
+                {
+                    let mut saved = meta.clone();
+                    saved[PRIVATE_LAUNCH] = serde_json::json!({
+                        "executable":patch.claude_executable,
+                        "mode":patch.claude_mode,
+                    });
+                    serde_json::to_vec(&saved)
+                } else {
+                    serde_json::to_vec(meta)
+                }
+            })
             .transpose()?;
-
         tx.execute(
             "INSERT INTO runtime_work_handoff_segments (
                 task_id, segment_seq, segment_id, runtime, provider_instance_id,
@@ -623,12 +872,12 @@ impl TaskDatabase {
         )
         .map_err(io::Error::other)?;
 
-        if let Some(account_scope) = request.sync_account_scope.as_deref() {
+        if let Some(account_scope) = Self::enrollment_on(&tx, &request.task_id)? {
             portable_sync_feed::register_handoff_lineage_segment(
                 &tx,
                 &request.task_id,
                 &request.new_segment_id,
-                account_scope,
+                &account_scope,
                 &request.new_runtime,
                 request.new_provider_instance_id.as_deref(),
                 &request.first_turn_id,
@@ -638,39 +887,15 @@ impl TaskDatabase {
         let committed = query_active_segment(&tx, &request.task_id)?
             .ok_or_else(|| io::Error::other("Committed handoff segment missing"))?;
         let handoff_count = u64::try_from(next_seq).unwrap_or(0);
-        if let Some(patch) = request.task_metadata_patch.as_ref() {
-            let existing_bytes: Option<Vec<u8>> = tx
-                .query_row(
-                    "SELECT metadata FROM runtime_work_tasks WHERE task_id = ?1",
-                    [&request.task_id],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(io::Error::other)?;
-            let Some(existing_bytes) = existing_bytes else {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "Runtime task row missing during atomic handoff commit",
-                ));
-            };
-            let mut persisted: super::PersistedRuntimeTask =
-                serde_json::from_slice(&existing_bytes)?;
-            // Re-verify mutable archive/interaction preconditions inside the IMMEDIATE tx
-            // so concurrent archive/approval writes cannot race past Phase 1 checks.
-            if persisted.archived {
-                return Ok(HandoffCommitOutcome::TaskRestricted(
-                    "Cannot switch execution tools on an archived task".to_owned(),
-                ));
-            }
-            if persisted
-                .interaction_status
-                .as_deref()
-                .is_some_and(|status| !status.trim().is_empty())
-            {
-                return Ok(HandoffCommitOutcome::PendingInteraction);
+        if let Some((patch, mut persisted)) = transition {
+            for &ordinal in retired_prompts.iter() {
+                retire_revision_prompt(&tx, &request.task_id, ordinal)?;
             }
             persisted.runtime = patch.runtime.clone();
             persisted.thread_id = None;
+            if let Some(supervisor) = persisted.supervisor.as_mut() {
+                supervisor.start_handoff_segment();
+            }
             persisted.active_segment_id = Some(committed.segment_id.clone());
             persisted.active_segment_seq = Some(committed.segment_seq);
             persisted.handoff_count = handoff_count;
@@ -699,6 +924,17 @@ impl TaskDatabase {
                     "Runtime task row missing during atomic handoff commit",
                 ));
             }
+        }
+        // A handoff clears only active messages. Peers retain the presentation
+        // index and apply just the changed ordinals, even across multiple hops.
+        let mut next_generation = next_generation;
+        if let Some(first) = next_generation.filter(|_| request.task_metadata_patch.is_some()) {
+            next_generation = Some(record_handoff_delta(
+                &tx,
+                &request.task_id,
+                first,
+                retired_prompts,
+            )?);
         }
         tx.commit().map_err(io::Error::other)?;
         if let (Some((expected_generation, _)), Some(next_gen)) =
@@ -742,14 +978,14 @@ impl TaskDatabase {
     pub(in crate::runtime_work::store) fn prepare_handoff_segment_for_retry(
         &mut self,
         task_id: &str,
-        segment_id: &str,
+        expected_attempt: (&str, &str),
         new_launch_token: &str,
         new_first_turn_id: &str,
         new_source_client_message_id: Option<&str>,
     ) -> io::Result<bool> {
-        let (updated, _) = self.prepare_handoff_segment_for_retry_with_gen(
+        let (updated, _, _) = self.prepare_handoff_segment_for_retry_with_gen(
             task_id,
-            segment_id,
+            expected_attempt,
             new_launch_token,
             new_first_turn_id,
             new_source_client_message_id,
@@ -761,12 +997,12 @@ impl TaskDatabase {
     pub(in crate::runtime_work::store) fn prepare_handoff_segment_for_retry_with_gen(
         &mut self,
         task_id: &str,
-        segment_id: &str,
+        (segment_id, expected_first_turn_id): (&str, &str),
         new_launch_token: &str,
         new_first_turn_id: &str,
         new_source_client_message_id: Option<&str>,
         mut expected_generation: Option<&mut u64>,
-    ) -> io::Result<(bool, Option<String>)> {
+    ) -> io::Result<(bool, Option<String>, Vec<usize>)> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -782,7 +1018,7 @@ impl TaskDatabase {
             .optional()
             .map_err(io::Error::other)?;
         let Some(bytes) = task_meta_bytes else {
-            return Ok((false, None));
+            return Ok((false, None, Vec::new()));
         };
         let persisted = serde_json::from_slice::<super::PersistedRuntimeTask>(&bytes)
             .map_err(io::Error::other)?;
@@ -792,39 +1028,49 @@ impl TaskDatabase {
                 .as_deref()
                 .is_some_and(|s| !s.trim().is_empty())
         {
-            return Ok((false, None));
+            return Ok((false, None, Vec::new()));
         }
         let existing_row: Option<(Option<Vec<u8>>, Option<String>)> = tx
             .query_row(
                 "SELECT handoff_meta, first_turn_id FROM runtime_work_handoff_segments
-                 WHERE task_id = ?1 AND segment_id = ?2",
+                 WHERE task_id = ?1 AND segment_id = ?2 AND ended_at IS NULL
+                   AND segment_seq = (SELECT MAX(segment_seq) FROM runtime_work_handoff_segments WHERE task_id = ?1)",
                 params![task_id, segment_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(io::Error::other)?;
-        let (existing_meta_bytes, prev_first_turn_id) = match existing_row {
-            Some((meta, turn)) => (meta, turn),
-            None => (None, None),
+        let Some((existing_meta_bytes, prev_first_turn_id)) = existing_row else {
+            return Ok((false, None, Vec::new()));
         };
+        // The IMMEDIATE transaction also fences a second window whose retry
+        // arrived after the first window already retried and failed again.
+        if prev_first_turn_id.as_deref() != Some(expected_first_turn_id) {
+            return Ok((false, None, Vec::new()));
+        }
+        // History can display a damaged row. Retrying it must never discard stored policy.
+        let bytes = existing_meta_bytes.as_deref().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "Missing handoff metadata")
+        })?;
+        let mut meta: serde_json::Map<String, Value> = serde_json::from_slice(bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let previous_retry_id = meta
+            .get("retryClientMessageId")
+            .map(|id| {
+                id.as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .ok_or_else(|| io::Error::other("Invalid previous retry message"))
+            })
+            .transpose()?;
         let next_meta_bytes = if let Some(retry_msg_id) = new_source_client_message_id {
-            let mut meta = existing_meta_bytes
-                .as_deref()
-                .and_then(|b| serde_json::from_slice::<Value>(b).ok())
-                .filter(Value::is_object)
-                .unwrap_or_else(|| serde_json::json!({}));
-            if let Some(obj) = meta.as_object_mut() {
-                let attempt = obj
-                    .get("retryAttempt")
-                    .map_or(Some(0), Value::as_u64)
-                    .and_then(|n| n.checked_add(1))
-                    .ok_or_else(|| io::Error::other("Invalid handoff attempt"))?;
-                obj.insert("retryAttempt".to_owned(), Value::from(attempt));
-                obj.insert(
-                    "retryClientMessageId".to_owned(),
-                    Value::String(retry_msg_id.to_owned()),
-                );
-            }
+            let attempt = meta
+                .get("retryAttempt")
+                .map_or(Some(0), Value::as_u64)
+                .and_then(|n| n.checked_add(1))
+                .ok_or_else(|| io::Error::other("Invalid handoff attempt"))?;
+            meta.insert("retryAttempt".to_owned(), Value::from(attempt));
+            meta.insert("retryClientMessageId".to_owned(), Value::from(retry_msg_id));
             Some(serde_json::to_vec(&meta)?)
         } else {
             existing_meta_bytes
@@ -850,6 +1096,7 @@ impl TaskDatabase {
                 ],
             )
             .map_err(io::Error::other)?;
+        let mut retired_presentations = Vec::new();
         let mut retired_turn_id: Option<String> = None;
         let mut next_generation: Option<u64> = None;
         if updated == 1 {
@@ -871,8 +1118,31 @@ impl TaskDatabase {
                         |row| row.get(0),
                     )
                     .map_err(io::Error::other)?;
+                // Codex can persist a presentation without a cached message row.
+                // Its native turn ID differs from the launch ID, so retire by the
+                // attempt's client ID even when no shell transcript is visible.
+                retired_presentations = tx.prepare_cached(
+                        "UPDATE runtime_work_presentations
+                         SET payload = CAST(json_set(CAST(payload AS TEXT), '$.ensureVisible', json('false')) AS BLOB)
+                         WHERE task_id = ?1 AND client_id IN (
+                             SELECT json_extract(CAST(m.payload AS TEXT), '$.clientUserMessageId')
+                             FROM runtime_work_messages m
+                             JOIN runtime_work_visible_messages v
+                               ON v.task_id=m.task_id AND v.ordinal=m.ordinal
+                             WHERE m.task_id=?1 AND m.turn_id=?2
+                               AND json_extract(CAST(m.payload AS TEXT),'$.role')='user'
+                             UNION ALL
+                             SELECT COALESCE(?3, source_client_message_id)
+                             FROM runtime_work_handoff_segments
+                             WHERE task_id=?1 AND segment_id=?4
+                         ) RETURNING ordinal"
+                    ).map_err(io::Error::other)?
+                        .query_map(params![task_id,old_turn,previous_retry_id,segment_id],|row|row.get::<_,usize>(0)).map_err(io::Error::other)?
+                        .collect::<Result<Vec<_>,_>>().map_err(io::Error::other)?;
                 if has_visible_turn {
                     super::visible_transcript::retire_turn(&tx, task_id, old_turn)?;
+                }
+                if has_visible_turn || !retired_presentations.is_empty() {
                     if let Some(expected_gen) = expected_generation.as_deref() {
                         let next_gen = expected_gen.checked_add(1).ok_or_else(|| {
                             io::Error::other("Runtime work storage generation exhausted")
@@ -891,6 +1161,21 @@ impl TaskDatabase {
                             ));
                         }
                         super::record_change(&tx, next_gen, &[task_id], false)?;
+                        // A failed first turn normally owns the entire active suffix.
+                        // Only emit a reset if no other visible message would be lost.
+                        let active_empty = !has_visible_turn
+                            || task_message_count_in_tx(&tx, task_id)?
+                                == frozen_end_and_count_in_tx(&tx, task_id)?
+                                    .map_or(0, |(_, count)| count as i64);
+                        if active_empty && retired_presentations.len() <= 1 {
+                            super::record_turn_change(
+                                &tx,
+                                next_gen,
+                                None,
+                                retired_presentations.first().copied(),
+                                has_visible_turn,
+                            )?;
+                        }
                         next_generation = Some(next_gen);
                     }
                 }
@@ -912,13 +1197,50 @@ impl TaskDatabase {
         {
             **expected_gen = next_gen;
         }
-        Ok((updated == 1, retired_turn_id))
+        Ok((updated == 1, retired_turn_id, retired_presentations))
     }
 }
 
 #[path = "handoff_segments_lifecycle.rs"]
 mod lifecycle;
+pub(super) use lifecycle::commit_claude_session;
 
 #[cfg(test)]
 #[path = "handoff_segments_tests.rs"]
 mod tests;
+
+// A turn delta has one presentation slot. Reserve contiguous generations for
+// additional slots in the same transaction, with no per-prompt round trips.
+fn record_handoff_delta(
+    tx: &Connection,
+    task: &str,
+    first: u64,
+    ordinals: &BTreeSet<usize>,
+) -> io::Result<u64> {
+    if ordinals.len() <= 1 {
+        record_turn_change(tx, first, None, ordinals.first().copied(), true)?;
+        return Ok(first);
+    }
+    let last = first
+        .checked_add((ordinals.len() - 1) as u64)
+        .ok_or_else(|| io::Error::other("Runtime work storage generation exhausted"))?;
+    let delta = serde_json::to_string(ordinals)?;
+    tx.execute(
+        "UPDATE runtime_work_import SET generation=?1 WHERE version=?2",
+        params![last, INDEX_VERSION],
+    )
+    .map_err(io::Error::other)?;
+    tx.execute(
+        "INSERT INTO runtime_work_changes(generation,task_ids,metadata_changed)
+        SELECT ?1+key,?2,0 FROM json_each(?3) WHERE key>0",
+        params![first, serde_json::to_vec(&[task])?, delta],
+    )
+    .map_err(io::Error::other)?;
+    tx.execute(
+        "INSERT INTO runtime_work_turn_changes(generation,presentation_ordinal,clear_messages)
+        SELECT ?1+key,value,key=0 FROM json_each(?2)",
+        params![first, delta],
+    )
+    .map_err(io::Error::other)?;
+    Ok(last)
+}

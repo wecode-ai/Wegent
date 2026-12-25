@@ -1,3 +1,4 @@
+import type { RuntimeHandoffIndex } from './runtimeHandoffIndex'
 import {
   mergeTranscriptRanges,
   type LoadedTranscriptRange,
@@ -16,7 +17,6 @@ import {
 import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
 import type {
   DeviceInfo,
-  HandoffSegmentRecord,
   RuntimeGoal,
   RuntimePlanEventPayload,
   RuntimeTaskAddress,
@@ -51,7 +51,7 @@ export interface RuntimeConversationMetadata {
   goal: RuntimeGoal | null
   taskPlan: RuntimePlanEventPayload | null
   subagentStatuses: RuntimeSubagentStatus[]
-  handoffSegments: readonly HandoffSegmentRecord[]
+  handoffSegments: RuntimeHandoffIndex
 }
 
 export const turnsByConversation = new Map<string, RuntimeConversationTurn[]>()
@@ -278,16 +278,28 @@ function migrateRuntimeConversation(previousKey: string, nextKey: string): void 
         ? new Map([...previous.turns, ...current.turns])
         : current.turns,
   }))
-  // Filter each side before matching user IDs across aliases. A retired
-  // native turn must not claim a pending message from the other cache.
-  removeSupersededAliasTurns(previousKey, nextKey)
-  removeSupersededAliasTurns(nextKey, previousKey)
-  moveEntry(
-    supersededTurnIdsByConversation,
-    previousKey,
-    nextKey,
-    (previous, current) => new Set([...previous, ...current])
+  // Resolve retry attempts across both aliases before matching their user messages.
+  const retired = new Set<string>()
+  moveEntry(metadataByConversation, previousKey, nextKey, (previous, current) =>
+    mergeMetadata(
+      previous,
+      current,
+      (goalSnapshotVersionsByConversation.get(previousKey) ?? 0) >
+        (goalSnapshotVersionsByConversation.get(nextKey) ?? 0),
+      retired
+    )
   )
+  const handoffs = metadataByConversation.get(nextKey)?.handoffSegments
+  handoffs?.collectRetiredNativeTurns(turnsByConversation.get(previousKey), retired)
+  handoffs?.collectRetiredNativeTurns(turnsByConversation.get(nextKey), retired)
+  moveEntry(supersededTurnIdsByConversation, previousKey, nextKey, mergeSets)
+  const existing = supersededTurnIdsByConversation.get(nextKey)
+  const superseded = existing && retired.size ? mergeSets(existing, retired) : (existing ?? retired)
+  if (retired.size) supersededTurnIdsByConversation.set(nextKey, superseded)
+  if (superseded.size) {
+    removeSupersededAliasTurns(previousKey, superseded)
+    removeSupersededAliasTurns(nextKey, superseded)
+  }
   moveEntry(turnsByConversation, previousKey, nextKey, (previous, current) =>
     isMoreRecent(previous, current)
       ? mergeRuntimeConversationTurns(current, previous)
@@ -299,14 +311,6 @@ function migrateRuntimeConversation(previousKey: string, nextKey: string): void 
   messageStructureRevisionByConversation.set(
     nextKey,
     (messageStructureRevisionByConversation.get(nextKey) ?? 0) + 1
-  )
-  moveEntry(metadataByConversation, previousKey, nextKey, (previous, current) =>
-    mergeMetadata(
-      previous,
-      current,
-      (goalSnapshotVersionsByConversation.get(previousKey) ?? 0) >
-        (goalSnapshotVersionsByConversation.get(nextKey) ?? 0)
-    )
   )
   for (const subscription of listenersByConversation.get(previousKey) ?? []) {
     subscription.key = nextKey
@@ -340,10 +344,10 @@ function migrateRuntimeConversation(previousKey: string, nextKey: string): void 
   migrateConversationViewport(previousKey, nextKey)
 }
 
-function removeSupersededAliasTurns(key: string, otherKey: string): void {
+function removeSupersededAliasTurns(key: string, superseded: ReadonlySet<string>): void {
   const turns = turnsByConversation.get(key)
   if (!turns) return
-  const visible = excludeSupersededTurns(turns, supersededTurnIdsByConversation.get(otherKey))
+  const visible = excludeSupersededTurns(turns, superseded)
   if (visible.length === turns.length) return
   revisionByValue.set(visible, valueRevision(turns))
   turnsByConversation.set(key, visible)
@@ -381,7 +385,8 @@ function mergeSets<T>(previous: Set<T>, current: Set<T>): Set<T> {
 function mergeMetadata(
   previous: RuntimeConversationMetadata,
   current: RuntimeConversationMetadata,
-  previousGoalIsNewer: boolean
+  previousGoalIsNewer: boolean,
+  retired: Set<string>
 ): RuntimeConversationMetadata {
   const statuses = new Map(current.subagentStatuses.map(status => [status.id, status]))
   for (const status of previous.subagentStatuses) {
@@ -405,8 +410,8 @@ function mergeMetadata(
       .slice(0, MAX_RUNTIME_SUBAGENT_STATUSES),
     handoffSegments:
       current.handoffSegments.length >= previous.handoffSegments.length
-        ? current.handoffSegments
-        : previous.handoffSegments,
+        ? current.handoffSegments.mergeAlias(previous.handoffSegments, retired)
+        : previous.handoffSegments.mergeAlias(current.handoffSegments, retired),
   }
 }
 

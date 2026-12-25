@@ -732,16 +732,21 @@ impl RuntimeWorkRpcHandler {
         let Some(thread_updated_at) = timestamp_ms_field(thread, "updatedAt") else {
             return;
         };
-        self.store
-            .update_task_without_snapshot(local_task_id, |link| {
-                if !link.running
-                    && link.completed_at.is_none()
-                    && link.updated_at > thread_updated_at
-                {
+        let needs_repair = |link: &RuntimeTaskLink| {
+            !link.running && link.completed_at.is_none() && link.updated_at > thread_updated_at
+        };
+        if self.store.read_task(local_task_id, needs_repair) != Some(true) {
+            return;
+        }
+        if let Err(error) =
+            self.store
+                .update_task_metadata_when(local_task_id, needs_repair, |link| {
                     link.updated_at = thread_updated_at;
                     link.completed_at = Some(thread_updated_at);
-                }
-            });
+                })
+        {
+            eprintln!("[runtime-work] legacy activity time repair failed: {error}");
+        }
     }
 
     #[cfg(test)]

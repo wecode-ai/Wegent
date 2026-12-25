@@ -366,6 +366,26 @@ pub(super) fn bind_handoff_lineage_session(
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(io::Error::other)?;
+    let result = bind_handoff_in_tx(
+        &tx,
+        task_id,
+        segment_id,
+        account_scope,
+        first_turn_id,
+        native_session_id,
+    )?;
+    tx.commit().map_err(io::Error::other)?;
+    Ok(result)
+}
+
+pub(super) fn bind_handoff_in_tx(
+    tx: &Transaction<'_>,
+    task_id: &str,
+    segment_id: &str,
+    account_scope: &str,
+    first_turn_id: &str,
+    native_session_id: &str,
+) -> io::Result<LineageBindOutcome> {
     let already_bound: bool = tx
         .query_row(
             "SELECT EXISTS(
@@ -390,7 +410,6 @@ pub(super) fn bind_handoff_lineage_session(
         )
         .map_err(io::Error::other)?;
     if already_bound {
-        tx.commit().map_err(io::Error::other)?;
         return Ok(LineageBindOutcome::AlreadyBoundIdempotent);
     }
     let update_result = tx.execute(
@@ -416,10 +435,7 @@ pub(super) fn bind_handoff_lineage_session(
         ],
     );
     match update_result {
-        Ok(1) => {
-            tx.commit().map_err(io::Error::other)?;
-            Ok(LineageBindOutcome::Bound)
-        }
+        Ok(1) => Ok(LineageBindOutcome::Bound),
         Ok(_)
         | Err(rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error {
@@ -428,8 +444,7 @@ pub(super) fn bind_handoff_lineage_session(
             },
             _,
         )) => {
-            retire_lineage(&tx, task_id)?;
-            tx.commit().map_err(io::Error::other)?;
+            retire_lineage(tx, task_id)?;
             Ok(LineageBindOutcome::RejectedTainted)
         }
         Err(error) => Err(io::Error::other(error)),

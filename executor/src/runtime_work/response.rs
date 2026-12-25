@@ -38,6 +38,8 @@ pub(crate) struct RuntimeSupervisorSuggestion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted_client_message_id: Option<String>,
@@ -78,6 +80,15 @@ pub(crate) struct RuntimeSupervisorState {
     pub suggestions: Vec<RuntimeSupervisorSuggestion>,
     #[serde(default = "legacy_supervisor_completion_review")]
     pub completion_review: Option<RuntimeSupervisorCompletionReview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_failures: Option<CompletionFailures>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CompletionFailures {
+    pub id: String,
+    pub count: u8,
 }
 
 fn default_supervisor_review_mode() -> String {
@@ -113,6 +124,7 @@ impl Default for RuntimeSupervisorState {
             last_error: None,
             suggestions: Vec::new(),
             completion_review: None,
+            completion_failures: None,
         }
     }
 }
@@ -136,6 +148,29 @@ fn legacy_supervisor_completion_review() -> Option<RuntimeSupervisorCompletionRe
 }
 
 impl RuntimeSupervisorState {
+    pub(super) fn start_handoff_segment(&mut self) {
+        self.completion_review = None;
+        self.completion_failures = None;
+        self.last_content_hash = None;
+        if self.trigger_mode
+            == crate::runtime_work::supervisor_review::TRIGGER_MODE_ON_TURN_COMPLETE
+        {
+            self.last_evaluated_at = None;
+        }
+    }
+
+    pub fn failure_count(&self, id: &str) -> u8 {
+        self.completion_failures
+            .as_ref()
+            .filter(|f| f.id == id)
+            .map_or(0, |f| f.count)
+    }
+
+    pub fn retries_exhausted(&self, id: &str) -> bool {
+        self.trigger_mode == crate::runtime_work::supervisor_review::TRIGGER_MODE_ON_TURN_COMPLETE
+            && self.failure_count(id) >= 3
+    }
+
     pub fn reviewed_completion(&self, completion_id: &str) -> Option<bool> {
         match &self.completion_review {
             Some(RuntimeSupervisorCompletionReview::Reviewed {
@@ -260,7 +295,6 @@ impl RuntimeTaskLink {
     }
 
     fn completion_id_for(&self, supervisor: &RuntimeSupervisorState) -> Option<String> {
-        let completed_at = self.completed_at?;
         if supervisor.mode != "auto"
             || supervisor.status == "disabled"
             || supervisor.trigger_mode
@@ -270,6 +304,11 @@ impl RuntimeTaskLink {
         {
             return None;
         }
+        self.finished_turn_id()
+    }
+
+    pub(super) fn finished_turn_id(&self) -> Option<String> {
+        let completed_at = self.completed_at?;
         Some(
             self.runtime_handle["lastTurnId"]
                 .as_str()
@@ -284,9 +323,10 @@ impl RuntimeTaskLink {
 
     pub(super) fn supervisor_completion_pending_for(&self, lifecycle: &Self) -> bool {
         self.supervisor.as_ref().is_some_and(|supervisor| {
-            lifecycle
-                .completion_id_for(supervisor)
-                .is_some_and(|id| supervisor.reviewed_completion(&id) != Some(true))
+            lifecycle.completion_id_for(supervisor).is_some_and(|id| {
+                supervisor.reviewed_completion(&id) != Some(true)
+                    && !supervisor.retries_exhausted(&id)
+            })
         })
     }
 
@@ -637,8 +677,13 @@ impl RuntimeTaskLink {
             .is_some_and(|binding| binding.task_id.is_some())
     }
 
+    pub(super) fn indexed_overview(&self, index: &super::store::PresentationIndex) -> Self {
+        let handle = project_runtime_handle_list(&self.runtime_handle, false, Some(index), false);
+        self.with_runtime_handle(Value::Object(handle))
+    }
+
     pub fn list_summary(&self) -> Self {
-        self.project_list_summary(false)
+        self.project_list_summary(false, None)
     }
 
     pub(super) fn context_search_summary(&self) -> Self {
@@ -659,8 +704,12 @@ impl RuntimeTaskLink {
         self.with_runtime_handle(Value::Object(handle))
     }
 
-    pub(super) fn task_list_summary(&self) -> Self {
-        self.project_list_summary(true)
+    pub(super) fn task_list_summary(&self, index: &super::store::PresentationIndex) -> Self {
+        self.project_list_summary(true, Some(index))
+    }
+
+    pub(super) fn indexed_summary(&self, index: &super::store::PresentationIndex) -> Self {
+        self.project_list_summary(false, Some(index))
     }
 
     pub(super) fn control_continuation_snapshot(&self) -> Self {
@@ -688,6 +737,10 @@ impl RuntimeTaskLink {
             }
         }
         self.clone()
+    }
+
+    pub(super) fn navigation_snapshot(&self) -> Self {
+        self.execution_snapshot_without(&["turnIdsBySubtask", "turn_ids_by_subtask"])
     }
 
     pub(crate) fn shell_execution_snapshot(&self) -> Self {
@@ -718,7 +771,11 @@ impl RuntimeTaskLink {
         )
     }
 
-    fn project_list_summary(&self, share_connection_events: bool) -> Self {
+    fn project_list_summary(
+        &self,
+        share_connection_events: bool,
+        index: Option<&super::store::PresentationIndex>,
+    ) -> Self {
         let events = if share_connection_events {
             self.runtime_handle
                 .get(CONNECTION_EVENT_SUBSCRIPTIONS)
@@ -730,6 +787,8 @@ impl RuntimeTaskLink {
         let runtime_handle = Value::Object(project_runtime_handle_list(
             &self.runtime_handle,
             events.is_some(),
+            index,
+            true,
         ));
         self.with_projected_handle(runtime_handle, events.unwrap_or_default())
     }
@@ -776,6 +835,7 @@ impl RuntimeTaskLink {
                 last_content_hash: sup.last_content_hash.clone(),
                 last_error: sup.last_error.clone(),
                 completion_review: sup.completion_review.clone(),
+                completion_failures: sup.completion_failures.clone(),
                 suggestions: sup
                     .suggestions
                     .iter()
@@ -789,6 +849,7 @@ impl RuntimeTaskLink {
                         source_turn_id: s.source_turn_id.clone(),
                         segment_id: s.segment_id.clone(),
                         target_turn_id: s.target_turn_id.clone(),
+                        target_request_id: None,
                         config_revision: s.config_revision,
                         accepted_receipt: None,
                         accepted_client_message_id: None,
@@ -1235,7 +1296,7 @@ fn local_task_json_with_location(
         .get("queuePosition")
         .and_then(Value::as_u64);
     let permissions = super::stand_in_task_permissions::task_permissions(&link);
-    let fields = runtime_handle_list_summary_fields(&link.runtime_handle, true);
+    let fields = runtime_handle_list_summary_fields(&link.runtime_handle, true, None);
     let mut runtime_handle = match std::mem::take(&mut link.runtime_handle) {
         Value::Object(handle) => handle,
         _ => Map::new(),
@@ -1500,6 +1561,30 @@ fn apply_runtime_handle_identity(
     permissions: Option<crate::protocol::StandInTaskPermissions>,
 ) {
     use super::stand_in_task_permissions::TASK_PERMISSIONS;
+    // Expose the effective session permission without mutating the launch
+    // profile used by a failed first-turn retry.
+    if link.runtime == "claude_code"
+        && runtime_handle
+            .get("claudePermissionMode")
+            .and_then(Value::as_str)
+            == Some("plan")
+    {
+        runtime_handle.insert(
+            "runtimePermissionProfile".into(),
+            Value::from(crate::agents::CODEX_READ_ONLY_PERMISSION_PROFILE),
+        );
+    } else if link.runtime == "codex" {
+        if let Some(profile) = super::util::execution_request_field(runtime_handle)
+            .and_then(|req| {
+                req.get("runtime_permission_profile")
+                    .or_else(|| req.get("runtimePermissionProfile"))
+            })
+            .and_then(Value::as_str)
+            .and_then(super::store::HandoffTaskMetadataPatch::canonical_permission)
+        {
+            runtime_handle.insert("runtimePermissionProfile".into(), Value::from(profile));
+        }
+    }
     super::issue_wakeups::export(runtime_handle);
     runtime_handle.remove(TASK_PERMISSIONS);
     if let Some(permissions) = permissions {
@@ -1519,26 +1604,32 @@ fn apply_runtime_handle_identity(
 }
 
 pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<String, Value> {
-    project_runtime_handle_list(runtime_handle, false)
+    project_runtime_handle_list(runtime_handle, false, None, true)
 }
 
 fn project_runtime_handle_list(
     runtime_handle: &Value,
     share_connection_events: bool,
+    index: Option<&super::store::PresentationIndex>,
+    include_turn_mappings: bool,
 ) -> Map<String, Value> {
     let mut summary: Map<String, Value> = runtime_handle
         .as_object()
         .map(|object| {
             object
                 .iter()
-                .filter(|(key, _)| !runtime_handle_list_payload_key(key))
+                .filter(|(key, _)| {
+                    !runtime_handle_list_payload_key(key)
+                        && (include_turn_mappings
+                            || !matches!(key.as_str(), "turnIdsBySubtask" | "turn_ids_by_subtask"))
+                })
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect()
         })
         .unwrap_or_default();
     apply_runtime_handle_list_summary_fields(
         &mut summary,
-        runtime_handle_list_summary_fields(runtime_handle, !share_connection_events),
+        runtime_handle_list_summary_fields(runtime_handle, !share_connection_events, index),
     );
     summary
 }
@@ -1551,6 +1642,7 @@ struct RuntimeHandleListSummaryFields {
 fn runtime_handle_list_summary_fields(
     runtime_handle: &Value,
     include_connection_events: bool,
+    index: Option<&super::store::PresentationIndex>,
 ) -> RuntimeHandleListSummaryFields {
     let mut fields = Map::new();
     if let Some(runs) = runtime_handle["standInRuns"].as_array() {
@@ -1585,11 +1677,18 @@ fn runtime_handle_list_summary_fields(
     }
     if let Some(presentations) = presentations {
         if let Some(turn) = runtime_handle["lastTurnId"].as_str() {
-            if let Some(source) = presentations.iter().rev().find_map(|presentation| {
-                (presentation["turnId"] == turn)
-                    .then(|| presentation["source"]["source"].as_str())
-                    .flatten()
-            }) {
+            let source = match index {
+                Some(index) => index
+                    .latest_source(runtime_handle)
+                    .and_then(|pos| presentations.get(pos))
+                    .and_then(|p| p["source"]["source"].as_str()),
+                None => presentations.iter().rev().find_map(|presentation| {
+                    (presentation["turnId"] == turn)
+                        .then(|| presentation["source"]["source"].as_str())
+                        .flatten()
+                }),
+            };
+            if let Some(source) = source {
                 fields.insert(
                     "latestUserMessageSource".into(),
                     json!({"source":source,"turnId":turn}),

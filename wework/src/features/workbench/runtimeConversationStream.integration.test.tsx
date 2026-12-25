@@ -28,6 +28,62 @@ const previous: RuntimeConversationTurn[] = [
 
 afterEach(clearRuntimeConversationCacheForTests)
 
+test.each(['', 'Review'])(
+  'keeps attachments during a live handoff retry with text "%s"',
+  message => {
+    let receive!: (event: LocalExecutorEvent) => void
+    const stream = createRuntimeChatStream({
+      subscribe: async handler => {
+        receive = handler
+        return () => {}
+      },
+      request: vi.fn(),
+    })
+    const unregister = registerRuntimeConversationStream(
+      stream,
+      { onMessageAction: applyRuntimeConversationAction },
+      true
+    )
+    const attachments = [
+      {
+        id: 'file',
+        filename: 'example.txt',
+        file_size: 5,
+        file_extension: '.txt',
+        mime_type: 'text/plain',
+        created_at: 1000,
+        status: 'ready',
+      },
+    ]
+    try {
+      receive({
+        event: 'response.created',
+        payload: {
+          ...address,
+          subtaskId: 'retry',
+          runtime: 'claude_code',
+          clientUserMessageId: 'user',
+          runtimeGeneratedUserMessage: {
+            id: 'user',
+            message,
+            attachments,
+            createdAt: 1000,
+            source: { source: 'handoff_retry' },
+          },
+          data: { response: { status: 'in_progress' } },
+        },
+      })
+      const turns = getRuntimeConversationTurns(address)
+      expect(turns).toHaveLength(1)
+      expect(turns[0].items.filter(item => item.type === 'user_message')).toMatchObject([
+        { message: { content: message, attachments } },
+      ])
+    } finally {
+      unregister()
+    }
+  }
+)
+
 test('a replay after transcript completion preserves the pending stream settlement', () => {
   let receive!: (event: LocalExecutorEvent) => void
   const stream = createRuntimeChatStream({

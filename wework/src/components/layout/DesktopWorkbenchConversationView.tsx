@@ -35,7 +35,6 @@ import {
   HandoffSegmentDivider,
   PendingHandoffBanner,
 } from '@/components/chat/HandoffSegmentDivider'
-import type { HandoffSegmentRecord } from '@/types/api'
 import { runtimeProjectWorkKey } from '@/lib/runtime-project'
 import { TaskIssueShare, type TaskIssueShareHandle } from '@/features/todo/TaskIssueShare'
 import type { LocalHarnessModelOption } from '@/features/local-harness/localHarnessModels'
@@ -54,42 +53,6 @@ import { useRuntimeInteractions } from '@/features/notifications/RuntimeInteract
 import { runtimeConversationTurnGuidanceIds } from '@wegent/chat-core/runtime-conversation-turns'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import type { RequestUserInputPayload } from '@wegent/chat-core/runtime'
-
-interface HandoffDividerAnchorEntry {
-  segment: HandoffSegmentRecord
-  previousSessionId: string | null
-}
-
-// MessageList already supplies both sides of each visible gap. Index the segment
-// boundaries once, without scanning the entire conversation on every new message.
-function handoffDividerIndex(segments: readonly HandoffSegmentRecord[]) {
-  if (segments.length <= 1) return null
-  const byMessage = new Map<string, HandoffDividerAnchorEntry[]>()
-  const byTurn = new Map<string, HandoffDividerAnchorEntry[]>()
-  for (let i = 1; i < segments.length; i += 1) {
-    const segment = segments[i]
-    const entry = { segment, previousSessionId: segments[i - 1].nativeSessionId ?? null }
-    const retryId = (segment.handoffMeta as { retryClientMessageId?: unknown } | null)
-      ?.retryClientMessageId
-    const keys = new Set([
-      segment.sourceClientMessageId,
-      typeof retryId === 'string' ? retryId : null,
-    ])
-    for (const key of keys) {
-      if (key) {
-        const entries = byMessage.get(key) ?? []
-        entries.push(entry)
-        byMessage.set(key, entries)
-      }
-    }
-    if (segment.firstTurnId) {
-      const entries = byTurn.get(segment.firstTurnId) ?? []
-      entries.push(entry)
-      byTurn.set(segment.firstTurnId, entries)
-    }
-  }
-  return { byMessage, byTurn }
-}
 
 const PendingInteractionView = memo(function PendingInteractionView({
   deviceId,
@@ -364,12 +327,14 @@ function DesktopWorkbenchConversationSurface({
       pendingRequestUserInput?.questions?.[0]?.id === '__mcp_approval')
 
   const { messages: paneMessages, transcript } = paneSession
-  const handoffDividerAnchors = useMemo(
-    () => handoffDividerIndex(model.handoffSegments),
-    [model.handoffSegments]
+  const handoffDividerAnchors = model.handoffSegments
+  const turnNavigation = useMemo(
+    () => handoffDividerAnchors.reconcileNavigation(paneSession.turnNavigation),
+    [handoffDividerAnchors, paneSession.turnNavigation]
   )
   const renderHandoffGapAfterMessage = useMemo(() => {
-    if (!handoffDividerAnchors) return undefined
+    if (!handoffDividerAnchors.byMessage.size && !handoffDividerAnchors.byTurn.size)
+      return undefined
     const { byMessage, byTurn } = handoffDividerAnchors
     return (
       message: { turnId?: string | null },
@@ -714,7 +679,7 @@ function DesktopWorkbenchConversationSurface({
                     'supportsLazyTurnNavigation'
                   ) && paneSession.turnNavigation.length === 0
                     ? undefined
-                    : paneSession.turnNavigation
+                    : turnNavigation
                 }
                 onRequestTurnNavigation={
                   supportsRuntimeCapability(
@@ -861,6 +826,7 @@ function DesktopWorkbenchConversationSurface({
                                 {model.recoverableHandoffSegment && !pendingHandoffTarget && (
                                   <HandoffRecoveryBanner
                                     segment={model.recoverableHandoffSegment}
+                                    busy={paneIsBusy}
                                     retrying={model.retryingHandoffSegment}
                                     onRetry={() => {
                                       const scopeKey = paneSession.scopeKey

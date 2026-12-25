@@ -2972,8 +2972,12 @@ export function createRuntimeWorkApiFromIpc(
     ): Promise<RuntimeSupervisorResponse> {
       return requestWithLocalDevice('runtime.tasks.supervisor.resolve', data)
     },
-    listHandoffSegments(address: RuntimeTaskAddress): Promise<RuntimeHandoffSegmentsResponse> {
+    listHandoffSegments(
+      address: RuntimeTaskAddress,
+      options?: { activeOnly?: boolean }
+    ): Promise<RuntimeHandoffSegmentsResponse> {
       return requestWithLocalDevice('runtime.tasks.handoff.segments', {
+        ...(options?.activeOnly ? { activeOnly: true } : {}),
         taskId: address.taskId,
         address,
       })
@@ -3084,6 +3088,7 @@ export function createRuntimeWorkApiFromIpc(
         taskId: data.address.taskId,
         address: data.address,
         segmentId: data.segmentId,
+        expectedFirstTurnId: data.expectedFirstTurnId,
         message: data.message,
         executionRequest,
       })

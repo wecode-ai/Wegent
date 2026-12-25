@@ -819,10 +819,9 @@ impl RuntimeWorkRpcHandler {
         }
         // Only admitted turns replace the current request. Queued follow-ups
         // retain their own context without changing the active native turn.
-        for turn in starting
-            .iter()
-            .filter(|turn| turn.platform_command.is_none())
-        {
+        for turn in starting.iter().filter(|turn| {
+            turn.platform_command.is_none() && !self.is_stale_queued_handoff_turn(turn)
+        }) {
             self.store.update_task(&turn.local_task_id, |link| {
                 if let Some(next) = turn
                     .request
@@ -1097,6 +1096,10 @@ impl RuntimeWorkRpcHandler {
         if restored_platform_batch {
             // Do not serially wait for unrelated sessions woken by a platform bind restore.
             for turn in starting {
+                if self.is_stale_queued_handoff_turn(&turn) {
+                    self.cancel_unlaunched_archived_turn(turn);
+                    continue;
+                }
                 self.start_queued_turn(turn);
             }
         } else {
@@ -3274,6 +3277,12 @@ impl RuntimeWorkRpcHandler {
                     .get("handoffLaunchToken")
                     .and_then(Value::as_str),
             ) {
+                // A peer discarding its copy of a queue entry cannot fail the owner's launch.
+                if launch_token.split_once(':').map(|(owner, _)| owner)
+                    != Some(self.boot_id.as_str())
+                {
+                    return;
+                }
                 let settled = self.finish_handoff_segment_fenced(
                     &turn.local_task_id,
                     seg_id,
@@ -4232,11 +4241,9 @@ impl RuntimeWorkRpcHandler {
             self.record_stand_in_owner_admission(task, owner);
         }
         let mut emitted = false;
-        for turn in delta
-            .starting
-            .iter()
-            .filter(|turn| turn.platform_command.is_none())
-        {
+        for turn in delta.starting.iter().filter(|turn| {
+            turn.platform_command.is_none() && !self.is_stale_queued_handoff_turn(turn)
+        }) {
             let quota_wait_update = delta.remaining_quota_waits.get(&turn.local_task_id);
             self.store.update_task(&turn.local_task_id, |link| {
                 if let Some(next) = turn
@@ -4689,10 +4696,12 @@ impl RuntimeWorkRpcHandler {
                     local_task_id,
                     execution_id,
                     &turn,
-                    aborted_handoff_first_turn,
-                    status,
-                    active_turn.is_none() && interrupted_turn.is_some(),
-                    parent_turn,
+                    execution_control::CodexTaskCompletion {
+                        status,
+                        aborted_handoff_first_turn,
+                        recovered: active_turn.is_none() && interrupted_turn.is_some(),
+                        parent_turn,
+                    },
                 );
                 if !finished {
                     log_executor_event(
@@ -4740,10 +4749,11 @@ impl RuntimeWorkRpcHandler {
                     ExecutionOutcome::Completed { .. }
                     | ExecutionOutcome::Cancelled { .. }
                     | ExecutionOutcome::Failed { .. }
-                        if self.local_task_link(local_task_id).is_some_and(|link| {
-                            crate::runtime_work::lifecycle::native_execution_state(&link)
-                                .is_some_and(|state| state.request_turn_id.is_some())
-                        }) => {}
+                        if !aborted_handoff_first_turn
+                            && self.local_task_link(local_task_id).is_some_and(|link| {
+                                crate::runtime_work::lifecycle::native_execution_state(&link)
+                                    .is_some_and(|state| state.request_turn_id.is_some())
+                            }) => {}
                     ExecutionOutcome::Completed { content } => self.emit_task_response(
                         "response.completed",
                         local_task_id,
@@ -4788,13 +4798,17 @@ impl RuntimeWorkRpcHandler {
                     ),
                     ExecutionOutcome::Failed { message } => {
                         let failure_info = error_info(turn.error_type.as_deref(), Some(&message));
-                        self.persist_failed_assistant_message_with_info(
-                            local_task_id,
-                            &event_request,
-                            &message,
-                            failure_info.clone(),
-                            false,
-                        );
+                        // A detached first turn has no native route left to emit
+                        // its terminal event. Keep the durable failure on the segment.
+                        if !aborted_handoff_first_turn {
+                            self.persist_failed_assistant_message_with_info(
+                                local_task_id,
+                                &event_request,
+                                &message,
+                                failure_info.clone(),
+                                false,
+                            );
+                        }
                         let mut fields =
                             task_fields(&event_request.task_id, &event_request.subtask_id);
                         fields.push(("local_task_id", local_task_id.to_owned()));
@@ -5975,6 +5989,30 @@ mod tests {
             restored.active_goal_turns["task-goal"].local_task_id,
             "task-goal"
         );
+    }
+
+    #[test]
+    fn handoff_restore_excludes_foreign_first_launches_before_admission() {
+        crate::test_env::run_with_executor_home(async {
+            let mut turn = scheduled_turn("foreign");
+            turn.request
+                .extra
+                .insert("handoffFirstTurn".into(), json!(true));
+            turn.request
+                .extra
+                .insert("handoffLaunchToken".into(), json!("other:launch"));
+            let queue = VecDeque::from([turn, scheduled_turn("ordinary")]);
+            write_runtime_turn_queue(&runtime_turn_queue_path(), &queue).unwrap();
+            let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
+                "test-device",
+                "/bin/false",
+                tokio::sync::broadcast::channel(16).0,
+                None,
+                None,
+            );
+            assert!(!handler.is_queued_local_task("foreign"));
+            assert!(handler.is_queued_local_task("ordinary"));
+        })
     }
 
     #[test]

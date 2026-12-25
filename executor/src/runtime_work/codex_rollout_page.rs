@@ -24,7 +24,7 @@ use super::{
 };
 
 const PREFIX: &str = "wework-rollout-items:";
-const ITEM_LIMIT: usize = 100;
+pub(super) const ITEM_LIMIT: usize = 100;
 const PAGE_BYTES: usize = 2 * 1024 * 1024;
 const INDEX_LIMIT: usize = 8;
 
@@ -44,6 +44,7 @@ struct IndexedTurn {
 #[derive(Default)]
 struct Index {
     length: u64,
+    invalid_event: bool,
     items: Vec<ItemOffset>,
     turns: Vec<IndexedTurn>,
     turn_ids: HashMap<String, usize>,
@@ -161,6 +162,7 @@ pub(super) async fn load(
     thread: Value,
     cursor: Option<String>,
     direction: CodexTranscriptDirection,
+    require_complete: bool,
 ) -> Result<Option<CodexTranscriptPage>, CodexTranscriptError> {
     let Some(path) = string_field(&thread, "path") else {
         return Ok(None);
@@ -171,6 +173,7 @@ pub(super) async fn load(
             PathBuf::from(path),
             cursor.as_deref(),
             direction,
+            require_complete,
             cancellation,
         )
     })
@@ -240,6 +243,7 @@ fn read_page(
     path: PathBuf,
     cursor: Option<&str>,
     direction: CodexTranscriptDirection,
+    require_complete: bool,
     cancellation: &Cancellation,
 ) -> Result<Option<CodexTranscriptPage>, AppIpcError> {
     cancellation.check()?;
@@ -283,7 +287,13 @@ fn read_page(
         .as_ref()
         .map(|cursor| &cursor.version)
         .filter(|version| !index.versions.contains(version));
+    let expected_length = observed.length;
     refresh_index(&mut index, &mut reader, observed, validation, cancellation)?;
+    // Live pages can display the last complete prefix. An immutable export
+    // must not discard a partial record, including on a warm index hit.
+    if require_complete && (index.invalid_event || index.length != expected_length) {
+        return Err(failed("Incomplete rollout record"));
+    }
     let version = SourceVersion {
         source,
         length: index.length,
@@ -400,6 +410,102 @@ fn refresh_index(
     Ok(())
 }
 
+// Validate the fields consumed by transcript projection before it can skip malformed text.
+pub(super) fn valid_export_item(item: &Value) -> bool {
+    let payload = super::util::codex_wrapped_item_payload(item).unwrap_or(item);
+    let body = if item_type(payload) == "itemcompleted" {
+        &payload["item"]
+    } else {
+        payload
+    };
+    if body["type"]
+        .as_str()
+        .is_none_or(|name| name.trim().is_empty())
+    {
+        return false;
+    }
+    match item_type(body).as_str() {
+        "" => return false,
+        "usermessage" | "agentmessage" | "agentmessageevent" => {}
+        "message"
+            if string_field(body, "role").is_some_and(|role| {
+                role.eq_ignore_ascii_case("user") || role.eq_ignore_ascii_case("assistant")
+            }) => {}
+        _ => return true,
+    }
+    let valid_source = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
+    for field in ["images", "localImages", "local_images"] {
+        if !body[field].is_null()
+            && !body[field]
+                .as_array()
+                .is_some_and(|a| a.iter().all(valid_source))
+        {
+            return false;
+        }
+    }
+    let text_field = |v: &Value| v.is_null() || v.is_string();
+    if !text_field(&body["text"]) || !text_field(&body["message"]) {
+        return false;
+    }
+    match &body["content"] {
+        Value::Array(parts) => parts.iter().all(|part| {
+            part.is_string()
+                || (part.is_object()
+                    && text_field(&part["text"])
+                    && text_field(&part["content"])
+                    && match item_type(part).as_str() {
+                        "" | "text" | "inputtext" | "outputtext" => {
+                            super::util::transcript_part_text(part).is_some()
+                        }
+                        "image" => valid_source(&part["url"]) || valid_source(&part["fileId"]),
+                        "localimage" => valid_source(&part["path"]),
+                        "inputimage" => valid_source(&part["image_url"]),
+                        _ => true,
+                    })
+        }),
+        Value::String(_) => true,
+        Value::Null => {
+            body["text"].is_string()
+                || body["message"].is_string()
+                || [
+                    "questions",
+                    "images",
+                    "localImages",
+                    "local_images",
+                    "attachments",
+                ]
+                .iter()
+                .any(|key| body[*key].is_array())
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn valid_export_record(record: &Value, legacy: bool) -> bool {
+    match record["type"].as_str() {
+        None => return false,
+        Some("event_msg") => {}
+        Some(_) => return true,
+    }
+    let event = &record["payload"];
+    match event["type"].as_str() {
+        Some("item_completed") => {
+            let item = &event["item"];
+            valid_export_item(item)
+                && if legacy {
+                    string_field(item, "id").is_some()
+                } else {
+                    string_field(event, "turn_id")
+                        .or_else(|| string_field(event, "turnId"))
+                        .is_some()
+                }
+        }
+        Some("thread_rolled_back") => event["num_turns"].is_u64(),
+        Some(_) => true,
+        None => false,
+    }
+}
+
 fn update_index(
     index: &mut Index,
     reader: &mut BufReader<File>,
@@ -447,6 +553,7 @@ fn update_index(
         if let Some(usage) = super::codex_rollout::record_context_usage(&record) {
             index.context_usage = Some(usage);
         }
+        index.invalid_event |= !valid_export_record(&record, false);
         if record["type"] == "event_msg" {
             let payload = &mut record["payload"];
             if let Some(turn_id) =
@@ -572,6 +679,7 @@ mod tests {
             path,
             cursor.as_deref(),
             direction,
+            false,
             &Cancellation::new(),
         )
     }
@@ -849,6 +957,15 @@ mod tests {
                 .len(),
             1
         );
+        assert!(read_page(
+            thread.clone(),
+            path.clone(),
+            None,
+            CodexTranscriptDirection::Descending,
+            true,
+            &Cancellation::new()
+        )
+        .is_err());
         let mut reader = BufReader::new(File::open(&path).unwrap());
         let observed = || RolloutObservation::from_metadata(&std::fs::metadata(&path).unwrap());
         let mut index = Index::default();
@@ -876,6 +993,35 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[test]
+    fn export_rejects_invalid_completed_items_even_after_live_indexing() {
+        let dir = tempfile::tempdir().unwrap();
+        for (index, invalid) in [
+            Value::Null,
+            json!({"id":"reply","type":"agentMessage","text":{}}),
+            json!({"id":"missing","type":"userMessage","content":[{}]}),
+            json!({"id":"missing","type":"message","role":" USER ","content":123}),
+            json!({"id":"picture","type":"userMessage","content":[{"type":"image","url":123}]}),
+            json!({"id":"prompt","type":"userMessage","content":[{"type":"text","text":123}]}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = dir.path().join(format!("history-{index}.jsonl"));
+            let mut file = File::create(&path).unwrap();
+            write_item(&mut file, 1, "Start");
+            writeln!(file,"{}",json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"long-turn","item":invalid}})).unwrap();
+            write_item(&mut file, 2, "End");
+            drop(file);
+            let thread = json!({"id":"thread","path":path});
+            let direction = CodexTranscriptDirection::Descending;
+            assert!(read_fixture_page(thread.clone(), None, direction)
+                .unwrap()
+                .is_some());
+            assert!(read_page(thread, path, None, direction, true, &Cancellation::new()).is_err());
+        }
     }
 
     #[test]

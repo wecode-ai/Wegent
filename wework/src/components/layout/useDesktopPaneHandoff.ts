@@ -2,10 +2,11 @@ import { useCallback, useMemo, useState } from 'react'
 import {
   runtimePermissionMode as resolveRuntimePermissionMode,
   runtimePermissionProfile,
-  RUNTIME_PERMISSION_MODE_OPTION,
-  runtimePermissionModeFromProfile,
 } from '@wegent/chat-core/runtime-permission'
-import { selectedModelExecutionFields } from '@wegent/collaboration/controls/runtimeModelSelection'
+import {
+  selectedModelExecutionFields,
+  restoreSessionPermissions,
+} from '@/features/workbench/runtimeModelSelection'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type {
   HandoffSegmentRecord,
@@ -14,10 +15,7 @@ import type {
   RuntimeTaskSummary,
   UnifiedModel,
 } from '@/types/api'
-import {
-  EMPTY_HANDOFF_SEGMENTS,
-  setRuntimeConversationHandoffSegments,
-} from '@/features/workbench/runtimeConversationCache'
+import { setRuntimeConversationHandoffSegments } from '@/features/workbench/runtimeConversationCache'
 import { useRuntimeConversationHandoffSegments } from '@/features/workbench/useRuntimeConversationSnapshot'
 
 const RESTRICTED_HANDOFF_ORIGIN_TYPES = new Set([
@@ -147,10 +145,6 @@ export function useDesktopPaneHandoff(params: {
     restoredOptions: Record<string, string>
   ) => void
 }) {
-  const [handoffSegmentsState, setHandoffSegmentsState] = useState<{
-    taskKey: string
-    segments: readonly HandoffSegmentRecord[]
-  } | null>(null)
   const [retryingSegmentKey, setRetryingSegmentKey] = useState<string | null>(null)
 
   const {
@@ -169,18 +163,8 @@ export function useDesktopPaneHandoff(params: {
     onRetrySucceeded,
   } = params
 
-  // Subscribe to live segment metadata only when the task has committed segments
-  // or a handoff is armed, keeping 0 extra subscribers on normal streaming tasks.
-  const shouldObserveLiveSegments = Boolean(
-    currentRuntimeTask &&
-    ((handoffCount ?? 0) > 0 ||
-      Boolean(pendingRuntime) ||
-      (supervisorTaskKey &&
-        handoffSegmentsState?.taskKey === supervisorTaskKey &&
-        handoffSegmentsState.segments.length > 0))
-  )
-  const liveHandoffSegments = useRuntimeConversationHandoffSegments(
-    shouldObserveLiveSegments ? currentRuntimeTask : null
+  const handoffSegments = useRuntimeConversationHandoffSegments(
+    (handoffCount ?? 0) > 0 || pendingRuntime || activeSegmentId ? currentRuntimeTask : null
   )
 
   const pendingHandoffTarget = useMemo<HandoffTargetPayload | undefined>(() => {
@@ -252,27 +236,24 @@ export function useDesktopPaneHandoff(params: {
     selectedModelOptions,
   ])
 
-  const refreshHandoffSegments = useCallback(async () => {
-    if (!currentRuntimeTask || !supervisorTaskKey || !runtimeWorkApi?.listHandoffSegments) return
-    const res = await runtimeWorkApi.listHandoffSegments(currentRuntimeTask).catch(() => null)
-    if (res?.success) {
-      setHandoffSegmentsState({ taskKey: supervisorTaskKey, segments: res.segments })
-      if (res.segments.length > 0) {
+  const refreshHandoffSegments = useCallback(
+    async (activeOnly = false) => {
+      if (!currentRuntimeTask || !supervisorTaskKey || !runtimeWorkApi?.listHandoffSegments) return
+      const cached =
+        handoffSegments.complete && handoffSegments.active?.segmentId === activeSegmentId
+      const res = await runtimeWorkApi
+        .listHandoffSegments(currentRuntimeTask, { activeOnly: activeOnly || cached })
+        .catch(() => null)
+      if (res?.success && res.segments.length) {
         setRuntimeConversationHandoffSegments(currentRuntimeTask, res.segments)
       }
-    }
-  }, [currentRuntimeTask, runtimeWorkApi, supervisorTaskKey])
+    },
+    [currentRuntimeTask, runtimeWorkApi, supervisorTaskKey, handoffSegments, activeSegmentId]
+  )
 
-  const fetchedSegments =
-    supervisorTaskKey && handoffSegmentsState?.taskKey === supervisorTaskKey
-      ? handoffSegmentsState.segments
-      : EMPTY_HANDOFF_SEGMENTS
-  const handoffSegments =
-    liveHandoffSegments.length >= fetchedSegments.length ? liveHandoffSegments : fetchedSegments
-  const activeSegment =
-    handoffSegments.length > 0 ? handoffSegments[handoffSegments.length - 1] : null
+  const activeSegment = handoffSegments.active
   const recoverableHandoffSegment =
-    activeSegment &&
+    activeSegment?.firstTurnId &&
     !activeSegment.nativeSessionId &&
     (activeSegment.executionState === 'failed' ||
       activeSegment.executionState === 'recovery_required')
@@ -287,7 +268,7 @@ export function useDesktopPaneHandoff(params: {
   const retryActiveHandoffSegment = useCallback(async () => {
     if (
       !currentRuntimeTask ||
-      !recoverableHandoffSegment ||
+      !recoverableHandoffSegment?.firstTurnId ||
       !activeRetryKey ||
       !runtimeWorkApi?.retryHandoffSegment ||
       retryingHandoffSegment
@@ -311,6 +292,7 @@ export function useDesktopPaneHandoff(params: {
             modelSelection?: Record<string, unknown>
             modelOptions?: Record<string, string>
             permissionProfile?: string
+            claudePermissionMode?: string
           }
         | null
         | undefined
@@ -350,10 +332,11 @@ export function useDesktopPaneHandoff(params: {
       const res = await runtimeWorkApi.retryHandoffSegment({
         address: retryAddress,
         segmentId: recoverableHandoffSegment.segmentId,
+        expectedFirstTurnId: recoverableHandoffSegment.firstTurnId,
         // The executor owns the original prompt and attachment references.
         message: '',
       })
-      await refreshHandoffSegments()
+      await refreshHandoffSegments(true)
       if (!res?.accepted) {
         throw new Error(res?.error || 'Failed to retry handoff segment')
       }
@@ -365,16 +348,11 @@ export function useDesktopPaneHandoff(params: {
         typeof handoffMeta.modelSelection.options === 'object'
           ? (handoffMeta.modelSelection.options as Record<string, string>)
           : {}
-      const restoredPermissionMode = runtimePermissionModeFromProfile(
-        handoffMeta?.permissionProfile
+      const mergedRestoredOptions = restoreSessionPermissions(
+        { ...selectionOptions, ...handoffMeta?.modelOptions },
+        handoffMeta?.permissionProfile,
+        handoffMeta?.claudePermissionMode
       )
-      const mergedRestoredOptions: Record<string, string> = {
-        ...(restoredPermissionMode
-          ? { [RUNTIME_PERMISSION_MODE_OPTION]: restoredPermissionMode }
-          : {}),
-        ...selectionOptions,
-        ...(handoffMeta?.modelOptions ?? {}),
-      }
       onRetrySucceeded?.(retryAddress, recoverableHandoffSegment, mergedRestoredOptions)
       return true
     } finally {

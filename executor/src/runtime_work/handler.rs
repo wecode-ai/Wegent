@@ -324,7 +324,7 @@ use super::{
         visit_transcript_blocks_mut,
     },
     store::{runtime_work_dir, RuntimeWorkStore},
-    transcript::{normalized_user_request_content, notification_item, transcript_messages},
+    transcript::{notification_item, transcript_messages},
     transcript_page::transcript_page,
     util::{
         apply_runtime_payload_metadata, bool_field, cloud_project_id, execution_request, id_field,
@@ -620,6 +620,8 @@ enum RpcControl {
     Personal(Option<turns::ControlAccountScope>),
 }
 
+type SupervisorCancels = HashMap<String, (u64, watch::Sender<bool>)>;
+
 #[derive(Clone)]
 pub struct RuntimeWorkRpcHandler {
     #[cfg(test)]
@@ -697,7 +699,7 @@ pub struct RuntimeWorkRpcHandler {
     issue_store_pool: Arc<crate::task_runtime::LocalTaskStorePool>,
     store: RuntimeWorkStore,
     worktrees: WorktreeManager,
-    worktree_reconciliation_state: Arc<AsyncMutex<WorktreeReconciliationState>>,
+    worktree_reconciliation_state: Arc<AsyncMutex<StartupReconciliationState>>,
     worktree_cleanup_wake: Arc<Mutex<watch::Sender<()>>>,
     opened_workspace_roots: Arc<Mutex<HashSet<PathBuf>>>,
     hook_service: HookService,
@@ -722,8 +724,9 @@ pub struct RuntimeWorkRpcHandler {
     connection_subscribers: Arc<Mutex<stand_in_ingress::ConnectionSubscribers>>,
     connection_observation_wakeup: Arc<tokio::sync::Notify>,
     boot_id: Arc<String>,
-    handoff_recovery_reconciled: Arc<Mutex<bool>>,
-    supervisor_cancels: Arc<Mutex<HashMap<String, (u64, watch::Sender<bool>)>>>,
+    handoff_owner: Arc<Mutex<Option<tempfile::NamedTempFile>>>,
+    handoff_recovery: Arc<Mutex<StartupReconciliationState>>,
+    supervisor_cancels: Arc<Mutex<SupervisorCancels>>,
     supervisor_eval_seq: Arc<std::sync::atomic::AtomicU64>,
     supervisor_preparation: Arc<tokio::sync::Semaphore>,
     supervisor_cli_semaphore: Arc<tokio::sync::Semaphore>,
@@ -744,9 +747,18 @@ impl Default for CodexRuntimeProxyConfig {
 }
 
 #[derive(Default)]
-struct WorktreeReconciliationState {
+struct StartupReconciliationState {
     completed: bool,
     last_attempt: Option<Instant>,
+}
+
+impl StartupReconciliationState {
+    fn due(&self) -> bool {
+        !self.completed
+            && self
+                .last_attempt
+                .is_none_or(|at| at.elapsed() >= WORKTREE_RECONCILIATION_RETRY_INTERVAL)
+    }
 }
 
 struct ActiveLocalExecution {
@@ -1223,6 +1235,11 @@ impl RuntimeWorkRpcHandler {
                         != Some(true)
                 }),
         );
+        // Every persisted first launch belongs to another boot. Its owner
+        // either still runs it or needs explicit recovery, never queue replay.
+        queued_turns.retain(|turn| {
+            turn.request.extra.get(handoff::HANDOFF_FIRST_TURN_EXTRA) != Some(&Value::Bool(true))
+        });
         for turn in &mut queued_turns {
             turn.bind_task_kind(&store);
             turn.request
@@ -1365,7 +1382,7 @@ impl RuntimeWorkRpcHandler {
             store,
             worktrees,
             worktree_reconciliation_state: Arc::new(AsyncMutex::new(
-                WorktreeReconciliationState::default(),
+                StartupReconciliationState::default(),
             )),
             worktree_cleanup_wake: Arc::new(Mutex::new(watch::channel(()).0)),
             opened_workspace_roots: Arc::new(Mutex::new(HashSet::new())),
@@ -1388,7 +1405,8 @@ impl RuntimeWorkRpcHandler {
             connection_subscribers: Arc::new(Mutex::new(Default::default())),
             connection_observation_wakeup: Arc::new(tokio::sync::Notify::new()),
             boot_id: Arc::new(uuid::Uuid::new_v4().to_string()),
-            handoff_recovery_reconciled: Arc::new(Mutex::new(false)),
+            handoff_owner: Arc::default(),
+            handoff_recovery: Arc::default(),
             supervisor_cancels: Arc::new(Mutex::new(HashMap::new())),
             supervisor_eval_seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             supervisor_preparation: Arc::new(tokio::sync::Semaphore::new(

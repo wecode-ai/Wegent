@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::runtime_work::util::execution_request_value;
 
 fn parse_canonical_permission_profile(raw: &Value) -> Result<Value, AppIpcError> {
     let Some(text) = raw.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
@@ -11,35 +12,51 @@ fn parse_canonical_permission_profile(raw: &Value) -> Result<Value, AppIpcError>
             "Unsupported handoff permission profile",
         ));
     };
-    let canonical = match text {
-        "read-only" | CODEX_READ_ONLY_PERMISSION_PROFILE => CODEX_READ_ONLY_PERMISSION_PROFILE,
-        "workspace-write" | CODEX_WORKSPACE_PERMISSION_PROFILE => {
-            CODEX_WORKSPACE_PERMISSION_PROFILE
-        }
-        "full-access" | CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE => {
-            CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
-        }
-        _ => {
-            return Err(AppIpcError::new(
-                "bad_request",
-                format!("Unsupported handoff permission profile: {text}"),
-            ));
-        }
-    };
+    let canonical = HandoffTaskMetadataPatch::canonical_permission(text).ok_or_else(|| {
+        AppIpcError::new(
+            "bad_request",
+            format!("Unsupported handoff permission profile: {text}"),
+        )
+    })?;
     Ok(Value::String(canonical.to_owned()))
 }
 
 /// Resolves the outgoing task's persisted permission restriction across both
 /// post-handoff (`runtimePermissionProfile`) and Segment 0 (`executionRequest`,
 /// `modelSelection.options.permissionMode`, `claudePermissionMode`) sources.
-pub(super) fn inherited_task_permission_profile(link: &RuntimeTaskLink) -> Option<Value> {
+pub(super) fn inherited_task_permission_profile(
+    link: &RuntimeTaskLink,
+) -> Result<Option<Value>, AppIpcError> {
     let handle = &link.runtime_handle;
+    // Only admitted turns replace executionRequest. An initial-launch retry
+    // remains bound separately by retry_permission_profile.
+    let mut admitted = None;
+    if let Some(request) = execution_request_value(handle) {
+        for key in ["runtime_permission_profile", "runtimePermissionProfile"] {
+            if let Some(raw) = request.get(key).filter(|v| !v.is_null()) {
+                let profile = parse_canonical_permission_profile(raw)?;
+                if admitted.as_ref().is_some_and(|prior| prior != &profile) {
+                    return Err(AppIpcError::new(
+                        "bad_request",
+                        "Conflicting execution permissions",
+                    ));
+                }
+                admitted = Some(profile);
+            }
+        }
+    }
+    // Claude's plan mode restricts the session even when its launcher
+    // requires a full-access host profile. Retries still use the launcher.
+    if link.runtime == "claude_code" && handle["claudePermissionMode"] == "plan" {
+        return Ok(Some(Value::String(
+            CODEX_READ_ONLY_PERMISSION_PROFILE.to_owned(),
+        )));
+    }
+    if admitted.is_some() {
+        return Ok(admitted);
+    }
     for candidate in [
         handle.get("runtimePermissionProfile"),
-        handle.get("executionRequest").and_then(|req| {
-            req.get("runtime_permission_profile")
-                .or_else(|| req.get("runtimePermissionProfile"))
-        }),
         handle
             .get("modelSelection")
             .or_else(|| handle.get("model_selection"))
@@ -50,15 +67,50 @@ pub(super) fn inherited_task_permission_profile(link: &RuntimeTaskLink) -> Optio
             }),
     ] {
         if let Some(raw) = candidate.filter(|v| !v.is_null()) {
-            if let Ok(profile) = parse_canonical_permission_profile(raw) {
-                return Some(profile);
+            return parse_canonical_permission_profile(raw).map(Some);
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn retry_permission_profile(
+    link: &RuntimeTaskLink,
+    meta: Option<&Value>,
+) -> Result<Option<Value>, AppIpcError> {
+    let invalid = || {
+        AppIpcError::new(
+            "storage_error",
+            "Missing or inconsistent handoff permission metadata",
+        )
+    };
+    let meta = meta.and_then(Value::as_object).ok_or_else(invalid)?;
+    let parse = |raw: &Value| parse_canonical_permission_profile(raw).map_err(|_| invalid());
+    let profile = meta.get("permissionProfile").map(parse).transpose()?;
+    let saved = link
+        .runtime_handle
+        .get("runtimePermissionProfile")
+        .map(parse)
+        .transpose()?;
+    if profile != saved {
+        return Err(invalid());
+    }
+    if let Some(request) = execution_request_value(&link.runtime_handle) {
+        for name in ["runtime_permission_profile", "runtimePermissionProfile"] {
+            if let Some(value) = request.get(name) {
+                if Some(parse(value)?) != profile {
+                    return Err(invalid());
+                }
             }
         }
     }
-    if handle.get("claudePermissionMode").and_then(Value::as_str) == Some("plan") {
-        return Some(Value::String(CODEX_READ_ONLY_PERMISSION_PROFILE.to_owned()));
+    if matches!(link.runtime.as_str(), "acp" | "claude_code")
+        && profile
+            .as_ref()
+            .is_some_and(|p| p != CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE)
+    {
+        return Err(invalid());
     }
-    None
+    Ok(profile)
 }
 
 fn resolve_handoff_permission_profile(

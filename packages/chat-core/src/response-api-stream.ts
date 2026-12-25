@@ -95,6 +95,15 @@ export function emitDecodedResponseApiEvent(
       generatedUserMessage,
       "message",
     );
+    const source = asRecord(generatedUserMessage.source);
+    const attachments =
+      source.source === "handoff_retry" && Array.isArray(generatedUserMessage.attachments)
+        ? generatedUserMessage.attachments.filter(
+            (file): file is import("./runtime").Attachment =>
+              typeof file?.filename === "string" && file.status === "ready" &&
+              typeof file.mime_type === "string" && typeof file.file_extension === "string",
+          )
+        : undefined;
     handlers.onChatStart?.({
       ...base,
       ...(data.task
@@ -102,14 +111,15 @@ export function emitDecodedResponseApiEvent(
         : {}),
       shellType: stringField(payload, "runtime"),
       ...(generatedUserMessageId &&
-        generatedUserMessageContent && {
+        (generatedUserMessageContent || attachments?.length) && {
           runtimeGeneratedUserMessage: {
             id: generatedUserMessageId,
-            message: generatedUserMessageContent,
+            message: generatedUserMessageContent ?? "",
+            ...(attachments?.length ? { attachments } : {}),
             createdAt:
               optionalNumberField(generatedUserMessage, "createdAt") ??
               Date.now(),
-            source: asRecord(generatedUserMessage.source),
+            source,
           },
         }),
     });

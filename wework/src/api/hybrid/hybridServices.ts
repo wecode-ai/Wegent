@@ -1507,9 +1507,9 @@ export function createHybridWorkbenchServices(
     resolveRuntimeSupervisor(data) {
       return routeByAddress(data.address).resolveRuntimeSupervisor(data)
     },
-    listHandoffSegments(address) {
+    listHandoffSegments(address, options) {
       return (
-        routeByAddress(address).listHandoffSegments?.(address) ??
+        routeByAddress(address).listHandoffSegments?.(address, options) ??
         Promise.resolve({
           success: true,
           taskId: address.taskId,

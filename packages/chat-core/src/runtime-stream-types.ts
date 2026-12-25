@@ -113,6 +113,7 @@ export interface ChatStartPayload {
   runtimeGeneratedUserMessage?: {
     id: string;
     message: string;
+    attachments?: import("./runtime").Attachment[];
     createdAt: number;
     source: Record<string, unknown>;
   };

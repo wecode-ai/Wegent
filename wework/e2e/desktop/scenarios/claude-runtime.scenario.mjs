@@ -10,6 +10,8 @@ import {
   localHarnessCliPath,
   localHarnessCliVersion,
 } from '../modules/local-harness-cli.mjs'
+import { reloadMainWindow } from '../modules/workspace-flows.mjs'
+import { createDeepSupervisorReview } from '../modules/supervisor-deep-runtime.mjs'
 import { createSharedSkillRuntime } from '../modules/shared-skill-runtime.mjs'
 import {
   CLOUD_DEVICE_ID,
@@ -441,6 +443,16 @@ export async function createDesktopScenario(
   await writeFile(join(remoteWorkspacePath, 'README.md'), '# Claude remote E2E\n', 'utf8')
 
   const requests = []
+  const deepReview = createDeepSupervisorReview({
+    workspacePath,
+    useCodex: includeCodexComparison,
+    sse,
+    writeText,
+    writeToolCall,
+  })
+  let localReviewModel
+  let returnAttempts = 0
+  let retryRequested = false
   const claudeRemoteIssue = createRemoteIssueDispatch({
     label: 'Claude Code',
     runtime: 'claude_code',
@@ -559,11 +571,12 @@ export async function createDesktopScenario(
       if (!['/v1/responses', '/responses'].includes(url.pathname)) return false
 
       const body = await readJson(request)
+      const serialized = JSON.stringify(body)
+      if (await deepReview.handleModel(body, response, serialized)) return true
       if (concurrentHomes.handleModel(body, response)) return true
       if (sharedSkills.handleModel(body, response)) return true
       if (codexSkills?.handleModel(body, response)) return true
       if (!includeCodexComparison && claudeRemoteIssue.handleModel(body, response)) return true
-      const serialized = JSON.stringify(body)
       // Match LOCAL_HANDOFF_TO_CODEX_PROMPT before LOCAL_CANCELLATION_PROMPT so
       // portable handoff context referencing the cancelled turn never shadows handoff.
       const prompt = [
@@ -582,6 +595,16 @@ export async function createDesktopScenario(
         return true
       }
       requests.push({ body, prompt })
+      if (prompt === LOCAL_INITIAL_PROMPT && !localReviewModel) {
+        localReviewModel = {
+          runtime: 'claude_code',
+          wework_model_kind: 'model-interface',
+          upstream_api_format: 'openai-responses',
+          base_url: 'http://127.0.0.1:' + request.socket.localPort + '/v1',
+          model_id: body.model,
+          api_key: 'local-review-test',
+        }
+      }
 
       const cancellation = cancellations.get(prompt)
       if (cancellation) {
@@ -658,7 +681,24 @@ export async function createDesktopScenario(
         assert.ok(
           serialized.includes(first ? LOCAL_HANDOFF_TO_CODEX_COMPLETION : RETURN_TO_CLAUDE_REPLY)
         )
-        if (first) assert.ok(serialized.includes('<wework_portable_handoff'))
+        if (first) {
+          assert.ok(serialized.includes('<wework_portable_handoff'))
+          returnAttempts++
+          if (returnAttempts === 1) {
+            response.writeHead(400, { 'content-type': 'application/json' })
+            response.end(
+              JSON.stringify({
+                error: {
+                  type: 'invalid_request_error',
+                  message: 'The first handoff request was rejected',
+                },
+              })
+            )
+            return true
+          }
+          assert.ok(retryRequested, 'A failed handoff must wait for an explicit retry')
+          assert.equal(returnAttempts, 2)
+        }
         writeText(
           response,
           first ? 'claude-return' : 'claude-return-next',
@@ -825,6 +865,12 @@ export async function createDesktopScenario(
           visible: false,
         })
         await selectClaudeRuntime(control, MODEL_LABEL, uiTimeoutMs, true)
+        const markers = '[data-testid="message-turn-navigation-marker"]'
+        const errors = `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} [data-testid="assistant-error-card"]`
+        const count = async selector => Number(await control.command('getElementCount', selector))
+        const initialErrors = await count(errors)
+        const initialMarkers = await count(markers)
+        assert.ok(initialMarkers > 0, 'Missing navigation before the return handoff')
         for (const [message, reply] of [
           [RETURN_TO_CLAUDE_PROMPT, RETURN_TO_CLAUDE_REPLY],
           [RETURN_FOLLOW_UP_PROMPT, RETURN_FOLLOW_UP_REPLY],
@@ -839,11 +885,48 @@ export async function createDesktopScenario(
             }
           )
           await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
+          if (message === RETURN_TO_CLAUDE_PROMPT) {
+            const retry = '[data-testid="handoff-recovery-retry-button"]'
+            await control.command('waitFor', retry, {
+              visible: true,
+              enabled: true,
+              timeoutMs: runtimeTimeoutMs,
+            })
+            await control.command('waitFor', errors, { visible: true, timeoutMs: uiTimeoutMs })
+            assert.equal(await count(errors), initialErrors + 1, 'Missing handoff failure card')
+            assert.equal(returnAttempts, 1)
+            retryRequested = true
+            await control.command('click', retry)
+          }
           await control.command('waitFor', '[data-testid="message-assistant"]', {
             text: reply,
             timeoutMs: runtimeTimeoutMs,
           })
           await waitForTaskIdle(control, localTaskRow, runtimeTimeoutMs)
+          if (message === RETURN_TO_CLAUDE_PROMPT) {
+            const checkRetry = async () => {
+              const history = await control.command(
+                'getText',
+                `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} [data-testid="desktop-chat-scroll"]`
+              )
+              assert.equal(history.split(message).length - 1, 1, 'Retry duplicated the handoff input')
+              assert.equal(history.split(reply).length - 1, 1, 'Retry duplicated the handoff reply')
+              assert.equal(await count(errors), initialErrors, 'Retry left a stale failure')
+              assert.equal(await count(markers), initialMarkers + 1, 'Incorrect retry navigation')
+            }
+            await checkRetry()
+            await reloadMainWindow(control, 'The workbench did not reload after handoff retry')
+            await control.command('waitFor', `[data-testid="${localTaskRow}"]`, {
+              visible: true,
+              timeoutMs: uiTimeoutMs,
+            })
+            await control.command('click', `[data-testid="${localTaskRow}"]`)
+            await control.command('waitFor', '[data-testid="message-assistant"]', {
+              text: reply,
+              timeoutMs: uiTimeoutMs,
+            })
+            await checkRetry()
+          }
           await openTaskModelMenu(control, 'Claude Code', uiTimeoutMs)
           await control.command('click', TASK_MODEL_BUTTON)
           await control.command('waitFor', TASK_TOOL_TABS, {
@@ -851,8 +934,20 @@ export async function createDesktopScenario(
             timeoutMs: uiTimeoutMs,
           })
         }
+        assert.equal(returnAttempts, 2)
+        await control.command('waitFor', '[data-testid="handoff-recovery-banner"]', {
+          visible: false,
+          timeoutMs: uiTimeoutMs,
+        })
       }
 
+      await deepReview.verify(
+        control,
+        localTaskRow.slice('runtime-local-task-row-'.length),
+        localReviewModel,
+        runtimeTimeoutMs
+      )
+      await waitForTaskIdle(control, localTaskRow, runtimeTimeoutMs)
       await createRemoteProject(control, remoteWorkspacePath, uiTimeoutMs, captureScreenshot)
       if (!includeCodexComparison) {
         const catalog = await withCloudRuntimeRequest(cloudEnvironment, request =>

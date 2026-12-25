@@ -15,7 +15,8 @@ import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { useTranslation } from '@/hooks/useTranslation'
 import { openExternalUrl } from '@/lib/external-links'
 import { cn } from '@/lib/utils'
-import type { DeviceInfo, HandoffSegmentRecord, RuntimeSupervisorState } from '@/types/api'
+import type { RuntimeHandoffIndex } from '@/features/workbench/runtimeHandoffIndex'
+import type { DeviceInfo, RuntimeSupervisorState } from '@/types/api'
 import { HandoffSegmentsList } from '@/components/chat/HandoffSegmentDivider'
 import type { EnvironmentInfo } from '@/types/environment'
 import type { WorkbenchMessage } from '@/types/workbench'
@@ -92,7 +93,7 @@ interface EnvironmentInfoPopoverProps {
   supervisor?: RuntimeSupervisorState | null
   onConfigureSupervisor?: () => void
   onRunSupervisorNow?: () => Promise<RuntimeSupervisorState | null>
-  handoffSegments?: readonly HandoffSegmentRecord[]
+  handoffSegments?: RuntimeHandoffIndex
 }
 
 function commandStringArgument(args: unknown, key: string): string {

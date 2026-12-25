@@ -19,7 +19,11 @@ pub(crate) fn model_provider_routing(runtime: &str) -> Option<&'static str> {
     is_codex_runtime(runtime).then_some("thread")
 }
 
-fn execution_request_value(payload: &Value) -> Option<&Value> {
+pub(super) fn execution_request_value(payload: &Value) -> Option<&Value> {
+    execution_request_field(payload.as_object()?)
+}
+
+pub(super) fn execution_request_field(payload: &serde_json::Map<String, Value>) -> Option<&Value> {
     payload
         .get("executionRequest")
         .or_else(|| payload.get("execution_request"))
@@ -984,6 +988,12 @@ pub(crate) fn item_id(item: &Value, prefix: &str) -> String {
     string_field(item, "id").unwrap_or_else(|| format!("{prefix}-{}", now_ms()))
 }
 
+pub(super) fn transcript_part_text(part: &Value) -> Option<&str> {
+    part.as_str()
+        .or_else(|| part["text"].as_str())
+        .or_else(|| part["content"].as_str())
+}
+
 pub(crate) fn extract_text(item: &Value) -> Option<String> {
     for key in ["text", "content", "message"] {
         if let Some(text) = raw_string_field(item, key).filter(|text| !text.is_empty()) {
@@ -995,16 +1005,8 @@ pub(crate) fn extract_text(item: &Value) -> Option<String> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|part| {
-            part.as_str().map(str::to_owned).or_else(|| {
-                part.get("text")
-                    .or_else(|| part.get("content"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-        })
-        .collect::<Vec<_>>()
-        .join("");
+        .filter_map(transcript_part_text)
+        .collect::<String>();
     if text.is_empty() {
         None
     } else {

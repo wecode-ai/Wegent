@@ -613,6 +613,11 @@ fn runtime_event_request_from_link(link: &RuntimeTaskLink) -> ExecutionRequest {
             json!(link.project_plugin_ids),
         );
     }
+    if request.extra.contains_key("runtime_permission_profile")
+        || request.extra.contains_key("runtimePermissionProfile")
+    {
+        return request;
+    }
     if let Some(permission_mode) = link
         .runtime_handle
         .get("modelSelection")
@@ -751,6 +756,15 @@ pub(in crate::runtime_work::handler) fn store_runtime_execution_request(
     }
     stand_in_role_delegation::retain_issue_coordination_grant(runtime_handle, request);
     if let Some(runtime_handle) = runtime_handle.as_object_mut() {
+        if let Some(mode) = request
+            .extra
+            .get("claude_permission_mode")
+            .and_then(Value::as_str)
+            .filter(|mode| crate::runtime_work::store::HandoffTaskMetadataPatch::valid_claude_mode(mode))
+        {
+            runtime_handle.insert("claudePermissionMode".into(), Value::from(mode));
+        }
+        runtime_handle.remove("execution_request");
         runtime_handle.insert(
             "executionRequest".to_owned(),
             serde_json::to_value(persisted).unwrap_or_else(|_| json!({})),

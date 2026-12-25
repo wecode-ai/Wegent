@@ -280,7 +280,7 @@ impl RuntimeWorkRpcHandler {
         request: &ExecutionRequest,
         payload: &Value,
         side_input: Option<String>,
-    ) {
+    ) -> bool {
         let mut user_message = cached_user_message(local_task_id, request, payload);
         if let Some(message) = user_message.as_mut() {
             message["turnId"] = json!(request.subtask_id);
@@ -289,18 +289,20 @@ impl RuntimeWorkRpcHandler {
             }
         }
         let presentation = user_message_presentation(payload);
-        self.store.record_shell_message(
-            local_task_id,
-            &request.subtask_id,
-            user_message,
-            presentation,
-            |link| {
-                link.workspace_path = workspace_path.to_owned();
-                link.ephemeral = link.ephemeral || request.ephemeral;
-                link.updated_at = now_ms();
-                set_runtime_handle_model_selection(&mut link.runtime_handle, payload);
-            },
-        );
+        self.store
+            .record_shell_message(
+                local_task_id,
+                &request.subtask_id,
+                user_message,
+                presentation,
+                |link| {
+                    link.workspace_path = workspace_path.to_owned();
+                    link.ephemeral = link.ephemeral || request.ephemeral;
+                    link.updated_at = now_ms();
+                    set_runtime_handle_model_selection(&mut link.runtime_handle, payload);
+                },
+            )
+            .is_some()
     }
 
     fn bind_owned_claude_session(
@@ -767,63 +769,39 @@ impl RuntimeWorkRpcHandler {
                     let actual_session = session
                         .as_ref()
                         .and_then(|session| session["sessionId"].as_str());
-                    if let (Some(segment_id), Some(tok)) = (
-                        handoff_segment_id.filter(|_| handoff_first_turn),
-                        request
-                            .extra
-                            .get("handoffLaunchToken")
-                            .and_then(Value::as_str),
-                    ) {
-                        let bind_session = session_ready
-                            .then(|| actual_session.filter(|_| !protected))
-                            .flatten();
-                        if let Some(actual) = bind_session {
-                            if handler
-                                .store
-                                .bind_handoff_segment_native_session_fenced(
-                                    &local_task_id,
-                                    segment_id,
-                                    actual,
-                                    tok,
-                                )
-                                .unwrap_or(false)
+                    // Successful handoffs are committed with the reply in finish_shell_outcome.
+                    if handoff_first_turn
+                        && (!session_ready || actual_session.is_none() || protected)
+                    {
+                        if let (Some(segment_id), Some(tok)) = (
+                            handoff_segment_id,
+                            request
+                                .extra
+                                .get("handoffLaunchToken")
+                                .and_then(Value::as_str),
+                        ) {
+                            if handler.finish_handoff_segment_fenced(
+                                &local_task_id,
+                                segment_id,
+                                crate::runtime_work::store::HandoffExecutionState::Failed,
+                                None,
+                                tok,
+                            ) && !protected
                             {
-                                if let Ok(Some(account_scope)) =
-                                    handler.store.sync_enrollment(&local_task_id)
-                                {
-                                    let _ = handler.store.bind_handoff_lineage_session(
-                                        &local_task_id,
-                                        segment_id,
-                                        &account_scope,
-                                        &request.subtask_id,
-                                        actual,
-                                    );
-                                }
+                                let _ =
+                                    handler.store.update_task_metadata(&local_task_id, |task| {
+                                        if task.active_segment_id.as_deref() == Some(segment_id) {
+                                            if let Some(handle) =
+                                                task.runtime_handle.as_object_mut()
+                                            {
+                                                handle.remove("executorSession");
+                                            }
+                                        }
+                                    });
                             }
                         }
-                        let state = if session_ready && bind_session.is_some() {
-                            crate::runtime_work::store::HandoffExecutionState::Completed
-                        } else {
-                            crate::runtime_work::store::HandoffExecutionState::Failed
-                        };
-                        let settled = handler.finish_handoff_segment_fenced(
-                            &local_task_id,
-                            segment_id,
-                            state,
-                            bind_session,
-                            tok,
-                        );
-                        if (!session_ready || bind_session.is_none()) && settled && !protected {
-                            let _ = handler.store.update_task_metadata(&local_task_id, |task| {
-                                if task.active_segment_id.as_deref() == Some(segment_id) {
-                                    if let Some(handle) = task.runtime_handle.as_object_mut() {
-                                        handle.remove("executorSession");
-                                    }
-                                }
-                            });
-                        }
                     }
-                    if is_current {
+                    if is_current && !handoff_first_turn {
                         if let Some(actual) = actual_session.filter(|_| !protected) {
                             let _ = handler.store.bind_initial_portable_session(
                                 &local_task_id,
@@ -833,7 +811,7 @@ impl RuntimeWorkRpcHandler {
                         }
                     }
                     let authorized_handoff_first = handoff_first_turn
-                        && handoff_segment_id.as_deref().is_some_and(|segment_id| {
+                        && handoff_segment_id.is_some_and(|segment_id| {
                             handler
                                 .store
                                 .is_authorized_handoff_first_turn(
@@ -946,6 +924,43 @@ impl RuntimeWorkRpcHandler {
             }
             transcript.native_launch.take()
         });
+        let handoff = if sink.runtime == "claude_code"
+            && request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA)
+                == Some(&Value::Bool(true))
+            && matches!(
+                &outcome,
+                ExecutionOutcome::Completed { .. } | ExecutionOutcome::WaitingForUserInput { .. }
+            ) {
+            let Some((segment, token, session)) = request
+                .extra
+                .get(super::handoff::HANDOFF_SEGMENT_ID_EXTRA)
+                .and_then(Value::as_str)
+                .zip(
+                    request
+                        .extra
+                        .get("handoffLaunchToken")
+                        .and_then(Value::as_str),
+                )
+                .zip(
+                    claude_session
+                        .as_ref()
+                        .filter(|s| !s.protected)
+                        .and_then(|s| s.session["sessionId"].as_str())
+                        .filter(|s| !s.trim().is_empty()),
+                )
+                .map(|((segment, token), session)| (segment, token, session))
+            else {
+                self.finish_local_shell_task(id, sink.execution_id, "failed", Default::default());
+                return false;
+            };
+            Some(crate::runtime_work::store::ClaudeHandoffCommit {
+                segment,
+                token,
+                session,
+            })
+        } else {
+            None
+        };
         let recorded = self.with_current_local_task_execution(id, sink.execution_id, || {
             self.store.record_shell_outcome_if(
                 id,
@@ -953,6 +968,7 @@ impl RuntimeWorkRpcHandler {
                 message,
                 timestamp,
                 terminal_status,
+                handoff,
                 |link| super::personal_pipeline::current_pipeline_stage(link, request),
                 |link| {
                     if let Some(launched) = native_launch.as_deref() {
@@ -979,6 +995,19 @@ impl RuntimeWorkRpcHandler {
                 },
             )
         });
+        if let (Some(binding), Some(result)) = (handoff, &recorded) {
+            if matches!(result, Ok(Some(()))) {
+                self.emit_handoff_segment_updated(id, binding.segment);
+            } else {
+                self.finish_handoff_segment_fenced(
+                    id,
+                    binding.segment,
+                    crate::runtime_work::store::HandoffExecutionState::Failed,
+                    None,
+                    binding.token,
+                );
+            }
+        }
         let recorded = match recorded {
             None => return false,
             Some(Ok(recorded)) => recorded,

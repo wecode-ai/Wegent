@@ -208,18 +208,23 @@ fn attach_user_message_presentations_for_page(
     has_more_before: bool,
     has_more_after: bool,
 ) {
+    if presentations.is_empty() {
+        return;
+    }
+    let mut by_client = std::collections::HashMap::new();
+    for (index, message) in messages.iter().enumerate() {
+        if let Some(id) = string_field(message, "clientUserMessageId")
+            .or_else(|| string_field(message, "client_user_message_id")) {
+            by_client.entry(id).or_insert(index);
+        }
+    }
     for presentation in presentations {
         let Some(client_user_message_id) = string_field(&presentation, "clientUserMessageId")
             .or_else(|| string_field(&presentation, "client_user_message_id"))
         else {
             continue;
         };
-        let message_index = messages.iter().position(|message| {
-            string_field(message, "clientUserMessageId")
-                .or_else(|| string_field(message, "client_user_message_id"))
-                .as_deref()
-                == Some(client_user_message_id.as_str())
-        });
+        let message_index = by_client.get(&client_user_message_id).copied();
         if bool_field(&presentation, "suppressUserMessage") == Some(true) {
             let suppressed_index = message_index.or_else(|| {
                 // The send identity can stay unbound when a turn exposes a
@@ -313,6 +318,10 @@ fn attach_user_message_presentations_for_page(
                     synthetic["subtaskId"] = Value::String(turn_id);
                 }
                 messages.insert(index, synthetic);
+                for position in by_client.values_mut() {
+                    if *position >= index { *position += 1; }
+                }
+                by_client.insert(client_user_message_id.clone(), index);
                 index
             }
             None => continue,
@@ -362,6 +371,22 @@ fn attach_user_message_presentations_for_page(
             }
         }
     }
+}
+
+pub(super) fn navigation_presentation(row: &Value) -> Value {
+    let content = row["content"].as_str().unwrap_or_default();
+    let attachments = normalized_attachments(row.get("attachments"),timestamp_ms_field(row,"createdAt").unwrap_or_default());
+    let mut preview = json!({
+        "content":truncate_navigation_preview(crate::runtime_work::transcript::visible_user_request_content(content)),
+        "restoreContent":user_presentation_restores_content(row,content,!attachments.is_empty()),
+    });
+    for key in ["clientUserMessageId","client_user_message_id","turnId","turn_id","createdAt","suppressUserMessage"] {
+        if let Some(value)=row.get(key){preview[key]=value.clone();}
+    }
+    if content.trim().is_empty() && !attachments.is_empty() {
+        preview["attachments"]=Value::Array(attachments.into_iter().take(1).collect());
+    }
+    preview
 }
 
 fn user_presentation_restores_content(

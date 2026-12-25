@@ -127,7 +127,7 @@ pub(crate) fn extract_handoff_turns(
         let Some(role) = message["role"].as_str() else {
             continue;
         };
-        if !matches!(role, "user" | "assistant") {
+        if message["suppressedUserMessage"] == true || !matches!(role, "user" | "assistant") {
             continue;
         }
         let status = message["status"].as_str().unwrap_or("done");

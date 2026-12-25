@@ -544,7 +544,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         // The lifecycle is published before its transcript buffer is created.
         // Preserve that native identity across a concurrent historical read.
-        let link = self.store.get_task_summary(local_task_id);
+        let link = self.store.task_overview(local_task_id);
         let state = link
             .as_ref()
             .and_then(crate::runtime_work::lifecycle::native_execution_state);

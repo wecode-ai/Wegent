@@ -4,6 +4,39 @@
 
 use super::*;
 
+/// Settle the segment in the same transaction as executorSession and the assistant reply.
+pub(in crate::runtime_work::store::sqlite) fn commit_claude_session(
+    tx: &rusqlite::Transaction<'_>,
+    task: &str,
+    turn: &str,
+    binding: ClaudeHandoffCommit<'_>,
+) -> io::Result<()> {
+    let changed = tx
+        .execute(
+            "UPDATE runtime_work_handoff_segments SET execution_state='completed',
+             native_session_id=?5, retry_input=NULL
+         WHERE task_id=?1 AND segment_id=?2 AND first_turn_id=?3 AND launch_token=?4
+           AND runtime='claude_code' AND execution_state IN ('pending_launch','running')
+           AND (native_session_id IS NULL OR native_session_id=?5)",
+            params![task, binding.segment, turn, binding.token, binding.session],
+        )
+        .map_err(io::Error::other)?;
+    if changed != 1 {
+        return Err(io::Error::other("Claude handoff was superseded"));
+    }
+    if let Some(scope) = TaskDatabase::enrollment_on(tx, task)? {
+        portable_sync_feed::bind_handoff_in_tx(
+            tx,
+            task,
+            binding.segment,
+            &scope,
+            turn,
+            binding.session,
+        )?;
+    }
+    Ok(())
+}
+
 impl TaskDatabase {
     pub(in crate::runtime_work::store) fn bind_handoff_segment_native_session_fenced(
         &self,
@@ -97,6 +130,7 @@ impl TaskDatabase {
         current_boot_id: &str,
         active_task_ids: &std::collections::HashSet<String>,
         limit: usize,
+        mut cursor: Option<(String, String, i64)>,
     ) -> io::Result<Vec<HandoffSegmentRecord>> {
         if limit == 0 {
             return Ok(Vec::new());
@@ -109,20 +143,17 @@ impl TaskDatabase {
                 "SELECT {SELECT_COLUMNS} FROM runtime_work_handoff_segments
                  INDEXED BY {UNFINISHED_INDEX}
                  WHERE execution_state IN ('pending_launch', 'running')
-                   AND (
-                       ?1 IS NULL
-                       OR (execution_state, task_id, segment_seq) > (?1, ?2, ?3)
-                   )
+                   AND (execution_state, task_id, segment_seq) > (?1, ?2, ?3)
                  ORDER BY execution_state, task_id, segment_seq
                  LIMIT ?4"
             ))
             .map_err(io::Error::other)?;
-        let mut cursor: Option<(String, String, i64)> = None;
+
         let mut out = Vec::new();
         while out.len() < limit {
             let (cur_state, cur_task, cur_seq) = match &cursor {
-                Some((s, t, seq)) => (Some(s.as_str()), Some(t.as_str()), Some(*seq)),
-                None => (None, None, None),
+                Some((s, t, seq)) => (s.as_str(), t.as_str(), *seq),
+                None => ("", "", -1),
             };
             let rows = stmt
                 .query_map(
@@ -164,24 +195,66 @@ impl TaskDatabase {
     }
 
     pub(in crate::runtime_work::store) fn mark_single_handoff_segment_recovery_required(
-        &self,
+        &mut self,
         task_id: &str,
         segment_id: &str,
+        token: &str,
     ) -> io::Result<bool> {
-        let updated = self
+        let tx = self
             .connection
-            .execute(
-                "UPDATE runtime_work_handoff_segments
-                 SET execution_state = CASE
-                         WHEN native_session_id IS NOT NULL THEN 'completed'
-                         ELSE 'recovery_required'
-                     END
-                 WHERE task_id = ?1 AND segment_id = ?2
-                   AND execution_state IN ('pending_launch', 'running')",
-                params![task_id, segment_id],
-            )
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(io::Error::other)?;
-        Ok(updated == 1)
+        let unbound: Option<bool> = tx
+            .query_row(
+            "UPDATE runtime_work_handoff_segments
+             SET execution_state=CASE WHEN native_session_id IS NULL THEN 'recovery_required' ELSE 'completed' END
+             WHERE task_id=?1 AND segment_id=?2 AND launch_token=?3 AND ended_at IS NULL
+               AND execution_state IN ('pending_launch','running')
+             RETURNING native_session_id IS NULL",
+            params![task_id, segment_id, token],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(io::Error::other)?;
+        let Some(unbound) = unbound else {
+            return Ok(false);
+        };
+        if unbound {
+            // Clean up only the winning attempt, in the same transaction as settlement.
+            let bytes: Vec<u8> = tx
+                .query_row(
+                    "SELECT metadata FROM runtime_work_tasks WHERE task_id=?1",
+                    [task_id],
+                    |row| row.get(0),
+                )
+                .map_err(io::Error::other)?;
+            let mut task: PersistedRuntimeTask = serde_json::from_slice(&bytes)?;
+            let session = task
+                .runtime_handle
+                .as_object_mut()
+                .and_then(|handle| handle.remove("executorSession"));
+            if task.thread_id.take().is_some() || session.is_some() {
+                task.snapshot_revision =
+                    Some(next_snapshot_revision(task.snapshot_revision.as_deref()));
+                tx.execute(
+                    "UPDATE runtime_work_tasks SET metadata=?2 WHERE task_id=?1",
+                    params![task_id, serde_json::to_vec(&task)?],
+                )
+                .map_err(io::Error::other)?;
+                let generation = tx
+                    .query_row(
+                        "UPDATE runtime_work_import SET generation=generation+1
+                     WHERE version=?1 RETURNING generation",
+                        [INDEX_VERSION],
+                        |row| row.get(0),
+                    )
+                    .map_err(io::Error::other)?;
+                record_change(&tx, generation, &[task_id], false)?;
+                record_turn_change(&tx, generation, None, None, false)?;
+            }
+        }
+        tx.commit().map_err(io::Error::other)?;
+        Ok(true)
     }
 
     /// Marks unfinished handoff segments from previous executor instances (or without
@@ -196,7 +269,7 @@ impl TaskDatabase {
         limit: usize,
     ) -> io::Result<Vec<HandoffSegmentRecord>> {
         let stale =
-            self.stale_unfinished_handoff_segments(current_boot_id, active_task_ids, limit)?;
+            self.stale_unfinished_handoff_segments(current_boot_id, active_task_ids, limit, None)?;
         if stale.is_empty() {
             return Ok(Vec::new());
         }
@@ -215,9 +288,9 @@ impl TaskDatabase {
                 .execute(
                     "UPDATE runtime_work_handoff_segments
                      SET execution_state = ?3
-                     WHERE task_id = ?1 AND segment_id = ?2
+                     WHERE task_id = ?1 AND segment_id = ?2 AND launch_token IS ?4 AND ended_at IS NULL
                        AND execution_state IN ('pending_launch', 'running')",
-                    params![segment.task_id, segment.segment_id, next_state.as_str()],
+                    params![segment.task_id, segment.segment_id, next_state.as_str(),segment.launch_token],
                 )
                 .map_err(io::Error::other)?;
             if updated == 1 {

@@ -21,6 +21,7 @@ import {
   replaceRuntimeConversationSnapshot,
   runtimeConversationKey,
   setRuntimeConversationGoal,
+  setRuntimeConversationHandoffSegments,
   subscribeRuntimeConversation,
   syncRuntimeConversationDeviceAliases,
 } from './runtimeConversationCache'
@@ -69,6 +70,69 @@ describe('runtime conversation identity synchronization', () => {
     syncRuntimeConversationDeviceAliases([device])
     applyRuntimeConversationAction(current, { type: 'assistant_started', subtaskId: 'next' })
     expect(getRuntimeConversationTurns(canonical).map(turn => turn.id)).toEqual(['next'])
+  })
+
+  it('retains only the latest handoff attempt when device aliases converge', () => {
+    const failed = {
+      taskId: canonical.taskId,
+      segmentSeq: 1,
+      segmentId: 'segment',
+      runtime: 'claude_code' as const,
+      modelLabel: 'Example',
+      handoffReason: 'provider_switch',
+      startedAt: 1,
+      firstTurnId: 'turn-1',
+      executionState: 'failed' as const,
+    }
+    setRuntimeConversationHandoffSegments(alias, [failed])
+    replaceRuntimeConversationSnapshot(alias, turns('Failed', 'done'))
+    setRuntimeConversationHandoffSegments(canonical, [
+      {
+        ...failed,
+        firstTurnId: 'turn-2',
+        handoffMeta: { retryAttempt: 1 },
+        executionState: 'completed',
+      },
+    ])
+    replaceRuntimeConversationSnapshot(canonical, [{ ...turns('Retry', 'done')[0], id: 'turn-2' }])
+    syncRuntimeConversationDeviceAliases([device])
+    expect(getRuntimeConversationMessages(canonical).map(message => message.content)).toEqual([
+      'Retry',
+    ])
+  })
+
+  it.each([alias, canonical])('retains late retry markers from either device alias %o', source => {
+    const segment = {
+      taskId: canonical.taskId,
+      segmentSeq: 1,
+      segmentId: 'segment',
+      runtime: 'claude_code' as const,
+      modelLabel: 'Example',
+      handoffReason: 'provider_switch',
+      startedAt: 1,
+      executionState: 'failed' as const,
+      sourceClientMessageId: 'original',
+    }
+    const attempt = (n: number) => ({
+      ...segment,
+      firstTurnId: 'turn-' + n,
+      handoffMeta: { retryAttempt: n, retryClientMessageId: 'retry-' + n },
+    })
+    setRuntimeConversationHandoffSegments(source, [
+      { ...segment, firstTurnId: 'turn-0' },
+      attempt(1),
+      attempt(2),
+    ])
+    setRuntimeConversationHandoffSegments(source === alias ? canonical : alias, [attempt(2)])
+    syncRuntimeConversationDeviceAliases([device])
+    const index = getRuntimeConversationMetadata(canonical).handoffSegments
+    for (const id of ['original', 'retry-1']) {
+      expect(
+        index.reconcileNavigation([
+          { id, turnIndex: 2, messageIndex: 4, promptPreview: 'Review' },
+        ])[0].turnId
+      ).toBe('turn-2')
+    }
   })
 
   it('does not merge old native thread positions when device aliases converge', () => {

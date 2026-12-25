@@ -12,6 +12,8 @@ export { assistantTextRepresentationContent } from "./runtime-turn-merge";
 export { lastHistoryIndex } from './runtime-history-pages'
 export {
   findHistoryTurn,
+  findClientUserTurn,
+  removeHistoryTurn,
   hasStartedTurnForMessage,
   hasUnsettledHistory,
   indexRuntimeHistorySnapshot,

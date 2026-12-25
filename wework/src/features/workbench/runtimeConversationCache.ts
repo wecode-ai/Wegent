@@ -1,3 +1,4 @@
+import { RuntimeHandoffIndex } from './runtimeHandoffIndex'
 import {
   mergeTranscriptRanges,
   type LoadedTranscriptRange,
@@ -33,6 +34,7 @@ import {
   appendRuntimeConversationGuidance,
   excludeSupersededTurns,
   findHistoryTurn,
+  removeHistoryTurn,
   hasStartedTurnForMessage,
   mergeRuntimeConversationTurns,
   hydrateRuntimeConversationTurns,
@@ -124,7 +126,7 @@ export function beginRuntimeConversationOperation(
   }
 }
 
-export const EMPTY_HANDOFF_SEGMENTS: readonly HandoffSegmentRecord[] = []
+export const EMPTY_HANDOFF_SEGMENTS = new RuntimeHandoffIndex()
 
 export const EMPTY_RUNTIME_CONVERSATION_METADATA: RuntimeConversationMetadata = {
   goal: null,
@@ -133,91 +135,52 @@ export const EMPTY_RUNTIME_CONVERSATION_METADATA: RuntimeConversationMetadata = 
   handoffSegments: EMPTY_HANDOFF_SEGMENTS,
 }
 
-const handoffStateOrder = {
-  pending_launch: 0,
-  running: 1,
-  recovery_required: 2,
-  failed: 3,
-  completed: 4,
-}
-
-function retryAttempt(segment: HandoffSegmentRecord): number {
-  const attempt = (segment.handoffMeta as { retryAttempt?: unknown } | null)?.retryAttempt
-  return typeof attempt === 'number' && Number.isSafeInteger(attempt) ? attempt : 0
-}
-
-function shouldReplaceSegment(a: HandoffSegmentRecord, b: HandoffSegmentRecord): boolean {
-  if (a.segmentId !== b.segmentId || a.endedAt != null) return false
-  const attemptDelta = retryAttempt(b) - retryAttempt(a)
-  if (attemptDelta !== 0) return attemptDelta > 0
-  if (a.firstTurnId && b.firstTurnId !== a.firstTurnId) return false
-  if (a.nativeSessionId && b.nativeSessionId !== a.nativeSessionId) return false
-  const stateDelta = handoffStateOrder[b.executionState] - handoffStateOrder[a.executionState]
-  if (stateDelta !== 0) return stateDelta > 0
-  return (
-    a.nativeSessionId !== b.nativeSessionId ||
-    a.firstTurnId !== b.firstTurnId ||
-    a.sourceClientMessageId !== b.sourceClientMessageId ||
-    a.startOrdinal !== b.startOrdinal ||
-    a.endedAt !== b.endedAt ||
-    a.endOrdinal !== b.endOrdinal
-  )
-}
-
 export function getRuntimeConversationHandoffSegments(
   address: RuntimeTaskAddress
-): readonly HandoffSegmentRecord[] {
+): RuntimeHandoffIndex {
   return (
     metadataByConversation.get(runtimeConversationKey(address))?.handoffSegments ??
     EMPTY_HANDOFF_SEGMENTS
   )
 }
 
-function mergeHandoffSegments(
-  current: readonly HandoffSegmentRecord[],
-  incoming: readonly HandoffSegmentRecord[]
-): readonly HandoffSegmentRecord[] {
-  if (!incoming.length) return current
-  // Complete histories are indexed by sequence. A viewer can receive a suffix
-  // before its first snapshot, so use an ordered lookup for gaps.
-  let updated: HandoffSegmentRecord[] | undefined
-  for (const segment of incoming) {
-    const records = updated ?? current
-    let index = segment.segmentSeq
-    if (
-      index > records.length ||
-      (index < records.length && records[index]?.segmentSeq !== index) ||
-      (index === records.length && records.length && records[index - 1].segmentSeq !== index - 1)
-    ) {
-      let end = records.length
-      index = 0
-      while (index < end) {
-        const middle = Math.floor((index + end) / 2)
-        if (records[middle].segmentSeq < segment.segmentSeq) index = middle + 1
-        else end = middle
-      }
-    }
-    const previous = records[index]
-    if (previous?.segmentSeq === segment.segmentSeq) {
-      if (!shouldReplaceSegment(previous, segment)) continue
-      updated ??= current.slice()
-      updated[index] = segment
-    } else {
-      updated ??= current.slice()
-      updated.splice(index, 0, segment)
-    }
-  }
-  return updated ?? current
-}
-
 export function setRuntimeConversationHandoffSegments(
   address: RuntimeTaskAddress,
   segments: readonly HandoffSegmentRecord[]
 ): void {
-  updateRuntimeConversationMetadata(address, current => {
-    const next = mergeHandoffSegments(current.handoffSegments, segments)
-    return next === current.handoffSegments ? current : { ...current, handoffSegments: next }
-  })
+  const key = runtimeConversationKey(address)
+  const current = metadataByConversation.get(key) ?? EMPTY_RUNTIME_CONVERSATION_METADATA
+  const retired = new Set<string>()
+  const next = current.handoffSegments.merge(segments, retired, turnsByConversation.get(key))
+  const visible = retireConversationTurns(key, retired)
+  if (visible) {
+    indexRuntimeHistorySnapshot(visible)
+    cacheRuntimeConversationTurns(key, visible, [])
+  }
+  if (next !== current.handoffSegments) {
+    updateRuntimeConversationMetadata(address, metadata => ({ ...metadata, handoffSegments: next }))
+  } else if (visible) notifyRuntimeConversation(key)
+}
+
+// Remember tombstones for late events without re-filtering all loaded pages
+// on every subsequent read. Only a newly retired, loaded turn changes the list.
+function retireConversationTurns(key: string, retired: Set<string>) {
+  if (!retired.size) return
+  const turns = turnsByConversation.get(key)
+  const superseded = supersededTurnIdsByConversation.get(key) ?? new Set<string>()
+  let removed: string | undefined
+  let multiple = false
+  for (const id of retired) {
+    if (superseded.has(id)) continue
+    if (turns && findHistoryTurn(turns, id) >= 0) {
+      multiple = removed !== undefined
+      removed = id
+    }
+    superseded.add(id)
+  }
+  supersededTurnIdsByConversation.set(key, superseded)
+  if (removed && turns)
+    return multiple ? excludeSupersededTurns(turns, retired) : removeHistoryTurn(turns, removed)
 }
 
 export function getRuntimeConversationMetadata(
@@ -405,16 +368,24 @@ export function completeRuntimeConversationHydration(
   const hydration = hydrationByConversation.get(key)
   if (hydration?.token !== token) return getRuntimeConversationMessages(address)
   const changedThread = adoptRuntimeConversationThread(address, threadId)
-  const superseded = new Set([
-    ...(supersededTurnIdsByConversation.get(key) ?? []),
-    ...supersededTurnIds,
-  ])
-  if (superseded.size > 0) supersededTurnIdsByConversation.set(key, superseded)
+  const retired = new Set(supersededTurnIds)
+  const current = metadataByConversation.get(key) ?? EMPTY_RUNTIME_CONVERSATION_METADATA
+  const normalized = handoffSegments
+    ? current.handoffSegments.merge(handoffSegments, retired, turnsByConversation.get(key))
+    : current.handoffSegments
+  normalized.collectRetiredNativeTurns(snapshotTurns, retired)
+  let local = retireConversationTurns(key, retired) ?? turnsByConversation.get(key) ?? []
+  const superseded = supersededTurnIdsByConversation.get(key)
+  const page = excludeSupersededTurns(snapshotTurns, superseded)
+  const actions = superseded?.size
+    ? hydration.bufferedActions.filter(
+        action => action.type === 'reset' || !action.subtaskId || !superseded.has(action.subtaskId)
+      )
+    : hydration.bufferedActions
 
   // After a switch to Codex the first native page can cover only the tail
   // of the cached history. Its earlier pages now precede that same native session.
-  let local = turnsByConversation.get(key) ?? []
-  const boundary = snapshotTurns[0]
+  const boundary = page[0]
   if (
     boundary?.sessionOffset === -1 &&
     boundary.runtimeMessageIndex !== undefined &&
@@ -448,10 +419,10 @@ export function completeRuntimeConversationHydration(
   let prepended: RuntimeConversationTurn[] | undefined
   const turns = hydrateRuntimeConversationTurns(
     local,
-    snapshotTurns,
-    hydration.bufferedActions,
+    page,
+    actions,
     !changedThread,
-    [...superseded],
+    [],
     changed => {
       prepended = changed
     }
@@ -463,17 +434,9 @@ export function completeRuntimeConversationHydration(
       key,
       mergeTranscriptRanges(getRuntimeConversationLoadedRanges(address), loadedRanges)
     )
-  let handoffMetadataChanged = false
-  if (Array.isArray(handoffSegments)) {
-    const current = metadataByConversation.get(key) ?? EMPTY_RUNTIME_CONVERSATION_METADATA
-    const normalized = mergeHandoffSegments(current.handoffSegments, handoffSegments)
-    if (normalized !== current.handoffSegments) {
-      cacheBoundedEntry(metadataByConversation, key, {
-        ...current,
-        handoffSegments: normalized,
-      })
-      handoffMetadataChanged = true
-    }
+  const handoffMetadataChanged = normalized !== current.handoffSegments
+  if (handoffMetadataChanged) {
+    cacheBoundedEntry(metadataByConversation, key, { ...current, handoffSegments: normalized })
   }
   cancelPendingStreamingNotification(key)
   notifyRuntimeConversation(key)
@@ -581,6 +544,14 @@ export function applyRuntimeConversationAction(
   action: RuntimePaneMessageAction
 ): void {
   const key = runtimeConversationKey(address)
+  // Native thread rotation clears thread-local revisions. A retired handoff
+  // attempt belongs to the conversation and cannot claim the next input.
+  if (
+    action.type !== 'reset' &&
+    action.subtaskId &&
+    metadataByConversation.get(key)?.handoffSegments.retiredAttempt(action.subtaskId)
+  )
+    return
   const hydration = hydrationByConversation.get(key)
   if (hydration) {
     hydration.bufferedActions.push(action)

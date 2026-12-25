@@ -2244,13 +2244,14 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
-        let owned_by_handoff_segment = handoff_client_id.as_deref().is_some_and(|client_id| {
-            self.store
+        let owned_by_handoff_segment = match handoff_client_id.as_deref() {
+            Some(client_id) => self
+                .store
                 .handoff_segment_by_client_message(&local_task_id, client_id)
-                .ok()
-                .flatten()
-                .is_some()
-        });
+                .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?
+                .is_some(),
+            None => false,
+        };
         if !async_answer && !owned_by_handoff_segment {
             if let Some(receipt) = self.existing_payload_command(&payload, from_event).await? {
                 return Ok(MessageDispatch::Completed(receipt));
@@ -2699,6 +2700,7 @@ impl RuntimeWorkRpcHandler {
         let mut handoff_committed = false;
         let mut committed_handoff_segment_id: Option<String> = None;
         if let Some(retry) = handoff_retry {
+            self.commit_handoff_retry(&local_task_id, &retry, &payload)?;
             committed_handoff_segment_id = Some(retry.segment_id.clone());
             super::handoff::apply_handoff_retry_to_request(&retry, &mut payload, &mut request);
             runtime = retry.runtime;
@@ -2872,13 +2874,34 @@ impl RuntimeWorkRpcHandler {
             } else {
                 None
             };
-            self.record_shell_user_message(
+            let saved = self.record_shell_user_message(
                 &local_task_id,
                 &workspace_path,
                 &request,
                 &payload,
                 side_input,
             );
+            if !saved && handoff_committed {
+                if let (Some(segment), Some(token)) = (
+                    committed_handoff_segment_id.as_deref(),
+                    request
+                        .extra
+                        .get("handoffLaunchToken")
+                        .and_then(Value::as_str),
+                ) {
+                    self.finish_handoff_segment_fenced(
+                        &local_task_id,
+                        segment,
+                        crate::runtime_work::store::HandoffExecutionState::Failed,
+                        None,
+                        token,
+                    );
+                }
+                return Err(AppIpcError::new(
+                    "transcript_write_failed",
+                    "Could not save the handoff prompt",
+                ));
+            }
             let admission = if was_busy {
                 TurnAdmission::Queue
             } else {
@@ -3120,8 +3143,10 @@ impl RuntimeWorkRpcHandler {
         let thread_id = self
             .store
             .read_task(&local_task_id, |link| {
-                interrupt_codex_thread_id(Some(link), &payload)
+                require_current_handoff_session(link, &payload)?;
+                Ok::<_, AppIpcError>(interrupt_codex_thread_id(Some(link), &payload))
             })
+            .transpose()?
             .unwrap_or_else(|| interrupt_codex_thread_id(None, &payload));
         self.resolve_pending_request_user_input_for_stop(&local_task_id);
         if let Some(execution_id) = self.active_local_execution_id(&local_task_id) {
@@ -3716,7 +3741,7 @@ impl RuntimeWorkRpcHandler {
             });
         }
         let mut result = self
-            .deliver_guidance(guidance, None, owner_input, true, Some(input))
+            .deliver_guidance(guidance, None, owner_input, true, Some(input), None)
             .await?;
         match result["code"].as_str() {
             Some("no_active_turn" | "user_input_pending" | "conversation_context_mismatch") => {
@@ -3804,7 +3829,7 @@ impl RuntimeWorkRpcHandler {
         );
         // deliver_guidance materializes remote attachments and records the
         // user-visible guidance presentation for every direct send.
-        self.deliver_guidance(payload, event_operation, owner_input, false, None)
+        self.deliver_guidance(payload, event_operation, owner_input, false, None, None)
             .await
     }
 
@@ -3815,6 +3840,7 @@ impl RuntimeWorkRpcHandler {
         owner_input: bool,
         preserve_interaction: bool,
         prepared_steer_input: Option<Vec<Value>>,
+        expected_turn: Option<&str>,
     ) -> Result<Value, AppIpcError> {
         let local_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
@@ -3903,6 +3929,21 @@ impl RuntimeWorkRpcHandler {
             .or_else(|| payload.get("additional_context"))
             .filter(|value| value.is_object())
             .cloned();
+        if let Some(expected) = expected_turn {
+            let live = self.store.read_task(&local_task_id, |task| {
+                task.thread_id.as_ref() == Some(&thread_id)
+                    && task.execution_state.as_ref().is_some_and(|state| {
+                        state.phase == crate::runtime_work::lifecycle::NativeExecutionPhase::Running
+                            && state.turn_id.as_deref() == Some(expected)
+                    })
+            });
+            if expected != turn_id || live != Some(true) {
+                return Err(AppIpcError::new(
+                    "stale_suggestion",
+                    "The target turn has changed",
+                ));
+            }
+        }
         self.invalidate_portable_codex_provenance(&local_task_id, Some(&turn_id))?;
         self.record_guidance_references(
             &local_task_id,
@@ -3941,6 +3982,12 @@ impl RuntimeWorkRpcHandler {
                         error,
                     ));
                 };
+                if expected_turn.is_some() {
+                    return Err(AppIpcError::new(
+                        "stale_suggestion",
+                        "The target turn has changed",
+                    ));
+                }
                 if actual_turn_id == turn_id {
                     return Ok(runtime_guidance_failure(
                         &local_task_id,
@@ -4008,7 +4055,7 @@ impl RuntimeWorkRpcHandler {
                         &guidance_id,
                         &message,
                         attachments,
-                        payload.get("questionReplies"),
+                        &payload,
                     );
                 }
                 if !preserve_interaction && event_operation.is_none() && issue_comment.is_none() {
@@ -4115,9 +4162,9 @@ impl RuntimeWorkRpcHandler {
         guidance_id: &str,
         message: &str,
         attachments: &[Value],
-        question_replies: Option<&Value>,
+        guidance: &Value,
     ) {
-        let payload = json!({"questionReplies": question_replies, "clientUserMessageId": guidance_id, "message": message, "attachments": attachments});
+        let payload = json!({"source":guidance.get("source"),"questionReplies": guidance.get("questionReplies"), "clientUserMessageId": guidance_id, "message": message, "attachments": attachments});
         if let Some(mut presentation) = user_message_presentation(&payload) {
             presentation["turnId"] = json!(turn_id);
             presentation["ensureVisible"] = json!(false);
@@ -4853,7 +4900,12 @@ impl RuntimeWorkRpcHandler {
             link.updated_at = now_ms();
             set_runtime_handle_model_selection(&mut link.runtime_handle, payload);
             apply_runtime_profile_handle(&mut link.runtime_handle, payload);
-            if !super::automatic_turns::is_automatic_input(request) {
+            if !super::automatic_turns::is_automatic_input(request)
+                && (link.interaction_status.as_deref() != Some(INTERACTION_AWAITING_USER_REPLY)
+                    || super::async_questions::payload_settles_pending_async_questions(
+                        payload, false, false,
+                    ))
+            {
                 link.interaction_status = None;
             }
         });

@@ -18,6 +18,7 @@ pub(in crate::runtime_work::store) enum TaskRowChange {
         metadata: PersistedRuntimeTask,
         has_messages: bool,
         clear_messages: bool,
+        truncate_to: Option<usize>,
         appended: Vec<Value>,
         presentations: Vec<(usize, Value)>,
     },
@@ -26,6 +27,9 @@ pub(in crate::runtime_work::store) enum TaskRowChange {
 #[derive(Default)]
 struct TurnChanges {
     clear_messages: bool,
+    revision_source: Option<String>,
+    revised_prompts: BTreeSet<usize>,
+    truncate_to: Option<usize>,
     messages: BTreeSet<usize>,
     presentations: BTreeSet<usize>,
 }
@@ -74,12 +78,20 @@ impl TaskDatabase {
         let tasks = plans
             .into_iter()
             .map(|(id, plan)| {
-                let change = match (plan, index.tasks.get(&id)) {
-                    (Some(plan), Some(previous)) if plan.fits(previous) => plan.read(&tx, &id)?,
-                    _ => match read_task_row(&tx, &id)? {
-                        Some(task) => TaskRowChange::Full(task),
-                        None => TaskRowChange::Deleted,
-                    },
+                let read = match (plan, index.tasks.get(&id)) {
+                    (Some(plan), Some(previous)) => plan.read(&tx, &id, previous),
+                    _ => read_task_row(&tx, &id)
+                        .map(|row| row.map_or(TaskRowChange::Deleted, TaskRowChange::Full)),
+                };
+                let change = match read {
+                    Ok(change) => change,
+                    // Match startup isolation. Evict only the unsafe cached task,
+                    // leaving its SQLite row intact for a later repair.
+                    Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                        eprintln!("[runtime-work-store] Isolating invalid task {id}: {error}");
+                        TaskRowChange::Deleted
+                    }
+                    Err(error) => return Err(error),
                 };
                 Ok((id, change))
             })
@@ -99,7 +111,7 @@ fn collect_plans(db: &Connection, generation: u64) -> io::Result<(TaskPlans, boo
     let mut metadata_changed = false;
     let mut query = db.prepare_cached(
         "SELECT c.task_ids, c.metadata_changed, t.clear_messages, t.message_ordinal, t.presentation_ordinal,
-                r.generation IS NOT NULL
+                r.source_turn_id
          FROM runtime_work_changes c
          LEFT JOIN runtime_work_turn_changes t ON t.generation = c.generation
          LEFT JOIN runtime_work_turn_revisions r ON r.generation = c.generation
@@ -117,14 +129,21 @@ fn collect_plans(db: &Connection, generation: u64) -> io::Result<(TaskPlans, boo
         if let Some(clear) = clear.filter(|_| ids.len() == 1) {
             let id = ids.pop().expect("single task delta");
             if let Some(plan) = plans
-                .entry(id)
+                .entry(id.clone())
                 .or_insert_with(|| Some(TurnChanges::default()))
             {
+                let source: Option<String> = row.get(5).map_err(io::Error::other)?;
+                if let Some(turn) = source.as_deref() {
+                    if let Some(ordinal) = revision_presentation(db, &id, turn)? {
+                        plan.presentations.insert(ordinal);
+                        plan.revised_prompts.insert(ordinal);
+                    }
+                }
                 plan.record(
                     clear,
                     row.get(3).map_err(io::Error::other)?,
                     row.get(4).map_err(io::Error::other)?,
-                    row.get(5).map_err(io::Error::other)?,
+                    source,
                 );
             }
         } else {
@@ -143,13 +162,15 @@ impl TurnChanges {
         clear: bool,
         message: Option<usize>,
         presentation: Option<usize>,
-        replacement: bool,
+        replacement: Option<String>,
     ) {
         if clear {
             self.clear_messages = true;
             self.messages.clear();
+            self.revision_source = None;
         }
-        if replacement {
+        if let Some(source) = replacement {
+            self.revision_source.get_or_insert(source);
             self.messages
                 .extend(message.and_then(|ordinal| ordinal.checked_sub(1)));
         }
@@ -157,48 +178,167 @@ impl TurnChanges {
         self.presentations.extend(presentation);
     }
 
-    fn fits(&self, previous: &RuntimeTaskLink) -> bool {
+    // A replacement retires the old turn, so its visible start can precede
+    // the cached tail. Include pending appends and skip intermediate edits
+    // which a lagging peer has never seen.
+    fn prepare_revision(
+        &mut self,
+        db: &Connection,
+        id: &str,
+        metadata: &PersistedRuntimeTask,
+    ) -> io::Result<()> {
+        let Some(source) = self
+            .revision_source
+            .as_deref()
+            .filter(|_| metadata.handoff_count > 0)
+        else {
+            return Ok(());
+        };
+        let original: usize = db
+            .query_row(
+                "SELECT ordinal FROM runtime_work_messages
+            WHERE task_id=?1 AND turn_id=?2 ORDER BY ordinal LIMIT 1",
+                params![id, source],
+                |row| row.get(0),
+            )
+            .map_err(io::Error::other)?;
+        let floor = self
+            .messages
+            .first()
+            .copied()
+            .map_or(original, |first| first.min(original));
+        let frozen = handoff_segments::frozen_end_and_count_in_tx(db, id)?.map_or(0, |(_, n)| n);
+        let mut query = db
+            .prepare_cached(
+                "SELECT position,ordinal FROM runtime_work_visible_messages
+            WHERE task_id=?1 AND ordinal>=?2 ORDER BY ordinal",
+            )
+            .map_err(io::Error::other)?;
+        let rows = query
+            .query_map(params![id, floor], |row| {
+                Ok((row.get::<_, usize>(0)?, row.get::<_, usize>(1)?))
+            })
+            .map_err(io::Error::other)?;
+        self.messages.clear();
+        for row in rows {
+            let (position, ordinal) = row.map_err(io::Error::other)?;
+            if position < frozen {
+                return Err(io::Error::other("Revision overlaps frozen history"));
+            }
+            self.truncate_to.get_or_insert(position - frozen);
+            self.messages.insert(ordinal);
+        }
+        if self.truncate_to.is_none() {
+            return Err(io::Error::other("Missing visible revision"));
+        }
+        Ok(())
+    }
+
+    fn fits(
+        &self,
+        db: &Connection,
+        id: &str,
+        previous: &RuntimeTaskLink,
+        metadata: &PersistedRuntimeTask,
+    ) -> io::Result<bool> {
         let mut presentation_len = field_len(previous, "userMessagePresentations");
         let start = if self.clear_messages {
             0
         } else {
             field_len(previous, "messages")
         };
-        self.messages
-            .iter()
-            .copied()
-            .zip(start..)
-            .all(|(actual, expected)| actual == expected)
-            && self.presentations.iter().copied().all(|index| {
-                if index == presentation_len {
-                    presentation_len += 1;
-                    true
-                } else {
-                    index < presentation_len
+        if let Some(keep) = self.truncate_to {
+            if keep > start {
+                return Ok(false);
+            }
+        } else if !self.messages.is_empty()
+            && (metadata.runtime != "codex" || metadata.handoff_count == 0)
+        {
+            if metadata.handoff_count > 0 {
+                let count = handoff_segments::frozen_end_and_count_in_tx(db, id)?
+                    .map_or(0, |(_, count)| count);
+                // Peers retain only the visible active suffix. A failed launch
+                // or a revision can leave gaps in the physical ordinals.
+                let mut query = db
+                    .prepare_cached(
+                        "SELECT ordinal FROM runtime_work_visible_messages
+                     WHERE task_id=?1 AND position>=?2 ORDER BY position",
+                    )
+                    .map_err(io::Error::other)?;
+                let mut tail = query
+                    .query_map(params![id, count + start], |row| row.get::<_, usize>(0))
+                    .map_err(io::Error::other)?;
+                for expected in &self.messages {
+                    if tail.next().transpose().map_err(io::Error::other)? != Some(*expected) {
+                        return Ok(false);
+                    }
                 }
-            })
+                if tail.next().transpose().map_err(io::Error::other)?.is_some() {
+                    return Ok(false);
+                }
+            } else if !self
+                .messages
+                .iter()
+                .copied()
+                .eq(start..start + self.messages.len())
+            {
+                return Ok(false);
+            }
+        }
+        Ok(self.presentations.iter().copied().all(|index| {
+            if index == presentation_len {
+                presentation_len += 1;
+                true
+            } else {
+                index < presentation_len
+            }
+        }))
     }
 
-    fn read(self, db: &Connection, id: &str) -> io::Result<TaskRowChange> {
+    fn read(
+        mut self,
+        db: &Connection,
+        id: &str,
+        previous: &RuntimeTaskLink,
+    ) -> io::Result<TaskRowChange> {
         let Some((metadata, has_messages)) = read_task_metadata(db, id)? else {
             return Ok(TaskRowChange::Deleted);
         };
-        let messages = read_turn_rows(
-            db,
-            id,
-            &self.messages,
-            "SELECT payload FROM runtime_work_messages WHERE task_id = ?1 AND ordinal = ?2",
-        )?;
-        let presentations = read_turn_rows(
+        self.prepare_revision(db, id, &metadata)?;
+        if !self.fits(db, id, previous, &metadata)? {
+            return read_task_row(db, id)
+                .map(|row| row.map_or(TaskRowChange::Deleted, TaskRowChange::Full));
+        }
+        // Codex shadow rows belong to the portable feed. The native reader
+        // never consumes them, including after a handoff.
+        let messages = if metadata.runtime == "codex" && metadata.handoff_count > 0 {
+            Vec::new()
+        } else {
+            read_turn_rows(
+                db,
+                id,
+                &self.messages,
+                "SELECT ordinal,payload FROM runtime_work_messages WHERE task_id = ?1 AND ordinal IN (SELECT value FROM json_each(?2)) ORDER BY ordinal",
+            )?
+        };
+        let mut presentations = read_turn_rows(
             db,
             id,
             &self.presentations,
-            "SELECT payload FROM runtime_work_presentations WHERE task_id = ?1 AND ordinal = ?2",
+            "SELECT ordinal,payload FROM runtime_work_presentations WHERE task_id = ?1 AND ordinal IN (SELECT value FROM json_each(?2)) ORDER BY ordinal",
         )?;
+        if legacy_revision_tip(&metadata).is_some() {
+            for (ordinal, row) in &mut presentations {
+                if self.revised_prompts.contains(ordinal) {
+                    mark_revised(row)?;
+                }
+            }
+        }
         Ok(TaskRowChange::Delta {
             metadata,
             has_messages,
             clear_messages: self.clear_messages,
+            truncate_to: self.truncate_to,
             appended: messages.into_iter().map(|(_, value)| value).collect(),
             presentations,
         })
@@ -219,13 +359,19 @@ fn read_turn_rows(
         return Ok(Vec::new());
     }
     let mut query = db.prepare_cached(sql).map_err(io::Error::other)?;
-    ordinals
-        .iter()
-        .map(|&ordinal| {
-            let payload: Vec<u8> = query
-                .query_row(params![id, ordinal], |row| row.get(0))
-                .map_err(io::Error::other)?;
-            Ok((ordinal, serde_json::from_slice(&payload)?))
-        })
-        .collect()
+    let mut rows = query
+        .query(params![id, serde_json::to_string(ordinals)?])
+        .map_err(io::Error::other)?;
+    let mut result = Vec::with_capacity(ordinals.len());
+    while let Some(row) = rows.next().map_err(io::Error::other)? {
+        let payload: Vec<u8> = row.get(1).map_err(io::Error::other)?;
+        result.push((
+            row.get(0).map_err(io::Error::other)?,
+            serde_json::from_slice(&payload)?,
+        ));
+    }
+    if result.len() != ordinals.len() {
+        return Err(io::Error::other("Incomplete runtime work delta"));
+    }
+    Ok(result)
 }

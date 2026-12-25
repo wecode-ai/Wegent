@@ -1,7 +1,7 @@
 import { findRuntimeTask } from '@wegent/chat-core/runtime-task-lookup'
 import type { RuntimeTaskAddress, RuntimeWorkListResponse } from '@/types/api'
 import type { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
-import { isNewerRuntimeTaskSnapshotRevision } from '@/features/workbench/runtimeTaskLifecycle/projection'
+import { pickFresherRuntimeTaskSummary } from '@/features/workbench/runtimeTaskLifecycle/projection'
 
 interface PaneContextObservation {
   active: boolean
@@ -23,21 +23,6 @@ function hasResolvedExecutionAddress(current: RuntimeTaskAddress, resolved: Runt
     JSON.stringify(current.runtimeHandle?.modelSelection ?? null) ===
       JSON.stringify(resolved.runtimeHandle?.modelSelection ?? null)
   )
-}
-
-function pickFresherRuntimeTaskSummary(
-  listedTask: ReturnType<typeof findRuntimeTask>,
-  lifecycleTask: ReturnType<typeof findRuntimeTask>
-) {
-  if (listedTask && lifecycleTask) {
-    return isNewerRuntimeTaskSnapshotRevision(
-      lifecycleTask.snapshotRevision,
-      listedTask.snapshotRevision
-    )
-      ? lifecycleTask
-      : listedTask
-  }
-  return listedTask ?? lifecycleTask ?? null
 }
 
 export function readDesktopPaneRuntimeTaskSummary(

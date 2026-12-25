@@ -7,6 +7,7 @@ use super::{
     task_model_label, HANDOFF_FIRST_TURN_EXTRA, HANDOFF_HISTORY_WINDOW, HANDOFF_SEGMENT_ID_EXTRA,
 };
 use crate::runtime_work::{
+    api_context,
     handler::*,
     portable_handoff::{
         build_portable_handoff_context, collect_workspace_git_summary,
@@ -18,6 +19,7 @@ use crate::runtime_work::{
 #[derive(Clone, Debug)]
 pub(in crate::runtime_work::handler) struct HandoffRetryContext {
     pub(in crate::runtime_work::handler) segment_id: String,
+    pub(in crate::runtime_work::handler) expected_first_turn_id: String,
     pub(in crate::runtime_work::handler) runtime: String,
     pub(in crate::runtime_work::handler) launch_token: String,
     pub(in crate::runtime_work::handler) first_turn_id: String,
@@ -118,10 +120,56 @@ pub(in crate::runtime_work::handler) fn apply_handoff_retry_to_request(
             .insert("providerRevision".to_owned(), json!(rev));
     }
     payload["runtime"] = json!(retry.runtime);
+    // A retry opens without a client-side optimistic message. Project its saved
+    // attachments just like the transcript, including attachment-only prompts.
+    let created_at = now_ms();
+    let attachments = normalized_attachments(payload.get("attachments"), created_at);
+    if !attachments.is_empty() {
+        request.extra.insert(
+            "runtime_generated_user_message".into(),
+            json!({
+                "id": payload["clientUserMessageId"],
+                "message": payload["message"],
+                "createdAt": created_at,
+                "source": payload["source"],
+                "attachments": attachments,
+            }),
+        );
+    }
     inject_handoff_context_for_runtime(&retry.runtime, request, &retry.context_block);
 }
 
 impl RuntimeWorkRpcHandler {
+    // Keep the failed attempt visible until workspace and model validation succeeds.
+    pub(in crate::runtime_work::handler) fn commit_handoff_retry(
+        &self,
+        local_task_id: &str,
+        retry: &HandoffRetryContext,
+        payload: &Value,
+    ) -> Result<(), AppIpcError> {
+        let client_id = string_field(payload, "clientUserMessageId")
+            .ok_or_else(|| AppIpcError::new("bad_request", "Missing retry message ID"))?;
+        let prepared = self
+            .store
+            .prepare_handoff_segment_for_retry(
+                local_task_id,
+                (&retry.segment_id, &retry.expected_first_turn_id),
+                &retry.launch_token,
+                &retry.first_turn_id,
+                Some(&client_id),
+            )
+            .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
+        if !prepared {
+            return Err(AppIpcError::new(
+                "segment_conflict",
+                "Handoff segment state changed before retry could start",
+            ));
+        }
+        // Publish the replacement before the provider can emit response.created.
+        self.emit_handoff_segment_updated(local_task_id, &retry.segment_id);
+        Ok(())
+    }
+
     /// Explicit recovery RPC (`runtime.tasks.handoff.retry`) for a segment in
     /// `recovery_required` or `failed` state (Clause #1 / P0-1).
     pub(in crate::runtime_work::handler) async fn retry_handoff_segment(
@@ -159,10 +207,16 @@ impl RuntimeWorkRpcHandler {
             .active_handoff_segment(&local_task_id)
             .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?
             .ok_or_else(|| AppIpcError::new("not_found", "handoff segment was not found"))?;
-        if active.segment_id != segment_id {
+        let expected_first_turn_id = payload["expectedFirstTurnId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| AppIpcError::new("bad_request", "expectedFirstTurnId is required"))?;
+        if active.segment_id != segment_id
+            || active.first_turn_id.as_deref() != Some(expected_first_turn_id)
+        {
             return Err(AppIpcError::new(
                 "segment_conflict",
-                "Only the currently active handoff segment can be retried",
+                "Only the current handoff attempt can be retried",
             ));
         }
         if !matches!(
@@ -201,10 +255,12 @@ impl RuntimeWorkRpcHandler {
             ));
         }
 
+        let persisted_permission_profile =
+            super::policy::retry_permission_profile(&link, active.handoff_meta.as_ref())?;
         // Always mint a fresh `first_turn_id`, `launch_token`, and `clientUserMessageId`
         // so retried Claude Code / ACP outcomes never collide with a failed attempt's
         // `runtime_work_message_operations` or `runtime_work_portable_turns` keys.
-        let new_launch_token = format!("{}:{}", self.boot_id, uuid::Uuid::new_v4());
+        let new_launch_token = self.new_handoff_launch_token()?;
         let first_turn_id = uuid::Uuid::new_v4().to_string();
         let retry_client_msg_id = format!("handoff-retry-{}", uuid::Uuid::new_v4());
 
@@ -320,18 +376,37 @@ impl RuntimeWorkRpcHandler {
             let request = execution_request_val.as_object_mut().ok_or_else(|| {
                 AppIpcError::new("bad_request", "Invalid Claude Code retry request")
             })?;
-            for (key, saved) in [
-                ("runtime_executable_path", "runtimeExecutablePath"),
-                ("claude_permission_mode", "claudePermissionMode"),
+            let (executable, mode) = active
+                .claude_retry_settings()
+                .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
+            for (key, alias, saved) in [
+                (
+                    "runtime_executable_path",
+                    "runtimeExecutablePath",
+                    executable,
+                ),
+                ("claude_permission_mode", "claudePermissionMode", mode),
             ] {
                 request.remove(key);
-                request.remove(saved);
-                if let Some(value) = link.runtime_handle.get(saved) {
-                    request.insert(key.to_owned(), value.clone());
+                request.remove(alias);
+                if let Some(value) = saved {
+                    request.insert(key.to_owned(), Value::from(value));
                 }
             }
         }
-        execution_request_val["prompt"] = prompt.clone();
+        let fields = execution_request_val
+            .as_object_mut()
+            .ok_or_else(|| AppIpcError::new("bad_request", "Invalid handoff retry request"))?;
+        for key in [
+            "additionalContext",
+            "additional_context",
+            "attachments",
+            "attachmentIds",
+            "attachment_ids",
+        ] {
+            fields.remove(key);
+        }
+        fields.insert("prompt".to_owned(), prompt.clone());
         let mut retry_payload = json!({
             "taskId": local_task_id,
             "message": message,
@@ -341,9 +416,24 @@ impl RuntimeWorkRpcHandler {
             "executionRequest": execution_request_val,
         });
         for key in ["attachments", "attachmentIds"] {
-            if let Some(items) = input.get(key).filter(|value| value.is_array()) {
+            if let Some(items) = input.get(key).filter(|value| !value.is_null()) {
+                if !items.is_array() {
+                    return Err(AppIpcError::new(
+                        "storage_error",
+                        "Invalid original handoff attachments",
+                    ));
+                }
                 retry_payload[key] = items.clone();
             }
+        }
+        if let Some(context) = input.get("additionalContext") {
+            if !context.is_object() {
+                return Err(AppIpcError::new(
+                    "storage_error",
+                    "Invalid original handoff context",
+                ));
+            }
+            retry_payload["additionalContext"] = context.clone();
         }
         if let Some(mut addr) = payload.get("address").filter(|v| v.is_object()).cloned() {
             if let Some(obj) = addr.as_object_mut() {
@@ -381,41 +471,12 @@ impl RuntimeWorkRpcHandler {
         let portable_scope = self
             .store
             .sync_enrollment(&local_task_id)
-            .ok()
-            .flatten()
+            .map_err(storage_error)?
             .and_then(|enrolled_scope| {
                 self.verified_portable_scope()
                     .filter(|(scope, _)| scope == &enrolled_scope)
             });
 
-        let prepared = self
-            .store
-            .prepare_handoff_segment_for_retry(
-                &local_task_id,
-                &segment_id,
-                &new_launch_token,
-                &first_turn_id,
-                Some(&retry_client_msg_id),
-            )
-            .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
-        if !prepared {
-            return Err(AppIpcError::new(
-                "segment_conflict",
-                "Handoff segment state changed before retry could start",
-            ));
-        }
-        let persisted_permission_profile = active
-            .handoff_meta
-            .as_ref()
-            .and_then(|meta| meta.get("permissionProfile"))
-            .filter(|v| !v.is_null())
-            .cloned()
-            .or_else(|| {
-                link.runtime_handle
-                    .get("runtimePermissionProfile")
-                    .filter(|v| !v.is_null())
-                    .cloned()
-            });
         let persisted_model_selection = active
             .handoff_meta
             .as_ref()
@@ -436,6 +497,7 @@ impl RuntimeWorkRpcHandler {
             .cloned();
         let retry_ctx = HandoffRetryContext {
             segment_id: active.segment_id.clone(),
+            expected_first_turn_id: expected_first_turn_id.to_owned(),
             runtime: active.runtime.clone(),
             launch_token: new_launch_token.clone(),
             first_turn_id,
@@ -492,4 +554,56 @@ impl RuntimeWorkRpcHandler {
             }
         }
     }
+}
+
+pub(super) fn original_input(
+    request: &ExecutionRequest,
+    payload: &Value,
+) -> Result<Value, AppIpcError> {
+    let mut content = json!({
+        "prompt": request.prompt,
+        "message": payload.get("message").and_then(Value::as_str).map(str::to_owned)
+            .unwrap_or_else(|| crate::runtime_work::util::prompt_text(&request.prompt)),
+    });
+    for (key, submitted) in [
+        (
+            "attachments",
+            request
+                .extra
+                .get("attachments")
+                .or_else(|| payload.get("attachments")),
+        ),
+        (
+            "attachmentIds",
+            payload
+                .get("attachmentIds")
+                .or_else(|| request.extra.get("attachmentIds")),
+        ),
+    ] {
+        if let Some(value) = submitted.filter(|v| !v.is_null()) {
+            let items = value
+                .as_array()
+                .ok_or_else(|| AppIpcError::new("bad_request", "Invalid handoff attachments"))?;
+            if !items.is_empty() {
+                content[key] = value.clone();
+            }
+        }
+    }
+    if let Some(context) = request
+        .extra
+        .get("additionalContext")
+        .or_else(|| request.extra.get("additional_context"))
+        .filter(|v| !v.is_null())
+    {
+        let mut entries = context
+            .as_object()
+            .ok_or_else(|| AppIpcError::new("bad_request", "Invalid handoff context"))?
+            .clone();
+        entries.remove(api_context::PORTABLE_HANDOFF_CONTEXT_KEY);
+        entries.remove(api_context::CONTEXT_KEY);
+        if !entries.is_empty() {
+            content["additionalContext"] = Value::Object(entries);
+        }
+    }
+    Ok(content)
 }

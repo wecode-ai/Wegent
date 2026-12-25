@@ -19,9 +19,43 @@ import {
   type ConversationExecutionTool,
   type ConversationToolInstance,
 } from '@/providers'
-import type { ModelSelectionConfig, UnifiedModel } from '@/types/api'
+import {
+  RUNTIME_PERMISSION_MODE_OPTION,
+  runtimePermissionModeFromProfile,
+} from '@wegent/chat-core/runtime-permission'
+import type { ModelOptions, ModelSelectionConfig, UnifiedModel } from '@/types/api'
 
 export type { ConversationExecutionTool, ConversationToolInstance }
+
+// Restore persisted options before applying any new, explicit pane selection.
+// Claude plan restricts the session even when the launcher itself needs full access.
+export function restoreSessionPermissions(
+  options: ModelOptions,
+  profile: unknown,
+  claudeMode: unknown
+): ModelOptions {
+  const mode = claudeMode === 'plan' ? 'read-only' : runtimePermissionModeFromProfile(profile)
+  if (
+    !mode ||
+    (options[RUNTIME_PERMISSION_MODE_OPTION] === mode && !('permission_mode' in options))
+  ) {
+    return options
+  }
+  const restored: ModelOptions = { ...options, [RUNTIME_PERMISSION_MODE_OPTION]: mode }
+  delete restored.permission_mode
+  return restored
+}
+
+export function restoreSessionModelSelection(
+  selection: ModelSelectionConfig | null,
+  profile: unknown,
+  claudeMode: unknown
+): ModelSelectionConfig | null {
+  if (!selection) return null
+  const saved = selection.options ?? {}
+  const options = restoreSessionPermissions(saved, profile, claudeMode)
+  return options === saved ? selection : { ...selection, options }
+}
 
 export function supportsLocalTextGeneration(model: UnifiedModel): boolean {
   if (model.isActive === false || model.compatibilityDisabled) return false

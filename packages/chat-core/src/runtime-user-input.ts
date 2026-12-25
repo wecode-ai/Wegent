@@ -340,6 +340,7 @@ const AUTOMATED_USER_MESSAGE_SOURCES = new Set([
   'connection_work',
   'stand_in_activity',
   'wework_control',
+  'supervisor',
 ])
 
 export function isAutomatedRuntimeUserSource(source: string | undefined): boolean {

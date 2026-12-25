@@ -259,7 +259,11 @@ export function createRuntimeWorkApi(client: HttpClient) {
     ): Promise<RuntimeSupervisorResponse> {
       return client.post('/runtime-work/supervisor/resolve', data)
     },
-    listHandoffSegments(address: RuntimeTaskAddress): Promise<RuntimeHandoffSegmentsResponse> {
+    listHandoffSegments(
+      address: RuntimeTaskAddress,
+      options?: { activeOnly?: boolean }
+    ): Promise<RuntimeHandoffSegmentsResponse> {
+      void options
       return Promise.resolve({
         success: true,
         taskId: address.taskId,

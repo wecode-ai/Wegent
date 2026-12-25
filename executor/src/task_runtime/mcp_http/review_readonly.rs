@@ -41,6 +41,10 @@ pub(crate) struct ReviewReadOnlyExecution {
 }
 
 impl ReviewReadOnlyExecution {
+    pub(crate) fn verify_result(&self) -> Result<(), String> {
+        self.session.verify_before_call()
+    }
+
     pub(crate) fn bearer_token(&self) -> String {
         self.token.to_string()
     }

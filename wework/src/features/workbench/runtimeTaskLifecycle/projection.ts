@@ -309,6 +309,21 @@ export function isNewerRuntimeTaskSnapshotRevision(
   return revision(candidate) > revision(current)
 }
 
+export function pickFresherRuntimeTaskSummary(
+  listedTask: RuntimeTaskSummary | null | undefined,
+  lifecycleTask: RuntimeTaskSummary | null | undefined
+) {
+  if (listedTask && lifecycleTask) {
+    return isNewerRuntimeTaskSnapshotRevision(
+      lifecycleTask.snapshotRevision,
+      listedTask.snapshotRevision
+    )
+      ? lifecycleTask
+      : listedTask
+  }
+  return listedTask ?? lifecycleTask ?? null
+}
+
 /** Persistent metadata has its own order across native execution epochs. */
 export function mergeRuntimeTaskSnapshotMetadata(
   current: RuntimeTaskSummary,
@@ -352,6 +367,7 @@ export function mergeRuntimeTaskSnapshotMetadata(
     'providerInstanceId',
     'providerRevision',
     'runtimePermissionProfile',
+    'claudePermissionMode',
     'executorSession',
   ]) {
     if (Object.hasOwn(candidate.runtimeHandle ?? {}, field)) {

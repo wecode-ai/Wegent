@@ -632,6 +632,7 @@ export function reconcileCurrentRuntimeTaskAddress(
       'providerRevision',
       'executorSession',
       'runtimePermissionProfile',
+      'claudePermissionMode',
       'modelSelection',
       'model_selection',
     ]) {

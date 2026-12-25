@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'vitest'
 import type { RuntimeTaskSummary, RuntimeWorkListResponse } from '@/types/api'
-import { compareRuntimeTaskSnapshotFreshness } from './projection'
+import { compareRuntimeTaskSnapshotFreshness, pickFresherRuntimeTaskSummary } from './projection'
+import { createWorkbenchModelSource } from '../workbenchModelSource'
+import { restoreSessionPermissions } from '../runtimeModelSelection'
 import { RuntimeTaskLifecycleStore } from './RuntimeTaskLifecycleStore'
 import { initialWorkbenchState, workbenchReducer } from '../workbenchReducer'
 import { mergeRuntimeWorkLists } from '../runtimeWorkMerge'
@@ -49,6 +51,60 @@ const work = (task: RuntimeTaskSummary): RuntimeWorkListResponse => ({
 })
 
 describe('persistent metadata and native lifecycle ownership', () => {
+  test('a newer permission supersedes an automatic selection while a user edit remains explicit', () => {
+    const listed = {
+      ...previous,
+      snapshotRevision: '9',
+      runtimeHandle: { runtimePermissionProfile: ':danger-full-access' },
+    }
+    const live = {
+      ...previous,
+      snapshotRevision: '10',
+      runtimeHandle: { runtimePermissionProfile: ':read-only' },
+    }
+    const source = createWorkbenchModelSource(
+      {
+        listModels: async () => {
+          throw new Error('Unexpected catalog request')
+        },
+      },
+      'test'
+    )
+    const old = { permissionMode: 'full-access' }
+    source.seed('task', null, old, 'old')
+    for (const [a, b] of [
+      [listed, live],
+      [live, listed],
+    ]) {
+      const latest = pickFresherRuntimeTaskSummary(a, b)
+      const effective = restoreSessionPermissions(
+        old,
+        latest?.runtimeHandle?.runtimePermissionProfile,
+        undefined
+      )
+      expect(
+        source.getSelectedModelOptionsForScope('task', effective.permissionMode).permissionMode
+      ).toBe('read-only')
+    }
+    source.option('task', { ...old, reasoning: 'high' }, 'reasoning')
+    expect(source.getSelectedModelOptionsForScope('task', 'read-only').permissionMode).toBe(
+      'read-only'
+    )
+    source.option('task', { permissionMode: 'workspace-write' }, 'permissionMode')
+    expect(source.getSelectedModelOptionsForScope('task', 'read-only').permissionMode).toBe(
+      'workspace-write'
+    )
+    const model = { name: 'example', type: 'runtime' as const }
+    source.seed('task', model, old, 'accepted')
+    expect(source.getSelectedModelOptionsForScope('task', 'read-only').permissionMode).toBe(
+      'read-only'
+    )
+    source.select('task', model, { ...old, permissionMode: 'workspace-write' }, true)
+    expect(source.getSelectedModelOptionsForScope('task', 'read-only').permissionMode).toBe(
+      'read-only'
+    )
+  })
+
   const assertRecovered = (task: RuntimeTaskSummary | null | undefined) => {
     expect(task?.executionState).toEqual(previous.executionState)
     expect(task?.snapshotRevision).toBe('101')

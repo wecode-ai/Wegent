@@ -17,6 +17,7 @@ use super::{REVIEW_MODE_DEEP, REVIEW_MODE_FAST};
 pub(crate) struct SupervisorRunOverride {
     pub(crate) review_mode: Option<String>,
     pub(crate) review_targets: Option<Value>,
+    pub(crate) expected_session: Option<(u64, Option<String>)>,
 }
 
 /// Returns `true` when the runtime supervisor model config belongs to a generic ACP

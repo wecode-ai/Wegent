@@ -202,11 +202,10 @@ pub(crate) fn execute_tool_json(
                 .map_err(|e| format!("Invalid search_code arguments: {e}"))?;
             exec_search_code(session, args, call_budget)?
         }
-        "read_diff" => {
-            let args: ReadDiffArgs = serde_json::from_value(arguments.clone())
-                .map_err(|e| format!("Invalid read_diff arguments: {e}"))?;
-            exec_read_diff(session, args, call_budget)?
-        }
+        "read_diff" => serde_json::from_value::<ReadDiffArgs>(arguments.clone())
+            .map_err(|e| format!("Invalid read_diff arguments: {e}"))
+            .and_then(|args| exec_read_diff(session, args, call_budget))
+            .inspect_err(|_| session.abort())?,
         "list_files" => {
             let args: ListFilesArgs = serde_json::from_value(arguments.clone())
                 .map_err(|e| format!("Invalid list_files arguments: {e}"))?;
@@ -546,7 +545,7 @@ fn exec_read_diff(
         &targets,
         diff_budget,
         Some(Arc::clone(&session.aborted)),
-    );
+    )?;
     Ok(json!(snapshot))
 }
 

@@ -94,7 +94,11 @@ struct ChildWatchdog {
 }
 
 impl ChildWatchdog {
-    fn start(child: Child, deadline: Instant, abort: Option<Arc<AtomicBool>>) -> Self {
+    fn start(
+        child: Child,
+        deadline: Instant,
+        abort: Option<Arc<AtomicBool>>,
+    ) -> Result<Self, String> {
         let child_slot = Arc::new(Mutex::new(Some(child)));
         let signal = Arc::new((Mutex::new(false), Condvar::new()));
         let child_for_thread = Arc::clone(&child_slot);
@@ -134,13 +138,14 @@ impl ChildWatchdog {
                         }
                     }
                 }
-            })
-            .ok();
-        Self {
+            });
+        let mut watcher = Self {
             child: child_slot,
             signal,
-            handle,
-        }
+            handle: None,
+        };
+        watcher.handle = Some(handle.map_err(|err| format!("Cannot start Git watchdog: {err}"))?);
+        Ok(watcher)
     }
 
     fn kill_now(&self) {
@@ -151,18 +156,32 @@ impl ChildWatchdog {
         }
     }
 
-    fn finish(mut self) -> Option<std::process::ExitStatus> {
-        {
-            let (lock, cvar) = &*self.signal;
-            let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
-            *done = true;
-            cvar.notify_all();
+    fn stop_for_budget(&self) -> Result<bool, String> {
+        let mut slot = self
+            .child
+            .lock()
+            .map_err(|_| "Git review process lock failed")?;
+        let child = slot.as_mut().ok_or("Missing Git process")?;
+        if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+            return Ok(false);
         }
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+        child.kill().map_err(|err| err.to_string())?;
+        Ok(true)
+    }
+
+    fn finish(self) -> Option<std::process::ExitStatus> {
+        // EOF does not mean the process exited. Keep the watchdog running and
+        // release the child lock between checks so cancellation can still kill it.
+        loop {
+            {
+                let mut child = self.child.lock().ok()?;
+                if let Some(status) = child.as_mut()?.try_wait().ok()? {
+                    child.take();
+                    return Some(status);
+                }
+            }
+            std::thread::park_timeout(Duration::from_millis(2));
         }
-        let mut child = self.child.lock().ok()?.take()?;
-        child.wait().ok()
     }
 }
 
@@ -247,7 +266,7 @@ fn resolve_head_commit_oid_with_abort(
         .ok()?;
     let mut stdout = child.stdout.take()?;
     let effective_deadline = deadline.min(Instant::now() + GIT_REV_PARSE_TIMEOUT);
-    let watchdog = ChildWatchdog::start(child, effective_deadline, abort);
+    let watchdog = ChildWatchdog::start(child, effective_deadline, abort).ok()?;
     let mut buf = Vec::with_capacity(64);
     let _ = stdout.by_ref().take(128).read_to_end(&mut buf);
     let status = watchdog.finish()?;
@@ -268,7 +287,7 @@ pub(crate) fn collect_bounded_diff(
     baseline_commit_oid: Option<&str>,
     targets: &ReviewTargets,
     budget_bytes: usize,
-) -> BoundedDiffSnapshot {
+) -> Result<BoundedDiffSnapshot, String> {
     collect_bounded_diff_with_abort(workspace, baseline_commit_oid, targets, budget_bytes, None)
 }
 
@@ -279,12 +298,34 @@ pub(crate) fn collect_bounded_diff_with_abort(
     targets: &ReviewTargets,
     budget_bytes: usize,
     abort: Option<Arc<AtomicBool>>,
-) -> BoundedDiffSnapshot {
+) -> Result<BoundedDiffSnapshot, String> {
+    let explicit = targets.commit_range.is_some()
+        || !targets.file_paths.is_empty()
+        || targets.include_untracked;
     if !workspace.is_dir() {
-        return BoundedDiffSnapshot {
-            strategy: "no_workspace".to_owned(),
+        if explicit {
+            return Err("Git review workspace is unavailable".into());
+        }
+        return Ok(BoundedDiffSnapshot {
+            strategy: "no_workspace".into(),
             ..Default::default()
-        };
+        });
+    }
+    // General supervision also runs in plain directories without a repository.
+    if !explicit && baseline_commit_oid.is_none() {
+        let mut repository = false;
+        for dir in workspace.ancestors() {
+            if dir.join(".git").try_exists().map_err(|e| e.to_string())? {
+                repository = true;
+                break;
+            }
+        }
+        if !repository {
+            return Ok(BoundedDiffSnapshot {
+                strategy: "no_repository".into(),
+                ..Default::default()
+            });
+        }
     }
 
     let mut omitted_sensitive_files = 0usize;
@@ -298,11 +339,14 @@ pub(crate) fn collect_bounded_diff_with_abort(
     // Fail closed: if caller explicitly requested ONLY denied/invalid filePaths, never
     // drop the filter and dump the whole repository.
     if !targets.file_paths.is_empty() && safe_file_filters.is_empty() {
-        return BoundedDiffSnapshot {
+        if targets.commit_range.is_some() {
+            return Err("No readable paths in requested Git range".into());
+        }
+        return Ok(BoundedDiffSnapshot {
             strategy: "filtered_empty".to_owned(),
             omitted_sensitive_files,
             ..Default::default()
-        };
+        });
     }
 
     let deadline = Instant::now() + GIT_DIFF_TIMEOUT;
@@ -312,72 +356,56 @@ pub(crate) fn collect_bounded_diff_with_abort(
     let mut stream_truncated = false;
     let hard_cap = budget_bytes.saturating_add(4 * 1024);
 
-    let mut run_section = |label: &str, args: &[&str]| {
-        if filtered_diff.len() >= hard_cap || Instant::now() >= deadline {
+    let mut run_section = |label: &str, args: &[&str]| -> Result<(), String> {
+        check_git_deadline(deadline, abort.as_deref())?;
+        if filtered_diff.len() >= hard_cap {
             stream_truncated = true;
-            return;
-        }
-        if abort
-            .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::Acquire))
-        {
-            return;
+            return Ok(());
         }
         let remaining_cap = hard_cap.saturating_sub(filtered_diff.len());
-        if let Some(sec) = stream_filtered_git_diff(
+        let sec = stream_filtered_git_diff(
             workspace,
             args,
             &safe_file_filters,
             remaining_cap,
             deadline,
             abort.clone(),
-        ) {
-            omitted_sensitive_files += sec.omitted;
-            stream_truncated |= sec.truncated;
-            for f in sec.files {
-                if seen_files.insert(f.clone()) {
-                    changed_files.push(f);
-                }
-            }
-            if !sec.text.is_empty() {
-                if !filtered_diff.is_empty() {
-                    filtered_diff.push('\n');
-                }
-                filtered_diff.push_str(&format!("# section: {label}\n"));
-                filtered_diff.push_str(&sec.text);
+        )?;
+        omitted_sensitive_files += sec.omitted;
+        stream_truncated |= sec.truncated;
+        for f in sec.files {
+            if seen_files.insert(f.clone()) {
+                changed_files.push(f);
             }
         }
+        if !sec.text.is_empty() {
+            if !filtered_diff.is_empty() {
+                filtered_diff.push('\n');
+            }
+            filtered_diff.push_str(&format!("# section: {label}\n"));
+            filtered_diff.push_str(&sec.text);
+        }
+        Ok(())
     };
 
     let strategy;
     if let Some(range) = targets.commit_range.as_deref() {
-        if validate_git_ref_or_range(range).is_ok() {
-            strategy = format!("commit_range:{range}");
-            run_section("commit_range", &[range]);
-        } else {
-            return BoundedDiffSnapshot {
-                strategy: "invalid_commit_range".to_owned(),
-                omitted_sensitive_files,
-                ..Default::default()
-            };
-        }
+        validate_git_ref_or_range(range)?;
+        strategy = format!("commit_range:{range}");
+        run_section("commit_range", &[range])?;
     } else {
-        let has_new_commits = if let Some(base) =
-            baseline_commit_oid.filter(|b| validate_git_ref_or_range(b).is_ok())
-        {
-            match resolve_head_commit_oid_with_abort(workspace, deadline, abort.clone()) {
-                Some(cur) if base != cur.as_str() => {
-                    let range = format!("{base}..HEAD");
-                    run_section("committed_since_baseline", &[&range]);
-                    true
-                }
-                _ => false,
+        let mut has_new_commits = false;
+        if let Some(base) = baseline_commit_oid {
+            validate_git_ref_or_range(base)?;
+            let head = resolve_head_commit_oid_with_abort(workspace, deadline, abort.clone())
+                .ok_or("Cannot resolve Git HEAD for review")?;
+            if base != head {
+                run_section("committed_since_baseline", &[&format!("{base}..{head}")])?;
+                has_new_commits = true;
             }
-        } else {
-            false
-        };
-        run_section("staged", &["--cached"]);
-        run_section("unstaged", &[]);
+        }
+        run_section("staged", &["--cached"])?;
+        run_section("unstaged", &[])?;
         strategy = if has_new_commits {
             "baseline_commits_and_working_tree".to_owned()
         } else {
@@ -386,18 +414,15 @@ pub(crate) fn collect_bounded_diff_with_abort(
     }
 
     // Untracked files are NEVER included unless explicitly opted in.
-    if targets.include_untracked
-        && !abort
-            .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::Acquire))
-    {
-        let (untracked_files, untracked_snippets, skipped) = collect_opted_in_untracked(
+    if targets.include_untracked {
+        let (untracked_files, untracked_snippets, skipped, truncated) = collect_opted_in_untracked(
             workspace,
             &safe_file_filters,
             (budget_bytes / 3).max(1024),
             deadline,
             abort,
-        );
+        )?;
+        stream_truncated |= truncated;
         omitted_sensitive_files += skipped;
         for f in untracked_files {
             if seen_files.insert(f.clone()) {
@@ -429,14 +454,58 @@ pub(crate) fn collect_bounded_diff_with_abort(
         diff = format!("{prefix}{marker}");
     }
 
-    BoundedDiffSnapshot {
+    Ok(BoundedDiffSnapshot {
         strategy,
         changed_files,
         total_changed_files,
         diff,
         truncated: files_truncated || any_text_trunc,
         omitted_sensitive_files,
+    })
+}
+
+fn check_git_deadline(deadline: Instant, abort: Option<&AtomicBool>) -> Result<(), String> {
+    if abort.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err("Git review cancelled".into());
     }
+    if Instant::now() >= deadline {
+        return Err("Git review timed out".into());
+    }
+    Ok(())
+}
+
+fn finish_git(
+    watchdog: ChildWatchdog,
+    budget_stop: bool,
+    deadline: Instant,
+    abort: Option<&AtomicBool>,
+) -> Result<(), String> {
+    let stopped = budget_stop && watchdog.stop_for_budget()?;
+    let status = watchdog.finish().ok_or("Cannot wait for Git review")?;
+    check_git_deadline(deadline, abort)?;
+    #[cfg(unix)]
+    let stopped =
+        stopped && std::os::unix::process::ExitStatusExt::signal(&status) == Some(libc::SIGKILL);
+    if !stopped && !status.success() {
+        return Err(format!("Git review failed ({status})"));
+    }
+    Ok(())
+}
+
+#[test]
+fn budget_does_not_mask_an_already_failed_git_process() {
+    let repo = tempfile::tempdir().unwrap();
+    let mut git = Command::new("git")
+        .current_dir(repo.path())
+        .args(["diff", "HEAD~987654..HEAD", "--"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(!git.wait().unwrap().success());
+    let deadline = Instant::now() + GIT_DIFF_TIMEOUT;
+    let watchdog = ChildWatchdog::start(git, deadline, None).unwrap();
+    assert!(finish_git(watchdog, true, deadline, None).is_err());
 }
 
 struct StreamedDiffSection {
@@ -453,8 +522,11 @@ fn stream_filtered_git_diff(
     max_kept_bytes: usize,
     deadline: Instant,
     abort: Option<Arc<AtomicBool>>,
-) -> Option<StreamedDiffSection> {
+) -> Result<StreamedDiffSection, String> {
     let mut cmd = Command::new("git");
+    if !file_filters.is_empty() {
+        cmd.arg("--literal-pathspecs");
+    }
     cmd.args([
         "-c",
         "core.quotepath=false",
@@ -485,9 +557,9 @@ fn stream_filtered_git_diff(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
-    let stdout = child.stdout.take()?;
-    let watchdog = ChildWatchdog::start(child, deadline, abort.clone());
+        .map_err(|err| err.to_string())?;
+    let stdout = child.stdout.take().ok_or("Missing Git output")?;
+    let watchdog = ChildWatchdog::start(child, deadline, abort.clone())?;
     let mut reader = BufReader::new(stdout.take(256 * 1024));
 
     let mut files = Vec::new();
@@ -501,20 +573,15 @@ fn stream_filtered_git_diff(
     let max_line_bytes = max_kept_bytes.clamp(4 * 1024, 64 * 1024);
     let mut raw_line = Vec::with_capacity(4096);
 
-    loop {
-        if Instant::now() >= deadline
-            || abort
-                .as_ref()
-                .is_some_and(|flag| flag.load(Ordering::Acquire))
-            || (reader.get_ref().limit() == 0 && reader.buffer().is_empty())
+    let budget_stop = loop {
+        check_git_deadline(deadline, abort.as_deref())?;
+        if (reader.get_ref().limit() == 0 && reader.buffer().is_empty())
             || kept.len() >= max_kept_bytes
         {
-            truncated = true;
-            watchdog.kill_now();
-            break;
+            break true;
         }
         match read_bounded_line(&mut reader, &mut raw_line, max_line_bytes) {
-            Ok((0, _)) => break,
+            Ok((0, _)) => break false,
             Ok((_, line_was_truncated)) => {
                 let line = String::from_utf8_lossy(&raw_line);
                 if line.starts_with("diff --git ") {
@@ -554,27 +621,23 @@ fn stream_filtered_git_diff(
                         }
                         truncated = true;
                         if kept.len() >= max_kept_bytes {
-                            watchdog.kill_now();
-                            break;
+                            break true;
                         }
                     } else {
                         kept.push_str(&line);
                     }
                 }
             }
-            Err(_) => {
-                watchdog.kill_now();
-                break;
-            }
+            Err(err) => return Err(err.to_string()),
         }
-    }
-    let _ = watchdog.finish();
+    };
+    finish_git(watchdog, budget_stop, deadline, abort.as_deref())?;
 
-    Some(StreamedDiffSection {
+    Ok(StreamedDiffSection {
         files,
         text: kept,
         omitted,
-        truncated,
+        truncated: truncated || budget_stop,
     })
 }
 
@@ -656,13 +719,19 @@ fn collect_opted_in_untracked(
     max_bytes: usize,
     deadline: Instant,
     abort: Option<Arc<AtomicBool>>,
-) -> (Vec<String>, String, usize) {
-    let Ok(canon_ws) = workspace.canonicalize() else {
-        return (Vec::new(), String::new(), 0);
-    };
+) -> Result<(Vec<String>, String, usize, bool), String> {
+    check_git_deadline(deadline, abort.as_deref())?;
+    let canon_ws = workspace.canonicalize().map_err(|e| e.to_string())?;
     let roots = [canon_ws];
     let mut cmd = Command::new("git");
-    cmd.args(["ls-files", "--others", "--exclude-standard", "-z", "--"]);
+    cmd.args([
+        "--literal-pathspecs",
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+    ]);
     if file_filters.is_empty() {
         cmd.arg(".");
     } else {
@@ -670,45 +739,37 @@ fn collect_opted_in_untracked(
             cmd.arg(f);
         }
     }
-    let Ok(mut child) = cmd
+    let mut child = cmd
         .current_dir(workspace)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-    else {
-        return (Vec::new(), String::new(), 0);
-    };
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return (Vec::new(), String::new(), 0);
-    };
-    let watchdog = ChildWatchdog::start(child, deadline, abort.clone());
+        .map_err(|err| err.to_string())?;
+    let stdout = child.stdout.take().ok_or("Missing Git output")?;
+    let watchdog = ChildWatchdog::start(child, deadline, abort.clone())?;
     let mut reader = BufReader::new(stdout.take(512 * 1024));
     let mut files = Vec::new();
     let mut text = String::new();
     let mut omitted = 0usize;
     let mut inspected = 0usize;
+    let mut content_truncated = false;
     let mut raw_entry = Vec::with_capacity(256);
 
-    loop {
-        if Instant::now() >= deadline
-            || abort
-                .as_ref()
-                .is_some_and(|flag| flag.load(Ordering::Acquire))
-            || inspected >= MAX_UNTRACKED_INSPECTED
+    let budget_stop = loop {
+        check_git_deadline(deadline, abort.as_deref())?;
+        if inspected >= MAX_UNTRACKED_INSPECTED
             || files.len() >= FAST_MAX_FILES
+            || (reader.get_ref().limit() == 0 && reader.buffer().is_empty())
         {
-            watchdog.kill_now();
-            break;
+            break true;
         }
         raw_entry.clear();
         match reader.read_until(0, &mut raw_entry) {
-            Ok(0) => break,
+            Ok(0) => break false,
             Ok(_) => {
                 if raw_entry.pop() != Some(0) {
-                    break;
+                    break true;
                 }
                 inspected += 1;
                 if raw_entry.is_empty() || raw_entry.len() > 2048 {
@@ -719,46 +780,49 @@ fn collect_opted_in_untracked(
                     omitted += 1;
                     continue;
                 }
-                let Ok((canon, _, display)) = resolve_workspace_path_canonical(&roots, &rel, false)
-                else {
+                let meta = roots[0]
+                    .join(&rel)
+                    .symlink_metadata()
+                    .map_err(|err| format!("Cannot inspect untracked file: {err}"))?;
+                if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
                     omitted += 1;
                     continue;
-                };
+                }
+                let (canon, _, display) = resolve_workspace_path_canonical(&roots, &rel, false)?;
                 let remaining = max_bytes.saturating_sub(text.len());
                 let read_cap = remaining.clamp(512, 8 * 1024) as u64;
-                let Ok(file) = super::sandbox::open_regular_file(&canon, 2 * 1024 * 1024) else {
-                    continue;
-                };
+                let file = super::sandbox::open_regular_file(&canon, 2 * 1024 * 1024)
+                    .map_err(|err| format!("Cannot open untracked file: {err}"))?;
                 let mut buf = Vec::new();
-                if file.take(read_cap).read_to_end(&mut buf).is_err() {
-                    continue;
-                }
+                file.take(read_cap + 1)
+                    .read_to_end(&mut buf)
+                    .map_err(|err| format!("Cannot read untracked file: {err}"))?;
                 if is_binary_bytes(&buf) {
                     continue;
                 }
-                files.push(display.clone());
-                if text.len() < max_bytes {
-                    let content = String::from_utf8_lossy(&buf);
-                    let header = format!("+++ untracked/{display}\n");
-                    let avail = max_bytes.saturating_sub(text.len());
-                    if avail > header.len() {
-                        let (slice, _) = truncate_utf8_bytes(&content, avail - header.len());
-                        text.push_str(&header);
-                        text.push_str(slice);
-                        if !text.ends_with('\n') {
-                            text.push('\n');
-                        }
-                    }
+                let header = format!("+++ untracked/{display}\n");
+                files.push(display);
+                if remaining <= header.len() {
+                    content_truncated = true;
+                    continue;
+                }
+                let content = String::from_utf8_lossy(&buf);
+                let (slice, clipped) = truncate_utf8_bytes(
+                    &content,
+                    (remaining - header.len()).min(read_cap as usize),
+                );
+                content_truncated |= clipped || buf.len() > read_cap as usize;
+                text.push_str(&header);
+                text.push_str(slice);
+                if text.len() < max_bytes && !text.ends_with('\n') {
+                    text.push('\n');
                 }
             }
-            Err(_) => {
-                watchdog.kill_now();
-                break;
-            }
+            Err(err) => return Err(err.to_string()),
         }
-    }
-    let _ = watchdog.finish();
-    (files, text, omitted)
+    };
+    finish_git(watchdog, budget_stop, deadline, abort.as_deref())?;
+    Ok((files, text, omitted, budget_stop || content_truncated))
 }
 
 /// Use Git's own tracking rules. Bound the query to the requested subtree and
@@ -809,7 +873,7 @@ impl ReviewFiles {
             child,
             Instant::now() + GIT_REV_PARSE_TIMEOUT,
             Some(session.aborted.clone()),
-        );
+        )?;
         let mut reader = BufReader::new(stdout.take(2 * 1024 * 1024));
         let mut files = std::collections::BTreeSet::new();
         let mut entry = Vec::new();

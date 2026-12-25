@@ -124,13 +124,46 @@ fn diff_collector_covers_clean_after_commit_excludes_untracked_and_caps_budget()
         Some(&baseline),
         &ReviewTargets::default(),
         FAST_DIFF_BUDGET_BYTES,
-    );
+    )
+    .unwrap();
+    for (range, valid) in [("HEAD..HEAD", true), ("HEAD~987654..HEAD", false)] {
+        let result = collect_bounded_diff(
+            repo,
+            None,
+            &ReviewTargets {
+                commit_range: Some(range.into()),
+                ..Default::default()
+            },
+            FAST_DIFF_BUDGET_BYTES,
+        );
+        if valid {
+            assert!(result.unwrap().diff.is_empty());
+        } else {
+            assert!(result.unwrap_err().contains("Git review failed"));
+        }
+    }
     assert_eq!(snap.strategy, "baseline_commits_and_working_tree");
     assert!(snap.changed_files.iter().any(|f| f == "app.rs"));
     assert!(!snap.diff.contains("super-secret-value"));
     assert!(!snap.diff.contains("untracked-should-not-leak"));
     assert!(snap.diff.len() <= FAST_DIFF_BUDGET_BYTES);
     assert!(snap.truncated);
+
+    let mut targets = ReviewTargets {
+        file_paths: vec!["a[p]p.rs".into(), "untracked_[n]otes.txt".into()],
+        include_untracked: true,
+        ..Default::default()
+    };
+    let literal =
+        collect_bounded_diff(repo, Some(&baseline), &targets, FAST_DIFF_BUDGET_BYTES).unwrap();
+    assert!(literal.changed_files.is_empty());
+    assert!(literal.diff.is_empty());
+    fs::write(repo.join("untracked_[n]otes.txt"), "literal".repeat(1200)).unwrap();
+    targets.file_paths.remove(0);
+    let literal = collect_bounded_diff(repo, None, &targets, FAST_DIFF_BUDGET_BYTES).unwrap();
+    assert_eq!(literal.changed_files, targets.file_paths);
+    assert!(literal.diff.contains("literalliteral"));
+    assert!(literal.truncated);
 
     let session = ReviewReadOnlySession::new(
         repo.to_owned(),
@@ -158,6 +191,33 @@ fn diff_collector_covers_clean_after_commit_excludes_untracked_and_caps_budget()
     let read = execute_tool(&session, "read_file", &json!({"path":"app.rs","endLine":1})).unwrap();
     assert!(read["content"].as_str().unwrap().contains("alpha"));
 
+    assert!(execute_tool(
+        &session,
+        "read_diff",
+        &json!({"commitRange":"HEAD~987654..HEAD"})
+    )
+    .is_err());
+    assert!(session.is_aborted());
+    for args in [
+        json!({"commitRange":true}),
+        json!({"path":"/invalid"}),
+        json!({"commitRange":"--invalid"}),
+    ] {
+        let session = ReviewReadOnlySession::new(
+            repo.to_owned(),
+            Vec::new(),
+            None,
+            ReviewTargets::default(),
+            Arc::new(|| Ok(())),
+        );
+        assert!(execute_tool(&session, "read_diff", &args).is_err());
+        assert!(session.is_aborted());
+    }
+    assert!(ReviewTargets::from_value(Some(
+        &json!({"filePaths":["/invalid"],"commitRange":"HEAD~987654..HEAD"})
+    ))
+    .is_err());
+
     // Git flag injection AND tree-ish `:` path-scoping (`HEAD:secrets`) are both rejected.
     assert!(validate_git_ref_or_range("--output=/tmp/pwn").is_err());
     assert!(validate_git_ref_or_range("HEAD..--exec=sh").is_err());
@@ -179,7 +239,8 @@ fn diff_collector_covers_clean_after_commit_excludes_untracked_and_caps_budget()
         None,
         &ReviewTargets::default(),
         FAST_DIFF_BUDGET_BYTES,
-    );
+    )
+    .unwrap();
     assert!(!snap_sensitive.diff.contains("leaked-value"));
     assert!(snap_sensitive.omitted_sensitive_files >= 1);
 
@@ -191,7 +252,8 @@ fn diff_collector_covers_clean_after_commit_excludes_untracked_and_caps_budget()
             ..Default::default()
         },
         FAST_DIFF_BUDGET_BYTES,
-    );
+    )
+    .unwrap();
     assert_eq!(only_denied.strategy, "filtered_empty");
     assert!(only_denied.diff.is_empty());
     assert!(only_denied.changed_files.is_empty());
@@ -316,7 +378,8 @@ fn sandbox_allows_absolute_path_under_ancestor_named_target_and_diff_uses_relati
         None,
         &ReviewTargets::default(),
         FAST_DIFF_BUDGET_BYTES,
-    );
+    )
+    .unwrap();
     assert!(
         snap.changed_files.iter().any(|f| f == "src/main.rs"),
         "expected workspace-relative src/main.rs in {:?}",

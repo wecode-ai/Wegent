@@ -863,87 +863,113 @@ export const SupervisorSuggestionCards = memo(function SupervisorSuggestionCards
   onDismiss,
   onFillDraft,
 }: SupervisorSuggestionCardsProps) {
-  const { t } = useTranslation('common')
-  const [resolvingId, setResolvingId] = useState<string | null>(null)
   const visible = useMemo(
     () => suggestions.filter(suggestion => suggestion.status === 'pending').slice(-2),
     [suggestions]
   )
   if (visible.length === 0) return null
-
-  const resolve = async (
-    suggestion: RuntimeSupervisorSuggestion,
-    action: (suggestion: RuntimeSupervisorSuggestion) => Promise<void>
-  ) => {
-    setResolvingId(suggestion.id)
-    try {
-      await action(suggestion)
-    } finally {
-      setResolvingId(null)
-    }
-  }
-
   return (
     <div data-testid="task-supervisor-suggestions" className="mb-2 space-y-2">
       {visible.map(suggestion => (
-        <div
+        <SupervisorSuggestionCard
           key={suggestion.id}
-          data-testid="task-supervisor-suggestion"
-          className="rounded-lg border border-border/80 bg-surface px-3 py-2.5 shadow-sm"
-        >
-          <div className="flex items-start gap-2">
-            <MessageSquareText className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-medium text-text-secondary">
-                {t('workbench.supervisor_suggestion')}
-              </div>
-              <p className="mt-1 whitespace-pre-wrap text-sm leading-5 text-text-primary">
-                {suggestion.message}
-              </p>
-              {suggestion.rationale && (
-                <p className="mt-1 text-xs leading-5 text-text-muted">{suggestion.rationale}</p>
-              )}
-            </div>
-          </div>
-          <div className="mt-2 flex justify-end gap-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              data-testid="task-supervisor-dismiss-suggestion"
-              disabled={resolvingId === suggestion.id}
-              onClick={() => void resolve(suggestion, onDismiss)}
-            >
-              <X />
-              {t('workbench.supervisor_dismiss')}
-            </Button>
-            {onFillDraft && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-testid="task-supervisor-fill-draft-suggestion"
-                disabled={resolvingId === suggestion.id}
-                onClick={() => onFillDraft(suggestion)}
-              >
-                <PencilLine />
-                {t('workbench.supervisor_fill_draft')}
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              data-testid="task-supervisor-accept-suggestion"
-              disabled={resolvingId === suggestion.id}
-              onClick={() => void resolve(suggestion, onAccept)}
-            >
-              <Check />
-              {t('workbench.supervisor_send_correction')}
-            </Button>
-          </div>
-        </div>
+          suggestion={suggestion}
+          onAccept={onAccept}
+          onDismiss={onDismiss}
+          onFillDraft={onFillDraft}
+        />
       ))}
     </div>
   )
 })
+
+function SupervisorSuggestionCard({
+  suggestion,
+  onAccept,
+  onDismiss,
+  onFillDraft,
+}: Omit<SupervisorSuggestionCardsProps, 'suggestions'> & {
+  suggestion: RuntimeSupervisorSuggestion
+}) {
+  const { t } = useTranslation('common')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const resolve = async (action: SupervisorSuggestionCardsProps['onAccept']) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await action(suggestion)
+    } catch (cause) {
+      setError(formatOperationError(cause, t('workbench.supervisor_resolve_failed')))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div
+      data-testid="task-supervisor-suggestion"
+      className="rounded-lg border border-border/80 bg-surface px-3 py-2.5 shadow-sm"
+    >
+      <div className="flex items-start gap-2">
+        <MessageSquareText className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+        <div className="min-w-0 flex-1">
+          <div className="text-xs font-medium text-text-secondary">
+            {t('workbench.supervisor_suggestion')}
+          </div>
+          <p className="mt-1 whitespace-pre-wrap text-sm leading-5 text-text-primary">
+            {suggestion.message}
+          </p>
+          {suggestion.rationale && (
+            <p className="mt-1 text-xs leading-5 text-text-muted">{suggestion.rationale}</p>
+          )}
+        </div>
+      </div>
+      {error && (
+        <p
+          role="alert"
+          data-testid="task-supervisor-suggestion-error"
+          className="mt-1 text-xs text-destructive"
+        >
+          {error}
+        </p>
+      )}
+      <div className="mt-2 flex justify-end gap-1">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-testid="task-supervisor-dismiss-suggestion"
+          disabled={busy}
+          onClick={() => void resolve(onDismiss)}
+        >
+          <X />
+          {t('workbench.supervisor_dismiss')}
+        </Button>
+        {onFillDraft && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="task-supervisor-fill-draft-suggestion"
+            disabled={busy}
+            onClick={() => onFillDraft(suggestion)}
+          >
+            <PencilLine />
+            {t('workbench.supervisor_fill_draft')}
+          </Button>
+        )}
+        <Button
+          type="button"
+          variant="primary"
+          size="sm"
+          data-testid="task-supervisor-accept-suggestion"
+          disabled={busy}
+          onClick={() => void resolve(onAccept)}
+        >
+          <Check />
+          {t('workbench.supervisor_send_correction')}
+        </Button>
+      </div>
+    </div>
+  )
+}

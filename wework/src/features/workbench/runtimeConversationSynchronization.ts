@@ -129,8 +129,8 @@ export function synchronizeRuntimeConversation(
     if (controller.signal.aborted) throw cancelledRuntimeRead()
     if (writer.generation !== generation) throw new SupersededConversationRead()
     const segments = getRuntimeConversationHandoffSegments(address)
-    const last = segments.at(-1)
-    const complete = last?.executionState === 'completed' && last.segmentSeq + 1 === segments.length
+    const last = segments.active
+    const complete = last?.executionState === 'completed' && segments.complete
     const pageOptions = options.navigationOnly
       ? options
       : {
