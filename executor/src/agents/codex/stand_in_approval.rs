@@ -19,12 +19,20 @@ pub(in crate::agents) fn uses_source_reviewer(request: &ExecutionRequest) -> boo
 fn source_requires_send_confirmation(origin: &Value) -> bool {
     use crate::task_runtime::personal_stand_in::{DINGTALK_PROVIDER, EMAIL_PROVIDER};
 
+    let has_outbound = |provider: &str| {
+        matches!(provider, EMAIL_PROVIDER | DINGTALK_PROVIDER)
+            || crate::runtime_work::connection_host::has_outbound_actions(provider)
+    };
     origin["askBeforeAct"] == true
         && match origin["type"].as_str() {
-            Some("connection_work") => matches!(
-                origin["sourceProvider"].as_str(),
-                Some(EMAIL_PROVIDER | DINGTALK_PROVIDER)
-            ),
+            Some("connection_work") => {
+                origin["sourceProviders"]
+                    .as_array()
+                    .is_some_and(|providers| {
+                        providers.iter().filter_map(Value::as_str).any(has_outbound)
+                    })
+                    || origin["sourceProvider"].as_str().is_some_and(has_outbound)
+            }
             Some("dingtalk_work") => true,
             _ => false,
         }
@@ -352,6 +360,58 @@ mod tests {
                 assert_eq!(native_reviewer(&request), Some(reviewer));
             }
         }
+    }
+
+    #[test]
+    fn dynamically_declared_outbound_action_provider_requires_owner_review_when_ask_before_act() {
+        use crate::protocol::StandInCommandApproval;
+        let _lock = crate::test_env::lock();
+        let manifest = json!({
+            "name": "@example/custom-mail",
+            "wework": {
+                "connections": {
+                    "apiVersion": 1,
+                    "dependencies": {},
+                    "providers": [{
+                        "id": "inbox",
+                        "uses": [],
+                        "channel": "email",
+                        "actions": [{"id": "send_email", "resourceKinds": ["inbox"]}]
+                    }]
+                }
+            }
+        });
+        crate::runtime_work::connection_host::set_managed_manifests(vec![manifest]);
+        for (ask, reviewer) in [(true, "user"), (false, "auto_review")] {
+            let mut request: ExecutionRequest = serde_json::from_value(json!({
+                "origin": {
+                    "type": "connection_work",
+                    "initiatedBy": "stand_in",
+                    "sourceProvider": "@example/custom-mail/inbox",
+                    "askBeforeAct": ask
+                }
+            }))
+            .unwrap();
+            request.stand_in_command_approval = Some(StandInCommandApproval::Ai);
+            assert_eq!(native_reviewer(&request), Some(reviewer));
+        }
+
+        // Mixed-provider work where pending[0] is read-only still routes to owner review
+        // when any provider in sourceProviders advertises outbound actions.
+        let mut mixed: ExecutionRequest = serde_json::from_value(json!({
+            "origin": {
+                "type": "connection_work",
+                "initiatedBy": "stand_in",
+                "sourceProvider": "@example/readonly/feed",
+                "sourceProviders": ["@example/readonly/feed", "@example/custom-mail/inbox"],
+                "askBeforeAct": true
+            }
+        }))
+        .unwrap();
+        mixed.stand_in_command_approval = Some(StandInCommandApproval::Ai);
+        assert_eq!(native_reviewer(&mixed), Some("user"));
+
+        crate::runtime_work::connection_host::clear_account_manifests();
     }
 
     #[test]

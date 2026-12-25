@@ -8,7 +8,10 @@ export const CONVERSATION_EVENT_PROVIDER = '@test/connection-source/records'
 
 /** Publish test-owned records through the real installed DSH connection and MCP dependency. */
 export function createConversationEventSource(options) {
-  const bridge = createBridgeScenario(options, { versionedEventTypes: ['git.event'] })
+  const bridge = createBridgeScenario(options, {
+    versionedEventTypes: ['git.event'],
+    includeListProvider: false,
+  })
   const { resultDir, electronUserDataDirectory, uiTimeoutMs } = options
   const recordsPath = join(resultDir, 'records.json')
   let codexHome
