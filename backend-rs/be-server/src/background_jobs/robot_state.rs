@@ -94,7 +94,7 @@ impl ExecutionCancellations for ProjectCancellations {
     }
 
     async fn publish_runtime(&self, rows: &[Execution]) {
-        super::wake::cancels(&self.0, rows).await;
+        super::wake::cancels(&self.0, rows, "project").await;
     }
 }
 
@@ -121,9 +121,8 @@ pub(crate) async fn fail_preparation(state: &AppState, row: &Execution, error: &
     projection::publish(state, messages).await
 }
 
-/// The post-commit refresh, terminal-run probe and first manager locks use
-/// one recovery session. Cancellation RPCs finish before taking any row lock.
-/// A terminal run repair commits independently and starts a fresh manager scan.
+/// Commit the retry reservation before any RPC, without holding a connection
+/// or database locks while waiting for a Runtime acknowledgement.
 async fn begin_recovery(
     state: &AppState,
     context: &super::JobContext,
@@ -137,17 +136,23 @@ async fn begin_recovery(
         Managers(super::manager_failures::Batch),
     }
 
-    let mut refresh = Some(revoked);
+    if !revoked.is_empty() {
+        let rows = state
+            .mysql
+            .with_transaction(async |tx| refresh_cancellations(tx, revoked).await)
+            .await?;
+        super::wake::cancels(state, &rows, "queue_sweep").await;
+    }
+    if context.cancellation.is_cancelled() {
+        anyhow::bail!("Robot queue scan cancelled");
+    }
+    let mut probe_terminal = true;
     loop {
         let phase = transaction_outcome::run(
             &state.mysql,
             async |tx| {
-                if let Some(ids) = refresh.take() {
-                    let rows = refresh_cancellations(tx, ids).await?;
-                    super::wake::cancels(state, &rows).await;
-                    if context.cancellation.is_cancelled() {
-                        anyhow::bail!("Robot queue scan cancelled");
-                    }
+                if probe_terminal {
+                    probe_terminal = false;
                     let runs = tx.fetch_all(projection::terminal_runs(), ()).await?;
                     if !runs.is_empty() {
                         return Ok(Completion::Rollback(Phase::Terminal(runs)));
@@ -478,7 +483,11 @@ mod recovery_tests {
 
     #[tokio::test]
     async fn missing_post_commit_row_aborts_recovery_before_locks() {
-        let fixture = MysqlRows::start_results(|_| (vec![("id", Value::I64(1))], vec![])).await;
+        let fixture = MysqlRows::start_results(|_| {
+            let count = vec![("COUNT(*)", Value::I64(0))];
+            (count.clone(), vec![count])
+        })
+        .await;
         let app = crate::app_test_support::app(fixture.mysql.clone());
         let (_, stop) = tokio::sync::watch::channel(false);
         let context = super::super::JobContext::for_process("robot", stop);
@@ -486,11 +495,11 @@ mod recovery_tests {
         let commands: Vec<_> = fixture
             .requests()
             .into_iter()
-            .map(|q| q.sql)
-            .skip_while(|s| s != "BEGIN")
+            .skip_while(|q| q.sql != "BEGIN")
             .collect();
         assert_eq!(commands.len(), 3, "{commands:?}");
-        assert!(commands[1].ends_with("loop_item_executions.id = 17"));
-        assert_eq!(commands[2], "ROLLBACK");
+        assert!(commands[1].sql.ends_with("WHERE id IN (?, ?)"));
+        assert_eq!(commands[1].first_integer, Some(17));
+        assert_eq!(commands[2].sql, "ROLLBACK");
     }
 }
