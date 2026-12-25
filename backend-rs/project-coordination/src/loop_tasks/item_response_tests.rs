@@ -904,3 +904,17 @@ async fn cross_project_hierarchy_uses_the_relative_own_access_in_bounded_batches
         assert!(values[3].get("project_name").is_none());
     }
 }
+
+#[test]
+fn round_assignee_and_owning_group_can_coexist_only_with_current_coordination() {
+    let mut item = user_id_item(0, 7);
+    let meta = metadata(json!({"collaboration_group":{"id":"2780179","name":"Team"}}));
+    let group = (Some("2780179".to_string()), Some("Team".to_string()));
+    assert_eq!(group_ownership(&item, &meta, false), group);
+    item.assignee_agent_id = Some("dev".into());
+    assert_eq!(group_ownership(&item, &meta, true), group);
+    assert_eq!(group_ownership(&item, &meta, false), (None, None));
+    let human = user_id_item(8, 7);
+    assert_eq!(group_ownership(&human, &meta, true), group);
+    assert_eq!(group_ownership(&human, &meta, false), (None, None));
+}

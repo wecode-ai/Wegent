@@ -195,7 +195,7 @@ async fn admit(
     );
     let row:Option<(i64,String,Json<Value>)>=tx.fetch_optional("SELECT id,status,metadata FROM project_chat_messages WHERE message_id=? AND message_type='coordination' FOR UPDATE",(root_id.as_str(),)).await.map_err(internal)?;
     let row_missing = row.is_none();
-    let (root_row,status,Json(mut root))=row.unwrap_or_else(||(0,"active".into(),Json(json!({"group":manager.group,"round":1,"protocol":2,"issue_id":key,"project_id":issue.cloud_project_id,"assignment_key":issue.metadata.0["collaboration_group_assignment_key"]}))));
+    let (root_row,mut status,Json(mut root))=row.unwrap_or_else(||(0,"active".into(),Json(json!({"group":manager.group,"round":1,"protocol":2,"issue_id":key,"project_id":issue.cloud_project_id,"assignment_key":issue.metadata.0["collaboration_group_assignment_key"]}))));
     if manager.human() {
         let snapshot = &root["group"];
         if row_missing
@@ -213,6 +213,26 @@ async fn admit(
     if let Some(reply) = manager.reply() {
         if row_missing {
             return Err(denied());
+        }
+        // A handoff closes the dispatch, not the Issue. Validate the newer
+        // signed reply before replacing its receipt in this same transaction.
+        if status == "completed" && root["manager_reply_execution_id"] != reply.execution {
+            if name != "update_issue_status" || a["target_status"] != "completed" {
+                return Err(denied());
+            }
+            crate::issue_assignment::require_review_followup(
+                tx,
+                &manager.device.as_ref().ok_or_else(denied)?.dispatch,
+                &issue,
+                root_row,
+                &root,
+                reply.comment,
+            )
+            .await?;
+            status = "active".into();
+            if let Some(fields) = root.as_object_mut() {
+                fields.remove("final_decision");
+            }
         }
         reply.claim(&mut root, root_row, &status)?;
     } else if !root["manager_reply_execution_id"].is_null() {
@@ -389,10 +409,19 @@ async fn admit(
             next = "completed";
         }
         root[receipt] = json!({"digest":digest,"manager_runtime_task_id":manager.turn,"comment_id":comment_id,"response":{"item":item,"comment":null}});
+        if target == "in_review" && comment_id.is_none() {
+            // Message timestamps have second precision. Keep the Issue's exact
+            // message boundary even when the decision has no public comment.
+            let last: Option<(i64,)> = tx.fetch_optional(
+                "SELECT id FROM project_chat_messages WHERE task_id=? ORDER BY id DESC LIMIT 1 FOR UPDATE",
+                (key,),
+            ).await.map_err(internal)?;
+            root[receipt]["review_after_id"] = json!(last.map_or(root_row, |(id,)| id));
+        }
         json!(item)
     };
     let activity = message_activity_key(&root_id);
-    tx.execute("INSERT INTO project_chat_messages(project_id,sender_type,sender_id,sender_name,message_id,runtime_activity_key,message_type,status,content,metadata) VALUES('','','','',?,?,'coordination',?,'',?) ON DUPLICATE KEY UPDATE status=VALUES(status),metadata=VALUES(metadata)",(root_id,activity,next,Json(root))).await.map_err(internal)?;
+    tx.execute("INSERT INTO project_chat_messages(project_id,sender_type,sender_id,sender_name,message_id,runtime_activity_key,message_type,status,content,metadata) VALUES('','','','',?,?,'coordination',?,'',?) ON DUPLICATE KEY UPDATE status=VALUES(status),metadata=VALUES(metadata),updated_at=CURRENT_TIMESTAMP",(root_id,activity,next,Json(root))).await.map_err(internal)?;
     Ok(Completion::Commit((result, effects)))
 }
 

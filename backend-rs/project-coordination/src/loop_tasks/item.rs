@@ -298,24 +298,36 @@ mod tests {
                         "group":{"leader":{"kind":"agent","id":"7"}}, "round":2,"last_batch":"batch"
                      }).to_string()))]
                 } else if sql.contains("project_chat_messages") {
-                    vec![("metadata",Cell::Text(json!({"dispatch_assignments":[
-                    {"assignment_id":"dev","assignee_type":"agent","execution_id":665},
-                    {"assignment_id":"qa","assignee_type":"agent","execution_id":666},
-                    {"assignment_id":"review","assignee_type":"human","human_assignment_id":"human"}
-                ]}).to_string()))]
+                    let agent = |id: i64, name| {
+                        vec![
+                            ("entry_data", Cell::Text(json!({
+                                "assignment_id":name,"assignee_type":"agent","execution_id":id
+                            }).to_string())),
+                            ("id",Cell::I64(id+10)),
+                            ("status",Cell::Text("completed".into())),
+                        ]
+                    };
+                    let human = vec![
+                        ("entry_data",Cell::Text(json!({
+                            "assignment_id":"review","assignee_type":"human","human_assignment_id":"human"
+                        }).to_string())),
+                        ("id",Cell::Null),("status",Cell::Null),
+                    ];
+                    return (
+                        agent(0, ""),
+                        vec![agent(665, "dev"), agent(666, "qa"), human],
+                    );
                 } else if sql.contains("loop_item_executions") {
-                    let agent = |id| {
+                    let evidence = |id| {
                         vec![
                             ("id", Cell::I64(id)),
-                            ("latest", Cell::I64(id + 10)),
-                            ("status", Cell::Text("completed".into())),
                             (
                                 "evidence",
                                 Cell::Text(json!({"result":"private"}).to_string()),
                             ),
                         ]
                     };
-                    return (agent(0), vec![agent(665), agent(666)]);
+                    return (evidence(0), vec![evidence(675), evidence(676)]);
                 } else {
                     vec![
                         ("assignment", Cell::Text("human".into())),
@@ -351,7 +363,8 @@ mod tests {
         assert_eq!(view["assignments"][1]["executionId"], 676);
         assert!(view["assignments"][0].get("result").is_none());
         assert!(view["assignments"][2].get("deliveryId").is_none());
-        assert_eq!(db.queries().len(), 4);
+        // One root, one coherent round snapshot and one human-delivery query.
+        assert_eq!(db.queries().len(), 3);
         let (_, outcomes) = crate::loop_item_executions::manager_round_outcomes(
             &db.mysql,
             &detail.cloud_project_id,

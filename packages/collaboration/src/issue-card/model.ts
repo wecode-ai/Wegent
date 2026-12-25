@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { issueGroupLabel } from '../issueGroupLabel'
 import { parseBackendTimestamp } from '../issue-detail/issueTimestamp'
 import { localDateKey } from '../project-schedule/model'
 import type { CollaborationPriority } from '../types'
@@ -82,7 +83,9 @@ export function resolveIssueCardAssignee(
   if (item.assignee_group_id) {
     return {
       assigneeKind: 'group',
-      assigneeName: item.assignee_group_name ?? null,
+      assigneeName: issueGroupLabel(item, {
+        agent: item.assignee_agent_id ? agentNames?.[item.assignee_agent_id] : undefined,
+      }),
     }
   }
   if (item.assignee_name) {
