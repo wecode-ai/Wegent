@@ -9,6 +9,7 @@ use crate::{
     state::AppState,
 };
 use anyhow::{Context, Result, bail};
+use brz_mysql::Mysql;
 use serde_json::{Value, json};
 
 pub(crate) fn native_runtime(shell: &Value) -> Option<&'static str> {
@@ -94,6 +95,7 @@ impl Readiness {
     async fn member_kind(
         self,
         state: &AppState,
+        mysql: &impl Mysql,
         owner: i64,
         kind: &str,
         namespace: &str,
@@ -105,7 +107,7 @@ impl Readiness {
                 // Only deployments registering the cache extension supply this client.
                 // A database failure must abort the sweep, not revoke the assignment.
                 let reader = KindStore {
-                    mysql: &state.mysql,
+                    mysql,
                     redis: state.kind_cache_redis.as_ref(),
                 };
                 reader
@@ -118,7 +120,7 @@ impl Readiness {
                         .into()
                     })
             }
-            Self::Execution => KindStore::<_, brz_redis::RedisService>::sql(&state.mysql)
+            Self::Execution => KindStore::<_, brz_redis::RedisService>::sql(mysql)
                 .get_by_name_and_namespace(owner, kind, namespace, name)
                 .await
                 .map_err(|error| anyhow::anyhow!("kind read failed: {}", error.detail())),
@@ -136,8 +138,19 @@ pub(crate) async fn readiness(
     execution_user: i64,
     override_model: Option<&str>,
 ) -> Result<()> {
+    readiness_on(state, &state.mysql, team, execution_user, override_model).await
+}
+
+pub(crate) async fn readiness_on(
+    state: &AppState,
+    mysql: &impl Mysql,
+    team: &resolution::KindRow,
+    execution_user: i64,
+    override_model: Option<&str>,
+) -> Result<()> {
     check_readiness(
         state,
+        mysql,
         team,
         execution_user,
         override_model,
@@ -151,11 +164,20 @@ pub(crate) async fn scan_readiness(
     team: &resolution::KindRow,
     execution_user: i64,
 ) -> Result<()> {
-    check_readiness(state, team, execution_user, None, Readiness::QueueScan).await
+    check_readiness(
+        state,
+        &state.mysql,
+        team,
+        execution_user,
+        None,
+        Readiness::QueueScan,
+    )
+    .await
 }
 
 async fn check_readiness(
     state: &AppState,
+    mysql: &impl Mysql,
     team: &resolution::KindRow,
     execution_user: i64,
     override_model: Option<&str>,
@@ -181,14 +203,21 @@ async fn check_readiness(
             continue;
         }
         let bot = policy
-            .member_kind(state, team.user_id, "Bot", namespace, name)
+            .member_kind(state, mysql, team.user_id, "Bot", namespace, name)
             .await?
             .with_context(|| format!("Team member Bot '{namespace}/{name}' is unavailable"))?;
         let spec = &bot.json.0["spec"];
         let ghost_namespace = spec["ghostRef"]["namespace"].as_str().unwrap_or("default");
         let ghost_name = spec["ghostRef"]["name"].as_str().unwrap_or("");
         policy
-            .member_kind(state, team.user_id, "Ghost", ghost_namespace, ghost_name)
+            .member_kind(
+                state,
+                mysql,
+                team.user_id,
+                "Ghost",
+                ghost_namespace,
+                ghost_name,
+            )
             .await?
             .with_context(|| {
                 format!(
@@ -199,14 +228,14 @@ async fn check_readiness(
         let shell_namespace = spec["shellRef"]["namespace"].as_str().unwrap_or("default");
         if policy == Readiness::QueueScan && shell_namespace == "default" {
             wegent_capabilities::shell_lookup::resolve_default_shell(
-                &state.mysql,
+                mysql,
                 team.user_id,
                 shell_name,
             )
             .await?
         } else {
             shell::resolve_shell(
-                &state.mysql,
+                mysql,
                 &resolvers,
                 state.redis.as_ref(),
                 team.user_id,
@@ -221,7 +250,7 @@ async fn check_readiness(
             let model = match policy {
                 Readiness::QueueScan => {
                     resolution::resolve_scan_model(
-                        &state.mysql,
+                        mysql,
                         &resolvers,
                         state.redis.as_ref(),
                         execution_user,
@@ -231,7 +260,7 @@ async fn check_readiness(
                 }
                 Readiness::Execution => {
                     resolution::resolve_execution_model(
-                        &state.mysql,
+                        mysql,
                         &resolvers,
                         state.redis.as_ref(),
                         execution_user,
