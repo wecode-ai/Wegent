@@ -3,7 +3,7 @@ import {
   browseProjectDirectory,
   readRecordedAttachment,
 } from './mobileRemoteFiles'
-import { remoteMessages } from './remoteMessages'
+import { assertRemoteAttachments, remoteMessages } from './remoteMessages'
 import type { WorkspaceChangeSummary } from '@/types/workspaceGit'
 import { gitRelativePath } from '@/domain/mobileWorkspaceGit'
 import type {
@@ -120,11 +120,6 @@ function remoteAccessDisabled(message: unknown) {
     message === 'Remote control is disabled for this app device' ||
     message === 'Remote task access is disabled on this computer or does not allow this operation'
   )
-}
-
-function assertNoLocalAttachments(input: RuntimeAttachmentInput) {
-  if (input.localAttachments !== undefined)
-    throw new Error('本机附件不能发送到其他设备，请重新添加附件')
 }
 
 export class RuntimeApiError extends Error {
@@ -279,9 +274,7 @@ export class RuntimeApi {
 
   createConversation(data: RuntimeCreateRequest): Promise<RuntimeCreateResponse> {
     if (this.local?.runtime.ownsDevice(data.deviceId)) return this.local.createConversation(data)
-    assertNoLocalAttachments(data)
-    if (data.attachmentIds?.some(id => id <= 0))
-      throw new Error('本机附件不能发送到其他设备，请重新添加附件')
+    assertRemoteAttachments(data)
     return this.observeConsent(
       data,
       this.request<RuntimeCreateResponse>('/runtime-work/create', {
@@ -697,7 +690,6 @@ export class RuntimeApi {
   ): Promise<RuntimeSendResponse> {
     if (this.local?.runtime.ownsDevice(address.deviceId))
       return this.local.sendMessage(address, message, clientUserMessageId, modelSelection, options)
-    assertNoLocalAttachments(options)
     return this.observeConsent(
       address,
       this.remoteMessages.sendMessage(
@@ -747,10 +739,9 @@ export class RuntimeApi {
         ...(attachments.length ? { attachments } : {}),
       })
     }
-    assertNoLocalAttachments(files)
     return this.observeConsent(
       address,
-      this.remoteMessages.guideTask(address, message, clientGuidanceId, files.attachmentIds)
+      this.remoteMessages.guideTask(address, message, clientGuidanceId, files)
     )
   }
 
