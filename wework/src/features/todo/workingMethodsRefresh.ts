@@ -17,15 +17,10 @@ export function createWorkingMethodsRefresh(
     const check = () => {
       if (address !== review) return
       const state = store.getTask(address)
-      if (!state || state.interactionStatus || state.sendCancelled) return
+      if (!state || state.interactionStatus) return
       const { turn } = state
-      if (
-        !turn.latestId ||
-        turn.latestId === lastTurn ||
-        turn.active ||
-        turn.outcome !== 'succeeded'
-      )
-        return
+      // A tool write may have committed before the turn failed or was cancelled.
+      if (turn.active || !turn.outcome || !turn.latestId || turn.latestId === lastTurn) return
       lastTurn = turn.latestId
       for (const refresh of [...listeners]) refresh()
     }

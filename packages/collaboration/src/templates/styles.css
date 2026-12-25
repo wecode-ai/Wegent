@@ -494,15 +494,16 @@
 }
 .collaboration-template-agent-roster .collaboration-template-field {
   flex: 1;
-  flex-direction: row;
+  min-width: 0;
+  flex-flow: row wrap;
   align-items: center;
   margin: 0 0 4px;
 }
-.collaboration-template-agent-roster .collaboration-template-field span {
-  flex: none;
+.collaboration-template-agent-roster .collaboration-template-field > span {
+  overflow-wrap: anywhere;
 }
 .collaboration-template-agent-roster .collaboration-template-field input {
-  width: min(60%, 18rem);
+  width: min(100%, 18rem);
 }
 .collaboration-template-agent-roster li > span {
   color: rgb(var(--color-text-secondary));
