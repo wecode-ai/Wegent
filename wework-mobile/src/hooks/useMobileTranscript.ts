@@ -137,6 +137,21 @@ export function useMobileTranscript(
     setLoadingMoreMessagesBefore(false)
   }, [])
 
+  // The composer retains the draft. Retire only the optimistic transcript
+  // owned by this attempt, never a later conversation or a persisted preview.
+  const discardDraft = useCallback(
+    (messageId: string, provisional: RuntimeTaskAddress | null) => {
+      if (provisional) {
+        const key = runtimeTaskKey(provisional)
+        const entry = entries.current.get(key)
+        if (entry && !entry.loaded && entry.messages[0]?.id === messageId)
+          entries.current.delete(key)
+      }
+      if (!currentAddress.current && messagesRef.current[0]?.id === messageId) reset()
+    },
+    [currentAddress, reset]
+  )
+
   const inventory = useRef(new Set<string>())
   const disabled = useRef(new Set<string>())
   const revokeDevices = useCallback(
@@ -553,6 +568,7 @@ export function useMobileTranscript(
     loadingMoreMessagesBefore,
     activate,
     reset,
+    discardDraft,
     fail,
     rename,
     dispatchMessages,

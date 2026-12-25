@@ -254,6 +254,7 @@ export function useMobileRuntime(
     loadingMoreMessagesBefore,
     activate: activateTranscript,
     reset: resetTranscript,
+    discardDraft,
     fail: failTranscript,
     rename: renameTranscript,
     dispatchMessages,
@@ -720,6 +721,7 @@ export function useMobileRuntime(
       const selection = selectionRevisionRef.current
       const draftIsCurrent = () =>
         selectionRevisionRef.current === selection && !currentAddressRef.current
+      let pendingCreation = !currentAddressRef.current
       let provisionalAddress: RuntimeTaskAddress | null = null
       dispatchMessages({
         type: 'optimistic-user',
@@ -832,6 +834,7 @@ export function useMobileRuntime(
             : {}),
         })
         if (!response.accepted) throw new Error(response.error || '新会话未被执行器接受')
+        pendingCreation = false
         const resolvedAddress = {
           ...provisionalAddress,
           taskId: response.taskId,
@@ -871,6 +874,7 @@ export function useMobileRuntime(
         )
           return false
         if (
+          pendingCreation &&
           provisionalAddress &&
           currentAddressRef.current?.deviceId === provisionalAddress.deviceId &&
           currentAddressRef.current.taskId === provisionalAddress.taskId
@@ -881,20 +885,23 @@ export function useMobileRuntime(
           setCurrentAddress(null)
         }
         const messageText = messageFrom(cause)
-        dispatchMessages({
-          type: 'fail',
-          id: `assistant-${currentAddressRef.current?.taskId ?? userMessageId}`,
-          error: messageText,
-        })
+        if (!pendingCreation)
+          dispatchMessages({
+            type: 'fail',
+            id: `assistant-${currentAddressRef.current?.taskId ?? userMessageId}`,
+            error: messageText,
+          })
         setError(messageText)
         return false
       } finally {
+        if (pendingCreation) discardDraft(userMessageId, provisionalAddress)
         setSending(false)
       }
     },
     [
       api,
       activateTranscript,
+      discardDraft,
       lifecycle,
       publishTaskLifecycle,
       subscribeAndRead,

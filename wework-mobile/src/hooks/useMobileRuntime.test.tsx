@@ -1331,6 +1331,7 @@ describe('creating a conversation on the only computer', () => {
       expect(mocks.create).not.toHaveBeenCalled()
       expect(state.currentAddress).toBeNull()
       expect(state.error).toBe('Device directory unavailable')
+      expect(state.messages).toEqual([])
       expect(state.sending).toBe(false)
     }
   )
@@ -1561,13 +1562,27 @@ describe('creating a conversation on the only computer', () => {
   })
 
   it('clears the provisional conversation when task creation is rejected', async () => {
-    mocks.create.mockResolvedValue({ accepted: false, error: 'Access revoked' })
+    mocks.create.mockResolvedValueOnce({ accepted: false, error: 'Access revoked' })
+    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     await mount()
+    await act(() => state.startNewConversation(state.work.chats[0]))
     await act(async () => {
       expect(await state.send('你好')).toBe(false)
     })
     expect(state.currentAddress).toBeNull()
     expect(state.error).toBe('Access revoked')
     expect(state.sending).toBe(false)
+    expect(state.messages).toEqual([])
+    expect(state.selectedWorkspace?.workspacePath).toBe('/work')
+    await act(async () => {
+      expect(
+        await state.send('retry', { executionMode: 'git_worktree', worktreeBranch: 'topic' })
+      ).toBe(true)
+    })
+    expect(mocks.create.mock.calls[1]![0]).toMatchObject({
+      workspacePath: '/work',
+      execution: { workspace: { source: 'git_worktree', branch: 'topic' } },
+    })
+    expect(state.messages.map(message => message.content)).toEqual(['retry'])
   })
 })
