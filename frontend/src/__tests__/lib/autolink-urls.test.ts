@@ -29,6 +29,34 @@ function renderMarkdown(source: string) {
 }
 
 describe('rehypeAutolinkUrls', () => {
+  it('ends an attachment URL at the closing quote in a compact JSON array', () => {
+    const image = 'https://example.com/api/attachments/download/shared?token=demo.signature'
+    const source = `[{"release_time":"09:30","content_type":"Weather briefing","title":"Cold front","content":"Strong winds are expected.","image":"${image}","prompt":"竖版9:16中文天气信息图","push_title":"Weather update","push_content":"Dress warmly."}]`
+    const { container } = renderMarkdown(source)
+
+    expect(screen.getByRole('link', { name: image })).toHaveAttribute('href', image)
+    expect(container.textContent).toBe(source)
+  })
+
+  it('keeps URL punctuation and JSON delimiters in nested compact JSON', () => {
+    const image = 'https://example.com/image?regions=north,south&label=%22cold%22'
+    const sourceUrl = 'https://example.org/weather?day=25&view=hourly'
+    const source = JSON.stringify({
+      items: [
+        { media: { image, prompt: 'Draw a "cold front", with clouds.' }, sources: [sourceUrl] },
+        { media: null, published: false },
+      ],
+    })
+    const { container } = renderMarkdown(source)
+
+    expect(screen.getAllByRole('link').map(link => link.getAttribute('href'))).toEqual([
+      image,
+      sourceUrl,
+    ])
+    // Markdown unescapes the quotes in the prompt before rendering.
+    expect(container.textContent).toBe(source.replaceAll('\\"', '"'))
+  })
+
   it.each(['  ', '\\'])('preserves a hard line break written with %j', marker => {
     const url = 'https://example.com/a*b*c?q=(d)'
     const { container } = renderMarkdown(
