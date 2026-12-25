@@ -75,7 +75,7 @@ pub fn current_dispatch_id(metadata: &Value) -> Option<String> {
     Some(format!("collaboration-group:{group}:{key}"))
 }
 
-async fn authorized_definition_on(
+pub async fn authorized_definition_on(
     query: &mut impl MysqlExecutor,
     project_id: &str,
     id: &str,

@@ -191,6 +191,7 @@ enum CommandOrigin {
     Artifact,
     Workspace,
     GitSync,
+    Environment,
 }
 
 fn check_git_target(device: &DeviceKindRow) -> Result<(), FastApiError> {
@@ -273,6 +274,33 @@ pub async fn sync_git_accounts(
     .await
 }
 
+/// Only the authorized project and workspace initialization flow calls this operation.
+pub async fn prepare_environment(
+    state: &DeviceCommandServices<'_>,
+    user_id: i64,
+    device_id: &str,
+    argument: String,
+) -> Result<Value, FastApiError> {
+    let request = DeviceCommandRequest {
+        command_key: "environment_prepare".into(),
+        args: vec![argument],
+        path: None,
+        cwd: None,
+        env: vec![],
+        timeout_seconds: 600,
+        max_output_bytes: 5 * 1024 * 1024,
+    };
+    execute_owned_command(
+        state,
+        user_id,
+        device_id,
+        request,
+        CommandOrigin::Environment,
+    )
+    .await
+    .map(Value::Object)
+}
+
 fn workspace_operation(key: &str) -> bool {
     matches!(
         key,
@@ -293,6 +321,7 @@ async fn execute_owned_command(
     origin: CommandOrigin,
 ) -> Result<Map<String, Value>, FastApiError> {
     let allow_app = match origin {
+        CommandOrigin::Environment => true,
         CommandOrigin::Public | CommandOrigin::GitSync => false,
         CommandOrigin::Artifact => app_artifact_read_allowed(true, &request.command_key),
         CommandOrigin::Workspace if workspace_operation(&request.command_key) => true,
@@ -314,7 +343,9 @@ async fn execute_owned_command(
 
     if matches!(origin, CommandOrigin::GitSync) {
         check_git_target(&device)?;
-    } else if is_internal_command_key(&request.command_key) {
+    } else if !matches!(origin, CommandOrigin::Environment)
+        && is_internal_command_key(&request.command_key)
+    {
         return Err(device_command_error(format!(
             "Device command key '{}' is not available through the command API",
             request.command_key

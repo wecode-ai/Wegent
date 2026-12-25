@@ -52,7 +52,7 @@
       "name": "wework-web-search-builtin",
       "description": "Search the web through configured SearXNG and JSON search services with traceable result URLs.",
       "source": "./plugins/wework-web-search-builtin",
-      "version": "0.1.2",
+      "version": "0.1.3",
       "category": "Built-in Plugins"
     }
   ]

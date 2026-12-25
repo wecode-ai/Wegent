@@ -959,6 +959,11 @@ export function createElectronCapabilityRouter(
   router.register('browser.removeRequestHeaderRule', params =>
     browser.removeRequestHeaderRule(stringParam(params, 'id'))
   )
+  router.register('browser.projectPost', async (params, context) => {
+    if (context.principal !== WEWORK_APP_PRINCIPAL) throw new Error('Private browser operation')
+    const { projectPost } = await import('./project-source-post.js')
+    return projectPost(params)
+  })
   router.register('browser.projectPage', async (params, context) => {
     const { projectPage } = await import('./project-source-browser.js')
     return projectPage(params, context.principal)

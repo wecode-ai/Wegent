@@ -31,7 +31,7 @@ impl Author {
     }
 }
 
-fn next_manager(session: &str, round: &str) -> String {
+pub(crate) fn next_manager(session: &str, round: &str) -> String {
     let next = format!("{session}-manager-after-{round}");
     if next.chars().count() <= 255 {
         return next;

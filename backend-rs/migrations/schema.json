@@ -1,5 +1,5 @@
 {
-  "revision": "d780a2eca7fb",
+  "revision": "f6b93ce284a1",
   "tables": [
     {
       "table": "background_executions",
@@ -83,6 +83,8 @@
         "CREATE INDEX idx_exec_item_status ON loop_item_executions (loop_item_id, status)",
         "CREATE INDEX idx_exec_runtime_capacity ON loop_item_executions (executor_owner_user_id, runtime_instance_id, status)",
         "CREATE INDEX idx_exec_runtime_continuation ON loop_item_executions (runtime_task_id, executor_owner_user_id, loop_item_id, cloud_project_id, runtime_device_id)",
+        "CREATE INDEX idx_exec_runtime_device_status ON loop_item_executions (executor_owner_user_id, runtime_device_id, status)",
+        "CREATE INDEX idx_exec_project_status ON loop_item_executions (cloud_project_id, status)",
         "CREATE INDEX idx_exec_scope_status ON loop_item_executions (execution_scope, status)",
         "CREATE INDEX idx_exec_status_device ON loop_item_executions (status, execution_device_id)",
         "CREATE INDEX idx_exec_team_status ON loop_item_executions (team_id, status)"
@@ -455,6 +457,8 @@
         "CREATE INDEX idx_loop_items_project_path ON loop_items (cloud_project_id, path)",
         "CREATE INDEX idx_loop_items_project_type ON loop_items (cloud_project_id, resource_type)",
         "CREATE INDEX idx_loop_items_status ON loop_items (status) COMMENT 'a48dce2fe173:replaced'",
+        "CREATE INDEX idx_project_automation_state ON loop_items (cloud_project_id, resource_type, deleted_at, status)",
+        "CREATE INDEX idx_loop_items_task_binding ON loop_items (resource_type, task_user_id, task_id, device_id)",
         "CREATE INDEX idx_loop_items_user_type_item ON loop_items (user_id, resource_type, loop_item_id)",
         "CREATE INDEX ix_loop_items_assignee_team_id ON loop_items (assignee_team_id)",
         "CREATE INDEX ix_loop_items_assignee_user_id ON loop_items (assignee_user_id)",

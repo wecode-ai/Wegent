@@ -52,6 +52,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 发布项目工作台 | 应用 → 智能工作台 → 项目工作台发布 | 启用实验性功能并连接云端后可用，见[项目发布](./plugins-and-skills.md#project-releases)。 |
 | 切换、管理或用 AI 创建项目工作台 | 协作 → 云端项目 → 工作台 | 见[项目工作台](./projects.md#project-workbenches)。 |
 | 用 AI 开发、调试采集程序，选择本机或云端执行 | 协作 → 项目 → 项目设置 → 系统接入 | 先开启 **设置 → 通用 → 实验性功能**。使用网页登录态时选择本机。见[系统接入](./projects.md#project-integrations)。 |
+| 检查网页来源登录状态 | 协作 → 项目 → 项目设置 → 系统接入 → 接入权限 → 在本机内置浏览器打开来源 | 适用于本机运行的网页或网页表格来源。见[系统接入](./projects.md#project-integrations)。 |
 | 核对接入进度、调查失败或确认发送 | 协作 → 项目 → 项目设置 → 系统接入 → 最近运行 | 点击时间，查看运行设备上的进度和调用顺序。同步后可核对待发送事件，见[系统接入](./projects.md#project-integrations)。 |
 | 配置热搜数据源与模型 | 协作 → 云端项目 → 工作台 → 热搜选题台 → 设备同步 | 开启实验性功能并安装相应版本的项目管理员可用，见[热搜选题与设备同步](./projects.md#project-trends-sync)。 |
 | 打开 Issue 关联对象 | 协作 → 云端项目 → Issue 详情 → 关联业务对象 | 选择可用的工作台入口，见[项目工作台](./projects.md#project-workbenches)。 |
@@ -171,6 +172,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 切换只读、工作区、完整访问权限  | 输入框左侧工具区 → 快捷短语右边的权限图标                                                  | Codex 和 Antigravity 对话在完整访问下可选择[高危命令的处理方式](./settings.md#command-approval) |
 | 查看文件 / 编辑文件             | 右侧工作区 → 文件                                                                                                                | 见[文件树、路径菜单和 IDE](./workbench.md#file-tree-path-menu-and-ide)                                                                                                                                                                                          |
 | 刷新文件预览 | 右侧工作区 → 打开的文件 → 刷新预览 | 见[文件树、路径菜单和 IDE](./workbench.md#file-tree-path-menu-and-ide)。 |
+| 大文件翻页 | 右侧工作区 → 文件 → 大文本底部 → 上一页、下一页或末页 | 见[文件树、路径菜单和 IDE](./workbench.md#file-tree-path-menu-and-ide)。 |
 | 重试 DOCX 预览                  | 右侧工作区 → 文件 → DOCX 预览错误 → 重试                                                   | 仅准备失败时显示，见[工作区文件预览](./developer-guide/wework-file-preview.md#docx-preview-retry)                                                                                                                                                               |
 | 查看 Diff / 审核代码            | 助手回复下方的文件变更 → 审核                                                              | 支持 Git 的任务；在执行设备读取变更                                                                                                                                                                                                                             |
 | 打开网页 / 预览网页             | 右侧工作区 → 新标签页菜单 → 浏览器                                                         | 不是外部 Chrome，见[内置浏览器](./browser.md)                                                                                                                                                                                                                   |
