@@ -538,7 +538,7 @@ function refreshMarkers(notify: boolean) {
   if (!markerLayer?.isConnected || (!draftAnchor && state.mode === 'off')) return
   // Read geometry before touching the overlay so each write cannot force
   // another layout when measuring the next selection.
-  const scroll = new MarkerScroll(markerLayer, previous, () => scheduleGeometry())
+  const scroll = new MarkerScroll(markerLayer, previous)
   const changes: Array<() => void> = []
   const place = (rects: Rect[], element: Element, anchor: Anchor, comment?: RuntimeComment) => {
     const movement = scroll.movement(element, anchor.kind === 'text')
@@ -633,7 +633,7 @@ function isInternalMutationNode(node: Node) {
 
 function shouldRenderForMutation(mutation: MutationRecord) {
   if (mutation.attributeName === 'slot' && mutation.target instanceof Element) {
-    return markerScroll?.tracksSlot(mutation.target) === true
+    return markerScroll?.slotChanged(mutation.target) === true
   }
   if (
     mutation.type === 'attributes' &&

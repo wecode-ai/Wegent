@@ -248,18 +248,16 @@ export class MarkerScroll {
   private readonly edges: Edges[] = []
   private tree?: Edges
   private readonly shadowRoots = new Set<ShadowRoot>()
-  private readonly slotMembers: WeakSet<Element>
-  private readonly slots = new Set<HTMLSlotElement>()
+  private readonly unassigned: WeakSet<Element>
   private readonly onScroll = (event: Event) => this.scroll(event.target)
   private observer?: IntersectionObserver
   private frame?: number
 
   constructor(
     private readonly layer: HTMLElement,
-    previous: MarkerScroll | undefined,
-    private readonly onSlotChange: () => void
+    previous?: MarkerScroll
   ) {
-    this.slotMembers = previous?.slotMembers ?? new WeakSet()
+    this.unassigned = previous?.layer === layer ? previous.unassigned : new WeakSet()
     this.layers = previous?.layer === layer ? previous.layers : []
   }
 
@@ -276,7 +274,6 @@ export class MarkerScroll {
 
   dispose() {
     for (const root of this.shadowRoots) root.removeEventListener('scroll', this.onScroll, true)
-    for (const slot of this.slots) slot.removeEventListener('slotchange', this.onSlotChange)
     this.observer?.disconnect()
     this.observer = undefined
     if (this.frame !== undefined) cancelAnimationFrame(this.frame)
@@ -338,8 +335,13 @@ export class MarkerScroll {
     return shift
   }
 
-  tracksSlot(element: Element) {
-    return this.slotMembers.has(element)
+  slotChanged(element: Element) {
+    // Only changes on an anchor's own path can reassign it. A node can be
+    // absent from the layout between removing a slot name and setting another.
+    if (!this.positions.has(element) && !this.unassigned.has(element)) return false
+    if (element.assignedSlot) this.unassigned.delete(element)
+    else this.unassigned.add(element)
+    return true
   }
 
   private coordinates(element: Element): Position {
@@ -347,11 +349,6 @@ export class MarkerScroll {
     if (!position) {
       const root = element.parentElement ? null : element.getRootNode()
       const slot = element.assignedSlot
-      if (slot) this.slotMembers.add(element)
-      if (slot && !this.slots.has(slot)) {
-        this.slots.add(slot)
-        slot.addEventListener('slotchange', this.onSlotChange)
-      }
       const parent =
         slot ?? element.parentElement ?? (root instanceof ShadowRoot ? root.host : null)
       const style = getComputedStyle(element)
