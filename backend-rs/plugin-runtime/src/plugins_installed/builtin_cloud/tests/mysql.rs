@@ -861,6 +861,14 @@ async fn periodic_contract(
 }
 
 async fn periodic_round_trip(state: &PluginState, observed: &std::sync::Mutex<Vec<Value>>) {
+    // The HTTP error intentionally hides backend failures. Keep their cause visible
+    // in this current-thread integration test without changing production logging.
+    let _logs = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_test_writer()
+            .with_max_level(tracing::Level::ERROR)
+            .finish(),
+    );
     use crate::plugins_installed::{
         auth::SyncDeviceUser, plugin_sync_protocol::periodic::Report,
         sync_device::reconcile_device_plugins,
@@ -878,15 +886,15 @@ async fn periodic_round_trip(state: &PluginState, observed: &std::sync::Mutex<Ve
         api_key: None,
         legacy_candidate: false,
     };
-    let run = async |report: Option<&Report>| {
+    let run = async |step: &str, report: Option<&Report>| {
         reconcile_device_plugins(state, &actor, Ok("runtime-route"), None, report)
             .await
-            .unwrap()
+            .unwrap_or_else(|error| panic!("{step}: {error:?}"))
     };
     let legacy = Report::default();
     // The unrelated installations are intentionally untracked. Their presence
     // must force a full snapshot before exercising the ordinary account.
-    run(Some(&legacy)).await;
+    run("untracked installations", Some(&legacy)).await;
     assert_eq!(observed.lock().unwrap().len(), 1);
     observed.lock().unwrap().clear();
     let synthetic = "UPDATE kinds SET is_active=? WHERE user_id=7 AND kind='InstalledPlugin' AND namespace='default' AND name LIKE 'unrelated-%'";
@@ -899,7 +907,7 @@ async fn periodic_round_trip(state: &PluginState, observed: &std::sync::Mutex<Ve
             .rows_affected,
         101
     );
-    run(None).await;
+    run("initial full snapshot", None).await;
     let revision = {
         let mut frames = observed.lock().unwrap();
         assert_eq!(frames.len(), 1);
@@ -938,7 +946,7 @@ async fn periodic_round_trip(state: &PluginState, observed: &std::sync::Mutex<Ve
     };
     assert_eq!(keyed("wg-fixture", true).await["unchanged"], true);
     for report in [&legacy, &current] {
-        let result = run(Some(report)).await;
+        let result = run("reuse complete ACK", Some(report)).await;
         assert_eq!(
             result["unchanged"], true,
             "a fully applied cloud snapshot can skip RPC"
@@ -962,7 +970,7 @@ async fn periodic_round_trip(state: &PluginState, observed: &std::sync::Mutex<Ve
         observed.lock().unwrap().clear();
     }
     current.healthy = Some("false".into());
-    run(Some(&current)).await;
+    run("repair unhealthy device", Some(&current)).await;
     assert_eq!(
         observed.lock().unwrap().len(),
         1,
