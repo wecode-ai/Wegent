@@ -64,11 +64,11 @@ export async function reconcileMissingInstallations(
     // The catalog can avoid a read, but one confirmed release cannot vouch for its aliases.
     const confirmed = new Set<number>()
     for (const item of response.items) {
-      const id = Number(item.id)
+      const installId = Number(item.installedPluginId)
       // A device can be unmaterialized even when its account install is valid.
-      if (item.installedPluginId && pendingInstalls.get(Number(item.installedPluginId)) === id)
-        confirmed.add(id)
-      if (confirmed.size === pluginIds.size) return installed
+      if (installId > 0 && pendingInstalls.get(installId) === Number(item.id))
+        confirmed.add(installId)
+      if (confirmed.size === pendingInstalls.size) return installed
     }
   }
   const account =

@@ -48,6 +48,10 @@ impl EntityResolver<brz_redis::RedisService> for TestDepartment {
                 } else if users == [81001] {
                     tx.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) VALUES \
                         (81003,'InstalledPlugin','default','just-installed',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1)",()).await?;
+                } else if ids == ["during-install"] && users == [81003] {
+                    // An old alias can become active even during the supplemental lookup.
+                    tx.execute("UPDATE kinds SET is_active=true WHERE user_id=81003 AND kind='InstalledPlugin' \
+                        AND namespace='default' AND name='former-member'",()).await?;
                 }
                 Ok(())
             }).await?;
@@ -651,9 +655,31 @@ async fn verify_plugin_sharing(
     mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,requested_at,created_at,updated_at) VALUES ('Namespace',22,'user','81003','approved',NOW(),NOW(),NOW())",()).await?;
     let mut during_install = change_department("during-install");
     during_install["expectedAccessRevision"] = concurrent["accessRevision"].clone();
+    // Separate a single alias discovery from repeated inventory scans on the locked passes.
+    mysql
+        .execute(
+            "INSERT INTO kinds (user_id,kind,namespace,name,json,is_active) \
+             WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<512) \
+             SELECT 90000+n,'InstalledPlugin','default',CONCAT('unrelated-',n), \
+             JSON_OBJECT('spec',JSON_OBJECT('pluginId',90000+n)),1 FROM ids",
+            (),
+        )
+        .await?;
+    let reads = "SELECT CAST(COUNT_FETCH AS SIGNED) FROM performance_schema.table_io_waits_summary_by_table \
+                 WHERE OBJECT_SCHEMA=DATABASE() AND OBJECT_NAME='kinds'";
+    let (before,): (i64,) = mysql.fetch_one(reads, ()).await?;
     let concurrent = save(during_install, 200).await?;
-    assert_eq!(concurrent["revocationPendingCount"], 1);
+    let (after,): (i64,) = mysql.fetch_one(reads, ()).await?;
+    let fetched = after - before;
+    eprintln!("[plugin-local-sync] Concurrent department change: {fetched} kinds reads");
+    assert!(
+        (1..1024).contains(&fetched),
+        "unexpected kinds reads: {fetched}"
+    );
+    assert_eq!(concurrent["revocationPendingCount"], 2);
     let (active,):(bool,)=mysql.fetch_one("SELECT is_active FROM kinds WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='just-installed'",()).await?;
+    assert!(!active);
+    let (active,):(bool,)=mysql.fetch_one("SELECT is_active FROM kinds WHERE user_id=81003 AND kind='InstalledPlugin' AND namespace='default' AND name='former-member'",()).await?;
     assert!(!active);
     let retained = save(json!({"scope":"restricted","targets":[department]}), 200).await?;
     assert_eq!(retained["targets"], json!([department]));

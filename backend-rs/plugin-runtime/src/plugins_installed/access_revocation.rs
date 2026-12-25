@@ -13,20 +13,76 @@ use std::collections::{HashMap, HashSet};
 
 pub(super) type Recipient = (i64, i64, String, Value);
 
+pub(super) struct AliasSnapshot {
+    last_id: i64,
+    ids_json: String,
+}
+
+// Former group members cannot be found from today's roster. Discover their aliases
+// once before directory I/O, including inactive aliases a concurrent install can revive.
+async fn discover_aliases(
+    tx: &mut MysqlTransactionService,
+    edit: &mut Edit<'_>,
+    name: &str,
+) -> MysqlResult<Vec<i64>> {
+    let rows: Vec<(i64, Option<i64>, Option<i64>)> = tx
+        .fetch_all(
+            format!(
+                "SELECT boundary.last_id, IF(k.is_active,k.user_id,NULL), IF(k.name<>?,k.id,NULL) \
+                 FROM (SELECT COALESCE(MAX(id),0) AS last_id FROM kinds) boundary \
+                 LEFT JOIN kinds k ON k.kind='InstalledPlugin' AND k.namespace='default' \
+                 AND (k.is_active=true OR k.name<>?) AND k.user_id<>? \
+                 AND {INSTALLED_PLUGIN_ID}=? ORDER BY k.user_id"
+            ),
+            (name, name, edit.owner, edit.plugin.to_string()),
+        )
+        .await?;
+    let mut users = Vec::new();
+    let mut ids = Vec::new();
+    let last_id = rows
+        .first()
+        .ok_or_else(|| coordination_error("plugin_write_conflict"))?
+        .0;
+    for (_, user, alias) in rows {
+        users.extend(user);
+        ids.extend(alias);
+    }
+    edit.aliases = Some(AliasSnapshot {
+        last_id,
+        ids_json: serde_json::to_string(&ids).expect("integer IDs serialize"),
+    });
+    Ok(users)
+}
+
 async fn recipients<T: brz_mysql::FromMysqlRow + Send>(
     tx: &mut MysqlTransactionService,
-    owner: i64,
-    plugin: i64,
+    edit: &Edit<'_>,
     name: &str,
     broad: bool,
     select: &str,
     order: &str,
 ) -> MysqlResult<Vec<T>> {
+    let (owner, plugin) = (edit.owner, edit.plugin);
     let filter = format!(
         "WHERE kind='InstalledPlugin' AND namespace='default' AND is_active=true \
         AND user_id<>? AND {INSTALLED_PLUGIN_ID}=?"
     );
     let id = plugin.to_string();
+    if let Some(aliases) = &edit.aliases {
+        // Always check the canonical name, even for an install that allocated its
+        // ID before discovery but committed later. Re-read alias state by primary key.
+        let id = id.as_str();
+        let sql = format!(
+            "{select} FROM kinds {filter} AND name=? UNION ALL \
+             {select} FROM JSON_TABLE(?, '$[*]' COLUMNS(alias_id BIGINT PATH '$')) previous \
+             STRAIGHT_JOIN kinds ON kinds.id=previous.alias_id {filter} AND name<>? UNION ALL \
+             {select} FROM kinds FORCE INDEX (PRIMARY) {filter} AND name<>? AND id>? ORDER BY {order}"
+        );
+        let ids = aliases.ids_json.as_str();
+        let last = aliases.last_id;
+        let args = (owner, id, name, ids, owner, id, name, owner, id, name, last);
+        return tx.fetch_all(sql, args).await;
+    }
     if broad {
         return tx
             .fetch_all(
@@ -137,8 +193,7 @@ pub(super) async fn verify(leases: &[Lease<'_>]) -> MysqlResult<()> {
 // Recompute local grants on every pass, including after acquiring the catalog lock.
 pub(super) async fn candidates(
     tx: &mut MysqlTransactionService,
-    owner: i64,
-    plugin: i64,
+    edit: &mut Edit<'_>,
     name: &str,
     access: &grants::Access,
     broad: bool,
@@ -148,11 +203,12 @@ pub(super) async fn candidates(
         'revision',CAST(COALESCE(JSON_EXTRACT(json,'$.spec.revision'),'0') AS JSON)))";
     let direct: HashSet<_> = access.ids("user").collect();
     let mut rows = Vec::new();
-    let mut users: Vec<i64> = if preflight {
-        recipients(tx, owner, plugin, name, broad, "SELECT user_id", "user_id").await?
+    let mut users: Vec<i64> = if preflight && broad {
+        discover_aliases(tx, edit, name).await?
+    } else if preflight {
+        recipients(tx, edit, name, broad, "SELECT user_id", "user_id").await?
     } else {
-        rows = recipients::<Recipient>(tx, owner, plugin, name, broad, SELECT, "user_id,name,id")
-            .await?;
+        rows = recipients::<Recipient>(tx, edit, name, broad, SELECT, "user_id,name,id").await?;
         rows.retain(|r| !direct.contains(r.0.to_string().as_str()));
         if !access.has_namespaces() && access.ids("org_department").next().is_none() {
             return Ok((rows, Vec::new()));

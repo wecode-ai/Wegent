@@ -94,8 +94,15 @@ test('an unlinked account row protects only its own installation during revocati
     const listing = item({ id: 44, name: 'same-name', installedPluginId: 7199 })
     read.mockResolvedValueOnce({ items: [old] })
     expect(await reconcileMissingInstallations(rows, { items: [listing] }, read)).toEqual([old])
+    // No unrelated missing plugin should be needed to trigger account verification.
+    const other = { ...listing, installedPluginId: 7200 }
+    expect(await reconcileMissingInstallations(pair, { items: [listing, other] }, read)).toBe(pair)
+    read.mockResolvedValueOnce({ items: [old] })
+    expect(await reconcileMissingInstallations(pair, { items: [listing, listing] }, read)).toEqual([
+      old,
+    ])
   }
-  expect(read).toHaveBeenCalledTimes(5)
+  expect(read).toHaveBeenCalledTimes(7)
 })
 
 test('numeric third-party catalog IDs cannot revoke or replace independent local installs', async () => {
