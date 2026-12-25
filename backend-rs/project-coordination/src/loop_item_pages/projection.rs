@@ -410,7 +410,8 @@ pub(crate) async fn visible_issue_response(
         issue,
         IssueProjection {
             include_description: detail,
-            include_badges: detail,
+            // The detail reader uses one shadow row for both badges and dispatch identity.
+            include_badges: false,
             assignee_caller: Some(caller),
             read_scope: if invited {
                 ReadScope::Invited
