@@ -1,13 +1,49 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+use super::super::turns::{ControlAccountScope, StandInPermissionSource};
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ControlOperationAuthority {
     ScopedConnectionEvents,
     Personal,
+    DirectRead,
     DirectConfiguration,
+}
+
+impl ControlOperationAuthority {
+    pub(super) fn desktop_scope(
+        self,
+        context: &ControlContext,
+        caller: &RuntimeTaskLink,
+    ) -> Option<ControlAccountScope> {
+        let handle = &caller.runtime_handle;
+        let request = &context.request;
+        let user = request.extra.get("user_id")?.as_i64()?;
+        if handle["executionRequest"]["user_id"] != user {
+            return None;
+        }
+        // A saved grant is bound to its original account. A direct turn can
+        // authorize a read independently, but cannot create or replace a grant.
+        if let Some(value) = handle.get("personalRuntimeControlScope") {
+            let StandInPermissionSource::ControlSavedTask(scope) =
+                StandInPermissionSource::from_queued_value(Some(value))
+            else {
+                return None;
+            };
+            return (handle["personalRuntimeControl"] == true && scope.user == user)
+                .then_some(scope);
+        }
+        if self == Self::DirectRead
+            && context.task_authority.is_none()
+            && request.direct_owner_id == Some(user)
+            && super::super::runtime_rpc::continuing_owner(request, caller) == Some(user)
+        {
+            return ControlAccountScope::new(user);
+        }
+        None
+    }
 }
 
 impl RuntimeWorkRpcHandler {
@@ -50,7 +86,8 @@ impl RuntimeWorkRpcHandler {
                 context.matches_connection_events_request()
             }
             ControlOperationAuthority::Personal => context.matches_request(),
-            ControlOperationAuthority::DirectConfiguration => {
+            ControlOperationAuthority::DirectRead
+            | ControlOperationAuthority::DirectConfiguration => {
                 context.matches_request()
                     && workbench_control::direct_configuration_request(&context.request)
             }
@@ -71,7 +108,11 @@ impl RuntimeWorkRpcHandler {
                     external_work_kind_from_origin, saved_execution_origin,
                 };
                 let (origin, delegated_or_scheduled) = saved_execution_origin(&link.runtime_handle);
-                if required == ControlOperationAuthority::DirectConfiguration {
+                if matches!(
+                    required,
+                    ControlOperationAuthority::DirectRead
+                        | ControlOperationAuthority::DirectConfiguration
+                ) {
                     let execution = link
                         .runtime_handle
                         .get("executionRequest")

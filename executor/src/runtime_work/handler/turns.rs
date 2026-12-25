@@ -535,6 +535,7 @@ pub(super) struct RemovedTurn {
 }
 
 const USE_SAVED_STAND_IN_PERMISSIONS: &str = "useSavedStandInTaskPermissions";
+const QUEUED_DIRECT_OWNER: &str = "queuedDirectOwnerId";
 pub(super) const SAVED_TASK_GRANT_ACCOUNT: &str = "savedRoleGrantAccount";
 pub(super) const CONTROL_ACCOUNT_PENDING: &str = "control_account_pending";
 pub(super) const ISSUE_DEVICE_REGISTRATION_PENDING: &str = "issue_device_registration_pending";
@@ -921,8 +922,14 @@ impl RuntimeWorkRpcHandler {
         admission: TurnAdmission,
         permission_source: StandInPermissionSource,
     ) -> Result<bool, AppIpcError> {
-        // Only native admission may opt into owner-granted permissions. The queue
-        // retains this decision for restart and re-reads the current grant at launch.
+        // Only native admission can carry an owner or permission grant across a
+        // restart. Discard caller-supplied markers and recheck the grant on use.
+        turn.request.extra.remove(QUEUED_DIRECT_OWNER);
+        if let Some(user) = turn.request.direct_owner_id.take() {
+            turn.request
+                .extra
+                .insert(QUEUED_DIRECT_OWNER.into(), json!(user));
+        }
         turn.request.extra.remove(USE_SAVED_STAND_IN_PERMISSIONS);
         if let Some(persisted) = permission_source
             .queued_value()
@@ -3633,6 +3640,11 @@ impl RuntimeWorkRpcHandler {
             && (turn.resume_thread_id.is_some()
                 || turn.direct_thread_id.is_some()
                 || claude_resumed);
+        turn.request.direct_owner_id = turn
+            .request
+            .extra
+            .remove(QUEUED_DIRECT_OWNER)
+            .and_then(|id| id.as_i64());
         turn.request.extra.remove(RESTORED_TURN_MARKER);
         let restore_startup = restore_permit.map(RestoreStartupGate::new);
         turn.request.extra.insert(

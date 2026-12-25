@@ -219,6 +219,7 @@ pub(super) enum ContextAuthority {
         device: String,
         task: String,
         scope: crate::workbench_control::ControlScope,
+        direct_owner_id: Option<i64>,
         direct_configuration: bool,
         backend: Option<String>,
         token: Option<String>,
@@ -235,6 +236,7 @@ impl SpaceMcpRequestContext {
                 device: control.device_id.clone(),
                 task: control.task_id.clone(),
                 scope: control.scope,
+                direct_owner_id: control.request.direct_owner_id,
                 direct_configuration: control.allows_personal_control()
                     && crate::workbench_control::direct_configuration_request(&control.request),
                 backend: control.request.backend_url.clone(),

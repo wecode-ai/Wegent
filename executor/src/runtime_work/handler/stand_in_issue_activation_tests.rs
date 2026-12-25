@@ -548,7 +548,7 @@ pub(super) fn bound_specialist(
 pub(super) fn owner_message(turn: &SpawnTurnRequest) -> SpawnTurnRequest {
     let mut owner = turn.clone();
     let source = super::super::stand_in_task_permissions::StandInPermissionAdmission::Message {
-        owner: Some(super::super::tasks::OwnerMessage::Direct),
+        owner: Some(super::super::tasks::OwnerMessage::Direct { desktop: true }),
         control_target_scope: None,
         reply: false,
         role_attempt: false,

@@ -614,7 +614,7 @@ fn hook_rpc_error(error: String) -> AppIpcError {
 
 enum RpcControl {
     Unscoped,
-    DesktopCreate,
+    Desktop,
     Personal(Option<turns::ControlAccountScope>),
 }
 
@@ -1773,7 +1773,7 @@ impl RuntimeWorkRpcHandler {
         let stand_in_operation = self.stand_in_operation(method, &payload);
         let receipt = self.conversation_receipt(method, &payload);
         let result = match (method, control) {
-            ("runtime.tasks.create", RpcControl::DesktopCreate) => dispatch::boxed_rpc(|| {
+            ("runtime.tasks.create", RpcControl::Desktop) => dispatch::boxed_rpc(|| {
                 self.create_task_with_initial_permissions(
                     payload,
                     tasks::TaskStartInput::DesktopCreate,
@@ -1794,9 +1794,24 @@ impl RuntimeWorkRpcHandler {
                 let owner = scope.map(tasks::OwnerMessage::AuthenticatedControl);
                 dispatch::boxed_rpc(|| self.send_owner_message(payload, owner, submitted_send))
             }
-            ("runtime.tasks.send", _) if submitted_send.is_some() => dispatch::boxed_rpc(|| {
-                self.send_owner_message(payload, Some(tasks::OwnerMessage::Direct), submitted_send)
-            }),
+            ("runtime.tasks.send", route)
+                if matches!(route, RpcControl::Desktop) || submitted_send.is_some() =>
+            {
+                let owner = tasks::OwnerMessage::Direct {
+                    desktop: matches!(route, RpcControl::Desktop),
+                };
+                dispatch::boxed_rpc(|| {
+                    self.send_owner_message(payload, Some(owner), submitted_send)
+                })
+            }
+            ("runtime.tasks.interrupt_and_send", RpcControl::Desktop) => {
+                dispatch::boxed_rpc(|| {
+                    self.interrupt_and_send_from(
+                        payload,
+                        tasks::OwnerMessage::Interrupt { desktop: true },
+                    )
+                })
+            }
             _ => self.dispatch_method(method, payload),
         }
         .await;
