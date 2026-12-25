@@ -632,6 +632,9 @@ function isInternalMutationNode(node: Node) {
 }
 
 function shouldRenderForMutation(mutation: MutationRecord) {
+  if (mutation.attributeName === 'slot' && mutation.target instanceof Element) {
+    return markerScroll?.tracksSlot(mutation.target) === true
+  }
   if (
     mutation.type === 'attributes' &&
     mutation.attributeName === DESIGN_ATTRIBUTE &&

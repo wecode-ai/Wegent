@@ -8,11 +8,10 @@ type Shift = {
 type Position = {
   box: Shift
   contents: Shift
+  absolute: Shift
   matrix?: DOMMatrixReadOnly
-  slot?: HTMLSlotElement
-  projection?: Position
+  slotted: boolean
 }
-type Pin = { shift: Shift; visible?: Set<Element> }
 export type Marker = Point & { button: HTMLButtonElement }
 
 // Scroll offsets are local CSS pixels. Compose the linear parts in CSS order,
@@ -39,23 +38,25 @@ function viewportMatrix(style: CSSStyleDeclaration, parent?: DOMMatrixReadOnly) 
 
 const EDGE = 4
 
-// Flatten only boxes that cannot establish their own absolute containing block.
-function sharesProjection(style: CSSStyleDeclaration) {
+// A static body may be reported as offsetParent even when it does not
+// position the element. Slots may also hide a block in a shadow tree.
+function establishesContainingBlock(style: CSSStyleDeclaration) {
+  if (style.display === 'contents') return false
+  if (style.position !== 'static') return true
   return (
-    style.display === 'contents' ||
-    (style.position === 'static' &&
-      style.transform === 'none' &&
-      style.translate === 'none' &&
-      style.rotate === 'none' &&
-      style.scale === 'none' &&
-      style.perspective === 'none' &&
-      style.filter === 'none' &&
-      style.backdropFilter === 'none' &&
-      style.contain === 'none' &&
-      style.willChange === 'auto' &&
-      style.containerType === 'normal' &&
-      style.contentVisibility === 'visible' &&
-      style.transformStyle === 'flat')
+    style.transform !== 'none' ||
+    style.translate !== 'none' ||
+    style.rotate !== 'none' ||
+    style.scale !== 'none' ||
+    style.perspective !== 'none' ||
+    style.filter !== 'none' ||
+    style.backdropFilter !== 'none' ||
+    style.transformStyle === 'preserve-3d' ||
+    style.contentVisibility === 'auto' ||
+    /\b(layout|paint|strict|content)\b/.test(style.contain) ||
+    /(?:^|,\s*)(?:transform|translate|rotate|scale|perspective|filter|backdrop-filter|transform-style|contain)(?:,|$)/.test(
+      style.willChange
+    )
   )
 }
 
@@ -238,8 +239,7 @@ class PinScope {
 export class MarkerScroll {
   private readonly sources = new Map<EventTarget, Shift>()
   private readonly positions = new Map<Element, Position>()
-  private readonly pinned = new Map<Element, Pin>()
-  private readonly projected = new Map<Position, Pin>()
+  private readonly pinned = new Map<Element, Shift>()
   private readonly scrolled = new Set<PinScope>()
   private readonly pending = new Set<Shift>()
   private readonly roots: MarkerMovement[] = []
@@ -248,6 +248,7 @@ export class MarkerScroll {
   private readonly edges: Edges[] = []
   private tree?: Edges
   private readonly shadowRoots = new Set<ShadowRoot>()
+  private readonly slotMembers: WeakSet<Element>
   private readonly slots = new Set<HTMLSlotElement>()
   private readonly onScroll = (event: Event) => this.scroll(event.target)
   private observer?: IntersectionObserver
@@ -258,6 +259,7 @@ export class MarkerScroll {
     previous: MarkerScroll | undefined,
     private readonly onSlotChange: () => void
   ) {
+    this.slotMembers = previous?.slotMembers ?? new WeakSet()
     this.layers = previous?.layer === layer ? previous.layers : []
   }
 
@@ -293,28 +295,15 @@ export class MarkerScroll {
     while (this.layers.length > this.used) this.layers.pop()!.remove()
   }
 
-  private position(element: Element, scope: PinScope, projection?: Position): Shift {
-    // Absolute boxes projected under the same containing block share its
-    // displacement. Keep measuring it until the last visible member leaves.
-    let pin = projection && this.projected.get(projection)
-    if (!pin) {
-      pin = { shift: this.shift(() => element.getBoundingClientRect(), scope) }
-      if (projection) {
-        pin.visible = new Set()
-        this.projected.set(projection, pin)
-      }
-    }
-    this.pinned.set(element, pin)
+  private position(element: Element, scope: PinScope): Shift {
+    const shift = this.shift(() => element.getBoundingClientRect(), scope)
+    this.pinned.set(element, shift)
     // Fixed and sticky ancestors can move independently of their scroll roots.
     // Only track those near the viewport, measuring once on either crossing.
     this.observer ??= new IntersectionObserver(entries => {
       if (!this.observer) return
       for (const entry of entries) {
-        const { shift: target, visible } = this.pinned.get(entry.target)!
-        if (visible) {
-          if (entry.isIntersecting) visible.add(entry.target)
-          else if (!visible.delete(entry.target) || visible.size) continue
-        }
+        const target = this.pinned.get(entry.target)!
         if (entry.isIntersecting) target.scope.show(target)
         else if (!target.scope.hide(target)) continue
         this.pending.add(target)
@@ -322,7 +311,7 @@ export class MarkerScroll {
       this.schedule()
     })
     this.observer.observe(element)
-    return pin.shift
+    return shift
   }
 
   private scroller(element: Element | Window, parent?: Shift, matrix?: DOMMatrixReadOnly) {
@@ -349,11 +338,16 @@ export class MarkerScroll {
     return shift
   }
 
+  tracksSlot(element: Element) {
+    return this.slotMembers.has(element)
+  }
+
   private coordinates(element: Element): Position {
     let position = this.positions.get(element)
     if (!position) {
       const root = element.parentElement ? null : element.getRootNode()
       const slot = element.assignedSlot
+      if (slot) this.slotMembers.add(element)
       if (slot && !this.slots.has(slot)) {
         this.slots.add(slot)
         slot.addEventListener('slotchange', this.onSlotChange)
@@ -364,37 +358,30 @@ export class MarkerScroll {
       const ancestor = parent ? this.coordinates(parent) : undefined
       const matrix = viewportMatrix(style, ancestor?.matrix)
       const inherited = ancestor?.contents ?? this.scroller(window)
-      const nearestSlot = slot ?? ancestor?.slot
-      const positioned = style.position === 'absolute' || style.position === 'fixed'
-      const htmlBox = positioned && element instanceof HTMLElement
-      const block = htmlBox ? element.offsetParent : null
-      const container = block ? this.coordinates(block) : undefined
+      const slotted = Boolean(slot || ancestor?.slotted)
+      const absolute = ancestor?.absolute ?? this.scroller(window)
       let box = inherited
-      const crossesSlot = nearestSlot && nearestSlot !== container?.slot
-      if (htmlBox && style.position === 'absolute') {
-        // Intervening scrollers do not move an absolute box. Even if a slot
-        // hides its containing block, both sides may share the same movement.
-        box = container?.contents ?? this.scroller(window)
-        if (crossesSlot) {
-          const slotPosition = this.coordinates(nearestSlot)
-          const projected = slotPosition.projection ?? slotPosition
-          if (projected.contents !== box)
-            box = this.position(element, projected.contents.scope, projected)
+      if (style.position === 'absolute') {
+        // Follow the containing block, skipping intervening static scrollers.
+        box = absolute
+      } else if (style.position === 'sticky' || style.position === 'fixed') {
+        let scope = inherited.scope
+        if (style.position === 'fixed' && !slotted && element instanceof HTMLElement) {
+          const block = element.offsetParent
+          scope = block ? this.coordinates(block).contents.scope : new PinScope()
         }
-      } else if (htmlBox && !crossesSlot) {
-        box = this.position(element, container?.contents.scope ?? new PinScope())
-      } else if (positioned || style.position === 'sticky') {
-        // Slots can hide the containing block across a shadow boundary.
-        box = this.position(element, inherited.scope)
+        box = this.position(element, scope)
       }
       const scrollable =
         element !== document.scrollingElement &&
         /auto|scroll|hidden/.test(style.overflowX + style.overflowY)
       const contents = scrollable ? this.scroller(element, box, matrix) : box
-      position = { box, matrix, contents, slot: nearestSlot }
-      // Overflow alone never establishes an absolute containing block.
-      if (sharesProjection(style)) {
-        position.projection = ancestor?.projection ?? ancestor
+      position = {
+        box,
+        matrix,
+        contents,
+        slotted,
+        absolute: contents === absolute || establishesContainingBlock(style) ? contents : absolute,
       }
       this.positions.set(element, position)
     }
