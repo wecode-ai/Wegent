@@ -41,6 +41,10 @@ test('parseSingleAddress parses single mailbox headers and rejects multi-recipie
     address: 'alice@example.com',
     name: 'Example, "Alice"',
   })
+  assert.deepEqual(parseSingleAddress('"Alice\\\\" <alice@example.com>'), {
+    address: 'alice@example.com',
+    name: 'Alice\\',
+  })
   assert.deepEqual(parseSingleAddress({ address: ' bob@example.com ', name: ' Bob ' }), {
     address: 'bob@example.com',
     name: 'Bob',
@@ -50,6 +54,12 @@ test('parseSingleAddress parses single mailbox headers and rejects multi-recipie
     'alice@example.com, bob@example.com',
     'Alice, Bob <bob@example.com>',
     'Alice <alice@example.com>\r\n',
+    '"Alice\\" <alice@example.com>',
+    '"Alice\\\\\\" <alice@example.com>',
+    '"Alice\x07" <alice@example.com>',
+    '"Alice\x1f" <alice@example.com>',
+    '"Alice\x7f" <alice@example.com>',
+    { address: 'bob@example.com', name: 'Bob\x07' },
     'Alice <bad>',
     { address: 'invalid' },
     null,

@@ -146,6 +146,9 @@ pub(super) use native_roles::coordinate_team;
 mod plugin_cache;
 mod provider_migration;
 pub(crate) use provider_migration::{existing_rollout_path, is_rollout_path, read_rollout_header};
+#[cfg(test)]
+pub(crate) mod stand_in_approval;
+#[cfg(not(test))]
 mod stand_in_approval;
 mod stand_in_plugin_cli;
 #[path = "codex/writer_diagnostics.rs"]

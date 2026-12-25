@@ -418,7 +418,18 @@ where
     let declaration = lookup_action_tool(provider_id, &payload["source"], alias, &action_id)?;
 
     let account_id = validate_optional_account_id(&payload)?;
-    let (args, _temp_files) = build_action_arguments(&declaration, &payload)?;
+    let build_declaration = declaration.clone();
+    let build_payload = payload.clone();
+    let (args, _temp_files) = tokio::task::spawn_blocking(move || {
+        build_action_arguments(&build_declaration, &build_payload)
+    })
+    .await
+    .map_err(|_| {
+        AppIpcError::new(
+            "connection_cli_unavailable",
+            "Action argument preparation task failed",
+        )
+    })??;
 
     let (root, key, installed_id) =
         super::connection_cli::resolve_cli_dependency(&payload, account).await?;
@@ -477,6 +488,7 @@ pub(crate) enum OutboxReservation {
     DuplicateSent(OutboxEntry),
 }
 
+#[derive(Clone)]
 pub(crate) struct ActionOutbox {
     root: PathBuf,
 }
@@ -504,17 +516,21 @@ impl ActionOutbox {
     }
 
     pub(crate) fn key_for_email(input: &EmailOutboxKey<'_>) -> String {
+        let normalize = |value: &Value| match value.as_str() {
+            Some(text) => Value::String(text.trim().to_owned()),
+            None => value.clone(),
+        };
         format!(
             "{:x}",
             Sha256::digest(
                 json!([
                     input.user,
                     input.provider,
-                    input.profile,
+                    normalize(input.profile),
                     input.source_id,
-                    input.message_id,
+                    normalize(input.message_id),
                     input.work_id,
-                    input.to,
+                    normalize(input.to),
                     input.subject,
                     input.text,
                     input.reply
@@ -746,6 +762,52 @@ impl ActionOutbox {
                 "Cannot roll back action outbox reservation",
             )),
         }
+    }
+
+    pub(crate) async fn reserve_sending_async(
+        &self,
+        key: String,
+    ) -> Result<OutboxReservation, AppIpcError> {
+        let outbox = self.clone();
+        tokio::task::spawn_blocking(move || outbox.reserve_sending(&key))
+            .await
+            .map_err(|_| {
+                AppIpcError::new(
+                    "email_send_unknown",
+                    "Action outbox reservation task failed; refusing to retry automatically",
+                )
+            })?
+    }
+
+    pub(crate) async fn commit_sent_async(
+        &self,
+        key: String,
+        message_id: String,
+        in_reply_to: Option<String>,
+    ) -> Result<(), AppIpcError> {
+        let outbox = self.clone();
+        tokio::task::spawn_blocking(move || {
+            outbox.commit_sent(&key, &message_id, in_reply_to.as_deref())
+        })
+        .await
+        .map_err(|_| {
+            AppIpcError::new(
+                "email_send_unknown",
+                "Action outbox commit task failed; refusing to retry automatically",
+            )
+        })?
+    }
+
+    pub(crate) async fn rollback_sending_async(&self, key: String) -> Result<(), AppIpcError> {
+        let outbox = self.clone();
+        tokio::task::spawn_blocking(move || outbox.rollback_sending(&key))
+            .await
+            .map_err(|_| {
+                AppIpcError::new(
+                    "email_send_unknown",
+                    "Action outbox rollback task failed; refusing to retry automatically",
+                )
+            })?
     }
 }
 
@@ -1032,5 +1094,93 @@ mod tests {
             "connection_action_token_replayed",
             "Action token has already been used"
         )));
+    }
+
+    #[test]
+    fn key_for_email_normalizes_whitespace_on_profile_message_id_and_recipient() {
+        let clean = ActionOutbox::key_for_email(&EmailOutboxKey {
+            user: 7,
+            provider: "@example/mail/inbox",
+            profile: &json!("alice@example.com"),
+            source_id: &json!("INBOX"),
+            message_id: &json!("INBOX:12"),
+            work_id: "work-1",
+            to: &json!("bob@example.com"),
+            subject: &json!("Re: hi"),
+            text: &json!("body"),
+            reply: true,
+        });
+        let padded = ActionOutbox::key_for_email(&EmailOutboxKey {
+            user: 7,
+            provider: "@example/mail/inbox",
+            profile: &json!("  alice@example.com \t"),
+            source_id: &json!("INBOX"),
+            message_id: &json!(" INBOX:12\n"),
+            work_id: "work-1",
+            to: &json!("  bob@example.com "),
+            subject: &json!("Re: hi"),
+            text: &json!("body"),
+            reply: true,
+        });
+        assert_eq!(clean, padded);
+    }
+
+    #[tokio::test]
+    async fn async_outbox_methods_offload_reserve_rollback_commit_and_duplicate() {
+        let temp = tempfile::tempdir().unwrap();
+        let outbox = ActionOutbox::new(temp.path().join("action-outbox"));
+        let key = ActionOutbox::key_for_email(&EmailOutboxKey {
+            user: 7,
+            provider: "@example/mail/inbox",
+            profile: &json!("acct-1"),
+            source_id: &json!("INBOX"),
+            message_id: &json!("msg-async"),
+            work_id: "work-async",
+            to: &json!("bob@example.com"),
+            subject: &json!("Re: async"),
+            text: &json!("body"),
+            reply: true,
+        });
+
+        assert_eq!(
+            outbox.reserve_sending_async(key.clone()).await.unwrap(),
+            OutboxReservation::Reserved
+        );
+        assert_eq!(
+            outbox
+                .reserve_sending_async(key.clone())
+                .await
+                .unwrap_err()
+                .code,
+            "email_send_unknown"
+        );
+        outbox.rollback_sending_async(key.clone()).await.unwrap();
+        assert_eq!(
+            outbox.reserve_sending_async(key.clone()).await.unwrap(),
+            OutboxReservation::Reserved
+        );
+        outbox
+            .commit_sent_async(
+                key.clone(),
+                "<sent-async@example.com>".to_owned(),
+                Some("<orig-async@example.com>".to_owned()),
+            )
+            .await
+            .unwrap();
+        outbox.rollback_sending_async(key.clone()).await.unwrap();
+        match outbox.reserve_sending_async(key).await.unwrap() {
+            OutboxReservation::DuplicateSent(entry) => {
+                assert_eq!(entry.status, "sent");
+                assert_eq!(
+                    entry.message_id.as_deref(),
+                    Some("<sent-async@example.com>")
+                );
+                assert_eq!(
+                    entry.in_reply_to.as_deref(),
+                    Some("<orig-async@example.com>")
+                );
+            }
+            OutboxReservation::Reserved => panic!("expected duplicate sent"),
+        }
     }
 }
