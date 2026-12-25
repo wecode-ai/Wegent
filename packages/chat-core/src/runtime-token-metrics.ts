@@ -4,7 +4,18 @@ import type {
   RuntimeTokenUsageBreakdown,
 } from "./runtime";
 
-export interface RuntimeTokenMetricsSpeed {
+interface SpeedSample {
+  call: number;
+  tokensPerSecond: number;
+  estimated: boolean;
+}
+
+interface SpeedHistory {
+  recent: readonly SpeedSample[];
+  peak: number | null;
+}
+
+export interface RuntimeTokenMetricsSpeed extends SpeedHistory {
   tokensPerSecond: number;
   measuredCalls: number;
   fallbackCalls: number;
@@ -37,7 +48,7 @@ interface ModelCall {
   reasoningStreamChars: number;
 }
 
-interface SpeedTotals {
+interface SpeedTotals extends SpeedHistory {
   outputTokens: number;
   durationMs: number;
   measuredCalls: number;
@@ -67,6 +78,7 @@ interface TaskState {
   snapshot: RuntimeTokenMetricsSnapshot | null;
 }
 
+const HISTORY_LIMIT = 20;
 const MAX_RETAINED_TASKS = 64;
 const MAX_DECODE_TOKENS_PER_SECOND = 3_000;
 const MIN_REASONING_CHARACTERS_PER_TOKEN = 1;
@@ -122,6 +134,8 @@ function createTaskState(turnId: string, now: number): TaskState {
     speed: {
       outputTokens: 0,
       durationMs: 0,
+      recent: [],
+      peak: null,
       measuredCalls: 0,
       fallbackCalls: 0,
     },
@@ -347,7 +361,15 @@ function applyCallUsage(
   task.speed.outputTokens += speed.tokens;
   task.speed.durationMs += speed.durationMs;
   task.speed.measuredCalls += 1;
+  const tokensPerSecond = speed.tokens / (speed.durationMs / 1000);
+  const sample = {
+    call: task.usage.callCount,
+    tokensPerSecond,
+    estimated: speed.fallback,
+  };
+  task.speed.recent = [...task.speed.recent.slice(1 - HISTORY_LIMIT), sample];
   if (speed.fallback) task.speed.fallbackCalls += 1;
+  else task.speed.peak = Math.max(task.speed.peak ?? 0, tokensPerSecond);
 }
 
 function cacheHitPercent(usage: UsageTotals): number | null {
@@ -368,6 +390,8 @@ function buildSnapshot(
       ? {
           tokensPerSecond:
             task.speed.outputTokens / (task.speed.durationMs / 1_000),
+          recent: task.speed.recent,
+          peak: task.speed.peak,
           measuredCalls: task.speed.measuredCalls,
           fallbackCalls: task.speed.fallbackCalls,
         }
