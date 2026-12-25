@@ -31,7 +31,7 @@ This table groups execution families. Exact kinds are defined by the public and 
 | --- | --- |
 | Subscriptions | Due scan, execution; verify Task/Workspace creation, history reuse, execution records, inbox and completion notifications |
 | Project automation | Due scan, incoming event, pending event, event subscription and managed execution; verify event/run deduplication, revoked permissions, collaboration groups and runtime continuation |
-| Robot queue | Five-second scans and start deadlines; verify reservations, revoked access cancellation, abandoned claims, stalled output, terminal and revision projections |
+| Robot queue | Five-second scans and start deadlines; verify reservations, revoked access cancellation, abandoned claims, stalled output, terminal and revision projections. After a sweep claims a cancellation, schedule retries by request age every 15 seconds for the first minute, every minute until five minutes, every five minutes until one hour, then hourly. Keep cancellation intent and capacity reserved until terminal confirmation. |
 | Video and async cards | Provider creation, durable polling, cancellation, upload, Socket.IO and two startup recovery passes; waiting does not consume the failure budget |
 | Plugin mirrors | Six-hour sync of explicitly enabled upstreams; verify HTTPS/ZIP safety, immutable versions, review, latest version and administrator delisting |
 | Public maintenance | `repository_update`, `executor_cleanup`, `device_heartbeat_monitor`, `device_registration_retention`; verify cache refresh, archive before deletion, existing Redis cursors and disconnected devices |

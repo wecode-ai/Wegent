@@ -141,18 +141,10 @@ async fn sweep_on(
     redis: Option<&brz_redis::RedisService>,
     authority: &dyn SweepAuthority,
 ) -> MysqlResult<Vec<i64>> {
-    let pending = pool
+    let (mut ids, pending) = pool
         .with_transaction(async |tx| {
-            let rows: Vec<ExecutionRow> = tx
-                .fetch_all(
-                    scan_statement("loop_item_executions.status = 'cancel_requested'"),
-                    (),
-                )
-                .await?;
-            let mut pending = PendingCancellations {
-                runtime: rows.into_iter().map(Execution::from).collect(),
-                ..Default::default()
-            };
+            let ids: Vec<i64> = tx.fetch_all(due_cancellations(), ()).await?;
+            let mut pending = PendingCancellations::default();
             let projects: Vec<(String,)> = tx
                 .fetch_all(format!("{PROJECTS} \nWHERE {ACTIVE}"), ())
                 .await?;
@@ -182,31 +174,86 @@ async fn sweep_on(
                     }
                 }
             }
-            Ok(pending)
+            Ok((ids, pending))
         })
         .await?;
     for publication in pending.projections {
         publication.await?;
     }
-    Ok(pending.runtime.into_iter().map(|row| row.id).collect())
+    // Leave extra revocations due in the indexed queue for the next sweep.
+    // Eight retries plus four new requests fit in two waves of six RPCs.
+    ids.extend(pending.runtime.into_iter().take(4).map(|row| row.id));
+    Ok(ids)
 }
 
-/// Re-read expired entities in cancellation order on the recovery transaction.
+// Each branch is a bounded range on the existing dispatch index. Include
+// the legacy empty environment and keep busy environments from starving others.
+fn due_cancellations() -> String {
+    ["local", "cloud", "wegent", ""]
+        .map(|environment| {
+            format!(
+                "(SELECT id FROM loop_item_executions FORCE INDEX (idx_exec_dispatch_due)
+          WHERE status='cancel_requested' AND execution_environment='{environment}'
+            AND next_dispatch_at<=UTC_TIMESTAMP(6)
+          ORDER BY next_dispatch_at,id LIMIT 2)"
+            )
+        })
+        .join(" UNION ALL ")
+}
+
+/// Reserve retries before sending. Dispatch and cancellation are mutually
+/// exclusive states, so both can use the same durable delivery deadline.
+/// Runtime activity must not reset the backoff or release capacity.
 pub async fn refresh_cancellations(
     tx: &mut impl MysqlTransaction,
     ids: &[i64],
 ) -> MysqlResult<Vec<Execution>> {
-    let mut refreshed = Vec::with_capacity(ids.len());
-    for id in ids {
-        let current: ExecutionRow = tx
-            .fetch_one(
-                scan_statement(&format!("loop_item_executions.id = {id}")),
-                (),
-            )
-            .await?;
-        refreshed.push(Execution::from(current));
+    if ids.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(refreshed)
+    // Preserve the post-commit integrity check before taking any locks.
+    // A terminal row is expected during a race, a missing execution is not.
+    let (predicate, args) = id_in_clause("id", ids);
+    let (found,): (i64,) = tx
+        .fetch_one(
+            format!("SELECT COUNT(*) FROM loop_item_executions WHERE {predicate}"),
+            args.clone(),
+        )
+        .await?;
+    if found != ids.len() as i64 {
+        return Err(brz_mysql::MysqlError::InvalidQuery {
+            reason: "Missing execution during cancellation recovery".into(),
+        });
+    }
+    let rows: Vec<Execution> = tx
+        .fetch_all(
+            format!(
+                "SELECT {COLUMNS} FROM loop_item_executions FORCE INDEX (PRIMARY)
+         WHERE {predicate} AND status='cancel_requested'
+           AND next_dispatch_at<=UTC_TIMESTAMP(6) ORDER BY id FOR UPDATE"
+            ),
+            args,
+        )
+        .await?;
+    if rows.is_empty() {
+        return Ok(rows);
+    }
+    let reserved = rows.iter().map(|row| row.id).collect::<Vec<_>>();
+    let (predicate, args) = id_in_clause("id", &reserved);
+    tx.execute(
+        format!(
+            "UPDATE loop_item_executions FORCE INDEX (PRIMARY)
+         SET next_dispatch_at=TIMESTAMPADD(SECOND, CASE
+           WHEN cancel_requested_at >= UTC_TIMESTAMP() - INTERVAL 1 MINUTE THEN 15
+           WHEN cancel_requested_at >= UTC_TIMESTAMP() - INTERVAL 5 MINUTE THEN 60
+           WHEN cancel_requested_at >= UTC_TIMESTAMP() - INTERVAL 1 HOUR THEN 300
+           ELSE 3600 END, UTC_TIMESTAMP(6))
+         WHERE {predicate} AND status='cancel_requested'"
+        ),
+        args,
+    )
+    .await?;
+    Ok(rows)
 }
 
 impl PendingCancellations {
@@ -448,7 +495,7 @@ async fn update_cancellation(
                 Str(String::new()),note,Int(1),Int(row.id),Str(row.status),Int(row.version)]).await?
     } else {
         let statuses = PyStrSetOrder::from_values(["claimed", "running"]).order();
-        tx.execute("UPDATE loop_item_executions SET status=?, sync_state=?, cancel_requested_at=?, \
+        tx.execute("UPDATE loop_item_executions SET status=?, sync_state=?, cancel_requested_at=?, next_dispatch_at=UTC_TIMESTAMP(6), \
             execution_note=?, version=(loop_item_executions.version + ?), updated_at=now() \
             WHERE loop_item_executions.id = ? AND loop_item_executions.status IN (?, ?) AND loop_item_executions.version = ?",
             vec![Str("cancel_requested".into()),Str("pending".into()),DateTime(now),note,Int(1),Int(row.id),
