@@ -45,6 +45,7 @@ import {
   type PluginManagementTab,
 } from './pluginManagementSource'
 import { PluginMarketplaceManagement } from './PluginMarketplaceManagement'
+import { CustomMcpManagement } from './mcp/CustomMcpManagement'
 import { PluginOperationNotice } from './PluginOperationNotice'
 import { resolvePluginOwnerActions } from './pluginOwnerActions'
 import {
@@ -59,6 +60,8 @@ function tryPluginInChat(plugin: InstalledPlugin) {
 }
 
 interface PluginManagementWorkspaceProps {
+  initialTab?: PluginManagementTab
+  onCloseMcpShortcut?(): void
   sidebarCollapsed?: boolean
   topBarLeftActions?: ReactNode
   cloudApiBaseUrl?: string
@@ -76,6 +79,8 @@ export function PluginManagementWorkspace(props: PluginManagementWorkspaceProps)
 }
 
 function PluginManagementWorkspaceContent({
+  initialTab,
+  onCloseMcpShortcut,
   sidebarCollapsed = false,
   topBarLeftActions,
   cloudApiBaseUrl,
@@ -124,13 +129,22 @@ function PluginManagementWorkspaceContent({
   const workspaceSource = useMemo(
     () =>
       createPluginManagementSource({
+        initialTab: showCoreDshTab ? initialTab : 'codex',
         cacheKey: marketplaceCacheKeyValue,
         knownDeviceId,
         localPluginApi,
         cloudPluginApi,
         cloudAvailable,
       }),
-    [marketplaceCacheKeyValue, knownDeviceId, localPluginApi, cloudPluginApi, cloudAvailable]
+    [
+      marketplaceCacheKeyValue,
+      knownDeviceId,
+      localPluginApi,
+      cloudPluginApi,
+      cloudAvailable,
+      initialTab,
+      showCoreDshTab,
+    ]
   )
   const observation = useMemo(() => workspaceSource.observe(t), [workspaceSource, t])
   const {
@@ -183,6 +197,11 @@ function PluginManagementWorkspaceContent({
       id: 'core-dsh',
       label: t('workbench.plugins_core_dsh_surface', 'Wework 插件'),
       testId: 'plugin-management-surface-core-dsh',
+    },
+    {
+      id: 'mcp',
+      label: t('workbench.plugin_management_tab_mcp'),
+      testId: 'plugin-management-surface-mcp',
     },
     {
       id: 'marketplaces',
@@ -313,12 +332,15 @@ function PluginManagementWorkspaceContent({
             activation="automatic"
             loop
             onValueChange={next => {
-              if (next) setActiveTab(next)
+              if (next) {
+                onCloseMcpShortcut?.()
+                setActiveTab(next)
+              }
             }}
             render={<div className="contents" />}
           >
             <TabsList
-              className="mb-5 flex min-h-11 items-end gap-6 border-b border-border md:min-h-0"
+              className="mb-5 flex min-h-11 items-end gap-6 overflow-x-auto border-b border-border md:min-h-0"
               aria-label={t('workbench.plugins_management_tabs_label', '插件类型')}
               data-testid="plugin-management-surface-tabs"
             >
@@ -331,7 +353,7 @@ function PluginManagementWorkspaceContent({
                   aria-controls={`plugin-management-${tab.id}-panel`}
                   data-testid={tab.testId}
                   className={[
-                    'relative flex h-11 items-center px-0.5 text-sm font-medium transition-colors focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/30 md:h-8',
+                    'relative flex h-11 min-w-11 shrink-0 items-center justify-center px-0.5 text-sm font-medium transition-colors focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus/30 md:h-8 md:min-w-0',
                     activeTab === tab.id
                       ? 'text-text-primary'
                       : 'text-text-muted hover:text-text-secondary',
@@ -356,6 +378,9 @@ function PluginManagementWorkspaceContent({
             <CoreDshPluginManagementSection onCreatePlugin={onCreateWeworkPlugin} />
           </div>
         ) : null}
+        {showCoreDshTab && activeTab === 'mcp' && (
+          <CustomMcpManagement onCloseShortcut={onCloseMcpShortcut} />
+        )}
         {showCoreDshTab && activeTab === 'marketplaces' && (
           <PluginMarketplaceManagement
             api={localPluginApi}

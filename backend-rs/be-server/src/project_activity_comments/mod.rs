@@ -14,7 +14,7 @@ pub(crate) use automation::{BoardComment, board_comment, stage_board_comment, va
 mod automation_journal;
 mod collaboration;
 mod delete;
-pub(crate) use collaboration::manager_session;
+pub(crate) use collaboration::{manager_session, next_manager};
 mod external;
 mod mentions;
 mod push;
@@ -36,7 +36,7 @@ use wegent_project_coordination::cloud_projects::members;
 use wegent_project_coordination::cloud_projects::{cloud_project_not_found, parse_project_id};
 use wegent_project_coordination::project_chat_message::{message_view, shared_message_payload};
 
-use self::push::publish_created_message;
+pub(crate) use self::push::publish_created_message;
 pub(crate) use self::repository::protect_runner_binding;
 use self::repository::{
     BareMessageRow, ExistingReply, active_task_bindings, advance_content_revision,

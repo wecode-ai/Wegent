@@ -53,6 +53,7 @@ For clone authentication failures, execution-environment device errors or Git au
 | Publish a project workbench | Applications → Smart apps → Project releases | Requires experimental features and a cloud connection. See [Project releases](./plugins-and-skills.md#project-releases). |
 | Switch, manage or create project workbenches with AI | Collaboration → cloud project → Workbench | See [Project workbenches](./projects.md#project-workbenches). |
 | Develop and debug a collector with AI on this device or in the cloud | Collaboration → Project → Project settings → System integrations | Enable **Settings → General → Experimental features**. Select this computer for signed-in browser access. See [System integrations](./projects.md#project-integrations). |
+| Check sign-in for a web source | Collaboration → Project → Project settings → System integrations → Permissions → Open source in the built-in browser | Available for local browser and web table sources. See [System integrations](./projects.md#project-integrations). |
 | Inspect progress, investigate errors or confirm a delivery | Collaboration → Project → Project settings → System integrations → Last run | Select the time to check device progress and calls. Sync to review pending events. See [System integrations](./projects.md#project-integrations). |
 | Connect a trends source and a model | Collaboration → cloud project → Workbench → 热搜选题台 → Device sync | Requires experimental features, a matching installation and project manager access. See [Weibo trends and device sync](./projects.md#project-trends-sync). |
 | Open linked objects | Collaboration → cloud project → Issue details → Linked business objects | Select an available app. See [Project workbenches](./projects.md#project-workbenches). |
@@ -245,6 +246,8 @@ If the Issue summary above the composer cannot read its task count, use its retr
 Recover personal plugin account sync: **Left sidebar → Plugins → Personal creations → your plugin → More actions → Sync to current account**. Available only for the current account’s owned cloud listing with its local original; see [Sync a personal plugin to the current account](./plugins-and-skills.md#sync-personal-plugin-to-account).
 
 For installation, individual Skills and authorization, see [Plugins and Skills](./plugins-and-skills.md). **Plugins → Manage plugins → Codex plugins → plugin name** opens the same detail page as the marketplace. For device management, see [Devices and cloud work](./devices.md); for roles and sources, [My assistants](./personal-stand-in.md). Detailed workflows stay in their owning topics rather than being duplicated here.
+
+On desktop, open **Left sidebar → Plugins → Create → Add MCP server** to connect a local program or HTTP service. Edit, enable, disable or remove it under **Plugins → Manage plugins → MCP**. See [Custom MCP servers](./plugins-and-skills.md#custom-mcp).
 
 Manage local login for installed plugins under **Left sidebar → Plugins → plugin details → App authorization**. For grouped apps, choose **Manage connection** and select the app. Once connected locally, you can **Log out** without waiting for background sync. See [Local authentication and cloud recovery](./plugins-and-skills.md#plugin-authorization-recovery).
 

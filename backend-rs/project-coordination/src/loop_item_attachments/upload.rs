@@ -153,14 +153,7 @@ async fn upload_project(
     item: &super::repository::AttachmentTaskRow,
     user_id: i32,
 ) -> Result<Option<Project>, FastApiError> {
-    let role = item_role(mysql, item, user_id).await?;
-    if !has_permission(&role, "Developer")
-        && !crate::loop_tasks::issue_invitation::permits_read(mysql, &item.id, user_id)
-            .await
-            .map_err(HttpError::internal)?
-    {
-        return Err(HttpError::insufficient_permission().into());
-    }
+    require_edit(mysql, item, user_id).await?;
     let project: Option<Project> = mysql
         .fetch_optional(
             format!(
@@ -342,4 +335,20 @@ async fn uploads_resolve_workspace_and_direct_grants_before_project_storage() {
         assert_eq!(sql.matches(" AS resource_members_").count(), 2);
     }
     assert!(queries[4].contains("loop_items.id = '42'"));
+}
+
+pub(super) async fn require_edit(
+    mysql: &impl Mysql,
+    item: &super::repository::AttachmentTaskRow,
+    user_id: i32,
+) -> Result<(), HttpError> {
+    let role = item_role(mysql, item, user_id).await?;
+    if !has_permission(&role, "Developer")
+        && !crate::loop_tasks::issue_invitation::permits_read(mysql, &item.id, user_id)
+            .await
+            .map_err(HttpError::internal)?
+    {
+        return Err(HttpError::insufficient_permission());
+    }
+    Ok(())
 }

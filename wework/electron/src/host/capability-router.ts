@@ -37,6 +37,7 @@ export const HOST_CAPABILITIES = [
   'browser.capture',
   'browser.readProjectTable',
   'browser.projectPage',
+  'browser.projectPost',
   'browser.annotation.clear',
   'browser.annotation.setOriginalView',
   'browser.annotation.start',

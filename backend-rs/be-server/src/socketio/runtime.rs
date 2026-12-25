@@ -63,7 +63,12 @@ pub(crate) const DEVICE_COMMAND_ACK_LIMITS: DeviceCommandAckLimits = DeviceComma
 /// replace them, so the slot is a plain mutex rather than a `OnceLock`.
 static LOCAL_EMITTERS: std::sync::Mutex<Option<Arc<SocketEmitters>>> = std::sync::Mutex::new(None);
 
-/// Registers the process's emitters for local first delivery.
+pub(crate) fn disconnect_executor(sid: &str) -> bool {
+    let emitters = LOCAL_EMITTERS.lock().expect("local emitters lock").clone();
+    emitters.is_some_and(|e| e.disconnect_executor(sid))
+}
+
+/// Registers the process emitters for local first delivery.
 pub(crate) fn set_local_emitters(emitters: Arc<SocketEmitters>) {
     *LOCAL_EMITTERS.lock().expect("local emitters lock") = Some(emitters);
 }
@@ -448,6 +453,12 @@ impl SocketRuntime {
         let emit_jobs = self.emit_jobs.clone();
         let in_flight = self.in_flight.get().cloned();
         Arc::new(move |message: Value| {
+            if message["method"] == "disconnect" && message["namespace"] == EXECUTOR_NAMESPACE {
+                if let Some(sid) = message["sid"].as_str() {
+                    emitters.disconnect_executor(sid);
+                }
+                return;
+            }
             if let Some(call) = redis_adapter::inbound_rpc_job(message.clone()) {
                 if !emitters.has_local_runtime_recipient(&call.room) {
                     return;

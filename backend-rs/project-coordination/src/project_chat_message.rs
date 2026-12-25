@@ -169,6 +169,12 @@ pub const INSERT_MESSAGE_SQL: &str = "INSERT INTO project_chat_messages (message
                runtime_device_id, runtime_task_id, runtime_activity_key, status) \
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
+/// Activity identity for a message that does not own a Runtime session.
+pub fn message_activity_key(message_id: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    format!("{:x}", Sha256::digest(format!("message\0{message_id}")))
+}
+
 pub fn insert_message_args(message: &InsertMessage<'_>) -> Vec<StatementArg> {
     vec![
         StatementArg::Str(message.message_id.to_string()),
@@ -188,11 +194,7 @@ pub fn insert_message_args(message: &InsertMessage<'_>) -> Vec<StatementArg> {
         StatementArg::Str(message.runtime_device_id.to_string()),
         StatementArg::Str(message.runtime_task_id.to_string()),
         StatementArg::Str(if message.runtime_activity_key.is_empty() {
-            use sha2::{Digest as _, Sha256};
-            format!(
-                "{:x}",
-                Sha256::digest(format!("message\0{}", message.message_id))
-            )
+            message_activity_key(message.message_id)
         } else {
             message.runtime_activity_key.to_string()
         }),
@@ -391,6 +393,31 @@ pub fn runtime_activity_key(
             .map(|byte| format!("{byte:02x}"))
             .collect(),
     )
+}
+
+/// Only the original manager execution owns the conversation key. Round
+/// summaries, planning turns and comment continuations have their own keys.
+pub async fn manager_activity_on(
+    tx: &mut impl MysqlTransaction,
+    project: &str,
+    issue: &str,
+    execution: i64,
+    device: &str,
+    conversation: &str,
+) -> brz_mysql::MysqlResult<Option<Message>> {
+    let Some(key) = runtime_activity_key(device, conversation, "") else {
+        return Ok(None);
+    };
+    tx.fetch_optional(
+        format!(
+            "SELECT {MESSAGE_COLUMNS} FROM project_chat_messages \
+                 WHERE runtime_activity_key=? AND project_id=? AND task_id=? \
+                 AND sender_type='agent' AND metadata->>'$.execution_id'=? AND {} FOR UPDATE",
+            store::LIVE
+        ),
+        (key, project, issue, execution.to_string()),
+    )
+    .await
 }
 
 pub async fn settle_human_reply(

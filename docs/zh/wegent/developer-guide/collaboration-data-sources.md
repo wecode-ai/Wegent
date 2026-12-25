@@ -218,6 +218,7 @@ export default defineIntegration(async ({ sources, issues, actions }) => {
 | `issues: true` | 按稳定键读取、创建和更新本程序关联的事项 |
 | `collections: ["reports"]` | 用户选择有项目数据读写权限的云端工作台，读写指定集合 |
 | `model: true` | 允许把程序选择的内容传给用户选定的模型。不要把未获许可的数据提交给模型 |
+| `actions: [{kind:"browserPost",id,sourceId,path,encoding,account,fields}]` | 仅本机可用，复用内置浏览器登录态发送同源 POST |
 | `actions: [{id,url}]` | 允许向指定地址提议 POST。发送默认逐次确认，自动发送由用户按目标单独授权。加 `review:"required"` 可要求每次人工确认 |
 
 ### JavaScript 的输入与调用
@@ -232,6 +233,7 @@ export default defineIntegration(async ({ sources, issues, actions }) => {
 | `data.get` | `{collection,key}` | 工作台记录，含 `value,revision`，不存在时为 `null` |
 | `data.claim` | `{collection,key,signature,output:{collection,key}}` | 当前批次可以继续处理时为 `true`。已处理、目标已有结果或其他设备正在处理时为 `false` |
 | `model.generate` | `{instruction,input,cache?}` | 选定模型生成的文本 |
+| `actions.result` | `{id,key}` | 浏览器 POST 的本机回执和选定结果字段 |
 | `actions.status` | `{id,key}` | 本机发送回执 `none`、`pending`、`sent` 或 `declined` |
 
 程序返回 JSON 对象。以下字段均可省略。宿主先校验整个结果，再按事项、工作台记录和外部操作的顺序执行。脚本运行在独立 Worker 中的 QuickJS 环境，不能直接使用浏览器、网络、文件、进程或模块加载器。需要原生库或其他语言时，可把运算放进独立服务。
@@ -268,11 +270,60 @@ export default defineIntegration(async ({ sources, issues, actions }) => {
 - `actions.status(id,key)` 和 `call('actions.status',{id,key})` 读取本机回执。尚无回执为 `none`，发送结果未知为 `pending`，收到成功响应为 `sent`，明确拒绝为 `declined`。用目标系统账本判断实际入账。遇到拒绝应让程序处理决定并停止提议相同事件，否则进度会继续等待。事件编号取决于账号和项目范围、程序 ID、目标地址、动作 ID 和业务键。同一事件一旦有回执，再换正文会冲突。
 - **运行详情** 显示上次运行的时间、调用顺序、错误、写入计数、最近事件编号以及运行设备保存的进度。预览或等待时可对照程序提出的进度。`model.generate (cache)` 表示复用，`mcp.upstream !tool` 表示工具返回失败。设备保留最近一轮记录，不记录每次调用的参数、响应或模型推理过程。开始后没有完成记录时，请先核对实际结果。进度内容本身可见，请勿存入凭据。
 
+### 本机内置浏览器同源 POST
+
+用 `browserPost` 声明一个写入动作。在安装界面填入站点账号和固定业务参数。选择能唯一标识当前登录账号的可信页面元素，避免使用列表内容或用户可编辑的文本。若未指定 `attribute`，宿主会比较元素的文本。填写的值会出现在权限摘要中，不能填写口令、Cookie 或令牌。
+
+下面的清单片段和 SDK 示例用于给设备添加标签。域名为占位符。
+
+```json
+{
+  "sources": [
+    { "kind": "browser", "id": "desk", "url": "https://desk.example.invalid/list", "access": "site" }
+  ],
+  "actions": [
+    {
+      "kind": "browserPost",
+      "id": "label",
+      "sourceId": "desk",
+      "path": "/labels",
+      "encoding": "form",
+      "review": "required",
+      "account": { "selector": "#operator", "attribute": "data-id", "fromBinding": "operatorId" },
+      "fields": {
+        "item": { "type": "string", "required": true, "maxLength": 64 },
+        "tags": { "type": "string", "array": "brackets" },
+        "desk": { "fromBinding": "deskId" }
+      },
+      "resultFields": ["code", "receipt"]
+    }
+  ]
+}
+```
+
+```ts
+export default defineIntegration(async ({ actions, state }) => {
+  const key = 'label-order-123'
+  const result = await actions.result('label', key)
+  if (result.status === 'none') {
+    actions.propose('label', key, { item: 'EQ-14', tags: ['blue', 'light'] })
+  } else if (result.status === 'sent') {
+    state.set('labelReceipt', result.fields)
+  }
+})
+```
+
+- 只支持本机、内联程序和 `access: "site"` 的浏览器来源。生产地址使用 HTTPS，本机调试允许回环 HTTP。路径从根目录开始并保持固定，不接受外部地址、查询参数、片段、重定向和自定义请求头。站点若要求额外的防伪令牌，此版本不支持这类接口。
+- `form` 提交 URL 编码的表单。`array: "brackets"` 发送重复的 `tags[]`，`"repeat"` 发送重复的 `tags`。`json` 提交同名 JSON 对象并保留数组。动态字段支持 `string`、`number`、`boolean` 和 `enum` 约束。固定字段由宿主注入。展开后单笔 JSON 上限 64 KiB，整批 2 MiB。
+- 预览只生成提案。保存后默认逐笔确认，`review: "required"` 禁止开启自动发送。每次发送前核对来源页和绑定账号。请求仅含声明的字段，不附加普通 URL 事件外层结构或幂等请求头。
+- `actions.result(id, key)` 或 `call('actions.result',{id,key})` 只读取本机回执。收到符合约定的 JSON 响应后返回 `status: "sent"`、`httpStatus` 和白名单中的顶层标量 `fields`。无需字段时可接受 204。业务成功仍须根据站点规则核实。响应不明时保持 `pending`，禁止重发，先查询原业务记录。请在下一轮读取回执，同一业务事件保持同一键。
+- 同一设备、账号、项目和接入内按动作 ID 与业务键去重。变更目标地址或绑定账号不会为已提交的事件生成新键。其他设备没有本机回执，跨设备写入需要目标系统自身的幂等保证。
+
 ### 保存、冲突与故障
 
 1. 预览读取真实来源，可调用付费模型。它不会写入事项、工作台记录或发送清单中的操作事件。网页交互会真实执行。保存后重新检查授权和来源，相同输入可以复用此次预览的模型结果。项目状态、安装版本、账号或访问权限不符合要求时停止。程序可以选择只输出少量摘要，以免将敏感原文分享给整个项目。
 2. 运行设备保存安装版本、进度、键与事项的关联、内容摘要和发送回执。创建使用稳定请求编号。相同输入跳过事项写入。输入变化时先读取当前版本，遇到与上次写入不同的人工修改会暂停。读取 `issues.get` 不代表同意覆盖人工修改。核对项目原文和同步内容后，可选择采用本次内容。程序会重读来源并校验事项版本，不会在内容已经变化时沿用原确认。需要根据人工决定流转时，程序可显式调用 `issues.get` 后生成新结果。删除来源记录不会级联删除协作事项。
-3. 发送前重新计算并比较事件。接收端收到 `Idempotency-Key` 请求头及 `{eventId,integration,id,key,body}`。必须在目标系统内对事件编号去重，并校验业务条件。发送前记录待核实，成功后记录已发送。连接中断不能证明写入失败，需人工查询后再用同一编号重试。自动同步不会盲目重发。来源或回执变化后，旧确认失效，需要重新同步并核对。仍有未确认操作时不推进本轮进度。
+3. 普通 URL 事件在发送前重新计算并比对。接收端收到 `Idempotency-Key` 请求头及 `{eventId,integration,id,key,body}`。必须在目标系统内对事件编号去重，并校验业务条件。发送前记录待核实，成功后记录已发送。连接中断不能证明写入失败，需人工查询后再用同一编号重试。自动同步不会盲目重发。来源或回执变化后，旧确认失效，需要重新同步并核对。仍有未确认操作时不推进本轮进度。
 4. 项目和外部系统之间没有分布式事务。后面一项冲突时，已写入的事项会保留关联，整轮进度保持原值。设备端以稳定业务键恢复，接收端应按业务编号设置唯一性约束。换账号、设备或重装程序前，核对进度并停止旧设备，避免运行两个写入者。设备间不会自动迁移程序或接管离线任务。
 5. 需要跨设备协调模型分析时，在项目工作台中使用 `data.claim`。程序指定一个批次记录及独立的输出记录。版本检查保护批次和已有输出。设备必须连续观察同一待处理版本至少 125 秒才能接管，前台任务为 155 秒。设备释放批次时在同一次版本写入中记录 `finishedAt` 和结果 `written`（写入输出）、`empty`（成功但无输出）或 `failed`（失败，沿用旧签名）。前台预览保留设备上次的结果。不要在批次键中存放业务正文。
 
