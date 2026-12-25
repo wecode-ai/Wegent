@@ -58,7 +58,7 @@ pub(super) struct Prepared {
     device_id: Option<String>,
 }
 
-/// Only a definitive model lookup miss rejects the durable delivery.
+/// Reject permanent model configuration failures while keeping read failures retryable.
 pub(super) async fn build(
     state: &AppState,
     mysql: &MysqlService,
@@ -123,7 +123,12 @@ pub(super) async fn build(
     .await
     {
         Ok(request) => request,
-        Err(error) if error.detail_reason() == Some(resolution::MODEL_NOT_FOUND) => {
+        Err(error)
+            if matches!(
+                error.detail_reason(),
+                Some(resolution::MODEL_NOT_FOUND | resolution::INVALID_MODEL_BINDING)
+            ) =>
+        {
             return Ok(None);
         }
         Err(error) => return Err(anyhow!("DingTalk executor request failed: {error:?}")),

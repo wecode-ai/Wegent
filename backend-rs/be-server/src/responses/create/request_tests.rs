@@ -679,34 +679,37 @@ async fn a_new_git_chat_without_a_repository_url_fails_before_dispatch() {
 
 #[tokio::test]
 async fn an_invalid_flat_model_fails_before_reading_skills_or_shell() {
-    for (model_ref, message, reason) in [
+    for (model_ref, task, message, reason) in [
         (
             Value::Null,
+            Value::Null,
             "Bot analysis-bot has no model configured",
-            None,
+            Some("invalid_model_binding"),
         ),
         (
             json!({"name":"missing-model"}),
+            Value::Null,
             "Model missing-model not found",
             Some("model_not_found"),
+        ),
+        (
+            json!({"name":"allowed"}),
+            json!({"metadata":{"labels":{"modelId":"denied", "forceOverrideBotModel":"true"}}}),
+            "Model 'denied' is not in the allowed models list for bot 'analysis-bot'",
+            Some("invalid_model_binding"),
         ),
     ] {
         let (team, mut bot) = chat_agent();
         bot.json.0["spec"]["modelRef"] = model_ref;
         bot.json.0["spec"]["shellRef"] = json!({"name":"missing-shell"});
+        bot.json.0["spec"]["agent_config"] = json!({"allowed_models":[{"name":"allowed"}]});
+        let mut input = chat_input(&team, &bot);
+        input.task_json = &task;
         let fixture = MysqlRows::start_results(|_| (vec![("id", SqlValue::I64(0))], vec![])).await;
         let state = crate::app_test_support::app(fixture.mysql.clone());
-        let error = build_chat_execution_request(
-            &state,
-            &chat_input(&team, &bot),
-            false,
-            &[],
-            None,
-            None,
-            None,
-        )
-        .await
-        .expect_err("invalid model must abort request construction");
+        let error = build_chat_execution_request(&state, &input, false, &[], None, None, None)
+            .await
+            .expect_err("invalid model must abort request construction");
 
         assert_eq!(error.status(), brz_http_server::StatusCode::BAD_REQUEST);
         assert_eq!(error.detail_message(), Some(message));

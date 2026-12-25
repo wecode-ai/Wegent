@@ -186,29 +186,46 @@ impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> NativeDingTalkChat
         intent: &mut store::Delivery,
     ) -> Result<bool> {
         use crate::internal_callback::{completion, tables};
-        use wegent_execution_completion::{
-            collect::failure_details, persist::persist_executor_failure,
-        };
+        use wegent_execution_completion::collect::failure_details;
         use wegent_execution_preparation::resolution::MODEL_NOT_FOUND;
 
-        let plan = &intent.plan;
-        let (tasks, subtasks) =
-            completion::resolve_tables(Some(&self.state), tables(&self.state), plan.task_id)
+        // Keep the receipt until Redis owns the callback. Registration is
+        // idempotent if interrupted before the phase CAS.
+        if let Some(delivered) = intent.delivered() {
+            delivered
+                .register(&self.redis, intent.plan.task_id, intent.plan.assistant_id)
                 .await?;
-        let message = "Configured model not found";
+            if !intent
+                .advance(&self.primary_mysql, store::Progress::ModelNotFound)
+                .await?
+            {
+                return Ok(false);
+            }
+        }
+        let plan = &intent.plan;
+        let ctx = completion::Completion {
+            app: Some(&self.state),
+            mysql: &self.primary_mysql,
+            redis: &self.redis,
+            tables: tables(&self.state),
+            executor_manager: &self.state.executor_manager,
+        };
+        let message = "Configured model is unavailable";
         let result = serde_json::Value::Object(failure_details(message, MODEL_NOT_FOUND));
-        // The guarded transaction leaves cancelled, superseded and already
-        // settled turns untouched. Storage failures keep the index recoverable.
-        persist_executor_failure(
-            &self.primary_mysql,
-            &tasks,
-            &subtasks,
+        let committed = Box::pin(completion::settle_executor_failure(
+            ctx.mysql,
+            ctx.tables,
+            Some(&ctx),
             plan.task_id,
             plan.assistant_id,
-            Some(&result),
-            message,
-        )
+            (message, MODEL_NOT_FOUND),
+            Some(result),
+        ))
         .await?;
+        if committed.is_none() {
+            self.recover_model_failure_card(plan, message, MODEL_NOT_FOUND)
+                .await?;
+        }
         if let Some(event_id) = &plan.card_event_id
             && inbox
                 .with_claim(event_id, async || {
@@ -229,8 +246,46 @@ impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> NativeDingTalkChat
             .await
     }
 
+    // An earlier worker can commit FAILED and exit before event publication.
+    // Never repeat the whole completion fan-out or publish for a cancelled turn.
+    async fn recover_model_failure_card(
+        &self,
+        plan: &store::Plan,
+        message: &str,
+        code: &str,
+    ) -> Result<()> {
+        use crate::internal_callback::{completion, tables};
+
+        let (_, subtasks) =
+            completion::resolve_tables(Some(&self.state), tables(&self.state), plan.task_id)
+                .await?;
+        let saved: Option<(i64,)> = self.primary_mysql
+            .route(crate::task_routing::ByTaskId(plan.task_id as u64))
+            .fetch_optional(
+                format!("SELECT id FROM {subtasks} WHERE id=? AND task_id=? AND status='FAILED' AND error_message=? AND result->>'$.error_type'=?"),
+                (plan.assistant_id, plan.task_id, message, code),
+            ).await?;
+        if saved.is_some() {
+            let transport =
+                crate::internal_callback::dingtalk_card::from_process(&self.primary_mysql);
+            plan.card
+                .recover_failed_card(
+                    &self.redis,
+                    &transport,
+                    plan.task_id,
+                    plan.assistant_id,
+                    message,
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn advance(&self, inbox: &CardActionInbox, intent: &mut store::Delivery) -> Result<bool> {
-        if intent.phase() == store::Phase::ModelNotFound {
+        if matches!(
+            intent.phase(),
+            store::Phase::RegisterRejectedCard | store::Phase::ModelNotFound
+        ) {
             return self.finish_model_failure(inbox, intent).await;
         }
         let (client_id, _, text_only) = self.active_policy(intent.plan.channel_id).await?;
@@ -241,10 +296,12 @@ impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> NativeDingTalkChat
         let Some(request) =
             execution::build(&self.state, &self.primary_mysql, &intent.plan).await?
         else {
-            if !intent
-                .advance(&self.primary_mysql, store::Progress::ModelNotFound)
-                .await?
-            {
+            let rejection = if intent.delivered().is_some() {
+                store::Progress::RegisterRejectedCard
+            } else {
+                store::Progress::ModelNotFound
+            };
+            if !intent.advance(&self.primary_mysql, rejection).await? {
                 return Ok(false);
             }
             tracing::warn!(

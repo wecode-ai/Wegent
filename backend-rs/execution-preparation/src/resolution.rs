@@ -637,6 +637,7 @@ impl From<brz_mysql::MysqlError> for ModelResolutionError {
     }
 }
 
+pub const INVALID_MODEL_BINDING: &str = "invalid_model_binding";
 pub const MODEL_NOT_FOUND: &str = "model_not_found";
 
 /// `get_model_config_for_bot`'s two `ValueError` raises
@@ -652,14 +653,17 @@ pub fn flat_model_config_error(
     model_name: Option<&str>,
     bot_name: &str,
 ) -> crate::http_compat::FastApiError {
-    let message = match model_name {
-        Some(name) => format!("Model {name} not found"),
-        None => format!("Bot {bot_name} has no model configured"),
+    let (message, reason) = match model_name {
+        Some(name) => (format!("Model {name} not found"), MODEL_NOT_FOUND),
+        None => (
+            format!("Bot {bot_name} has no model configured"),
+            INVALID_MODEL_BINDING,
+        ),
     };
     crate::http_compat::FastApiError::detail_with_reason(
         brz_http_server::StatusCode::BAD_REQUEST,
         message,
-        model_name.map(|_| MODEL_NOT_FOUND),
+        Some(reason),
     )
 }
 
