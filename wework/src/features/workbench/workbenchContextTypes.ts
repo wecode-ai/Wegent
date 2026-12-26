@@ -1,3 +1,5 @@
+import type { ProjectEditingSave } from '@/lib/project-editing-save'
+import type { RuntimeProjectUpdate } from '@/lib/runtime-project-update'
 import type { HarnessAppLaunchRequest } from '@/features/harness-apps/harnessAppLaunchActor'
 import type { EnvironmentDiffMode, EnvironmentInfoLoadOptions } from '@/api/environment'
 import type { PersonalHomeTaskDraftStore } from '../todo/personalHomeTaskDrafts'
@@ -47,8 +49,6 @@ import type {
   RuntimeTaskCreateRequest,
   RuntimeTaskForkTarget,
   RuntimeProjectAppearanceRequest,
-  RuntimeProjectAiSettings,
-  RuntimeProjectSpaceRef,
   RuntimeProjectPinRequest,
   RuntimeProjectReorderRequest,
   RuntimeProjectTaskReorderRequest,
@@ -479,14 +479,10 @@ export interface WorkbenchContextValue {
   listGitRepositories: () => Promise<GitRepoInfo[]>
   listGitBranches: (repo: GitRepoInfo) => Promise<GitBranch[]>
   updateProjectName: (projectId: number, name: string) => Promise<void>
-  updateLocalRuntimeProject: (data: {
-    deviceId: string
-    projectKey: string
-    name: string
-    roots: string[]
-    defaultProjectSpace?: RuntimeProjectSpaceRef | null
-    aiSettings?: RuntimeProjectAiSettings | null
-  }) => Promise<void>
+  updateLocalRuntimeProject: (
+    data: ProjectEditingSave,
+    onConfirmed?: (project: RuntimeProjectUpdate) => void
+  ) => Promise<void>
   removeProject: (projectId: number) => Promise<void>
   reorderRuntimeProjects: (data: RuntimeProjectReorderRequest) => Promise<void>
   setRuntimeProjectPinned: (data: RuntimeProjectPinRequest) => Promise<void>

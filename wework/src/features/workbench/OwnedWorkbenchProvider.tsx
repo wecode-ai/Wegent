@@ -1,4 +1,4 @@
-import { ProjectControl } from './ProjectControl'
+import { ProjectBridge } from './ProjectControl'
 import { useProgramAccount } from '@/features/todo/programAccount'
 import { recoverPrograms } from '@/features/todo/programRecovery'
 import { useHarnessAppLaunchInput } from '@/features/harness-apps/useHarnessAppLaunchInput'
@@ -1073,7 +1073,7 @@ export function OwnedWorkbenchProvider({
       lifecycleStore={lifecycleStore}
       refreshDevicesAfterRestart={session.operations.refreshDevicesAfterRestart}
     >
-      {syncRuntimeTaskLifecycle && <ProjectControl />}
+      {syncRuntimeTaskLifecycle && <ProjectBridge />}
       {children}
     </WorkbenchContextProviders>
   )

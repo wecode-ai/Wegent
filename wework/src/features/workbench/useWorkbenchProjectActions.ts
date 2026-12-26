@@ -331,7 +331,10 @@ export function useWorkbenchProjectActions({
   )
 
   const updateLocalRuntimeProject = useCallback(
-    async (data: ProjectEditingSave) => {
+    async (
+      data: ProjectEditingSave,
+      onConfirmed?: (project: Awaited<ReturnType<typeof saveProjectOnOwningRuntime>>) => void
+    ) => {
       const device = findWorkbenchDevice(state.devices, data.deviceId)
       if (!device || (device.status !== 'online' && device.status !== 'busy')) {
         throw new Error(t('workbench.project_device_offline_settings'))
@@ -404,6 +407,7 @@ export function useWorkbenchProjectActions({
       })
 
       await refreshWorkLists()
+      onConfirmed?.(update)
     },
     [
       clearRemoteProjectSyncRemoval,

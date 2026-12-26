@@ -611,6 +611,7 @@ pub(crate) fn upsert_codex_global_local_project(
     roots: &[String],
     default_project_space: Option<Value>,
     ai_settings: Option<Value>,
+    expected: Option<&Value>,
 ) -> Result<CodexGlobalProject, String> {
     let project_key = clean_text(project_key).ok_or_else(|| "projectKey is required".to_owned())?;
     let name = clean_text(name).ok_or_else(|| "name is required".to_owned())?;
@@ -626,7 +627,7 @@ pub(crate) fn upsert_codex_global_local_project(
     }
     let clear_default_project_space = default_project_space.as_ref().is_some_and(Value::is_null);
     let clear_ai_settings = ai_settings.as_ref().is_some_and(Value::is_null);
-    apply_project_state_record(&CodexGlobalStateOplogRecord {
+    let record = CodexGlobalStateOplogRecord {
         kind: OPLOG_KIND_UPSERT_LOCAL_PROJECT.to_owned(),
         workspace_path: roots[0].clone(),
         project_key: Some(project_key.clone()),
@@ -638,6 +639,31 @@ pub(crate) fn upsert_codex_global_local_project(
         clear_ai_settings,
         updated_at: now_ms(),
         ..Default::default()
+    };
+    project_state_store::update(|payload| {
+        if let Some(expected) = expected {
+            let project = payload
+                .get(LOCAL_PROJECTS_KEY)
+                .and_then(|v| v.get(&project_key))
+                .ok_or_else(|| "Project no longer exists".to_owned())?;
+            let roots = payload
+                .get(PROJECT_WRITABLE_ROOTS_KEY)
+                .and_then(|v| v.get(&project_key))
+                .and_then(Value::as_array)
+                .ok_or_else(|| "Missing project roots".to_owned())?;
+            let expected_roots = expected["roots"]
+                .as_array()
+                .ok_or_else(|| "Missing expected roots".to_owned())?;
+            if project["name"] != expected["name"]
+                || !roots.iter().map(|root| &root["path"]).eq(expected_roots)
+                || (expected.get("defaultProjectSpace").is_some()
+                    && project["defaultProjectSpace"] != expected["defaultProjectSpace"])
+            {
+                return Err("Project changed. Reload before editing.".to_owned());
+            }
+        }
+        apply_codex_global_state_ops(payload, std::slice::from_ref(&record));
+        Ok(((), true))
     })?;
     CodexGlobalProjectIndex::load()
         .project_for_key(&project_key)

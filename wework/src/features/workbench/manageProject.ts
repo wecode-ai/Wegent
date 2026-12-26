@@ -18,7 +18,7 @@ import {
   projectRoots,
 } from '@/lib/project-editing-save'
 import { findWorkbenchDevice } from '@/lib/workbench-device'
-import type { ProjectControlInput } from './ProjectControl'
+import type { ProjectControlInput } from './projectSource'
 import { findRuntimeWorkProject } from '@/lib/workspace-target'
 
 const nameRule = { type: 'string', minLength: 1 }
@@ -169,14 +169,33 @@ export async function manageProject(
       !Object.hasOwn(latest.schema, Object.keys(patch)[0])
     )
       invalid()
-    await read().updateLocalRuntimeProject({
-      deviceId: device.device_id,
-      projectKey: target,
-      name: settings.name,
-      roots: settings.roots,
-      ...change,
-    })
-    return { schema, settings: { ...settings, ...change } }
+    let confirmed: typeof settings | undefined
+    await read().updateLocalRuntimeProject(
+      {
+        deviceId: device.device_id,
+        projectKey: target,
+        name: settings.name,
+        roots: settings.roots,
+        expectedProject: {
+          name: settings.name,
+          roots: settings.roots,
+          ...('defaultProjectSpace' in patch && {
+            defaultProjectSpace: settings.defaultProjectSpace,
+          }),
+        },
+        ...change,
+      },
+      saved => {
+        confirmed = {
+          project_id: saved.projectKey,
+          name: saved.name,
+          roots: saved.roots,
+          defaultProjectSpace: saved.defaultProjectSpace,
+        }
+      }
+    )
+    if (!confirmed) throw new Error('Missing verified project')
+    return { schema, settings: confirmed }
   }
   const id = runtimeProjectUiId(project)
   if (patch.remove === true) {

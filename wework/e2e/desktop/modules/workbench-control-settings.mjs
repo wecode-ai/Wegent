@@ -389,7 +389,11 @@ export function createWorkbenchControlSettings({
   steps.push(
     [
       'update_workbench_settings',
-      () => ({ ...projects, target: managedId, patch: { roots: [managedRoot, extraRoot] } }),
+      () => ({
+        ...projects,
+        target: managedId,
+        patch: { roots: [managedRoot + '/./', extraRoot + '/child/../'] },
+      }),
       value =>
         assert.equal(
           findValue(value, item => item.settings?.project_id === managedId)?.settings.roots.length,
@@ -480,6 +484,12 @@ export function createWorkbenchControlSettings({
       },
     ])
   )
+  steps.splice(steps.length - 1, 0, [
+    'get_workbench_settings',
+    () => projects,
+    value =>
+      assert.equal(findValue(value, item => item.settings?.deviceId).settings.deviceId, deviceId),
+  ])
   const removalStage = steps.length
   for (const approve of [false, true]) {
     steps.push([

@@ -86,6 +86,22 @@ impl RuntimeWorkRpcHandler {
             if args.get("offset").is_some() {
                 return Err(invalid());
             }
+            let mut args = args;
+            if let Some(roots) = args
+                .pointer_mut("/patch/roots")
+                .and_then(Value::as_array_mut)
+            {
+                for root in roots {
+                    let path = root.as_str().ok_or_else(invalid)?;
+                    if !std::path::Path::new(path.trim()).is_absolute()
+                        || path.chars().any(char::is_control)
+                    {
+                        return Err(invalid());
+                    }
+                    *root =
+                        Value::String(crate::runtime_work::util::normalize_workspace_path(path));
+                }
+            }
             return self.request_desktop_settings(args).await;
         }
         if scope == "app_package" {

@@ -14,7 +14,8 @@ export function createWorkbenchControlOwner<
     args: ServiceRequest,
     current: () => Input,
     verify: () => Promise<void>,
-    confirm: (details: Details) => Promise<boolean>
+    confirm: (details: Details) => Promise<boolean>,
+    expiresAt: number
   ) => Promise<{ schema: Record<string, unknown>; settings: Record<string, unknown> }>,
   sameOwner: (initial: Input, current: Input) => boolean
 ) {
@@ -22,7 +23,9 @@ export function createWorkbenchControlOwner<
   let pending: Approval<Details> | null = null
   let notify: (() => void) | undefined
   let release: (() => void) | undefined
-  function confirm(details: Details) {
+  function confirm(details: Details, expiresAt: number) {
+    const remaining = Math.min(45000, expiresAt - Date.now())
+    if (!(remaining > 0)) throw new Error('Service request expired')
     if (pending || !notify) throw new Error('Confirmation unavailable')
     return new Promise<boolean>(resolve => {
       const settle = (approved: boolean) => {
@@ -30,9 +33,9 @@ export function createWorkbenchControlOwner<
         clearTimeout(timer)
         pending = null
         notify?.()
-        resolve(approved)
+        resolve(approved && Date.now() < expiresAt)
       }
-      const timer = setTimeout(() => settle(false), 45000)
+      const timer = setTimeout(() => settle(false), remaining)
       pending = { ...details, settle }
       notify?.()
     })
@@ -44,7 +47,7 @@ export function createWorkbenchControlOwner<
       notify = listener
       if (!release) {
         const stops = scopes.map(scope =>
-          subscribeWorkbenchService(scope, async (args, verify) => {
+          subscribeWorkbenchService(scope, async (args, verify, expiresAt) => {
             const owner = input
             function current() {
               if (!owner || !input || !sameOwner(owner, input)) throw new Error('Account changed')
@@ -58,7 +61,11 @@ export function createWorkbenchControlOwner<
                 await verify()
                 current()
               },
-              confirm
+              details => {
+                current()
+                return confirm(details, expiresAt)
+              },
+              expiresAt
             )
             current()
             return result

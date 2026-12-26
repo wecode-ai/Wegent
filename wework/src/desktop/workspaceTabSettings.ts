@@ -33,7 +33,7 @@ function change(
     !Object.keys(patch).length ||
     Object.keys(patch).some(key => !Object.hasOwn(schema, key)) ||
     ('pinned' in patch && typeof pinned !== 'boolean') ||
-    ('startup' in patch && patch.startup !== true) ||
+    ('startup' in patch && (patch.startup !== true || tab.windowLabel)) ||
     (pinned === false && Object.keys(patch).length !== 1)
   )
     invalid()
@@ -65,7 +65,13 @@ export function workspaceTabSettings(
   const edit =
     patch && tab ? change(fixed, preferences.startupWorkspaceTabId, tab, patch) : undefined
   const { fixedWorkspaceTabs, startupWorkspaceTabId } = edit ?? preferences
-  const positions = new Map(fixedWorkspaceTabs.map((item, i) => [item.id, i]))
+  const positions = new Map<string, number>()
+  let startupId: string | undefined
+  for (const [index, item] of fixedWorkspaceTabs.entries()) {
+    positions.set(item.id, index)
+    if (!item.windowLabel && (!startupId || item.id === startupWorkspaceTabId)) startupId = item.id
+  }
+  if (edit) edit.startupWorkspaceTabId = startupId ?? ''
   const describe = ({ id, kind, title, installationId }: FixedWorkspaceTabPreference) => ({
     id,
     kind,
@@ -73,7 +79,7 @@ export function workspaceTabSettings(
     installationId,
     pinned: positions.has(id),
     position: positions.get(id) ?? null,
-    startup: startupWorkspaceTabId === id,
+    startup: startupId === id,
     active: tabs.activeTabId === id,
   })
   const settings = tab
@@ -84,5 +90,9 @@ export function workspaceTabSettings(
           .map(describe),
         nextOffset: offset + 25 < available.size ? offset + 25 : null,
       }
-  return { schema, settings, edit }
+  return {
+    schema: tab?.windowLabel ? { pinned: schema.pinned, position: schema.position } : schema,
+    settings,
+    edit,
+  }
 }

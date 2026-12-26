@@ -22,6 +22,11 @@ import {
 import type { RuntimeProjectUpdate } from './runtime-project-update'
 
 export interface ProjectEditingSave {
+  expectedProject?: {
+    name: string
+    roots: string[]
+    defaultProjectSpace?: RuntimeProjectSpaceRef | null
+  }
   deviceId: string
   projectKey: string
   name: string
@@ -141,6 +146,7 @@ function supportedProjectRequest(
     projectKey: data.projectKey,
     name: data.name.trim(),
     roots: data.roots,
+    ...(data.expectedProject && { expectedProject: data.expectedProject }),
     ...(capabilities.aiSettings && data.aiSettings !== undefined
       ? { aiSettings: data.aiSettings }
       : {}),
@@ -195,7 +201,9 @@ function confirmedProjectUpdate(
     context.messages.mismatch
   )
   return {
-    ...request,
+    deviceId: request.deviceId,
+    projectKey: request.projectKey,
+    name: project.name,
     ...(context.projectWork.project.source === 'legacy_root' && project.source === 'local_project'
       ? { source: 'local_project' as const }
       : {}),
