@@ -29,6 +29,8 @@ pub(crate) use wake::cancel_binding;
 pub(crate) use activity::tests::verify_issue_activity_projection;
 #[cfg(test)]
 pub(crate) use projection::tests::verify_managed_activity;
+#[cfg(test)]
+pub(crate) use state::verify_stall_guard;
 
 pub(crate) use activity::{
     finish as finish_runtime_activity, project_runtime_completion, start_runtime_activity,
@@ -91,6 +93,8 @@ pub(crate) async fn prepare_queued_assignments(app: &AppState) -> Result<()> {
 /// Publish one execution after its durable enqueue transaction commits.
 pub(crate) async fn wake_after_enqueue(app: &AppState, execution_id: i64) {
     if app.redis.is_some()
+        // The inline Issue creation path still owns the scheduler and dispatch
+        // futures. Keep device selection and its provider I/O off that stack.
         && let Err(error) = Box::pin(wake::enqueue(app, execution_id)).await
     {
         tracing::warn!(%error, "Could not publish queued executions after commit");

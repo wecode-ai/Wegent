@@ -9,8 +9,18 @@ export {
 export { retainProjectionForTailItem, runtimeTurnTailRevisionKey, sameTurnsBeforeLast } from "./runtime-turn-projection";
 export { appendAcceptedRuntimeConversationUser, hasVisibleAssistantText } from './runtime-turn-updates'
 export { assistantTextRepresentationContent } from "./runtime-turn-merge";
-export { lastHistoryIndex } from './runtime-history-pages'
 export {
+  appendHistory,
+  createHistoryFold,
+  createHistoryProjection,
+  createHistorySelection,
+  createLastHistoryIndex,
+  historyIdentity,
+  historyParts,
+  lastHistoryIndex,
+} from './runtime-history-pages'
+export {
+  SnapshotMap,
   findHistoryTurn,
   hasStartedTurnForMessage,
   hasUnsettledHistory,

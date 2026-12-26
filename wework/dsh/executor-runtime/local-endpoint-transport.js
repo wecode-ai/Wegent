@@ -1,8 +1,8 @@
 import { EventEmitter } from 'node:events'
 import { createConnection } from 'node:net'
 import { gunzipSync } from 'node:zlib'
+import { readExecutorMessages } from './executor-frames.js'
 
-const MAX_FRAME_BYTES = 16 * 1024 * 1024
 const MAX_DECOMPRESSED_RESPONSE_BYTES = 64 * 1024 * 1024
 const COMPRESSED_ENCODING = 'gzip+base64+json'
 const DEFAULT_START_TIMEOUT_MS = 30_000
@@ -22,7 +22,6 @@ export class LocalEndpointTransport extends EventEmitter {
     this.socket = null
     this.running = false
     this.authenticated = false
-    this.buffer = ''
     this.startPromise = null
     this.reconnectTimer = null
     this.hasConnected = false
@@ -72,14 +71,12 @@ export class LocalEndpointTransport extends EventEmitter {
     return new Promise((resolve, reject) => {
       const socket = createConnection(this.endpoint)
       this.socket = socket
-      this.buffer = ''
       let settled = false
       const failStart = error => {
         if (settled) return
         settled = true
         reject(error)
       }
-      socket.setEncoding('utf8')
       socket.once('connect', () => {
         socket.write(
           `${JSON.stringify({
@@ -90,50 +87,33 @@ export class LocalEndpointTransport extends EventEmitter {
           })}\n`
         )
       })
-      socket.on('data', chunk => {
-        this.buffer += chunk
-        if (Buffer.byteLength(this.buffer) > MAX_FRAME_BYTES) {
-          socket.destroy(new Error('Executor frame exceeds size limit'))
+      readExecutorMessages(socket, 'Executor frame', 'Executor returned invalid JSON', message => {
+        if (!this.authenticated) {
+          if (
+            message.type !== 'authenticated' ||
+            message.ok !== true ||
+            message.protocol_version !== 1
+          ) {
+            const error = new Error(
+              message.error?.message ?? 'Local executor authentication failed'
+            )
+            failStart(error)
+            socket.destroy()
+            return false
+          }
+          this.authenticated = true
+          this.deferredRetryDelayMs = this.reconnectDelayMs
+          this.deferredAttempts = 0
+          const reconnected = this.hasConnected
+          this.hasConnected = true
+          if (!settled) {
+            settled = true
+            resolve()
+          }
+          this.emit(reconnected ? 'reconnected' : 'connected')
           return
         }
-        const lines = this.buffer.split('\n')
-        this.buffer = lines.pop() ?? ''
-        for (const line of lines) {
-          if (!line.trim()) continue
-          let message
-          try {
-            message = JSON.parse(line)
-          } catch {
-            socket.destroy(new Error('Executor returned invalid JSON'))
-            return
-          }
-          if (!this.authenticated) {
-            if (
-              message.type !== 'authenticated' ||
-              message.ok !== true ||
-              message.protocol_version !== 1
-            ) {
-              const error = new Error(
-                message.error?.message ?? 'Local executor authentication failed'
-              )
-              failStart(error)
-              socket.destroy()
-              return
-            }
-            this.authenticated = true
-            this.deferredRetryDelayMs = this.reconnectDelayMs
-            this.deferredAttempts = 0
-            const reconnected = this.hasConnected
-            this.hasConnected = true
-            if (!settled) {
-              settled = true
-              resolve()
-            }
-            this.emit(reconnected ? 'reconnected' : 'connected')
-            continue
-          }
-          this.emit('message', decodeResponse(message))
-        }
+        this.emit('message', decodeResponse(message))
       })
       socket.once('error', error => {
         const wasSettled = settled

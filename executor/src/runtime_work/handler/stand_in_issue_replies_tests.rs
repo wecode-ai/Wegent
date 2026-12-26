@@ -572,6 +572,38 @@ fn autonomous_group_turn_only_queues_start_and_final_output() {
     assert!(reports
         .values()
         .any(|report| report["phase"] == "output" && report["body"] == "Finished"));
+
+    let long = format!("  Verified PR 42\n{}\n", "证".repeat(800));
+    let emit = |id: &str, phase: &str| {
+        handler.persist_public_issue_reply(
+            "issue-chat",
+            &json!({"method":"item/completed","params":{"threadId":"parent","turnId":"turn",
+                "item":{"id":id,"type":"agentMessage","phase":phase,"text":long}}})
+            .into(),
+        );
+    };
+    emit("long", "final_answer");
+    handler.store.update_task("issue-chat", |link| {
+        link.runtime_handle["standInPublicTurn"]["triggerCommentId"] = json!("question")
+    });
+    emit("comment", "commentary");
+    emit("answer", "final_answer");
+    let link = handler.local_task_link("issue-chat").unwrap();
+    let reports = link.runtime_handle["standInIssueReplies"]
+        .as_object()
+        .unwrap();
+    assert_eq!(reports.len(), 4);
+    let preview = reports
+        .values()
+        .find(|r| r["body"] == "Verified PR 42…")
+        .unwrap();
+    assert_eq!(
+        preview["outputSha256"],
+        format!("{:x}", Sha256::digest(long.trim().as_bytes()))
+    );
+    assert!(reports.values().any(|r| r["body"] == long
+        && r["outputSha256"].is_null()
+        && r["publicTurn"]["triggerCommentId"] == "question"));
 }
 
 #[test]

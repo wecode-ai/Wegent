@@ -337,14 +337,19 @@ fn group_ownership(
     (Some(id), json_string(group.get("name")))
 }
 
+pub(super) struct CoordinationViewer<'a> {
+    pub(super) id: i32,
+    pub(super) execute: bool,
+    pub(super) active_only: bool,
+    pub(super) item_status: &'a str,
+}
+
 pub(super) async fn coordination_view(
     mysql: &impl brz_mysql::Mysql,
     project_id: &str,
     item_id: &str,
     dispatch: &str,
-    viewer: i32,
-    execute: bool,
-    active_only: bool,
+    viewer: CoordinationViewer<'_>,
 ) -> Result<Option<Value>, HttpError> {
     let id = crate::project_group_access::coordination_key(
         "issue_coordination",
@@ -369,28 +374,33 @@ pub(super) async fn coordination_view(
         metadata: root,
     }) = root
     {
-        if active_only && status != "active" {
+        if viewer.active_only && status != "active" {
             return Ok(None);
         }
         let group = &root.0["group"];
-        let (waiting, assignments) = match root.0["last_batch"].as_str() {
+        let (waiting, assignments, questions) = match root.0["last_batch"].as_str() {
             Some(batch) => {
                 crate::loop_item_executions::assignment_progress(mysql, project_id, item_id, batch)
                     .await
                     .map_err(HttpError::internal)?
             }
-            None => (false, Vec::new()),
+            None => (false, Vec::new(), Vec::new()),
         };
-        let can_coordinate = execute
+        let can_coordinate = viewer.execute
             && !waiting
             && status == "active"
             && group["leader"]["kind"] == "human"
-            && crate::project_authority::integer(&group["leader"]["id"]) == Some(i64::from(viewer));
-        Some(json!({
-            "dispatchId":dispatch, "roundId":root.0["round"].as_i64().unwrap_or(1).to_string(),
-            "leader":group["leader"], "members":group["members"], "stages":group["stages"],
-            "canCoordinate":can_coordinate, "waitingForMembers":waiting, "assignments":assignments
-        }))
+            && crate::project_authority::integer(&group["leader"]["id"])
+                == Some(i64::from(viewer.id));
+        let mut view = coordination_header(&root.0, dispatch, can_coordinate);
+        view["waitingForMembers"] = json!(waiting);
+        view["assignments"] = Value::Array(assignments);
+        if status == "active"
+            && !matches!(viewer.item_status, "completed" | "cancelled" | "archived")
+        {
+            project_questions(&mut view, &root.0, &questions);
+        }
+        Some(view)
     } else {
         None
     };
@@ -631,9 +641,12 @@ async fn response_values_in_context(
             &item.cloud_project_id,
             &item.id,
             &dispatch,
-            current_user.id,
-            permissions.execute,
-            false,
+            CoordinationViewer {
+                id: current_user.id,
+                execute: permissions.execute,
+                active_only: false,
+                item_status: item.status.as_deref().unwrap_or_default(),
+            },
         )
         .await?
     } else {
@@ -854,6 +867,7 @@ fn activity_read_sequence(metadata: &ItemMetadata, user_id: i32) -> i64 {
 #[path = "item_response_views.rs"]
 mod item_response_views;
 use item_response_views::*;
+pub(super) use item_response_views::{coordination_header, project_questions};
 
 /// A metadata value that is a JSON string, cloned; otherwise `None`.
 fn json_string(value: Option<&Value>) -> Option<String> {

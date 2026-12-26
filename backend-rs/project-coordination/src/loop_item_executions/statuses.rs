@@ -25,12 +25,16 @@ use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+mod batch;
 mod snapshot;
 use crate::ProjectState;
 use crate::board_snapshot::repository::has_permission;
 use crate::cloud_projects::{LOOP_ITEMS_COLUMNS, role_for_priority};
 use crate::http_compat::FastApiError;
 use crate::project_execution::terminal;
+pub(crate) use batch::assignment_progress;
+pub use batch::{manager_round_outcomes, manager_round_waiting};
+pub(crate) use snapshot::list_questions_sql;
 use wegent_identity::flexible_auth::FlexibleUser;
 
 /// `MAX_MARKDOWN_BYTES` (`app/services/delivery/service.py`).
@@ -74,7 +78,7 @@ async fn round_items(
         "manager_assignment",
         &[project, issue, &round.dispatch_id, &round.round_id],
     );
-    let snapshot = snapshot::Snapshot::read(&state.mysql, project, issue, &id)
+    let snapshot = snapshot::Snapshot::read(&state.mysql, project, issue, &id, false)
         .await
         .map_err(internal_error)?;
     if snapshot.entries.is_empty() {
@@ -191,27 +195,6 @@ fn member_status<'a>(entry: &Value, latest: i64, status: &'a str) -> &'a str {
     }
 }
 
-/// Read the work referenced by the accepted batch. Issue details only need status,
-/// so they never fetch the delivery markdown or expose a member's private result.
-pub(crate) async fn assignment_progress<M: Mysql>(
-    mysql: &M,
-    project: &str,
-    issue: &str,
-    batch: &str,
-) -> MysqlResult<(bool, Vec<Value>)> {
-    batch_progress(mysql, project, issue, batch, false).await
-}
-
-/// Collect terminal assignment evidence for the authorized manager's next turn.
-pub async fn manager_round_outcomes<M: Mysql>(
-    mysql: &M,
-    project: &str,
-    issue: &str,
-    batch: &str,
-) -> MysqlResult<(bool, Vec<Value>)> {
-    batch_progress(mysql, project, issue, batch, true).await
-}
-
 // One row per human assignment with an active binding.
 async fn human_progress<M: Mysql>(
     mysql: &M,
@@ -291,72 +274,6 @@ pub async fn manager_round_finished<M: Mysql>(
                 && entry["status"].as_str().is_some_and(terminal)
         }
     }))
-}
-
-async fn batch_progress<M: Mysql>(
-    mysql: &M,
-    project: &str,
-    issue: &str,
-    batch: &str,
-    include_evidence: bool,
-) -> MysqlResult<(bool, Vec<Value>)> {
-    let snapshot::Snapshot { entries, agents } =
-        snapshot::Snapshot::read(mysql, project, issue, batch).await?;
-    let humans = human_progress(mysql, project, issue, &entries).await?;
-    let mut progress = Vec::with_capacity(entries.len());
-    let mut waiting = false;
-    for entry in &entries {
-        let assignee = entry.get("assignee_id").filter(|id| !id.is_null());
-        let mut item = json!({
-            "assignmentId":entry["assignment_id"], "assigneeType":entry["assignee_type"],
-            "assigneeId":assignee.map(|id| id.as_str().map(str::to_owned).unwrap_or_else(|| id.to_string())).unwrap_or_default()
-        });
-        let status = if let Some(id) = current_execution(entry) {
-            if let Some((latest, status)) = agents.get(&id) {
-                item["executionId"] = json!(latest);
-                status.clone()
-            } else {
-                item["executionId"] = json!(id);
-                "unavailable".into()
-            }
-        } else if let Some(id) = entry["human_assignment_id"].as_str() {
-            item["humanAssignmentId"] = json!(id);
-            match humans.get(id) {
-                Some(Some(delivery)) => {
-                    if include_evidence {
-                        item["deliveryId"] = json!(delivery);
-                    }
-                    "completed"
-                }
-                Some(None) => "running",
-                None => "queued",
-            }
-            .to_owned()
-        } else {
-            entry["status"].as_str().unwrap_or("unavailable").to_owned()
-        };
-        waiting |= !terminal(&status);
-        item["status"] = json!(status);
-        progress.push(item);
-    }
-    if include_evidence && !waiting {
-        let results = snapshot::evidence(
-            mysql,
-            project,
-            issue,
-            agents.values().map(|(latest, _)| *latest),
-        )
-        .await?;
-        for item in &mut progress {
-            if let Some(id) = item["executionId"].as_i64()
-                && let Some(evidence) = results.get(&id)
-            {
-                item["result"] = evidence["result"].clone();
-                item["error"] = evidence["error"].clone();
-            }
-        }
-    }
-    Ok((waiting || progress.is_empty(), progress))
 }
 
 /// `collaboration_human_assignment_status`: one round assignment's outcome.

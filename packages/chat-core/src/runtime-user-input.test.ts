@@ -289,7 +289,19 @@ describe('async request user input', () => {
     expect(resolveAsyncRequestUserInputReplies(loaded).get('user-1')).toEqual([
       { question: 'Which state jitters?', answer: 'Reading' },
     ])
-    expect(resolveAsyncRequestUserInputAnswers(loaded)[0].blocks?.[0].status).toBe('done')
+    const reading = resolveAsyncRequestUserInputAnswers(loaded)
+    expect(reading[0].blocks?.[0].status).toBe('done')
+    const edited = replaceHistoryRow(loaded, loaded.length - 1, linkedReply('Following'))
+    const following = resolveAsyncRequestUserInputAnswers(edited)
+    for (const [rows, answer] of [
+      [reading, 'Reading'],
+      [following, 'Following'],
+    ] as const) {
+      expect(rows[0].blocks?.[0]).toMatchObject({
+        renderPayload: { response: { answers: { question_1: { answers: [answer] } } } },
+      })
+      expect(rows.at(-1)?.content).toBe(answer)
+    }
     expect(resolveAsyncRequestUserInputReplies(history).size).toBe(0)
   })
 

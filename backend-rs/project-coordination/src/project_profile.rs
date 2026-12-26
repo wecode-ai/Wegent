@@ -201,7 +201,7 @@ pub fn user_input(
     )
 }
 
-fn issue_user_input(
+pub fn issue_user_input(
     project: &str,
     issue: &str,
     execution_id: i64,
@@ -426,10 +426,26 @@ pub async fn build(
             .map(|v| json!(v))
             .unwrap_or(stage_input["target_stage"]["id"].clone());
     }
+    let instruction;
     let prompt = if authority::truthy(&origin_context["comment_trigger_message_id"]) {
-        origin_context["comment_prompt"].as_str().unwrap_or("")
+        instruction = crate::project_execution::dispatch::reply(
+            mysql,
+            &project.id,
+            &issue.id,
+            origin_context,
+        )
+        .await?;
+        &instruction
     } else {
-        origin_context["execution_prompt"].as_str().unwrap_or("")
+        instruction = crate::project_execution::dispatch::assignment_instruction(
+            mysql,
+            &project.id,
+            &issue.id,
+            &input.agent_id,
+            origin_context,
+        )
+        .await?;
+        &instruction
     };
     let snapshot = (runtime == "acp").then_some((issue.title.as_str(), issue.description.as_str()));
     let message = issue_user_input(&project.id, &issue.id, execution_id, prompt, "", snapshot);

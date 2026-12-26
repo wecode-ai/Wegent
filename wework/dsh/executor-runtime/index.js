@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { Transform, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { ExecutorRuntimeClient, ExecutorRuntimeError } from './executor-runtime-client.js'
+import { ExecutorFrames } from './executor-frames.js'
 import { LocalEndpointEventByteStream } from './local-endpoint-event-stream.js'
 import { ExecutorSessionProjector } from './session-projector.js'
 import { ExecutorSessionProjectionStream } from './session-projection-stream.js'
@@ -31,7 +32,6 @@ const HTTP_ERROR_STATUS = new Map([
   ['request_too_large', 413],
 ])
 const archivesByClient = new WeakMap()
-const MAX_EVENT_FRAME_BYTES = 16 * 1024 * 1024
 const SLOW_CONSUMER_TIMEOUT_MS = 30_000
 const TRANSCRIPT_EXPORT_TIMEOUT_MS = 10 * 60 * 1000
 
@@ -674,7 +674,7 @@ class NdjsonSseTransform extends Transform {
   constructor(batchEvents) {
     super()
     this.batchEvents = batchEvents
-    this.buffer = Buffer.alloc(0)
+    this.frames = new ExecutorFrames('Executor event frame')
     this.push(Buffer.from(': connected\n\n'))
   }
 
@@ -683,7 +683,6 @@ class NdjsonSseTransform extends Transform {
   }
 
   _transform(chunk, _encoding, callback) {
-    this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk])
     let batch = []
     let batchBytes = 0
     const flushBatch = () => {
@@ -700,42 +699,36 @@ class NdjsonSseTransform extends Transform {
       batchBytes = 0
     }
 
-    let newline = this.buffer.indexOf(0x0a)
-    while (newline >= 0) {
-      const line = this.buffer.subarray(0, newline)
-      this.buffer = this.buffer.subarray(newline + 1)
-      if (line.length > MAX_EVENT_FRAME_BYTES) {
+    const emit = line => {
+      if (!line.length) return
+      if (
+        batch.length >= MAX_EVENT_BATCH_COUNT ||
+        batchBytes + line.length > MAX_EVENT_BATCH_BYTES
+      ) {
         flushBatch()
-        callback(new Error('Executor event frame exceeds size limit'))
-        return
       }
-      if (line.length > 0) {
-        if (
-          batch.length >= MAX_EVENT_BATCH_COUNT ||
-          batchBytes + line.length > MAX_EVENT_BATCH_BYTES
-        ) {
-          flushBatch()
-        }
-        if (this.batchEvents && line.length <= MAX_EVENT_BATCH_BYTES) {
-          batch.push(line)
-          batchBytes += line.length
-        } else {
-          this.pushFrame(line)
-        }
+      if (this.batchEvents && line.length <= MAX_EVENT_BATCH_BYTES) {
+        batch.push(line)
+        batchBytes += line.length
+      } else {
+        this.pushFrame(line)
       }
-      newline = this.buffer.indexOf(0x0a)
+    }
+    try {
+      this.frames.read(chunk, emit)
+    } catch (error) {
+      flushBatch()
+      callback(error)
+      return
     }
     // Batch only frames already received together. Never wait for another read.
     flushBatch()
-    if (this.buffer.length > MAX_EVENT_FRAME_BYTES) {
-      callback(new Error('Executor event frame exceeds size limit'))
-      return
-    }
     callback()
   }
 
   _flush(callback) {
-    if (this.buffer.length > 0) this.pushFrame(this.buffer)
+    const last = this.frames.finish()
+    if (last) this.pushFrame(last)
     callback()
   }
 }

@@ -18,7 +18,6 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::protocol::ExecutionRequest;
@@ -2686,30 +2685,10 @@ async fn call_backend_tool(
                 body["reply_to_comment_id"] = target.clone();
             }
             let issue_grant = grant.filter(|grant| grant.item_id.as_deref() == Some(item));
-            let wait_for_reply = arguments["wait_for_reply"] == true;
-            if wait_for_reply && !issue_grant.is_some_and(|g|
-                g.role == Some(SpaceContextRole::Executor) && g.dispatch_id.is_some()) {
-                return Err("Only an assigned collaboration member can wait for an Issue reply".into());
-            }
-            if let Some((grant, dispatch_id)) = issue_grant
-                .filter(|grant| grant.role.is_some())
-                .and_then(|grant| grant.dispatch_id.as_deref().map(|id| (grant, id)))
-            {
-                let address = delivery_address(Some(grant)).map_err(|error| error.to_string())?;
-                let message_id = if wait_for_reply || body["reply_to_comment_id"].is_string() {
-                    let message_key =
-                        json!(["explicit-reply", body["reply_to_comment_id"], body["body"]]);
-                    format!("{:x}", Sha256::digest(message_key.to_string().as_bytes()))
-                } else {
-                    uuid::Uuid::new_v4().to_string()
-                };
-                body["collaboration"] = json!({
-                    "device_id": address.device_id,
-                    "task_id": address.task_id,
-                    "dispatch_id": dispatch_id,
-                    "message_id": message_id,
-                    "wait_for_reply": wait_for_reply
-                });
+            if let Some(source) = comments::collaboration_source(
+                issue_grant, &body, arguments["wait_for_reply"] == true,
+            )? {
+                body["collaboration"] = source;
             } else if let Some(address) = issue_grant
                 .and_then(|grant| delivery_address(Some(grant)).ok())
             {
@@ -3393,7 +3372,7 @@ fn build_tools() -> Vec<Value> {
         ),
         tool(
             "update_issue_status",
-            "Only the manager may record the parent Issue status after evaluating round results. Runs are already recorded in Issue activity. Use the optional comment for the status explanation; do not duplicate it with add_board_item_comment.",
+            "Only the manager may record the parent Issue status after evaluating round results. Reserve in_review for final review. For an intermediate decision in Backend collaboration, use add_board_item_comment with wait_for_reply=true instead. Runs are already recorded in Issue activity. Use the optional comment for the status explanation; do not duplicate it with add_board_item_comment.",
             json!({
                 "type": "object",
                 "properties": {
@@ -5045,6 +5024,7 @@ mod tests {
                 assert_eq!(body["dispatch_id"], "dispatch-1");
                 assert_eq!(body["round_id"], "round-1");
                 assert_eq!(body["manager_runtime_task_id"], "manager-task");
+                assert_eq!(body["manager_turn_id"], "manager-task-execution-12");
                 assert_eq!(body["manager_agent_id"], "manager-agent");
                 assert_eq!(
                     body["items"][0],
@@ -5077,6 +5057,7 @@ mod tests {
         });
         let grant = SpaceContextGrant {
             task_id: "manager-task".to_owned(),
+            manager_turn_id: Some("manager-task-execution-12".into()),
             space_id: Some("12".to_owned()),
             item_id: Some("ISSUE-1".to_owned()),
             dispatch_id: Some("dispatch-1".to_owned()),

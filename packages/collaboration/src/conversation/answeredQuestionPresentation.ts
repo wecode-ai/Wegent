@@ -1,5 +1,5 @@
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
-import { lastHistoryIndex } from '@wegent/chat-core/runtime-conversation-turns'
+import { createLastHistoryIndex, historyParts } from '@wegent/chat-core/runtime-conversation-turns'
 import { getGeneratedImages } from '@wegent/chat-core/generated-images'
 import {
   isAsyncRequestUserInputPayload,
@@ -20,6 +20,7 @@ const filteredMessages = new WeakMap<
   WorkbenchMessage,
   { hidden: Set<string>; visible: WorkbenchMessage; blocks: WorkbenchMessage['blocks'] }
 >()
+const lastDeliveredHuman = createLastHistoryIndex<WorkbenchMessage>(isDeliveredHumanMessage)
 
 /** Only explicit replies answer questions. A delivered human message ends older async forms. */
 export function questionPresentationOverrides(
@@ -28,22 +29,21 @@ export function questionPresentationOverrides(
   hideAnswered: boolean
 ) {
   const hidden = new Map<number, Set<string>>()
-  const lastHuman = lastHistoryIndex(source, isDeliveredHumanMessage)
-  if (lastHuman > 0) {
-    visitAsyncQuestionMessages(source, (_, index) => {
-      if (index >= lastHuman) return
-      for (const block of resolved[index].blocks ?? []) {
-        if (
-          !isPendingRequestUserInputBlock(block) ||
-          !isAsyncRequestUserInputPayload(block.renderPayload)
-        )
-          continue
-        const ids = hidden.get(index) ?? new Set<string>()
-        ids.add(block.id)
-        hidden.set(index, ids)
-      }
-    })
-  }
+  let lastHuman: number | undefined
+  visitAsyncQuestionMessages(source, (_, index) => {
+    lastHuman ??= lastDeliveredHuman(source)
+    if (index >= lastHuman) return
+    for (const block of resolved[index].blocks ?? []) {
+      if (
+        !isPendingRequestUserInputBlock(block) ||
+        !isAsyncRequestUserInputPayload(block.renderPayload)
+      )
+        continue
+      const ids = hidden.get(index) ?? new Set<string>()
+      ids.add(block.id)
+      hidden.set(index, ids)
+    }
+  })
   if (hideAnswered) collectAnsweredSummaries(resolved, hidden)
 
   const overrides = new Map<number, WorkbenchMessage>()
@@ -76,11 +76,62 @@ function withoutQuestionBlocks(
   return visible
 }
 
+interface LaterResults {
+  turns: Set<string>
+  answers: Set<string>
+  beforeNextUser: boolean
+}
+const answeredSummaries = new WeakMap<
+  WorkbenchMessage[],
+  { later: LaterResults; rows: Map<number, Set<string>> }
+>()
+
+function sameKeys(a: Set<string>, b: Set<string>) {
+  if (a.size !== b.size) return false
+  for (const key of a) if (!b.has(key)) return false
+  return true
+}
+
 /** Hide redundant question summaries only after a later assistant reply is visible. */
 function collectAnsweredSummaries(messages: WorkbenchMessage[], hidden: Map<number, Set<string>>) {
-  const turnsWithResult = new Set<string>()
-  let resultBeforeNextUser = false
-  const answeredItemsWithResult = new Set<string>()
+  const { history, tail } = historyParts(messages)
+  const later: LaterResults = { turns: new Set(), answers: new Set(), beforeNextUser: false }
+  collectResults(tail, history.length, later, hidden)
+  // Stable questions depend on which results follow, not each revision of their text.
+  let cached = answeredSummaries.get(history)
+  if (
+    !cached ||
+    cached.later.beforeNextUser !== later.beforeNextUser ||
+    !sameKeys(cached.later.turns, later.turns) ||
+    !sameKeys(cached.later.answers, later.answers)
+  ) {
+    cached = { later, rows: new Map() }
+    collectResults(
+      history,
+      0,
+      {
+        turns: new Set(later.turns),
+        answers: new Set(later.answers),
+        beforeNextUser: later.beforeNextUser,
+      },
+      cached.rows
+    )
+    answeredSummaries.set(history, cached)
+  }
+  for (const [index, ids] of cached.rows) {
+    const pending = hidden.get(index)
+    if (pending) ids.forEach(id => pending.add(id))
+    else hidden.set(index, ids)
+  }
+}
+
+function collectResults(
+  messages: WorkbenchMessage[],
+  offset: number,
+  later: LaterResults,
+  hidden: Map<number, Set<string>>
+) {
+  const { turns: turnsWithResult, answers: answeredItemsWithResult } = later
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index]
     if (message.role === 'user') {
@@ -88,7 +139,7 @@ function collectAnsweredSummaries(messages: WorkbenchMessage[], hidden: Map<numb
         message.questionReplies?.length &&
         isDeliveredHumanMessage(message) &&
         !isHostActivityMessage(message) &&
-        (message.turnId ? turnsWithResult.has(message.turnId) : resultBeforeNextUser)
+        (message.turnId ? turnsWithResult.has(message.turnId) : later.beforeNextUser)
       ) {
         for (const row of message.questionReplies) {
           const key = requestUserInputPayloadKey({
@@ -99,7 +150,7 @@ function collectAnsweredSummaries(messages: WorkbenchMessage[], hidden: Map<numb
           if (key) answeredItemsWithResult.add(key)
         }
       }
-      resultBeforeNextUser = false
+      later.beforeNextUser = false
       continue
     }
     if (message.role !== 'assistant') continue
@@ -118,8 +169,8 @@ function collectAnsweredSummaries(messages: WorkbenchMessage[], hidden: Map<numb
     if (message.blocks?.some(isAnsweredQuestion)) {
       let resultFollows = message.turnId
         ? turnsWithResult.has(message.turnId)
-        : resultBeforeNextUser
-      const hiddenIds = hidden.get(index) ?? new Set<string>()
+        : later.beforeNextUser
+      const hiddenIds = hidden.get(offset + index) ?? new Set<string>()
       for (const segment of [...getAssistantRenderProjection(message).segments].reverse()) {
         if (segment.kind === 'content') {
           resultFollows ||= hasTextResult && Boolean(segment.content.trim())
@@ -137,11 +188,11 @@ function collectAnsweredSummaries(messages: WorkbenchMessage[], hidden: Map<numb
           }
         }
       }
-      if (hiddenIds.size) hidden.set(index, hiddenIds)
+      if (hiddenIds.size) hidden.set(offset + index, hiddenIds)
     }
     if (hasTextResult || imageResults.size) {
       if (message.turnId) turnsWithResult.add(message.turnId)
-      resultBeforeNextUser = true
+      later.beforeNextUser = true
     }
   }
 }

@@ -364,7 +364,10 @@ async fn resume(
         &[&issue.cloud_project_id, r.issue, r.dispatch],
     );
     let (Json(meta),):(Json<Value>,)=tx.fetch_optional("SELECT metadata FROM project_chat_messages WHERE message_id=? AND message_type='coordination' AND status='active' FOR UPDATE",(root,)).await.map_err(internal)?.ok_or_else(denied)?;
-    if meta["last_batch"] != batch || !meta["manager_reply_execution_id"].is_null() {
+    if meta["last_batch"] != batch
+        || meta["pending_reply"].is_object()
+        || !meta["manager_reply_execution_id"].is_null()
+    {
         return Err(Error::detail(
             StatusCode::CONFLICT,
             "Manager resume does not match a finished round",

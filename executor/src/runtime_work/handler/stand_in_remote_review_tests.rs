@@ -360,7 +360,7 @@ async fn personal_calendar_releases_only_the_next_day_after_the_original_command
         first.automation_store.due(at).unwrap().pop().unwrap()
     };
     let (_, original) = next();
-    let (entry, tomorrow) = next();
+    let (_, tomorrow) = next();
     let (_, last) = next();
     first
         .automation_store
@@ -369,9 +369,6 @@ async fn personal_calendar_releases_only_the_next_day_after_the_original_command
             original.coordination.as_ref().unwrap().task_id.clone(),
         )
         .unwrap();
-    for run in [&last, &tomorrow] {
-        first.queue_calendar_run(&store, &entry, run).unwrap();
-    }
     drop(first);
 
     let restored = handler(root.path());
@@ -393,6 +390,8 @@ async fn personal_calendar_releases_only_the_next_day_after_the_original_command
     };
     let mut later = original.clone();
     later.id = "later-turn".into();
+    discover(8).await.unwrap();
+    assert!(store.stand_in_events(7).unwrap().is_empty());
     discover(7).await.unwrap();
     assert!(restored.automation_store.calendar_running("once").unwrap());
     insert_receipt(&restored, &original, CommandState::Started);
@@ -413,6 +412,7 @@ async fn personal_calendar_releases_only_the_next_day_after_the_original_command
         AutomationRunStatus::Succeeded
     );
     let events = store.stand_in_events(7).unwrap();
+    assert_eq!(events.iter().filter(|e| e["kind"] == "calendar").count(), 2);
     let event_id =
         |run: &AutomationRun| events.iter().find(|e| e["runId"] == run.id).unwrap()["id"].clone();
     let routed = snapshot(&ready).await.unwrap();
@@ -428,4 +428,52 @@ async fn personal_calendar_releases_only_the_next_day_after_the_original_command
     assert_eq!(routed["events"].as_array().unwrap().len(), 1);
     assert_eq!(routed["events"][0]["id"], event_id(&last));
     assert_eq!(restored.command_journal.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn personal_calendar_retries_failed_write_without_blocking_other_arrangements() {
+    let root = tempfile::tempdir().unwrap();
+    let first = handler(root.path());
+    let store = LocalTaskStore::open(first.task_store_path.as_ref()).unwrap();
+    let db = rusqlite::Connection::open(first.task_store_path.as_ref()).unwrap();
+    let schedule = |id: &str| {
+        let mut entry = automation();
+        entry.id = id.to_owned();
+        entry.task_request["standInCalendar"] = json!({});
+        first.automation_store.create(entry).unwrap();
+        first
+            .automation_store
+            .due(chrono::Utc::now())
+            .unwrap()
+            .pop()
+            .unwrap()
+            .1
+    };
+    let original = schedule("original");
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    first.enqueue_personal_calendar(7, &store).unwrap();
+    assert_eq!(
+        first.automation_store.get_run(&original.id).unwrap().status,
+        AutomationRunStatus::Pending
+    );
+    assert!(store.stand_in_events(7).unwrap().is_empty());
+    db.execute_batch("ROLLBACK").unwrap();
+    let other = schedule("independent");
+    first.enqueue_personal_calendar(7, &store).unwrap();
+    let events = store.stand_in_events(7).unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["runId"], other.id);
+    drop(first);
+
+    // Restart clears the transient delay and rebuilds both pending occurrences.
+    let restored = handler(root.path());
+    for _ in 0..2 {
+        restored.enqueue_personal_calendar(7, &store).unwrap();
+    }
+    let events = store.stand_in_events(7).unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(
+        events.iter().filter(|e| e["runId"] == original.id).count(),
+        1
+    );
 }

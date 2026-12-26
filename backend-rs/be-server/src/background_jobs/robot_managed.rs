@@ -93,8 +93,23 @@ async fn reconcile(app: &AppState, execution_id: i64) -> Result<()> {
     }
     match task.status.as_str() {
         "PENDING" if row.status == "claimed" => {
-            let input: managed::Execute =
-                serde_json::from_value(row.intent()["managed_task"].clone())?;
+            let intent = row.intent();
+            let mut binding = intent["managed_task"].clone();
+            if binding.get("prompt").is_none() {
+                let user_turn = binding["user_subtask_id"]
+                    .as_i64()
+                    .context("Missing user turn")?;
+                let (prompt,):(String,)=routed.fetch_one(format!(
+                    "SELECT prompt FROM {} WHERE id=? AND task_id=? AND user_id=? AND role='USER'", tables.subtasks
+                ),(user_turn,task_id,row.executor_owner_user_id)).await?;
+                binding["prompt"] = Value::String(prompt);
+                binding["developer_instruction"] = json!(
+                    intent["origin_context"]["system_prompt"]
+                        .as_str()
+                        .unwrap_or_default()
+                );
+            }
+            let input: managed::Execute = serde_json::from_value(binding)?;
             app.background_jobs
                 .submit(
                     JOB,
