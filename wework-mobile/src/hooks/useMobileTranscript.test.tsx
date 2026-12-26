@@ -748,6 +748,77 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     })
   }
 
+  it.each([true, false])(
+    'retains only visible items on a split native range, overlap %s',
+    async overlap => {
+      const shared = {
+        id: 'shared',
+        position: 3,
+        type: 'assistant_text' as const,
+        content: 'current',
+      }
+      const history = (tail: boolean, fillGap = false) =>
+        projectMobileRuntimeTranscript({
+          ...page('', tail ? 'middle' : null),
+          threadId: 'root',
+          running: !tail && !fillGap,
+          hasMoreBefore: tail,
+          messages: [],
+          turns: [
+            {
+              id: 'turn',
+              status: tail || fillGap ? 'completed' : 'inProgress',
+              items: tail
+                ? [
+                    ...(overlap ? [shared] : []),
+                    { id: 'item520', position: 520, type: 'assistant_text', content: 'last' },
+                  ]
+                : [
+                    {
+                      id: 'ask1',
+                      position: 1,
+                      type: 'user_message',
+                      message: { id: 'ask1', role: 'user', content: 'Q', createdAt: 1 },
+                    },
+                    ...(fillGap
+                      ? [shared]
+                      : [
+                          {
+                            id: 'item2',
+                            position: 2,
+                            type: 'assistant_text' as const,
+                            content: 'first',
+                          },
+                          ...(overlap ? [shared] : []),
+                        ]),
+                  ],
+            },
+          ],
+        })
+
+      getTranscript.mockResolvedValueOnce(history(false))
+      await load()
+      await act(() => {
+        dispatchTurnEvent('response.output_text.discarded', { item_ids: ['item2'] })
+      })
+      expect(state.messages.at(-1)?.content).toBe(overlap ? 'current' : '')
+
+      getTranscript.mockResolvedValueOnce(history(true))
+      await act(async () => {
+        await state.reloadTranscript(first, 'reconnect')
+      })
+      expect(state.beforeCursor).toBe(overlap ? null : 'middle')
+      expect(state.messages.at(-1)?.content).toBe(overlap ? 'current\n\nlast' : 'last')
+      if (!overlap) {
+        getTranscript.mockResolvedValueOnce(history(false, true))
+        await act(() => state.loadMoreMessagesBefore())
+        expect(getTranscript).toHaveBeenLastCalledWith(first, { beforeCursor: 'middle' })
+        expect(state.messages.map(message => message.content)).toEqual(['Q', 'current\n\nlast'])
+        expect(state.beforeCursor).toBeNull()
+      }
+    }
+  )
+
   it('keeps newer process text when replaying a buffered block creation', async () => {
     const block = { id: 'progress', type: 'text', content: 'Check', status: 'streaming' } as const
     const history = (content: string) =>
@@ -1447,6 +1518,44 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     })
   }
 
+  it('prepends independent tool pages without rereading the growing reply', async () => {
+    getTranscript.mockResolvedValueOnce(splitPage('tail'))
+    await load()
+    const prepend = async (position: number, id: string) => {
+      const block = { id, type: 'tool', tool_name: 'bash', status: 'done', createdAt: 1 } as const
+      getTranscript.mockResolvedValueOnce(
+        projectMobileRuntimeTranscript({
+          ...page('', position ? String(position) : null),
+          threadId: 'root',
+          messages: [],
+          hasMoreBefore: !!position,
+          turns: [
+            { id: 'turn', status: 'inProgress', items: [{ id, position, type: 'block', block }] },
+          ],
+        })
+      )
+      await act(() => state.loadMoreMessagesBefore())
+    }
+    await prepend(2, 'second')
+    const before = state.messages[0]!
+    const read = vi.fn(() => 'second')
+    Object.defineProperty(before.runtimeDisplayItems![0]!, 'id', { configurable: true, get: read })
+    await prepend(1, 'first')
+    expect(read).not.toHaveBeenCalled()
+    expect(state.messages[0]?.runtimeDisplayItems?.map(item => item.id)).toEqual([
+      'first',
+      'second',
+      'text',
+    ])
+    expect(before.blocks).toHaveLength(1)
+    // A duplicate identity at a different position is not an independent page.
+    await prepend(0, 'first')
+    expect(state.messages).toMatchObject([
+      { content: 'Done', status: 'completed', blocks: [{ id: 'first' }, { id: 'second' }] },
+    ])
+    expect(state.beforeCursor).toBeNull()
+  })
+
   it('joins split native turns across two older pages and overlapping refreshes', async () => {
     const tail = splitPage('tail')
     getTranscript.mockResolvedValueOnce(tail)
@@ -1527,6 +1636,107 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       expect(state.messages.map(row => row.content)).toEqual(['Fresh'])
     }
   )
+
+  it('keeps an accepted opening question before guidance from an older page', async () => {
+    getTranscript.mockResolvedValueOnce(splitPage('tail', true))
+    await load()
+    const receive = state.captureReceipt(first)
+    const payload = { threadId: 'root', subtaskId: 'turn', clientUserMessageId: 'ask' }
+    await act(() => {
+      state.dispatchMessages({
+        type: 'stream',
+        event: {
+          name: 'response.output_text.delta',
+          payload: { ...payload, data: { item_id: 'text', item_offset_chars: 4, delta: '!' } },
+        },
+      })
+      state.dispatchMessages({
+        type: 'stream',
+        event: {
+          name: 'response.completed',
+          payload: {
+            ...payload,
+            data: { response: { status: 'completed', output_text: 'Done!' } },
+          },
+        },
+      })
+    })
+    getTranscript.mockResolvedValueOnce(splitPage('tail', false, 'Done!'))
+    await act(async () => {
+      await state.reloadTranscript(first)
+    })
+    const question: ChatMessage = {
+      id: 'ask',
+      role: 'user',
+      content: 'Question',
+      status: 'completed',
+      createdAt: 1,
+      attachments: [
+        {
+          id: 1,
+          filename: 'spec.png',
+          mime_type: 'image/png',
+          file_size: 12,
+          status: 'ready',
+          file_extension: '.png',
+          created_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+    }
+    await act(() => {
+      expect(receive({ type: 'follow-up', message: question })).toBe(true)
+    })
+    const before = state.messages
+    expect(before.map(row => row.content)).toEqual(['Question', 'Done!'])
+    getTranscript.mockResolvedValueOnce(
+      projectMobileRuntimeTranscript({
+        ...page(''),
+        threadId: 'root',
+        running: false,
+        hasMoreBefore: false,
+        messages: [],
+        turns: [
+          {
+            id: 'turn',
+            status: 'completed',
+            items: [
+              {
+                id: 'opening',
+                position: 0,
+                type: 'user_message',
+                message: {
+                  id: 'provider',
+                  clientUserMessageId: 'ask',
+                  role: 'user',
+                  content: 'Old',
+                },
+              },
+              { id: 'draft', position: 1, type: 'assistant_text', content: 'Before' },
+              {
+                id: 'steer',
+                position: 2,
+                type: 'user_message',
+                message: { id: 'guide', role: 'user', content: 'Steer', runtimeGuidance: true },
+              },
+            ],
+          },
+        ],
+      })
+    )
+    await act(() => state.loadMoreMessagesBefore())
+    expect(state.messages).toMatchObject([
+      { ...question, runtimeItemId: 'opening', subtaskId: 'turn', turnId: 'turn' },
+      { role: 'assistant', content: 'Before', runtimeGuidanceSplitBefore: true },
+      { id: 'guide', role: 'user', content: 'Steer', runtimeGuidance: true },
+      { role: 'assistant', content: 'Done!', runtimeGuidanceContinuation: true },
+    ])
+    const joined = state.messages
+    await act(() => {
+      expect(receive({ type: 'follow-up', message: question })).toBe(true)
+    })
+    expect(state.messages).toBe(joined)
+    expect(before.map(row => row.content)).toEqual(['Question', 'Done!'])
+  })
 
   it('recovers a disjoint running page without carrying the interrupted reply into its tail', async () => {
     const history = (ids: string, active?: string, beforeCursor?: string) =>

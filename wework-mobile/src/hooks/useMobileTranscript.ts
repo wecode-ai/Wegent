@@ -542,14 +542,18 @@ export function useMobileTranscript(
             entry.supersededTurnIds.clear()
           }
           for (const id of transcript.supersededTurnIds ?? []) entry.supersededTurnIds.add(id)
-          const latest = latestTranscriptPage(transcript, changedThread ? undefined : entry.edges)
-          const hydrated = hydrateRuntimeTranscript(
-            changedThread ? [] : (entry.hydrationMessages ?? entry.messages),
-            latest.page,
-            buffered,
-            entry.loaded,
-            { superseded: entry.supersededTurnIds, changedThread, recovering }
+          const previous = changedThread ? [] : (entry.hydrationMessages ?? entry.messages)
+          const latest = latestTranscriptPage(
+            transcript,
+            changedThread ? undefined : entry.edges,
+            previous
           )
+          const hydrated = hydrateRuntimeTranscript(previous, latest.page, buffered, entry.loaded, {
+            superseded: entry.supersededTurnIds,
+            changedThread,
+            recovering: recovering || latest.gap,
+            nativeGap: latest.gap,
+          })
           entry.messages = hydrated.messages
           for (const settled of entry.settledInputs.values())
             entry.messages = chatReducer(entry.messages, settled)
@@ -628,23 +632,31 @@ export function useMobileTranscript(
           receive?.(transcript)
           for (const id of transcript.supersededTurnIds ?? []) entry.supersededTurnIds.add(id)
           const superseded = entry.supersededTurnIds
-          const page = olderTranscriptPage(transcript, entry.edges, superseded)
-          const prepend = {
-            type: 'prepend' as const,
-            messages: excludeSupersededMessages(page.messages, superseded),
-            boundary: page.boundary,
-          }
-          entry.messages = chatReducer(
-            excludeSupersededMessages(entry.messages, superseded),
-            prepend
+          const page = olderTranscriptPage(
+            transcript,
+            entry.edges,
+            superseded,
+            entry.hydrationMessages ? undefined : entry.messages
           )
-          for (const settled of entry.settledInputs.values())
-            entry.messages = chatReducer(entry.messages, settled)
-          if (entry.hydrationMessages) {
-            entry.hydrationMessages = chatReducer(
-              excludeSupersededMessages(entry.hydrationMessages, superseded),
+          if (page.next) entry.messages = page.next
+          else {
+            const prepend = {
+              type: 'prepend' as const,
+              messages: excludeSupersededMessages(page.messages, superseded),
+              boundary: page.boundary,
+            }
+            entry.messages = chatReducer(
+              excludeSupersededMessages(entry.messages, superseded),
               prepend
             )
+            for (const settled of entry.settledInputs.values())
+              entry.messages = chatReducer(entry.messages, settled)
+            if (entry.hydrationMessages) {
+              entry.hydrationMessages = chatReducer(
+                excludeSupersededMessages(entry.hydrationMessages, superseded),
+                prepend
+              )
+            }
           }
           entry.edges = page.edges
           entry.beforeCursor = transcript.beforeCursor ?? null

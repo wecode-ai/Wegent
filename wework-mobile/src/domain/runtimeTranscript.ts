@@ -6,7 +6,12 @@ import {
 } from '../../../packages/chat-core/src/runtime-turn-merge'
 import type { RuntimeConversationTurn as Turn } from '../../../packages/chat-core/src/runtime-conversation'
 import type { RuntimeTranscriptResponse as CoreTranscript } from '../../../packages/chat-core/src/runtime'
-import type { RuntimeTranscriptMessage, RuntimeTranscriptResponse } from '@/types/runtime'
+import type {
+  ChatMessage,
+  RuntimeTranscriptMessage,
+  RuntimeTranscriptResponse,
+} from '@/types/runtime'
+import { prependPositionedBlocks } from './positionedBlockPage'
 
 export interface TranscriptEdges {
   oldest?: Turn
@@ -87,18 +92,31 @@ function projectedPrefix(current: Turn, joined: Turn) {
 
 // A latest read replaces its own range. Only a verified prefix outside that
 // range can be retained, never withdrawn items or an older copy of the tail.
-function restorePrefix(first: Turn, known?: Turn) {
+function restorePrefix(first: Turn, known: Turn | undefined, visible: ChatMessage[]) {
   // A supplied opening identity also covers a deliberately suppressed prompt.
-  if (!known || !sameTurn(first, known) || first.clientUserMessageId) return first
-  const start = first.position
-  const boundary =
-    start === undefined ? known.items.findIndex(item => item.id === first.items[0]?.id) : -1
-  const prefix =
-    start !== undefined
-      ? known.items.filter(item => item.position !== undefined && item.position < start)
-      : boundary > 0
-        ? known.items.slice(0, boundary)
-        : []
+  if (!known || first.clientUserMessageId) return first
+  // The assistant row ID spans the entire turn, including pages we have never read.
+  const anchor = first.items[0]
+  if (!sameTurn(first, known) || !anchor) return null
+  const boundary = known.items.findIndex(
+    item => item.id === anchor.id && item.position === anchor.position
+  )
+  if (boundary < 0) return null
+  if (!boundary) return first
+  // A live retry can remove text from an otherwise overlapping native page.
+  const retained = new Set<string>()
+  for (const row of visible) {
+    if (row.subtaskId !== first.id) continue
+    for (const item of row.runtimeDisplayItems ?? []) retained.add(item.id)
+  }
+  const prefix = known.items
+    .slice(0, boundary)
+    .filter(
+      item =>
+        item.type === 'user_message' ||
+        (item.type === 'block' && (item.block.parentToolUseId || item.block.type !== 'text')) ||
+        retained.has(item.id)
+    )
   if (!prefix.length) return first
   return {
     ...first,
@@ -107,13 +125,19 @@ function restorePrefix(first: Turn, known?: Turn) {
   }
 }
 
-export function latestTranscriptPage(page: RuntimeTranscriptResponse, previous?: TranscriptEdges) {
+export function latestTranscriptPage(
+  page: RuntimeTranscriptResponse,
+  previous: TranscriptEdges | undefined,
+  visible: ChatMessage[]
+) {
   const native = pageTurns.get(page.messages)
   let latest = native?.byId ?? new Map<string | null, Turn>()
   let first = native?.first
+  let gap = false
   if (first?.id && previous && (page.beforeCursor || page.hasMoreBefore)) {
-    const joined = restorePrefix(first, previous.latest.get(first.id))
-    if (joined !== first) {
+    const joined = restorePrefix(first, previous.latest.get(first.id), visible)
+    if (!joined) gap = true
+    else if (joined !== first) {
       first = joined
       latest = new Map(latest).set(joined.id, joined)
       page = {
@@ -126,7 +150,7 @@ export function latestTranscriptPage(page: RuntimeTranscriptResponse, previous?:
     }
   }
   const oldest = previous?.oldest
-  return { page, first, edges: { latest, oldest: sameTurn(oldest, first) ? first : oldest } }
+  return { page, first, gap, edges: { latest, oldest: sameTurn(oldest, first) ? first : oldest } }
 }
 
 // An older page can end inside the first loaded turn. Join native items before
@@ -134,7 +158,8 @@ export function latestTranscriptPage(page: RuntimeTranscriptResponse, previous?:
 export function olderTranscriptPage(
   page: RuntimeTranscriptResponse,
   previous: TranscriptEdges | undefined,
-  superseded: ReadonlySet<string>
+  superseded: ReadonlySet<string>,
+  live?: ChatMessage[]
 ) {
   const native = pageTurns.get(page.messages)
   const last = native?.last
@@ -143,10 +168,15 @@ export function olderTranscriptPage(
   let latest = previous?.latest ?? new Map<string | null, Turn>()
   if (!last?.id || !current || !sameTurn(last, current) || superseded.has(last.id))
     return { edges: { oldest, latest }, messages: page.messages }
-  const joined = mergeRuntimeConversationTurn(current, last)
-  const { rows, boundary } = projectedPrefix(current, joined)
+  const directly =
+    live && oldest === last && !superseded.size
+      ? prependPositionedBlocks(last, current, page.messages, live)
+      : undefined
+  const joined = directly?.joined ?? mergeRuntimeConversationTurn(current, last)
   if (oldest === last) oldest = joined
   if (sameTurn(latest.get(last.id), last)) latest = new Map(latest).set(last.id, joined)
+  if (directly) return { edges: { oldest, latest }, next: directly.next }
+  const { rows, boundary } = projectedPrefix(current, joined)
   return {
     edges: { oldest, latest },
     messages: [...page.messages.filter(row => row.turnId !== last.id), ...rows],

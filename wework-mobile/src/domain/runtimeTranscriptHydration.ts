@@ -27,7 +27,12 @@ export function hydrateRuntimeTranscript(
   transcript: RuntimeTranscriptResponse,
   buffered: ChatAction[],
   loaded: boolean,
-  options: { superseded?: ReadonlySet<string>; changedThread?: boolean; recovering?: boolean } = {}
+  options: {
+    superseded?: ReadonlySet<string>
+    changedThread?: boolean
+    recovering?: boolean
+    nativeGap?: boolean
+  } = {}
 ): { messages: ChatMessage[]; resetPagination: boolean } {
   const superseded = options.superseded ?? new Set(transcript.supersededTurnIds)
   previous = excludeSupersededMessages(previous, superseded)
@@ -36,8 +41,8 @@ export function hydrateRuntimeTranscript(
   const snapshotIds = new Set(snapshot.map(message => message.id))
   // Disjoint pages cannot validate cached history or its pagination cursor.
   const firstOverlap = previous.findIndex(message => snapshotIds.has(message.id))
-  const resetPagination = loaded && firstOverlap < 0
-  const disjointRecovery = options.recovering && firstOverlap < 0
+  const resetPagination = loaded && (firstOverlap < 0 || !!options.nativeGap)
+  const disjointRecovery = options.recovering && (firstOverlap < 0 || options.nativeGap)
   const snapshotTurns = new Set<string>()
   const unanswered = new Set<string>()
   for (const message of snapshot) {

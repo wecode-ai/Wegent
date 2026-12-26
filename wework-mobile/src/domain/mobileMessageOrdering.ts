@@ -193,12 +193,33 @@ export function uniqueMessages(
   const indexed = indexMessages(messages)
   // Only index the incoming page. The current list already has unique IDs.
   if (!newer || !indexed.size) return newer ?? [...indexed.values()]
+  const reply = boundary && indexed.get(boundary.targetId)
+  let opening = -1
   let tail = newer
   for (let i = 0; i < newer.length && indexed.size; i++) {
     const row = newer[i]
     const join = row.id === boundary?.sourceId ? boundary : undefined
     const previous = indexed.get(join?.targetId ?? row.id)
     if (!previous) continue
+    // A receipt can precede the page containing the opening question. Keep
+    // its accepted content in the native slot, before any intervening guidance.
+    if (
+      row.role === 'user' &&
+      previous.role === 'user' &&
+      reply?.runtimeClientUserMessageId === row.id &&
+      sameMessageTurn(previous, reply) &&
+      (sameMessageTurn(row, previous) || (!row.subtaskId && !row.turnId))
+    ) {
+      indexed.set(row.id, {
+        ...row,
+        subtaskId: previous.subtaskId,
+        turnId: previous.turnId,
+        runtimeItemId: previous.runtimeItemId,
+        attachments: row.attachments ?? previous.attachments,
+      })
+      opening = i
+      continue
+    }
     indexed.delete(previous.id)
     if (
       join &&
@@ -212,6 +233,10 @@ export function uniqueMessages(
       if (tail === newer) tail = newer.slice()
       tail[i] = { ...row, attachments: previous.attachments }
     }
+  }
+  if (opening >= 0) {
+    if (tail === newer) tail = newer.slice()
+    tail.splice(opening, 1)
   }
   return indexed.size ? [...indexed.values()].concat(tail) : tail
 }
