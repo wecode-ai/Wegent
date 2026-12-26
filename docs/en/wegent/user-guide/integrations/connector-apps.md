@@ -78,7 +78,13 @@ The command returns a release `digest` covering both package and policy. Publish
 
 **5. Switch releases.** Select **Manage**, choose a newer or older release of the same package, review the tools and authentication, then confirm. Changing the published configuration, upgrading, rolling back or disabling the app invalidates old grants. Users must reconnect. Keep older releases available for rollback. Disable all apps referencing a release before removing its manifest and bundle. Disabling works while the runtime is offline.
 
-**Recover an interrupted publication.** The next publication in the same environment reclaims local staging files when it can confirm that the original publisher has exited. Files with unknown owners stay reserved. If the library still reports that it is full, pause all publishing and confirm that no publishers are running before clearing leftover `*.pending` and `*.pending.data` files. Move an orphaned `.cjs` file out of the library only after confirming that no `.json` manifest with the same digest exists and no app references that release.
+**Recover an interrupted publication.** The next publication in the same environment reclaims local staging files when it can confirm that the original publisher has exited. Files with unknown owners stay reserved.
+
+A publisher makes the `.cjs` bundle visible before the matching `.json` manifest. **Before manually checking or cleaning up files, pause all publishing to this library and confirm that no publishers are running on any host, even if the library still has space.** Keep publishing paused throughout cleanup.
+
+1. Remove leftover `*.pending` and `*.pending.data` staging files.
+2. Check each suspected orphaned `.cjs` bundle. Move it out of the library only after confirming that no `.json` manifest with the same digest exists and no app references that release.
+3. Resume publishing once cleanup is complete.
 
 The importer accepts standalone Activepieces v2 CommonJS packages up to 8 MiB with a manifest up to 128 KiB. Each release can expose up to 128 read-only, idempotent actions intended for AI. Supported inputs are text, numbers and checkboxes. Only required fields are included by default. Remote actions must make a single HTTPS request to the approved host. Each remote text field holds one identifier. Select fields for object outputs. Supported credentials include tokens, basic authentication, simple multi-field credentials and OAuth. Actions requiring writes, multi-step installation token exchanges, private key signing or dynamic properties cannot be imported directly.
 
