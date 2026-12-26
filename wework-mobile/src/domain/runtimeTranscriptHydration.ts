@@ -8,6 +8,7 @@ import {
 } from '../../../packages/chat-core/src/response-api-decoder'
 import { normalizeBlockStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
 import { chatReducer, type ChatAction } from './chatReducer'
+import { latestTranscriptPage, type TranscriptEdges } from './runtimeTranscript'
 import {
   appendTextDelta,
   hasTextGap,
@@ -31,18 +32,29 @@ export function hydrateRuntimeTranscript(
     superseded?: ReadonlySet<string>
     changedThread?: boolean
     recovering?: boolean
-    nativeGap?: boolean
+    edges?: TranscriptEdges
   } = {}
-): { messages: ChatMessage[]; resetPagination: boolean } {
+) {
   const superseded = options.superseded ?? new Set(transcript.supersededTurnIds)
   previous = excludeSupersededMessages(previous, superseded)
-  const incoming = excludeSupersededMessages(transcript.messages, superseded)
+  // Reuse the replay index to validate a split turn. A new gap can also
+  // require recovery when an ordinary refresh advances beyond our window.
+  const partial = options.edges && (transcript.beforeCursor || transcript.hasMoreBefore)
+  const gaps = options.recovering || partial ? new Map<ChatMessage, InterruptedRow>() : undefined
+  const observedText = indexAssistantText(previous, gaps)
+  const latest = latestTranscriptPage(
+    transcript,
+    options.changedThread ? undefined : options.edges,
+    (turnId, id) => observedText.has(textKey(turnId, id))
+  )
+  const recovering = options.recovering || latest.gap
+  const incoming = excludeSupersededMessages(latest.page.messages, superseded)
   const snapshot = chatReducer([], { type: 'replace', messages: incoming })
   const snapshotIds = new Set(snapshot.map(message => message.id))
   // Disjoint pages cannot validate cached history or its pagination cursor.
   const firstOverlap = previous.findIndex(message => snapshotIds.has(message.id))
-  const resetPagination = loaded && (firstOverlap < 0 || !!options.nativeGap)
-  const disjointRecovery = options.recovering && (firstOverlap < 0 || options.nativeGap)
+  const resetPagination = loaded && (firstOverlap < 0 || latest.gap)
+  const disjointRecovery = recovering && (firstOverlap < 0 || latest.gap)
   const snapshotTurns = new Set<string>()
   const unanswered = new Set<string>()
   for (const message of snapshot) {
@@ -93,21 +105,17 @@ export function hydrateRuntimeTranscript(
         !resetPagination &&
         (!idle || index < firstOverlap))
   )
-  // Collect only incomplete items during the existing replay-index pass.
-  // A recovery with no holes can use the device page directly.
-  const recovery = options.recovering ? new Map<ChatMessage, InterruptedRow>() : undefined
-  const observedText = indexAssistantText(previous, recovery)
   // Local sends can already have receipts before the first successful page.
   // A disjoint initial or recovery page precedes these live rows.
   let messages =
-    firstOverlap < 0 && (!loaded || options.recovering)
+    firstOverlap < 0 && (!loaded || recovering)
       ? chatReducer(retained, { type: 'prepend', messages: incoming })
       : chatReducer(retained, {
           type: 'merge-latest',
           messages: incoming,
           splitReply,
           running: transcript.running,
-          recovery,
+          recovery: recovering ? gaps : undefined,
         })
   const statusByTurn = new Map<string, ChatMessage['status']>()
   const runningCommands = new Map<string, Set<string>>()
@@ -127,7 +135,7 @@ export function hydrateRuntimeTranscript(
     }
   }
   const snapshotText = indexAssistantText(snapshot)
-  if (options.recovering) {
+  if (recovering) {
     // Legacy events have no position. Only an unchanged item proves that
     // the pre-disconnect cursor still identifies its next character.
     for (const [key, item] of snapshotText) {
@@ -172,7 +180,7 @@ export function hydrateRuntimeTranscript(
     }
     messages = chatReducer(messages, action)
   }
-  return { messages, resetPagination }
+  return { messages, resetPagination, edges: latest.edges, firstTurn: latest.first }
 }
 
 export function transcriptEventIdentity(action: Extract<ChatAction, { type: 'stream' }>) {

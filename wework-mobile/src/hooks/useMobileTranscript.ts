@@ -3,11 +3,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { chatReducer, type ChatAction } from '@/domain/chatReducer'
 import { userMessageIndices } from '@/domain/editableGuidance'
 import { resolveMobileUserInput } from '@/domain/requestUserInput'
-import {
-  latestTranscriptPage,
-  olderTranscriptPage,
-  type TranscriptEdges,
-} from '@/domain/runtimeTranscript'
+import { olderTranscriptPage, type TranscriptEdges } from '@/domain/runtimeTranscript'
 import {
   changedStreamIndex,
   createPreviewOverlay,
@@ -543,24 +539,19 @@ export function useMobileTranscript(
           }
           for (const id of transcript.supersededTurnIds ?? []) entry.supersededTurnIds.add(id)
           const previous = changedThread ? [] : (entry.hydrationMessages ?? entry.messages)
-          const latest = latestTranscriptPage(
-            transcript,
-            changedThread ? undefined : entry.edges,
-            previous
-          )
-          const hydrated = hydrateRuntimeTranscript(previous, latest.page, buffered, entry.loaded, {
+          const hydrated = hydrateRuntimeTranscript(previous, transcript, buffered, entry.loaded, {
             superseded: entry.supersededTurnIds,
             changedThread,
-            recovering: recovering || latest.gap,
-            nativeGap: latest.gap,
+            recovering,
+            edges: entry.edges,
           })
           entry.messages = hydrated.messages
           for (const settled of entry.settledInputs.values())
             entry.messages = chatReducer(entry.messages, settled)
-          entry.edges = latest.edges
+          entry.edges = hydrated.edges
           const reachedStart = transcript.hasMoreBefore === false && !transcript.beforeCursor
           if (!entry.loaded || changedThread || hydrated.resetPagination || reachedStart) {
-            entry.edges.oldest = latest.first
+            entry.edges.oldest = hydrated.firstTurn
             entry.beforeCursor = transcript.beforeCursor ?? null
             entry.paginationGeneration += 1
             entry.older = undefined

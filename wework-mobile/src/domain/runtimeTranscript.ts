@@ -90,11 +90,14 @@ function projectedPrefix(current: Turn, joined: Turn) {
   }
 }
 
+type VisibleText = (turnId: string, itemId: string) => boolean
+
 // A latest read replaces its own range. Only a verified prefix outside that
 // range can be retained, never withdrawn items or an older copy of the tail.
-function restorePrefix(first: Turn, known: Turn | undefined, visible: ChatMessage[]) {
+function restorePrefix(first: Turn, known: Turn | undefined, visible: VisibleText) {
   // A supplied opening identity also covers a deliberately suppressed prompt.
-  if (!known || first.clientUserMessageId) return first
+  const turnId = first.id
+  if (!known || !turnId || first.clientUserMessageId) return first
   // The assistant row ID spans the entire turn, including pages we have never read.
   const anchor = first.items[0]
   if (!sameTurn(first, known) || !anchor) return null
@@ -104,19 +107,13 @@ function restorePrefix(first: Turn, known: Turn | undefined, visible: ChatMessag
   if (boundary < 0) return null
   if (!boundary) return first
   // A live retry can remove text from an otherwise overlapping native page.
-  const retained = new Set<string>()
-  for (const row of visible) {
-    if (row.subtaskId !== first.id) continue
-    for (const item of row.runtimeDisplayItems ?? []) retained.add(item.id)
-  }
-  const prefix = known.items
-    .slice(0, boundary)
-    .filter(
-      item =>
-        item.type === 'user_message' ||
-        (item.type === 'block' && (item.block.parentToolUseId || item.block.type !== 'text')) ||
-        retained.has(item.id)
+  const prefix = known.items.slice(0, boundary).filter(item => {
+    if (item.type === 'user_message') return true
+    if (item.type === 'assistant_text') return visible(turnId, item.id)
+    return (
+      item.block.parentToolUseId || item.block.type !== 'text' || visible(turnId, item.block.id)
     )
+  })
   if (!prefix.length) return first
   return {
     ...first,
@@ -128,7 +125,7 @@ function restorePrefix(first: Turn, known: Turn | undefined, visible: ChatMessag
 export function latestTranscriptPage(
   page: RuntimeTranscriptResponse,
   previous: TranscriptEdges | undefined,
-  visible: ChatMessage[]
+  visible: VisibleText
 ) {
   const native = pageTurns.get(page.messages)
   let latest = native?.byId ?? new Map<string | null, Turn>()
