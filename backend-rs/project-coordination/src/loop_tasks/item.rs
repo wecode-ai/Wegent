@@ -244,9 +244,12 @@ async fn enrich_external_detail(
             &item.cloud_project_id,
             &item.id,
             &dispatch,
-            viewer,
-            item.permissions.execute,
-            true,
+            super::item_response::CoordinationViewer {
+                id: viewer,
+                execute: item.permissions.execute,
+                active_only: true,
+                item_status: &item.status,
+            },
         )
         .await?;
     }
@@ -295,7 +298,12 @@ mod tests {
                 let row = if sql.contains("project_chat_messages_status") {
                     vec![("project_chat_messages_status",Cell::Text(status.into())),
                      ("project_chat_messages_metadata",Cell::Text(json!({
-                        "group":{"leader":{"kind":"agent","id":"7"}}, "round":2,"last_batch":"batch"
+                        "group":{"leader":{"kind":"agent","id":"7"}}, "round":2,"last_batch":"batch",
+                        "pending_reply":{
+                            "thread":"thread","message_id":"question","question_id":60,
+                            "recipients":[9,5],"recipient_names":{"5":"Sam","9":"Lee","8":"private"},
+                            "waiting_since":"2026-11-08T02:00:00Z","execution_id":99
+                        }
                      }).to_string()))]
                 } else if sql.contains("project_chat_messages") {
                     let agent = |id: i64, name| {
@@ -357,9 +365,19 @@ mod tests {
         super::enrich_external_detail(&db.mysql, &mut detail, &shadow, 5)
             .await
             .unwrap();
-        let view = detail.coordination.unwrap();
+        let view = detail.coordination.take().unwrap();
         assert_eq!(view["dispatchId"], "collaboration-group:42:current");
         assert_eq!(view["waitingForMembers"], false);
+        assert_eq!(view["canCoordinate"], false);
+        assert_eq!(
+            view["pendingReply"],
+            json!({
+                "threadId":"thread", "questionId":"question",
+                "recipients":[{"id":9,"name":"Lee"},{"id":5,"name":"Sam"}],
+                "waitingSince":"2026-11-08T02:00:00Z"
+            })
+        );
+        assert!(detail.human_requests.is_empty());
         assert_eq!(view["assignments"][1]["executionId"], 676);
         assert!(view["assignments"][0].get("result").is_none());
         assert!(view["assignments"][2].get("deliveryId").is_none());
@@ -375,6 +393,11 @@ mod tests {
         .unwrap();
         assert_eq!(outcomes[0]["result"], "private");
         assert_eq!(outcomes[2]["deliveryId"], "reviewed");
+        detail.status = "completed".into();
+        super::enrich_external_detail(&db.mysql, &mut detail, &shadow, 5)
+            .await
+            .unwrap();
+        assert!(detail.coordination.unwrap().get("pendingReply").is_none());
     }
 
     #[tokio::test]

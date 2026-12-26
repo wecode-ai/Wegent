@@ -186,7 +186,8 @@ impl Publication<'_> {
             )?;
             return Ok(Some(row.id));
         }
-        if self.author.member().is_some() {
+        // A question has its own retry key and can never mirror a status decision.
+        if self.identity.wait_for_reply || self.author.member().is_some() {
             return Ok(None);
         }
         let filter = format!(

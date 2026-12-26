@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  issueAwaitsUser,
   issueWaitingSince,
   issueHumanAssignees,
   issueNeedsUser,
   issueParticipation,
+  pendingIssueHumanRequests,
   standInProcessingActor,
   type IssueHumanRequest
 } from './issueParticipation'
@@ -27,6 +29,35 @@ const request: IssueHumanRequest = {
 }
 
 describe('Issue participation', () => {
+  it('waits for the named thread recipients until the manager resumes or the Issue closes', () => {
+    const pendingReply = {
+      threadId: 'thread',
+      questionId: 'comment',
+      recipients: [
+        { id: 8, name: 'Lee' },
+        { id: 9, name: 'Sam' }
+      ],
+      waitingSince: '2026-11-09T03:00:00Z'
+    }
+    const item = {
+      coordination: { pendingReply },
+      processing_actor: { kind: 'agent' as const, name: 'Manager' },
+      created_by_user_id: 7,
+      human_requests: [{ ...request, status: 'resolved' as const }]
+    }
+    expect(pendingIssueHumanRequests(item)).toEqual([])
+    expect(issueParticipation(item)).toBe('human')
+    expect(issueHumanAssignees(item)).toEqual(pendingReply.recipients)
+    expect(issueAwaitsUser(item, 7)).toBe(false)
+    expect(issueWaitingSince(item, 7)).toBeNull()
+    expect(issueAwaitsUser(item, [0, '9'])).toBe(true)
+    expect(issueWaitingSince(item, 8)).toBe(pendingReply.waitingSince)
+    expect(issueParticipation({ ...item, coordination: {} })).toBe('ai')
+    for (const status of ['completed', 'cancelled', 'archived']) {
+      expect(issueAwaitsUser({ ...item, status }, 8)).toBe(false)
+      expect(issueWaitingSince({ ...item, status }, 8)).toBeNull()
+    }
+  })
   it('uses the exact current handoff, not unrelated update or creation times', () => {
     const current = {
       ...request,

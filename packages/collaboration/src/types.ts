@@ -128,6 +128,12 @@ export type BackendCollaborationProject = CollaborationProject & {
 };
 
 export interface IssueCoordination {
+  pendingReply?: {
+    threadId: string
+    questionId: string
+    recipients: { id: number; name: string }[]
+    waitingSince: string
+  }
   waitingForMembers?: boolean;
   assignments?: { assignmentId: string; assigneeId: string; assigneeType: "human" | "agent"; status: string }[];
   dispatchId: string;

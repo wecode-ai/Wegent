@@ -10,11 +10,13 @@ use super::{
     device_pull_payload::compile_request,
     session::SessionSnapshot,
 };
-use crate::{background_jobs::robot::authority, state::AppState};
+use crate::{
+    background_jobs::robot::authority, project_activity_comments::manager_resume_id,
+    state::AppState,
+};
 use brz_mysql::{Json, MysqlResult, MysqlTransaction, MysqlTransactionService};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use wegent_project_coordination::{
     loop_item_executions::{TransactionView, manager_round_finished},
     project_group_access::{coordination_key, current_dispatch_id},
@@ -52,6 +54,7 @@ impl Round {
                     &self.round_id,
                 ],
             )
+            && !root["pending_reply"].is_object()
             && root["manager_reply_execution_id"] == batch["manager_reply_execution_id"]
             && (batch["manager_reply_execution_id"].is_null()
                 || batch["manager_reply_execution_id"]
@@ -218,10 +221,7 @@ async fn registered(
     let project = r.project_id.as_str();
     let issue = r.loop_item_id.as_str();
     let root_id = coordination_key("issue_coordination", &[project, issue, &r.dispatch_id]);
-    let resume = format!(
-        "{:x}",
-        Sha256::digest(format!("manager-resume:{}:{}", r.dispatch_id, r.round_id))
-    );
+    let resume = manager_resume_id(&r.dispatch_id, &r.round_id);
     let root: Option<(Json<Value>,)> = tx.fetch_optional(
         format!("SELECT metadata FROM project_chat_messages WHERE message_id=? AND message_type='coordination' AND status='active' AND {} FOR UPDATE",store::LIVE),
         (root_id,),
@@ -423,6 +423,15 @@ mod tests {
         let mut activity = batch.clone();
         activity["activity_type"] = json!("manager_execution");
         assert!(r.current(&root, &batch, &activity));
+        let mut waiting = root.clone();
+        waiting["pending_reply"] = json!({"question_id": 18});
+        assert!(!r.current(&waiting, &batch, &activity));
+        let mut answered = root.clone();
+        answered["manager_reply_execution_id"] = json!(19);
+        assert!(!r.current(&answered, &batch, &activity));
+        let mut delegated = batch.clone();
+        delegated["manager_answer_execution_id"] = json!(19);
+        assert!(r.current(&root, &delegated, &activity));
         let mut untracked = batch.clone();
         untracked["dispatch_assignments"][1] = json!({"status":"completed"});
         assert!(!r.current(&root, &untracked, &activity));

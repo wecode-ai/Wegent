@@ -987,6 +987,10 @@
     {
       "id": "codeWorkspaceAssistants",
       "text": "In a code workspace conversation you started, ask “List my personal assistants on this device” to see which ones are enabled."
+    },
+    {
+      "id": "issueTeamQuestion",
+      "text": "When an agent on a cloud Issue mentions you and waits for an answer, select Reply under the question to continue the original task."
     }
   ]
 }

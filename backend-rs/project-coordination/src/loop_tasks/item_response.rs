@@ -337,14 +337,53 @@ fn group_ownership(
     (Some(id), json_string(group.get("name")))
 }
 
+pub(super) struct CoordinationViewer<'a> {
+    pub(super) id: i32,
+    pub(super) execute: bool,
+    pub(super) active_only: bool,
+    pub(super) item_status: &'a str,
+}
+
+// Project only public comment references and the verified recipients. The
+// coordination root also holds execution and delivery data private to the run.
+fn pending_reply(root: &Value) -> Option<Value> {
+    let pending = root.get("pending_reply")?;
+    let question_id = pending["question_id"].as_u64().filter(|id| *id > 0)?;
+    // A follow-up still belongs to the original dispatch execution. Compare
+    // the monotonic comment boundary, not the continuation's execution ID.
+    if root["group"]["leader"]["kind"] != "agent"
+        || root["manager_reply_comment_id"]
+            .as_u64()
+            .is_some_and(|id| id >= question_id)
+    {
+        return None;
+    }
+    let thread = pending["thread"].as_str().filter(|id| !id.is_empty())?;
+    let question = pending["message_id"].as_str().filter(|id| !id.is_empty())?;
+    let since = pending["waiting_since"].as_str()?;
+    chrono::DateTime::parse_from_rfc3339(since).ok()?;
+    let recipients = pending["recipients"]
+        .as_array()?
+        .iter()
+        .map(|id| {
+            let id = id.as_u64().filter(|id| *id > 0)?;
+            let name = pending["recipient_names"].get(id.to_string())?.as_str()?;
+            Some(json!({"id":id,"name":name}))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!recipients.is_empty()).then(|| {
+        json!({
+            "threadId":thread, "questionId":question, "recipients":recipients, "waitingSince":since
+        })
+    })
+}
+
 pub(super) async fn coordination_view(
     mysql: &impl brz_mysql::Mysql,
     project_id: &str,
     item_id: &str,
     dispatch: &str,
-    viewer: i32,
-    execute: bool,
-    active_only: bool,
+    viewer: CoordinationViewer<'_>,
 ) -> Result<Option<Value>, HttpError> {
     let id = crate::project_group_access::coordination_key(
         "issue_coordination",
@@ -369,7 +408,7 @@ pub(super) async fn coordination_view(
         metadata: root,
     }) = root
     {
-        if active_only && status != "active" {
+        if viewer.active_only && status != "active" {
             return Ok(None);
         }
         let group = &root.0["group"];
@@ -381,16 +420,24 @@ pub(super) async fn coordination_view(
             }
             None => (false, Vec::new()),
         };
-        let can_coordinate = execute
+        let can_coordinate = viewer.execute
             && !waiting
             && status == "active"
             && group["leader"]["kind"] == "human"
-            && crate::project_authority::integer(&group["leader"]["id"]) == Some(i64::from(viewer));
-        Some(json!({
+            && crate::project_authority::integer(&group["leader"]["id"])
+                == Some(i64::from(viewer.id));
+        let mut view = json!({
             "dispatchId":dispatch, "roundId":root.0["round"].as_i64().unwrap_or(1).to_string(),
             "leader":group["leader"], "members":group["members"], "stages":group["stages"],
             "canCoordinate":can_coordinate, "waitingForMembers":waiting, "assignments":assignments
-        }))
+        });
+        if status == "active"
+            && !matches!(viewer.item_status, "completed" | "cancelled" | "archived")
+            && let Some(reply) = pending_reply(&root.0)
+        {
+            view["pendingReply"] = reply;
+        }
+        Some(view)
     } else {
         None
     };
@@ -631,9 +678,12 @@ async fn response_values_in_context(
             &item.cloud_project_id,
             &item.id,
             &dispatch,
-            current_user.id,
-            permissions.execute,
-            false,
+            CoordinationViewer {
+                id: current_user.id,
+                execute: permissions.execute,
+                active_only: false,
+                item_status: item.status.as_deref().unwrap_or_default(),
+            },
         )
         .await?
     } else {

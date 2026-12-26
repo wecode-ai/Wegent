@@ -166,6 +166,17 @@ impl Manager {
             )
             .await
             .map_err(assignment_write_error)?;
+        if root.as_ref().is_some_and(|r| {
+            let meta = &r.metadata.0;
+            meta["pending_reply"].is_object()
+                || (meta["manager_answer"].is_object()
+                    && (meta["manager_answer"]["execution_id"] != self.execution
+                        || meta["manager_reply_execution_id"] != self.execution
+                        || !matches!(dispatch.status.as_str(), "claimed" | "running")
+                        || matches!(item.status.as_str(), "completed" | "cancelled")))
+        }) {
+            return Err(denied());
+        }
         if self.execution == dispatch.id {
             if dispatch.executor_owner_user_id != i64::from(user)
                 || !matches!(dispatch.status.as_str(), "claimed" | "running")
@@ -355,7 +366,9 @@ impl Manager {
         let trigger:Option<Message>=tx.fetch_optional(format!("SELECT * FROM project_chat_messages WHERE project_id=? AND task_id=? AND message_id=? AND sender_type='user' AND sender_id=? AND {}",store::LIVE),(dispatch.cloud_project_id.as_str(),dispatch.loop_item_id.as_str(),trigger,user.to_string())).await.map_err(assignment_write_error)?;
         let trigger = trigger.filter(|r| r.id > root.id).ok_or_else(denied)?;
         if *active == reply.id {
-            return if root.status == "active" {
+            return if root.status == "active"
+                && root.metadata.0["manager_reply_comment_id"] == trigger.id
+            {
                 Ok(())
             } else {
                 Err(denied())

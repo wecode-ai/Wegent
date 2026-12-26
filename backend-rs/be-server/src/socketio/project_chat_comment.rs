@@ -10,6 +10,7 @@ use super::project_chat_events::ack_error;
 use super::project_chat_messages::{self as messages, InsertMessage, MessageRow};
 use crate::background_jobs::project::{authority, groups, queue, store};
 use crate::background_jobs::robot::{self, model};
+use crate::project_activity_comments::ReplyRoute;
 use crate::state::AppState;
 
 pub(super) async fn enqueue_root(
@@ -132,7 +133,10 @@ pub(super) async fn enqueue_root(
                         metadata["collaboration_public_reply"] == true
                         || metadata["activity_type"] == "manager_status_comment"
                     ));
-                let manager_execution = if let Some(task) = manager_task {
+                let manager_execution = if let (Some(task), Some(id)) = (manager_task,metadata["manager_dispatch_execution_id"].as_i64()) {
+                    bound.runtime_task_id = task.to_owned();
+                    Some(id)
+                } else if let Some(task) = manager_task {
                     let project_id = trigger.project_id.parse().map_err(|_| MysqlError::InvalidQuery {
                         reason: "Invalid project identifier".to_owned(),
                     })?;
@@ -175,6 +179,9 @@ pub(super) async fn enqueue_root(
                 let Some(execution) = execution else {
                     return Ok(Err(execution_failed()));
                 };
+                if manager_task.is_some() && metadata["manager_dispatch_execution_id"].is_i64() {
+                    bound.runtime_device_id.clone_from(&execution.runtime_device_id);
+                }
                 original = Some((bound, execution, member.map(|(_, assignment)| assignment)));
             }
         }
@@ -234,12 +241,30 @@ pub(super) async fn enqueue_root(
         });
         let mut assignment = json!({"environment": environment, "execution_device_id": agent.device_id});
         let mut name = if agent.title.is_empty() { &agent.name } else { &agent.title };
-        let mut question = None;
+        let mut route = ReplyRoute::Ordinary;
         if let Some((bound, original, member)) = &original {
-            let group_context = original.context();
-            let group = group_context["dispatch_kind"] == "collaboration_group";
-            if group && !groups::current_dispatch(&issue.metadata.0, &group_context) {
+            let intent = original.intent();
+            let selection = intent.get("runtime_selection").filter(|s| s.is_object()).unwrap_or(&intent);
+            let group_context = &intent["origin_context"];
+            if let Some(meta) = bound.metadata.as_ref().map(|m| &m.0)
+                && meta["manager_dispatch_execution_id"].is_i64()
+                && (selection["executor_kind"] != "collaboration_group_dispatch"
+                    || group_context["dispatch_id"] != meta["dispatch_id"]
+                    || group_context["manager_agent_id"] != bound.agent_id
+                    || original.runtime_device_id.is_empty())
+            {
                 return Ok(Err(execution_failed()));
+            }
+            let group = group_context["dispatch_kind"] == "collaboration_group";
+            if group && !groups::current_dispatch(&issue.metadata.0, group_context) {
+                return Ok(Err(execution_failed()));
+            }
+            if group && human_request_id.is_none() {
+                route = ReplyRoute::resolve(tx, original, group_context, bound, trigger, user_id).await?;
+                if matches!(route, ReplyRoute::Discussion) {
+                    mark_comment_only(tx, trigger.id).await?;
+                    return Ok(Ok(None));
+                }
             }
             let mut checked = original.clone();
             checked.assigner_user_id = assigner;
@@ -248,18 +273,13 @@ pub(super) async fn enqueue_root(
             {
                 return Ok(Err(ack_error("SCOPE_FORBIDDEN", "Comment execution authorization is revoked")));
             }
-            if group && human_request_id.is_none() {
-                question = crate::project_activity_comments::MemberReply::in_thread(
-                    tx, original, &group_context, root,
-                ).await?;
-                if question.as_ref().is_some_and(|q| !q.accepts(trigger.id, user_id)) {
-                    mark_comment_only(tx, trigger.id).await?;
-                    return Ok(Ok(None));
-                }
+            // A manager answer needs a signed queue turn even if the asking
+            // turn is still streaming. A steer alone cannot resume dispatch.
+            if group && human_request_id.is_none() && !matches!(route, ReplyRoute::Manager(_)) {
                 let guidance = guide_active_comment(state, tx, trigger, bound, original, &attachments).await?;
                 match guidance {
                     Ok(Some(id)) => {
-                        if let Some(pending) = question {
+                        if let ReplyRoute::Member(pending) = route {
                             pending.answered(tx, None).await?;
                         }
                         new_response = true;
@@ -280,7 +300,7 @@ pub(super) async fn enqueue_root(
                 inherited.extend(context.as_object().cloned().unwrap_or_default());
                 context = Value::Object(inherited);
                 if context["collaboration_dispatch_execution_id"].is_null()
-                    && original.selection()["executor_kind"] == "collaboration_group_dispatch"
+                    && selection["executor_kind"] == "collaboration_group_dispatch"
                 {
                     context["collaboration_dispatch_execution_id"] = json!(original.id);
                 }
@@ -306,7 +326,7 @@ pub(super) async fn enqueue_root(
                     "owner_user_id": owner,
                     "runtime_device_id": bound.runtime_device_id,
                     "runtime_task_id": bound.runtime_task_id,
-                    "runtime_selection": {"runner_routing": original.selection()["group_runner_requirements"][agent_id]},
+                    "runtime_selection": {"runner_routing": selection["group_runner_requirements"][agent_id]},
                     "compile_member_profile": true,
                 });
             }
@@ -324,9 +344,7 @@ pub(super) async fn enqueue_root(
         };
         let scope = format!("comment:{}", trigger.message_id);
         let execution = queue::enqueue_intent_on(tx, &issue, None, queue::IntentScope::Reusable(&scope), &plan).await?;
-        if let Some(pending) = question {
-            pending.answered(tx, Some(execution.id)).await?;
-        }
+        route.enqueued(tx, trigger.id, execution.id).await?;
         let message_id = messages::uuid4();
         let mut response_metadata = json!({"execution_id":execution.id,"run_status":execution.status});
         if let Some(id) = human_request_id {

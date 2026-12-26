@@ -1,5 +1,6 @@
 import type { RequestUserInputQuestion } from '@wegent/chat-core/runtime'
 import { executionDisplayStatus } from './issue-detail/executionStatus'
+import type { IssueCoordination } from './types'
 
 /** Shared Issue handoff state; execution progress is deliberately independent. */
 export interface IssueHumanRequest {
@@ -56,6 +57,7 @@ export interface IssueParticipationSource {
   execution_state?: string | null
   ai_state?: { status?: string | null } | null
   human_requests?: readonly IssueHumanRequest[]
+  coordination?: Pick<IssueCoordination, 'pendingReply'> | null
   processing_actor?: { kind: 'agent' | 'stand_in'; name: string } | null
   created_at?: string | null
   human_waiting_since?: string | null
@@ -66,16 +68,34 @@ export interface IssueParticipationSource {
   }[]
 }
 
+function isTerminal(item: IssueParticipationSource): boolean {
+  return ['completed', 'cancelled', 'archived'].includes(item.status ?? '')
+}
+
+function isPendingRequest(request: IssueHumanRequest): boolean {
+  return request.status === 'pending' || request.status === 'answering'
+}
+
 export function pendingIssueHumanRequests(item: IssueParticipationSource): IssueHumanRequest[] {
-  if (['completed', 'cancelled', 'archived'].includes(item.status ?? '')) return []
-  return (item.human_requests ?? []).filter(
-    request => request.status === 'pending' || request.status === 'answering'
+  if (isTerminal(item)) return []
+  return item.human_requests?.filter(isPendingRequest) ?? []
+}
+
+/** A manager's question stays in its original thread and has no runtime input form. */
+export function pendingIssueReply(item: IssueParticipationSource) {
+  const reply = item.coordination?.pendingReply
+  return reply?.recipients.length && !isTerminal(item) ? reply : undefined
+}
+
+export function hasPendingIssueInput(item: IssueParticipationSource): boolean {
+  return Boolean(
+    pendingIssueReply(item) || (!isTerminal(item) && item.human_requests?.some(isPendingRequest))
   )
 }
 
 export function issueParticipation(item: IssueParticipationSource): 'ai' | 'human' | null {
-  if (['completed', 'cancelled', 'archived'].includes(item.status ?? '')) return null
-  if (pendingIssueHumanRequests(item).length) return 'human'
+  if (isTerminal(item)) return null
+  if (hasPendingIssueInput(item)) return 'human'
   return item.processing_actor ||
     executionDisplayStatus(item.execution_state ?? item.ai_state?.status) === 'running'
     ? 'ai'
@@ -95,6 +115,8 @@ export function standInProcessingActor(
 export function issueHumanAssignees(
   item: IssueParticipationSource
 ): { id: number; name: string }[] {
+  const reply = pendingIssueReply(item)
+  if (reply) return reply.recipients
   const ownerId = item.assignee_user_id ?? item.created_by_user_id
   const ownerName =
     (ownerId === item.assignee_user_id ? item.assignee_name : null) ||
@@ -147,6 +169,8 @@ export function issueWaitingSince(
   userId: IssueParticipationViewer
 ): string | null {
   if (!issueNeedsUser(item, userId)) return null
+  const reply = pendingIssueReply(item)
+  if (reply) return Number.isFinite(Date.parse(reply.waitingSince)) ? reply.waitingSince : null
   const requests = pendingIssueHumanRequests(item)
   if (requests.length) {
     const mine = requests.filter(request =>
@@ -210,7 +234,7 @@ export function issueAwaitsUser(
   viewer: IssueParticipationViewer
 ): boolean {
   if (!issueNeedsUser(item, viewer)) return false
-  if (pendingIssueHumanRequests(item).length || !item.human_requests?.length) return true
+  if (!item.human_requests?.length || hasPendingIssueInput(item)) return true
 
   return issueAssignedAfter(
     item,
