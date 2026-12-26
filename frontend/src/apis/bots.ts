@@ -42,6 +42,9 @@ export interface CreateBotRequest {
 }
 
 export interface UpdateBotRequest {
+  rebind_model?: boolean
+  execution_policy?: import('@wegent/collaboration').AgentExecutionPolicy | null
+  model_policy?: import('@wegent/collaboration').AgentModelPolicy | null
   name?: string
   shell_name?: string // Shell name (e.g., 'ClaudeCode', 'Agno', 'my-custom-shell')
   agent_config?: Record<string, unknown>

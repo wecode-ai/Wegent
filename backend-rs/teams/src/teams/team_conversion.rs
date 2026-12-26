@@ -421,6 +421,10 @@ struct TeamBot {
 }
 #[derive(serde::Serialize)]
 struct BotSummary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    execution_policy: Option<crate::ExecutionPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_policy: Option<crate::ModelPolicy>,
     name: String,
     agent_config: RawJson,
     shell_type: String,
@@ -595,6 +599,8 @@ pub(crate) fn team_item(
     if team.restricted_guest_access != 0 && team.team_user_id != user_id {
         for member in &mut item.bots {
             member.bot_prompt.clear();
+            member.bot.execution_policy = None;
+            member.bot.model_policy = None;
             member.bot.agent_config = filtered_agent_config(&member.bot.agent_config);
         }
     }
@@ -604,13 +610,13 @@ pub(crate) fn team_item(
 
 /// `_get_bot_summary_with_cache`.
 fn bot_summary(bot: &KindRow, user_id: i64, preloaded: &Preloaded) -> BotSummary {
-    let crd = CrdDocument::project_opaque(&bot.kinds_json.0);
-    let spec = crd.spec.as_ref();
+    let spec = crate::bots::conversion::bot_spec(&bot.kinds_json.0);
     let shell_type = spec
-        .and_then(|spec| spec.shell_ref.as_ref())
+        .shell_ref
+        .as_ref()
         .and_then(|shell_ref| {
             let name = shell_ref.name.as_deref()?;
-            let namespace = shell_ref.namespace();
+            let namespace = shell_ref.namespace.as_deref().unwrap_or("default");
             let shell =
                 preloaded
                     .shells
@@ -621,10 +627,9 @@ fn bot_summary(bot: &KindRow, user_id: i64, preloaded: &Preloaded) -> BotSummary
 
     // agent_config from modelRef.
     let mut agent_config = BTreeMap::new();
-    if spec.is_some_and(|spec| spec.model_ref.is_some()) {
-        let model_ref = spec.and_then(|spec| spec.model_ref.as_ref());
-        let model_name = model_ref.and_then(|reference| reference.name.as_deref());
-        let model_namespace = model_ref.map(TeamReference::namespace).unwrap_or("default");
+    if let Some(model_ref) = spec.model_ref.as_ref() {
+        let model_name = model_ref.name.as_deref();
+        let model_namespace = model_ref.namespace.as_deref().unwrap_or("default");
         if let Some(model_name) = model_name.filter(|name| !name.is_empty()) {
             // Private models resolve by (user, name, namespace); the public
             // fallback resolves by name only and always reports `public`.
@@ -639,7 +644,7 @@ fn bot_summary(bot: &KindRow, user_id: i64, preloaded: &Preloaded) -> BotSummary
                 None
             };
             let Some(model) = private_model.or(public_model) else {
-                return json_value(bot, agent_config, shell_type);
+                return json_value(bot, agent_config, shell_type, spec);
             };
             let model_spec = kind_spec(&model.kinds_json.0);
             let is_custom = model_spec
@@ -677,13 +682,13 @@ fn bot_summary(bot: &KindRow, user_id: i64, preloaded: &Preloaded) -> BotSummary
                     OpaqueJson::from_serializable(bind_model_type),
                 );
             }
-            return json_value(bot, agent_config, shell_type);
+            return json_value(bot, agent_config, shell_type, spec);
         }
-        return json_value(bot, agent_config, shell_type);
+        return json_value(bot, agent_config, shell_type, spec);
     }
     // No modelRef (or an empty name): the source returns the summary with an
     // empty agent_config.
-    json_value(bot, agent_config, shell_type)
+    json_value(bot, agent_config, shell_type, spec)
 }
 
 /// Render the bot summary value.
@@ -691,9 +696,12 @@ fn json_value(
     bot: &KindRow,
     agent_config: BTreeMap<String, OpaqueJson>,
     shell_type: String,
+    spec: crate::bots::conversion::BotSpec,
 ) -> BotSummary {
     BotSummary {
         name: bot.kinds_name.clone(),
+        execution_policy: spec.execution_policy,
+        model_policy: spec.model_policy,
         agent_config: brz_json::to_raw_value(&agent_config)
             .expect("agent configuration serializes"),
         shell_type,

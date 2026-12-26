@@ -161,11 +161,15 @@ export function AgentModelFields({
   routing,
   disabled,
   prefix,
+  testId,
+  canEditEnvironment = true,
   selectionOnly = false,
 }: {
   routing: Routing
   disabled: boolean
   prefix: string
+  testId?: string
+  canEditEnvironment?: boolean
   selectionOnly?: boolean
 }) {
   const { t } = useRunnerUi()
@@ -175,7 +179,7 @@ export function AgentModelFields({
   )
 
   const deviceModelsAvailable = routing.models.length > 0 && routing.cloudModels.length === 0
-  const canSpecifyDevice = !selectionOnly && routing.executionPolicy?.mode === 'project_pool'
+  const canSpecifyDevice = canEditEnvironment && !selectionOnly && routing.executionPolicy?.mode === 'project_pool'
   const chooseAtRuntime = !selectionOnly && routing.modelMode === 'user_select'
   const modelValue = chooseAtRuntime
     ? 'user_select'
@@ -239,7 +243,7 @@ export function AgentModelFields({
         <SelectField
           accessibleLabel={t('workbench.agent_creator_model')}
           className="w-full"
-          testId={`${prefix}-model`}
+          testId={testId ?? `${prefix}-model`}
           options={options}
           placeholder={t('workbench.agent_creator_model_placeholder')}
           disabled={disabled || routing.loading || !environmentSelected || options.length === 0}

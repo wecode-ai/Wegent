@@ -74,6 +74,7 @@ interface SimpleTeamEditFormProps {
   modelType?: ModelTypeEnum
   modelNamespace?: string
   models: UnifiedModel[]
+  routingFields?: ReactNode
   loadingModels: boolean
   onModelChange: (value: {
     name: string
@@ -184,6 +185,7 @@ export default function SimpleTeamEditForm({
   modelType,
   modelNamespace,
   models,
+  routingFields,
   loadingModels,
   onModelChange,
   selectedSkills,
@@ -328,32 +330,34 @@ export default function SimpleTeamEditForm({
         }
         testId="simple-section-model"
       >
-        <div className="space-y-1.5">
-          <GroupedModelSelect
-            models={models}
-            selectedModel={selectedModel}
-            selectedSpecialKey={selectedModel ? null : '__none__'}
-            specialOptions={noModelOption}
-            labels={cascadeLabels}
-            onSelectModel={model =>
-              onModelChange({
-                name: model.name,
-                type: model.type,
-                namespace: model.namespace || 'default',
-                id: model.id ?? null,
-              })
-            }
-            onSelectSpecialOption={value => onModelChange(parseModelSelectValue(value))}
-            placeholder={t('common:bot.model_select')}
-            disabled={loadingModels}
-            dataTestId="simple-model-select"
-            triggerClassName="h-11 rounded-[10px] bg-base px-3"
-            getModelKey={model => `${model.name}:${model.type}:${model.namespace || 'default'}`}
-          />
-          <p className="text-xs leading-[18px] text-text-muted">
-            {t('settings:team.simple.core.model_description')}
-          </p>
-        </div>
+        {routingFields ?? (
+          <div className="space-y-1.5">
+            <GroupedModelSelect
+              models={models}
+              selectedModel={selectedModel}
+              selectedSpecialKey={selectedModel ? null : '__none__'}
+              specialOptions={noModelOption}
+              labels={cascadeLabels}
+              onSelectModel={model =>
+                onModelChange({
+                  name: model.name,
+                  type: model.type,
+                  namespace: model.namespace || 'default',
+                  id: model.id ?? null,
+                })
+              }
+              onSelectSpecialOption={value => onModelChange(parseModelSelectValue(value))}
+              placeholder={t('common:bot.model_select')}
+              disabled={loadingModels}
+              dataTestId="simple-model-select"
+              triggerClassName="h-11 rounded-[10px] bg-base px-3"
+              getModelKey={model => `${model.name}:${model.type}:${model.namespace || 'default'}`}
+            />
+            <p className="text-xs leading-[18px] text-text-muted">
+              {t('settings:team.simple.core.model_description')}
+            </p>
+          </div>
+        )}
       </AgentFormSection>
 
       <AgentFormSection

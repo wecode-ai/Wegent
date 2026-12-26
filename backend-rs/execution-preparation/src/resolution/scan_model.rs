@@ -115,26 +115,36 @@ pub async fn group_model<R: Redis>(
     ), ()).await?;
     let mut active = active.into_iter().map(|(n,)| n).collect::<Vec<_>>();
     active.sort();
+    let allowed = authorized_model_namespaces(mysql, resolvers, redis, user, &active).await?;
+    Ok(rows
+        .into_iter()
+        .find(|(_, ns)| allowed.contains(ns))
+        .map(|(row, _)| Arc::unwrap_or_clone(row)))
+}
+
+pub(super) async fn authorized_model_namespaces<R: Redis>(
+    mysql: &impl Mysql,
+    resolvers: &EntityResolvers<R>,
+    redis: Option<&R>,
+    user: i64,
+    active: &[String],
+) -> MysqlResult<BTreeSet<String>> {
     let roles = wegent_access::permissions::effective_roles_for_names(
         mysql,
         &resolvers.for_execution(),
         redis,
         user,
-        &active,
+        active,
         true,
     )
     .await?;
-    let allowed = roles
+    Ok(roles
         .into_iter()
         .filter(|(_, role)| {
             wegent_access::group_membership::has_permission(role, "RestrictedAnalyst")
         })
         .map(|(n, _)| n)
-        .collect::<BTreeSet<_>>();
-    Ok(rows
-        .into_iter()
-        .find(|(_, ns)| allowed.contains(ns))
-        .map(|(row, _)| Arc::unwrap_or_clone(row)))
+        .collect())
 }
 
 /// Resolve a model with the authenticated User already loaded in this session.
