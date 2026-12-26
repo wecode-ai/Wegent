@@ -1,8 +1,10 @@
+import { gzipSync, strToU8 } from 'fflate'
 import { describe, expect, it, vi } from 'vitest'
 import { FollowUpQueue, FollowUpRegistry, pendingMessage } from '@/domain/followUpQueue'
 import { localRuntimeFileReference } from '@/domain/localRuntimeFiles'
 import { RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
 import type { Attachment, RuntimeAttachment } from '@/types/runtime'
+import * as transcriptBinding from '../../modules/wework-transcript'
 import {
   LocalRuntime,
   type LocalRuntimeEvent,
@@ -547,10 +549,76 @@ describe('phone-local PC protocol adapter', () => {
     },
   }
 
-  it('stops a local child history transfer when the sheet closes during the first chunk', async () => {
+  it.each(['parent', 'child', 'rpc'])(
+    'stops decoding a stale %s response after the first native block',
+    async kind => {
+      const { api, runtime, native, emit } = await setup()
+      const stream = new RuntimeStream(null, undefined, runtime)
+      const address = { deviceId, taskId: 'task' }
+      const bytes = gzipSync(
+        strToU8(
+          JSON.stringify({
+            transcript: { ...address, threadId: 'child', turns: [] },
+            strings: ['a'.repeat(512 * 1024)],
+            references: [],
+          })
+        )
+      )
+      const payload = Buffer.from(bytes).toString('base64')
+      native.requestAsync.mockResolvedValueOnce({
+        type: 'response',
+        ok: true,
+        id: 'work',
+        result:
+          kind === 'rpc'
+            ? { __runtimeRpcEncoding: 'gzip+base64+json', payload }
+            : {
+                transcriptProtocolVersion: 2,
+                transfer: {
+                  encoding: 'gzip+base64+json',
+                  snapshotId: 'b'.repeat(64),
+                  offset: 0,
+                  nextOffset: null,
+                  totalBytes: bytes.length,
+                  payload,
+                },
+              },
+      })
+      const decoder = transcriptBinding.createTranscriptDecoder()
+      const read = decoder.read.bind(decoder)
+      const blocks = vi.spyOn(decoder, 'read').mockImplementationOnce(async (...args) => {
+        const block = await read(...args)
+        if (kind === 'parent') emit('onRuntimeStatus', { ...runtime.status, generation: 2 })
+        else runtime.dispose()
+        return block
+      })
+      const release = vi.spyOn(decoder, 'release')
+      const factory = vi
+        .spyOn(transcriptBinding, 'createTranscriptDecoder')
+        .mockReturnValueOnce(decoder)
+      try {
+        if (kind === 'parent')
+          await expect(stream.getTranscript(address)).rejects.toThrow('执行环境已变化')
+        else {
+          const pending =
+            kind === 'child'
+              ? api.getSubagentTranscript(address, 'child')
+              : runtime.request('runtime.tasks.list')
+          await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+        }
+        expect(blocks).toHaveBeenCalledOnce()
+        expect(release).toHaveBeenCalledOnce()
+      } finally {
+        factory.mockRestore()
+        stream.dispose()
+      }
+    }
+  )
+
+  it('does not fetch more local chunks when the child view closes during IPC', async () => {
     const { api, native } = await setup()
-    const first = deferred<unknown>()
-    native.requestAsync.mockReturnValueOnce(first.promise)
+    const packet = deferred<unknown>()
+    native.requestAsync.mockReturnValueOnce(packet.promise)
     const controller = new AbortController()
     const read = api.getSubagentTranscript({ deviceId, taskId: 'task' }, 'child', controller.signal)
     expect(native.requestAsync).toHaveBeenCalledWith(
@@ -560,10 +628,10 @@ describe('phone-local PC protocol adapter', () => {
       })
     )
     controller.abort()
-    first.resolve({
+    packet.resolve({
       type: 'response',
-      id: 'first',
       ok: true,
+      id: 'work',
       result: {
         transcriptProtocolVersion: 2,
         transfer: {
@@ -571,7 +639,7 @@ describe('phone-local PC protocol adapter', () => {
           snapshotId: 'b'.repeat(64),
           offset: 0,
           nextOffset: 3,
-          totalBytes: 128,
+          totalBytes: 100,
           payload: 'H4sI',
         },
       },

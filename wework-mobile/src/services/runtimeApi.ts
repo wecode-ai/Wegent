@@ -41,8 +41,10 @@ import { loadRuntimeFileChangesDiff } from '../../../packages/chat-core/src/runt
 import type { TurnFileChangesSummary } from '../../../packages/chat-core/src/runtime'
 import type { RuntimeTranscriptResponse as CoreTranscript } from '../../../packages/chat-core/src/runtime'
 import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
+import { watchRequestIdleTime, type RequestTimeout } from './httpIdleTimeout'
 import {
   readMobileRuntimeTranscript,
+  TRANSCRIPT_ACK_TIMEOUT_MS,
   TRANSCRIPT_PAGE_SIZE,
   TRANSCRIPT_TIMEOUT_MS,
 } from './mobileTranscriptTransfer'
@@ -1117,24 +1119,16 @@ export class RuntimeApi {
     options: { beforeCursor?: string } = {}
   ): Promise<RuntimeTranscriptResponse> {
     if (this.runtime?.isAppDevice?.(address.deviceId)) {
-      const controller = new AbortController()
-      const timeout = setTimeout(() => controller.abort(), TRANSCRIPT_TIMEOUT_MS)
-      try {
-        const response = await this.readBackendTranscript(
-          { ...address, limit: TRANSCRIPT_PAGE_SIZE, ...options },
-          controller.signal
-        )
-        recordMobileDiagnostic('[MobileTranscript] App page received', {
-          turns: response.turns?.length,
-          before: Boolean(options.beforeCursor),
-        })
-        return projectMobileRuntimeTranscript(response)
-      } catch (error) {
-        if (controller.signal.aborted) throw new MobileTransportError('读取会话记录超时')
-        throw error
-      } finally {
-        clearTimeout(timeout)
-      }
+      const response = await this.readBackendTranscript({
+        ...address,
+        limit: TRANSCRIPT_PAGE_SIZE,
+        ...options,
+      })
+      recordMobileDiagnostic('[MobileTranscript] App page received', {
+        turns: response.turns?.length,
+        before: Boolean(options.beforeCursor),
+      })
+      return projectMobileRuntimeTranscript(response)
     }
     if (!this.runtime?.getTranscript) throw new Error('Runtime connection is unavailable')
     return this.runtime.getTranscript(address, options)
@@ -1150,17 +1144,21 @@ export class RuntimeApi {
     throwIfAborted(signal)
     const params = { ...address, threadId, includeFullContent: true }
     const local = this.local?.runtime
-    const response = local?.ownsDevice(address.deviceId)
-      ? await readMobileRuntimeTranscript<CoreTranscript & { taskId: string }>(
-          params,
-          async query => {
-            throwIfAborted(signal)
-            const packet = await local.request('runtime.tasks.transcript', query)
-            throwIfAborted(signal)
-            return packet
-          }
-        )
-      : await this.readBackendTranscript(params, signal, 'thread')
+    let response: CoreTranscript & { taskId: string }
+    if (local?.ownsDevice(address.deviceId)) {
+      const assertCurrent = local.createRequestGuard(address.deviceId, signal)
+      response = await readMobileRuntimeTranscript(
+        params,
+        query => {
+          assertCurrent()
+          return local.request('runtime.tasks.transcript', query, undefined, signal)
+        },
+        assertCurrent
+      )
+      assertCurrent()
+    } else {
+      response = await this.readBackendTranscript(params, signal, 'thread')
+    }
     throwIfAborted(signal)
     if (response.threadId !== threadId)
       throw new Error('Runtime returned a different thread for the requested view')
@@ -1173,11 +1171,15 @@ export class RuntimeApi {
     view: 'task' | 'thread' = 'task'
   ): Promise<CoreTranscript & { taskId: string }> {
     const generation = this.backendGeneration
+    const assertCurrent = () => {
+      throwIfAborted(signal)
+      this.assertBackendGeneration(generation)
+    }
     try {
       const response = await readMobileRuntimeTranscript<CoreTranscript & { taskId: string }>(
         params,
         query => {
-          this.assertBackendGeneration(generation)
+          assertCurrent()
           // Task pages can resolve to the parent. Personal thread views need the explicit
           // thread ID on every device RPC. Project bindings remain server-resolved.
           if (view === 'thread' && params.projectSession == null && this.runtime) {
@@ -1185,22 +1187,27 @@ export class RuntimeApi {
               'runtime.tasks.transcript',
               query,
               params.deviceId,
-              TRANSCRIPT_TIMEOUT_MS,
-              { signal }
+              TRANSCRIPT_ACK_TIMEOUT_MS,
+              { signal, relayTimeoutSeconds: TRANSCRIPT_TIMEOUT_MS / 1000 }
             )
           }
           const payload =
             view === 'thread' && params.projectSession == null
               ? { ...query, threadViewId: params.threadId }
               : query
-          return this.request(TRANSCRIPT_ENDPOINT, {
-            method: 'POST',
-            body: JSON.stringify(payload),
-            signal,
-          })
-        }
+          return this.request(
+            TRANSCRIPT_ENDPOINT,
+            {
+              method: 'POST',
+              body: JSON.stringify(payload),
+              signal,
+            },
+            { ms: TRANSCRIPT_TIMEOUT_MS, message: '读取会话记录超时' }
+          )
+        },
+        assertCurrent
       )
-      this.assertBackendGeneration(generation)
+      assertCurrent()
       return response
     } catch (error) {
       recordMobileDiagnostic('[MobileTranscript] Backend read failed', {
@@ -1223,6 +1230,7 @@ export class RuntimeApi {
   private async request<T>(
     path: string,
     init: RequestInit = {},
+    timeout?: RequestTimeout,
     token = this.getAccessToken(),
     useUpdatedToken = true
   ): Promise<T> {
@@ -1239,8 +1247,11 @@ export class RuntimeApi {
     init.signal?.addEventListener('abort', abort, { once: true })
     if (init.signal?.aborted) controller.abort()
     this.requests.add(controller)
+    // Native cancellation can leave a pending read unresolved. Only actual bytes
+    // advance the idle deadline; response headers alone do not count as progress.
+    const idle = timeout && watchRequestIdleTime(controller, timeout)
     try {
-      const response = await fetch(`${this.requireBackend().apiBaseUrl}${path}`, {
+      const pending = fetch(`${this.requireBackend().apiBaseUrl}${path}`, {
         ...init,
         signal: controller.signal,
         headers: {
@@ -1260,8 +1271,12 @@ export class RuntimeApi {
         throw cause
       })
 
+      const response = await (idle ? idle.headers(pending) : pending)
       this.assertBackendGeneration(generation)
-      const body = await parseBody(response)
+      const body =
+        response.status === 204
+          ? null
+          : parseTextBody(await (idle ? idle.text(response) : response.text()))
       this.assertBackendGeneration(generation)
       const nextToken = this.getAccessToken()
       if (
@@ -1270,13 +1285,17 @@ export class RuntimeApi {
         token !== nextToken &&
         (!init.method || init.method === 'GET')
       )
-        return this.request<T>(path, init, nextToken, false)
+        return this.request<T>(path, init, timeout, nextToken, false)
       if (!response.ok) {
         const message = errorMessage(body) ?? `请求失败 (${response.status})`
         throw new RuntimeApiError(message, response.status, body)
       }
       return body as T
+    } catch (error) {
+      if (idle?.expired && timeout) throw new MobileTransportError(timeout.message)
+      throw error
     } finally {
+      idle?.dispose()
       this.requests.delete(controller)
       init.signal?.removeEventListener('abort', abort)
     }
@@ -1484,11 +1503,6 @@ async function uploadRuntimeFile(
 
 function safeUploadName(name: string): string {
   return name.trim().replace(/[\\/\0]/g, '_') || 'attachment'
-}
-
-async function parseBody(response: Response): Promise<unknown> {
-  if (response.status === 204) return null
-  return parseTextBody(await response.text())
 }
 
 function parseTextBody(text: string): unknown {

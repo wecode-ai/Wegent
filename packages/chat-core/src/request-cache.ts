@@ -37,7 +37,7 @@ export async function withRequestDeadline<T>(run: (signal: AbortSignal) => Promi
 }
 
 // One subscriber can leave without cancelling a shared read for the others.
-function subscribe<T>(request: Promise<T>, signal?: AbortSignal): Promise<T> {
+export function subscribeToRequest<T>(request: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return request
   return new Promise((resolve, reject) => {
     const abort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
@@ -71,7 +71,7 @@ export function createRequestCache(scope: () => unknown = () => undefined) {
         return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
       synchronize()
       const previous = entries.get(key)
-      if (previous?.pending) return subscribe(previous.pending as Promise<T>, signal)
+      if (previous?.pending) return subscribeToRequest(previous.pending as Promise<T>, signal)
       if (
         maxAgeMs !== 'in-flight' &&
         previous?.loadedAt !== undefined &&
@@ -102,7 +102,7 @@ export function createRequestCache(scope: () => unknown = () => undefined) {
           }
         )
       entry.pending = pending
-      return subscribe(pending, signal)
+      return subscribeToRequest(pending, signal)
     },
     invalidateKey(key: string) {
       synchronize()

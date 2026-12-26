@@ -4,6 +4,19 @@ import { describe, expect, it } from 'vitest'
 import { unwrapLocalRuntimeResponse } from './runtimeRpcResult'
 
 describe('canonical native IPC responses', () => {
+  it('keeps a top-level string intact across native output blocks', async () => {
+    const result = '片段📦'.repeat(32_768)
+    await expect(
+      unwrapLocalRuntimeResponse({
+        type: 'response',
+        ok: true,
+        result: {
+          __runtimeRpcEncoding: 'gzip+base64+json',
+          payload: base64.encode(gzipSync(strToU8(JSON.stringify(result)))),
+        },
+      })
+    ).resolves.toBe(result)
+  })
   it('decodes compressed results for every local caller', async () => {
     const result = { turns: [{ id: 'turn', content: '完整内容' }] }
     await expect(

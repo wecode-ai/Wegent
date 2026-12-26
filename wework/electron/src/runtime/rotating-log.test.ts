@@ -14,6 +14,18 @@ describe('RotatingLog', () => {
   })
 
   test.each([
+    ['{"key":"index","apiKey":"opaque"}', '{"key":"index","apiKey":"[REDACTED]"}'],
+    ['https://alice:opaque@example.org', 'https://alice:[REDACTED]@example.org'],
+    ['?key=opaque', '?key=[REDACTED]'],
+    ['&ticket=opaque', '&ticket=[REDACTED]'],
+    ['eyJabcdefgh.eyJabcdefgh.abcdefgh', '[REDACTED_JWT]'],
+    ['sk-abcdefghijklmnop', '[REDACTED_KEY]'],
+    ['ghp_abcdefghijklmnopqrst', '[REDACTED_KEY]'],
+  ])('redacts each credential in isolation: %s', (input, expected) => {
+    expect(redactLog(input)).toBe(expected)
+  })
+
+  test.each([
     ['Authorization: Basic dXNlcjpwYXNz', 'Authorization: [REDACTED]'],
     ['authorization=Bearer synthetic-token', 'authorization=[REDACTED]'],
     [

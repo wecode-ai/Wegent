@@ -9,6 +9,7 @@ import * as presentation from './assistantMessagePresentation'
 import * as diagnostics from './conversationDiagnostics'
 import * as references from './codexReferences'
 import { ToolBlocksDisplay } from './blocks/ToolBlocksDisplay'
+import { getMessageLayoutSignature } from './messagePretextLayout'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import * as activity from './blocks/ProcessingActivity'
 import * as labels from './blocks/toolBlockLabels'
@@ -67,6 +68,34 @@ function tool(status: ToolBlock['status'] = 'done'): ToolBlock {
     ...(status === 'done' ? { completedAt: Date.now() } : {}),
   }
 }
+
+it('invalidates replaced blocks without walking hidden tool results to measure a row', () => {
+  const output = {
+    get contents() {
+      throw new Error('read hidden payload')
+    },
+  }
+  const block = { ...tool(), toolOutput: output }
+  const message: WorkbenchMessage = {
+    id: 'reply',
+    role: 'assistant',
+    status: 'done',
+    content: '',
+    createdAt: new Date().toISOString(),
+    blocks: [block],
+  }
+  const signature = getMessageLayoutSignature(message)
+  expect(getMessageLayoutSignature({ ...message, blocks: [block] })).toBe(signature)
+  const ordinary = { ...message, blocks: [tool()] }
+  expect(getMessageLayoutSignature(structuredClone(ordinary))).toBe(
+    getMessageLayoutSignature(ordinary)
+  )
+  const withText = (text: string) =>
+    getMessageLayoutSignature({ ...message, blocks: [{ ...block, toolOutput: text }] })
+  expect(withText('line')).not.toBe(withText('a\nbc'))
+  const long = 'x'.repeat(4096)
+  expect(withText(long + 'line')).not.toBe(withText(long + 'a\nbc'))
+})
 
 it('keeps a parallel assignment focused and selectable as the runtime assigns its thread', () => {
   const images = { identity: () => '', load: vi.fn(), download: vi.fn() }

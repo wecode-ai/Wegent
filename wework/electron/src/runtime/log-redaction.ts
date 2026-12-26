@@ -263,69 +263,79 @@ export const SENSITIVE_JSON_KEY_PATTERN =
 // Keep redactSecrets self-contained (no outer closures) because startup-watchdog.ts
 // serializes redactLog.toString() directly into an eval Worker thread.
 export function redactSecrets(value: string): string {
-  if (
-    !value ||
-    !/auth|token|key|cookie|pass|secret|bearer|:\/\/|eyJ|\b(?:sk-|gh[po]_|glpat-|wg-)|[?&](?:code|ticket|sig|signature)=/i.test(
-      value
-    )
-  ) {
-    return value
-  }
+  if (!value) return value
   let redacted = value
-    .replace(
-      /((?:\\?["'])?\bauthorization(?:\\?["'])?\s*[:=]\s*)(\\"(?:\\\\\\"|\\\\|\\[^"\r\n]|[^"\\\r\n])*(?:\\"|(?=\r|\n|$))|"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$))|(?:basic|bearer)\s+[A-Za-z0-9._~+/-]+=*(?=$|[\s,;"'{}])|\[REDACTED\]|[^\r\n]+)/gi,
-      (_match, field: string, credential: string) => {
-        const quote = credential.startsWith('\\"')
-          ? '\\"'
-          : credential.startsWith('"')
-            ? '"'
-            : credential.startsWith("'")
-              ? "'"
-              : ''
-        return `${field}${quote}[REDACTED]${quote}`
-      }
-    )
-    .replace(
-      /((?:\\?["'])?\b(?:x-acs-dingtalk-access-token|x-api-key|x-auth-token)(?:\\?["'])?\s*[:=]\s*)(\\"(?:\\\\\\"|\\\\|\\[^"\r\n]|[^"\\\r\n])*(?:\\"|(?=\r|\n|$))|"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$))|[^\s,"';}\r\n]+)/gi,
-      (_match, field: string, credential: string) => {
-        const quote = credential.startsWith('\\"')
-          ? '\\"'
-          : credential.startsWith('"')
-            ? '"'
-            : credential.startsWith("'")
-              ? "'"
-              : ''
-        return `${field}${quote}[REDACTED]${quote}`
-      }
-    )
-    .replace(
-      /((?:\\?["'])?(?:access[_-]?token|auth[_-]?token|api[_-]?key|set-cookie|cookie|password|refresh[_-]?token|secret|token)(?:\\?["'])?\s*[:=]\s*)(\\"(?:\\\\\\"|\\\\|\\[^"\r\n]|[^"\\\r\n])*(?:\\"|(?=\r|\n|$))|"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$)))/gi,
-      (_match, field: string, credential: string) => {
-        const quote = credential.startsWith('\\"') ? '\\"' : credential.startsWith('"') ? '"' : "'"
-        return `${field}${quote}[REDACTED]${quote}`
-      }
-    )
-    .replace(/\b((?:set-)?cookie\s*:\s*)[^\r\n]+/gi, '$1[REDACTED]')
-    .replace(
-      /(["']?(?:access[_-]?token|auth[_-]?token|api[_-]?key|cookie|password|refresh[_-]?token|secret|token)["']?\s*[:=]\s*)[^"',\s&;}\r\n]+/gi,
-      '$1[REDACTED]'
-    )
-    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]')
-  if (redacted.includes('://')) {
+  // Avoid running every credential pattern on ordinary JSON fields such as "key".
+  if (/authorization|token|api[_-]?key|cookie|password|secret|bearer/i.test(redacted)) {
+    redacted = redacted
+      .replace(
+        /((?:\\?["'])?\bauthorization(?:\\?["'])?\s*[:=]\s*)(\\"(?:\\\\\\"|\\\\|\\[^"\r\n]|[^"\\\r\n])*(?:\\"|(?=\r|\n|$))|"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$))|(?:basic|bearer)\s+[A-Za-z0-9._~+/-]+=*(?=$|[\s,;"'{}])|\[REDACTED\]|[^\r\n]+)/gi,
+        (_match, field: string, credential: string) => {
+          const quote = credential.startsWith('\\"')
+            ? '\\"'
+            : credential.startsWith('"')
+              ? '"'
+              : credential.startsWith("'")
+                ? "'"
+                : ''
+          return `${field}${quote}[REDACTED]${quote}`
+        }
+      )
+      .replace(
+        /((?:\\?["'])?\b(?:x-acs-dingtalk-access-token|x-api-key|x-auth-token)(?:\\?["'])?\s*[:=]\s*)(\\"(?:\\\\\\"|\\\\|\\[^"\r\n]|[^"\\\r\n])*(?:\\"|(?=\r|\n|$))|"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$))|[^\s,"';}\r\n]+)/gi,
+        (_match, field: string, credential: string) => {
+          const quote = credential.startsWith('\\"')
+            ? '\\"'
+            : credential.startsWith('"')
+              ? '"'
+              : credential.startsWith("'")
+                ? "'"
+                : ''
+          return `${field}${quote}[REDACTED]${quote}`
+        }
+      )
+      .replace(
+        /((?:\\?["'])?(?:access[_-]?token|auth[_-]?token|api[_-]?key|set-cookie|cookie|password|refresh[_-]?token|secret|token)(?:\\?["'])?\s*[:=]\s*)(\\"(?:\\\\\\"|\\\\|\\[^"\r\n]|[^"\\\r\n])*(?:\\"|(?=\r|\n|$))|"(?:\\.|[^"\\\r\n])*(?:"|(?=\r|\n|$))|'(?:\\.|[^'\\\r\n])*(?:'|(?=\r|\n|$)))/gi,
+        (_match, field: string, credential: string) => {
+          const quote = credential.startsWith('\\"')
+            ? '\\"'
+            : credential.startsWith('"')
+              ? '"'
+              : "'"
+          return `${field}${quote}[REDACTED]${quote}`
+        }
+      )
+      .replace(/\b((?:set-)?cookie\s*:\s*)[^\r\n]+/gi, '$1[REDACTED]')
+      .replace(
+        /(["']?(?:access[_-]?token|auth[_-]?token|api[_-]?key|cookie|password|refresh[_-]?token|secret|token)["']?\s*[:=]\s*)[^"',\s&;}\r\n]+/gi,
+        '$1[REDACTED]'
+      )
+      .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]')
+  }
+  if (redacted.includes('@') && redacted.includes('://')) {
     redacted = redacted
       .replace(/\b([a-z][a-z0-9+.-]{1,15}:\/\/[^\s/:?#"<>]*:)[^\s/?#"<>]+@/gi, '$1[REDACTED]@')
       .replace(/\b([a-z][a-z0-9+.-]{1,15}:\/\/)[^\s/:?#"<>@]+@/gi, '$1[REDACTED]@')
   }
-  return redacted
-    .replace(
+  if (redacted.includes('?') || redacted.includes('&')) {
+    redacted = redacted.replace(
       /([?&](?:token|access_token|refresh_token|auth|auth_token|code|ticket|key|api_key|secret|sig|signature|password)=)[^&\s#"']+/gi,
       '$1[REDACTED]'
     )
-    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]')
-    .replace(
+  }
+  if (redacted.includes('.eyJ')) {
+    redacted = redacted.replace(
+      /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+      '[REDACTED_JWT]'
+    )
+  }
+  if (redacted.includes('-') || redacted.includes('_')) {
+    redacted = redacted.replace(
       /\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{16,}|wg-[A-Za-z0-9_-]{16,})\b/g,
       '[REDACTED_KEY]'
     )
+  }
+  return redacted
 }
 
 export function redactFeedbackText(content: string, homeDirOverride?: string): string {

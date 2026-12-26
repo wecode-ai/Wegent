@@ -15,6 +15,7 @@ import {
 } from '../modules/workspace-flows.mjs'
 import {
   assistantMessage,
+  codexRequestMetadata,
   createSse,
   latestModelInputText,
   readRequestBody,
@@ -36,7 +37,7 @@ export function createDesktopScenario({
   let cloud, user, other, otherToken, project, environment, settings
   const evidence = []
   let heldResponse
-  async function verifyBusyRedelivery(issue, taskId, rpc) {
+  async function verifyBusyRedelivery(issue, taskId, threadId, rpc) {
     const path = `/v1/loop-items/${issue.id}`
     const redeliver = async () => {
       const { version } = await request(path)
@@ -47,7 +48,7 @@ export function createDesktopScenario({
         'PATCH'
       )
     }
-    const gate = Promise.withResolvers()
+    const gate = { ...Promise.withResolvers(), threadId, started: false }
     heldResponse = gate
     let assignmentId
     try {
@@ -56,7 +57,9 @@ export function createDesktopScenario({
         () => rpc('runtime.tasks.get', { taskId }),
         ({ task }) =>
           gate.started &&
-          task?.runtimeHandle.origin.assignmentId === first.human_task_binding.assignmentId,
+          task?.running === true &&
+          task.threadId === threadId &&
+          task.runtimeHandle.origin.assignmentId === first.human_task_binding.assignmentId,
         'The first redelivery did not reach the model on the existing task'
       )
       assignmentId = (await redeliver()).human_task_binding.assignmentId
@@ -158,7 +161,10 @@ export function createDesktopScenario({
     const assignments = feed.events
       .map(event => event.payload)
       .filter(payload => payload.itemId === created.id && payload.assignmentId)
-    assert.deepEqual(assignments.map(payload => payload.assignmentId), [identity])
+    assert.deepEqual(
+      assignments.map(payload => payload.assignmentId),
+      [identity]
+    )
     const notices = await request('/v1/wework-notifications?category=collaboration')
     assert.ok(!notices.items.some(row => row.payload.assignmentId === identity))
   }
@@ -295,7 +301,8 @@ export function createDesktopScenario({
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
-      if (heldResponse) {
+      // The same role's background chat can reach the model before the Issue turn.
+      if (heldResponse && codexRequestMetadata(body)?.thread_id === heldResponse.threadId) {
         heldResponse.started = true
         await heldResponse.promise
       }
@@ -577,7 +584,7 @@ export function createDesktopScenario({
         thirdConversation.task
       )
 
-      await verifyBusyRedelivery(issue, secondTask, rpc)
+      await verifyBusyRedelivery(issue, secondTask, thirdConversation.task.threadId, rpc)
       await verifyExplicitOwnerAssignment()
       await verifyRoundStandInAssignment({
         cloud,

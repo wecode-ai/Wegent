@@ -433,8 +433,8 @@ export function createIndependentIssueDialogState(
       if (!issue || !body) return Promise.resolve(false)
       return run(async current => {
         await api.comment(issue.id, body, mentionedUsers)
-        if (!current()) return
         onPersisted?.()
+        if (!current()) return
         const issueVersion = ++issueReadVersion
         const row = await readIssue(issue.id, () => current() && issueVersion === issueReadVersion)
         if (row && current()) notify(observer => observer.onSaved(row))

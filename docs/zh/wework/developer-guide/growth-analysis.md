@@ -83,7 +83,7 @@ FROM (
 | 观察点 | 事件与口径 |
 | --- | --- |
 | 入口 | `entry_visible` 与 `assignment_visible` 分别表示前台窗口中可见的协作标签和正数指派角标。角标可包含自派，不代表他人邀请或送达。具体页面继续使用 `collaboration_view_opened`。 |
-| 发起 | 云端向另一账号明确交接，按 `handoff_requested`、`handoff_succeeded`、`handoff_failed` 分开看。接口返回成功但未能确认目标时单列 `handoff_unconfirmed`。私存、只加智能体或只选项目不算交给真人。 |
+| 发起 | 云端向另一账号明确交接，按 `handoff_requested`、`handoff_succeeded`、`handoff_failed` 分开看。接口成功但无法核实接收人时单列 `handoff_unconfirmed`。任务分享和直接在项目中创建事项的回执只标识事项，这两条路径的接收人需另查服务端记录，不能凭回执计入成功交接。私存、只加智能体或只选项目不算交给真人。 |
 | 处理 | `peer_issue_opened` 记录他人创建事项的详情可见。评论保存成功为 `peer_comment_succeeded`。服务端状态历史能核对当前账号操作时，分别记录 `peer_status_succeeded` 或 `peer_completed`。标完成不等同业务验收。 |
 | 建项目 | `project_started` 后可选 `template_selected`。区分 `project_validation_failed`、`project_setup_failed` 和普通或模板配置完成的 `project_configured`、`template_configured`。对要求自动分派的模板，只按返回的规则状态记录 `routing_enabled` 或 `routing_disabled`。首单实际执行另查运行记录。 |
 
