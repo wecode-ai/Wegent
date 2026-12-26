@@ -30,6 +30,7 @@ import {
 } from '@wegent/collaboration/controls/SelectParts'
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
 import { modelSelectionIdentityOptions } from '@wegent/collaboration/controls/runtimeModelSelection'
+import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
@@ -686,8 +687,9 @@ function TaskSupervisorDialogContent({
           <div className="mt-3 grid grid-cols-2 gap-2">
             <label className="block text-xs font-medium text-text-secondary">
               {t('workbench.supervisor_focus_paths')}
-              <input
+              <ControlInput
                 type="text"
+                density="compact"
                 data-testid="task-supervisor-focus-paths"
                 value={targetPathsText}
                 onChange={event => setTargetPathsText(event.target.value)}
@@ -697,8 +699,9 @@ function TaskSupervisorDialogContent({
             </label>
             <label className="block text-xs font-medium text-text-secondary">
               {t('workbench.supervisor_commit_range')}
-              <input
+              <ControlInput
                 type="text"
+                density="compact"
                 data-testid="task-supervisor-commit-range"
                 value={targetCommitRange}
                 onChange={event => setTargetCommitRange(event.target.value)}
