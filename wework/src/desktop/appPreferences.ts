@@ -21,7 +21,7 @@ import {
   type LocalHarnessPreference,
 } from '@/lib/local-harness'
 
-import { workbenchDefaults } from '../../electron/src/host/workbench-settings'
+import { workbenchDefaults } from '../../electron/src/shared/workbench-defaults'
 import {
   normalizeAppearanceThemeSnapshot,
   type AppearanceThemeSnapshot,

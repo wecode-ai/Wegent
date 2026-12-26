@@ -2,40 +2,7 @@ import type { SmartAppManager, SmartAppInstallation } from './smart-app-manager.
 import type { DesktopRuntime } from '../runtime/desktop-runtime.js'
 import type { CoreDshPlugin } from '../runtime/core-dsh-plugin-manager.js'
 
-// Only user-facing preferences that can be changed without a separate permission
-// or consent flow belong here. Never serialize the underlying preferences object.
-export const workbenchDefaults = {
-  appearanceMode: 'system',
-  language: 'zh-CN',
-  closeToTrayEnabled: true,
-  showMainWindowOnLaunch: true,
-  systemDragEnabled: true,
-  preventSleepWhileTasksRunning: true,
-  terminalContextInjectionEnabled: true,
-  contextCompactionThreshold: 75,
-  experimentalFeaturesEnabled: false,
-  localCodexSubscriptionEnabled: true,
-  persistentModeEnabled: false,
-  runtimeTokenMetricsEnabled: true,
-  windowActivationDiagnosticsEnabled: false,
-  supervisorIntervalSeconds: 30,
-  trayUnreadEnabled: true,
-  trayRunningEnabled: true,
-  trayUsageEnabled: true,
-  trayWegentUsageEnabled: true,
-  browserExternalLinkTarget: 'system',
-  browserLocalLinkTarget: 'wework',
-  browserAskBeforeDownload: false,
-  appshotsPlaySound: true,
-  appshotsShortcut: 'CommandOrControl+Shift+2',
-  popoutWindowShortcut: 'Alt+Shift+Space',
-  popoutWindowProjectlessDefaultEnabled: false,
-  replyPredictionsEnabled: true,
-  performanceRecordingEnabled: false,
-  friendlyTaskTitlesEnabled: false,
-  supervisorPrinciples: '',
-  changeRequestStatusEnabled: true,
-} as const
+import { workbenchDefaults } from '../shared/workbench-defaults.js'
 
 type Key = keyof typeof workbenchDefaults
 type Rule =
