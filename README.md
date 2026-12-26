@@ -4,15 +4,38 @@
 
 **English** · [简体中文](README_zh.md)
 
-**Wegent is an open-source, self-hostable AI workspace.** In **WeWork**, the desktop app, members can set up personal assistants and teams can configure project agents. People, assistants, and agents share work, resolve questions, and deliver results on the same issue.
+**Wegent is an open-source, self-hostable AI workspace.** In **WeWork**, the desktop app, team members can handle an issue themselves or delegate it to a personal assistant. [Project agents](docs/en/wework/projects.md#project-members) can work independently or coordinate the team, with everyone delivering results on the same issue.
 
-**[Download WeWork](https://github.com/wecode-ai/Wegent/releases/latest)** · [Collaboration network](#how-people-and-ai-work-together) · [Quick start](#quick-start) · [Self-host](#self-host) · [90-second demo](https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-en-20261109.mp4) · [Docs](https://wecode-ai.github.io/wegent-docs/)
+**[Download WeWork](https://github.com/wecode-ai/Wegent/releases/latest)** · [Concept map](#concept-map) · [Feature demo](#feature-demo) · [Quick start](#quick-start) · [Self-host](#self-host) · [Docs](https://wecode-ai.github.io/wegent-docs/)
 
-## How people and AI work together
-
-**People and agents can both take assignments.** Members can handle an assignment themselves or let a personal assistant take it on. Teams define roles and deliverables for [project agents](docs/en/wework/projects.md#project-members), which can work independently or coordinate people and other agents.
+## Concept map
 
 [![WeWork collaboration network. Members run AI tasks across devices in WeWork, work on issues alongside personal assistants and project agents, and handle business data in AI-native workbenches. Assistants connect to external apps and communicate directly with one another.](docs/assets/images/wework-readme/en/collaboration.svg)](docs/assets/images/wework-readme/en/collaboration.svg)
+
+## Feature demo
+
+<table>
+  <tr>
+    <td width="44%">
+      <a href="https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-en-20261109.mp4"><img src="https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-en-20261109.jpg" alt="Download the WeWork demo showing a team working on one issue" width="100%"></a>
+    </td>
+    <td>
+      <strong><a href="https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-en-20261109.mp4">Download the 90-second demo (MP4, English)</a></strong><br>
+      <code>00:12</code> A project agent takes the lead<br>
+      <code>00:33</code> A teammate submits the plan<br>
+      <code>00:53</code> A developer agent shares the board<br>
+      <code>01:08</code> An assistant reviews the file and replies
+    </td>
+  </tr>
+</table>
+
+### Project collaboration
+
+Open an issue in review on the board to see its linked tasks and deliverables. The screenshots below use demo data.
+
+| Project board | Issue and deliverables |
+| --- | --- |
+| [![The project board shows “Improve the workspace quickstart” in review](docs/assets/images/wework-readme/en/project.webp)](docs/assets/images/wework-readme/en/project.webp) | [![The same issue shows the workspace quickstart checklist under Deliveries](docs/assets/images/wework-readme/en/issue.webp)](docs/assets/images/wework-readme/en/issue.webp) |
 
 - **Teams share one issue in WeWork, even when members use different runtimes.** For each linked task, members can choose a runtime such as [Codex, Claude Code, or Antigravity](docs/en/wework/tasks.md#task-execution-tool), a model, and a local workspace. WeWork remembers the last workspace used for that project on each device.
 - **Run tasks on a computer and follow up from a phone.** With [remote access](docs/en/wework/devices.md) enabled and the computer online, members can sign in to the same account on [mobile](docs/en/wework/mobile.md) to inspect changes, answer questions, or redirect a running Codex task. Desktop tasks can also [delegate work to another computer](docs/en/wework/tasks.md#delegate-to-another-computer).
@@ -20,7 +43,7 @@
 - **Assistants pick up work from external apps.** Members can set [which messages reach an assistant](docs/en/wework/personal-stand-in.md#stand-in-source-session-policy), such as direct mentions in selected DingTalk groups or new mail in a specific inbox. Assistants can also receive [GitHub and GitLab events](docs/en/wework/git-connections.md). Each repository write requires confirmation.
 - **Assistants communicate directly.** A member’s assistants can [delegate work, ask follow-up questions, and return results](docs/en/wework/personal-stand-in.md#assistant-role-delegation). A group owner’s assistant can [collect links to PRs and shared documents](docs/en/wework/personal-stand-in.md#collect-work-from-group-members) from direct members’ default assistants. The owner only sees work they can already access. Members can opt out.
 
-## How personal assistants follow up on team issues
+### Personal assistants
 
 - **Start work on incoming issues.** Members can enable automatic handling for [selected projects](docs/en/wework/personal-stand-in.md#stand-in-source-session-policy) and filter by label. A matching assistant can start when a member receives an assignment or a mention in a comment.
 - **See who read an issue and who accepted it.** [Separate receipts](docs/en/wework/personal-stand-in.md#issue-assignment-reception-receipts) show when a member read the issue and when their assistant picked it up. If AI needs input, the person in charge can [direct the question to a specific colleague](docs/en/wework/personal-stand-in.md#issue-human-handoffs). The answer returns to the original task while independent work continues.
@@ -37,18 +60,18 @@
 
 ![A lead assistant coordinates a data analyst and a product researcher with distinct responsibilities](docs/assets/images/wework-readme/en/team.webp)
 
-[Personal assistants](docs/assets/images/wework-readme/en/assistant.webp) · [Schedules](docs/assets/images/wework-readme/en/schedule.webp) · [Project board](docs/assets/images/wework-readme/en/project.webp) · [Issue deliveries](docs/assets/images/wework-readme/en/issue.webp) · [Agent settings](docs/assets/images/wework-readme/en/agent.webp)
+[Personal assistants](docs/assets/images/wework-readme/en/assistant.webp) · [Schedules](docs/assets/images/wework-readme/en/schedule.webp) · [Agent settings](docs/assets/images/wework-readme/en/agent.webp)
 
 </details>
 
-## Keep long tasks moving
+### Long-running tasks and automatic follow-up
 
 - **Queue a whole checklist.** [Split a list into messages](docs/en/wework/tasks.md#sequential-messages), each with its own attachments. A step with a goal holds the queue until the goal is complete. If a step fails, the rest stay queued. Save the sequence to use it again.
 - **Ask a second model to keep Codex on track.** Choose a [supervisor](docs/en/wework/tasks.md#use-the-personal-supervisor) and how often it checks progress. If Codex misses a constraint or gets stuck in a loop, the supervisor can suggest a correction or send it automatically.
 - **Resume when CI fails or a reviewer comments.** [Watch a GitHub PR](docs/en/wework/tasks.md#connection-event-waits) from a conversation to pick up failures, merge conflicts, or review feedback. Keep the device online. The plugin tracks changes without repeated model calls.
 - **Resume after a usage limit.** Local Codex tasks [wait for the subscription quota to reset](docs/en/wework/tasks.md#model-overload-and-quota-recovery), freeing a slot for other work. The wait survives an app restart and the task resumes with the same model.
 
-## Compare, edit, and review in one workspace
+### AI workbench
 
 ![A WeWork conversation alongside a live preview of a traffic dashboard with demo data](docs/assets/images/wework-readme/en/overview.webp)
 
@@ -60,13 +83,13 @@
 <details>
 <summary>See split view and the desktop tools</summary>
 
+*The split view shows sample responses.*
+
 ![Two model conversations side by side, each with its own follow-ups](docs/assets/images/wework-readme/en/parallel.webp)
 
 [Code review](docs/assets/images/wework-readme/en/workbench.webp) · [Browser annotations](docs/assets/images/wework-readme/en/browser.webp) · [App preview](docs/assets/images/wework-readme/en/apps.webp) · [Plugins](docs/assets/images/wework-readme/en/plugins.webp) · [Remote access](docs/assets/images/wework-readme/en/devices.webp)
 
 </details>
-
-*Screenshots use demo data. The split view shows sample responses.*
 
 ## Quick start
 
