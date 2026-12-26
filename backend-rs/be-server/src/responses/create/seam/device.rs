@@ -128,7 +128,8 @@ pub(super) async fn dispatch_device_turn(
              AND JSON_UNQUOTE(JSON_EXTRACT(t.json,'$.status.status'))='RUNNING' FOR UPDATE",
             tables.tasks, tables.subtasks
         );
-        return crate::transaction_outcome::run(
+        let mut delivered = false;
+        let result = crate::transaction_outcome::run(
             &state.mysql,
             async |tx| {
                 let bound: Option<i64> = tx
@@ -153,11 +154,23 @@ pub(super) async fn dispatch_device_turn(
                     ));
                 }
                 publish_device(redis, request.task_id, fence_key, &message).await?;
+                delivered = true;
                 Ok(crate::transaction_outcome::Completion::Commit(()))
             },
             FastApiError::internal,
         )
         .await;
+        // This transaction only holds a lock. The RUNNING write committed
+        // before it began, and a confirmed publish can no longer be rejected.
+        if delivered && result.is_err() {
+            tracing::warn!(
+                task_id = request.task_id,
+                subtask_id = request.subtask_id,
+                "subscription publication succeeded before the lock transaction failed"
+            );
+            return Ok(());
+        }
+        return result;
     }
     publish_device(redis, request.task_id, fence_key, &message).await
 }

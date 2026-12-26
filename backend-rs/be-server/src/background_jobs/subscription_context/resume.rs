@@ -377,7 +377,7 @@ pub(super) async fn create(
                 )
                 .await?;
             let ids = next_message_ids(maximum.max(ancestors.first().map(|(_, cutoff)| *cutoff)));
-            let switched =
+            let starts_session =
                 apply_execution_target(&mut doc, data.device.as_deref(), ids.next_message_id);
             if session_start_message_id(&doc).is_some() {
                 doc["metadata"]["labels"]["backgroundExecutionId"] =
@@ -387,7 +387,7 @@ pub(super) async fn create(
             // the executor lock. Both must still refer to the same physical task.
             turn.check(tx, false).await?;
             turn.check(tx, false).await?;
-            let executor = turn.executor(tx, &before, &mut doc, switched).await?;
+            let executor = turn.executor(tx, &before, &mut doc, starts_session).await?;
             let reserved = turn.reserve(app, tx).await?;
             let at = |time: chrono::DateTime<chrono::Local>| {
                 time.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
@@ -418,9 +418,7 @@ pub(super) async fn create(
                     StatementArg::Int(task),
                 ],
             )?;
-            if switched {
-                verify_execution_target(tx, data).await?;
-            }
+            verify_execution_target(tx, data).await?;
             tx.execute(update, ()).await?;
             let inserted = task_store::create_subtask_pair_with_resolved_executor(
                 tx,
@@ -513,6 +511,12 @@ pub(in crate::background_jobs) fn target_changed(task: &Value, configured: Optio
 
 fn apply_execution_target(task: &mut Value, configured: Option<&str>, message_id: i64) -> bool {
     if !target_changed(task, configured) {
+        // Editing an earlier message can truncate the session's first turn.
+        // Start a fresh native session at the newly allocated turn.
+        if session_start_message_id(task).is_some_and(|start| start >= message_id) {
+            set_session_start_message_id(task, message_id);
+            return true;
+        }
         return false;
     }
 
@@ -558,5 +562,8 @@ mod tests {
         assert!(apply_execution_target(&mut task, Some("a"), 21));
         assert_eq!(task["spec"]["device_id"], "a");
         assert_eq!(session_start_message_id(&task), Some(21));
+        assert!(apply_execution_target(&mut task, Some("a"), 9));
+        assert_eq!(session_start_message_id(&task), Some(9));
+        assert!(!apply_execution_target(&mut task, Some("a"), 11));
     }
 }
