@@ -998,6 +998,7 @@
     "worktree_unavailable_preflight_failed": "Could not verify worktree availability.",
     "worktree_unavailable_workspace_identity_mismatch": "The workspace repository has changed. Reconnect the code workspace before creating a worktree.",
     "archive_all_chats": "Archive all chats",
+    "group_projects_by_device": "Group by device",
     "show_offline_device_items": "Show projects and tasks from offline devices",
     "archive_chats": "Archive chats",
     "archive_chat": "Archive chat",
@@ -7619,7 +7620,7 @@
       "receive_participating_issues_help": "Receive issues that list me as a participant across all projects.",
       "receive_independent_issues": "Independent issues",
       "default_processing": "Default for new projects",
-      "role_help": "Talk to any assistant directly, or ask the default assistant to delegate work."
+      "role_help": "Chat with any assistant or ask the default assistant to delegate"
     },
     "memory": {
       "title": "Memory",

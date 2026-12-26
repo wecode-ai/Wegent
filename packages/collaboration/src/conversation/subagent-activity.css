@@ -1,6 +1,6 @@
 .subagent-team {
   container: subagent-team / inline-size;
-  --row-size: max(40px, 2em);
+  --row-size: max(32px, 2em);
 }
 
 .subagent-members {
@@ -12,6 +12,12 @@
   align-items: center;
   justify-content: space-between;
   column-gap: 1rem;
+}
+
+@media (min-width: 768px) {
+  .subagent-team[data-layout='inline'] {
+    --row-size: max(28px, 1.75em);
+  }
 }
 
 @media (max-width: 767px) {
@@ -28,7 +34,7 @@
 
 @container subagent-team (width < 21rem) {
   .subagent-members {
-    --row-size: max(48px, 3em);
+    --row-size: max(44px, 3em);
   }
 
   .subagent-label {
@@ -243,5 +249,53 @@
   }
   70% {
     transform: translateY(-1px);
+  }
+}
+
+.subagent-summary-faces {
+  display: flex;
+  --lag: 0ms;
+  height: 1.5rem;
+}
+
+.subagent-summary-faces .subagent-route {
+  --reach: 1.75rem;
+  --rise: 0px;
+  margin-right: 0.25rem;
+}
+
+.subagent-status-line {
+  container: subagent-status / inline-size;
+}
+
+.subagent-status-line .processing-toggle {
+  min-height: 1.75rem;
+}
+
+@container subagent-status (width < 30rem) {
+  .subagent-summary-faces {
+    display: none;
+  }
+}
+
+.subagent-error-count {
+  display: none;
+}
+
+@container subagent-status (width < 24rem) {
+  .subagent-progress-prefix {
+    display: none;
+  }
+
+  .subagent-error-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .subagent-error-count {
+    display: inline;
   }
 }

@@ -22,5 +22,6 @@ pub use auth::ExecutorUser;
 pub(crate) mod handler;
 mod models;
 mod public;
+pub(crate) use public::PublicShareQuery;
 mod router;
 mod token;

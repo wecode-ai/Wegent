@@ -2133,6 +2133,14 @@ export function createHybridWorkbenchServices(
         requestOptions?.timeoutMs ?? 6000
       ),
     standInApi: {
+      subscribeProfileReads(listener) {
+        const local = localServices.standInApi?.subscribeProfileReads?.(listener)
+        const cloud = cloudServices.standInApi?.subscribeProfileReads?.(listener)
+        return () => {
+          local?.()
+          cloud?.()
+        }
+      },
       async binding(deviceId, operation, version, target) {
         return (await standInApiForDevice(deviceId)).binding(deviceId, operation, version, target)
       },

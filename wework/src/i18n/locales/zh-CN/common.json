@@ -996,6 +996,7 @@
     "worktree_unavailable_preflight_failed": "无法确认工作树是否可用。",
     "worktree_unavailable_workspace_identity_mismatch": "工作区仓库已经变化，请重新关联代码工作区后再创建工作树。",
     "archive_all_chats": "归档所有聊天",
+    "group_projects_by_device": "按设备分组",
     "show_offline_device_items": "显示离线设备中的项目和任务",
     "archive_chats": "归档会话",
     "archive_chat": "归档会话",
@@ -7600,7 +7601,7 @@
       "receive_participating_issues_help": "接收参与人名单里有我的项目事项，覆盖所有项目。",
       "receive_independent_issues": "独立事项",
       "default_processing": "新项目默认",
-      "role_help": "可以直接找任一助理，也可以让默认助理帮你分派工作。"
+      "role_help": "直接与助理对话，或让默认助理分派工作"
     },
     "memory": {
       "title": "记忆",

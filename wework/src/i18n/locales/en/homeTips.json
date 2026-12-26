@@ -345,7 +345,7 @@
     {
       "id": "subagent",
       "module": "chat",
-      "text": "When AI delegates work, each robot on the right represents a subagent. Click one to see which tools it used and what it found."
+      "text": "Click the subagent progress beside the elapsed time in chat to see all subagents in the right panel."
     },
     {
       "id": "running",
@@ -1251,6 +1251,11 @@
       "id": "codeWorkspaceAssistants",
       "module": "chat",
       "text": "In a code project chat you started, ask “Which personal assistants are on this device, and which are enabled?”"
+    },
+    {
+      "id": "groupProjectsByDevice",
+      "module": "sidebar",
+      "text": "To arrange projects across devices, open … next to Project spaces in the sidebar and turn off “Group by device”. Then drag projects into place."
     },
     {
       "id": "issueTeamQuestion",
