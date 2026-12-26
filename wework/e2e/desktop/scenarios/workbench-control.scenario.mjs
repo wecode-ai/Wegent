@@ -311,7 +311,12 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
     }).events
   }
 
-  const settings = createWorkbenchControlSettings({ uiTimeoutMs, findValue, request })
+  const settings = createWorkbenchControlSettings({
+    uiTimeoutMs,
+    findValue,
+    request,
+    cloudProjectId: () => String(cloudProject.id),
+  })
   const steps = [
     ...settings.steps,
     [
@@ -1025,6 +1030,22 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
       )
       sourceId = `conv_${Buffer.from(JSON.stringify([task.deviceId, task.taskId])).toString('base64url')}`
       await send(CONTROLLER)
+      for (const [checkpoint, action] of [
+        [settings.createStage, 'create'],
+        [settings.editStage, 'edit'],
+      ]) {
+        await waitForScenarioProgress(
+          progress,
+          () => ({ step: stage, error: failure }),
+          checkpoint,
+          modelResponseTimeoutMs
+        )
+        await control.command(
+          'clickWhenEnabled',
+          `[data-testid="workbench-project-${action}-confirm"]`,
+          { timeoutMs: uiTimeoutMs }
+        )
+      }
       // The task requests removal. Only the owner can decide in the confirmation dialog.
       for (const [index, approve] of [false, true].entries()) {
         await waitForScenarioProgress(
@@ -1035,17 +1056,6 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         )
         await settings.respondToRemoval(approve)
       }
-      await waitForScenarioProgress(
-        progress,
-        () => ({ step: stage, error: failure }),
-        settings.createStage,
-        modelResponseTimeoutMs
-      )
-      await control.command(
-        'clickWhenEnabled',
-        '[data-testid="workbench-project-create-confirm"]',
-        { timeoutMs: uiTimeoutMs }
-      )
       await waitForScenarioProgress(
         progress,
         () => ({ step: stage, error: failure }),

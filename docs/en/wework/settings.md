@@ -60,7 +60,7 @@ Try “Pin this task”, “Unpin this code project” or “Set the Open Settin
 
 You can also add, edit or remove global quick phrases and groups, reorder group steps, change a notification channel, inspect a linked Smart app’s verification status or export a package to Downloads. Disabling in-app delivery for collaboration or general notifications also marks that inbox as read. Task IM is independent. Check Downloads before repeating an export that timed out.
 
-Personal tasks can list tabs, pin or unpin them, change their order and set the startup tab. Review and confirm directories locally when creating a local project. Rename or remove a local project by ID. Removing it keeps its files on disk.
+Personal tasks can list tabs, pin or unpin them, change their order and set the startup tab. Review and confirm directories locally when creating a local project. Rename or remove a local project by ID. Removing it keeps its files on disk. Confirm the full directory list locally when changing project roots. With experimental features enabled, you can select an accessible default project space or clear the default.
 
 With experimental features enabled, personal tasks can browse the Smart App marketplace, install a selected release or local ZIP, bind a model, launch an app in its tab and stop it. Check the app ID and confirm removal on this device. Removal preserves instance data and linked sources. Check installation state after a timeout.
 

@@ -2,12 +2,19 @@ import { createHarnessPackage } from './harness-app-fixture.mjs'
 import { CLOUD_PUBLIC_MODEL_NAME } from './shared.mjs'
 import assert from 'node:assert/strict'
 import { mkdtemp, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { requestExecutor } from './executor-rpc.mjs'
 import { invokeLocalHost } from './runtime-request.mjs'
 
-export function createWorkbenchControlSettings({ uiTimeoutMs, findValue, request }) {
+export function createWorkbenchControlSettings({
+  uiTimeoutMs,
+  findValue,
+  request,
+  cloudProjectId,
+}) {
   const lifecycle = { scope: 'app_lifecycle', target: 'dsh-control-lifecycle' }
+  let extraRoot
+  const defaultSpace = () => ({ projectStore: 'backend', projectId: cloudProjectId() })
   let managedRoot
   let managedId
   let deviceId
@@ -43,6 +50,7 @@ export function createWorkbenchControlSettings({ uiTimeoutMs, findValue, request
     localControl = control
     initialTabs = await desktopSettings()
     originalExperimental = initialTabs.experimentalFeaturesEnabled
+    extraRoot = await mkdtemp(join(resultDir, 'control-extra-root-'))
     managedRoot = await mkdtemp(join(resultDir, 'control-local-project-'))
     archivePath = await createHarnessPackage(resultDir, lifecycle.target, '0.2.0-rc.2')
     if (!originalExperimental) await experimental(true)
@@ -352,6 +360,84 @@ export function createWorkbenchControlSettings({ uiTimeoutMs, findValue, request
         )
       },
     ],
+  ]
+  steps.push([
+    'get_workbench_settings',
+    () => projects,
+    value => {
+      deviceId = findValue(value, item => item.settings?.deviceId).settings.deviceId
+      assert.ok(deviceId)
+    },
+  ])
+  const createStage = steps.length
+  steps.push(
+    [
+      'update_workbench_settings',
+      () => ({ ...projects, patch: { name: 'Control managed project', roots: [managedRoot] } }),
+      value => {
+        managedId = findValue(value, item => item.settings?.project_id).settings.project_id
+        assert.ok(managedId)
+      },
+    ],
+    [
+      'update_workbench_settings',
+      () => ({ ...projects, target: managedId, patch: { name: renamed } }),
+      value => assert.ok(findValue(value, item => item.settings?.name === renamed)),
+    ]
+  )
+  const editStage = steps.length
+  steps.push(
+    [
+      'update_workbench_settings',
+      () => ({ ...projects, target: managedId, patch: { roots: [managedRoot, extraRoot] } }),
+      value =>
+        assert.equal(
+          findValue(value, item => item.settings?.project_id === managedId)?.settings.roots.length,
+          2
+        ),
+    ],
+    ...[true, false].flatMap(bind => [
+      [
+        'update_workbench_settings',
+        () => ({
+          ...projects,
+          target: managedId,
+          patch: { defaultProjectSpace: bind ? defaultSpace() : null },
+        }),
+        value =>
+          assert.deepEqual(
+            findValue(value, item => item.settings?.project_id === managedId)?.settings
+              .defaultProjectSpace,
+            bind ? defaultSpace() : null
+          ),
+      ],
+      [
+        'get_workbench_settings',
+        () => ({ ...projects, target: managedId }),
+        value => {
+          const saved = findValue(value, item => item.settings?.project_id === managedId).settings
+          assert.equal(saved.name, renamed)
+          assert.deepEqual(saved.defaultProjectSpace, bind ? defaultSpace() : null)
+          assert.equal(saved.roots.length, 2)
+          assert.ok(saved.roots[1].endsWith(basename(extraRoot)))
+        },
+      ],
+    ]),
+    [
+      'update_workbench_settings',
+      () => ({ ...projects, target: managedId, patch: { remove: true } }),
+      value => assert.ok(findValue(value, item => item.settings?.removed === true)),
+    ],
+    [
+      'search_projects',
+      () => ({ device_id: deviceId, query: renamed, match_by: 'name' }),
+      async value => {
+        assert.deepEqual(findValue(value, item => Array.isArray(item.items))?.items, [])
+        assert.ok((await stat(managedRoot)).isDirectory())
+      },
+    ]
+  )
+  steps.push(
     [
       'get_workbench_settings',
       () => ({ scope: lifecycle.scope }),
@@ -392,8 +478,8 @@ export function createWorkbenchControlSettings({ uiTimeoutMs, findValue, request
         assert.ok(findValue(value, item => item.settings?.state === state))
         assert.equal((await installed()).state, state)
       },
-    ]),
-  ]
+    ])
+  )
   const removalStage = steps.length
   for (const approve of [false, true]) {
     steps.push([
@@ -411,54 +497,6 @@ export function createWorkbenchControlSettings({ uiTimeoutMs, findValue, request
       },
     ])
   }
-  steps.push([
-    'get_workbench_settings',
-    () => projects,
-    value => {
-      deviceId = findValue(value, item => item.settings?.deviceId).settings.deviceId
-      assert.ok(deviceId)
-    },
-  ])
-  const createStage = steps.length
-  steps.push(
-    [
-      'update_workbench_settings',
-      () => ({ ...projects, patch: { name: 'Control managed project', roots: [managedRoot] } }),
-      value => {
-        managedId = findValue(value, item => item.settings?.project_id).settings.project_id
-        assert.ok(managedId)
-      },
-    ],
-    [
-      'update_workbench_settings',
-      () => ({ ...projects, target: managedId, patch: { name: renamed } }),
-      value => assert.ok(findValue(value, item => item.settings?.name === renamed)),
-    ],
-    [
-      'get_workbench_settings',
-      () => ({ ...projects, target: managedId }),
-      value =>
-        assert.ok(
-          findValue(
-            value,
-            item => item.settings?.project_id === managedId && item.settings.name === renamed
-          )
-        ),
-    ],
-    [
-      'update_workbench_settings',
-      () => ({ ...projects, target: managedId, patch: { remove: true } }),
-      value => assert.ok(findValue(value, item => item.settings?.removed === true)),
-    ],
-    [
-      'search_projects',
-      () => ({ device_id: deviceId, query: renamed, match_by: 'name' }),
-      async value => {
-        assert.deepEqual(findValue(value, item => Array.isArray(item.items))?.items, [])
-        assert.ok((await stat(managedRoot)).isDirectory())
-      },
-    ]
-  )
   async function respondToRemoval(approve) {
     const button = approve
       ? 'smart-app-control-remove-confirm'
@@ -467,5 +505,5 @@ export function createWorkbenchControlSettings({ uiTimeoutMs, findValue, request
     await localControl.command('waitFor', selector, { enabled: true, timeoutMs: uiTimeoutMs })
     await localControl.command('click', selector)
   }
-  return { prepare, steps, removalStage, createStage, respondToRemoval }
+  return { prepare, steps, removalStage, createStage, editStage, respondToRemoval }
 }

@@ -3,7 +3,20 @@ import { findProjectMetadataDeviceWorkspace } from './workbenchRuntimeHelpers'
 import { InvalidServiceInput, type ServiceRequest } from '@/desktop/workbenchService'
 import { getLocalRuntimeStateDeviceId } from '@/lib/runtime-project-state'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
-import { findOwnedRuntimeProject } from '@/lib/project-editing-save'
+import {
+  projectEditingCapabilities,
+  projectEditingDeviceRevision,
+} from '@/lib/project-editing-capabilities'
+import {
+  isDefaultWorkItemProject,
+  projectSpaceRef,
+  projectStoreLocation,
+} from '@/features/todo/projectSpaceSelection'
+import {
+  findOwnedRuntimeProject,
+  projectSettingEqual,
+  projectRoots,
+} from '@/lib/project-editing-save'
 import { findWorkbenchDevice } from '@/lib/workbench-device'
 import type { ProjectControlInput } from './ProjectControl'
 import { findRuntimeWorkProject } from '@/lib/workspace-target'
@@ -17,6 +30,17 @@ const create = {
     items: { type: 'string' },
     description: 'Existing absolute directories on this device. Requires local confirmation.',
   },
+}
+const spaceRule = {
+  description:
+    'Use a visible project space or null to clear the default. Submit one change at a time.',
+  type: ['object', 'null'],
+  properties: {
+    projectStore: { enum: ['local', 'backend'] },
+    projectId: { type: 'string', minLength: 1 },
+  },
+  required: ['projectStore', 'projectId'],
+  additionalProperties: false,
 }
 const edit = {
   name: nameRule,
@@ -32,6 +56,13 @@ function nameOf(value: unknown) {
   if (typeof value !== 'string' || !value.trim()) invalid()
   return value.trim()
 }
+function directories(value: unknown) {
+  if (!Array.isArray(value) || !value.length) invalid()
+  const roots = [...new Set(value.map(nameOf))]
+  if (roots.some(root => !isAbsoluteWorkspacePath(root) || /[\p{Cc}\p{Bidi_Control}]/u.test(root)))
+    invalid()
+  return roots
+}
 type Read = () => ProjectControlInput
 function resolve(read: Read, target: string) {
   const { devices, runtimeWork } = read().state
@@ -45,28 +76,68 @@ function resolve(read: Read, target: string) {
     !findProjectMetadataDeviceWorkspace(runtimeWork, runtimeProjectUiId(work.project), null)
   )
     invalid()
-  return work.project
+  const capabilities = projectEditingCapabilities(device)
+  const schema = {
+    ...edit,
+    ...(capabilities.multiRoots && { roots: create.roots }),
+    ...(capabilities.defaultProjectSpace &&
+      read().experimental && { defaultProjectSpace: spaceRule }),
+  }
+  const project = work.project
+  const settings = {
+    project_id: target,
+    name: project.name,
+    roots: project.roots ? projectRoots(project) : work.deviceWorkspaces.map(w => w.workspacePath),
+    defaultProjectSpace: project.defaultProjectSpace ?? null,
+  }
+  return { project, device, schema, settings }
+}
+async function checkedSpace(value: unknown, read: Read) {
+  if (value === null) return null
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    Object.keys(value).length !== 2 ||
+    !('projectStore' in value) ||
+    !('projectId' in value)
+  )
+    invalid()
+  const { projectStore, projectId } = value
+  if (
+    (projectStore !== 'backend' && projectStore !== 'local') ||
+    typeof projectId !== 'string' ||
+    !projectId.trim()
+  )
+    invalid()
+  const { services } = read()
+  const api = services.projectSpaceApis
+    ? services.projectSpaceApis[projectStoreLocation(projectStore)]
+    : services.deliveryApi
+  if (!api) invalid()
+  const project = await api.getCloudProject(projectId)
+  if (
+    project.project_store !== projectStore ||
+    project.id !== projectId ||
+    isDefaultWorkItemProject(project)
+  )
+    invalid()
+  return projectSpaceRef(project)
 }
 export async function manageProject(
   { target, patch }: ServiceRequest,
   read: Read,
   verify: () => Promise<void>,
-  confirm: (name: string, roots: string[]) => Promise<boolean>
+  confirm: (input: { name: string; roots: string[]; editing?: boolean }) => Promise<boolean>
 ) {
   if (target === undefined) {
     const deviceId = getLocalRuntimeStateDeviceId(read().state.devices)
     if (!deviceId) invalid()
     if (!patch) return { schema: create, settings: { deviceId } }
     const name = nameOf(patch.name)
-    if (Object.keys(patch).length !== 2 || !Array.isArray(patch.roots) || !patch.roots.length)
-      invalid()
-    const roots = [...new Set(patch.roots.map(nameOf))]
-    if (
-      roots.some(root => !isAbsoluteWorkspacePath(root) || /[\p{Cc}\p{Bidi_Control}]/u.test(root))
-    )
-      invalid()
+    if (Object.keys(patch).length !== 2) invalid()
+    const roots = directories(patch.roots)
     await verify()
-    if (!(await confirm(name, roots))) return { schema: create, settings: { cancelled: true } }
+    if (!(await confirm({ name, roots }))) return { schema: create, settings: { cancelled: true } }
     await verify()
     if (getLocalRuntimeStateDeviceId(read().state.devices) !== deviceId) invalid()
     const saved = await read().createLocalRuntimeProject({ deviceId, name, roots })
@@ -76,20 +147,43 @@ export async function manageProject(
     }
   }
   if (patch) await verify()
-  const project = resolve(read, target)
-  const settings = {
-    project_id: target,
-    name: project.name,
-    roots: project.roots?.map(item => item.path),
+  const { project, device, schema, settings } = resolve(read, target)
+  if (!patch) return { schema, settings }
+  if (Object.keys(patch).length !== 1 || !Object.hasOwn(schema, Object.keys(patch)[0])) invalid()
+  if ('roots' in patch || 'defaultProjectSpace' in patch) {
+    const change =
+      'roots' in patch
+        ? { roots: directories(patch.roots) }
+        : { defaultProjectSpace: await checkedSpace(patch.defaultProjectSpace, read) }
+    if (
+      'roots' in change &&
+      change.roots &&
+      !(await confirm({ name: project.name, roots: change.roots, editing: true }))
+    )
+      return { schema, settings: { cancelled: true } }
+    await verify()
+    const latest = resolve(read, target)
+    if (
+      projectEditingDeviceRevision(latest.device) !== projectEditingDeviceRevision(device) ||
+      !projectSettingEqual(latest.settings, settings) ||
+      !Object.hasOwn(latest.schema, Object.keys(patch)[0])
+    )
+      invalid()
+    await read().updateLocalRuntimeProject({
+      deviceId: device.device_id,
+      projectKey: target,
+      name: settings.name,
+      roots: settings.roots,
+      ...change,
+    })
+    return { schema, settings: { ...settings, ...change } }
   }
-  if (!patch) return { schema: edit, settings }
-  if (Object.keys(patch).length !== 1) invalid()
   const id = runtimeProjectUiId(project)
   if (patch.remove === true) {
     await read().removeProject(id)
-    return { schema: edit, settings: { project_id: target, removed: true } }
+    return { schema, settings: { project_id: target, removed: true } }
   }
   const name = nameOf(patch.name)
   await read().updateProjectName(id, name)
-  return { schema: edit, settings: { ...settings, name } }
+  return { schema, settings: { ...settings, name } }
 }

@@ -1,4 +1,5 @@
 import { useCallback, useState, useSyncExternalStore } from 'react'
+import { useExperimentalFeaturesEnabled } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { createWorkbenchControlOwner } from '@/desktop/workbenchControlOwner'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -7,18 +8,25 @@ import type { WorkbenchPaneContextValue } from './workbenchContextTypes'
 
 export type ProjectControlInput = Pick<
   WorkbenchPaneContextValue,
-  'services' | 'createLocalRuntimeProject' | 'updateProjectName' | 'removeProject'
-> & { state: Pick<WorkbenchPaneContextValue['state'], 'devices' | 'user' | 'runtimeWork'> }
+  | 'services'
+  | 'createLocalRuntimeProject'
+  | 'updateProjectName'
+  | 'updateLocalRuntimeProject'
+  | 'removeProject'
+> & {
+  experimental: boolean
+  state: Pick<WorkbenchPaneContextValue['state'], 'devices' | 'user' | 'runtimeWork'>
+}
 function createProjectControl() {
   return createWorkbenchControlOwner<
     ProjectControlInput,
-    { name: string; roots: string[] },
+    { name: string; roots: string[]; editing?: boolean },
     'project_management'
   >(
     ['project_management'],
     async (_, args, current, verify, confirm) => {
       const { manageProject } = await import('./manageProject')
-      return manageProject(args, current, verify, (name, roots) => confirm({ name, roots }))
+      return manageProject(args, current, verify, confirm)
     },
     (a, b) => a.services === b.services && a.state.user?.id === b.state.user?.id
   )
@@ -27,18 +35,22 @@ export function ProjectControl() {
   const {
     services,
     createLocalRuntimeProject,
+    updateLocalRuntimeProject,
     updateProjectName,
     removeProject,
     state: { user, devices, runtimeWork },
   } = useWorkbenchPaneContext()
+  const experimental = useExperimentalFeaturesEnabled()
   const { t } = useTranslation('common')
   const [store] = useState(createProjectControl)
   const subscribe = useCallback(
     (listener: () => void) =>
       store.subscribe(
         {
+          experimental,
           services,
           createLocalRuntimeProject,
+          updateLocalRuntimeProject,
           updateProjectName,
           removeProject,
           state: { user, devices, runtimeWork },
@@ -47,8 +59,10 @@ export function ProjectControl() {
       ),
     [
       store,
+      experimental,
       services,
       createLocalRuntimeProject,
+      updateLocalRuntimeProject,
       updateProjectName,
       removeProject,
       user,
@@ -58,7 +72,9 @@ export function ProjectControl() {
   )
   const pending = useSyncExternalStore(subscribe, store.snapshot)
   if (!pending) return null
-  const label = t('workbench.create_project', '创建项目')
+  const label = pending.editing
+    ? t('workbench.edit_project', '编辑项目')
+    : t('workbench.create_project', '创建项目')
   return (
     <ConfirmDialog
       open
@@ -75,7 +91,9 @@ export function ProjectControl() {
       }
       cancelLabel={t('common.cancel', '取消')}
       confirmLabel={label}
-      confirmTestId="workbench-project-create-confirm"
+      confirmTestId={
+        pending.editing ? 'workbench-project-edit-confirm' : 'workbench-project-create-confirm'
+      }
       focusCancel
       onClose={() => pending.settle(false)}
       onConfirm={() => pending.settle(true)}

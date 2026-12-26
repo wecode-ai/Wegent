@@ -60,15 +60,34 @@ export function projectRoots(project: RuntimeProjectRef): string[] {
   return project.roots?.map(root => root.path) ?? []
 }
 
+// Share candidate lookup across confirmation and save for the same immutable snapshot.
+// Device aliases are resolved again on every access, including after reconnects.
+const candidatesBySnapshot = new WeakMap<RuntimeProjectWork[], Map<string, RuntimeProjectWork[]>>()
+function projectCandidates(projects: RuntimeProjectWork[], key: string) {
+  let index = candidatesBySnapshot.get(projects)
+  if (!index) {
+    index = new Map()
+    for (const project of projects) {
+      const { projectKey } = getRuntimeProjectOwner(project)
+      const candidates = index.get(projectKey)
+      if (candidates) candidates.push(project)
+      else index.set(projectKey, [project])
+    }
+    candidatesBySnapshot.set(projects, index)
+  }
+  return index.get(key)
+}
+
 export function findOwnedRuntimeProject(
   work: RuntimeWorkListResponse | null | undefined,
   device: DeviceInfo,
   projectKey: string,
   devices: DeviceInfo[]
 ) {
+  if (!work) return undefined
   const owners = createWorkbenchDeviceResolver(devices)
   const target = runtimeProjectTargetKey(device.device_id, projectKey, owners)
-  const matches = work?.projects.filter(projectWork => {
+  const matches = projectCandidates(work.projects, projectKey)?.filter(projectWork => {
     const owner = getRuntimeProjectOwner(projectWork)
     return (
       owner.projectKey === projectKey &&
