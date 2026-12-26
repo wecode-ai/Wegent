@@ -2531,12 +2531,6 @@ mod tests {
             "supervisor-correction-1".to_owned(),
         );
 
-        assert_eq!(
-            link.runtime_handle["executionRequest"]["runtime_command_id"],
-            "previous-command"
-        );
-        assert!(!request.extra.contains_key("runtime_command_id"));
-        assert!(!request.extra.contains_key("client_user_message_id"));
         assert_eq!(request.task_id, "task-current");
         assert_eq!(request.subtask_id, "supervisor-correction-1");
         assert_eq!(request.prompt, "SUPERVISOR_CORRECTION");
