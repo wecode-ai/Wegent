@@ -32,7 +32,12 @@ export function requestWorkbenchService(
       if (result) resolve(result)
       else reject(error ?? new Error('Workbench service unavailable'))
     }
-    const timeout = args.scope === 'app_market' || args.scope === 'app_lifecycle' ? 59000 : 7500
+    const timeout =
+      args.scope === 'project_management' ||
+      args.scope === 'app_market' ||
+      args.scope === 'app_lifecycle'
+        ? 59000
+        : 7500
     const timer = setTimeout(() => finish(), timeout)
     const claimTimer =
       timeout > 7500

@@ -1038,6 +1038,17 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
       await waitForScenarioProgress(
         progress,
         () => ({ step: stage, error: failure }),
+        settings.createStage,
+        modelResponseTimeoutMs
+      )
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="workbench-project-create-confirm"]',
+        { timeoutMs: uiTimeoutMs }
+      )
+      await waitForScenarioProgress(
+        progress,
+        () => ({ step: stage, error: failure }),
         steps.length,
         modelResponseTimeoutMs
       )

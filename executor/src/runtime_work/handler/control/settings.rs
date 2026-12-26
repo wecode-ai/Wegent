@@ -82,6 +82,12 @@ impl RuntimeWorkRpcHandler {
                 _ => self.sidebar_settings(context, scope, key, patch).await,
             };
         }
+        if scope == "project_management" {
+            if args.get("offset").is_some() {
+                return Err(invalid());
+            }
+            return self.request_desktop_settings(args).await;
+        }
         if scope == "app_package" {
             if args.get("target").is_none() || args.get("offset").is_some() {
                 return Err(invalid());
@@ -90,7 +96,13 @@ impl RuntimeWorkRpcHandler {
         }
         let targeted = matches!(
             scope,
-            "smart_app" | "plugin" | "hook" | "quick_phrase" | "app_lifecycle" | "app_market"
+            "smart_app"
+                | "plugin"
+                | "hook"
+                | "quick_phrase"
+                | "app_lifecycle"
+                | "app_market"
+                | "workspace_tabs"
         );
         if args.get("offset").is_some()
             && (!targeted || args.get("target").is_some() || patch.is_some())

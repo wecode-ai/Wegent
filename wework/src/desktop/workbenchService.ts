@@ -3,6 +3,7 @@ import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environm
 
 type Data = Record<string, unknown>
 export interface ServiceRequest {
+  tabPreferences?: Data
   target?: string
   offset?: number
   patch?: Data

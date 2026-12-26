@@ -1,3 +1,4 @@
+import { subscribeWorkbenchService } from './workbenchService'
 import { subscribeDesktopHostEvents, type DesktopHostEvent } from '@/api/dsh/desktopHost'
 import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { getDesktopWindowLabel } from '@/lib/runtime-environment'
@@ -36,11 +37,19 @@ export interface WorkspaceMenuInput {
 export function createWorkspaceMenuService() {
   let input: WorkspaceMenuInput | null = null
   let unsubscribe: (() => void) | undefined
+  let stopTabs: (() => void) | undefined
   let capabilitiesKey = ''
   return {
     observe(next: WorkspaceMenuInput) {
       input = next
-      if (!unsubscribe)
+      if (!unsubscribe) {
+        stopTabs = subscribeWorkbenchService('workspace_tabs', async args => {
+          const { workspaceTabSettings } = await import('./workspaceTabSettings')
+          return workspaceTabSettings(args, () => {
+            if (!input) throw new Error('Workspace closed')
+            return input.tabs
+          })
+        })
         unsubscribe = subscribeDesktopHostEvents(
           event => {
             if (!isPendingWorkspaceMenuEvent(event)) return
@@ -90,6 +99,7 @@ export function createWorkspaceMenuService() {
               isPendingWorkspaceMenuEvent(event) && !isCloseAction(event.payload.action),
           }
         )
+      }
       const { tabs, pathname } = next
       const capabilities: ApplicationMenuCapabilityState = {
         [APPLICATION_MENU_CAPABILITIES.taskSurface]:
@@ -106,6 +116,8 @@ export function createWorkspaceMenuService() {
     },
     disconnect() {
       input = null
+      stopTabs?.()
+      stopTabs = undefined
       unsubscribe?.()
       unsubscribe = undefined
       capabilitiesKey = ''

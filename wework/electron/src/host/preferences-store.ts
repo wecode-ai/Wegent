@@ -60,6 +60,28 @@ export class PreferencesStore {
     })
   }
 
+  editWorkspaceTabs(
+    previous: Record<string, unknown>,
+    edit: Record<string, unknown>,
+    verify: () => Promise<void>
+  ) {
+    return this.save({}, undefined, async current => {
+      if (
+        !isDeepStrictEqual(current.fixedWorkspaceTabs, previous.fixedWorkspaceTabs) ||
+        current.startupWorkspaceTabId !== previous.startupWorkspaceTabId ||
+        current.defaultWorkspaceTab !== previous.defaultWorkspaceTab ||
+        !Array.isArray(edit.fixedWorkspaceTabs) ||
+        typeof edit.startupWorkspaceTabId !== 'string'
+      )
+        throw new Error('Invalid or stale workspace tabs')
+      await verify()
+      return {
+        fixedWorkspaceTabs: edit.fixedWorkspaceTabs,
+        startupWorkspaceTabId: edit.startupWorkspaceTabId,
+      }
+    })
+  }
+
   editQuickPhrase(id: string, edit: Record<string, unknown>, verify: () => Promise<void>) {
     return this.save({}, undefined, async current => {
       const items = current.quickPhrases === undefined ? edit.defaults : current.quickPhrases

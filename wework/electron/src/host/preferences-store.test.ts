@@ -18,6 +18,26 @@ afterEach(async () => {
 })
 
 describe('PreferencesStore', () => {
+  test('refuses a stale pin edit and preserves concurrent unrelated preferences', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-tabs-'))
+    roots.push(root)
+    const store = new PreferencesStore(root)
+    const previous = await store.read()
+    const edit = {
+      fixedWorkspaceTabs: [{ id: 'fixed-task', kind: 'task' }],
+      startupWorkspaceTabId: 'fixed-task',
+    }
+    await store.update({ theme: 'dark' })
+    await store.editWorkspaceTabs(previous, edit, async () => {})
+    await expect(
+      store.editWorkspaceTabs(
+        previous,
+        { fixedWorkspaceTabs: [], startupWorkspaceTabId: '' },
+        async () => {}
+      )
+    ).rejects.toThrow('stale')
+    expect(await store.read()).toMatchObject({ ...edit, theme: 'dark' })
+  })
   test('commits after brief Windows contention and preserves the last snapshot on persistent denial', async () => {
     const root = await mkdtemp(join(tmpdir(), 'wework-preferences-'))
     roots.push(root)

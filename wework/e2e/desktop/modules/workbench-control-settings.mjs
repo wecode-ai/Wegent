@@ -1,13 +1,20 @@
 import { createHarnessPackage } from './harness-app-fixture.mjs'
 import { CLOUD_PUBLIC_MODEL_NAME } from './shared.mjs'
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
+import { mkdtemp, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { requestExecutor } from './executor-rpc.mjs'
 import { invokeLocalHost } from './runtime-request.mjs'
 
 export function createWorkbenchControlSettings({ uiTimeoutMs, findValue, request }) {
   const lifecycle = { scope: 'app_lifecycle', target: 'dsh-control-lifecycle' }
+  let managedRoot
+  let managedId
+  let deviceId
+  let initialTabs
+  const tabs = { scope: 'workspace_tabs' }
+  const projects = { scope: 'project_management' }
+  const renamed = 'Control managed project renamed'
   let archivePath
   let originalExperimental
   let modelKey
@@ -34,7 +41,9 @@ export function createWorkbenchControlSettings({ uiTimeoutMs, findValue, request
   let project
   async function prepare(control, resultDir) {
     localControl = control
-    originalExperimental = (await desktopSettings()).experimentalFeaturesEnabled
+    initialTabs = await desktopSettings()
+    originalExperimental = initialTabs.experimentalFeaturesEnabled
+    managedRoot = await mkdtemp(join(resultDir, 'control-local-project-'))
     archivePath = await createHarnessPackage(resultDir, lifecycle.target, '0.2.0-rc.2')
     if (!originalExperimental) await experimental(true)
     const root = await mkdtemp(join(resultDir, 'control-settings-'))
@@ -70,6 +79,46 @@ export function createWorkbenchControlSettings({ uiTimeoutMs, findValue, request
   const preferences = () => request('/api/v1/wework-notifications/preferences')
   let originalNotifications
   const steps = [
+    [
+      'get_workbench_settings',
+      () => tabs,
+      value => {
+        const list = findValue(value, item => Array.isArray(item.settings?.items)).settings.items
+        assert.ok(list.some(tab => tab.id === 'fixed-board' && tab.pinned))
+        assert.ok(list.every(tab => !('contentRoute' in tab)))
+      },
+    ],
+    ...[false, true].map(restore => [
+      'update_workbench_settings',
+      () => ({
+        ...tabs,
+        target: 'fixed-board',
+        patch: restore
+          ? { position: initialTabs.fixedWorkspaceTabs.findIndex(tab => tab.id === 'fixed-board') }
+          : { position: 0, startup: true },
+      }),
+      async value => {
+        assert.ok(
+          findValue(value, item => item.settings?.id === 'fixed-board' && item.settings.pinned)
+        )
+        const saved = await desktopSettings()
+        if (restore) assert.deepEqual(saved.fixedWorkspaceTabs, initialTabs.fixedWorkspaceTabs)
+        else {
+          assert.equal(saved.fixedWorkspaceTabs[0].id, 'fixed-board')
+          assert.equal(saved.startupWorkspaceTabId, 'fixed-board')
+        }
+      },
+    ]),
+    [
+      'update_workbench_settings',
+      () => ({ ...tabs, target: initialTabs.startupWorkspaceTabId, patch: { startup: true } }),
+      async () => {
+        assert.equal(
+          (await desktopSettings()).startupWorkspaceTabId,
+          initialTabs.startupWorkspaceTabId
+        )
+      },
+    ],
     [
       'update_workbench_settings',
       () => ({
@@ -362,6 +411,54 @@ export function createWorkbenchControlSettings({ uiTimeoutMs, findValue, request
       },
     ])
   }
+  steps.push([
+    'get_workbench_settings',
+    () => projects,
+    value => {
+      deviceId = findValue(value, item => item.settings?.deviceId).settings.deviceId
+      assert.ok(deviceId)
+    },
+  ])
+  const createStage = steps.length
+  steps.push(
+    [
+      'update_workbench_settings',
+      () => ({ ...projects, patch: { name: 'Control managed project', roots: [managedRoot] } }),
+      value => {
+        managedId = findValue(value, item => item.settings?.project_id).settings.project_id
+        assert.ok(managedId)
+      },
+    ],
+    [
+      'update_workbench_settings',
+      () => ({ ...projects, target: managedId, patch: { name: renamed } }),
+      value => assert.ok(findValue(value, item => item.settings?.name === renamed)),
+    ],
+    [
+      'get_workbench_settings',
+      () => ({ ...projects, target: managedId }),
+      value =>
+        assert.ok(
+          findValue(
+            value,
+            item => item.settings?.project_id === managedId && item.settings.name === renamed
+          )
+        ),
+    ],
+    [
+      'update_workbench_settings',
+      () => ({ ...projects, target: managedId, patch: { remove: true } }),
+      value => assert.ok(findValue(value, item => item.settings?.removed === true)),
+    ],
+    [
+      'search_projects',
+      () => ({ device_id: deviceId, query: renamed, match_by: 'name' }),
+      async value => {
+        assert.deepEqual(findValue(value, item => Array.isArray(item.items))?.items, [])
+        assert.ok((await stat(managedRoot)).isDirectory())
+      },
+    ]
+  )
   async function respondToRemoval(approve) {
     const button = approve
       ? 'smart-app-control-remove-confirm'
@@ -370,5 +467,5 @@ export function createWorkbenchControlSettings({ uiTimeoutMs, findValue, request
     await localControl.command('waitFor', selector, { enabled: true, timeoutMs: uiTimeoutMs })
     await localControl.command('click', selector)
   }
-  return { prepare, steps, removalStage, respondToRemoval }
+  return { prepare, steps, removalStage, createStage, respondToRemoval }
 }
