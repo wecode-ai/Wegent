@@ -3056,8 +3056,18 @@ pub(crate) enum CodexTurnConnection<'a> {
     Private(&'a str),
 }
 
-impl CodexTurnConnection<'_> {
-    pub(crate) async fn run(
+impl<'a> CodexTurnConnection<'a> {
+    // Keep the turn state machine out of every enclosing future, including
+    // nested evaluations and their cancellation and timeout handlers.
+    pub(crate) fn run(
+        self,
+        request: ExecutionRequest,
+        options: CodexAppServerTurnOptions,
+    ) -> impl Future<Output = Result<CodexAppServerTurn, String>> + Send + 'a {
+        Box::pin(self.run_inner(request, options))
+    }
+
+    async fn run_inner(
         self,
         request: ExecutionRequest,
         options: CodexAppServerTurnOptions,
