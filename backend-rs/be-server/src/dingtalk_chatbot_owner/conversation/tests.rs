@@ -43,7 +43,7 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
 
     let task_id = 9_007_199_254_740_993;
     let now = NaiveDateTime::parse_from_str("2026-11-23T18:00:01.234567", "%Y-%m-%dT%H:%M:%S%.f")?;
-    conversation.remember(&redis, task_id, now).await?;
+    conversation.remember(&redis, task_id, now, None).await?;
     let session = conversation.load_session(&redis, &session_key).await?;
     assert_eq!(session["chat_task_id"], task_id);
     assert_eq!(session["created_at"], "2026-11-23T18:00:01.234567");
