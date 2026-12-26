@@ -186,6 +186,7 @@ fn expired_connection_stays_visible_with_cached_tools() {
         access_token_encrypted: String::new(),
         refresh_token_encrypted: None,
         oauth_registration_id: Some(42),
+        personal_revision: None,
         token_type: "bearer".to_string(),
         tool_summaries: vec![ToolSummary {
             runtime_metadata: None,
@@ -324,6 +325,7 @@ fn live_tools_win_over_the_connection_cache() {
         access_token_encrypted: String::new(),
         refresh_token_encrypted: None,
         oauth_registration_id: Some(42),
+        personal_revision: None,
         token_type: "bearer".to_string(),
         tool_summaries: vec![ToolSummary {
             runtime_metadata: None,
@@ -426,6 +428,45 @@ fn compact_lazy_catalog_retains_refreshable_grants_but_not_unusable_grants() {
     }
 }
 
+#[test]
+fn a_revoked_or_repurposed_grant_cannot_authorize_a_personal_credential() {
+    use crate::personal_credentials::revision;
+    use serde_json::json;
+    let app = row_to_app(&app_row(
+        1,
+        "ap-test",
+        json!({
+            "authType": "bearer", "oauthClientEpoch": "piece-v1:old:activation", "mcpUrl": TEST_MCP_URL,
+        }),
+    ));
+    let mut row = app_row(
+        2,
+        &app.slug,
+        json!({
+            "status": "connected", "accessTokenEncrypted": "old",
+            "oauthRegistrationId": 42, "oauthDisconnectId": "revoked",
+            "toolSummaries": [{"name": "stale"}],
+        }),
+    );
+    row.kinds_kind = "ConnectorConnection".into();
+    row.kinds_user_id = 8;
+    for active in [false, true] {
+        row.kinds_is_active = active;
+        let stored = ConnectorConnection::for_app(&row, &app, 8);
+        assert!(!connection::is_usable(Some(&stored)));
+        assert!(stored.access_token_encrypted.is_empty());
+        assert!(stored.tool_summaries.is_empty());
+        let marker = stored.personal_revision.unwrap();
+        assert_eq!(marker, revision(&app, 8, Some("revoked")));
+        assert_ne!(marker, revision(&app, 8, None));
+        assert_ne!(marker, revision(&app, 8, Some("old")));
+        assert_ne!(marker, revision(&app, 9, Some("revoked")));
+        let mut changed = app.clone();
+        changed.oauth_epoch = "reactivated".into();
+        assert_ne!(marker, revision(&changed, 8, Some("revoked")));
+    }
+}
+
 #[tokio::test]
 async fn connected_apps_batches_authorization_reads() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
@@ -452,6 +493,19 @@ async fn connected_apps_batches_authorization_reads() {
     // The source session renders the lookup values inline, so the statement
     // keeps the text protocol instead of binding arguments.
     assert_eq!(query.args, 0);
+
+    let personal = row_to_app(&app_row(
+        4,
+        "d",
+        serde_json::json!({"authType": "bearer", "oauthClientEpoch":"piece-v1:test:activation"}),
+    ));
+    grants(&mysql, apps.iter().chain([&personal]), user().users_id)
+        .await
+        .unwrap();
+    assert_eq!(mysql.queries().len(), 2);
+    let mixed = &mysql.queries()[1].sql;
+    assert!(mixed.contains("kinds.name IN ('b', 'c', 'd')"));
+    assert!(mixed.contains("kinds.is_active = 1 OR kinds.name IN ('d')"));
 }
 
 #[tokio::test]

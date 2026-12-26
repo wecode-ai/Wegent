@@ -1647,6 +1647,14 @@
     }
   },
   "connector_apps": {
+    "profiles": {
+      "title": "Private connectors",
+      "description": "Deployment settings define the apps, tools, eligible roles and OAuth clients. Once enabled, eligible users can connect an app in their personal settings.",
+      "personal_credentials": "Personal credentials",
+      "tools": "Available tools",
+      "conflict": "The configuration changed or the app ID is in use. Check the latest configuration.",
+      "load_failed": "Could not load private connectors."
+    },
     "title": "App Connections",
     "description": "Publish MCP or HTTP apps and control their authentication, visibility, and tool access.",
     "create": "Add App",

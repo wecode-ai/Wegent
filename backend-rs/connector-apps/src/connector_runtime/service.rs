@@ -57,6 +57,27 @@ where
                             {
                                 continue;
                             }
+                            let annotations = tool
+                                .annotations
+                                .as_ref()
+                                .filter(|_| crate::profiles::managed(app))
+                                .and_then(|value| value.project::<ToolAnnotations>());
+                            let risk_hints = RiskHints {
+                                destructive: Some(
+                                    matches!(
+                                        tool.method.to_ascii_uppercase().as_str(),
+                                        "DELETE" | "PUT" | "PATCH"
+                                    ) || annotations
+                                        .as_ref()
+                                        .is_some_and(ToolAnnotations::destructive),
+                                ),
+                                open_world: Some(
+                                    annotations
+                                        .as_ref()
+                                        .and_then(|v| v.open_world_hint)
+                                        .unwrap_or(true),
+                                ),
+                            };
                             tools.push(ConnectorTool {
                                 name: wegent_protocol::connector::qualify_tool(
                                     &app.slug, &tool.name,
@@ -69,19 +90,13 @@ where
                                     .filter(|schema| schema.is_nonempty_object())
                                     .cloned()
                                     .unwrap_or_else(default_input_schema),
-                                annotations: None,
+                                annotations,
                                 connector_id: app.slug.clone(),
                                 connector_slug: app.slug.clone(),
                                 connector_name: app.name.clone(),
                                 raw_tool_name: tool.name,
                                 model_visible: true,
-                                risk_hints: RiskHints {
-                                    destructive: Some(matches!(
-                                        tool.method.to_ascii_uppercase().as_str(),
-                                        "DELETE" | "PUT" | "PATCH"
-                                    )),
-                                    open_world: Some(true),
-                                },
+                                risk_hints,
                                 source_transport: "http".to_string(),
                                 app_id: app.id,
                                 app_slug: app.slug.clone(),
@@ -291,8 +306,20 @@ where
     else {
         return Err(FastApiError::not_found(TOOL_NOT_FOUND));
     };
-    match http_tools::call(app, definition, &Value::Object(arguments.clone()), headers).await {
+    match http_tools::call(
+        app,
+        user.users_id,
+        definition,
+        &Value::Object(arguments.clone()),
+        headers,
+    )
+    .await
+    {
         Ok(call) => Ok(tool_call_response(call)),
+        Err(HttpToolError::Busy) => Err(FastApiError::detail(
+            StatusCode::TOO_MANY_REQUESTS,
+            HttpToolError::Busy.to_string(),
+        )),
         Err(HttpToolError::InvalidArguments(message)) => Err(FastApiError::detail(
             StatusCode::UNPROCESSABLE_ENTITY,
             message,

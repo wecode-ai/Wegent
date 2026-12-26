@@ -689,6 +689,16 @@
     "drag_to_reorder": "拖拽排序",
     "reorder_failed": "Git 令牌排序失败",
     "connector_apps": {
+      "credentials": {
+        "add": "添加凭据",
+        "replace": "更换凭据",
+        "title": "{{name}} 的个人凭据",
+        "description": "凭据会加密保存在当前部署中，仅供你的账户使用。保存时不验证凭据，应用会在调用工具时验证。每次更换都需要重新填写所有字段。",
+        "saved": "凭据已保存",
+        "save_failed": "凭据保存失败，请重新填写后再试。",
+        "changed": "应用配置或个人连接已变更，请确认最新设置后再保存。",
+        "confirm_disconnect": "断开后会删除你为“{{name}}”保存的凭据。确定断开吗？"
+      },
       "title": "应用连接",
       "description": "管理员接入的外部应用，授权后即可在任务中使用。",
       "empty": "暂无可用的应用",

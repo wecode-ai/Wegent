@@ -40,7 +40,7 @@ pub(super) async fn application<M: Mysql>(mysql: &M, id: i64) -> Result<KindRow,
         .ok_or_else(app_not_found)
 }
 
-fn connection_predicate(slug: &str, user_id: i64) -> String {
+pub(crate) fn connection_predicate(slug: &str, user_id: i64) -> String {
     format!(
         "kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' AND kinds.name = {} AND kinds.user_id = {user_id}",
         quote_sql_literal(slug),
@@ -89,8 +89,12 @@ pub(super) async fn previous_grant<M: Mysql>(
     ))
 }
 
-fn disconnect_id(document: &Value) -> &str {
+pub(crate) fn disconnect_id(document: &Value) -> &str {
     document["spec"][DISCONNECT_ID].as_str().unwrap_or_default()
+}
+
+pub(crate) fn new_generation() -> Result<String, FastApiError> {
+    Ok(super::session::session_id()?.replace('-', ""))
 }
 
 pub(super) async fn disconnect<M: Mysql>(
@@ -128,7 +132,7 @@ pub(super) async fn disconnect<M: Mysql>(
             else {
                 return Ok(Completion::Commit(None));
             };
-            let disconnect_id = super::session::session_id()?.replace('-', "");
+            let disconnect_id = new_generation()?;
 
             let mut document = row.kinds_json.0.to_value();
             clear_grant(&mut document, disconnect_id);
@@ -240,16 +244,7 @@ async fn write_locked(
         }
     }
     let row = locked_kind(tx, &connection_predicate(&session.slug, session.user_id)).await?;
-    let mut document = row
-        .as_ref()
-        .map(|row| row.kinds_json.0.to_value())
-        .unwrap_or_else(|| {
-            json!({
-                "apiVersion": "agent.wecode.io/v1",
-                "kind": "ConnectorConnection",
-                "metadata": { "name": session.slug, "namespace": "system" },
-            })
-        });
+    let mut document = grant_document(row.as_ref(), &session.slug);
     let current_disconnect_id = disconnect_id(&document);
     if superseded(
         session.oauth_disconnect_id.as_deref(),
@@ -278,20 +273,40 @@ async fn write_locked(
         spec["oauthRegistrationId"] = json!(id);
     }
     document["spec"] = spec;
-    let id = if let Some(row) = row {
-        update_document(tx, &row, &document, true).await?;
-        row.kinds_id
-    } else {
-        let payload = crate::json_compat::python_json_value(&document);
-        let inserted = tx.execute(format!(
-                "INSERT INTO kinds (user_id, kind, name, namespace, json, is_active, created_at, updated_at) VALUES ({}, 'ConnectorConnection', {}, 'system', {}, 1, NOW(), NOW())",
-                session.user_id, quote_sql_literal(&session.slug), quote_sql_literal(&payload),
-            ), ()).await?;
-        i64::try_from(inserted.last_insert_id).map_err(|_| MysqlError::InvalidQuery {
-            reason: "connector grant id exceeds the kinds primary key range".into(),
-        })?
-    };
+    let id = store_grant(tx, row.as_ref(), &session.slug, session.user_id, &document).await?;
     Ok(WriteResult::Saved(id))
+}
+
+pub(crate) fn grant_document(row: Option<&KindRow>, slug: &str) -> Value {
+    row.map(|row| row.kinds_json.0.to_value())
+        .unwrap_or_else(|| {
+            json!({
+                "apiVersion": "agent.wecode.io/v1",
+                "kind": "ConnectorConnection",
+                "metadata": { "name": slug, "namespace": "system" },
+            })
+        })
+}
+
+pub(crate) async fn store_grant(
+    tx: &mut impl MysqlTransaction,
+    row: Option<&KindRow>,
+    slug: &str,
+    user_id: i64,
+    document: &Value,
+) -> MysqlResult<i64> {
+    if let Some(row) = row {
+        update_document(tx, row, document, true).await?;
+        return Ok(row.kinds_id);
+    }
+    let payload = crate::json_compat::python_json_value(document);
+    let inserted = tx.execute(format!(
+        "INSERT INTO kinds (user_id, kind, name, namespace, json, is_active, created_at, updated_at) VALUES ({user_id}, 'ConnectorConnection', {}, 'system', {}, 1, NOW(), NOW())",
+        quote_sql_literal(slug), quote_sql_literal(&payload),
+    ), ()).await?;
+    i64::try_from(inserted.last_insert_id).map_err(|_| MysqlError::InvalidQuery {
+        reason: "connector grant id exceeds the kinds primary key range".into(),
+    })
 }
 
 pub(super) async fn reload_saved_grant(mysql: &impl Mysql, id: i64) -> Result<(), FastApiError> {
@@ -411,7 +426,7 @@ fn connection_spec(
     }))
 }
 
-pub(super) async fn locked_kind(
+pub(crate) async fn locked_kind(
     tx: &mut impl MysqlTransaction,
     predicate: &str,
 ) -> MysqlResult<Option<KindRow>> {
@@ -422,7 +437,7 @@ pub(super) async fn locked_kind(
     .await
 }
 
-pub(super) async fn update_document(
+pub(crate) async fn update_document(
     tx: &mut impl MysqlTransaction,
     row: &KindRow,
     document: &Value,

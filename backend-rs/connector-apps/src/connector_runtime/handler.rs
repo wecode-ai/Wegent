@@ -87,7 +87,7 @@ async fn connector_tools(
         tracing::error!(%error, "connector app catalog read failed");
         FastApiError::internal()
     };
-    let catalog: Vec<apps::ConnectorApp> = if let Some(slug) = app_scope {
+    let (catalog, scoped) = if let Some(slug) = app_scope {
         let app = db::find_connector_app_by_slug(&state.mysql, slug)
             .await
             .map_err(catalog_error)?
@@ -98,23 +98,27 @@ async fn connector_tools(
             .ok_or_else(|| FastApiError::not_found("Connector app not found"))?;
         // An on-demand discovery is an operation, not a best-effort inventory
         // read. Keep a missing grant distinguishable from an empty directory.
-        apps::session_headers(&state.mysql, &app, user)
+        let grants = apps::scoped_grants(&state.mysql, &app, user.users_id)
             .await
             .map_err(|error| scoped_session_error(slug, error))?;
-        vec![app]
+        (vec![app], Some(grants))
     } else {
-        db::user_catalog(&state.mysql, user.users_id)
+        let apps = db::user_catalog(&state.mysql, user.users_id)
             .await
             .map_err(catalog_error)?
             .iter()
             .map(apps::row_to_app)
-            .collect()
+            .collect();
+        (apps, None)
     };
     let compact = loading == Some("compact");
     let visible = apps::list_visible_apps(&catalog, &**user);
-    let grants = apps::grants(&state.mysql, visible.iter().copied(), user.users_id)
-        .await
-        .map_err(catalog_error)?;
+    let grants = match scoped {
+        Some(grants) => grants,
+        None => apps::grants(&state.mysql, visible.iter().copied(), user.users_id)
+            .await
+            .map_err(catalog_error)?,
+    };
     let connected: Vec<_> = visible
         .into_iter()
         .filter(|app| apps::available(app, &grants))

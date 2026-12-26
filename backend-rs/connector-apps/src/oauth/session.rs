@@ -61,6 +61,9 @@ pub(super) struct Session {
     pub client_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oauth_registration_id: Option<i64>,
+    /// Only deployment-managed registrations need to resolve a local client.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configured_epoch: Option<String>,
     pub expires_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

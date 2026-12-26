@@ -7,6 +7,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Cable, Loader2, RefreshCw, Search } from 'lucide-react'
 import { adminApis, type UserConnectorApp } from '@/apis/admin'
+import { apiClient } from '@/apis/client'
+import { useUser } from '@/features/common/UserContext'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -30,8 +32,15 @@ import {
 } from '@/features/settings/connectorOAuth'
 import { sortConnectorAppsByConnection } from '@/features/settings/connectorAppOrder'
 import { matchesConnectorAppQuery } from '@/features/settings/connectorAppSearch'
+import { ConnectorCredentials } from './ConnectorCredentials'
 
 export default function ConnectorAppConnections() {
+  const { user } = useUser()
+  const scope = apiClient.getCacheScope()
+  return <ConnectionCatalog key={JSON.stringify([user?.id, scope])} scope={scope} />
+}
+
+function ConnectionCatalog({ scope }: { scope: unknown }) {
   const { t } = useTranslation('common')
   const { toast } = useToast()
   const [apps, setApps] = useState<UserConnectorApp[]>([])
@@ -120,18 +129,20 @@ export default function ConnectorAppConnections() {
 
   const disconnect = async () => {
     const app = disconnectTarget
-    if (!app) return
+    if (!app || scope !== apiClient.getCacheScope()) return
     setDisconnectingSlug(app.slug)
     try {
       await adminApis.disconnectConnectorApp(app.slug)
+      if (!activeRef.current || scope !== apiClient.getCacheScope()) return
       toast({ title: t('common:integrations.connector_apps.disconnected') })
       setDisconnectTarget(null)
       window.dispatchEvent(new CustomEvent(CONNECTOR_AUTHORIZATION_CHANGED_EVENT))
     } catch (error) {
+      if (!activeRef.current || scope !== apiClient.getCacheScope()) return
       toast({
         variant: 'destructive',
         title: t('common:integrations.connector_apps.disconnect_failed'),
-        description: (error as Error).message,
+        description: app.credential_fields?.length ? undefined : (error as Error).message,
       })
     } finally {
       setDisconnectingSlug(null)
@@ -225,12 +236,17 @@ export default function ConnectorAppConnections() {
             </p>
           ) : null}
           {visibleApps.map(app => {
-            const { status, last_error: lastError, external_account_name: account } = app.connection
+            const { status } = app.connection
             const connected = status === 'connected'
             const oauth = app.auth_type === 'oauth2'
+            const personal = app.auth_type === 'bearer' && Boolean(app.credential_fields?.length)
+            const lastError = !personal && app.connection.last_error
+            const account = !personal && app.connection.external_account_name
             const needsRenewal = oauth && status === 'expired' && app.can_refresh
             const showRefresh = needsRenewal || (oauth && connected && Boolean(lastError))
-            const showDisconnect = (connected && app.auth_type !== 'none') || needsRenewal
+            const showDisconnect = personal
+              ? status !== 'disconnected'
+              : (connected && app.auth_type !== 'none') || needsRenewal
             const refreshing = refreshingSlugs.has(app.slug)
             const disconnecting = disconnectingSlug === app.slug
             const statusVariant =
@@ -259,7 +275,9 @@ export default function ConnectorAppConnections() {
                       <Tag variant={statusVariant}>
                         {needsRenewal
                           ? t('common:integrations.connector_apps.refresh_needed')
-                          : statusLabel(status)}
+                          : personal && connected
+                            ? t('common:integrations.connector_apps.credentials.saved')
+                            : statusLabel(status)}
                       </Tag>
                     </div>
                     {app.description ? (
@@ -300,8 +318,24 @@ export default function ConnectorAppConnections() {
                     ) : null}
                     {t('common:integrations.connector_apps.authorize')}
                   </Button>
-                ) : showDisconnect ? (
+                ) : showDisconnect || personal ? (
                   <div className="flex shrink-0 flex-wrap justify-end gap-2">
+                    {personal && app.credential_fields && app.credential_revision && (
+                      <ConnectorCredentials
+                        key={JSON.stringify([app.id, app.credential_revision])}
+                        slug={app.slug}
+                        name={app.name}
+                        fields={app.credential_fields}
+                        revision={app.credential_revision}
+                        scope={scope}
+                        disabled={disconnecting || loading}
+                        label={t(
+                          status === 'disconnected'
+                            ? 'common:integrations.connector_apps.credentials.add'
+                            : 'common:integrations.connector_apps.credentials.replace'
+                        )}
+                      />
+                    )}
                     {showRefresh ? (
                       <Button
                         variant="outline"
@@ -318,19 +352,21 @@ export default function ConnectorAppConnections() {
                         {t('common:integrations.connector_apps.refresh')}
                       </Button>
                     ) : null}
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="text-text-secondary hover:bg-fill-tertiary hover:text-error max-md:h-11"
-                      onClick={() => setDisconnectTarget(app)}
-                      disabled={refreshing || disconnecting}
-                      data-testid={`disconnect-connector-app-${app.slug}`}
-                    >
-                      {disconnecting ? (
-                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                      ) : null}
-                      {t('common:integrations.connector_apps.disconnect')}
-                    </Button>
+                    {showDisconnect && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="text-text-secondary hover:bg-fill-tertiary hover:text-error max-md:h-11"
+                        onClick={() => setDisconnectTarget(app)}
+                        disabled={refreshing || disconnecting}
+                        data-testid={`disconnect-connector-app-${app.slug}`}
+                      >
+                        {disconnecting ? (
+                          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                        ) : null}
+                        {t('common:integrations.connector_apps.disconnect')}
+                      </Button>
+                    )}
                   </div>
                 ) : null}
               </div>
@@ -350,9 +386,14 @@ export default function ConnectorAppConnections() {
               {t('common:integrations.connector_apps.confirm_disconnect_title')}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('common:integrations.connector_apps.confirm_disconnect', {
-                name: disconnectTarget?.name ?? '',
-              })}
+              {t(
+                disconnectTarget?.credential_fields?.length
+                  ? 'common:integrations.connector_apps.credentials.confirm_disconnect'
+                  : 'common:integrations.connector_apps.confirm_disconnect',
+                {
+                  name: disconnectTarget?.name ?? '',
+                }
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

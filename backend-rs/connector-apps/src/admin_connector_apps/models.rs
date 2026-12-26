@@ -16,6 +16,8 @@ use brz_json::OpaqueJson;
 pub struct ConnectorAppAdminResponse {
     pub id: i64,
     pub slug: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed: Option<bool>,
     pub name: String,
     pub description: String,
     pub icon_url: Option<String>,
@@ -79,6 +81,7 @@ mod tests {
     fn response_field_order_matches_the_source_model() {
         let response = ConnectorAppAdminResponse {
             id: 7,
+            managed: None,
             slug: "example-app".to_string(),
             name: "Example App".to_string(),
             description: "d".to_string(),

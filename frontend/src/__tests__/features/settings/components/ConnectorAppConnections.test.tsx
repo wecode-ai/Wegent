@@ -6,6 +6,7 @@ import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { adminApis } from '@/apis/admin'
+import { apiClient } from '@/apis/client'
 import ConnectorAppConnections from '@/features/settings/components/ConnectorAppConnections'
 import { CONNECTOR_AUTHORIZATION_CHANGED_EVENT } from '@/features/settings/connectorOAuth'
 
@@ -23,6 +24,7 @@ jest.mock('@/hooks/useTranslation', () => ({
 jest.mock('@/apis/admin', () => ({
   adminApis: {
     getUserConnectorApps: jest.fn(),
+    saveConnectorCredentials: jest.fn(),
     createConnectorOAuthSession: jest.fn(),
     pollConnectorOAuthSession: jest.fn(),
     disconnectConnectorApp: jest.fn(),
@@ -42,10 +44,93 @@ const baseApp = {
   tool_loading_mode: 'static' as const,
 }
 
+const credentialApp = {
+  ...baseApp,
+  slug: 'private-app',
+  auth_type: 'bearer' as const,
+  credential_revision: 'v1',
+  credential_fields: [
+    { key: 'tenant', label: 'Tenant', secret: false },
+    { key: 'key', label: 'Key', secret: true },
+  ],
+  connection: { status: 'disconnected' as const },
+}
+
 describe('ConnectorAppConnections', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockedAdminApis.getUserConnectorApps.mockReset()
+  })
+
+  it('never echoes stored fields or a failed replacement and completely discards a canceled form', async () => {
+    const connected = { status: 'connected' as const, last_error: 'sensitive upstream detail' }
+    mockedAdminApis.getUserConnectorApps
+      .mockResolvedValueOnce([credentialApp])
+      .mockResolvedValueOnce([{ ...credentialApp, connection: connected }])
+    mockedAdminApis.saveConnectorCredentials
+      .mockResolvedValueOnce(connected)
+      .mockRejectedValueOnce(new Error('sensitive validation detail'))
+    render(<ConnectorAppConnections />)
+    const edit = await screen.findByTestId('edit-connector-credentials-private-app')
+    const fill = () => {
+      fireEvent.change(screen.getByLabelText('Tenant'), { target: { value: 'example' } })
+      fireEvent.change(screen.getByLabelText('Key'), { target: { value: 'test-value' } })
+    }
+    fireEvent.click(edit)
+    fill()
+    fireEvent.click(screen.getByTestId('save-connector-credentials'))
+    await waitFor(() =>
+      expect(edit).toHaveTextContent('common:integrations.connector_apps.credentials.replace')
+    )
+    expect(mockedAdminApis.saveConnectorCredentials).toHaveBeenCalledWith(
+      credentialApp.slug,
+      { tenant: 'example', key: 'test-value' },
+      'v1'
+    )
+    expect(screen.queryByText(/sensitive/)).not.toBeInTheDocument()
+    fireEvent.click(edit)
+    expect(screen.getByLabelText('Tenant')).toHaveValue('')
+    expect(screen.getByLabelText('Key')).toHaveAttribute('type', 'password')
+    fill()
+    fireEvent.click(screen.getByTestId('save-connector-credentials'))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'common:integrations.connector_apps.credentials.save_failed'
+    )
+    expect(screen.queryByText(/sensitive/)).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Key')).toHaveValue('')
+    fill()
+    fireEvent.click(screen.getByTestId('cancel-connector-credentials'))
+    fireEvent.click(edit)
+    expect(screen.getByLabelText('Key')).toHaveValue('')
+  })
+
+  it('drops stale credential forms after a profile revision or account change', async () => {
+    const scope = jest.spyOn(apiClient, 'getCacheScope').mockReturnValue('one')
+    try {
+      mockedAdminApis.getUserConnectorApps
+        .mockResolvedValueOnce([credentialApp])
+        .mockResolvedValueOnce([{ ...credentialApp, credential_revision: 'v2' }])
+        .mockResolvedValueOnce([])
+      const { rerender } = render(<ConnectorAppConnections />)
+      fireEvent.click(await screen.findByTestId('edit-connector-credentials-private-app'))
+      fireEvent.change(screen.getByLabelText('Key'), { target: { value: 'test-value' } })
+      act(() => window.dispatchEvent(new Event(CONNECTOR_AUTHORIZATION_CHANGED_EVENT)))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      fireEvent.click(screen.getByTestId('edit-connector-credentials-private-app'))
+      expect(screen.getByLabelText('Key')).toHaveValue('')
+      fireEvent.change(screen.getByLabelText('Tenant'), { target: { value: 'example' } })
+      fireEvent.change(screen.getByLabelText('Key'), { target: { value: 'test-value' } })
+      scope.mockReturnValue('two')
+      fireEvent.click(screen.getByTestId('save-connector-credentials'))
+      expect(mockedAdminApis.saveConnectorCredentials).not.toHaveBeenCalled()
+      rerender(<ConnectorAppConnections />)
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(
+        await screen.findByText('common:integrations.connector_apps.empty')
+      ).toBeInTheDocument()
+    } finally {
+      scope.mockRestore()
+    }
   })
 
   it('reports initial catalog failure locally instead of an empty result and retries', async () => {
