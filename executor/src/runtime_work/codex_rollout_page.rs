@@ -322,7 +322,7 @@ fn read_page(
         reader.read_line(&mut line).map_err(failed)?;
         let mut record: Value = serde_json::from_str(&line).map_err(failed)?;
         let mut item = record["payload"]["item"].take();
-        let size = super::transcript_transport::json_byte_len(&item).map_err(failed)?;
+        let size = crate::json_size::try_encoded_len(&item).map_err(failed)?;
         if !entries.is_empty() && bytes + size > PAGE_BYTES {
             break;
         }

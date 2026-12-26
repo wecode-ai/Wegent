@@ -28,7 +28,7 @@ import {
 } from './conversationScrollGeometry'
 import { createReaderViewportAnchor } from './readerViewportAnchor'
 import type { ConversationVirtualizer } from './useConversationVirtualizer'
-import { getMessageLayoutSignature } from './messagePretextLayout'
+import { messageScrollState, streamingLayoutChanged } from './messageHistory'
 import { runtimeTranscriptGapKey } from './RuntimeTranscriptGapMarker'
 import { recordConversationScrollDiagnostic } from './conversationDiagnostics'
 import { notifyConversationScrollIntentReset } from './conversationScrollWrite'
@@ -110,7 +110,7 @@ export function createConversationScrollState(
     mode: 'follow',
     virtualAnchorToEnd:
       !initialInput.autoScrollSuspended &&
-      !initialInput.messages.some(message => message.status === 'streaming'),
+      messageScrollState(initialInput.messages).streaming.length === 0,
     showScrollButton: false,
     turnNavigationLoading: false,
     turnNavigationTargetMessageId: null,
@@ -572,7 +572,7 @@ export function createConversationScrollState(
       initialScrollPosition,
       onLoadTranscriptGap,
     } = next)
-    streaming = messages.some(message => message.status === 'streaming')
+    streaming = messageScrollState(messages).streaming.length > 0
     publish({
       viewport: scrollRef.current,
       interaction: externalScrollInteractionRef?.current ?? null,
@@ -650,18 +650,7 @@ export function createConversationScrollState(
       cancelMotion()
       followBehavior = sent && streaming ? 'smooth' : 'auto'
     } else if (!streaming) followBehavior = 'auto'
-    else if (
-      messages !== previous.messages &&
-      messages.some(message => {
-        if (message.status !== 'streaming') return false
-        const before = previous.messages.find(candidate => candidate.id === message.id)
-        return (
-          !before ||
-          message.content.length !== before.content.length ||
-          getMessageLayoutSignature(message) !== getMessageLayoutSignature(before)
-        )
-      })
-    )
+    else if (messages !== previous.messages && streamingLayoutChanged(previous.messages, messages))
       followBehavior = 'smooth'
     previousCommit = {
       key: currentScrollKey,

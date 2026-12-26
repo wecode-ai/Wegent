@@ -10,6 +10,10 @@ interface Pages<T> {
 }
 
 const snapshots = new WeakMap<unknown[], Pages<unknown>>()
+// Retain the shared pages, not the prior view. A chain of views would keep
+// obsolete projections and every intermediate append alive.
+const appends = new WeakMap<unknown[], { base: Pages<unknown> | unknown[]; tail: unknown[] }>()
+const stableViews = new WeakMap<Pages<unknown>, unknown[]>()
 
 // Merge equal-size groups of pages like carries in a binary counter. At
 // most one tree per level is retained. No individual row changes owners.
@@ -202,7 +206,99 @@ export function appendHistory<T>(previous: T[], rows: T[]): T[] {
     }
     suffix.push(right, ...pages.suffix.slice(offset))
   }
-  return historyView({ front: pages?.front ?? previous, suffix }, previous.length + rows.length)
+  const view = historyView(
+    { front: pages?.front ?? previous, suffix },
+    previous.length + rows.length
+  )
+  appends.set(view, { base: pages ?? previous, tail: rows })
+  return view
+}
+
+/** Split a renderer snapshot at the immutable boundary shared by successive live updates. */
+export function historyParts<T>(rows: T[]): { history: T[]; tail: T[] } {
+  const parts = appends.get(rows) as { base: Pages<T> | T[]; tail: T[] } | undefined
+  if (!parts) return { history: rows, tail: [] }
+  const { base, tail } = parts
+  if (Array.isArray(base)) return { history: base, tail }
+  let history = stableViews.get(base) as T[] | undefined
+  if (!history) {
+    history = historyView(base, rows.length - tail.length)
+    stableViews.set(base, history)
+  }
+  return { history, tail }
+}
+
+/** Keep both hits and misses for an immutable prefix, including assistant-only pages. */
+export function createLastHistoryIndex<T>(matches: (row: T) => boolean) {
+  const indices = createHistoryFold<T, number>((rows, previous, history) => {
+    const latest = lastHistoryIndex(rows, matches)
+    return latest < 0 ? (previous ?? -1) : history.length - rows.length + latest
+  })
+  return (rows: T[]) => {
+    const { index, tail } = indices(rows)
+    const latest = lastHistoryIndex(tail, matches)
+    return latest < 0 ? index : rows.length - tail.length + latest
+  }
+}
+
+// Each projection owns one version per immutable prefix. Replacing a linked
+// reply or changing visibility invalidates only the affected portion.
+export function createHistoryProjection<T extends object>(
+  defaultFilter?: (row: T, original: T) => boolean
+) {
+  type Filter = (row: T, original: T) => boolean
+  type Projection = { edits: ReadonlyMap<number, T>; context?: object; rows?: T[] }
+  const projections = new WeakMap<object, Projection>()
+  function project(rows: T[], edits: Map<number, T>, visible?: Filter) {
+    if (!rows.length || (!visible && !edits.size)) return rows
+    const result: T[] = []
+    rows.forEach((original, index) => {
+      const row = edits.get(index) ?? original
+      if (!visible || visible(row, original)) result.push(row)
+    })
+    return !edits.size && result.length === rows.length ? rows : result
+  }
+  function prefixFor(history: T[], edits: Map<number, T>, visible?: Filter, context?: object) {
+    const key = snapshots.get(history) ?? history
+    const cached = projections.get(key)
+    if (cached && cached.context === context && cached.edits.size === edits.size) {
+      let unchanged = true
+      for (const [index, edit] of edits) {
+        if (cached.edits.get(index) !== edit) {
+          unchanged = false
+          break
+        }
+      }
+      if (unchanged) return cached.rows ?? history
+    }
+    const result = project(history, edits, visible)
+    projections.set(key, { edits, context, rows: result === history ? undefined : result })
+    return result
+  }
+  return function apply<U extends T>(
+    rows: U[],
+    edits: ReadonlyMap<number, U>,
+    visibility?: { filter: Filter; context: object }
+  ): U[] {
+    const visible = visibility?.filter ?? defaultFilter
+    if (!visible && !edits.size) return rows
+    const { history, tail } = historyParts(rows)
+    const stable = new Map<number, T>()
+    const live = new Map<number, T>()
+    for (const [index, edit] of edits) {
+      if (index < history.length) stable.set(index, edit)
+      else live.set(index - history.length, edit)
+    }
+    const prefix = prefixFor(history, stable, visible, visibility?.context)
+    const suffix = project(tail, live, visible)
+    const result = prefix === history && suffix === tail ? rows : appendHistory(prefix, suffix)
+    // The next append seals this exact projection. Keep its derived pages,
+    // never a link to the old input view or its live context.
+    if (tail.length && !visibility) {
+      projections.set(snapshots.get(rows)!, { edits, rows: result === rows ? undefined : result })
+    }
+    return result as U[]
+  }
 }
 
 // Keep the visible prefix of a snapshot, splitting only the boundary chunk.
@@ -248,7 +344,10 @@ export function replaceHistoryRow<T>(previous: T[], index: number, row: T) {
   if (index === previous.length - 1 && pages?.suffix[0]?.size === 1) {
     const suffix = pages.suffix.slice()
     suffix[0] = { rows: [row], start: 0, size: 1, level: 0 }
-    return historyView({ front: pages.front, suffix }, previous.length)
+    const view = historyView({ front: pages.front, suffix }, previous.length)
+    const prior = appends.get(previous)
+    if (prior) appends.set(view, { base: prior.base, tail: suffix[0].rows })
+    return view
   }
   const rows = previous.slice(index)
   rows[0] = row
@@ -330,5 +429,27 @@ export function createHistorySelection<T>(matches: (row: T) => boolean) {
       visitChunk(pages.suffix[i], offset)
       offset += pages.suffix[i].size
     }
+  }
+}
+
+/** Extend a derived index only when a live tail becomes shared history.
+ * Keep the sealed index, never a chain of previous snapshots or pending folds.
+ */
+export function createHistoryFold<T, I>(
+  extend: (rows: T[], previous: I | undefined, history: T[]) => I
+) {
+  const pages = new WeakMap<object, { index: I; pending?: T[] }>()
+  return (rows: T[]) => {
+    const { history, tail } = historyParts(rows)
+    const base = snapshots.get(history) ?? history
+    const cached = pages.get(base)
+    let index: I
+    if (!cached) index = extend(history, undefined, history)
+    else if (cached.pending) index = extend(cached.pending, cached.index, history)
+    else index = cached.index
+    if (!cached || cached.pending) pages.set(base, { index })
+    const snapshot = snapshots.get(rows)
+    if (tail.length && snapshot && !pages.has(snapshot)) pages.set(snapshot, { index, pending: tail })
+    return { index, history, tail }
   }
 }

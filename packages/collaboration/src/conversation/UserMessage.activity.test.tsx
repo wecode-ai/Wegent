@@ -8,7 +8,10 @@ import {
   runtimeMessageToWorkbenchMessage,
   runtimeTranscriptTurnsToConversationTurns,
 } from '@wegent/chat-core/runtime-transcript'
-import { projectRuntimeConversationTurns } from '@wegent/chat-core/runtime-conversation-turns'
+import {
+  appendHistory,
+  projectRuntimeConversationTurns,
+} from '@wegent/chat-core/runtime-conversation-turns'
 import { createCollaborationTranslator } from '../i18n'
 import { ConversationTranslationProvider } from './ConversationTranslation'
 import { UserMessage } from './UserMessage'
@@ -229,13 +232,15 @@ it('preserves the native history origin through transcript projection while hidi
     </MarkdownServicesProvider>
   )
   const earlier = { ...historyResult, id: 'earlier', content: 'Checking' }
-  render(list([historyUser, earlier, historyResult]))
+  const activityPage = [historyUser, earlier]
+  render(list(appendHistory(activityPage, [historyResult])))
   expect(container.querySelectorAll('[data-run]')).toHaveLength(1)
   expect(container.querySelector('[data-run="123"]')?.getAttribute('data-result')).toBe(
     historyResult.id
   )
   expect(container.textContent).not.toContain('internal-task-42')
-  render(list([historyUser, { ...message(), turnId: historyUser.turnId }, historyResult]))
+  const human = { ...message(), turnId: historyUser.turnId }
+  render(list(appendHistory(activityPage, [human, historyResult])))
   expect(container.querySelector('[data-run]')).toBeNull()
 })
 
