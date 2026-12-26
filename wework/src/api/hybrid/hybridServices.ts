@@ -83,6 +83,15 @@ const PEER_APP_WORKSPACE_READ_COMMAND_KEYS = new Set([
   'git_remote_url',
   'turn_file_changes_review',
 ])
+const PEER_DIRECTORY_LIST_PAGE_SIZE = 200
+const PEER_DIRECTORY_LIST_MAX_PAGES = 5
+
+interface PeerDirectoryListResponse {
+  directories?: string[]
+  hasMore?: boolean
+  nextCursor?: string | null
+  truncated?: boolean
+}
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import {
   notifyWorkbenchArchivesChanged,
@@ -1200,10 +1209,39 @@ export function createHybridWorkbenchServices(
     async listDirectories(deviceId, path) {
       const peerRouteId = resolvePeerAppRouteId(deviceId)
       if (peerRouteId) {
-        const response = await cloudRuntimeIpc
-          .request<{ directories?: string[] }>('runtime.directories.list', { path }, peerRouteId)
-          .catch(mapPeerOfflineError(deviceId))
-        return Array.isArray(response.directories) ? response.directories : []
+        const seen = new Set<string>()
+        const directories: string[] = []
+        let cursor: string | undefined
+        for (let page = 0; page < PEER_DIRECTORY_LIST_MAX_PAGES; page += 1) {
+          const response = await cloudRuntimeIpc
+            .request<PeerDirectoryListResponse>(
+              'runtime.directories.list',
+              {
+                path,
+                limit: PEER_DIRECTORY_LIST_PAGE_SIZE,
+                ...(cursor ? { cursor } : {}),
+              },
+              peerRouteId
+            )
+            .catch(mapPeerOfflineError(deviceId))
+          if (Array.isArray(response.directories)) {
+            for (const directory of response.directories) {
+              if (!seen.has(directory)) {
+                seen.add(directory)
+                directories.push(directory)
+              }
+            }
+          }
+          const nextCursor =
+            typeof response.nextCursor === 'string' && response.nextCursor.trim()
+              ? response.nextCursor.trim()
+              : undefined
+          if (!response.hasMore || !nextCursor || nextCursor === cursor) {
+            break
+          }
+          cursor = nextCursor
+        }
+        return directories
       }
       return deviceApi(deviceId).listDirectories(deviceId, path)
     },
