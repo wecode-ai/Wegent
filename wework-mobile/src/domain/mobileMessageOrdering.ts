@@ -207,6 +207,16 @@ function preserveLiveProgress(live: ChatMessage, next: ChatMessage) {
   }
 }
 
+// Either the native page or the local send may arrive first. The page owns
+// the user and its turn. Only the matching phone preview can come from the send.
+export function withUploadPreviews(local: Pick<ChatMessage, 'attachments'>, user: ChatMessage) {
+  if (!local.attachments?.length || user.role !== 'user') return user
+  const attachments = user.attachments
+    ? rebindUploadPreviews(local.attachments, user.attachments)
+    : local.attachments
+  return attachments === user.attachments ? user : { ...user, attachments }
+}
+
 export function mergeLatestMessages(
   state: ChatMessage[],
   snapshot: ChatMessage[],
@@ -215,15 +225,7 @@ export function mergeLatestMessages(
   const merged = indexMessages(state)
   const canonical = uniqueMessages(snapshot).map(next => {
     const live = merged.get(next.id)
-    if (
-      live?.role === 'user' &&
-      next.role === 'user' &&
-      live.attachments?.length &&
-      next.attachments?.length
-    ) {
-      const attachments = rebindUploadPreviews(live.attachments, next.attachments)
-      if (attachments !== next.attachments) return { ...next, attachments }
-    }
+    if (live?.role === 'user' && next.role === 'user') return withUploadPreviews(live, next)
     // Reconcile only a running view of the same turn. Terminal snapshots win.
     if (
       running &&

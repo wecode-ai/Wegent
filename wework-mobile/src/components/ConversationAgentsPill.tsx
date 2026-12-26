@@ -367,7 +367,7 @@ function AgentRow({ block, onPress }: { block: ChatSubagentBlock; onPress: () =>
   )
 }
 
-function SubagentConversation({
+const SubagentConversation = memo(function SubagentConversation({
   open,
   block,
   address,
@@ -479,7 +479,7 @@ function SubagentConversation({
       {block.summary?.trim() ? <AssistantMarkdown muted>{block.summary}</AssistantMarkdown> : null}
       {content.map(message => (
         <View key={message.id} style={styles.group}>
-          <ProcessingTimeline message={message} />
+          <ProcessingTimeline message={message} showThinkingBlocks />
           {message.fileChanges &&
           (message.status === 'completed' || message.status === 'failed') ? (
             <FileChangesSummary summary={message.fileChanges} />
@@ -530,7 +530,7 @@ function SubagentConversation({
       ) : null}
     </ScrollView>
   )
-}
+})
 
 const styles = StyleSheet.create({
   touchArea: { minHeight: 44, justifyContent: 'center' },

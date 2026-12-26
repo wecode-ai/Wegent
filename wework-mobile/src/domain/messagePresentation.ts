@@ -67,7 +67,7 @@ const HIDDEN_TOOLS = new Set(['write_stdin', 'functions.write_stdin'])
 export function buildMessageDisplayRows(
   blocks: ChatProcessingBlock[] | undefined,
   finalContent: string,
-  options: { groupCompletedTools?: boolean } = {}
+  options: { groupCompletedTools?: boolean; showThinkingBlocks?: boolean } = {}
 ): MessageDisplayRow[] {
   const source = blocks ?? []
   const groupCompletedTools = options.groupCompletedTools ?? true
@@ -101,7 +101,7 @@ export function buildMessageDisplayRows(
 
   for (const block of source) {
     if (block.type === 'subagent') continue
-    if (block.type === 'thinking') continue
+    if (block.type === 'thinking' && !options.showThinkingBlocks) continue
     if (block.type === 'tool' && isHiddenTool(block)) continue
     if (hasFileChanges && block.type === 'tool' && isCompletedPatchTool(block)) continue
 
@@ -143,14 +143,14 @@ export function buildMessageDisplayRows(
   return rows
 }
 
-export function projectAssistantTimeline(message: ChatMessage) {
+export function projectAssistantTimeline(message: ChatMessage, showThinkingBlocks = false) {
   const { content } = getAssistantContentPresentation(message)
   const source = isCancelledAssistantMessage(message)
     ? finalizeBlocks(message.blocks, 'done')
     : message.blocks
   const blocks = (source ?? []).filter(
     block =>
-      block.type !== 'thinking' &&
+      (block.type !== 'thinking' || (showThinkingBlocks && Boolean(block.content.trim()))) &&
       block.type !== 'subagent' &&
       (block.type !== 'text' ||
         (Boolean(block.content.trim()) && block.content.trim() !== content.trim()))
@@ -160,7 +160,8 @@ export function projectAssistantTimeline(message: ChatMessage) {
 
 export function buildMessageDisplaySegments(
   blocks: ChatProcessingBlock[] | undefined,
-  finalContent: string
+  finalContent: string,
+  showThinkingBlocks = false
 ): MessageDisplaySegment[] {
   const source = blocks ?? []
   const segments: Array<{ kind: MessageDisplaySegment['kind']; blocks: ChatProcessingBlock[] }> = []
@@ -175,6 +176,7 @@ export function buildMessageDisplaySegments(
   return segments.flatMap(segment => {
     const rows = buildMessageDisplayRows(segment.blocks, finalContent, {
       groupCompletedTools: segment.kind === 'tool',
+      showThinkingBlocks,
     })
     return rows.length
       ? // Match PC segment ownership: completion changes rows, not the source segment.

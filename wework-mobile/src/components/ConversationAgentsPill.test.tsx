@@ -10,6 +10,7 @@ import type { ChatMessage, RuntimeTaskAddress } from '@/types/runtime'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import { FilePreviewProvider } from './files/FilePreviewProvider'
 import { ConversationAgentsPill } from './ConversationAgentsPill'
+import { ProcessingTimeline } from './ProcessingTimeline'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
@@ -33,7 +34,8 @@ vi.mock('react-native-safe-area-context', () => ({
 }))
 vi.mock('./LiquidGlass', () => ({ LiquidGlassButton: 'GlassButton' }))
 vi.mock('./AssistantMarkdown', () => ({ AssistantMarkdown: 'Markdown' }))
-vi.mock('./ProcessingTimeline', () => ({ ProcessingTimeline: 'Timeline' }))
+vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }))
+vi.mock('react-native-keyboard-controller', () => ({ KeyboardAwareScrollView: 'ScrollView' }))
 
 vi.mock('./files/FileBrowserModal', () => ({ FileBrowserModal: 'FileBrowserModal' }))
 vi.mock('@/services/mobileFileStore', () => ({
@@ -174,7 +176,7 @@ describe('conversation subagent entry and isolated child view', () => {
       } else {
         expect(api.getSubagentTranscript).toHaveBeenCalledOnce()
         expect(api.getSubagentTranscript.mock.calls[0]![2]?.aborted).toBe(true)
-        expect(renderer.root.findByType('Timeline' as never).props.message.content).toBe(
+        expect(renderer.root.findByType(ProcessingTimeline).props.message.content).toBe(
           'Complete child history'
         )
       }
@@ -184,13 +186,47 @@ describe('conversation subagent entry and isolated child view', () => {
   })
 
   it('shows live child output while running and reads canonical history once it completes', async () => {
+    const child = agent('child')
+    const summary = {
+      id: 'summary',
+      type: 'thinking' as const,
+      content: 'Checking files',
+      status: 'streaming',
+      createdAt: 1,
+    }
+    currentMessages = messages({ ...child, children: [summary, ...child.children] })
+    api.getSubagentTranscript.mockResolvedValueOnce(
+      projectMobileRuntimeTranscript({
+        ...response,
+        messages: [],
+        runtimeTurns: [],
+        turns: [
+          {
+            id: 'child-turn',
+            status: 'completed',
+            items: [
+              {
+                id: summary.id,
+                type: 'block',
+                block: { ...summary, content: 'Checked files', status: 'done' },
+              },
+              { id: 'reply', type: 'assistant_text', content: 'Complete child history' },
+            ],
+          },
+        ],
+      })
+    )
+    const renderedText = () =>
+      renderer.root.findAllByType('Markdown' as never).map(node => node.props.children)
     await render()
     await press('conversation-agents')
     await press('subagent-open-child')
     expect(api.getSubagentTranscript).not.toHaveBeenCalled()
-    expect(renderer.root.findByType('Timeline' as never).props.message.blocks).toMatchObject([
+    expect(renderer.root.findByType(ProcessingTimeline).props.message.blocks).toMatchObject([
+      { type: 'thinking', content: 'Checking files' },
       { content: 'Live child output' },
     ])
+    expect(renderedText()).toEqual(['Inspect child', 'Checking files', 'Live child output'])
     currentMessages = messages(agent('child', 'done'))
     await act(() => renderer.update(tree()))
     expect(api.getSubagentTranscript).toHaveBeenCalledExactlyOnceWith(
@@ -198,10 +234,13 @@ describe('conversation subagent entry and isolated child view', () => {
       'child',
       expect.any(AbortSignal)
     )
-    expect(renderer.root.findByType('Timeline' as never).props.message.content).toBe(
-      'Complete child history'
-    )
+    const history = renderer.root.findByType(ProcessingTimeline).props.message
+    expect(history.content).toBe('Complete child history')
+    expect(renderedText()).toEqual(['Inspect child', 'Checked files', 'Complete child history'])
+    expect(renderer.root.findAllByProps({ accessibilityElementsHidden: true })).toHaveLength(0)
     expect(address?.threadId).toBe('parent-thread')
+    await act(() => renderer.update(<ProcessingTimeline message={history} />))
+    expect(renderedText()).toEqual(['Complete child history'])
   })
 
   it('presents child changes in the agent sheet with or without a final reply', async () => {
@@ -268,7 +307,7 @@ describe('conversation subagent entry and isolated child view', () => {
       const text = renderer.root.findAllByType('Markdown' as never).map(node => node.props.children)
       expect(text.filter(value => value === 'Live child output')).toHaveLength(withReply ? 0 : 1)
       if (withReply)
-        expect(renderer.root.findByType('Timeline' as never).props.message.content).toBe('Done')
+        expect(renderer.root.findByType(ProcessingTimeline).props.message.content).toBe('Done')
       await press('file-changes-toggle')
       await press('message-file-preview-a.ts')
       const preview = renderer.root
@@ -337,7 +376,7 @@ describe('conversation subagent entry and isolated child view', () => {
     currentMessages = messages(agent('child', 'done'))
     await act(() => renderer.update(tree()))
     expect(api.getSubagentTranscript).not.toHaveBeenCalled()
-    expect(renderer.root.findByType('Timeline' as never).props.message.blocks).toMatchObject([
+    expect(renderer.root.findByType(ProcessingTimeline).props.message.blocks).toMatchObject([
       { content: 'Live child output' },
     ])
     expect(JSON.stringify(renderer.toJSON())).toContain('项目会话仅显示主对话中已有的子智能体记录')
@@ -345,7 +384,7 @@ describe('conversation subagent entry and isolated child view', () => {
     await act(() => renderer.update(tree()))
     await press('conversation-agents')
     await press('subagent-open-child')
-    expect(renderer.root.findByType('Timeline' as never).props.message.content).toBe(
+    expect(renderer.root.findByType(ProcessingTimeline).props.message.content).toBe(
       'Complete child history'
     )
   })
@@ -359,7 +398,7 @@ describe('conversation subagent entry and isolated child view', () => {
     expect(renderer.root.findByType(ErrorNotice).props.error).toBe('Permission denied')
     await press('subagent-history-retry')
     expect(api.getSubagentTranscript).toHaveBeenCalledTimes(2)
-    expect(renderer.root.findByType('Timeline' as never).props.message.content).toBe(
+    expect(renderer.root.findByType(ProcessingTimeline).props.message.content).toBe(
       'Complete child history'
     )
   })
@@ -394,7 +433,7 @@ describe('conversation subagent entry and isolated child view', () => {
       'child',
       expect.any(AbortSignal)
     )
-    expect(renderer.root.findByType('Timeline' as never).props.message.content).toBe(
+    expect(renderer.root.findByType(ProcessingTimeline).props.message.content).toBe(
       'Complete child history'
     )
     await press('subagent-panel-back')

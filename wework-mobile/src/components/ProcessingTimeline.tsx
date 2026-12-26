@@ -50,23 +50,30 @@ interface UserInputPresentation extends RequestUserInputHandlers {
 
 export function ProcessingTimeline({
   message,
+  showThinkingBlocks = false,
   onOutputCopied,
   ...userInput
 }: {
   message: ChatMessage
+  showThinkingBlocks?: boolean
   onOutputCopied?: ComponentProps<typeof AssistantMarkdown>['onOutputCopied']
 } & UserInputPresentation) {
   const theme = useTheme()
   const tokens = mobileTokens(theme.dark)
   const cancelled = message.runtimeStatus === 'cancelled'
-  const { interleaved, segments } = useMemo(() => projectAssistantTimeline(message), [message])
+  const { interleaved, segments } = useMemo(
+    () => projectAssistantTimeline(message, showThinkingBlocks),
+    [message, showThinkingBlocks]
+  )
   const images = useMemo(() => generatedImagesFromBlocks(message.blocks), [message.blocks])
   const processing = useMemo(
     () =>
       segments.map(segment =>
-        segment.kind === 'processing' ? buildMessageDisplaySegments(segment.blocks, '') : []
+        segment.kind === 'processing'
+          ? buildMessageDisplaySegments(segment.blocks, '', showThinkingBlocks)
+          : []
       ),
-    [segments]
+    [segments, showThinkingBlocks]
   )
   const rows = useMemo(
     () => processing.flatMap(segments => segments.flatMap(segment => segment.rows)),
@@ -79,7 +86,10 @@ export function ProcessingTimeline({
       !message.runtimeGuidanceSplitBefore &&
       !message.runtimeGuidanceContinuation &&
       shouldCollapseCompletedProcessing(message.blocks, message.content, rows, message.status) &&
-      !rows.some(isRequestUserInputRow)
+      !rows.some(
+        row =>
+          isRequestUserInputRow(row) || (row.type === 'narrative' && row.block.type === 'thinking')
+      )
   )
   const hidden = collapsed && !expanded
   const streaming = !cancelled && message.status === 'streaming'
@@ -460,7 +470,10 @@ function ProcessingRow({ row }: { row: MessageDisplayRow }) {
     return <ErrorNotice error={block.content} testID={`processing-error-${block.id}`} />
   }
   return (
-    <AssistantMarkdown muted={block.type === 'guidance'} streaming={block.status === 'streaming'}>
+    <AssistantMarkdown
+      muted={block.type === 'guidance' || block.type === 'thinking'}
+      streaming={block.status === 'streaming'}
+    >
       {block.content}
     </AssistantMarkdown>
   )

@@ -1,4 +1,5 @@
 import { userMessageIndices } from './editableGuidance'
+import { retainParentNarrative } from './mobileSubagents'
 import { changedStreamIndex, retainMessageOrder } from './transcriptRows'
 import { applyGuidanceEvent, projectMobileGuidance } from './mobileGuidance'
 import {
@@ -36,19 +37,21 @@ import {
   bindStreamUser,
   discardStreamOutput,
   withDisplayItems,
+  withUploadPreviews,
   mergeLatestMessages,
   uniqueMessages,
   updateStreamAssistant as updateAssistant,
   type StreamIdentity,
 } from './mobileMessageOrdering'
-import { normalizeTurnFileChanges } from '../../../packages/chat-core/src/turn-file-changes'
-import { normalizeProcessingBlock } from '../../../packages/chat-core/src/runtime-transcript-blocks'
 import { mergeProcessingBlockUpdate } from '../../../packages/chat-core/src/workbench-message-reducer'
 import {
   finalizeBlocks,
   isActiveStatus,
   isTerminalBlockStatus,
+  normalizeBlock,
+  normalizeBlocks,
   normalizeBlockStatus,
+  normalizeFileChanges,
 } from './mobileProcessingBlocks'
 
 export interface RuntimeStreamEvent {
@@ -150,10 +153,19 @@ export function chatReducer(state: ChatMessage[], action: ChatAction): ChatMessa
     // rows or inserts an assistant, never reorders the bound snapshot.
     return retainMessageOrder(bound, resolveMobileUserInput(preserveMobileUserInput(state, next)))
   }
-  const next = resolveMobileUserInput(preserveMobileUserInput(state, reduceChat(state, action)))
+  const reduced = reduceChat(state, action)
+  if (reduced === state) return state
+  const next = resolveMobileUserInput(preserveMobileUserInput(state, reduced))
   return action.type === 'user-input-response' || action.type === 'user-input-cancelled'
     ? retainMessageOrder(state, next)
     : next
+}
+
+function userPosition(state: ChatMessage[], id: string) {
+  const users = userMessageIndices.get(state)
+  if (users) return users.position(id)
+  const index = state.findIndex(row => row.role === 'user' && row.id === id)
+  return index < 0 ? undefined : index
 }
 
 function reduceChat(
@@ -175,25 +187,41 @@ function reduceChat(
       return uniqueMessages(transcriptMessages(action.messages), state)
     case 'merge-latest':
       return mergeLatestMessages(state, transcriptMessages(action.messages), action)
-    case 'user-delivered':
-      return state.map(message =>
-        message.id === action.id ? { ...message, pendingDelivery: false } : message
-      )
+    case 'user-delivered': {
+      const index = userPosition(state, action.id)
+      if (index === undefined || !state[index]?.pendingDelivery) return state
+      const next = state.slice()
+      next[index] = { ...state[index], pendingDelivery: false }
+      return next
+    }
     case 'user-input-response':
       return applyMobileUserInputResponse(state, action.response)
     case 'user-input-cancelled':
       return settleMobileUserInput(state, action.key)
-    case 'optimistic-user':
-      return upsertMessage(state, {
-        id: action.id,
-        role: 'user',
-        content: visibleRuntimeUserMessage(action.content),
-        ...(action.questionReplies && { questionReplies: action.questionReplies }),
-        ...(action.attachments && { attachments: action.attachments }),
-        status: 'completed',
-        pendingDelivery: true,
-        createdAt: action.createdAt,
-      })
+    case 'optimistic-user': {
+      const index = userPosition(state, action.id)
+      if (index !== undefined) {
+        const current = state[index]!
+        const user = withUploadPreviews(action, current)
+        if (user === current) return state
+        const next = state.slice()
+        next[index] = user
+        return next
+      }
+      return [
+        ...state,
+        {
+          id: action.id,
+          role: 'user',
+          content: visibleRuntimeUserMessage(action.content),
+          ...(action.questionReplies && { questionReplies: action.questionReplies }),
+          ...(action.attachments && { attachments: action.attachments }),
+          status: 'completed',
+          pendingDelivery: true,
+          createdAt: action.createdAt,
+        },
+      ]
+    }
     case 'fail':
       return updateAssistantById(state, action.id, message => ({
         ...message,
@@ -394,6 +422,7 @@ function appendReasoning(message: ChatMessage, chunk: string, offset?: number): 
       ...last,
       content: appendDelta(last.content, chunk, offset),
     }
+    retainParentNarrative(message.blocks, blocks, last)
   } else {
     blocks.push({
       id: `thinking-${message.subtaskId}-${blocks.filter(block => block.type === 'thinking').length + 1}`,
@@ -695,6 +724,7 @@ function updateBlock(message: ChatMessage, blockId: string, updates: BlockUpdate
       }),
     }
   })
+  if (updates.parentToolUseId === undefined) retainParentNarrative(message.blocks, blocks, current)
   const updatedMessage = {
     ...clearError(message),
     blocks,
@@ -759,116 +789,6 @@ function toolBlockFromItem(
     status: data.argument_status === 'streaming' ? 'generating_arguments' : 'pending',
     createdAt: Date.now(),
   }
-}
-
-function normalizeBlocks(
-  subtaskId: string,
-  rawBlocks: unknown,
-  fallbackTimestamp: number
-): ChatProcessingBlock[] | undefined {
-  if (!Array.isArray(rawBlocks)) return undefined
-  const blocks = rawBlocks.flatMap((block, index) => {
-    const normalized = normalizeBlock(subtaskId, block, fallbackTimestamp + index)
-    return normalized ? [normalized] : []
-  })
-  return blocks.length ? blocks : undefined
-}
-
-function normalizeBlock(
-  subtaskId: string,
-  value: unknown,
-  fallbackTimestamp: number
-): ChatProcessingBlock | null {
-  const block = record(value)
-  const type = stringValue(block.type)
-  if (type === 'subagent') {
-    const normalized = normalizeProcessingBlock(
-      subtaskId,
-      block,
-      0,
-      fallbackTimestamp || Date.now()
-    )
-    return normalized?.type === 'subagent' ? normalized : null
-  }
-  const id = idValue(block.id) ?? idValue(block.tool_use_id) ?? idValue(block.toolUseId)
-  if (!type || !id) return null
-  const createdAt = timestamp(
-    (block.timestamp ?? block.created_at ?? block.createdAt) as string | number | null | undefined,
-    fallbackTimestamp || Date.now()
-  )
-  const durationMs = finiteNumber(block.durationMs ?? block.duration_ms)
-  const explicitCompletedAt = block.completedAt ?? block.completed_at
-  const completedAt =
-    durationMs !== undefined
-      ? createdAt + Math.max(0, durationMs)
-      : explicitCompletedAt != null
-        ? timestamp(explicitCompletedAt as string | number)
-        : undefined
-  const status = normalizeBlockStatus(stringValue(block.status))
-  const timing = {
-    ...(typeof (block.parentToolUseId ?? block.parent_tool_use_id) === 'string' && {
-      parentToolUseId: String(block.parentToolUseId ?? block.parent_tool_use_id),
-    }),
-    status,
-    createdAt,
-    ...(durationMs !== undefined && { durationMs: Math.max(0, durationMs) }),
-    ...(completedAt !== undefined && { completedAt }),
-  }
-  if (type === 'tool') {
-    const toolInput = parseRecord(block.toolInput ?? block.tool_input)
-    return {
-      id,
-      subtaskId,
-      type: 'tool',
-      toolName: stringValue(block.toolName) ?? stringValue(block.tool_name) ?? 'unknown',
-      ...(toolInput && { toolInput }),
-      ...((block.toolOutput ?? block.tool_output) !== undefined && {
-        toolOutput: block.toolOutput ?? block.tool_output,
-      }),
-      ...((block.renderPayload ?? block.render_payload) !== undefined && {
-        renderPayload: block.renderPayload ?? block.render_payload,
-      }),
-      ...timing,
-    }
-  }
-  if (type === 'image_generation_call') {
-    return {
-      id,
-      subtaskId,
-      type: 'tool',
-      toolName: 'image_generation',
-      renderPayload: {
-        kind: 'image_generation',
-        ...(typeof block.result === 'string' && { imageBase64: block.result }),
-      },
-      ...timing,
-    }
-  }
-  if (type === 'file_changes') {
-    const fileChanges = normalizeFileChanges(block.fileChanges ?? block.file_changes)
-    if (!fileChanges) return null
-    return {
-      id,
-      subtaskId,
-      type: 'file_changes',
-      fileChanges,
-      ...timing,
-    }
-  }
-  if (['thinking', 'text', 'plan', 'error', 'guidance'].includes(type)) {
-    const contentOriginalChars = finiteNumber(
-      block.contentOriginalChars ?? block.content_original_chars
-    )
-    return {
-      id,
-      subtaskId,
-      type: type as 'thinking' | 'text' | 'plan' | 'error' | 'guidance',
-      content: stringValue(block.content) ?? stringValue(block.text) ?? '',
-      ...(contentOriginalChars !== undefined && { contentOriginalChars }),
-      ...timing,
-    }
-  }
-  return null
 }
 
 function updateAssistantById(
@@ -1011,12 +931,6 @@ function clearError(message: ChatMessage): ChatMessage {
   return clear
 }
 
-function upsertMessage(state: ChatMessage[], message: ChatMessage): ChatMessage[] {
-  const index = state.findIndex(current => current.id === message.id)
-  if (index < 0) return [...state, message]
-  return state.map((current, currentIndex) => (currentIndex === index ? message : current))
-}
-
 export function appendDelta(current: string, delta: string, offset?: number): string {
   if (!delta) return current
   if (offset === undefined || offset < 0) return `${current}${delta}`
@@ -1044,41 +958,4 @@ function terminalStatus(status: string | null | undefined): ChatMessage['status'
     return normalized === 'pending' ? 'pending' : 'streaming'
   }
   return 'completed'
-}
-
-function normalizeFileChanges(value: unknown): ChatFileChangesSummary | undefined {
-  const summary = record(value)
-  const rawFiles = Array.isArray(summary.files) ? summary.files : []
-  const files = rawFiles.flatMap(rawFile => {
-    const file = record(rawFile)
-    const path = stringValue(file.path)
-    if (!path) return []
-    const rawType = stringValue(file.changeType) ?? stringValue(file.change_type)
-    const changeType = ['created', 'modified', 'deleted', 'renamed'].includes(rawType ?? '')
-      ? (rawType as 'created' | 'modified' | 'deleted' | 'renamed')
-      : 'modified'
-    return [
-      {
-        path,
-        ...(stringValue(file.oldPath ?? file.old_path) && {
-          oldPath: stringValue(file.oldPath ?? file.old_path),
-        }),
-        changeType,
-        additions: finiteNumber(file.additions) ?? 0,
-        deletions: finiteNumber(file.deletions) ?? 0,
-        binary: file.binary === true,
-      },
-    ]
-  })
-  const fileCount = finiteNumber(summary.fileCount ?? summary.file_count) ?? files.length
-  const additions = finiteNumber(summary.additions) ?? 0
-  const deletions = finiteNumber(summary.deletions) ?? 0
-  if (!fileCount && !additions && !deletions && !files.length) return undefined
-  return {
-    fileCount,
-    additions,
-    deletions,
-    files,
-    source: normalizeTurnFileChanges(summary.source ?? value),
-  }
 }

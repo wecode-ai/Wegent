@@ -731,6 +731,7 @@ export function useMobileRuntime(
       const draftIsCurrent = () =>
         selectionRevisionRef.current === selection && !currentAddressRef.current
       let pendingCreation = !currentAddressRef.current
+      let sendInvoked = false
       let provisionalAddress: RuntimeTaskAddress | null = null
       let subscription: ReturnType<typeof subscribe> | undefined
       const replacedDraft = () =>
@@ -762,6 +763,7 @@ export function useMobileRuntime(
           publishTaskLifecycle()
           subscription = subscribe(address)
           await subscription.ready
+          sendInvoked = true
           const response = await api.sendMessage(address, message, userMessageId, modelSelection, {
             attachmentIds: options?.attachmentIds,
             ...(isPhoneLocalDeviceId(address.deviceId)
@@ -878,6 +880,9 @@ export function useMobileRuntime(
         void reloadWork(resolvedAddress.deviceId).catch(readFailureRecorded)
         return true
       } catch (cause) {
+        // Before dispatch the row is definitely unsent. After dispatch a
+        // transport error alone cannot tell us if the executor accepted it.
+        if (!sendInvoked) delivery?.reject()
         if (pendingCreation && replacedDraft()) return false
         if (!sendTransition && selectionRevisionRef.current !== selection) return false
         if (sendTransition && lifecycle.sendRejected(sendTransition)) {

@@ -1657,6 +1657,98 @@ describe('creating a conversation on the only computer', () => {
     }
   )
 
+  it('removes an unsent row when subscription fails before dispatch, then sends once on retry', async () => {
+    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+    await mount()
+    const item = state.conversations[0]!
+    await act(() => state.openConversation(item))
+    mocks.subscribeReady.mockRejectedValueOnce(new Error('Offline'))
+    mocks.randomUUID.mockReturnValueOnce('unsent').mockReturnValueOnce('retry')
+    await act(async () => {
+      expect(await state.send('Question')).toBe(false)
+    })
+    expect(mocks.sendMessage).not.toHaveBeenCalled()
+    expect(state.error).toBe('Offline')
+    await act(() => state.openConversation(item))
+    await act(async () => {
+      expect(await state.send('Question')).toBe(true)
+    })
+    expect(mocks.sendMessage).toHaveBeenCalledOnce()
+    expect(state.messages.filter(row => row.role === 'user').map(row => row.id)).toEqual(['retry'])
+  })
+
+  it.each([true, false])(
+    'keeps a history-confirmed user when the later receipt accepts = %s',
+    async accepted => {
+      mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+      await mount()
+      const item = state.conversations[0]!
+      await act(() => state.openConversation(item))
+      const clientUserMessageId = 'submitted'
+      const history = {
+        taskId: item.address.taskId,
+        running: false,
+        messages: [
+          {
+            id: 'user',
+            role: 'user',
+            content: 'Question',
+            clientUserMessageId,
+            subtaskId: 'first',
+            turnId: 'first',
+            attachments: [attachment],
+          },
+          {
+            id: 'reply',
+            role: 'assistant',
+            content: 'Answer',
+            subtaskId: 'first',
+            status: 'completed',
+          },
+        ],
+      }
+      const read = deferred<typeof history>()
+      const receipt = deferred<{ accepted: boolean }>()
+      mocks.transcript.mockReturnValueOnce(read.promise)
+      mocks.randomUUID.mockReturnValueOnce(clientUserMessageId)
+      mocks.sendMessage.mockReturnValueOnce(receipt.promise)
+      await act(() => mocks.conversationSubscribe.mock.lastCall![2]())
+      let send!: Promise<boolean>
+      await act(() => {
+        send = state.send('Question')
+      })
+      await act(async () => read.resolve(history))
+      const confirmed = state.messages
+      await act(async () => {
+        receipt.resolve({ accepted })
+        expect(await send).toBe(accepted)
+      })
+      if (accepted) {
+        expect(state.messages).toBe(confirmed)
+        await act(() =>
+          mocks.conversationSubscribe.mock.lastCall![1]({
+            name: 'response.output_text.delta',
+            payload: {
+              subtaskId: 'continuation',
+              clientUserMessageId,
+              data: { itemId: 'tail', delta: 'More', offset: 0 },
+            },
+          })
+        )
+        expect(state.messages.map(row => row.content)).toEqual(['Question', 'Answer', 'More'])
+      }
+      expect(state.messages.filter(row => row.role === 'user')).toEqual([
+        expect.objectContaining({
+          id: clientUserMessageId,
+          turnId: 'first',
+          subtaskId: 'first',
+          attachments: [attachment],
+        }),
+      ])
+      expect(state.messages[0]?.pendingDelivery).not.toBe(true)
+    }
+  )
+
   it.each(['before', 'after'])(
     'drops only a rejected send when history starts %s it and the same text is retried',
     async timing => {

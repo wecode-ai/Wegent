@@ -495,13 +495,14 @@ it('keeps the picker preview only on the same hydrated user message and attachme
     status: 'ready' as const,
   }
   const sent = submittedAttachment({ ...file, previewUri: 'file:///picked.png' })
-  const live = chatReducer([], {
-    type: 'optimistic-user',
+  const send = {
+    type: 'optimistic-user' as const,
     id: 'client-user',
     content: 'Question',
     attachments: [sent],
     createdAt: 1,
-  })
+  }
+  const live = chatReducer([], send)
   const incoming = projectMobileRuntimeTranscript({
     taskId: 'task',
     workspacePath: '/work',
@@ -520,8 +521,13 @@ it('keeps the picker preview only on the same hydrated user message and attachme
       },
     ],
   })
-  const hydrated = hydrateRuntimeTranscript(live, incoming, [], false)
-  const files = hydrated.messages.find(m => m.id === 'client-user')!.attachments!
-  expect(uploadedImagePreview(files[0])).toBe('file:///picked.png')
-  expect(uploadedImagePreview(files[1])).toBeUndefined()
+  for (const hydrated of [
+    hydrateRuntimeTranscript(live, incoming, [], false),
+    hydrateRuntimeTranscript([], incoming, [send], false),
+  ]) {
+    const files = hydrated.messages.find(m => m.id === 'client-user')!.attachments!
+    expect(files.map(file => file.id)).toEqual([51, 52])
+    expect(uploadedImagePreview(files[0])).toBe('file:///picked.png')
+    expect(uploadedImagePreview(files[1])).toBeUndefined()
+  }
 })

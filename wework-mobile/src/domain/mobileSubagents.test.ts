@@ -23,6 +23,7 @@ describe('Mobile subagent PC projection parity', () => {
   it('preserves native subagent identity, live child ownership, output updates and parent completion independence', () => {
     let state = history([
       rawAgent,
+      { id: 'parent-plan', type: 'plan', content: 'Plan', status: 'streaming' },
       {
         id: 'child-text',
         type: 'text',
@@ -45,12 +46,21 @@ describe('Mobile subagent PC projection parity', () => {
     })
     apply('response.output_text.delta', { itemId: 'parent-text', delta: 'Parent' })
     expect(collectMobileSubagents(state)).toBe(initial)
+    apply('response.block.updated', { block_id: 'parent-plan', updates: { content_delta: ' A' } })
+    expect(collectMobileSubagents(state)).toBe(initial)
     apply('response.block.updated', { blockId: 'child-text', updates: { contentDelta: ' files' } })
     expect(collectMobileSubagents(state)[0]?.children?.[0]).toHaveProperty(
       'content',
       'Inspecting files'
     )
     expect(initial[0]?.children?.[0]).toHaveProperty('content', 'Inspecting')
+    apply('response.block.updated', {
+      block_id: 'parent-plan',
+      updates: { parent_tool_use_id: 'agent-block', content_delta: ' B' },
+    })
+    expect(collectMobileSubagents(state)[0]?.children).toContainEqual(
+      expect.objectContaining({ id: 'parent-plan', content: 'Plan A B' })
+    )
     apply('response.completed', {})
     expect(collectMobileSubagents(state)[0]?.status).toBe('streaming')
     apply('response.block.updated', {
@@ -64,6 +74,24 @@ describe('Mobile subagent PC projection parity', () => {
       status: 'done',
     })
     expect(mobileSubagentActive(collectMobileSubagents(state)[0]!)).toBe(false)
+  })
+
+  it('refreshes a child plan whose owner only appears in the nested copy', () => {
+    const plan = { id: 'plan', type: 'plan', content: 'Read', status: 'streaming' }
+    const state = history([{ ...rawAgent, children: [plan] }, plan])
+    const initial = collectMobileSubagents(state)
+    const next = chatReducer(state, {
+      type: 'stream',
+      event: {
+        name: 'response.block.updated',
+        payload: {
+          subtaskId: 'parent-turn',
+          data: { block_id: plan.id, updates: { content_delta: ' files' } },
+        },
+      },
+    })
+    expect(collectMobileSubagents(next)[0]?.children?.[0]).toHaveProperty('content', 'Read files')
+    expect(initial[0]?.children?.[0]).toHaveProperty('content', 'Read')
   })
 
   it('uses the shared persisted spawn/wait projection instead of counting tool calls as separate agents', () => {

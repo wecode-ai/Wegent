@@ -1,5 +1,15 @@
+import { normalizeTurnFileChanges } from '../../../packages/chat-core/src/turn-file-changes'
+import { normalizeProcessingBlock } from '../../../packages/chat-core/src/runtime-transcript-blocks'
 import { settleWorkbenchProcessingBlock } from '../../../packages/chat-core/src/workbench-message-reducer'
-import type { ChatBlockStatus, ChatProcessingBlock } from '@/types/runtime'
+import {
+  finiteNumber,
+  idValue,
+  parseRecord,
+  record,
+  stringValue,
+  timestamp,
+} from './mobileMessageFields'
+import type { ChatBlockStatus, ChatFileChangesSummary, ChatProcessingBlock } from '@/types/runtime'
 
 export function finalizeBlocks(
   blocks: ChatProcessingBlock[] | undefined,
@@ -37,4 +47,151 @@ export function isActiveStatus(status: ChatBlockStatus): boolean {
 
 export function isTerminalBlockStatus(status: ChatBlockStatus): boolean {
   return status === 'done' || status === 'error'
+}
+
+export function normalizeBlocks(
+  subtaskId: string,
+  rawBlocks: unknown,
+  fallbackTimestamp: number
+): ChatProcessingBlock[] | undefined {
+  if (!Array.isArray(rawBlocks)) return undefined
+  const blocks = rawBlocks.flatMap((block, index) => {
+    const normalized = normalizeBlock(subtaskId, block, fallbackTimestamp + index)
+    return normalized ? [normalized] : []
+  })
+  return blocks.length ? blocks : undefined
+}
+
+export function normalizeBlock(
+  subtaskId: string,
+  value: unknown,
+  fallbackTimestamp: number
+): ChatProcessingBlock | null {
+  const block = record(value)
+  const type = stringValue(block.type)
+  if (type === 'subagent') {
+    const normalized = normalizeProcessingBlock(
+      subtaskId,
+      block,
+      0,
+      fallbackTimestamp || Date.now()
+    )
+    return normalized?.type === 'subagent' ? normalized : null
+  }
+  const id = idValue(block.id) ?? idValue(block.tool_use_id) ?? idValue(block.toolUseId)
+  if (!type || !id) return null
+  const createdAt = timestamp(
+    (block.timestamp ?? block.created_at ?? block.createdAt) as string | number | null | undefined,
+    fallbackTimestamp || Date.now()
+  )
+  const durationMs = finiteNumber(block.durationMs ?? block.duration_ms)
+  const explicitCompletedAt = block.completedAt ?? block.completed_at
+  const completedAt =
+    durationMs !== undefined
+      ? createdAt + Math.max(0, durationMs)
+      : explicitCompletedAt != null
+        ? timestamp(explicitCompletedAt as string | number)
+        : undefined
+  const status = normalizeBlockStatus(stringValue(block.status))
+  const timing = {
+    ...(typeof (block.parentToolUseId ?? block.parent_tool_use_id) === 'string' && {
+      parentToolUseId: String(block.parentToolUseId ?? block.parent_tool_use_id),
+    }),
+    status,
+    createdAt,
+    ...(durationMs !== undefined && { durationMs: Math.max(0, durationMs) }),
+    ...(completedAt !== undefined && { completedAt }),
+  }
+  if (type === 'tool') {
+    const toolInput = parseRecord(block.toolInput ?? block.tool_input)
+    return {
+      id,
+      subtaskId,
+      type: 'tool',
+      toolName: stringValue(block.toolName) ?? stringValue(block.tool_name) ?? 'unknown',
+      ...(toolInput && { toolInput }),
+      ...((block.toolOutput ?? block.tool_output) !== undefined && {
+        toolOutput: block.toolOutput ?? block.tool_output,
+      }),
+      ...((block.renderPayload ?? block.render_payload) !== undefined && {
+        renderPayload: block.renderPayload ?? block.render_payload,
+      }),
+      ...timing,
+    }
+  }
+  if (type === 'image_generation_call') {
+    return {
+      id,
+      subtaskId,
+      type: 'tool',
+      toolName: 'image_generation',
+      renderPayload: {
+        kind: 'image_generation',
+        ...(typeof block.result === 'string' && { imageBase64: block.result }),
+      },
+      ...timing,
+    }
+  }
+  if (type === 'file_changes') {
+    const fileChanges = normalizeFileChanges(block.fileChanges ?? block.file_changes)
+    if (!fileChanges) return null
+    return {
+      id,
+      subtaskId,
+      type: 'file_changes',
+      fileChanges,
+      ...timing,
+    }
+  }
+  if (['thinking', 'text', 'plan', 'error', 'guidance'].includes(type)) {
+    const contentOriginalChars = finiteNumber(
+      block.contentOriginalChars ?? block.content_original_chars
+    )
+    return {
+      id,
+      subtaskId,
+      type: type as 'thinking' | 'text' | 'plan' | 'error' | 'guidance',
+      content: stringValue(block.content) ?? stringValue(block.text) ?? '',
+      ...(contentOriginalChars !== undefined && { contentOriginalChars }),
+      ...timing,
+    }
+  }
+  return null
+}
+
+export function normalizeFileChanges(value: unknown): ChatFileChangesSummary | undefined {
+  const summary = record(value)
+  const rawFiles = Array.isArray(summary.files) ? summary.files : []
+  const files = rawFiles.flatMap(rawFile => {
+    const file = record(rawFile)
+    const path = stringValue(file.path)
+    if (!path) return []
+    const rawType = stringValue(file.changeType) ?? stringValue(file.change_type)
+    const changeType = ['created', 'modified', 'deleted', 'renamed'].includes(rawType ?? '')
+      ? (rawType as 'created' | 'modified' | 'deleted' | 'renamed')
+      : 'modified'
+    return [
+      {
+        path,
+        ...(stringValue(file.oldPath ?? file.old_path) && {
+          oldPath: stringValue(file.oldPath ?? file.old_path),
+        }),
+        changeType,
+        additions: finiteNumber(file.additions) ?? 0,
+        deletions: finiteNumber(file.deletions) ?? 0,
+        binary: file.binary === true,
+      },
+    ]
+  })
+  const fileCount = finiteNumber(summary.fileCount ?? summary.file_count) ?? files.length
+  const additions = finiteNumber(summary.additions) ?? 0
+  const deletions = finiteNumber(summary.deletions) ?? 0
+  if (!fileCount && !additions && !deletions && !files.length) return undefined
+  return {
+    fileCount,
+    additions,
+    deletions,
+    files,
+    source: normalizeTurnFileChanges(summary.source ?? value),
+  }
 }

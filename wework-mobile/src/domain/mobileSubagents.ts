@@ -4,7 +4,7 @@ import {
   projectWorkbenchSubagentActivity,
   type WorkbenchProcessingBlock,
 } from '../../../packages/chat-core/src/workbench-message-reducer'
-import type { ChatMessage, ChatSubagentBlock } from '@/types/runtime'
+import type { ChatMessage, ChatProcessingBlock, ChatSubagentBlock } from '@/types/runtime'
 import { ItemRows } from './transcriptRows'
 
 export function mobileSubagentId(block: ChatSubagentBlock): string {
@@ -19,30 +19,73 @@ interface AgentIndex {
   ordered?: ChatSubagentBlock[]
 }
 const agentRows = new WeakMap<ChatMessage[], AgentIndex>()
+interface Projection {
+  agents?: Agents
+  childIds: ReadonlySet<string>
+}
+const projections = new WeakMap<ChatProcessingBlock[], Projection>()
+const emptyProjection: Projection = { childIds: new Set() }
+
+// A child can be nested by the executor even without a parentToolUseId on
+// the top-level copy. Reuse the projection only for a known parent narrative.
+export function retainParentNarrative(
+  previous: ChatProcessingBlock[] | undefined,
+  next: ChatProcessingBlock[],
+  block: ChatProcessingBlock
+) {
+  if (
+    !previous ||
+    block.parentToolUseId ||
+    (block.type !== 'text' && block.type !== 'thinking' && block.type !== 'plan')
+  )
+    return
+  const projection = projections.get(previous)
+  if (projection && !projection.childIds.has(block.id)) projections.set(next, projection)
+}
 
 function projectAgents(message: ChatMessage) {
   if (!message.blocks?.length) return
+  const cached = projections.get(message.blocks)
+  if (cached) return cached.agents
+  let hasNested = false
   const blocks = message.blocks.flatMap<WorkbenchProcessingBlock<unknown>>(block => {
     if (block.type === 'thinking' || block.type === 'text' || block.type === 'plan')
       return [{ ...block, type: block.type }]
+    if (block.type === 'subagent' && block.children?.length) hasNested = true
     if (block.type === 'tool' || block.type === 'file_changes' || block.type === 'subagent')
       return [block]
     return []
   })
-  const projected = projectWorkbenchSubagentActivity(blocks)
-  if (!projected.some(block => block.type === 'subagent')) return
+  // Match the desktop turn projection. Merge nested history with later live
+  // copies before spawn/wait projection can move the parent past its children.
+  const projected = projectWorkbenchSubagentActivity(
+    hasNested ? nestWorkbenchProcessingBlocks(blocks) : blocks
+  )
+  if (!projected.some(block => block.type === 'subagent')) {
+    projections.set(message.blocks, emptyProjection)
+    return
+  }
   const agents: Agents = new Map()
-  const collect = (children: WorkbenchProcessingBlock<unknown>[]) => {
+  const childIds = new Set<string>()
+  const collect = (children: WorkbenchProcessingBlock<unknown>[], nested = false) => {
     for (const child of children) {
+      if (nested) childIds.add(child.id)
       if (child.type !== 'subagent') continue
       // Projected children preserve their runtime file-change contract.
       const agent = child as ChatSubagentBlock
       agents.set(mobileSubagentId(agent), agent)
-      collect(child.children ?? [])
+      collect(child.children ?? [], true)
     }
   }
-  collect(nestWorkbenchProcessingBlocks(projected))
-  return agents.size ? agents : undefined
+  // A projected spawn can be the first owner for a flat child.
+  collect(
+    hasNested && !projected.some(block => block.parentToolUseId)
+      ? projected
+      : nestWorkbenchProcessingBlocks(projected)
+  )
+  const projection = agents.size ? { agents, childIds } : emptyProjection
+  projections.set(message.blocks, projection)
+  return projection.agents
 }
 
 function updateRow(summary: AgentIndex, index: number, agents?: Agents) {
@@ -66,7 +109,7 @@ export function retainSubagentRows(previous: ChatMessage[], next: ChatMessage[],
   if (!summary) return
   const sameBlocks = previous[index]!.blocks === next[index]!.blocks
   const agents = sameBlocks ? undefined : projectAgents(next[index]!)
-  if (sameBlocks || (!agents && !summary.rows.has(index))) {
+  if (sameBlocks || agents === summary.rows.get(index)) {
     agentRows.set(next, summary)
     return
   }
