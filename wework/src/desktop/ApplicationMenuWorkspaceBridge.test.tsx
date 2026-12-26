@@ -22,7 +22,10 @@ vi.mock('@/api/dsh/desktopHost', () => ({
   subscribeDesktopHostEvents: mocks.subscribe,
   invokeDesktopHost: mocks.invoke,
 }))
-vi.mock('@/lib/runtime-environment', () => ({ getDesktopWindowLabel: () => 'workspace-one' }))
+vi.mock('@/lib/runtime-environment', () => ({
+  isElectronRuntime: () => true,
+  getDesktopWindowLabel: () => 'workspace-one',
+}))
 vi.mock('@/lib/navigation', () => ({
   navigateTo: mocks.navigate,
   isSettingsRoute: (path: string) => path === '/settings' || path.startsWith('/settings/'),
