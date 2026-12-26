@@ -1,4 +1,5 @@
 import { roleSelectsProject, standInRoleName, type StandInRole } from '@/api/personalStandIn'
+import { Tooltip } from '@/components/ui/tooltip'
 import { StandInUnreadBadge } from '@/features/notifications/StandInUnreadBadge'
 import { useTranslation } from '@/hooks/useTranslation'
 import { StandInIcon, type CollaborationProject } from '@wegent/collaboration'
@@ -45,7 +46,7 @@ export function StandInNavigationButton({
 function StandInConversationHeading({ name, onBack }: { name: string; onBack(): void }) {
   const { t } = useTranslation('common')
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-2">
+    <div className="flex min-w-0 flex-1 basis-40 items-center gap-2">
       <StandInNavigationButton
         selected={false}
         data-testid="stand-in-back-to-assistants"
@@ -75,6 +76,7 @@ export function StandInNavigation({
 }
 
 function StandInRoleSelector({
+  primaryHelp,
   roles,
   unreadCount,
   projects,
@@ -85,6 +87,7 @@ function StandInRoleSelector({
   chooseRole,
   onCreate,
 }: {
+  primaryHelp: string
   roles: StandInRole[]
   unreadCount(role?: StandInRole): number
   projects: CollaborationProject[]
@@ -103,21 +106,23 @@ function StandInRoleSelector({
   }
   return (
     <nav
-      className="min-w-0 flex-1 overflow-x-auto"
+      className="min-w-0 flex-1 basis-40 overflow-x-auto"
       aria-label={t('standIn.workspace.switch_role')}
       data-testid="stand-in-role-selector"
     >
       <div className="flex w-max items-center gap-1" data-testid="stand-in-overview-status">
-        <StandInNavigationButton
-          selected={!roleId}
-          unread={unreadStatus(primaryName)}
-          data-testid="stand-in-primary-open"
-          aria-current={!roleId ? 'page' : undefined}
-          onClick={() => chooseRole()}
-        >
-          <UserRound aria-hidden="true" className="h-4 w-4" />
-          {primaryName}
-        </StandInNavigationButton>
+        <Tooltip label={primaryHelp} side="bottom" align="start" testId="stand-in-role-help">
+          <StandInNavigationButton
+            selected={!roleId}
+            unread={unreadStatus(primaryName)}
+            data-testid="stand-in-primary-open"
+            aria-current={!roleId ? 'page' : undefined}
+            onClick={() => chooseRole()}
+          >
+            <UserRound aria-hidden="true" className="h-4 w-4" />
+            {primaryName}
+          </StandInNavigationButton>
+        </Tooltip>
         {roles.map((value, index) => {
           const name = standInRoleName(value, index, t('standIn.personal.unnamed_assistant'))
           const selectedProjects = projects.filter(project =>
