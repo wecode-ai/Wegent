@@ -27,6 +27,56 @@ const history = (blocks: Record<string, unknown>[]) =>
   })
 
 describe('Mobile subagent PC projection parity', () => {
+  it('leaves child tools running and retains output omitted from the final command event', () => {
+    let state: ReturnType<typeof chatReducer> = []
+    const dispatch = (name: string, data: Record<string, unknown>) => {
+      state = chatReducer(state, {
+        type: 'stream',
+        event: { name, payload: { subtaskId: 'turn', data } },
+      })
+    }
+    const command = {
+      id: 'call',
+      type: 'tool',
+      tool_name: 'bash',
+      parent_tool_use_id: rawAgent.id,
+      render_payload: { kind: 'command_execution', status: 'inProgress' },
+      status: 'pending',
+    }
+    dispatch('response.block.created', {
+      block: { id: 'main', type: 'tool', tool_name: 'bash', status: 'done' },
+    })
+    dispatch('response.block.created', { block: rawAgent })
+    dispatch('response.block.created', { block: command })
+    dispatch('response.block.created', {
+      block: { ...command, id: 'search', tool_name: 'web_search', render_payload: undefined },
+    })
+    dispatch('response.completed', {})
+    const visible = projectAssistantTimeline(state[0]!).blocks
+    const earlier = collectMobileSubagents(state)
+    expect(visible.map(block => block.id)).toEqual(['main'])
+    dispatch('response.block.updated', {
+      block_id: command.id,
+      updates: { status: 'streaming', tool_output_delta: 'failed' },
+    })
+    dispatch('response.block.updated', {
+      block_id: command.id,
+      block: {
+        ...command,
+        status: 'done',
+        render_payload: { kind: 'command_execution', status: 'failed', exitCode: 1 },
+      },
+      updates: { status: 'error' },
+    })
+    expect(collectMobileSubagents(state)[0]?.children).toMatchObject([
+      { id: 'call', status: 'error', toolOutput: 'failed', renderPayload: { exitCode: 1 } },
+      { id: 'search', status: 'pending' },
+    ])
+    expect(projectAssistantTimeline(state[0]!).blocks).toBe(visible)
+    expect(earlier[0]?.children?.[0]?.status).toBe('pending')
+    expect(state[0]?.status).toBe('completed')
+  })
+
   it('keeps child output under the original agent across guidance and reconnect', () => {
     let state: ReturnType<typeof chatReducer> = []
     const dispatch = (name: string, data: Record<string, unknown>) => {

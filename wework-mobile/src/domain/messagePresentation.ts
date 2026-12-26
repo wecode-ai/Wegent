@@ -4,7 +4,7 @@ import {
   projectRuntimeAssistantDisplay,
 } from '../../../packages/chat-core/src/runtime-turn-projection'
 import { finalizeBlocks } from './mobileProcessingBlocks'
-import { processingSummary, rootProcessingBlocks } from './mobileSubagents'
+import { presentationKey, processingSummary, rootProcessingBlocks } from './mobileSubagents'
 import { displayOrder } from './mobileDisplayItems'
 import {
   getToolActivityKind as getDesktopToolActivityKind,
@@ -147,10 +147,9 @@ export function buildMessageDisplayRows(
 
 const emptyBlocks: ChatProcessingBlock[] = []
 const visibleTimelines = new WeakMap<
-  ChatProcessingBlock[],
+  object,
   {
     cancelled: boolean
-    thinking: boolean
     texts: Set<string>
     duplicate?: string
     blocks: ChatProcessingBlock[]
@@ -159,15 +158,16 @@ const visibleTimelines = new WeakMap<
 
 // Prose affects tool visibility only when it exactly repeats a text block.
 function timelineBlocks(message: ChatMessage, thinking: boolean) {
-  const root = rootProcessingBlocks(message.blocks)
-  if (!root?.length) return emptyBlocks
+  if (!message.blocks?.length) return emptyBlocks
+  const root = rootProcessingBlocks(message.blocks)!
+  if (!root.length) return emptyBlocks
   const cancelled = isCancelledAssistantMessage(message)
-  const cached = visibleTimelines.get(root)
+  const key = thinking ? root : presentationKey(message.blocks, 'parent')
+  const cached = visibleTimelines.get(key)
   const content =
     cached?.texts.size === 0 ? '' : getAssistantContentPresentation(message).content.trim()
   if (
     cached &&
-    cached.thinking === thinking &&
     cached.cancelled === cancelled &&
     (cached.texts.has(content) ? content : undefined) === cached.duplicate
   )
@@ -182,9 +182,8 @@ function timelineBlocks(message: ChatMessage, thinking: boolean) {
     texts.add(text)
     return text !== content
   })
-  visibleTimelines.set(root, {
+  visibleTimelines.set(key, {
     cancelled,
-    thinking,
     texts,
     duplicate: texts.has(content) ? content : undefined,
     blocks,
@@ -259,16 +258,16 @@ export function processingSegmentTitle(rows: MessageDisplayRow[]): string {
   return `调用 ${toolCount} 个工具`
 }
 
-const imageGroups = new WeakMap<ChatProcessingBlock[], GeneratedImageArtifact[]>()
+const imageGroups = new WeakMap<object, GeneratedImageArtifact[]>()
 export function generatedImagesFromBlocks(
   blocks: ChatProcessingBlock[] | undefined
 ): GeneratedImageArtifact[] {
-  const root = rootProcessingBlocks(blocks)
-  if (!root?.length) return []
-  const cached = imageGroups.get(root)
+  if (!blocks?.length) return []
+  const key = presentationKey(blocks, 'tools')
+  const cached = imageGroups.get(key)
   if (cached) return cached
-  const images = getGeneratedImages(root, 'Generated image')
-  imageGroups.set(root, images)
+  const images = getGeneratedImages(rootProcessingBlocks(blocks)!, 'Generated image')
+  imageGroups.set(key, images)
   return images
 }
 

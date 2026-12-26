@@ -781,10 +781,10 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
           },
         ],
       })
-    const dispatch = (name: string, data: Record<string, unknown>) =>
+    const dispatch = (name: string, data: Record<string, unknown>, threadId = 'root') =>
       state.dispatchMessages({
         type: 'stream',
-        event: { name, payload: { subtaskId: 'turn', threadId: 'root', data } },
+        event: { name, payload: { subtaskId: 'turn', threadId, data } },
       })
     const append = (content_delta: string) =>
       dispatch('response.block.updated', {
@@ -794,6 +794,83 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     const current = () => collectMobileSubagents(state.messages)[0]!
     return { agent, child, history, dispatch, append, current }
   }
+
+  it('keeps native child tool output and completion when a settled parent page arrives', async () => {
+    const { agent, history, dispatch, current } = nativeChildStream()
+    const command = (id: string) => ({
+      id,
+      tool_use_id: id,
+      type: 'tool',
+      tool_name: 'bash',
+      parent_tool_use_id: agent.id,
+      status: 'pending',
+      render_payload: { kind: 'command_execution', status: 'inProgress' },
+    })
+    const start = (id: string) => dispatch('response.block.created', { block: command(id) })
+    const output = (id: string, tool_output_delta: string) =>
+      dispatch('response.block.updated', {
+        block_id: id,
+        updates: { status: 'streaming', tool_output_delta },
+      })
+    const finish = (id: string, tool_output?: string, block = {}, thread = 'root') =>
+      dispatch(
+        'response.block.updated',
+        {
+          block_id: id,
+          block: {
+            ...command(id),
+            status: 'done',
+            render_payload: { kind: 'command_execution', status: 'completed', exitCode: 0 },
+            ...(tool_output && { tool_output }),
+            ...block,
+          },
+          updates: { status: 'done', ...(tool_output && { tool_output }) },
+        },
+        thread
+      )
+    getTranscript.mockResolvedValue(history(false))
+    await load()
+    await act(() => start('first'))
+    expect(current().children).toMatchObject([{ id: 'first', status: 'pending' }])
+    await act(async () => {
+      const read = state.reloadTranscript(first, 'reconnect')
+      finish('first', 'result')
+      expect(collectMobileSubagents(state.readMessages(first))[0]?.children).toMatchObject([
+        { id: 'first', status: 'done', toolOutput: 'result' },
+      ])
+      start('second')
+      output('second', 'Read')
+      start('second')
+      output('second', ' files')
+      finish('second', 'wrong', {}, 'other-thread')
+      finish('second', 'wrong', { parent_tool_use_id: 'other-parent' })
+      finish('second', 'wrong', { tool_name: 'web_search' })
+      finish('second', 'wrong', { id: 'different' })
+      await read
+    })
+    expect(current().children).toMatchObject([
+      { id: 'first', status: 'done', toolOutput: 'result' },
+      { id: 'second', status: 'streaming', toolOutput: 'Read files' },
+    ])
+    await act(async () => {
+      const read = state.reloadTranscript(first, 'reconnect')
+      start('first')
+      output('first', ' stale')
+      finish('first', 'stale')
+      finish('second')
+      finish('snapshot', 'snapshot only')
+      finish('orphan', 'wrong', { parent_tool_use_id: 'unknown' })
+      finish('main', 'wrong', { parent_tool_use_id: undefined })
+      await read
+    })
+    expect(current().children).toMatchObject([
+      { id: 'first', status: 'done', toolOutput: 'result' },
+      { id: 'second', status: 'done', toolOutput: 'Read files' },
+      { id: 'snapshot', status: 'done', toolOutput: 'snapshot only' },
+    ])
+    expect(state.messages).toMatchObject([{ status: 'completed', content: '' }])
+    expect(projectAssistantTimeline(state.messages[0]!).blocks).toEqual([])
+  })
 
   it('replays newly created child text only for an active native agent after parent completion', async () => {
     const { agent, child, history, dispatch, append, current } = nativeChildStream()

@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
 import { chatReducer, type RuntimeStreamEvent } from './chatReducer'
-import { projectAssistantTimeline, processingDurationLabel } from './messagePresentation'
+import {
+  generatedImagesFromBlocks,
+  projectAssistantTimeline,
+  processingDurationLabel,
+} from './messagePresentation'
 import { projectMobileRuntimeTranscript } from './runtimeTranscript'
 import { hydrateRuntimeTranscript } from './runtimeTranscriptHydration'
 import type { Attachment, ChatMessage } from '@/types/runtime'
@@ -483,6 +487,48 @@ describe('chatReducer', () => {
       streamingThinkingContent: undefined,
       status: 'streaming',
     })
+  })
+
+  it('keeps visible tools and images stable while reasoning streams, then applies tool changes', () => {
+    const emit = (name: string, data: Record<string, unknown>) => ({
+      name,
+      payload: { subtaskId: 'turn', data },
+    })
+    const created = stream(
+      [],
+      emit('response.block.created', {
+        block: {
+          id: 'image',
+          type: 'tool',
+          tool_name: 'image_generation',
+          status: 'streaming',
+          render_payload: { imageBase64: 'aW1hZ2U=', mimeType: 'image/png' },
+        },
+      })
+    )
+    let state = stream(created, emit('response.reasoning_summary_text.delta', { delta: 'Start' }))
+    const tools = projectAssistantTimeline(state[0]!).blocks
+    const images = generatedImagesFromBlocks(state[0]!.blocks)
+    expect(images[0]?.src).toBe('data:image/png;base64,aW1hZ2U=')
+    for (const text of [' A', ' B']) {
+      state = stream(state, emit('response.reasoning_summary_text.delta', { delta: text }))
+      expect(projectAssistantTimeline(state[0]!, true).blocks.at(-1)).toMatchObject({
+        type: 'thinking',
+        content: expect.stringContaining(text),
+      })
+      expect(projectAssistantTimeline(state[0]!).blocks).toBe(tools)
+      expect(generatedImagesFromBlocks(state[0]!.blocks)).toBe(images)
+    }
+    state = stream(
+      state,
+      emit('response.block.updated', {
+        block_id: 'image',
+        updates: { status: 'done', render_payload: { imageBase64: 'bmV3', mimeType: 'image/png' } },
+      })
+    )
+    expect(projectAssistantTimeline(state[0]!).blocks[0]?.status).toBe('done')
+    expect(generatedImagesFromBlocks(state[0]!.blocks)[0]?.src).toBe('data:image/png;base64,bmV3')
+    expect(tools[0]?.status).toBe('streaming')
   })
 
   it('uses output_text.done as an authoritative item snapshot', () => {

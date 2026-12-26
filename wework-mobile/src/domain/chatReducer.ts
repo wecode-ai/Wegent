@@ -8,6 +8,7 @@ import {
 } from './mobileSubagents'
 import { changedStreamIndex, retainMessageOrder } from './transcriptRows'
 import {
+  displayItems,
   displayOrder,
   upsertDisplayItem,
   withDisplayItems,
@@ -51,6 +52,7 @@ import {
   discardStreamOutput,
   withUploadPreviews,
   mergeLatestMessages,
+  nativeSubagentBlock,
   uniqueMessages,
   updateStreamAssistant as updateAssistant,
   type StreamIdentity,
@@ -498,22 +500,6 @@ function appendTextItem(
   }
 }
 
-function displayItems(message: ChatMessage): DisplayItem[] {
-  if (message.runtimeDisplayItems) return message.runtimeDisplayItems
-  return [
-    ...(message.blocks ?? []).map(block => ({ id: block.id, type: 'block' as const })),
-    ...(message.content
-      ? [
-          {
-            id: `text-${message.subtaskId ?? message.id}`,
-            type: 'assistant_text' as const,
-            content: message.content,
-          },
-        ]
-      : []),
-  ]
-}
-
 function completeAssistantOutput(
   message: ChatMessage,
   incoming: ChatProcessingBlock[] | undefined,
@@ -566,6 +552,13 @@ function createBlock(
   incoming: ChatProcessingBlock,
   replacesItemId?: string
 ): ChatMessage {
+  if (
+    incoming.type === 'tool' &&
+    incoming.parentToolUseId &&
+    isActiveStatus(incoming.status) &&
+    nativeSubagentBlock(message, incoming.id)?.block
+  )
+    return message
   const items = displayItems(message)
   const existing = message.blocks?.find(block => block.id === incoming.id)
   const existingItem = items.find(item => item.id === incoming.id)
@@ -626,6 +619,7 @@ function applyResponseBlockUpdate(
   const blockId = idValue(data.blockId) ?? idValue(data.block_id) ?? inline?.id
   if (!blockId) return state
   const updates = blockUpdates(record(data.updates))
+  if (inline?.type === 'tool' && inline.parentToolUseId && inline.id !== blockId) return state
   return updateAssistant(
     state,
     {
@@ -634,6 +628,25 @@ function applyResponseBlockUpdate(
       parentToolUseId: inline?.parentToolUseId ?? updates.parentToolUseId,
     },
     message => {
+      const target =
+        inline?.type === 'tool' && inline.parentToolUseId
+          ? nativeSubagentBlock(message, blockId)
+          : undefined
+      if (target?.block && inline?.type === 'tool') {
+        const { agent, block } = target
+        if (
+          agent.id !== inline.parentToolUseId ||
+          block.type !== 'tool' ||
+          block.toolName !== inline.toolName ||
+          isTerminalBlockStatus(block.status)
+        )
+          return message
+        // A command's final snapshot can omit all output already streamed.
+        const snapshot = blockUpdates({ ...inline })
+        delete snapshot.parentToolUseId
+        if (snapshot.toolOutput == null || snapshot.toolOutput === '') delete snapshot.toolOutput
+        return updateBlock(message, blockId, { ...snapshot, ...updates })
+      }
       const withBlock = inline ? createBlock(message, inline) : message
       return updateBlock(withBlock, blockId, updates)
     }

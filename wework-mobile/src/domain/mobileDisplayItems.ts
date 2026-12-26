@@ -45,6 +45,22 @@ export function sameDisplayOrder(before?: Items, after?: Items) {
   return !!before && !!after && orders.has(before) && orders.get(before) === orders.get(after)
 }
 
+export function displayItems(message: ChatMessage): DisplayItem[] {
+  if (message.runtimeDisplayItems) return message.runtimeDisplayItems
+  return [
+    ...(message.blocks ?? []).map(block => ({ id: block.id, type: 'block' as const })),
+    ...(message.content
+      ? [
+          {
+            id: `text-${message.subtaskId ?? message.id}`,
+            type: 'assistant_text' as const,
+            content: message.content,
+          },
+        ]
+      : []),
+  ]
+}
+
 export function withDisplayItems(items: Items) {
   const { textIndices } = displayOrder(items)
   return {

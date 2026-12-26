@@ -8,6 +8,7 @@ import {
 import type { ChatMessage, ChatProcessingBlock, ChatSubagentBlock } from '@/types/runtime'
 import { isActiveStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
 import type { ProcessingBlock } from '../../../packages/chat-core/src/runtime-conversation'
+import { isRequestUserInputBlock } from '../../../packages/chat-core/src/runtime-user-input'
 import { createIndexedEditor, ItemRows } from './transcriptRows'
 
 export function mobileSubagentId(block: ChatSubagentBlock): string {
@@ -41,6 +42,7 @@ interface BlockPosition {
 }
 interface BlockLayout {
   positions: Map<string, BlockPosition>
+  parentContent: object
   allRoots: boolean
   firstTimed: number
   lastTimed: number
@@ -84,7 +86,14 @@ function layout(blocks: ChatProcessingBlock[]) {
     })
   }
   add(blocks)
-  const result: BlockLayout = { positions, allRoots, firstTimed, lastTimed, collapseBlockers }
+  const result: BlockLayout = {
+    positions,
+    parentContent: {},
+    allRoots,
+    firstTimed,
+    lastTimed,
+    collapseBlockers,
+  }
   layouts.set(blocks, result)
   return result
 }
@@ -97,6 +106,13 @@ export function processingSummary(blocks?: ChatProcessingBlock[]) {
 
 export function blockPosition(blocks: ChatProcessingBlock[], id: string) {
   return layout(blocks).positions.get(id)
+}
+
+// Tools change only on a new layout. The parent also shows narrative
+// edits, but never the contents of reasoning or a child transcript.
+export function presentationKey(blocks: ChatProcessingBlock[], view: 'tools' | 'parent') {
+  const index = layout(blocks)
+  return view === 'tools' ? index.positions : index.parentContent
 }
 
 export function sameBlockLayout(before?: ChatProcessingBlock[], after?: ChatProcessingBlock[]) {
@@ -118,6 +134,23 @@ export function replaceBlockContents(
   const next = editBlock(source, index, block)
   const prior = source[index]!
   if (prior.parentToolUseId !== block.parentToolUseId) return next
+  if (block.type === 'tool') {
+    // Only an already projected child tool is invisible to the parent.
+    // Coordination tools and pending question transitions still need projection.
+    if (
+      !block.parentToolUseId ||
+      prior.type !== 'tool' ||
+      prior.id !== block.id ||
+      prior.toolName !== block.toolName ||
+      isRequestUserInputBlock(prior) ||
+      isRequestUserInputBlock(block) ||
+      !projectAgents(source).children.has(block.id)
+    )
+      return next
+    retainLayout(source, next, index)
+    retainChildProjection(source, next, block.id, block)
+    return next
+  }
   if (block.type === 'subagent') {
     if (
       prior.type !== 'subagent' ||
@@ -222,15 +255,28 @@ function retainLayout(
   changed: number
 ) {
   const index = layout(previous)
-  const delta =
-    Number(keepsTimelineOpen(next[changed]!)) - Number(keepsTimelineOpen(previous[changed]!))
-  layouts.set(next, delta ? { ...index, collapseBlockers: index.collapseBlockers + delta } : index)
+  const block = next[changed]!
+  const delta = Number(keepsTimelineOpen(block)) - Number(keepsTimelineOpen(previous[changed]!))
+  const parentChanged =
+    block.type !== 'thinking' &&
+    block.type !== 'subagent' &&
+    (!index.visible || index.visible.has(block.id))
+  layouts.set(
+    next,
+    delta || parentChanged
+      ? {
+          ...index,
+          parentContent: parentChanged ? {} : index.parentContent,
+          collapseBlockers: index.collapseBlockers + delta,
+        }
+      : index
+  )
   const visible = roots.get(previous)
   if (!visible) return
   if (visible === previous) roots.set(next, next)
   else {
-    const position = index.visible?.get(next[changed]!.id)
-    roots.set(next, position === undefined ? visible : editBlock(visible, position, next[changed]!))
+    const position = index.visible?.get(block.id)
+    roots.set(next, position === undefined ? visible : editBlock(visible, position, block))
   }
 }
 

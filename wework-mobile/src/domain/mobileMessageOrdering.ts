@@ -16,7 +16,8 @@ import {
   createResponseApiStreamState,
   emitResponseApiEvent,
 } from '../../../packages/chat-core/src/response-api-stream'
-import type { ChatMessage } from '@/types/runtime'
+import type { ProcessingBlock } from '../../../packages/chat-core/src/runtime-conversation'
+import type { ChatMessage, ChatProcessingBlock } from '@/types/runtime'
 import { isActiveStatus, isTerminalBlockStatus, sameNativeSubagent } from './mobileProcessingBlocks'
 import { insertMissingOrderedEntries } from '../../../packages/chat-core/src/ordered-conversation-entries'
 
@@ -362,30 +363,40 @@ function streamAssistantTarget(state: ChatMessage[], identity: StreamIdentity) {
   return { index: owner ?? current, earlier: owner !== undefined, boundary, assistants }
 }
 
-export function targetsNativeSubagent(
+function blockAt(
+  blocks: ChatProcessingBlock[],
+  position: NonNullable<ReturnType<typeof blockPosition>>
+): ChatProcessingBlock | ProcessingBlock | undefined {
+  if (!position.parent) return blocks[position.index]
+  const parent = blockAt(blocks, position.parent)
+  return parent?.type === 'subagent' ? parent.children?.[position.index] : undefined
+}
+
+export function nativeSubagentTarget(
   state: ChatMessage[],
   subtaskId: string,
   itemId: string,
-  terminal: boolean,
   parentToolUseId?: string
 ) {
   const { index } = streamAssistantTarget(state, { subtaskId, itemId, parentToolUseId })
-  const row = state[index]
-  if (!row?.blocks || row.runtimeStatus === 'cancelled') return false
-  const existing = blockPosition(row.blocks, itemId)
-  // A replayed creation cannot overwrite an already updated or nested child.
-  if (parentToolUseId && existing) return false
-  const parentId =
-    parentToolUseId ?? (existing && !existing.parent && row.blocks[existing.index]?.parentToolUseId)
-  let position = parentId ? blockPosition(row.blocks, parentId) : existing
-  if (!position) return false
-  if (parentId && position.parent) return false
-  const child = !!position.parent || !!parentId
-  while (position.parent) position = position.parent
-  const agent = row.blocks[position.index]
-  if (agent?.type !== 'subagent' || !agent.agentThreadId) return false
-  // A final child snapshot may follow the agent's own completion.
-  return terminal ? child || isActiveStatus(agent.status) : child && isActiveStatus(agent.status)
+  return nativeSubagentBlock(state[index], itemId, parentToolUseId)
+}
+
+export function nativeSubagentBlock(
+  row: ChatMessage | undefined,
+  itemId: string,
+  parentToolUseId?: string
+) {
+  if (!row?.blocks || row.runtimeStatus === 'cancelled') return
+  const position = blockPosition(row.blocks, itemId)
+  const block = position && blockAt(row.blocks, position)
+  // A supplied parent may establish a new child, never reparent an existing ID.
+  const parentId = block ? block.parentToolUseId : parentToolUseId
+  const parent = position?.parent ?? (parentId && blockPosition(row.blocks, parentId))
+  const agent = parent ? blockAt(row.blocks, parent) : block
+  if (agent?.type !== 'subagent' || !agent.agentThreadId) return
+  if (parentToolUseId && agent.id !== parentToolUseId) return
+  return { agent, block }
 }
 
 export function updateStreamAssistant(

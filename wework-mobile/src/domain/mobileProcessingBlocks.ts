@@ -35,18 +35,18 @@ export function finalizeBlocks(
     if (isTerminalBlockStatus(block.status)) return block
     if (block.type === 'tool' && block.toolName === 'conversation_guidance')
       return { ...block, status: 'error', completedAt: Date.now() }
-    if (block.type === 'subagent' || block.type === 'tool')
-      return settleWorkbenchProcessingBlock(block, status) as typeof block
-    // Live child text is flat until the next transcript projection.
+    // Live child output is flat until the next transcript projection.
     if (
       status === 'done' &&
       block.parentToolUseId &&
-      (block.type === 'text' || block.type === 'thinking')
+      (block.type === 'text' || block.type === 'thinking' || block.type === 'tool')
     ) {
       const parent = blocksById?.get(block.parentToolUseId)
       if (parent?.type === 'subagent' && parent.agentThreadId && isActiveStatus(parent.status))
         return block
     }
+    if (block.type === 'subagent' || block.type === 'tool')
+      return settleWorkbenchProcessingBlock(block, status) as typeof block
     return { ...block, status, completedAt: block.completedAt ?? Date.now() }
   })
 }

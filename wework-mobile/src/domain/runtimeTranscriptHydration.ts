@@ -7,10 +7,14 @@ import {
   recordField,
   stringField,
 } from '../../../packages/chat-core/src/response-api-decoder'
-import { normalizeBlockStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
+import {
+  isActiveStatus,
+  normalizeBlockStatus,
+  isTerminalBlockStatus,
+} from './mobileProcessingBlocks'
 import { chatReducer, type ChatAction } from './chatReducer'
 import { appendTextDelta, streamTextLength } from './mobileMessageFields'
-import { targetsNativeSubagent } from './mobileMessageOrdering'
+import { nativeSubagentTarget } from './mobileMessageOrdering'
 import type { ChatMessage, RuntimeTranscriptResponse } from '@/types/runtime'
 
 export function hydrateRuntimeTranscript(
@@ -78,7 +82,12 @@ export function hydrateRuntimeTranscript(
     if (message.role !== 'assistant' || !message.subtaskId) continue
     statusByTurn.set(message.subtaskId, message.status)
     for (const block of message.blocks ?? []) {
-      if (block.type !== 'tool' || commandExecutionPayload(block)?.status !== 'inProgress') continue
+      if (
+        block.type !== 'tool' ||
+        block.parentToolUseId ||
+        commandExecutionPayload(block)?.status !== 'inProgress'
+      )
+        continue
       const commands = runningCommands.get(message.subtaskId) ?? new Set<string>()
       commands.add(block.id)
       runningCommands.set(message.subtaskId, commands)
@@ -206,17 +215,9 @@ function updatesIndependentBlock(
   subtaskId: string,
   messages?: ChatMessage[]
 ): boolean {
-  if (eventName !== 'response.block.updated' && eventName !== 'response.block.created') return false
+  const created = eventName === 'response.block.created'
+  if (!created && eventName !== 'response.block.updated') return false
   const inline = recordField(data, 'block')
-  if (eventName === 'response.block.created') {
-    if (!messages || data.replacesItemId != null || data.replaces_item_id != null) return false
-    const id = idField(inline, 'id')
-    const parent = inline.parentToolUseId ?? inline.parent_tool_use_id
-    if (!id || typeof parent !== 'string' || !parent) return false
-    if (inline.type !== 'text' && inline.type !== 'thinking') return false
-    if (typeof inline.content !== 'string') return false
-    return targetsNativeSubagent(messages, subtaskId, id, false, parent)
-  }
   const id = idField(data, 'blockId') ?? idField(data, 'block_id') ?? idField(inline, 'id')
   if (!id) return false
   const updates = recordField(data, 'updates')
@@ -224,20 +225,44 @@ function updatesIndependentBlock(
     stringField(updates, 'status') ?? stringField(inline, 'status')
   )
   const terminal = isTerminalBlockStatus(status)
-  if (terminal && running?.has(id)) return true
-  // Only a known child can keep streaming. Never replace or reparent a block
-  // while replaying events over a completed turn.
+  const parentId = inline.parentToolUseId ?? inline.parent_tool_use_id
   if (
-    !messages ||
-    data.block != null ||
+    data.replacesItemId != null ||
+    data.replaces_item_id != null ||
     updates.parentToolUseId != null ||
     updates.parent_tool_use_id != null
   )
     return false
-  if (
-    !terminal &&
-    (status !== 'streaming' || typeof (updates.contentDelta ?? updates.content_delta) !== 'string')
+  if (!created && terminal && running?.has(id) && parentId == null) return true
+  const parent = typeof parentId === 'string' ? parentId : undefined
+  if (!messages || (data.block != null && (idField(inline, 'id') !== id || !parent))) return false
+  const target = nativeSubagentTarget(messages, subtaskId, id, parent)
+  if (!target) return false
+  const { agent, block } = target
+  const active = isActiveStatus(agent.status)
+  if (created && (block || !active)) return false
+  if (inline.type === 'tool') {
+    const name = inline.toolName ?? inline.tool_name
+    const toolId = inline.toolUseId ?? inline.tool_use_id
+    if (!name || typeof name !== 'string' || (toolId != null && toolId !== id)) return false
+    // A tool can finish with just a snapshot. A known pending tool may also
+    // receive its final output after the agent itself has completed.
+    if (!created && !terminal) return false
+    return block
+      ? block.type === 'tool' && block.toolName === name && isActiveStatus(block.status)
+      : active
+  }
+  if (created)
+    return (
+      (inline.type === 'text' || inline.type === 'thinking') && typeof inline.content === 'string'
+    )
+  if (!block || data.block != null || isTerminalBlockStatus(block.status)) return false
+  if (terminal) return true
+  if (!active || status !== 'streaming') return false
+  if (block.type === 'tool')
+    return typeof (updates.toolOutputDelta ?? updates.tool_output_delta) === 'string'
+  return (
+    (block.type === 'text' || block.type === 'thinking') &&
+    typeof (updates.contentDelta ?? updates.content_delta) === 'string'
   )
-    return false
-  return targetsNativeSubagent(messages, subtaskId, id, terminal)
 }
