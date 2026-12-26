@@ -451,15 +451,6 @@ export function useDesktopPaneBrowserActions({
         source,
         disposition,
       }
-      if (disposition === 'select-tab' || disposition === 'hide-panel') {
-        if (!targetByLabel) return
-        if (disposition === 'hide-panel') {
-          if (rightPanelView === targetByLabel) setRightPanelOpen(false)
-        } else {
-          openBrowserTab(null, targetByLabel)
-        }
-        return
-      }
       const opensNewBrowserTab =
         disposition === 'new-tab' || source === 'user' || source === 'popup'
       const activeBrowserTab = isRightWorkspaceBrowserTab(rightPanelView) ? rightPanelView : null
@@ -469,13 +460,7 @@ export function useDesktopPaneBrowserActions({
         opensNewBrowserTab ? undefined : (targetByLabel ?? activeBrowserTab ?? undefined)
       )
     },
-    [
-      browserStatesRef,
-      defaultEmbeddedBrowserLabel,
-      openBrowserTab,
-      rightPanelView,
-      setRightPanelOpen,
-    ]
+    [browserStatesRef, defaultEmbeddedBrowserLabel, openBrowserTab, rightPanelView]
   )
   const selectBrowserView = useCallback(
     (after?: RightWorkspaceBrowserTab, url?: string) => {

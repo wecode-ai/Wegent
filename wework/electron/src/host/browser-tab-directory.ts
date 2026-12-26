@@ -12,6 +12,8 @@ export interface BrowserTab {
   nativeLabel: string
   navigationRevision: number
   visible: boolean
+  /** Targeted navigation preserves an explicit background request across task transfers. */
+  openedInBackground?: boolean
   suspended?: boolean
   dirty?: boolean
   annotating?: boolean

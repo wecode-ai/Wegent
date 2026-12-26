@@ -207,6 +207,7 @@ export interface BrowserHostEvent {
     | 'download'
     | 'local-file-preview'
     | 'open-request'
+    | 'panel-request'
     | 'resize-request'
     | 'page-state'
     | 'popup'
@@ -2293,7 +2294,8 @@ export class EmbeddedBrowserManager {
     const previous = this.entries.get(this.activeLabel(normalizedBaseLabel))
     this.tabs.select(normalizedBaseLabel, normalizedActiveLabel)
     const next = this.entries.get(normalizedActiveLabel)
-    if (next) this.updateVisibility(next, true)
+    // A retained task can change its selection while its entire pane is hidden.
+    if (foreground && next) this.updateVisibility(next, true)
     if (previous && previous !== next) this.updateVisibility(previous, false)
   }
 
@@ -2635,6 +2637,11 @@ export class EmbeddedBrowserManager {
 
   requestOpen(payload: Record<string, unknown>): void {
     this.emit('open-request', payload)
+  }
+
+  requestPanel(label: string, visible: boolean): void {
+    const { nativeLabel } = this.required(label)
+    this.emit('panel-request', { label, nativeLabel, visible })
   }
 
   publishTabState(label: string) {

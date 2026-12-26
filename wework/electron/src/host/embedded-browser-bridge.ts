@@ -735,6 +735,7 @@ export class EmbeddedBrowserBridge {
         const id = this.browser.guestIdentity(newLabel)
         const record = id == null ? undefined : this.browser.tabs.byGuest(id)
         if (!record || (owner !== DEFAULT_LABEL && record.owner !== owner)) return staleTab()
+        record.tab.openedInBackground = request.options?.background === true
         this.browser.tabs.setPurpose(
           record,
           request.options?.temporary === true ? 'temporary' : 'deliverable',
@@ -1144,8 +1145,15 @@ export class EmbeddedBrowserBridge {
     const url = requiredString(request.url, 'url')
     const timeoutMs = request.timeoutMs ?? OPEN_TIMEOUT_MS
     const openDeadline = performance.now() + timeoutMs
+    const background =
+      request.options?.background === true ||
+      (typeof baseLabel !== 'string' &&
+        this.browser.tabs.get(baseLabel.owner, baseLabel.tabId)?.tab.openedInBackground === true)
     let resolvedLabel = label
-    if (!this.browser.has(resolvedLabel)) {
+    if (this.browser.has(label)) {
+      // The renderer owns panel selection, including transitions still in progress.
+      if (!background) this.browser.requestPanel(label, true)
+    } else {
       if (typeof baseLabel !== 'string') throw new Error('The requested browser tab was closed.')
       this.browser.requestOpen({
         id: `agent-open-${Date.now()}-${randomBytes(6).toString('hex')}`,
@@ -1154,7 +1162,7 @@ export class EmbeddedBrowserBridge {
         source: 'agent',
         disposition: request.action === 'newTab' ? 'new-tab' : 'current-tab',
         expiresAt: Date.now() + timeoutMs,
-        ...(request.options?.background === true && { background: true }),
+        ...(background && { background: true }),
         targetLabel: label,
         parentLabel: null,
         browserSessionId: request.browserSessionId ?? null,
