@@ -47,7 +47,7 @@ pub(super) fn validate(record: &Value, link: &RuntimeTaskLink) -> Result<(), App
     if expected["engine"].as_str().is_none() || expected["id"].as_str().is_none_or(str::is_empty) {
         return Err(invalid("Event wait has no original native session binding"));
     }
-    if !ci::same_scope(record, link) || expected["engine"].as_str() != engine(link) {
+    if !ci::matches_task_scope(record, link) || expected["engine"].as_str() != engine(link) {
         return Err(changed());
     }
     if record["ci_binding"].is_string() {

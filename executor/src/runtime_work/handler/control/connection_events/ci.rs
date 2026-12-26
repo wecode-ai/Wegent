@@ -27,12 +27,34 @@ pub(super) fn denied() -> AppIpcError {
     )
 }
 
+pub(in crate::runtime_work::handler) const TIMER_EVENT_MARKER: &str =
+    crate::runtime_work::util::CONNECTION_EVENT_TIMER_MARKER;
+
+pub(super) fn allows_issue_timer(link: &RuntimeTaskLink) -> bool {
+    let origin = &link.runtime_handle["origin"];
+    origin["type"] == "issue_dispatch" && origin["initiatedBy"] == "stand_in"
+}
+
+pub(super) fn is_issue_timer_record(record: &Value, link: &RuntimeTaskLink) -> bool {
+    allows_issue_timer(link)
+        && record.get("ci_binding").is_none()
+        && record["source"]["providerId"] == timer::ID
+        && record["task_id"] == link.local_task_id
+        && record["device_id"] == link.runtime_handle["origin"]["deviceId"]
+}
+
 pub(in crate::runtime_work::handler) fn is_ci_input(request: &ExecutionRequest) -> bool {
-    request.extra.contains_key("resource_event_keys")
-        && request
-            .extra
-            .get("origin")
-            .is_some_and(workbench_control::delegated_ci_origin)
+    let Some(origin) = request.extra.get("origin") else {
+        return false;
+    };
+    if !request.extra.contains_key("resource_event_keys")
+        || !workbench_control::delegated_ci_origin(origin)
+    {
+        return false;
+    }
+    !(origin["type"] == "issue_dispatch"
+        && origin["initiatedBy"] == "stand_in"
+        && request.extra.get(TIMER_EVENT_MARKER) == Some(&Value::Bool(true)))
 }
 
 // The queue and the subscription journal commit separately. Keep a
@@ -257,7 +279,7 @@ pub(super) fn matches_task_scope(record: &Value, link: &RuntimeTaskLink) -> bool
     if record.get("ci_binding").is_some() {
         bound(record, link)
     } else {
-        binding(link).is_none()
+        binding(link).is_none() || is_issue_timer_record(record, link)
     }
 }
 
@@ -562,6 +584,83 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    pub(super) async fn verify_ci_runtime_user(
+        &self,
+        link: &RuntimeTaskLink,
+    ) -> Result<(), AppIpcError> {
+        let user = link.runtime_handle["origin"]["userId"]
+            .as_i64()
+            .ok_or_else(denied)?;
+        if user != 0 || self.backend_connection_snapshot()?.is_some() {
+            self.verify_runtime_user(&link.runtime_handle["origin"])
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn issue_timer_operation(
+        &self,
+        context: &ControlContext,
+        link: &RuntimeTaskLink,
+        operation: &str,
+        args: &Value,
+    ) -> Result<Option<Option<Value>>, AppIpcError> {
+        match operation {
+            "list_connection_event_providers" if args["provider_id"] == timer::ID => {
+                self.check_ci_caller(context, link)?;
+                self.verify_ci_runtime_user(link).await?;
+                Ok(Some(Some(json!({"items":[timer::provider()]}))))
+            }
+            "list_connection_event_providers" if args["provider_id"].is_null() => {
+                self.check_ci_caller(context, link)?;
+                self.verify_ci_runtime_user(link).await?;
+                let mut items = Vec::new();
+                if Box::pin(self.authorize_ci_task(context, link))
+                    .await
+                    .is_ok()
+                {
+                    let mut catalog = call_scoped(
+                        "catalog",
+                        None,
+                        json!({"providerId":null}),
+                        Some(&task_scope(&context.task_id)),
+                    )
+                    .await?;
+                    if let Some(list) = catalog["items"].as_array_mut() {
+                        list.retain(|item| matches!(item["id"].as_str(), Some(GITHUB | GITLAB)));
+                        items.extend(list.drain(..));
+                    }
+                }
+                items.push(timer::provider());
+                Ok(Some(Some(connection_event_provider_catalog(
+                    json!({"items":items}),
+                    None,
+                )?)))
+            }
+            "list_connection_event_resources" if args["provider_id"] == timer::ID => {
+                self.check_ci_caller(context, link)?;
+                self.verify_ci_runtime_user(link).await?;
+                Ok(Some(Some(timer::resources(args)?)))
+            }
+            "subscribe_connection_events" if args["source"]["providerId"] == timer::ID => {
+                self.check_ci_caller(context, link)?;
+                self.verify_ci_runtime_user(link).await?;
+                if args.get("git_wait").is_some() {
+                    return Err(denied());
+                }
+                Box::pin(self.authorize_connection_event_target(context, link)).await?;
+                Ok(Some(None))
+            }
+            "list_connection_event_subscriptions" => {
+                self.check_ci_caller(context, link)?;
+                self.verify_ci_runtime_user(link).await?;
+                Box::pin(self.authorize_connection_event_target(context, link)).await?;
+                Ok(Some(None))
+            }
+            _ => Ok(None),
+        }
+    }
+
     pub(super) async fn ci_operation(
         &self,
         context: &ControlContext,
@@ -575,16 +674,17 @@ impl RuntimeWorkRpcHandler {
         if operation == "cancel_connection_event_subscription" {
             // An owner may stop a bound wait even after the underlying Issue closes.
             self.check_ci_caller(context, &link)?;
-            let user = link.runtime_handle["origin"]["userId"]
-                .as_i64()
-                .ok_or_else(denied)?;
-            if user != 0 || self.backend_connection_snapshot()?.is_some() {
-                self.verify_runtime_user(&link.runtime_handle["origin"])
-                    .await?;
-            }
+            self.verify_ci_runtime_user(&link).await?;
             return Ok(None);
         }
-        self.authorize_ci_task(context, &link).await?;
+        if allows_issue_timer(&link) {
+            if let Some(outcome) =
+                Box::pin(self.issue_timer_operation(context, &link, operation, args)).await?
+            {
+                return Ok(outcome);
+            }
+        }
+        Box::pin(self.authorize_ci_task(context, &link)).await?;
         match operation {
             "list_connection_event_providers" => {
                 let provider = args["provider_id"].as_str();

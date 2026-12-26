@@ -1432,3 +1432,290 @@ fn antigravity_acp_conversation_arms_pr_wait_and_enqueues_wakeup_in_original_ses
             server.abort();
         });
 }
+
+#[test]
+fn reassigned_stand_in_issue_allows_scoped_timer_while_blocking_ci_waits() {
+    let _lock = crate::test_env::lock();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let _env = EnvGuard::home(root.path().to_str().unwrap());
+            let app = axum::Router::new().route(
+                "/api/users/me",
+                axum::routing::get(|| async { axum::Json(json!({"id": 7})) }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+                backend_url: format!("http://{address}"),
+                auth_token: "test-session".into(),
+                authenticated_user_id: Some(7),
+                ..Default::default()
+            });
+            let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+            let mut settings = store.personal_stand_in(7, "control-test-device").unwrap();
+            settings["primary"] = json!({
+                "enabled": true,
+                "prompt": "Review",
+                "preferences": "",
+                "collaboration": {
+                    "enabled": true,
+                    "allProjects": true,
+                    "projects": [],
+                    "excludedProjects": [],
+                    "tags": [],
+                    "policy": {"automatic": true, "askBeforeAct": true}
+                }
+            });
+            store
+                .save_personal_stand_in(7, "control-test-device", settings)
+                .unwrap();
+            let project = store
+                .create_project(serde_json::from_value(json!({"name": "Local Review"})).unwrap())
+                .unwrap();
+            let issue = store
+                .create_task(
+                    &project.id,
+                    serde_json::from_value(json!({"title": "Reassigned", "assignee_user_id": 99}))
+                        .unwrap(),
+                )
+                .unwrap();
+            let origin = json!({
+                "type": "issue_dispatch",
+                "projectStore": "local",
+                "initiatedBy": "stand_in",
+                "standInId": "@primary",
+                "userId": 7,
+                "deviceId": "control-test-device",
+                "runtimeTaskId": "caller",
+                "publicConversation": true,
+                "trigger": "assignment",
+                "cloudProjectId": project.id,
+                "loopItemId": issue.id,
+                "humanAssignmentId": format!("{}-1", issue.id)
+            });
+            let mut link = seed(&handler, "caller");
+            link.thread_id = Some("c0dd0000-0000-4000-8000-000000000009".into());
+            link.runtime_handle = json!({
+                "runtime": "codex",
+                "origin": origin,
+                "changeRequests": [GITHUB_PR],
+                "executionRequest": {
+                    "user_id": 7,
+                    "bot": [{"shell_type": "Codex"}],
+                    "model_config": {"model_id": "gpt-test", "api_key": "synthetic-key"}
+                }
+            });
+            let mut execution = runtime_event_request_from_link(&link);
+            crate::runtime_work::api_context::inject_current_session(
+                &mut execution,
+                "control-test-device",
+                "caller",
+            );
+            let control = ControlContext::for_connection_events(&execution).unwrap();
+            assert!(control.ci_only());
+            handler.store.upsert_task(link);
+            let identity =
+                crate::runtime_work::handler::stand_in_task_permissions::issue_conversation_identity(
+                    &execution.extra["origin"],
+                );
+            handler
+                .store
+                .bind_issue_conversation(&identity, "caller")
+                .unwrap();
+
+            // Reassigned Issue still exposes wework/timer, but excludes Git CI providers.
+            let providers = handler
+                .control_operation(&control, "list_connection_event_providers", json!({}))
+                .await
+                .unwrap();
+            assert_eq!(
+                providers["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|item| item["id"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                vec![timer::ID]
+            );
+            let timer_provider = handler
+                .control_operation(
+                    &control,
+                    "list_connection_event_providers",
+                    json!({"provider_id": timer::ID}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(timer_provider["items"][0]["id"], timer::ID);
+
+            let ci_denied = handler
+                .control_operation(
+                    &control,
+                    "list_connection_event_resources",
+                    json!({
+                        "provider_id": "@wegent/dsh-connection-git/github",
+                        "kind": "repository",
+                        "query": json!({"instance":"https://github.com","repository":"org/repo","monitoredObjects":[{"entityKind":"change_request","number":1}]}).to_string()
+                    }),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(ci_denied.code, "permission_denied");
+            assert_eq!(ci_denied.message, "Issue is no longer assigned to you");
+
+            let resources = handler
+                .control_operation(
+                    &control,
+                    "list_connection_event_resources",
+                    json!({"provider_id": timer::ID, "kind": "delay", "query": "0.05"}),
+                )
+                .await
+                .unwrap();
+            let source = resources["items"][0].clone();
+            assert_eq!(source["providerId"], timer::ID);
+
+            // Arm two timers: verify listing, cancellation, and busy queueing without ci_binding.
+            let armed = handler
+                .control_operation(
+                    &control,
+                    "subscribe_connection_events",
+                    json!({
+                        "subscription_key": "timer-run",
+                        "source": source,
+                        "continuation": "Continue after timer"
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(armed["subscription"]["status"], "armed");
+            assert_eq!(armed["subscription"]["timeout_seconds"], 3);
+            let armed_cancel = handler
+                .control_operation(
+                    &control,
+                    "subscribe_connection_events",
+                    json!({
+                        "subscription_key": "timer-cancel",
+                        "source": source,
+                        "continuation": "Cancel me"
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(armed_cancel["subscription"]["status"], "armed");
+
+            let saved_task = handler.store.get_task("caller").unwrap();
+            assert!(!ci::waiting(&saved_task));
+
+            let listed = handler
+                .control_operation(&control, "list_connection_event_subscriptions", json!({}))
+                .await
+                .unwrap();
+            let listed_keys: Vec<_> = listed["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["subscription_key"].as_str().unwrap())
+                .collect();
+            assert!(listed_keys.contains(&"timer-run"));
+            assert!(listed_keys.contains(&"timer-cancel"));
+
+            let cancelled = handler
+                .control_operation(
+                    &control,
+                    "cancel_connection_event_subscription",
+                    json!({"subscription_key": "timer-cancel"}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(cancelled["subscription"]["status"], "cancelled");
+
+            // Expire the timer while the conversation is actively busy and verify delivery queues.
+            let id = handler.subscription_id("caller", "timer-run");
+            let mut record = event_store::read(
+                &handler.event_subscription_path(),
+                event_store::Scope::Row("operations", &id),
+                |state| Ok(state["operations"][&id].clone()),
+            )
+            .unwrap();
+            assert!(record.get("ci_binding").is_none());
+            record["source"]["enabledAfter"] = json!("2020-01-01T00:00:00Z");
+            handler.save_event_subscription(&id, &record).unwrap();
+
+            handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .active_task_ids
+                .insert("caller".into(), RuntimeTaskKind::Personal.into());
+            let snapshot = event_store::read(
+                &handler.event_subscription_path(),
+                event_store::Scope::Row("operations", &id),
+                |state| Ok(state["operations"][&id].clone()),
+            )
+            .unwrap();
+            handler
+                .poll_conversation_subscription(&id, snapshot)
+                .await
+                .unwrap();
+
+            let delivered = event_store::read(
+                &handler.event_subscription_path(),
+                event_store::Scope::Row("operations", &id),
+                |state| Ok(state["operations"][&id].clone()),
+            )
+            .unwrap();
+            assert_eq!(delivered["status"], "delivered");
+            let op_id = delivered["operation_id"].as_str().unwrap();
+            let current_task = handler.store.get_task("caller").unwrap();
+            handler
+                .validate_event_input_session("caller", Some(op_id), &current_task)
+                .unwrap();
+
+            let queued = handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .queued_turns
+                .snapshot();
+            assert_eq!(queued.len(), 1);
+            assert_eq!(queued[0].request.extra["runtime_command_id"], json!(op_id));
+            assert_eq!(
+                queued[0].request.extra.get(ci::TIMER_EVENT_MARKER),
+                Some(&json!(true))
+            );
+            assert!(!ci::is_ci_input(&queued[0].request));
+
+            // Forging TIMER_EVENT_MARKER via payload metadata is stripped, and stand_in_task
+            // can never bypass ci::is_ci_input even if the marker were set directly.
+            let mut forged = execution.clone();
+            forged
+                .extra
+                .insert(ci::TIMER_EVENT_MARKER.into(), json!(true));
+            apply_runtime_payload_metadata(
+                &mut forged,
+                &json!({"resourceEventKeys": ["a".repeat(64)]}),
+            );
+            assert!(forged.extra.get(ci::TIMER_EVENT_MARKER).is_none());
+            assert!(ci::is_ci_input(&forged));
+
+            let mut stand_in_task = ExecutionRequest::default();
+            stand_in_task.extra.insert(
+                "origin".into(),
+                json!({"type": "stand_in_task", "sourceTaskId": "parent"}),
+            );
+            stand_in_task
+                .extra
+                .insert("resource_event_keys".into(), json!(["a".repeat(64)]));
+            stand_in_task
+                .extra
+                .insert(ci::TIMER_EVENT_MARKER.into(), json!(true));
+            assert!(ci::is_ci_input(&stand_in_task));
+            server.abort();
+        });
+}

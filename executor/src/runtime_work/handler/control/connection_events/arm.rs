@@ -31,7 +31,7 @@ impl RuntimeWorkRpcHandler {
         } else if intent["source"].get("observeCurrentStatus").is_some() {
             return Err(invalid("Current Git status observation requires git_wait"));
         }
-        let ci_binding = ci::binding(link);
+        let ci_binding = (!timer).then(|| ci::binding(link)).flatten();
         let mut migrated_key = None;
         let merge = args["git_wait"] == "merge";
         if let Some(record) = records.get(&id) {

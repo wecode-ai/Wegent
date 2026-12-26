@@ -172,7 +172,7 @@ impl RuntimeWorkRpcHandler {
         thread: &str,
         request: &mut ExecutionRequest,
     ) -> bool {
-        let (change_requests, scope) = self
+        let (change_requests, scope, allows_timer) = self
             .store
             .read_task(task, |link| {
                 let change_requests =
@@ -184,9 +184,13 @@ impl RuntimeWorkRpcHandler {
                                 .filter_map(|url| canonical_pr(url).ok())
                                 .collect::<Vec<_>>()
                         });
-                (change_requests, ci::binding(link))
+                (
+                    change_requests,
+                    ci::binding(link),
+                    ci::allows_issue_timer(link),
+                )
             })
-            .unwrap_or((None, None));
+            .unwrap_or((None, None, false));
         let path = self.event_subscription_path();
         let task = task.to_owned();
         let thread = thread.to_owned();
@@ -197,8 +201,12 @@ impl RuntimeWorkRpcHandler {
                     .into_iter()
                     .flat_map(|records| records.values())
                     .filter(|record| {
-                        record.get("ci_binding") == scope.as_ref()
-                            && record["session"]["engine"] == "Codex" && record["session"]["id"] == thread
+                        (record.get("ci_binding") == scope.as_ref()
+                            || (allows_timer
+                                && record.get("ci_binding").is_none()
+                                && record["source"]["providerId"] == timer::ID))
+                            && record["session"]["engine"] == "Codex"
+                            && record["session"]["id"] == thread
                     })
                     .map(|record| {
                         let source = &record["source"];
@@ -284,7 +292,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         task: &str,
         keys: &[String],
-    ) -> Result<std::collections::BTreeMap<String, (Value, Value)>, AppIpcError> {
+    ) -> Result<std::collections::BTreeMap<String, resource_delivery::EventFact>, AppIpcError> {
         if keys.is_empty() {
             return Ok(Default::default());
         }
@@ -737,15 +745,20 @@ impl RuntimeWorkRpcHandler {
         }
         if operation == "list_connection_event_subscriptions" {
             let binding = ci::binding(&link);
-            return event_store::read(
-                &self.event_subscription_path(),
-                event_store::Scope::TaskBinding(task, binding.as_ref().and_then(Value::as_str)),
-                |state| {
-                    Ok(
-                        json!({"items":state["operations"].as_object().unwrap().values().filter(|record| record.get("ci_binding") == binding.as_ref()).map(public_subscription).collect::<Vec<_>>()}),
-                    )
-                },
-            );
+            let scope = if ci::allows_issue_timer(&link) {
+                event_store::Scope::Task(task)
+            } else {
+                event_store::Scope::TaskBinding(task, binding.as_ref().and_then(Value::as_str))
+            };
+            return event_store::read(&self.event_subscription_path(), scope, |state| {
+                Ok(json!({"items":state["operations"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .filter(|record| ci::matches_task_scope(record, &link))
+                    .map(public_subscription)
+                    .collect::<Vec<_>>()}))
+            });
         }
         let key = args["subscription_key"].as_str().unwrap();
         if key.len() > 256 {
@@ -753,6 +766,22 @@ impl RuntimeWorkRpcHandler {
         }
         let id = self.subscription_id(task, key);
         if operation == "cancel_connection_event_subscription" {
+            let preview = event_store::read(
+                &self.event_subscription_path(),
+                event_store::Scope::Row("operations", &id),
+                |state| {
+                    state["operations"]
+                        .get(&id)
+                        .cloned()
+                        .ok_or_else(|| invalid("Subscription not found in this conversation"))
+                },
+            )?;
+            if !ci::matches_task_scope(&preview, &link) {
+                return Err(ci::denied());
+            }
+            if context.ci_only() && !preview["ci_binding"].is_string() {
+                Box::pin(self.authorize_connection_event_target(context, &link)).await?;
+            }
             let goal_gate = self.task_send_gate(&format!("goal-status:{task}"));
             let goal_guard = goal_gate.lock().await;
             let mut record = event_store::read(
@@ -794,6 +823,7 @@ impl RuntimeWorkRpcHandler {
         // An idempotent arm can find a journal row committed just before a
         // failed task write. Never acknowledge it with a missing wait.
         if context.ci_only()
+            && args["source"]["providerId"] != timer::ID
             && subscription["wait_for_event"] == true
             && matches!(
                 subscription["status"].as_str(),
@@ -1290,7 +1320,18 @@ impl RuntimeWorkRpcHandler {
         if record["status"] != "pending" || link.interaction_status.is_some() {
             return Ok(());
         }
-        if context.ci_only() {
+        let ci_wait = record["ci_binding"].is_string();
+        if context.ci_only() && !ci_wait {
+            if !ci::is_issue_timer_record(&record, &link) {
+                return Err(ci::denied());
+            }
+            Box::pin(self.verify_ci_runtime_user(&link)).await?;
+            Box::pin(self.authorize_connection_event_target(&context, &link)).await?;
+        }
+        if ci_wait {
+            if !context.ci_only() || !ci::bound(&record, &link) {
+                return Err(ci::denied());
+            }
             // A queued acknowledgement would clear the wait while the subscribing
             // turn can still report completion. Keep the event durable until idle.
             if self.is_busy_for_message_sequence(&task) {
@@ -1373,7 +1414,7 @@ impl RuntimeWorkRpcHandler {
             .await {
                 Ok(result) => result,
                 // Payload compilation stopped before the control journal accepted a command.
-                Err(error) if context.ci_only() && error.code == "model_configuration_required" => {
+                Err(error) if ci_wait && error.code == "model_configuration_required" => {
                     record["status"] = json!("needs_attention");
                     record["delivery_rejected"] = json!(true);
                     record["error_code"] = json!(error.code);
@@ -1386,7 +1427,7 @@ impl RuntimeWorkRpcHandler {
         let command = &operation["result"]["commandId"];
         // The executor can finish before the control receipt is committed.
         // Only a completed result from this exact event can close that gap.
-        let completed = context.ci_only()
+        let completed = ci_wait
             && matches!(
                 operation["delivery_status"].as_str(),
                 Some("pending" | "needs_attention")
@@ -1402,7 +1443,7 @@ impl RuntimeWorkRpcHandler {
             record["status"] = json!("needs_attention");
             // A transport error may have occurred after admission. Only an explicit
             // rejection proves that no native turn will settle this assignment.
-            if context.ci_only() && operation["delivery_status"] == "rejected" {
+            if ci_wait && operation["delivery_status"] == "rejected" {
                 record["delivery_rejected"] = json!(true);
                 record["error_code"] = operation["result"]["code"].clone();
             }
