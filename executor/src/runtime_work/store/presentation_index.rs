@@ -97,7 +97,18 @@ impl PresentationIndex {
             .map(str::trim)
             .filter(|id| !id.is_empty())
             .collect();
-        self.matching(task.thread_id.as_deref(), &turns, &HashSet::new())
+        let scoped = self.turns.get(&task.thread_id);
+        let legacy = self.turns.get(&None);
+        turns
+            .iter()
+            .filter_map(|key| {
+                scoped
+                    .and_then(|map| map.get(*key))
+                    .or_else(|| legacy.and_then(|map| map.get(*key)))
+            })
+            .flatten()
+            .copied()
+            .collect()
     }
 
     pub(super) fn retire_revision(&mut self, handle: &mut Value, ordinal: usize) {
@@ -180,10 +191,11 @@ impl PresentationIndex {
         let legacy = self.turns.get(&None);
         turns
             .iter()
-            .filter_map(|key| {
+            .flat_map(|key| {
                 scoped
                     .and_then(|map| map.get(*key))
-                    .or_else(|| legacy.and_then(|map| map.get(*key)))
+                    .into_iter()
+                    .chain(legacy.and_then(|map| map.get(*key)))
             })
             .chain(clients.iter().filter_map(|key| self.clients.get(*key)))
             .flatten()

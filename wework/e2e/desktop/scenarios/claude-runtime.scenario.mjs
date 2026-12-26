@@ -685,11 +685,14 @@ export async function createDesktopScenario(
           assert.ok(serialized.includes('<wework_portable_handoff'))
           returnAttempts++
           if (returnAttempts === 1) {
-            response.writeHead(400, { 'content-type': 'application/json' })
+            // Use 403 permission_error rather than 400 invalid_request_error so
+            // Claude Code CLI fails the turn immediately instead of issuing an
+            // internal beta-header fallback retry before the user clicks retry.
+            response.writeHead(403, { 'content-type': 'application/json' })
             response.end(
               JSON.stringify({
                 error: {
-                  type: 'invalid_request_error',
+                  type: 'permission_error',
                   message: 'The first handoff request was rejected',
                 },
               })

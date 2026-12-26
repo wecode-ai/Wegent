@@ -801,10 +801,13 @@ pub(in crate::runtime_work::handler) fn filter_presentations_for_codex_thread(
         .into_iter()
         .filter(|p| match p.get("sessionThreadId").and_then(Value::as_str) {
             Some(sid) => sid == thread_id,
-            None => p
-                .get("turnId")
-                .and_then(Value::as_str)
-                .is_none_or(|turn_id| !explicit_turns.contains(turn_id)),
+            None => {
+                p.get("runtimeGuidance").and_then(Value::as_bool) == Some(true)
+                    || p.get("guidance").and_then(Value::as_bool) == Some(true)
+                    || p.get("turnId")
+                        .and_then(Value::as_str)
+                        .is_none_or(|turn_id| !explicit_turns.contains(turn_id))
+            }
         })
         .collect()
 }

@@ -3752,10 +3752,11 @@ impl RuntimeWorkRpcHandler {
             display["guidance"] = json!(true);
             display["ensureVisible"] = json!(false);
             self.store.update_task_without_snapshot(task, |link| {
-                append_runtime_handle_user_message_presentation(
-                    &mut link.runtime_handle,
-                    display.clone(),
-                );
+                let mut entry = display.clone();
+                if let Some(thread) = link.thread_id.as_deref().filter(|id| !id.trim().is_empty()) {
+                    entry["sessionThreadId"] = json!(thread);
+                }
+                append_runtime_handle_user_message_presentation(&mut link.runtime_handle, entry);
             });
         }
         let mut result = self
@@ -3781,6 +3782,11 @@ impl RuntimeWorkRpcHandler {
                 if let Some(mut presentation) = presentation {
                     presentation["turnId"] = result["turnId"].clone();
                     self.store.update_task_without_snapshot(task, |link| {
+                        if let Some(thread) =
+                            link.thread_id.as_deref().filter(|id| !id.trim().is_empty())
+                        {
+                            presentation["sessionThreadId"] = json!(thread);
+                        }
                         retain_stand_in_guidance_source(link, &result["turnId"], &presentation);
                         append_runtime_handle_user_message_presentation(
                             &mut link.runtime_handle,
@@ -4190,6 +4196,9 @@ impl RuntimeWorkRpcHandler {
             presentation["guidance"] = json!(true);
             presentation["runtimeGuidance"] = json!(true);
             self.store.update_task_without_snapshot(task_id, |link| {
+                if let Some(thread) = link.thread_id.as_deref().filter(|id| !id.trim().is_empty()) {
+                    presentation["sessionThreadId"] = json!(thread);
+                }
                 append_runtime_handle_user_message_presentation(
                     &mut link.runtime_handle,
                     presentation,

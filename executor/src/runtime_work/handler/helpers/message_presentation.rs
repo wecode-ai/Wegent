@@ -170,6 +170,11 @@ fn bind_native_user_presentations(messages: &mut [Value], presentations: &[Value
     // binding can restore it, including when multiple prompts share the text.
     let mut turns = HashMap::new();
     for presentation in presentations {
+        if bool_field(presentation, "guidance") == Some(true)
+            || bool_field(presentation, "runtimeGuidance") == Some(true)
+        {
+            continue;
+        }
         let Some(turn) = presentation["turnId"].as_str().filter(|id| !id.is_empty()) else {
             continue;
         };

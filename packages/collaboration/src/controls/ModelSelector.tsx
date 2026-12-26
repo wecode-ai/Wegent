@@ -361,9 +361,12 @@ export function ModelSelector({
           count: parallelCount + 1,
         })
       : undefined
-  const compactLabel = showModelNameOnly && selectedModel
-    ? getModelUiMetadata(selectedModel).modelLabel
-    : selectedModelLabel
+  const compactLabel =
+    showModelNameOnly && selectedModel
+      ? highlightedLabel?.persistent
+        ? `${getModelUiMetadata(selectedModel).modelLabel} ${highlightedLabel.text}`
+        : getModelUiMetadata(selectedModel).modelLabel
+      : selectedModelLabel
   const buttonLabel =
     parallelLabel ??
     (nextTurn
@@ -1045,7 +1048,11 @@ export function ModelSelector({
               />
             ) : undefined
           }
-          highlightedLabel={isMobile || showModelNameOnly ? undefined : highlightedLabel}
+          highlightedLabel={
+            isMobile || (showModelNameOnly && !highlightedLabel?.persistent)
+              ? undefined
+              : highlightedLabel
+          }
           shortcut={modelSelectorShortcut}
           ariaLabel={buttonAriaLabel}
           tooltipLabel={tooltipLabel}
