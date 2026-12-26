@@ -22,22 +22,24 @@ import type { PluginCatalogInput } from './pluginCatalogState'
 
 function managedPluginId(plugin: InstalledPlugin) {
   if (plugin?.spec?.origin === 'created' || plugin?.spec?.source?.type !== 'marketplace') return
-  const managed = isWegentManagedStorePlugin(plugin)
-  let id = Number(plugin.spec.pluginId) || (managed ? linkedCloudPluginId(plugin) : null)
+  // Only an absent, empty or zero legacy ID permits a fallback to the catalog.
+  const primary: unknown = plugin.spec.pluginId
+  if (primary != null && primary !== '' && primary !== 0 && primary !== '0')
+    return positiveId(primary)
   // A numeric catalog ID is only meaningful within its own marketplace.
-  if (!id) {
-    if (
-      !managed &&
-      plugin.spec.sourceProvider !== 'wegent' &&
-      !isWegentCloudMarketplaceId(plugin.spec.source.providerKey)
-    )
-      return
-    id = Number(plugin.spec.source.catalogItemId)
-  }
-  if (Number.isSafeInteger(id) && id > 0) return id
+  const { providerKey, catalogItemId } = plugin.spec.source
+  if (isWegentManagedStorePlugin(plugin)) {
+    const linked = linkedCloudPluginId(plugin)
+    if (linked) return positiveId(linked)
+  } else if (
+    plugin.spec.sourceProvider !== 'wegent' &&
+    (typeof providerKey !== 'string' || !isWegentCloudMarketplaceId(providerKey))
+  )
+    return
+  return positiveId(catalogItemId)
 }
 
-function installationId(value: unknown) {
+function positiveId(value: unknown) {
   if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value))) return
   const id = Number(value)
   if (Number.isSafeInteger(id) && id > 0) return id
@@ -45,13 +47,13 @@ function installationId(value: unknown) {
 
 function serverInstallId(plugin: InstalledPlugin) {
   const labels = plugin?.metadata?.labels as Record<string, unknown> | undefined
-  return installationId(labels?.id)
+  return positiveId(labels?.id)
 }
 
 function accountInstallId(plugin: InstalledPlugin) {
   // Only device copies use a linked ID. A cloud row can still carry stale local aliases.
   const rowId = isWegentManagedStorePlugin(plugin) ? undefined : serverInstallId(plugin)
-  return rowId ?? installationId(linkedCloudInstalledPluginId(plugin))
+  return rowId ?? positiveId(linkedCloudInstalledPluginId(plugin))
 }
 
 /** A regrant can restore catalog visibility without restoring the account install. */
@@ -78,9 +80,10 @@ export async function reconcileMissingInstallations(
     // The catalog can avoid a read, but one confirmed release cannot vouch for its aliases.
     const confirmed = new Set<string>()
     for (const item of response.items) {
-      const installId = installationId(item.installedPluginId)
-      if (installId === undefined) continue
-      const key = `${Number(item.id)}:${installId}`
+      const installId = positiveId(item.installedPluginId)
+      const id = positiveId(item.id)
+      if (installId === undefined || id === undefined) continue
+      const key = `${id}:${installId}`
       if (pendingInstalls.has(key)) confirmed.add(key)
       if (confirmed.size === pendingInstalls.size) return installed
     }

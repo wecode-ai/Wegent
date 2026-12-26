@@ -66,6 +66,20 @@ test('an unlinked account row protects only its own installation during revocati
   expect(read).toHaveBeenCalledTimes(1)
   const response = { items: [], accountInstallations: [active, unlinked] }
   expect(await reconcileMissingInstallations(cached, response, read)).toEqual([retained, active])
+  // Legacy JSON can contain non-string provider keys and non-numeric plugin IDs.
+  const badProvider = market('7200', null)
+  badProvider.spec.sourceProvider = 'user'
+  Object.assign(badProvider.spec.source, { providerKey: 42 })
+  const badIds = [true, false].map(pluginId => {
+    const row = market('7200', null)
+    Object.assign(row.spec, { pluginId })
+    row.spec.source.catalogItemId = '43'
+    return row
+  })
+  for (const row of [badProvider, ...badIds]) {
+    const mixed = { items: [], accountInstallations: [row, active] }
+    expect(await reconcileMissingInstallations(cached, mixed, read)).toEqual([retained, active])
+  }
   const old = market('7199', 44)
   expect(await reconcileMissingInstallations([retained, old], response, read)).toEqual([retained])
   expect(await reconcileMissingInstallations(refreshed, response, read)).toBe(refreshed)
