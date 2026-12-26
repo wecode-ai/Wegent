@@ -595,3 +595,77 @@ async fn background_member_uses_cache_then_escaped_text_for_missing_rows() {
     assert_eq!(team.args, 0);
     assert!(team.sql.ends_with("kinds.user_id = 0 AND kinds.kind = 'Team' AND kinds.namespace = 'default' AND kinds.name = 'example' AND kinds.is_active = true LIMIT 1"));
 }
+
+#[tokio::test]
+async fn named_team_resolution_batches_namespace_grants_and_loads_only_the_newest_match() {
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value::*};
+    for candidates in [2_i64, 100] {
+        let fixture = MysqlRows::start_results(move |sql| {
+            if sql.contains("AS direct_role") {
+                // The newest candidate's matched namespace has insufficient access.
+                // The next two matches must be ranked by Team order, not resolver order.
+                let grant = |id: i64, role: &str| {
+                    vec![
+                        ("team_id", I64(id)),
+                        ("owner_id", I64(id + 1000)),
+                        ("direct_role", Null),
+                        ("entity_type", Text("namespace".into())),
+                        // An older binding uses another spelling of namespace 2.
+                        (
+                            "entity_id",
+                            Text(if id == 1 { "02".into() } else { id.to_string() }),
+                        ),
+                        ("entity_role", Text(role.to_owned())),
+                    ]
+                };
+                let mut rows = vec![grant(candidates + 1, "Viewer")];
+                rows.extend((1..=candidates).rev().map(|id| grant(id, "Reporter")));
+                return (rows[0].clone(), rows);
+            }
+            if sql.contains("resource_type = 'Namespace'") {
+                let member = |id| {
+                    vec![
+                        ("resource_members_resource_id", I64(id)),
+                        ("resource_members_entity_type", Text("user".into())),
+                        ("resource_members_entity_id", Text("7".into())),
+                    ]
+                };
+                let rows = vec![member(1), member(2), member(candidates + 1)];
+                return (rows[0].clone(), rows);
+            }
+            if sql.contains("WHERE kinds.id=?") {
+                let team = vec![
+                    ("kinds_id", I64(2)),
+                    ("kinds_user_id", I64(1002)),
+                    ("kinds_kind", Text("Team".into())),
+                    ("kinds_name", Text("demo".into())),
+                    ("kinds_namespace", Text("default".into())),
+                    ("kinds_json", Text("{}".into())),
+                    ("kinds_is_active", I8(1)),
+                    ("kinds_created_at", DateTime),
+                    ("kinds_updated_at", DateTime),
+                ];
+                return (team.clone(), vec![team]);
+            }
+            (vec![("id", I64(0))], vec![])
+        })
+        .await;
+        let resolvers = crate::permissions::EntityResolvers::<brz_redis::RedisService>::public(
+            fixture.mysql.clone(),
+        );
+        let store = KindCacheStore::new(&fixture.mysql, None, &NOOP_ERP, &resolvers);
+        let team = store
+            .resolve_team(7, "default", "demo")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(team.kinds_id, 2);
+        let reads: Vec<_> = fixture
+            .requests()
+            .into_iter()
+            .filter(|query| query.sql.starts_with("SELECT "))
+            .collect();
+        assert_eq!(reads.len(), 5, "{reads:?}");
+        assert_eq!(reads.last().unwrap().first_integer, Some(2));
+    }
+}

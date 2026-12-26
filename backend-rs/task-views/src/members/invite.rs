@@ -67,10 +67,15 @@ impl Invitation {
     }
 
     fn viewer(&self, viewer: Option<i64>) -> Result<Option<i64>, FastApiError> {
+        self.check_expiry()?;
+        legacy_viewer(self.token_version, viewer)
+    }
+
+    fn check_expiry(&self) -> Result<(), FastApiError> {
         if Utc::now().naive_utc() > self.expires_at {
             return Err(bad_request("Share link has expired or is inactive"));
         }
-        legacy_viewer(self.token_version, viewer)
+        Ok(())
     }
 
     async fn task(
@@ -156,6 +161,8 @@ async fn join(
             ).await.map_err(internal)?;
             let current = current.ok_or_else(|| bad_request("Invalid invite link"))?;
             let task = current.task(tx, &table, Some(target), true).await?;
+            // The invite may have expired while waiting for the task lock.
+            current.check_expiry()?;
             task.require_group()?;
             let already = approve(tx, &task, target, inviter, true).await?.is_none();
             Ok(Completion::Commit((task, already)))

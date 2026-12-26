@@ -111,22 +111,6 @@ where
 
 /// The shared-team id-list hit (`_get_team` step 2): the matching active
 /// Team among the shared ids. `ids` keeps the cached list's order.
-pub async fn team_by_shared_ids<M>(
-    mysql: &M,
-    ids: &[i64],
-    namespace: &str,
-    name: &str,
-) -> MysqlResult<Option<KindRow>>
-where
-    M: Mysql,
-{
-    mysql
-        .fetch_optional(team_by_shared_ids_statement(ids, namespace, name), ())
-        .await
-}
-
-/// [`team_by_shared_ids`] on the caller's request SQL handle (the source
-/// issues this read on its request session).
 pub async fn team_by_shared_ids_on(
     sql: &mut dyn RequestSql,
     ids: &[i64],
@@ -161,17 +145,6 @@ fn team_by_shared_ids_statement(ids: &[i64], namespace: &str, name: &str) -> Str
 /// `sharedTeamReader.get_shared_team_ids`: approved Team memberships for a
 /// user. The open-source reader performs this query directly; cache-backed
 /// implementations belong to the internal crate.
-pub async fn shared_team_ids<M>(mysql: &M, user_id: i64) -> MysqlResult<Vec<i64>>
-where
-    M: Mysql,
-{
-    let rows: Vec<ResourceIdRow> = mysql
-        .fetch_all(shared_team_ids_statement(), (user_id.to_string(),))
-        .await?;
-    Ok(rows.into_iter().map(|row| row.resource_id).collect())
-}
-
-/// [`shared_team_ids`] on the caller's request SQL handle.
 pub async fn shared_team_ids_on(sql: &mut dyn RequestSql, user_id: i64) -> MysqlResult<Vec<i64>> {
     let rows: Vec<ResourceIdRow> = fetch_all_as(
         sql,
@@ -227,51 +200,73 @@ where
         .await
 }
 
-/// `_get_team_by_share_permission` candidate query: every other owner's
-/// active Team with the name, newest first.
-pub async fn shared_team_candidates<M>(
-    mysql: &M,
-    user_id: i64,
-    namespace: &str,
-    name: &str,
-) -> MysqlResult<Vec<KindRow>>
-where
-    M: Mysql,
-{
-    mysql
-        .fetch_all(
-            shared_team_candidates_statement(namespace, name),
-            (user_id,),
-        )
-        .await
+/// Each row is either the viewer's own approved grant or one eligible
+/// entity binding. A direct grant shadows all entity roles for that Team.
+#[derive(FromMysqlRow)]
+pub(super) struct TeamGrant {
+    pub team_id: i64,
+    pub owner_id: i64,
+    pub direct_role: Option<String>,
+    pub entity_type: Option<String>,
+    pub entity_id: Option<String>,
+    pub entity_role: Option<String>,
 }
 
-/// [`shared_team_candidates`] on the caller's request SQL handle.
-pub async fn shared_team_candidates_on(
+pub(super) async fn shared_team_grants_on(
     sql: &mut dyn RequestSql,
     user_id: i64,
-    namespace: &str,
     name: &str,
-) -> MysqlResult<Vec<KindRow>> {
+) -> MysqlResult<Vec<TeamGrant>> {
+    // uniq_resource_members_entity bounds the direct join to one row per Team.
+    // Non-default namespaces have a separate native group-role check.
     fetch_all_as(
         sql,
         RouteKey::None,
-        &shared_team_candidates_statement(namespace, name),
-        vec![StatementArg::Int(user_id)],
+        "SELECT kinds.id AS team_id, kinds.user_id AS owner_id, \
+         viewer.`role` AS direct_role, binding.entity_type AS entity_type, \
+         binding.entity_id AS entity_id, binding.`role` AS entity_role \
+         FROM kinds LEFT JOIN resource_members AS viewer \
+         ON viewer.resource_type='Team' AND viewer.resource_id=kinds.id \
+         AND viewer.entity_type='user' AND viewer.entity_id=? \
+         AND viewer.status IN ('approved','APPROVED') \
+         LEFT JOIN resource_members AS binding ON viewer.`role` IS NULL \
+         AND binding.resource_type='Team' AND binding.resource_id=kinds.id \
+         AND binding.entity_type NOT IN ('user','') AND binding.entity_id IS NOT NULL \
+         AND binding.status IN ('approved','APPROVED') \
+         WHERE (kinds.user_id NOT IN (0, ?)) AND kinds.kind = 'Team' \
+         AND kinds.namespace='default' AND kinds.name=? AND kinds.is_active=true \
+         AND (viewer.`role` IS NOT NULL OR binding.id IS NOT NULL) \
+         ORDER BY kinds.updated_at DESC, kinds.id DESC, binding.id",
+        vec![
+            StatementArg::Str(user_id.to_string()),
+            StatementArg::Int(user_id),
+            StatementArg::Str(name.to_owned()),
+        ],
     )
     .await
 }
 
-/// The share-permission candidate statement; the namespace/name literals are
-/// escaped like the source's rendering.
-fn shared_team_candidates_statement(namespace: &str, name: &str) -> String {
-    format!(
-        "SELECT {KIND_COLUMNS} \nFROM kinds \nWHERE (kinds.user_id NOT IN (0, ?)) \
-         AND kinds.kind = 'Team' AND kinds.namespace = '{namespace}' \
-         AND kinds.name = '{escaped}' AND kinds.is_active = true \
-         ORDER BY kinds.updated_at DESC, kinds.id DESC",
-        escaped = escape_sql_string(name)
+pub(super) async fn authorized_team_on(
+    sql: &mut dyn RequestSql,
+    id: i64,
+    owner: i64,
+    name: &str,
+) -> MysqlResult<Option<KindRow>> {
+    fetch_optional_as(
+        sql,
+        RouteKey::None,
+        &format!(
+            "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.id=? AND kinds.user_id=? \
+                 AND kinds.kind='Team' AND kinds.namespace='default' AND kinds.name=? \
+                 AND kinds.is_active=true LIMIT 1"
+        ),
+        vec![
+            StatementArg::Int(id),
+            StatementArg::Int(owner),
+            StatementArg::Str(name.to_owned()),
+        ],
     )
+    .await
 }
 
 /// One `resource_members.role` row.
