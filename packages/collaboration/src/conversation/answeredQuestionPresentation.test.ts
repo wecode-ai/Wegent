@@ -1,4 +1,12 @@
-import type { ProcessingBlock, WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
+import type {
+  ProcessingBlock,
+  RuntimeConversationTurn,
+  WorkbenchMessage,
+} from '@wegent/chat-core/runtime-conversation'
+import {
+  projectRuntimeConversationTurns,
+  reduceRuntimeConversationTurns,
+} from '@wegent/chat-core/runtime-conversation-turns'
 import {
   resolveAsyncRequestUserInputAnswers,
   resolveAsyncRequestUserInputReplies,
@@ -7,6 +15,7 @@ import {
 import { expect, test } from 'vitest'
 import { questionPresentationOverrides } from './answeredQuestionPresentation'
 import { splitProcessingBlocks } from './assistantMessagePresentation'
+import { visibleMessageHistory } from './messageHistory'
 
 function hideAnsweredQuestionSummaries(messages: WorkbenchMessage[]) {
   const overrides = questionPresentationOverrides(messages, messages, true)
@@ -161,7 +170,7 @@ test('honors the order of text and questions in a single assistant message', () 
 test('preserves the async answer pairing while hiding the redundant summary after a later turn', () => {
   const asyncQuestion = question('async', false)
   asyncQuestion.renderPayload.delivery = 'async'
-  const response: WorkbenchMessage = {
+  const response: WorkbenchMessage & { role: 'user' } = {
     id: 'answer',
     questionReplies: [{ questionItemId: 'async', questionId: 'scope', answer: 'Local' }],
     role: 'user',
@@ -188,6 +197,40 @@ test('preserves the async answer pairing while hiding the redundant summary afte
   expect(resolveAsyncRequestUserInputReplies(source).get(response.id)).toEqual([
     { question: 'Which project?', answer: 'Local' },
   ])
+
+  // A partial answer may be discarded after the summary has already disappeared.
+  let turns: RuntimeConversationTurn[] = [
+    { id: 'turn', status: 'done', items: [{ id: 'async', type: 'block', block: asyncQuestion }] },
+    {
+      id: 'next',
+      status: 'streaming',
+      items: [{ id: response.id, type: 'user_message', message: response }],
+    },
+  ]
+  const visibleRoles = () => {
+    const rows = projectRuntimeConversationTurns(turns)
+    const resolved = resolveAsyncRequestUserInputAnswers(rows)
+    return visibleMessageHistory(
+      rows,
+      resolved,
+      { rows: [], get: () => undefined },
+      true
+    ).visibleMessages.map(row => row.role)
+  }
+  expect(visibleRoles()).toEqual(['assistant', 'user', 'assistant'])
+  turns = reduceRuntimeConversationTurns(turns, {
+    type: 'assistant_chunk',
+    subtaskId: 'next',
+    itemId: 'partial',
+    content: 'Draft',
+  })
+  expect(visibleRoles()).toEqual(['user', 'assistant'])
+  turns = reduceRuntimeConversationTurns(turns, {
+    type: 'assistant_items_discarded',
+    subtaskId: 'next',
+    itemIds: ['partial'],
+  })
+  expect(visibleRoles()).toEqual(['assistant', 'user', 'assistant'])
 })
 
 test('recognizes completed image-only results in their original order', () => {

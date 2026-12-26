@@ -6,6 +6,7 @@ import { createConnection } from 'node:net'
 import { isAbsolute, join, resolve } from 'node:path'
 import { RuntimeSupervisor } from './runtime-supervisor.js'
 import { HostCapabilityError } from '../host/capability-router.js'
+import { isTaskInputMethod } from '../host/model-interface-runtime.js'
 import { recordReleaseDiagnostic } from './release-diagnostics.js'
 import { AssistantScheduleApproval } from './assistant-schedule-approval.js'
 
@@ -125,6 +126,17 @@ export class ManagedExecutorRuntime {
     params: Record<string, unknown> = {},
     signal = AbortSignal.timeout(executorRequestTimeoutMs(method))
   ): Promise<Result> {
+    // The same task input can arrive through DSH or local model materialization.
+    if (isTaskInputMethod(method)) {
+      return this.requestOwner<Result>(method, params, signal).catch(error => {
+        if (error instanceof HostCapabilityError) throw error
+        throw new HostCapabilityError(
+          signal.aborted ? 'request_timeout' : 'transport_disconnected',
+          error instanceof Error ? error.message : String(error),
+          { retryable: true }
+        )
+      })
+    }
     return requestExecutor<Result>(this.endpoint, this.token, method, params, signal)
   }
 
@@ -169,15 +181,23 @@ export class ManagedExecutorRuntime {
     return this.requestOwner('runtime.tasks.transcript.portable_feed', { ...params, accountScope })
   }
 
-  private requestOwner(method: string, params: Record<string, unknown>) {
+  private requestOwner<Result = unknown>(
+    method: string,
+    params: Record<string, unknown>,
+    signal = AbortSignal.timeout(executorRequestTimeoutMs(method))
+  ): Promise<Result> {
     if (!this.ownerConnection) {
-      return Promise.reject(new Error('Managed executor Owner connection is unavailable'))
+      return Promise.reject(
+        new HostCapabilityError(
+          'runtime_not_ready',
+          'Managed executor Owner connection is unavailable',
+          {
+            retryable: true,
+          }
+        )
+      )
     }
-    return this.ownerConnection.request(
-      method,
-      params,
-      AbortSignal.timeout(executorRequestTimeoutMs(method))
-    )
+    return this.ownerConnection.request(method, params, signal) as Promise<Result>
   }
 
   stop(): Promise<void> {
@@ -213,6 +233,7 @@ export class ManagedExecutorRuntime {
 }
 
 export function executorRequestTimeoutMs(method: string): number {
+  if (isTaskInputMethod(method)) return 120_000
   if (method === 'executor.plugins.configuration.open') return 27 * 60_000 + 5_000
   if (method === 'executor.plugins.local_sync') return 305_000
   const preparesPython =
@@ -486,15 +507,16 @@ function connectExecutorSocket(
           if (message.type === 'response' && typeof message.id === 'string') {
             const finish = pending.get(message.id)
             if (message.ok === true) finish?.(undefined, message.result)
-            else
+            else {
+              const { code, message: detail, ...metadata } = message.error ?? {}
               finish?.(
                 new HostCapabilityError(
-                  typeof message.error?.code === 'string' ? message.error.code : 'runtime_failed',
-                  typeof message.error?.message === 'string'
-                    ? message.error.message
-                    : 'Executor Owner request failed'
+                  typeof code === 'string' ? code : 'runtime_failed',
+                  typeof detail === 'string' ? detail : 'Executor Owner request failed',
+                  metadata
                 )
               )
+            }
             continue
           }
           if (message.type !== 'event' || typeof message.event !== 'string') continue

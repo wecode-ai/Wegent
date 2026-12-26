@@ -3,7 +3,7 @@ use super::*;
 use crate::runtime_work::automations::{Automation, AutomationRun};
 
 /// Keep later deadlines pending while the same arrangement owns an execution.
-pub(super) fn serialize_calendar_intake(events: Vec<Value>, busy: HashSet<String>) -> Vec<Value> {
+pub(super) fn serialize_calendar_intake(events: Vec<Value>, busy: &HashSet<String>) -> Vec<Value> {
     let mut earliest = HashMap::new();
     for (index, event) in events.iter().enumerate() {
         let Some(id) = event["automationId"]
@@ -126,20 +126,20 @@ mod serialization_tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            ids(serialize_calendar_intake(events.clone(), HashSet::new())),
+            ids(serialize_calendar_intake(events.clone(), &HashSet::new())),
             vec!["a-first", "b-first", "work"]
         );
         assert_eq!(
             ids(serialize_calendar_intake(
                 events.clone(),
-                HashSet::from(["a".to_owned()])
+                &HashSet::from(["a".to_owned()])
             )),
             vec!["b-first", "work"]
         );
         assert_eq!(
             ids(serialize_calendar_intake(
                 events[1..].to_vec(),
-                HashSet::new()
+                &HashSet::new()
             )),
             vec!["a-next", "b-first", "work"]
         );
@@ -147,7 +147,7 @@ mod serialization_tests {
         assert_eq!(
             ids(serialize_calendar_intake(
                 events.into_iter().rev().collect(),
-                HashSet::new()
+                &HashSet::new()
             )),
             vec!["work", "b-first", "a-first"]
         );

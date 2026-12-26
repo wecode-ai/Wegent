@@ -2,7 +2,6 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::io::{self, Write};
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -11,28 +10,6 @@ use serde_json::Value;
 const RAW_LOG_PREVIEW_CHARS: usize = 1200;
 const RAW_LOG_LARGE_STRING_CHARS: usize = 2048;
 const RAW_LOG_STRING_PREVIEW_CHARS: usize = 240;
-
-struct ByteCounter {
-    length: usize,
-}
-
-impl Write for ByteCounter {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.length += buffer.len();
-        Ok(buffer.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Measures serialized JSON without allocating the serialized payload.
-pub(super) fn serialized_json_len(value: &Value) -> serde_json::Result<usize> {
-    let mut counter = ByteCounter { length: 0 };
-    serde_json::to_writer(&mut counter, value)?;
-    Ok(counter.length)
-}
 
 /// Builds a bounded diagnostic preview with sensitive fields redacted.
 pub(super) fn raw_log_preview(value: &Value) -> String {
@@ -200,7 +177,7 @@ mod tests {
         let preview = raw_log_preview(&message);
 
         assert!(preview.contains("4096 chars omitted"));
-        assert!(preview.len() < serialized_json_len(&message).unwrap());
+        assert!(preview.len() < crate::json_size::try_encoded_len(&message).unwrap());
     }
 
     #[test]

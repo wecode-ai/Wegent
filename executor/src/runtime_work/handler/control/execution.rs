@@ -24,9 +24,18 @@ impl RuntimeWorkRpcHandler {
         &self,
         context: &ControlContext,
     ) -> Result<Option<super::super::turns::ControlAccountScope>, AppIpcError> {
+        self.control_account_scope_for(context, ControlOperationAuthority::DirectConfiguration)
+            .await
+    }
+
+    pub(super) async fn control_account_scope_for(
+        &self,
+        context: &ControlContext,
+        required: ControlOperationAuthority,
+    ) -> Result<Option<super::super::turns::ControlAccountScope>, AppIpcError> {
         use super::super::turns::{ControlAccountScope, StandInPermissionSource};
 
-        if let Some(connection) = self.desktop_control_connection(context).await? {
+        if let Some(connection) = self.desktop_control_connection(context, required).await? {
             return Ok(ControlAccountScope::from_connection(&connection));
         }
         let Some(user) = context
@@ -261,6 +270,9 @@ impl RuntimeWorkRpcHandler {
         };
         payload["queueIfBusy"] = json!(queue_if_busy);
         if from_event {
+            // Admission and cancellation address this operation, even in a
+            // stand-in conversation that assigns its own IDs to owner input.
+            payload["commandId"] = json!(operation_id);
             if let Some(presentation) = args.get("user_message_presentation") {
                 payload["userMessagePresentation"] = presentation.clone();
             }

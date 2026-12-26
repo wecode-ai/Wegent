@@ -137,16 +137,17 @@ export function IssueActivityPanel({
     cardTestIdPrefix: 'collaboration-chat-card-',
   })
   const threads = useMemo(() => groupIssueTimelineThreads(chat.messages), [chat.messages])
+  const executionsById = useMemo(() => new Map(executions.map(run => [run.id, run])), [executions])
   const addressedMessages = useMemo(
     () =>
       chat.messages.map(
         message =>
           messageRuntimeExecutionTarget(
             message,
-            executions.find(run => run.id === Number(message.metadata.execution_id))
+            executionsById.get(Number(message.metadata.execution_id))
           )?.activityMessage ?? message
       ),
-    [chat.messages, executions]
+    [chat.messages, executionsById]
   )
   // Project chat is the canonical PC activity stream. REST records describe
   // the same work and belong only to hosts without a project-chat transport.
@@ -316,7 +317,8 @@ export function IssueActivityPanel({
                     }
                     remove={api.attachments ? id => api.attachments!.remove(id) : undefined}
                     translate={translate}
-                    executions={executions}
+                    executionsById={executionsById}
+                    currentExecution={issue}
                     singleExecutionForMessage={message =>
                       isSingleActivityExecution(addressedMessages, message)
                     }

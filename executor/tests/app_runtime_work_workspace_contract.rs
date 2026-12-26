@@ -132,14 +132,12 @@ async fn runtime_workspace_open_backfills_saved_roots_into_project_order() {
     );
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
+    let open = json!({
+        "method": "runtime.workspaces.open",
+        "payload": {"workspacePath": "/repo/New", "label": "New"}
+    });
     let opened = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.workspaces.open",
-            "payload": {
-                "workspacePath": "/repo/New",
-                "label": "New"
-            }
-        }))
+        .handle_runtime_rpc(open.clone())
         .await
         .expect("workspace open should succeed");
 
@@ -151,7 +149,24 @@ async fn runtime_workspace_open_backfills_saved_roots_into_project_order() {
     );
     assert_eq!(
         project_state["project-order"],
-        json!(["/repo/New", "/repo/Ordered", "/repo/Unordered"])
+        json!(["/repo/New", "/repo/Unordered", "/repo/Ordered"])
+    );
+
+    handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.sidebar.projects.reorder",
+            "payload": {"projectKey": "/repo/New", "insertAtEnd": true}
+        }))
+        .await
+        .expect("manual project move should succeed");
+    handler
+        .handle_runtime_rpc(open)
+        .await
+        .expect("workspace reopen should succeed");
+    let reopened = read_json_file(&executor_home.join("runtime-work/project-state.json"));
+    assert_eq!(
+        reopened["project-order"],
+        json!(["/repo/Unordered", "/repo/Ordered", "/repo/New"])
     );
 }
 

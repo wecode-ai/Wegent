@@ -1,5 +1,5 @@
 import { STAND_IN_DINGTALK_PROVIDER, type StandInRole } from '@/api/personalStandIn'
-import type { ConnectionProviderDescriptor, StandInExecutorApi } from '@/api/standIn'
+import type { StandInExecutorApi } from '@/api/standIn'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { SettingsRow, SettingsSwitch } from '@/components/settings/settings-ui'
 import {
@@ -8,10 +8,10 @@ import {
 } from '@/features/dsh-runtime/EmbeddedAutomations'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
 import { useTranslation } from '@/hooks/useTranslation'
-import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
+import { ConnectionProviderStatus } from './ConnectionProviderStatus'
 import type { CollaborationProject, TagDraftStore } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Clock, Folder, GitBranch, Loader2, Mail, MessageSquare } from 'lucide-react'
+import { Clock, Folder, GitBranch, Mail, MessageSquare } from 'lucide-react'
 import {
   useCallback,
   useContext,
@@ -32,7 +32,6 @@ import {
   connectionConfigurationChanges,
   createConnectionSettingsModel,
   hasConnectionDraft,
-  providerPackageName,
   rebaseConnectionDraft,
 } from './standInConnectionSettingsModel'
 import { EMAIL_PROVIDER, StandInEmailConnections } from './StandInEmailConnections'
@@ -305,9 +304,6 @@ export function StandInConnectionSettings({
               title: provider.displayName,
             }
           : null
-  const install = model.install
-  const enableDependencies = model.enableDependencies
-  const enablePlugin = model.enablePlugin
   const installing = matches && state.installing
   const enabling = matches && state.enabling
   const pendingOperations = matches ? state.pendingOperations : undefined
@@ -455,18 +451,8 @@ export function StandInConnectionSettings({
                 <ConnectionProviderStatus
                   provider={provider}
                   disabled={disabled || loading}
-                  installing={installing}
-                  enabling={enabling}
-                  canEnableDependencies={Boolean(api.enableConnectionDependencies)}
-                  canEnablePlugin={
-                    deviceId === localDeviceId &&
-                    Boolean(providerPackageName(provider)) &&
-                    Boolean(api.enableConnectionPlugin)
-                  }
-                  onInstall={() => void install(provider)}
-                  onEnableDependencies={() => void enableDependencies(provider)}
-                  onEnablePlugin={() => void enablePlugin(provider)}
-                  onRefresh={() => model.reload()}
+                  model={model}
+                  local={deviceId === localDeviceId}
                 />
                 {state.detailResolved &&
                 ['unchecked', 'ready', 'auth_required'].includes(provider.availability.status) &&
@@ -609,104 +595,6 @@ export function StandInConnectionSettings({
         />
       </section>
     </ConnectionScopeNavigation>
-  )
-}
-
-function ConnectionProviderStatus({
-  provider,
-  disabled,
-  installing,
-  enabling,
-  canEnableDependencies,
-  canEnablePlugin,
-  onInstall,
-  onEnableDependencies,
-  onEnablePlugin,
-  onRefresh,
-}: {
-  provider: ConnectionProviderDescriptor
-  disabled: boolean
-  installing: boolean
-  enabling: boolean
-  canEnableDependencies: boolean
-  canEnablePlugin: boolean
-  onInstall(): void
-  onEnableDependencies(): void
-  onEnablePlugin(): void
-  onRefresh(): void
-}) {
-  const { t } = useTranslation('common')
-  const status = provider.availability.status
-  if (['unchecked', 'ready', 'auth_required'].includes(status)) return null
-  const message = provider.availability.code
-    ? getStandInErrorMessage({ code: provider.availability.code })
-    : t('standIn.workspace.connection_status_' + status, {
-        defaultValue: t('standIn.workspace.connection_unavailable'),
-      })
-  return (
-    <div className="flex flex-col items-start gap-2.5">
-      <p className={status === 'error' ? 'text-sm text-error' : 'text-sm text-text-secondary'}>
-        {message}
-      </p>
-      {status === 'dependency_missing' ? (
-        <ControlButton
-          variant="primary"
-          size="sm"
-          type="button"
-          data-testid={`stand-in-install-dependencies-${provider.id}`}
-          disabled={disabled || installing}
-          onClick={onInstall}
-        >
-          {installing && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
-          {t(
-            installing
-              ? 'standIn.workspace.installing_dependencies'
-              : 'standIn.workspace.install_dependencies'
-          )}
-        </ControlButton>
-      ) : status === 'dependency_disabled' && canEnableDependencies ? (
-        <ControlButton
-          variant="primary"
-          size="sm"
-          type="button"
-          data-testid={`stand-in-enable-dependencies-${provider.id}`}
-          disabled={disabled || enabling}
-          onClick={onEnableDependencies}
-        >
-          {enabling && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
-          {t(
-            enabling ? 'standIn.workspace.enabling_plugin' : 'standIn.workspace.enable_dependencies'
-          )}
-        </ControlButton>
-      ) : (status === 'plugin_disabled' || status === 'plugin_unavailable') && canEnablePlugin ? (
-        <ControlButton
-          variant="primary"
-          size="sm"
-          type="button"
-          data-testid={`stand-in-enable-plugin-${provider.id}`}
-          disabled={disabled || enabling}
-          onClick={onEnablePlugin}
-        >
-          {enabling && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
-          {t(
-            enabling
-              ? 'standIn.workspace.enabling_plugin'
-              : 'standIn.workspace.enable_connection_plugin'
-          )}
-        </ControlButton>
-      ) : (
-        <ControlButton
-          variant="outline"
-          size="sm"
-          type="button"
-          data-testid={`stand-in-refresh-provider-${provider.id}`}
-          disabled={disabled}
-          onClick={onRefresh}
-        >
-          {t('standIn.workspace.connection_retry')}
-        </ControlButton>
-      )}
-    </div>
   )
 }
 

@@ -21,7 +21,7 @@ import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useTranslation } from '@/hooks/useTranslation'
 import { dingtalkDocApi } from '@/apis/dingtalk-doc'
-import type { DingtalkDocNode, DingtalkSyncStatus } from '@/types/dingtalk-doc'
+import type { DingtalkDocNode, DingtalkNodeSource, DingtalkSyncStatus } from '@/types/dingtalk-doc'
 import { cn } from '@/lib/utils'
 import { mapKnowledgeDocumentErrorMessage } from '../utils/error-messages'
 import { DingtalkImportTree, collectImportableIds, filterImportTree } from './DingtalkImportTree'
@@ -30,13 +30,26 @@ import { useExternalImportStatuses } from '../hooks/useExternalImportStatuses'
 // Maximum documents one batch import may create; mirrors the backend cap.
 const MAX_IMPORT_DOCUMENTS = 50
 
-type DingtalkSourceKey = 'docs' | 'wikispace'
-
 export interface DingtalkBatchImportSummary {
   createdCount: number
   updatedCount: number
   processingCount: number
 }
+
+const IMPORT_SOURCES = {
+  docs: {
+    icon: FileText,
+    label: 'document.upload.dingtalk.myDocs',
+    notConfigured: 'document.upload.dingtalk.notConfigured',
+    testId: 'dingtalk-import-tab-my-docs',
+  },
+  wikispace: {
+    icon: BookOpen,
+    label: 'document.upload.dingtalk.wikispace',
+    notConfigured: 'document.upload.dingtalk.wikispaceNotConfigured',
+    testId: 'dingtalk-import-tab-wikispace',
+  },
+} as const
 
 interface SourceState {
   nodes: DingtalkDocNode[]
@@ -87,8 +100,8 @@ export function DingtalkDocumentImport({
   canManageDocuments = true,
 }: DingtalkDocumentImportProps) {
   const { t } = useTranslation('knowledge')
-  const [activeSource, setActiveSource] = useState<DingtalkSourceKey>('docs')
-  const [sources, setSources] = useState<Record<DingtalkSourceKey, SourceState>>({
+  const [activeSource, setActiveSource] = useState<DingtalkNodeSource>('docs')
+  const [sources, setSources] = useState<Record<DingtalkNodeSource, SourceState>>({
     docs: EMPTY_SOURCE,
     wikispace: EMPTY_SOURCE,
   })
@@ -115,20 +128,17 @@ export function DingtalkDocumentImport({
 
   const source = sources[activeSource]
 
-  const setSourceState = useCallback((key: DingtalkSourceKey, patch: Partial<SourceState>) => {
+  const setSourceState = useCallback((key: DingtalkNodeSource, patch: Partial<SourceState>) => {
     setSources(current => ({ ...current, [key]: { ...current[key], ...patch } }))
   }, [])
 
   // Load the cached directory for one source; no background refresh, the
   // refresh button is the only trigger that pulls from the provider.
   const loadSource = useCallback(
-    async (key: DingtalkSourceKey): Promise<boolean> => {
+    async (key: DingtalkNodeSource): Promise<boolean> => {
       setSourceState(key, { loading: true, loadFailed: false })
       try {
-        const status =
-          key === 'docs'
-            ? await dingtalkDocApi.getSyncStatus()
-            : await dingtalkDocApi.getWikispaceSyncStatus()
+        const status = await dingtalkDocApi[key].getSyncStatus()
         if (!status.is_configured) {
           setSourceState(key, {
             loading: false,
@@ -139,8 +149,7 @@ export function DingtalkDocumentImport({
           })
           return true
         }
-        const tree =
-          key === 'docs' ? await dingtalkDocApi.getDocs() : await dingtalkDocApi.getWikispaceNodes()
+        const tree = await dingtalkDocApi[key].getTree()
         setSourceState(key, {
           loading: false,
           loaded: true,
@@ -167,11 +176,7 @@ export function DingtalkDocumentImport({
   const handleRefresh = useCallback(async () => {
     setSourceState(activeSource, { refreshFailed: false, refreshing: true })
     try {
-      if (activeSource === 'docs') {
-        await dingtalkDocApi.syncDocs()
-      } else {
-        await dingtalkDocApi.syncWikispaceNodes()
-      }
+      await dingtalkDocApi[activeSource].sync()
       const loaded = await loadSource(activeSource)
       if (!loaded) {
         setSourceState(activeSource, { refreshing: false, refreshFailed: true })
@@ -183,10 +188,6 @@ export function DingtalkDocumentImport({
       setSourceState(activeSource, { refreshing: false, refreshFailed: true })
     }
   }, [activeSource, loadSource, setSourceState])
-
-  const handleSourceChange = useCallback((key: DingtalkSourceKey) => {
-    setActiveSource(key)
-  }, [])
 
   const visibleNodes = useMemo(
     () => filterImportTree(source.nodes, searchQuery),
@@ -333,8 +334,9 @@ export function DingtalkDocumentImport({
                 className="flex shrink-0 gap-1 border-b border-border py-2 md:w-44 md:flex-col md:border-b-0 md:border-r md:pr-2"
                 data-testid="dingtalk-import-source-navigation"
               >
-                {(Object.keys(sources) as DingtalkSourceKey[]).map(key => {
-                  const Icon = key === 'docs' ? FileText : BookOpen
+                {(Object.keys(IMPORT_SOURCES) as DingtalkNodeSource[]).map(key => {
+                  const { icon: Icon, label, testId } = IMPORT_SOURCES[key]
+                  const title = t(label)
                   const count = collectImportableIds(
                     sources[key].nodes,
                     '',
@@ -351,28 +353,13 @@ export function DingtalkDocumentImport({
                           : 'text-text-primary hover:bg-surface'
                       )}
                       aria-pressed={activeSource === key}
-                      onClick={() => handleSourceChange(key)}
+                      onClick={() => setActiveSource(key)}
                       disabled={submitting}
-                      data-testid={
-                        key === 'docs'
-                          ? 'dingtalk-import-tab-my-docs'
-                          : 'dingtalk-import-tab-wikispace'
-                      }
+                      data-testid={testId}
                     >
                       <Icon className="h-4 w-4 shrink-0" />
-                      <span
-                        className="min-w-0 flex-1 truncate"
-                        title={t(
-                          key === 'docs'
-                            ? 'document.upload.dingtalk.myDocs'
-                            : 'document.upload.dingtalk.wikispace'
-                        )}
-                      >
-                        {t(
-                          key === 'docs'
-                            ? 'document.upload.dingtalk.myDocs'
-                            : 'document.upload.dingtalk.wikispace'
-                        )}
+                      <span className="min-w-0 flex-1 truncate" title={title}>
+                        {title}
                       </span>
                       {count > 0 && (
                         <span
@@ -431,13 +418,7 @@ export function DingtalkDocumentImport({
                 ) : source.notConfigured ? (
                   <div className="flex flex-wrap items-center gap-2 rounded-lg bg-surface p-3 text-sm text-text-secondary">
                     <AlertCircle className="h-4 w-4 shrink-0" />
-                    <span>
-                      {t(
-                        activeSource === 'docs'
-                          ? 'document.upload.dingtalk.notConfigured'
-                          : 'document.upload.dingtalk.wikispaceNotConfigured'
-                      )}
-                    </span>
+                    <span>{t(IMPORT_SOURCES[activeSource].notConfigured)}</span>
                     <Button asChild variant="primary" className="min-h-11">
                       <Link
                         href="/settings?tab=integrations"

@@ -1773,13 +1773,14 @@ impl CodexAppServerClient {
         // process admission and before constructing any native thread params.
         self.ensure_process_for_launch_config(launch).await?;
         if request.extra.get("enable_tools") != Some(&Value::Bool(false)) {
-            if launch.resolve_project_search {
+            if let Some(tool) = launch.project_search_tool.take() {
                 let params = json!({"cwd": request.cwd(), "includeLayers": false});
                 // A slow optional read must not hold up a turn for the full RPC timeout.
                 let result = self
                     .read_existing_with_timeout("config/read", params, 1)
                     .await;
                 launch.inherit_search_mode(
+                    tool,
                     result.as_ref().ok().and_then(|value| value.get("config")),
                 );
             }
@@ -5074,11 +5075,15 @@ fn codex_app_server_command(
 const WEWORK_HUMAN_INPUT_INSTRUCTIONS: &str = r#"Wework human participation:
 For connected-source work, use the current scoped provider assistance to distinguish questions for the source participant from decisions for the Wework owner and to choose the participant's reply channel. Provider guidance may route an owner's self-conversation back to that source. It never grants permission or changes approval requirements. Otherwise, when a task needs a business judgment, missing requirement, or choice that only the Wework owner can provide, raise a structured question using request_user_input_async when available, otherwise request_user_input. Include the task-specific uncertainty, relevant evidence, clear choices and their consequences. Do not rely on a prose question in the conversation alone: the user may not have this conversation open. Continue independent authorized work while an asynchronous question is pending, and wait before work that depends on its answer. Do not create repeated questions for the same unresolved decision. A business answer never grants execution permission; keep native tool approvals and connector authentication on their original authorization paths."#;
 
-fn codex_thread_developer_instructions(user_instructions: &str, task_instructions: &str) -> String {
+fn codex_thread_developer_instructions(
+    user_instructions: &str,
+    task_instructions: &str,
+    human_input_instructions: &str,
+) -> String {
     [
         user_instructions.trim(),
         task_instructions.trim(),
-        WEWORK_HUMAN_INPUT_INSTRUCTIONS,
+        human_input_instructions,
         WEWORK_SPACE_DEVELOPER_INSTRUCTIONS,
         runtime_capabilities::mcp_environment::AVAILABILITY_INSTRUCTIONS,
         "Do not give unsolicited updates about connector startup or availability. If an unavailable connector limited the requested work, explain the impact in the final reply. Answer direct questions about connector status.",
@@ -5278,7 +5283,7 @@ fn initialize_params() -> Value {
 #[derive(Debug, Clone, Default)]
 struct CodexLaunchConfig {
     plugins: plugin_selection::PluginSelection,
-    resolve_project_search: bool,
+    project_search_tool: Option<plugin_selection::NativeTool>,
     manager: Option<Arc<manager_tools::ManagerTools>>,
     config_overrides: Vec<String>,
     thread_config: Map<String, Value>,
@@ -6901,12 +6906,7 @@ fn configure_managed_mcp_server(
     launch: &mut CodexLaunchConfig,
 ) {
     if server_name == crate::workbench_control::SERVER_NAME {
-        let execution = config
-            .headers
-            .get("X-Wework-Mcp-Context")
-            .ok_or_else(|| "Wework control MCP context is unavailable".to_owned())
-            .and_then(|handle| crate::task_runtime::mcp_http::retain_control_mcp_context(handle));
-        match execution {
+        match crate::task_runtime::mcp_http::retain_control_mcp_context(&config) {
             Ok(execution) => launch.control_mcp_execution = execution.map(Arc::new),
             Err(_) => {
                 runtime_capabilities::mcp_environment::log_server_unavailable(

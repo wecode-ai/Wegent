@@ -326,6 +326,32 @@ describe('ProcessingTimeline streaming ownership', () => {
     expect(nodes('processing-segment-details')[0] === details).toBe(true)
   })
 
+  it('distinguishes background commands from reply progress until a late exit', async () => {
+    const command = {
+      ...tool('server', 'streaming'),
+      renderPayload: { kind: 'command_execution', status: 'inProgress' },
+    }
+    const indicators = () => renderer!.root.findAllByType('ActivityIndicator' as never)
+    const labels = () =>
+      renderer!.root.findAllByType('Text' as never).map(node => node.props.children)
+    await update(message([command]))
+    expect(indicators().length).toBeGreaterThan(0)
+    await update({ ...message([command]), status: 'completed' })
+    expect(labels()).toContain('1 条命令在后台运行')
+    expect(labels()).not.toContain('处理完成')
+    expect(indicators()).toHaveLength(0)
+    const toggle = nodes('processing-segment-toggle')[0]!
+    expect(toggle.props.accessibilityState).toEqual({ expanded: false, disabled: false })
+    await act(() => toggle.props.onPress())
+    expect(labels()).toContain('后台运行中 · pwd')
+    expect(indicators()).toHaveLength(0)
+
+    await update({ ...message([tool('server', 'done')]), status: 'completed' })
+    expect(labels()).not.toContain('1 条命令在后台运行')
+    expect(labels()).toContain('处理完成')
+    expect(indicators()).toHaveLength(0)
+  })
+
   it('preserves explicit expansion through added tools and the completed turn summary', async () => {
     const first = tool('first', 'done')
     await update(message([first], '检查完成。'))

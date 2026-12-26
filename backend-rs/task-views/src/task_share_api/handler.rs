@@ -36,7 +36,7 @@ const TASK_NOT_FOUND: &str = "Task not found";
 /// the approved membership of `entity_id = str(user_id)` for one task,
 /// excluding copied rows. The source's `.first()` renders the trailing
 /// `LIMIT 1`.
-const APPROVED_MEMBERSHIP_QUERY: &str = "SELECT resource_members.id AS resource_members_id \n\
+pub(crate) const APPROVED_MEMBERSHIP_QUERY: &str = "SELECT resource_members.id AS resource_members_id \n\
      FROM resource_members \nWHERE resource_members.resource_type = 'Task' \
      AND resource_members.resource_id = ? \nAND resource_members.entity_type = 'user' \
      AND resource_members.entity_id = ? \nAND resource_members.status = 'approved' \

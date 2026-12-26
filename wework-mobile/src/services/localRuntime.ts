@@ -217,6 +217,26 @@ export class LocalRuntime {
     )
   }
 
+  // Pin the entire read to the original runtime, including time spent decoding
+  // after IPC has returned and gaps between successive transcript packets.
+  createRequestGuard(deviceId: string, signal?: AbortSignal): () => void {
+    throwIfAborted(signal)
+    throwIfAborted(this.lifetime.signal)
+    if (!this.ownsDevice(deviceId) || this.current.state !== 'running')
+      throw new Error(this.current.error || '请先在设置中启动本机执行环境')
+    const generation = this.current.generation
+    return () => {
+      throwIfAborted(signal)
+      throwIfAborted(this.lifetime.signal)
+      if (
+        this.current.generation !== generation ||
+        this.current.state !== 'running' ||
+        !this.ownsDevice(deviceId)
+      )
+        throw new Error('请求期间本机执行环境已变化，请刷新后重试')
+    }
+  }
+
   device(): DeviceInfo | null {
     if (!this.current.deviceId || this.current.accountScope !== this.accountScope) return null
     return {
@@ -231,8 +251,13 @@ export class LocalRuntime {
     }
   }
 
-  request<T>(method: string, params: Record<string, unknown> = {}, timeoutMs = 75_000): Promise<T> {
-    return this.dispatchRequest(method, params, timeoutMs)
+  request<T>(
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs = 75_000,
+    signal?: AbortSignal
+  ): Promise<T> {
+    return this.dispatchRequest(method, params, timeoutMs, undefined, signal)
   }
 
   requestUserWork<T>(
@@ -251,12 +276,11 @@ export class LocalRuntime {
     method: string,
     params: Record<string, unknown>,
     timeoutMs: number,
-    userWork?: { taskId: string; title: string }
+    userWork?: { taskId: string; title: string },
+    signal?: AbortSignal
   ): Promise<T> {
-    if (this.current.accountScope !== this.accountScope || this.current.state !== 'running')
-      throw new Error(this.current.error || '请先在设置中启动本机执行环境')
-    const generation = this.current.generation
     const deviceId = this.current.deviceId!
+    const assertCurrent = this.createRequestGuard(deviceId, signal)
     const result = await this.requireNative().requestAsync({
       accountScope: this.accountScope,
       method,
@@ -264,9 +288,10 @@ export class LocalRuntime {
       timeoutMs,
       ...(userWork ? { userWork } : {}),
     })
-    if (this.current.generation !== generation || !this.ownsDevice(deviceId))
-      throw new Error('请求期间本机执行环境已变化，请刷新后重试')
-    return withLocalRuntimeFileReferences(await unwrapLocalRuntimeResponse<T>(result), deviceId)
+    assertCurrent()
+    const response = await unwrapLocalRuntimeResponse<T>(result, assertCurrent)
+    assertCurrent()
+    return withLocalRuntimeFileReferences(response, deviceId)
   }
 
   importFile(uri: string, name: string): Promise<{ path: string; size: number }> {

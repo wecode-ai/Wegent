@@ -44,6 +44,7 @@ use wegent_http_compat::FastApiError;
 
 use wegent_protocol::dispatch::{self, ExecutionRequest};
 
+use super::response_object::ResponseObject;
 use super::sse_protocol::{CANCEL_POLL_INTERVAL, RESPONSES_PATH, STREAM_TIMEOUT, SseFrames};
 use super::sse_sync::{image_request_body, parse_image_event, persist_image_blocks};
 use super::streaming::framing_events;
@@ -65,10 +66,8 @@ impl LocalEmit for PersistenceOnly {
 
 /// The inputs the streaming branch keeps from the resolved create flow.
 pub struct BridgeInput<'a> {
-    pub model_string: &'a str,
-    pub previous_response_id: Option<String>,
+    pub response: ResponseObject,
     pub request_id: &'a str,
-    pub created_at: i64,
     pub target_url: Option<&'a str>,
 }
 
@@ -77,7 +76,7 @@ pub fn stream(
     host: Box<dyn BridgeHost>,
     redis: Option<RedisService>,
     request: &ExecutionRequest,
-    input: &BridgeInput<'_>,
+    input: BridgeInput<'_>,
 ) -> Result<BodyStream, FastApiError> {
     Bridge::new(host, redis, request, input, Mode::ChatShell).map(body_stream)
 }
@@ -89,7 +88,7 @@ pub fn stream_callback(
     host: Box<dyn BridgeHost>,
     redis: Option<RedisService>,
     request: &ExecutionRequest,
-    input: &BridgeInput<'_>,
+    input: BridgeInput<'_>,
     device_route: Option<&str>,
 ) -> Result<BodyStream, FastApiError> {
     let target = match device_route {
@@ -199,18 +198,10 @@ impl Bridge {
         host: Box<dyn BridgeHost>,
         redis: Option<RedisService>,
         request: &ExecutionRequest,
-        input: &BridgeInput<'_>,
+        input: BridgeInput<'_>,
         mode: Mode,
     ) -> Result<Self, FastApiError> {
-        let mut queue = VecDeque::new();
-        for event in framing_events(
-            request.task_id,
-            input.created_at,
-            input.model_string,
-            input.previous_response_id.clone(),
-        ) {
-            queue.push_back(event);
-        }
+        let queue = framing_events(&input.response).into();
         let chat_shell_url = match mode {
             Mode::ChatShell => Some(input.target_url.ok_or_else(|| {
                 FastApiError::detail(
@@ -263,12 +254,7 @@ impl Bridge {
             frames: SseFrames::default(),
             poll,
             queue,
-            state: ResponseState::new(
-                format!("resp_{}", request.task_id),
-                input.model_string.to_string(),
-                input.created_at,
-                input.previous_response_id.clone(),
-            ),
+            state: ResponseState::new(input.response),
             tool_states: HashMap::new(),
             device_text: DeviceTextOffsets::default(),
             registered: false,

@@ -131,7 +131,10 @@ async fn acknowledge_assignment(
                     "Invalid observation time",
                 ));
             }
-            if update.state == DispatchState::BlockedPolicy || unbound_failure(&payload) {
+            if update.state == DispatchState::BlockedPolicy
+                || unbound_failure(&payload)
+                || waiting_for_turn(&payload)
+            {
                 if update.state == DispatchState::BlockedPolicy
                     && (payload.task_id.is_some()
                         || !matches!(
@@ -207,6 +210,7 @@ async fn acknowledge_assignment(
                     "projectId":locked.cloud_project_id,"issueId":item_id,
                     "humanAssignmentId":wegent_project_coordination::loop_tasks::human_task_binding::direct_human_assignment_id(item_id,assignment_id),
                     "ownerUserId":user.id,"state":if waiting_reason.is_some() { json!(DispatchState::WaitingUser) } else { json!(update.state) },"reasonCode":waiting_reason.map(|reason|json!(reason)).unwrap_or_else(||json!(update.reason_code)),
+                    "failureCode":update.failure_code.as_deref().filter(|code| matches!(*code, "workspace_unavailable" | "workspace_not_git")),
                     "runtimeTaskId":payload.task_id.as_ref().map(|task|json!(task)).unwrap_or_else(||previous.map(|row|row["runtimeTaskId"].clone()).unwrap_or(Value::Null)),
                     "deviceId":payload.device_id,"deliveryId":delivery_id,"publicMessageId":public_result.map(|result|result.id),"confirmedMessageId":confirmed,
                     "observedAt":update.observed_at,"updatedAt":timestamp,
@@ -225,7 +229,8 @@ async fn acknowledge_assignment(
                     };
                     return Ok((true, notification));
                 }
-                if update.state == DispatchState::BlockedPolicy {
+                // Waiting for a turn conveys no task binding or reception acknowledgement.
+                if update.state == DispatchState::BlockedPolicy || waiting_for_turn(&payload) {
                     return Ok((true, None));
                 }
             }
@@ -301,6 +306,16 @@ fn accept_update(previous: Option<&Value>, payload: &ReceiptInput) -> bool {
         .as_str()
         .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
         .is_none_or(|at| update.observed_at >= at)
+}
+
+fn waiting_for_turn(payload: &ReceiptInput) -> bool {
+    payload.task_id.is_none()
+        && payload.dispatch.as_ref().is_some_and(|update| {
+            update.state == DispatchState::Queued
+                && update.reason_code.as_deref() == Some("stand_in_busy")
+                && update.failure_code.is_none()
+                && update.public_message_id.is_none()
+        })
 }
 
 fn unbound_failure(payload: &ReceiptInput) -> bool {
@@ -618,6 +633,22 @@ mod tests {
             ),
             &payload
         ));
+    }
+
+    #[test]
+    fn busy_wait_is_unbound_and_cannot_replace_a_running_turn() {
+        let mut payload: ReceiptInput = serde_json::from_value(json!({
+            "kind":"stand_in_state","device_id":"mac",
+            "dispatch":{"state":"queued","reasonCode":"stand_in_busy","observedAt":"2026-11-17T03:00:00Z"}
+        })).unwrap();
+        assert!(waiting_for_turn(&payload));
+        assert!(!unbound_failure(&payload));
+        assert!(!accept_update(
+            Some(&json!({"runtimeTaskId":"task","deviceId":"mac"})),
+            &payload
+        ));
+        payload.dispatch.as_mut().unwrap().state = DispatchState::Running;
+        assert!(!waiting_for_turn(&payload));
     }
 
     #[test]

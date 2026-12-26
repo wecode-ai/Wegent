@@ -1,3 +1,4 @@
+import { verifyDeviceManagementScope } from './device-management.mjs'
 import {
   openProjectConversation,
   submitProjectConversation,
@@ -1347,6 +1348,11 @@ export async function verifyCloudWorkDeviceRenames(control, cloudEnvironment, re
     await control.command('waitFor', `${card(id)} h3`, { text: name })
     assert.equal(await readName(id), name, `The registered name was not persisted for ${id}`)
   }
+  await verifyDeviceManagementScope(control, {
+    remote: remoteDeviceId,
+    local: appDevice.app_device_id,
+    offline: REMOTE_DOCKER_DEVICE_ID,
+  })
   await control.command('navigate', 'body', { value: '/' })
 }
 

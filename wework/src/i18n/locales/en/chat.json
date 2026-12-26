@@ -56,7 +56,6 @@
     "status_summary": "{{agents}}, {{status}}",
     "back": "Back to main conversation",
     "back_to_list": "Back to subagents",
-    "group_count": "{{status}} · {{count}}",
     "no_active": "No active subagents",
     "working": "Working",
     "status_working": "Working",

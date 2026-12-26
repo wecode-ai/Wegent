@@ -12,6 +12,8 @@ import {
   parseWorkspaceLocation,
   persistWorkspaceTabs,
   workspaceTabsStorageKey,
+  workspaceTabsStorage,
+  SESSION_WINDOW_PREFIX,
   workspaceTabTitle,
   workspaceTabRoute,
   type WorkspaceTab,
@@ -121,7 +123,7 @@ function loadPersistedTabs(
   if (restoreSessionTabs) {
     try {
       const parsed = JSON.parse(
-        localStorage.getItem(workspaceTabsStorageKey(scope)) ?? 'null'
+        workspaceTabsStorage(scope).getItem(workspaceTabsStorageKey(scope)) ?? 'null'
       ) as PersistedWorkspaceTabs | null
       if (parsed && Array.isArray(parsed.tabs)) {
         const tabs = parsed.tabs.filter(validTab).map(tab => normalizePersistedTab(tab, labels))
@@ -162,6 +164,9 @@ function loadPersistedTabs(
     contentRoute: location.contentRoute,
     fixed: matchingDefault?.fixed,
   })
+  if (scope.startsWith(SESSION_WINDOW_PREFIX) && location.tabId && !fixedTabs.length) {
+    return { tabs: [routeTab], activeTabId: routeTab.id, closedTabs: [] }
+  }
   const tabs = matchingDefault
     ? defaultTabs.map(tab => (tab.id === matchingDefault.id ? routeTab : tab))
     : [...defaultTabs, routeTab]

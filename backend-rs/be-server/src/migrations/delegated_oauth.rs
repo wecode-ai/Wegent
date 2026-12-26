@@ -79,7 +79,7 @@ fn param(url: &str, name: &str) -> Result<String> {
 }
 
 async fn exercise(base: &str, app: &crate::state::AppState) -> Result<()> {
-    let http = brz_http::Client::builder()
+    let http = crate::app_test_support::auth_http_client_builder()
         .configure(|b| b.redirect(brz_http::reqwest::redirect::Policy::none()))
         .build()?;
     let session =
@@ -291,7 +291,7 @@ async fn exercise(base: &str, app: &crate::state::AppState) -> Result<()> {
         .json(&json!({"model":"unconfigured"}))
     };
     ensure!(proxy(access).send().await?.status().as_u16() == 404);
-    verify_inference(app, base, access.as_str().unwrap()).await?;
+    verify_inference(&http, app, base, access.as_str().unwrap()).await?;
     let refresh = |tokens: &Value| {
         http.post(format!("{oauth}/token")).unwrap().form(&[
             ("client_id", "wgo_demo"),
@@ -394,7 +394,12 @@ async fn exercise(base: &str, app: &crate::state::AppState) -> Result<()> {
     Ok(())
 }
 
-async fn verify_inference(app: &crate::state::AppState, base: &str, access: &str) -> Result<()> {
+async fn verify_inference(
+    http: &brz_http::Client,
+    app: &crate::state::AppState,
+    base: &str,
+    access: &str,
+) -> Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     let provider = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}/v1", provider.local_addr()?);
@@ -407,7 +412,6 @@ async fn verify_inference(app: &crate::state::AppState, base: &str, access: &str
             VALUES(?,'Model','draft','default',?,1,NOW(),NOW())",(owner,model.to_string())
         ).await?;
     }
-    let http = brz_http::Client::new();
     let call = || {
         http.post(format!(
             "{base}/runtime-work/llm-responses-proxy/chat/completions"

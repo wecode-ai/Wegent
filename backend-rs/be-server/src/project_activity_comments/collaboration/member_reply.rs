@@ -3,9 +3,11 @@
 
 //! The assignment outlives a member turn. Keep the original execution id for
 //! the manager's receipt and follow only an authenticated reply in this thread.
-use super::{WriteError, conflict, invalid};
+use super::{WriteError, conflict, reply::accepts_reply};
 use brz_mysql::{Json, MysqlResult, MysqlTransaction};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use wegent_project_coordination::{
     loop_item_executions::CommentExecution, project_execution::Execution,
     project_group_access::coordination_key,
@@ -27,6 +29,9 @@ impl MemberReply {
         origin: &Value,
         thread: &str,
     ) -> MysqlResult<Option<Self>> {
+        if origin["dispatch_role"] != "member" || thread.is_empty() {
+            return Ok(None);
+        }
         let (Some(dispatch), Some(round), Some(assignment)) = (
             origin["dispatch_id"].as_str(),
             origin["coordination_round_id"].as_str(),
@@ -75,79 +80,27 @@ impl MemberReply {
         format!("$.dispatch_assignments[{}].{field}", self.index)
     }
 
-    pub(super) async fn authorize_recipients(
-        tx: &mut impl MysqlTransaction,
-        dispatch: &CommentExecution,
-        member: &CommentExecution,
-        recipients: &std::collections::BTreeSet<i32>,
-    ) -> Result<(), WriteError> {
-        let run = &member.execution;
-        if recipients.is_empty() {
-            return Err(invalid("A blocking question requires a user mention").into());
-        }
-        // The current dispatch and member were both checked on publication.
-        // Another respondent must be eligible in their own right.
-        if recipients.iter().all(|u| {
-            i64::from(*u) == run.assigner_user_id
-                && run.assigner_user_id == dispatch.execution.assigner_user_id
-        }) {
-            return Ok(());
-        }
-        if member.origin().get("project_coordination").is_some()
-            || !wegent_project_coordination::project_group_access::can_answer_on(
-                &mut &mut *tx,
-                &run.cloud_project_id,
-                &dispatch.origin()["collaboration_group"],
-                &run.agent_id,
-                recipients,
-            )
-            .await?
-        {
-            return Err(invalid("The recipient cannot continue this collaboration group").into());
-        }
-        Ok(())
-    }
-
-    pub(super) async fn ask(
+    pub(super) async fn target(
         tx: &mut impl MysqlTransaction,
         member: &CommentExecution,
         thread: &str,
-        question_id: i64,
-        recipients: &std::collections::BTreeSet<i32>,
-    ) -> Result<(), WriteError> {
-        if thread.is_empty() || recipients.is_empty() {
-            return Err(invalid("A blocking question requires a thread and a user mention").into());
-        }
+    ) -> Result<(i64, String), WriteError> {
         let run = &member.execution;
-        let origin = member.origin();
-        if origin["dispatch_role"] != "member"
-            || !matches!(run.status.as_str(), "claimed" | "running")
-        {
-            return Err(conflict("A question requires a running member turn").into());
-        }
-        let current = Self::current(tx, run, origin, thread)
+        let current = Self::current(tx, run, member.origin(), thread)
             .await?
             .ok_or_else(|| conflict("The member assignment is no longer active"))?;
         if current.anchor != run.id || current.pending["execution_id"] == run.id {
             return Err(conflict("The member turn is superseded or already waiting").into());
         }
-        let pending = json!({"thread":thread,"question_id":question_id,"recipients":recipients,"execution_id":run.id});
-        tx.execute(
-            "UPDATE project_chat_messages SET metadata=JSON_SET(metadata,?,CAST(? AS JSON)) WHERE id=?",
-            (current.path("pending_reply"), Json(pending), current.batch),
-        ).await?;
-        Ok(())
+        Ok((current.batch, current.path("pending_reply")))
     }
 
-    pub(crate) async fn in_thread(
+    pub(super) async fn in_thread(
         tx: &mut impl MysqlTransaction,
         original: &Execution,
         origin: &Value,
         thread: &str,
     ) -> MysqlResult<Option<Self>> {
-        if origin["dispatch_role"] != "member" || thread.is_empty() {
-            return Ok(None);
-        }
         Ok(Self::current(tx, original, origin, thread)
             .await?
             .filter(|current| {
@@ -159,12 +112,7 @@ impl MemberReply {
     // Comment persistence and execution are separate requests. A delayed
     // execution request must never answer a later question on the same card.
     pub(crate) fn accepts(&self, trigger: i64, user: i64) -> bool {
-        self.pending["question_id"]
-            .as_i64()
-            .is_some_and(|id| trigger > id)
-            && self.pending["recipients"]
-                .as_array()
-                .is_some_and(|ids| ids.iter().any(|id| *id == user))
+        accepts_reply(&self.pending, trigger, user)
     }
 
     pub(crate) async fn answered(

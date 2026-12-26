@@ -1,0 +1,129 @@
+import { createLocalAppServices } from '@/api/local/localServices'
+import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import { installedItem } from '@/features/plugins/pluginMarketplaceCache.test-fixtures'
+import {
+  clearPluginMarketplaceCache,
+  getPluginMarketplaceCache,
+  setPluginMarketplaceCache,
+} from '@/features/plugins/pluginMarketplaceCache'
+import { createDeviceInventory } from './deviceInventorySource'
+import { expect, it, vi } from 'vitest'
+import { qualifyLocalRuntimeSource } from '@/lib/local-runtime-sidebar-identity'
+import type { DeviceInfo, InstalledPlugin } from '@/types/api'
+import { managementDirectory, receiptState } from './deviceManagement'
+
+const remote: DeviceInfo = {
+  device_type: 'remote',
+  device_id: 'remote',
+  runtime_instance_id: 'remote-instance',
+  id: 12,
+  name: 'Worker',
+  status: 'busy',
+  is_default: false,
+}
+
+it('resolves a computer registration to its native IPC identity while pinning other device selections', () => {
+  const local = qualifyLocalRuntimeSource(
+    { ...remote, id: 0, device_type: 'local', device_id: 'native', runtime_instance_id: 'here' },
+    { deviceId: 'native', runtimeInstanceId: 'here', provenance: 'local-ipc' }
+  )
+  const record = {
+    ...remote,
+    id: 34,
+    device_type: 'app',
+    device_id: 'app-record-34',
+    runtime_instance_id: 'here',
+  }
+  const directory = managementDirectory([remote, local], record)
+  expect(directory.initial).toBe(local)
+  expect(directory.access(local)).toBe('local')
+  expect(directory.access(remote)).toBe('remote')
+  expect(managementDirectory([local]).access(remote)).toBe('unavailable')
+  expect(managementDirectory([local, { ...remote, id: 14 }]).access(remote)).toBe('unavailable')
+  expect(managementDirectory([{ ...remote, status: 'offline' }]).access(remote)).toBe('offline')
+  const peer = { ...record, runtime_instance_id: 'other', execution_target_id: 'app-record-34' }
+  expect(managementDirectory([local], peer).access(peer)).toBe('restricted')
+  const enabled = { ...peer, runtime_features: { remoteTaskAccess: { version: 1, enabled: true } } }
+  expect(managementDirectory([local, enabled]).access(enabled)).toBe('peer')
+})
+
+it('does not use a sibling receipt or an old installed release to confirm a target version', () => {
+  const plugin = {
+    spec: { releaseId: 7 },
+    status: {
+      devices: [
+        { deviceId: 'a', state: 'installed', actualReleaseId: 7, desiredReleaseId: 7 },
+        { deviceId: 'b', state: 'installed', actualReleaseId: 5, desiredReleaseId: 7 },
+        { deviceId: 'c', state: 'failed', actualReleaseId: 5, desiredReleaseId: 7 },
+      ],
+    },
+  } as InstalledPlugin
+  expect(receiptState(plugin, 'a')).toBe('installed')
+  expect(receiptState(plugin, 'b')).toBe('outdated')
+  expect(receiptState(plugin, 'c')).toBe('failed')
+  expect(receiptState(plugin, 'd')).toBe('unknown')
+})
+
+it('shares a settled local write with the reopened device and the plugin manager, without touching another device', async () => {
+  const cacheKey = 'test-reopened'
+  const deviceId = 'here'
+  const before = installedItem('tool', 'personal', 'tool').raw
+  const after = { ...before, spec: { ...before.spec, enabled: false } }
+  setPluginMarketplaceCache({
+    cacheKey,
+    deviceId,
+    installedPlugins: [before],
+    marketplaceItems: [],
+    marketplaces: [],
+    selectedMarketplaceKey: '',
+    fetchedAt: Date.now(),
+  })
+  const native = createLocalAppServices({ subscribe: vi.fn() })
+  const local = vi
+    .spyOn(native.projectDevicePluginApi!(deviceId), 'readInstalledPlugins')
+    .mockResolvedValue([before])
+  const remote = { readInstalledPlugins: vi.fn().mockResolvedValue([]) }
+  const services = {
+    projectDevicePluginApi: (id: string) =>
+      id === deviceId ? native.projectDevicePluginApi!(id) : remote,
+  } as unknown as WorkbenchServices
+  const open = (id: string) => {
+    const source = createDeviceInventory(
+      services,
+      id,
+      id === deviceId ? 'local' : 'remote',
+      cacheKey,
+      key => key
+    )
+    const detach = source.observe(() => {})
+    const stop = source.plugins.subscribe(() => {})
+    return {
+      source,
+      close() {
+        stop()
+        detach()
+      },
+    }
+  }
+  const first = open(deviceId)
+  const finish = first.source.beginWrite('policy')!
+  first.close()
+  const other = open('other')
+  const reopened = open(deviceId)
+  try {
+    expect(reopened.source.busy()).toBe(true)
+    expect(other.source.busy()).toBe(false)
+    local.mockResolvedValue([after])
+    finish()
+    await vi.waitFor(() =>
+      expect(getPluginMarketplaceCache(cacheKey)?.installedPlugins[0]?.spec.enabled).toBe(false)
+    )
+    expect(reopened.source.plugins.getSnapshot().data?.items).toEqual([after])
+    expect(local).toHaveBeenCalledTimes(3)
+    expect(remote.readInstalledPlugins).toHaveBeenCalledTimes(1)
+  } finally {
+    reopened.close()
+    other.close()
+    clearPluginMarketplaceCache()
+  }
+})

@@ -15,8 +15,7 @@ import { Radio, RadioGroup } from '@wegent/collaboration/controls/RadioGroup'
 import { SelectField } from '@wegent/collaboration/controls/SelectField'
 import { useState } from 'react'
 import { Share2 } from 'lucide-react'
-import { IconButton } from '@wegent/collaboration/controls/IconButton'
-import { Tooltip } from '@/components/ui/tooltip'
+import { StandInToolbarAction } from './StandInToolbarAction'
 import { StandInReviewDialog } from './StandInReviewDialog'
 
 export function StandInShareControl({
@@ -57,23 +56,20 @@ export function StandInShareControl({
 
   return (
     <>
-      <Tooltip label={t('standIn.sharing.title')} side="bottom" align="end">
-        <IconButton
-          aria-label={t('standIn.sharing.title')}
-          aria-expanded={open}
-          data-testid="stand-in-shares-open"
-          aria-haspopup="dialog"
-          onClick={() =>
-            beforeOpen(() => {
-              setOpen(true)
-              setShares(null)
-              void refresh()
-            })
-          }
-        >
-          <Share2 aria-hidden="true" className="size-4" />
-        </IconButton>
-      </Tooltip>
+      <StandInToolbarAction
+        icon={Share2}
+        label={t('standIn.sharing.title')}
+        aria-expanded={open}
+        data-testid="stand-in-shares-open"
+        aria-haspopup="dialog"
+        onClick={() =>
+          beforeOpen(() => {
+            setOpen(true)
+            setShares(null)
+            void refresh()
+          })
+        }
+      />
       {active && open && (
         <StandInReviewDialog
           open

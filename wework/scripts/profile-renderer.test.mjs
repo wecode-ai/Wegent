@@ -805,7 +805,12 @@ test('attributes a main-thread long task to the matching native turn update', as
   runInNewContext(`(${installTurnUpdateProbe.toString()})()`, {
     window,
     PerformanceObserver,
-    performance: { now: () => now },
+    performance: {
+      now: () => now,
+      mark() {
+        now += 2
+      },
+    },
     queueMicrotask: callback => microtasks.push(callback),
     setTimeout,
     clearTimeout,
@@ -842,6 +847,7 @@ test('attributes a main-thread long task to the matching native turn update', as
       sequence: 25,
       status: 'started',
       observedAt: 25,
+      probeEndedAt: 27,
       longTaskMs: 180,
       longTaskStartMs: 20,
       afterDeliveryAt: 55,

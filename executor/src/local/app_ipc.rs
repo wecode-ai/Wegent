@@ -206,13 +206,8 @@ const APP_IPC_RENDERER_METHODS: &[&str] = &[
 ];
 const APP_IPC_WRITE_BUFFER_CAPACITY: usize = 8192;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LocalEndpointRole {
-    Client,
-    Owner,
-}
 pub use wegent_execution_contracts::ipc::{
-    AppIpcError, BackendConnectionHandler, RuntimeWorkHandler,
+    AppIpcError, BackendConnectionHandler, LocalEndpointRole, RuntimeWorkHandler,
 };
 
 #[derive(Clone)]
@@ -1195,7 +1190,7 @@ impl AppIpcServer {
                 ));
             };
             return handler
-                .handle_app_runtime_rpc(json!({"method": method, "payload": params}))
+                .handle_app_runtime_rpc(json!({"method": method, "payload": params}), role)
                 .await;
         }
 
@@ -1561,7 +1556,7 @@ impl AppIpcServer {
         let (priority_write_tx, mut priority_write_rx) =
             mpsc::channel::<Result<Vec<u8>, serde_json::Error>>(APP_IPC_WRITE_BUFFER_CAPACITY);
         let (event_write_tx, mut event_write_rx) =
-            mpsc::channel::<Value>(bulk_write_buffer_capacity);
+            mpsc::channel::<Arc<Value>>(bulk_write_buffer_capacity);
         // The socket owns the live confirmation capability. Neither the shared
         // event hub nor another endpoint can answer on its behalf.
         let calendar_owner = if role == LocalEndpointRole::Owner
@@ -1578,7 +1573,7 @@ impl AppIpcServer {
                 let message = tokio::select! {
                     biased;
                     Some(message) = priority_write_rx.recv() => message,
-                    Some(message) = event_write_rx.recv() => serde_json::to_vec(&message),
+                    Some(message) = event_write_rx.recv() => serde_json::to_vec(message.as_ref()),
                     else => break,
                 };
                 write_encoded_message(&mut writer, message)
@@ -1594,7 +1589,8 @@ impl AppIpcServer {
             .map_err(|error| format!("failed to queue app IPC ready event: {error}"))?;
 
         let mut reader = BufReader::new(reader);
-        let mut events = self.event_hub.subscribe_live();
+        // An unread receiver pins every shared event until the broadcast ring wraps.
+        let mut events = receive_events.then(|| self.event_hub.subscribe_live());
         let mut frame = Vec::new();
         let mut bulk_backpressure_reported = false;
         let read_requests = ConnectionReadRequests::new(
@@ -1896,7 +1892,7 @@ impl AppIpcServer {
                         }
                     });
                 }
-                event = events.recv(), if receive_events => {
+                Some(event) = async { Some(events.as_mut()?.recv().await) } => {
                     match event {
                         Ok(message) => {
                             if is_bulk_app_ipc_event(&message) {
@@ -1919,7 +1915,7 @@ impl AppIpcServer {
                                                     "reason": "ipc_backpressure",
                                                 }),
                                             );
-                                            event_write_tx.send(lagged)
+                                            event_write_tx.send(Arc::new(lagged))
                                                 .await
                                                 .map_err(|error| format!(
                                                     "failed to queue app IPC backpressure event: {error}"
@@ -1955,7 +1951,7 @@ impl AppIpcServer {
                                     "reason": "app_ipc_backpressure",
                                 }),
                             );
-                            event_write_tx.send(message)
+                            event_write_tx.send(Arc::new(message))
                                 .await
                                 .map_err(|error| format!("failed to queue app IPC lag event: {error}"))?;
                         }

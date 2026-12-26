@@ -91,6 +91,7 @@ export function reconcileExecutionStatus(
   const observed = executionDisplayStatus(observedStatus);
   if (isExecutionTerminal(durable)) return durable;
   if (isExecutionTerminal(observed)) return observedStatus ?? observed;
+  if (durable === 'unknown' && (observed === 'queued' || observed === 'starting')) return durable
   return observedStatus ?? durable;
 }
 

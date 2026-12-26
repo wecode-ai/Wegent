@@ -2,7 +2,6 @@ import { LOCAL_CONNECTOR_AUTH_CHANGED_EVENT } from '@/api/local/localConnectorAu
 import {
   STAND_IN_DINGTALK_PROVIDER,
   type StandInHandlingPolicy,
-  type StandInRole,
   type StandInSourceConnection,
 } from '@/api/personalStandIn'
 import type { ConnectionProviderDescriptor, StandInExecutorApi } from '@/api/standIn'
@@ -34,20 +33,20 @@ import {
   hasAllDingTalkMessages,
   isManagedCloudAuthInProgress,
 } from './sourceConnectionsModel'
+import type { ConnectionScopeBinding } from './standInConnectionSettingsModel'
 import { StandInConnectionForm } from './StandInConnectionForm'
 import { StandInProcessingSettings } from './StandInProcessingSettings'
 import type { ReplySource } from './StandInReplyAuthorization'
 import { GIT_CONNECTION_PREFIX } from './standInGitConnectionsModel'
 
-type SourceConnectionsProps = {
-  role: StandInRole
+type SourceConnectionsProps = ConnectionScopeBinding & {
   savedConnections?: readonly StandInSourceConnection[]
   provider: ConnectionProviderDescriptor
   api: StandInExecutorApi
   deviceId: string
   localDeviceId: string
   disabled: boolean
-  onChange(role: StandInRole): void
+  deviceName?: string
   onReady?(): void | Promise<unknown>
 }
 
@@ -55,12 +54,13 @@ export function StandInSourceConnections(props: SourceConnectionsProps) {
   const scope = JSON.stringify([
     props.deviceId,
     props.localDeviceId,
-    props.role.id,
-    props.role.executionDeviceId,
+    props.role?.id,
+    props.role?.executionDeviceId,
     props.provider.id,
     props.provider.availability.profile,
     props.provider.authTarget?.pluginKey,
     props.provider.authTarget?.connectorSlug,
+    props.provider.authTarget?.marketplaceId,
   ])
   const [owner, setOwner] = useState({ api: props.api, scope, revision: 0 })
   if (owner.api !== props.api || owner.scope !== scope)
@@ -74,30 +74,29 @@ function StandInSourceConnectionsContent({
   provider,
   api,
   deviceId,
+  deviceName,
   localDeviceId,
   disabled,
   onChange,
   onReady,
 }: SourceConnectionsProps) {
   const { t } = useTranslation('common')
-  const input = useMemo(
-    () => ({
-      role,
+  const input = useMemo(() => {
+    const account = {
       provider,
       api,
       deviceId,
       localDeviceId,
       disabled,
-      onChange,
       onReady,
       allResourcesLabel: t('standIn.workspace.all_resources'),
       allMessagesLabel: t('standIn.workspace.dingtalk_every_group_message'),
       cliUnavailableLabel: t('standIn.workspace.connection_cli_request_unavailable', {
         provider: provider.displayName,
       }),
-    }),
-    [role, provider, api, deviceId, localDeviceId, disabled, onChange, onReady, t]
-  )
+    }
+    return role ? { ...account, role, onChange } : account
+  }, [role, provider, api, deviceId, localDeviceId, disabled, onChange, onReady, t])
   const [model] = useState(() => createSourceConnectionsModel(input))
   const subscribe = useCallback(
     (listener: () => void) => model.subscribe(listener, input),
@@ -153,7 +152,7 @@ function StandInSourceConnectionsContent({
   const [editedRule, setEditedRule] = useState<ConnectionScopeRule | null>(null)
   const authorizationRequired =
     provider.availability.status === 'auth_required' || error?.code === 'connector_auth_required'
-  const allRows = role.connections ?? []
+  const allRows = role?.connections ?? []
   const rows = allRows.filter(row => row.providerId === provider.id)
   const dingTalk = provider.id === STAND_IN_DINGTALK_PROVIDER
   const isEmailChannel = provider.channel === 'email'
@@ -393,7 +392,7 @@ function StandInSourceConnectionsContent({
   const customReply =
     (provider.actions?.length ?? 0) > 0 &&
     !provider.id.startsWith(GIT_CONNECTION_PREFIX) &&
-    (role.model?.runtime ?? 'codex') === 'codex'
+    (role?.model?.runtime ?? 'codex') === 'codex'
   const replySource: ReplySource | undefined = dingTalk
     ? 'dingtalk'
     : customReply
@@ -443,7 +442,9 @@ function StandInSourceConnectionsContent({
     const managedConnected = managedState === 'connected'
     const localScopedBlocked =
       localScopedRemote && (remoteAuth.state === 'connected' || remoteAuth.state === 'disabled')
+    const needsDeviceLogin = !role && (!localDeviceId || !provider.authTarget || localScopedRemote)
     const showConnectAction =
+      !needsDeviceLogin &&
       Boolean(provider.authTarget) &&
       (!isRemoteDevice ||
         syncing ||
@@ -503,6 +504,7 @@ function StandInSourceConnectionsContent({
         data-testid={`${prefix}-authorization`}
       >
         <StandInConnectionForm
+          accountOnly={!role}
           compact={dingTalk}
           account={
             <div className="flex flex-col items-start gap-2.5">
@@ -510,8 +512,19 @@ function StandInSourceConnectionsContent({
                 role={syncing || managedInProgress || initialRemoteChecking ? 'status' : 'alert'}
                 className={probeFailed ? 'text-sm text-error' : 'text-sm text-text-secondary'}
               >
-                {authStatusMessage}
+                {needsDeviceLogin
+                  ? t('workbench.device_auth_on_device', { device: deviceName })
+                  : authStatusMessage}
               </p>
+              {!role &&
+                isRemoteDevice &&
+                showConnectAction &&
+                !syncing &&
+                !initialRemoteChecking && (
+                  <p className="text-sm text-text-secondary">
+                    {t('workbench.device_auth_managed_scope', { device: deviceName })}
+                  </p>
+                )}
               <div className="flex flex-wrap items-center gap-2">
                 {showConnectAction && (
                   <ControlButton
@@ -554,7 +567,7 @@ function StandInSourceConnectionsContent({
                         })
                       : error.message}
                   </p>
-                  {error.source === 'prepare' && provider.authTarget && (
+                  {error.source === 'prepare' && provider.authTarget && !needsDeviceLogin && (
                     <ControlButton
                       variant="outline"
                       size="sm"
@@ -588,6 +601,7 @@ function StandInSourceConnectionsContent({
       data-testid={`${prefix}-connections`}
     >
       <StandInConnectionForm
+        accountOnly={!role}
         compact={dingTalk}
         account={
           <p className="text-sm">

@@ -164,11 +164,13 @@ export function SidebarReleaseNotesCard({
 export function ProjectDeviceInlineStatus({
   deviceState,
   workspaceDeviceName,
+  compact,
   testId,
   className,
 }: {
   deviceState: SidebarDeviceState
   workspaceDeviceName?: string | null
+  compact?: boolean
   testId: string
   className?: string
 }) {
@@ -184,7 +186,9 @@ export function ProjectDeviceInlineStatus({
 
   return (
     <Tooltip
-      label={[title, updateNotice ?? status].filter(Boolean).join(' · ') ?? ''}
+      label={[compact && label !== title && label, title, updateNotice ?? status]
+        .filter(Boolean)
+        .join(' · ')}
       onlyWhenTruncated="not-full"
     >
       <span
@@ -194,8 +198,12 @@ export function ProjectDeviceInlineStatus({
           className
         )}
       >
-        {label && <span className="min-w-0 max-w-24 truncate">{label}</span>}
-        <span className={online && label ? 'sr-only' : 'shrink-0'}>{updateNotice ?? status}</span>
+        {label && (
+          <span className={compact ? 'sr-only' : 'min-w-0 max-w-24 truncate'}>{label}</span>
+        )}
+        <span className={online && (compact || label) ? 'sr-only' : 'shrink-0'}>
+          {updateNotice ?? status}
+        </span>
         <span
           data-testid={`${testId}-dot`}
           aria-hidden="true"

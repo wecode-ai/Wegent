@@ -6,6 +6,11 @@ import {
 import { decodeRuntimeComposerSnapshot } from './runtime-composer-snapshot'
 import { toInstalledPlugin } from './codex-installed-plugins'
 import { isComposerAppSelectable } from './composer-plugin-metadata'
+import {
+  indexPluginMatches,
+  mergeInstalledPlugins,
+  mergeLocalInstalledWithStorePackages,
+} from './installed-plugin-merge'
 
 const address = { deviceId: 'device-b', taskId: 'task-b' }
 const translate = (key: string) => key
@@ -36,6 +41,77 @@ const snapshot = () =>
   })
 
 describe('runtime composer plugin source', () => {
+  it('retains the binding of an uninstalled author source without treating it as a local copy', () => {
+    const row = () => toInstalledPlugin({ name: 'tools', plugins: [] }, plugin, null, translate)
+    const cloud = row()
+    cloud.spec.pluginId = 7
+    const source = row()
+    source.spec.sourcePayload = {
+      cloudPluginId: 7,
+      materialization: 'author_source',
+      authorSource: { installed: false },
+    }
+    const matches = indexPluginMatches([cloud], [source])
+    expect(matches.hasLocal(0)).toBe(true)
+    expect(matches.hasCloud(0)).toBe(true)
+    expect(matches.preferred(0)).toBeUndefined()
+  })
+
+  it('prefers the first compatible store directory and respects explicit cloud bindings', () => {
+    const row = (name: string, id: string, localVersion = '') =>
+      toInstalledPlugin(
+        { name: 'tools', plugins: [] },
+        { ...plugin, name, id, localVersion, installed: true },
+        null,
+        translate
+      )
+    const reader = row('pdf-reader', '42')
+    Object.assign(reader.spec, { pluginId: 7, releaseId: 1 })
+    const pdf = row('pdf', '43')
+    Object.assign(pdf.spec, { pluginId: 8, releaseId: 2 })
+    const bound = row('mirror', '7-wegent-pdf-reader-1', '1')
+    bound.spec.sourcePayload = { cloudPluginId: '8', cloudInstalledPluginId: '42' }
+    const first = row('mirror', '90-wegent-pdf-reader-2', '2')
+    const next = row('mirror', '90-wegent-pdf-reader-3', '3')
+    const native = row('pdf-reader', 'pdf-reader@tools', '4')
+    const independent = row('independent', 'extra')
+    const result = mergeInstalledPlugins([reader, pdf], [native, bound, first, next, independent])
+
+    expect(result.map(item => item.spec.sourcePayload?.localVersion)).toEqual(['2', '1', undefined])
+    expect(result[2]).toBe(independent)
+  })
+
+  it('uses the first compatible store package per installation and keeps independent sources', () => {
+    const row = (market = 'tools') =>
+      toInstalledPlugin({ name: market, plugins: [] }, plugin, null, translate)
+    const store = (market: string, cloudPluginId: number, cloudInstalledPluginId: number) => {
+      const item = row(market)
+      item.spec.sourcePayload = { managedByWegent: true, cloudPluginId, cloudInstalledPluginId }
+      return item
+    }
+    const bound = row()
+    bound.spec.sourcePayload = { cloudPluginId: '7', cloudInstalledPluginId: '42' }
+    const author = row()
+    author.spec.origin = 'created'
+    author.spec.sourcePayload = { cloudPluginId: 7, cloudReleaseId: 19 }
+    const other = store('other', 7, 42)
+    const nameOnly = store('tools', 7, 11)
+    nameOnly.metadata.labels = {}
+    const idOnly = store('', 7, 42)
+    const result = mergeLocalInstalledWithStorePackages(
+      [row(), bound, author],
+      [other, nameOnly, store('tools', 8, 42), idOnly, store('other', 7, 42)]
+    )
+
+    expect(result[0].spec.sourcePayload?.cloudInstalledPluginId).toBe(11)
+    expect(result[1].spec.sourcePayload).toMatchObject({
+      cloudPluginId: 7,
+      cloudInstalledPluginId: 42,
+    })
+    expect(result[2]).toBe(author)
+    expect(result.slice(3)).toEqual([other])
+  })
+
   it('merges a cloud installation with its device store package into one reference', () => {
     const value = snapshot()
     value.marketplaces = []

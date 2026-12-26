@@ -116,10 +116,6 @@ export function useDesktopWorkbenchLayoutModel({
     listDeviceDirectories: onListDeviceDirectories,
     createDeviceDirectory: onCreateDeviceDirectory,
     cloneGitRepository: onCloneGitRepository,
-    listImPrivateSessions: onListImPrivateSessions,
-    getImNotificationSettings: onGetImNotificationSettings,
-    subscribeRuntimeTaskNotifications: onSubscribeRuntimeTaskNotifications,
-    unsubscribeRuntimeTaskNotifications: onUnsubscribeRuntimeTaskNotifications,
     projectChat,
     sendRuntimePaneMessage,
     services,
@@ -188,9 +184,6 @@ export function useDesktopWorkbenchLayoutModel({
       return sidebarCollapsed
     },
     activatePane: splitGroups.activatePane,
-    get getImSettings() {
-      return onGetImNotificationSettings
-    },
   })
   const layoutSnapshot = useSyncExternalStore(
     layoutObservation.subscribe,
@@ -214,7 +207,6 @@ export function useDesktopWorkbenchLayoutModel({
     standalonePreferNativeLocalPicker,
     projectWorkEditProject,
     searchOpen,
-    imNotificationSettings,
     notice,
     projectCreateRequest,
   } = layoutSnapshot
@@ -587,55 +579,6 @@ export function useDesktopWorkbenchLayoutModel({
     onOpenCloudDeviceSettings: openCloudDeviceSettings,
     onOpenTaskSearch: () => setSearchOpen(true),
   })
-  const refreshImNotificationSettings = layoutSession.refreshImSettings
-  const toggleRuntimeTaskNotification = useCallback(
-    async (address: RuntimeTaskAddress, subscribed: boolean) => {
-      const scope = layoutSession.captureOwner()
-      if (subscribed) {
-        if (!onUnsubscribeRuntimeTaskNotifications) return
-        try {
-          await onUnsubscribeRuntimeTaskNotifications(address)
-          if (!scope.isCurrent()) return
-          await refreshImNotificationSettings()
-        } catch {
-          if (!scope.isCurrent()) return
-          setNotice({
-            message: t('workbench.global_im_notifications_unavailable'),
-            tone: 'error',
-          })
-        }
-        return
-      }
-
-      try {
-        if (!onSubscribeRuntimeTaskNotifications || !onListImPrivateSessions) return
-        const { items } = await onListImPrivateSessions()
-        if (!scope.isCurrent()) return
-        if (!items.length) {
-          setNotice({ message: t('workbench.im_connections_required'), tone: 'error' })
-          return
-        }
-        await onSubscribeRuntimeTaskNotifications({
-          address,
-          sessionKeys: items.map(session => session.session_key),
-        })
-        if (!scope.isCurrent()) return
-        await refreshImNotificationSettings()
-      } catch {
-        if (!scope.isCurrent()) return
-        setNotice({ message: t('workbench.global_im_notifications_unavailable'), tone: 'error' })
-      }
-    },
-    [
-      layoutSession,
-      onUnsubscribeRuntimeTaskNotifications,
-      refreshImNotificationSettings,
-      setNotice,
-      t,
-      onSubscribeRuntimeTaskNotifications,
-      onListImPrivateSessions,
-    ]
-  )
   return {
     routeActive,
     t,
@@ -701,7 +644,6 @@ export function useDesktopWorkbenchLayoutModel({
     standalonePreferNativeLocalPicker,
     projectWorkEditProject,
     searchOpen,
-    imNotificationSettings,
     notice,
     projectCreateRequest,
     setCurrentPath,
@@ -746,6 +688,5 @@ export function useDesktopWorkbenchLayoutModel({
     collapseSidebar,
     sidebarWidth,
     handleSidebarResizeStart,
-    toggleRuntimeTaskNotification,
   }
 }

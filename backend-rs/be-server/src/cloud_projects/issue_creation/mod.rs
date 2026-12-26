@@ -256,8 +256,8 @@ async fn write_issue(
     }
     let parent_security = if let Some(parent_id) = input.parent_id.as_deref() {
         let security =
-            match crate::issue_assignment::hierarchy::require_parent(tx, user.id, parent_id, None)
-                .await
+            match crate::issue_assignment::hierarchy::creation_parent(tx, user.id, parent_id)
+                .await?
             {
                 Ok(security) => security,
                 Err(error) => return Ok(Err(error)),
@@ -393,6 +393,7 @@ async fn write_issue(
             return Ok(Err(crate::issue_assignment::inactive_recipient()));
         };
         assignee_name = recipient.user_name;
+        preferences = recipient.preferences.unwrap_or_default();
         let assignment = repository::insert_assignment(
             tx,
             &schema,
@@ -403,10 +404,6 @@ async fn write_issue(
             if explicit { "manual" } else { "default" },
         )
         .await?;
-        let Some(recipient) = crate::issue_assignment::active_assignee(tx, assignee).await? else {
-            return Ok(Err(crate::issue_assignment::inactive_recipient()));
-        };
-        assignee_name = recipient.user_name;
         (assignment, None)
     } else {
         let (id, item) = repository::record_assignment(
@@ -432,13 +429,6 @@ async fn write_issue(
             inbox,
             notification::{HumanAssignment, stage_human},
         };
-        if batch_schema.is_some() {
-            let Some(recipient) = crate::issue_assignment::active_assignee(tx, assignee).await?
-            else {
-                return Ok(Err(crate::issue_assignment::inactive_recipient()));
-            };
-            preferences = recipient.preferences.unwrap_or_default();
-        }
         let (advance, stored) = inbox::stage_with_issue(
             tx,
             &issue.id,

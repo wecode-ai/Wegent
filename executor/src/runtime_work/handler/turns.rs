@@ -348,6 +348,24 @@ fn record_preparation_failure(
 }
 
 impl SpawnTurnRequest {
+    // Only native admission can carry owner identity across queue persistence.
+    pub(super) fn queue_direct_owner(&mut self) {
+        self.request.extra.remove(QUEUED_DIRECT_OWNER);
+        if let Some(user) = self.request.direct_owner_id.take() {
+            self.request
+                .extra
+                .insert(QUEUED_DIRECT_OWNER.into(), json!(user));
+        }
+    }
+
+    pub(super) fn restore_direct_owner(&mut self) {
+        self.request.direct_owner_id = self
+            .request
+            .extra
+            .remove(QUEUED_DIRECT_OWNER)
+            .and_then(|id| id.as_i64());
+    }
+
     pub(super) fn prepare_native_continuation(&mut self, thread_id: String) {
         self.request.prompt = json!("");
         for key in [
@@ -368,6 +386,23 @@ impl SpawnTurnRequest {
         self.fork_thread_path = None;
         self.resume_thread_id = Some(thread_id);
         self.initial_thread_goal = None;
+    }
+}
+
+/// Autonomous work reuses the execution profile, never the previous input or its grant.
+/// Keep the original command receipt intact for recovery and replay checks.
+pub(super) fn clear_previous_input(request: &mut ExecutionRequest) {
+    request.direct_owner_id = None;
+    for key in [
+        QUEUED_DIRECT_OWNER,
+        "runtime_command_id",
+        "runtime_command_input",
+        "client_user_message_id",
+        "clientUserMessageId",
+        "runtime_generated_user_message",
+        "resource_event_keys",
+    ] {
+        request.extra.remove(key);
     }
 }
 
@@ -570,6 +605,7 @@ pub(super) struct RemovedTurn {
 }
 
 const USE_SAVED_STAND_IN_PERMISSIONS: &str = "useSavedStandInTaskPermissions";
+const QUEUED_DIRECT_OWNER: &str = "queuedDirectOwnerId";
 pub(super) const SAVED_TASK_GRANT_ACCOUNT: &str = "savedRoleGrantAccount";
 pub(super) const CONTROL_ACCOUNT_PENDING: &str = "control_account_pending";
 pub(super) const ISSUE_DEVICE_REGISTRATION_PENDING: &str = "issue_device_registration_pending";
@@ -973,8 +1009,8 @@ impl RuntimeWorkRpcHandler {
         admission: TurnAdmission,
         permission_source: StandInPermissionSource,
     ) -> Result<bool, AppIpcError> {
-        // Only native admission may opt into owner-granted permissions. The queue
-        // retains this decision for restart and re-reads the current grant at launch.
+        turn.queue_direct_owner();
+        // Discard caller-supplied permissions and recheck the grant on use.
         turn.request.extra.remove(USE_SAVED_STAND_IN_PERMISSIONS);
         if let Some(persisted) = permission_source
             .queued_value()
@@ -1615,8 +1651,7 @@ impl RuntimeWorkRpcHandler {
             }
             request.subtask_id = format!("{local_task_id}-goal-recovery");
             request.prompt = Value::String(String::new());
-            request.extra.remove("runtime_command_id");
-            request.extra.remove("runtime_command_input");
+            clear_previous_input(&mut request);
             request
                 .extra
                 .insert(RESUME_GOAL_ONLY_MARKER.to_owned(), Value::Bool(true));
@@ -2591,10 +2626,15 @@ impl RuntimeWorkRpcHandler {
         request: &ExecutionRequest,
         turn_id: Option<&str>,
     ) -> ExecutionRequest {
-        self.map_codex_event_request(local_task_id, request.clone(), turn_id)
+        if turn_id.is_some() {
+            self.store.refresh_index_from_disk_if_changed();
+        }
+        self.map_loaded_codex_event_request(local_task_id, request.clone(), turn_id)
     }
 
-    pub(super) fn map_codex_event_request(
+    // Notification routing refreshes the index before acquiring the route lock.
+    // Reuse that live index for the entire notification, including child routes.
+    pub(super) fn map_loaded_codex_event_request(
         &self,
         local_task_id: &str,
         mut request: ExecutionRequest,
@@ -2604,7 +2644,7 @@ impl RuntimeWorkRpcHandler {
         let continuation = turn_id.is_some_and(|turn_id| {
             request.subtask_id = turn_id.to_owned();
             // Resolve guidance and the opening turn against the same task revision.
-            self.store.read_task(local_task_id, |link| {
+            self.store.read_loaded_task(local_task_id, |link| {
                 let replies = &link.runtime_handle["standInGuidanceReplies"];
                 if replies["turnId"] == turn_id {
                     request
@@ -3770,6 +3810,7 @@ impl RuntimeWorkRpcHandler {
             && (turn.resume_thread_id.is_some()
                 || turn.direct_thread_id.is_some()
                 || claude_resumed);
+        turn.restore_direct_owner();
         turn.request.extra.remove(RESTORED_TURN_MARKER);
         let restore_startup = restore_permit.map(RestoreStartupGate::new);
         turn.request.extra.insert(
@@ -3861,14 +3902,6 @@ impl RuntimeWorkRpcHandler {
                 .contains_key(local_task_id)
     }
 
-    pub(super) async fn remove_queued_turn(
-        &self,
-        local_task_id: &str,
-    ) -> Result<bool, AppIpcError> {
-        self.remove_queued_turn_for_command(local_task_id, None)
-            .await
-    }
-
     async fn persist_removed_queued_turns(
         &self,
         mut before_entries: HashMap<String, (i64, SpawnTurnRequest)>,
@@ -3932,17 +3965,13 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
-    fn settle_removed_queued_tasks(
+    fn settle_removed_queued_tasks<'a>(
         &self,
         local_task_id: &str,
-        affected_tasks: &[String],
-        still_queued_or_active: &HashSet<String>,
+        idle_tasks: impl IntoIterator<Item = &'a str>,
     ) {
         let mut emitted = false;
-        for task_id in affected_tasks {
-            if still_queued_or_active.contains(task_id) {
-                continue;
-            }
+        for task_id in idle_tasks {
             let mut changed = false;
             self.store.update_task_without_snapshot(task_id, |link| {
                 let before_state = crate::runtime_work::lifecycle::native_execution_state(link);
@@ -4060,7 +4089,13 @@ impl RuntimeWorkRpcHandler {
             }
             return Err(error);
         }
-        self.settle_removed_queued_tasks(local_task_id, &affected_tasks, &still_queued_or_active);
+        self.settle_removed_queued_tasks(
+            local_task_id,
+            affected_tasks
+                .iter()
+                .map(String::as_str)
+                .filter(|id| !still_queued_or_active.contains(*id)),
+        );
         drop(_operation);
         self.wake_message_sequence(local_task_id);
         let mut first_error = None;
@@ -4086,19 +4121,70 @@ impl RuntimeWorkRpcHandler {
         Ok(true)
     }
 
-    pub(super) async fn remove_queued_turn_for_command(
+    pub(super) async fn remove_queued_event_turn(
+        &self,
+        task: &str,
+        operation: &str,
+    ) -> Result<(), AppIpcError> {
+        let guard = self.turn_queue_operation.lock().await;
+        // An event owns only its original command, never a reused delivery.
+        // The journal retains the actual subtask even if admission changed its ID.
+        let subtask = self
+            .command_journal
+            .lock()
+            .expect("command journal poisoned")
+            .get(&command_journal::key(task, operation))
+            .filter(|command| command.state == command_journal::CommandState::Queued)
+            .map(|command| command.turn.request.subtask_id.clone());
+        let Some(subtask) = subtask else {
+            return Ok(());
+        };
+        let (before, after, seq, removed, still_busy) = {
+            let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
+            let queue = &mut scheduler.queued_turns;
+            let entries = queue.entries_for_task_subtask(task, &subtask);
+            let Some(seq) = entries.iter().find_map(|(_, seq, turn)| {
+                (turn.platform_command.is_none()
+                    && turn.request.extra.get("runtime_command_id")?.as_str()? == operation)
+                    .then_some(*seq)
+            }) else {
+                return Ok(());
+            };
+            let removed = queue.remove_by_seq(seq).expect("indexed event turn");
+            let after = queue.entries_for_task_subtask(task, &subtask);
+            let busy = queue.contains_task(task) || scheduler.active_task_ids.contains_key(task);
+            (entries, after, seq, removed, busy)
+        };
+        let before = before
+            .into_iter()
+            .map(|(key, seq, turn)| (key, (seq, turn)))
+            .collect();
+        if let Err(error) = self.persist_removed_queued_turns(before, after).await {
+            self.turn_scheduler
+                .lock()
+                .expect("turn scheduler poisoned")
+                .queued_turns
+                .insert_with_seq(seq, removed);
+            return Err(error);
+        }
+        self.settle_removed_queued_tasks(task, (!still_busy).then_some(task));
+        drop(guard);
+        self.wake_message_sequence(task);
+        Ok(())
+    }
+
+    pub(super) async fn remove_queued_turn(
         &self,
         local_task_id: &str,
-        command_id: Option<&str>,
     ) -> Result<bool, AppIpcError> {
         let _operation = self.turn_queue_operation.lock().await;
         // Cancellation and queue-to-preparation admission share this transaction.
         // A checking turn must not repark after cancellation found no queued turn.
-        if command_id.is_none() && self.cancel_preparing_turn(local_task_id) {
+        if self.cancel_preparing_turn(local_task_id) {
             self.request_active_turn_stop(local_task_id);
         }
         let removed = self
-            .remove_queued_command_locked(local_task_id, command_id, true)
+            .remove_queued_command_locked(local_task_id, None, true)
             .await?;
         drop(_operation);
         if removed.is_some() {
@@ -4521,6 +4607,7 @@ impl RuntimeWorkRpcHandler {
         if self.native_task_holds_capacity(local_task_id) {
             return;
         }
+        self.dispatch_waits.release(local_task_id);
         let queue_reconciled = self.queue_reconciled.load(Ordering::Acquire);
         let mut delta = {
             let mut scheduler = self

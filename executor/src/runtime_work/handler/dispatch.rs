@@ -478,9 +478,6 @@ impl RuntimeWorkRpcHandler {
             "runtime.tasks.interrupt_and_send" => {
                 boxed_rpc(move || async move { self.interrupt_and_send(payload).await })
             }
-            "runtime.tasks.rollback" => {
-                boxed_rpc(move || async move { self.rollback_task(payload).await })
-            }
             "runtime.tasks.guidance" => boxed_rpc(move || async move {
                 self.send_guidance_with_context(payload, None, true).await
             }),

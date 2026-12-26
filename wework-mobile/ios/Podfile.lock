@@ -2394,6 +2394,8 @@ PODS:
     - Yoga
   - WeworkLocalRuntime (0.1.0):
     - ExpoModulesCore
+  - WeworkTranscript (0.1.0):
+    - ExpoModulesCore
   - Yoga (0.0.0)
 
 DEPENDENCIES:
@@ -2509,6 +2511,7 @@ DEPENDENCIES:
   - "RNSVG (from `../node_modules/.pnpm/react-native-svg@15.15.4_react-native@0.86.3_@babel+core@7.29.7_@react-native+metro-con_069d94e9d53d05b35753e986f3321bae/node_modules/react-native-svg`)"
   - "RNWorklets (from `../node_modules/.pnpm/react-native-worklets@0.10.1_@babel+core@7.29.7_@react-native+metro-config@0.86.3_@babe_5760b641820d279cc4a4136da6c2b9db/node_modules/react-native-worklets`)"
   - WeworkLocalRuntime (from `../modules/wework-local-runtime`)
+  - WeworkTranscript (from `../modules/wework-transcript`)
   - "Yoga (from `../node_modules/.pnpm/react-native@0.86.3_@babel+core@7.29.7_@react-native+metro-config@0.86.3_@babel+core@7._dcc1ba86c4f0f476b4029bc2604f6bbc/node_modules/react-native/ReactCommon/yoga`)"
 
 EXTERNAL SOURCES:
@@ -2735,6 +2738,8 @@ EXTERNAL SOURCES:
     :path: "../node_modules/.pnpm/react-native-worklets@0.10.1_@babel+core@7.29.7_@react-native+metro-config@0.86.3_@babe_5760b641820d279cc4a4136da6c2b9db/node_modules/react-native-worklets"
   WeworkLocalRuntime:
     :path: "../modules/wework-local-runtime"
+  WeworkTranscript:
+    :path: "../modules/wework-transcript"
   Yoga:
     :path: "../node_modules/.pnpm/react-native@0.86.3_@babel+core@7.29.7_@react-native+metro-config@0.86.3_@babel+core@7._dcc1ba86c4f0f476b4029bc2604f6bbc/node_modules/react-native/ReactCommon/yoga"
 
@@ -2850,6 +2855,7 @@ SPEC CHECKSUMS:
   RNSVG: 3fe8590403ac9f107b4d14591bc6e54da4894e5c
   RNWorklets: 808d0799bb07c31d3b8e60ae149314cdc6a370b5
   WeworkLocalRuntime: e5c47c2b66b2c60962cc3d6758d32ac7bc63ad8b
+  WeworkTranscript: bd7f6b1a9b980435033e44cc6d2493d39cc7e578
   Yoga: 18b74b3ade30bebc1904004dfaceae1dd02a330a
 
 PODFILE CHECKSUM: 37f690f38531f543a7270b54316ae224344fc408

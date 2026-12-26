@@ -360,8 +360,7 @@ impl RuntimeWorkRpcHandler {
             (record["task_id"].as_str(), record["operation_id"].as_str())
         {
             if !record["ci_binding"].is_string() {
-                self.remove_queued_turn_for_command(task, Some(operation))
-                    .await?;
+                self.remove_queued_event_turn(task, operation).await?;
                 return Ok(());
             }
             self.remove_queued_ci_command(task, operation, record)

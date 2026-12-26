@@ -14,6 +14,8 @@ If the device list fails to load, it shows the error and a **Retry** action. A f
 
 Open **Left sidebar → Cloud work**. Select a device in the list to see its details on the right or below the list in a narrow window. **Online** includes busy devices and keeps restart progress visible. Choose **Offline** to manage disconnected devices or **All** to see both groups.
 
+Click **Plugins & sign-in** in device details to [check plugins, app accounts and Skills](./plugins-and-skills.md#device-management). The same action is available for cloud and remote devices listed under **Settings → Connections**.
+
 Use **Type** beside search to filter by cloud device, remote device or registered computer. Menu counts are totals by type. Choosing a type preserves the selected status. Status counts reflect the type and search text. Choose **Any type** to remove the type filter.
 
 Search within the selected group by the start of a name, ID or IP address. You can also enter a word from a space- or hyphen-separated name, such as `b3d02` in `macOS-Device-b3d02`. Clear the search to restore the group. Devices and cloud projects each show up to six rows per page. Use the arrows below each list to change pages. Filtering devices leaves the project list and open terminals intact.

@@ -210,6 +210,7 @@ export const HOST_CAPABILITIES = [
   'runtime.listCoreDshPlugins',
   'runtime.restartCoreDsh',
   'runtime.setCoreDshPluginEnabled',
+  'runtime.submitTaskInput',
   'runtime.uninstallCoreDshPlugin',
   'runtime.updateCoreDshPlugin',
   'shell.openExternal',

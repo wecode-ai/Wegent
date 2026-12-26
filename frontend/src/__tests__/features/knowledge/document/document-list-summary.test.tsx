@@ -88,15 +88,6 @@ jest.mock('@/features/knowledge/document/hooks/useFolders', () => ({
   }),
 }))
 
-jest.mock('@/features/knowledge/document/hooks/useColumnResize', () => ({
-  useColumnResize: () => ({
-    widthOverride: undefined,
-    isResizing: false,
-    handleMouseDown: jest.fn(),
-    columnRef: { current: null },
-  }),
-}))
-
 jest.mock('@/features/knowledge/document/components/DocumentDetailDialog', () => ({
   DocumentDetailDialog: (props: {
     open: boolean

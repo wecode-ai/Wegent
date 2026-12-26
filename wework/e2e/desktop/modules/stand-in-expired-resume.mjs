@@ -111,6 +111,7 @@ export function createExpiredResumeStory() {
         `Timer ${key} must reach the occupied Issue conversation`,
         15000
       )
+      // A reused delivery points to the original event command.
       const commandId = receipt.reusedOperationId ?? receipt.operationId
       const queued = await command(commandId)
       assert.ok(queued, `Timer ${key} did not persist command ${commandId} for ${taskId}`)

@@ -1,3 +1,4 @@
+import { createProfileObserver } from './assistantChatDirectory'
 import type { InitiativePolicy } from '@wegent/collaboration/automation'
 import type { StandInShareApi } from './personalStandIn'
 import {
@@ -550,6 +551,7 @@ export interface StandInEmailAccountPage {
 }
 
 export interface StandInExecutorApi {
+  subscribeProfileReads?: ReturnType<typeof createProfileObserver>['subscribe']
   sharing: StandInShareApi
   deviceIdentity(deviceId: string): Promise<{ deviceId: string; backendDeviceId: string }>
   gitConnection(deviceId: string, input: Record<string, unknown>): Promise<Record<string, unknown>>
@@ -922,6 +924,7 @@ export function createStandInExecutorApi(
     ) => Promise<unknown>
   }
 ): StandInExecutorApi {
+  const profiles = createProfileObserver()
   const personalReads = new Map<string, Promise<PersonalStandInSettings>>()
   const request: Request = async (method, payload, deviceId) => {
     const changesProfile = [
@@ -963,6 +966,7 @@ export function createStandInExecutorApi(
     }
   }
   return {
+    subscribeProfileReads: profiles.subscribe,
     taskCommands: createRuntimeTaskCommandsApi(request),
     setTaskPermissions: (userId, deviceId, taskId, taskPermissions) =>
       request('runtime.tasks.permissions.set', { userId, taskId, taskPermissions }, deviceId),
@@ -1322,7 +1326,11 @@ export function createStandInExecutorApi(
       const clear = () => {
         if (personalReads.get(key) === result) personalReads.delete(key)
       }
-      void result.then(clear, clear)
+      void result.then(settings => {
+        if (personalReads.get(key) !== result) return
+        clear()
+        profiles.receive(settings)
+      }, clear)
       return result
     },
     binding: (deviceId, operation = 'get', version, target) =>

@@ -9,6 +9,8 @@
 //!
 //! Kind identity reads use SQL in production. Shared-team lists, groups and
 //! group memberships use their own Redis documents when a client is available.
+mod shared_candidates;
+
 use crate::json_compat::python_json_value;
 use crate::kind_store::{KindRecord, KindStore};
 use crate::read_error::{ApiError, database_query_failed};
@@ -186,43 +188,8 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
             return self.group_team(user_id, namespace, name).await;
         }
 
-        let kinds = self.kind_store();
-
-        // 1. The user's own Team.
-        if user_id != 0 {
-            if let Some(team) = kinds.get_personal_team(user_id, namespace, name).await? {
-                return Ok(Some(kind_row(team)));
-            }
-
-            // 2. Teams shared directly to the user (the cached list, then
-            //    the shared-id row query).
-            let shared_ids = self.shared_team_list(user_id).await?;
-            if !shared_ids.is_empty()
-                && let Some(team) =
-                    repo::team_by_shared_ids(self.mysql, &shared_ids, namespace, name).await?
-            {
-                return Ok(Some(team));
-            }
-
-            // 3. Entity-derived sharing: every other owner's active Team
-            //    with the name, newest first, each checked with
-            //    `team_share_service.check_permission` (direct member row,
-            //    entity bindings through the registered resolvers, then the
-            //    native group-role pass).
-            let candidates =
-                repo::shared_team_candidates(self.mysql, user_id, namespace, name).await?;
-            for candidate in &candidates {
-                if self
-                    .team_share_permission(candidate.kinds_id, user_id)
-                    .await?
-                {
-                    return Ok(Some(candidate.clone()));
-                }
-            }
-        }
-
-        // 4. Public team (user_id = 0).
-        Ok(kinds.get_public_team(namespace, name).await?.map(kind_row))
+        self.resolve_team_on(&mut &*self.mysql, user_id, namespace, name)
+            .await
     }
 
     /// [`resolve_team`](Self::resolve_team) on the caller's request SQL
@@ -267,17 +234,9 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
                 return Ok(Some(team));
             }
 
-            // 3. Entity-derived sharing: every other owner's active Team
-            //    with the name, newest first, each checked with
-            //    `team_share_service.check_permission`.
-            let candidates = repo::shared_team_candidates_on(sql, user_id, namespace, name).await?;
-            for candidate in &candidates {
-                if self
-                    .team_share_permission_on(sql, candidate.kinds_id, user_id)
-                    .await?
-                {
-                    return Ok(Some(candidate.clone()));
-                }
+            // 3. Check all matching owners' grants before loading one Team document.
+            if let Some(team) = self.shared_candidate_on(sql, user_id, name).await? {
+                return Ok(Some(team));
             }
         }
 
@@ -386,30 +345,6 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
     /// `sharedTeamReader.get_shared_team_ids`: the cached user-team list
     /// (`__NULL__` caches an empty list), falling back to the SQL reader and
     /// writing the list back with `SETEX` like `CachedSharedTeamReader`.
-    async fn shared_team_list(&self, user_id: i64) -> MysqlResult<Vec<i64>> {
-        let key = shared_team_list_key(user_id);
-        match cached_entry(self.redis, &key).await {
-            CachedEntry::Hit(text) => {
-                if let Ok(ids) = serde_json::from_str::<Vec<i64>>(&text) {
-                    return Ok(ids);
-                }
-            }
-            CachedEntry::Negative => return Ok(Vec::new()),
-            // A missing or undecodable list falls through to the SQL reader.
-            CachedEntry::Miss => {}
-        }
-        let ids = repo::shared_team_ids(self.mysql, user_id).await?;
-        if let Some(redis) = self.redis {
-            let payload = shared_team_list_payload(&ids);
-            if let Err(error) = redis.set_ex(key.as_str(), CACHE_TTL_SECONDS, payload).await {
-                tracing::warn!(%error, key = %key, "[team_resolution] shared team list write failed");
-            }
-        }
-        Ok(ids)
-    }
-
-    /// [`shared_team_list`](Self::shared_team_list) on the caller's request
-    /// SQL handle: only a cache miss reads, and that read runs on `sql`.
     async fn shared_team_list_on(
         &self,
         sql: &mut dyn RequestSql,

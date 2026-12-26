@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(wework_transcript C)
+add_library(wework_transcript SHARED src/main/cpp/TranscriptJni.c ../common/WWTranscript.c)
+target_include_directories(wework_transcript PRIVATE ../common)
+target_link_libraries(wework_transcript PRIVATE z)
+target_link_options(wework_transcript PRIVATE "-Wl,-z,max-page-size=16384")

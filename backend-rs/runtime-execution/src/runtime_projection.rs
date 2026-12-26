@@ -280,19 +280,6 @@ pub fn is_collaboration_member(row: &ExecutionRow) -> bool {
     execution_intent(row)["origin_context"]["dispatch_role"] == "member"
 }
 
-pub(crate) async fn record_member_result(
-    tx: &mut impl MysqlTransaction,
-    execution_id: i64,
-    result: &str,
-) -> MysqlResult<()> {
-    tx.execute(
-        "UPDATE loop_item_executions SET execution_payload=JSON_SET(execution_payload,'$.assignment_result',?) WHERE id=?",
-        (result, execution_id),
-    )
-    .await?;
-    Ok(())
-}
-
 /// `LoopItemExecution.runtime_selection`.
 fn execution_runtime_selection(row: &ExecutionRow) -> Value {
     let intent = execution_intent(row);
@@ -488,6 +475,7 @@ pub fn non_binding_runtime_event(event_name: &str) -> bool {
 
 mod execution_event;
 pub use execution_event::handle_runtime_event;
+pub(crate) use execution_event::record_member_result;
 
 mod public_reply;
 #[cfg(feature = "test-support")]
@@ -611,6 +599,33 @@ async fn project_runtime_event<T: MysqlTransaction>(
     let Some(mut message) = message else {
         return Ok(None);
     };
+    let data = event_data(identity.payload);
+    let has_subagent = identity.event_name.contains("subagent")
+        || data.is_some_and(|data| {
+            ["subagent_name", "subagentName", "executor_name"]
+                .into_iter()
+                .any(|key| data.contains_key(key))
+        });
+    let delta = if !has_subagent
+        && matches!(
+            identity.event_name,
+            "response.output_text.delta" | "response.refusal.delta"
+        ) {
+        let Some(delta) = data
+            .and_then(|data| data.get("delta"))
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+        else {
+            return Ok(None);
+        };
+        // Chat-only recovery and manager planning may not have a bound execution.
+        if activity_preview::is_dispatch(&message.metadata.0) {
+            return Ok(None);
+        }
+        Some(delta)
+    } else {
+        None
+    };
     if let Some(run_id) = message
         .metadata
         .0
@@ -632,29 +647,12 @@ async fn project_runtime_event<T: MysqlTransaction>(
             return Ok(None);
         }
     }
-    let data = event_data(identity.payload);
-    let has_subagent = identity.event_name.contains("subagent")
-        || data.is_some_and(|data| {
-            ["subagent_name", "subagentName", "executor_name"]
-                .into_iter()
-                .any(|key| data.contains_key(key))
-        });
     if has_subagent {
         return subagent::project(transaction, &message, data, event_seq(identity.payload)).await;
     }
     let terminal = terminal_status(identity.event_name, identity.payload);
     let now = Utc::now().naive_utc();
-    if matches!(
-        identity.event_name,
-        "response.output_text.delta" | "response.refusal.delta"
-    ) {
-        let Some(delta) = data
-            .and_then(|data| data.get("delta"))
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-        else {
-            return Ok(None);
-        };
+    if let Some(delta) = delta {
         apply_delta(&mut message, delta);
         message.updated_at = crate::project_chat_message::database_timestamp(now);
         transaction
@@ -746,6 +744,10 @@ async fn project_runtime_event<T: MysqlTransaction>(
     if terminal == Some("completed") {
         metadata.insert("activity_at".into(), json!(now.and_utc().to_rfc3339()));
     }
+    let content = match activity_summary(&message.metadata.0, &content) {
+        std::borrow::Cow::Owned(preview) => preview,
+        _ => content,
+    };
     if status == "failed" {
         metadata.insert("error".into(), json!(content));
     }
@@ -835,18 +837,53 @@ async fn project_in_transaction<T: MysqlTransaction>(
         }
         (ids, execution.filter(|_| !manager_plan))
     };
-    let (chat, previous_version) = lifecycle::prepare_chat(
-        transaction,
-        execution.as_ref(),
-        identity,
-        user_id,
-        device_id,
-    )
-    .await?;
+    // Tokens belong to the private task. Record progress on the execution, but
+    // skip resolving, locking, writing and broadcasting a public card per token.
+    let decoded = execution
+        .as_ref()
+        .filter(|_| {
+            matches!(
+                identity.event_name,
+                "response.output_text.delta" | "response.refusal.delta"
+            )
+        })
+        .map(execution_intent);
+    let (chat, previous_version) = if decoded
+        .as_ref()
+        .is_some_and(|intent| activity_preview::is_dispatch(&intent["origin_context"]))
+    {
+        // Only acknowledgement of a human request can change the Issue here.
+        let previous = if decoded
+            .as_ref()
+            .is_some_and(|v| v["origin_context"]["human_request_id"].is_string())
+        {
+            lifecycle::item_version(transaction, execution.as_ref()).await?
+        } else {
+            None
+        };
+        (ChatLookup::Unavailable, previous)
+    } else {
+        lifecycle::prepare_chat(
+            transaction,
+            execution.as_ref(),
+            identity,
+            user_id,
+            device_id,
+        )
+        .await?
+    };
     let mut messages = Vec::new();
     let matched = match execution.as_ref() {
         Some(row) => {
-            handle_runtime_event(transaction, activities, row, identity, &mut messages).await?
+            execution_event::accept_runtime_event(
+                transaction,
+                activities,
+                row,
+                identity,
+                &mut messages,
+                decoded,
+            )
+            .await?
         }
         None => None,
     };
@@ -929,45 +966,12 @@ async fn project_in_transaction<T: MysqlTransaction>(
     Ok((projected, effects))
 }
 
-async fn lifecycle_effects(
-    tx: &mut impl MysqlTransaction,
-    matched: Option<ExecutionRow>,
-    previous_version: Option<i64>,
-    identity: &RuntimeIdentity<'_>,
-    messages: Vec<Message>,
-) -> MysqlResult<lifecycle::Effects> {
-    let changed = previous_version.is_some()
-        && lifecycle::item_version(tx, matched.as_ref())
-            .await?
-            .zip(previous_version)
-            .is_some_and(|(current, previous)| current != previous);
-    let detail = if matched
-        .as_ref()
-        .is_none_or(ExecutionRow::authorization_revoked)
-    {
-        String::new()
-    } else {
-        final_text(identity.payload)
-            .or_else(|| {
-                identity
-                    .payload
-                    .get("error")
-                    .or_else(|| event_data(identity.payload)?.get("error"))
-                    .map(error_text)
-            })
-            .unwrap_or_default()
-    };
-    Ok(lifecycle::Effects {
-        matched,
-        changed,
-        detail,
-        messages,
-        settled_reply: None,
-    })
-}
+use lifecycle::lifecycle_effects;
 
 mod activity;
+mod activity_preview;
 pub(crate) use activity::execution_runtime_turn_id;
+pub use activity_preview::summary as activity_summary;
 mod execution_lookup;
 pub use execution_lookup::execution_for_runtime;
 #[cfg(test)]

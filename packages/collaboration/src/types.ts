@@ -127,7 +127,16 @@ export type BackendCollaborationProject = CollaborationProject & {
   access_role: CollaborationRole;
 };
 
+export interface IssuePendingReply {
+  threadId: string
+  questionId: string
+  recipients: { id: number; name: string }[]
+  waitingSince: string
+}
+
 export interface IssueCoordination {
+  pendingReply?: IssuePendingReply
+  pendingMemberReplies?: IssuePendingReply[]
   waitingForMembers?: boolean;
   assignments?: { assignmentId: string; assigneeId: string; assigneeType: "human" | "agent"; status: string }[];
   dispatchId: string;
@@ -229,6 +238,7 @@ export interface DirectHumanAssignmentReceipt {
     | "failed"
     | "cancelled";
   reasonCode: string | null;
+  failureCode?: string | null;
   runtimeTaskId: string | null;
   deliveryId: string | null;
   publicMessageId?: string | null;

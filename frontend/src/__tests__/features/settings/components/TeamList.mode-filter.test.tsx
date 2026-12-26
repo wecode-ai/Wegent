@@ -168,7 +168,6 @@ jest.mock('@/features/settings/components/TeamEditDialog', () => ({
       </div>
     ) : null,
 }))
-jest.mock('@/features/settings/components/BotList', () => () => null)
 jest.mock('@/features/settings/components/TeamShareModal', () => () => null)
 jest.mock('@/features/settings/components/wizard/TeamCreationWizard', () => () => null)
 jest.mock('@/features/settings/components/TeamApiCallButton', () => ({

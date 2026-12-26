@@ -80,6 +80,8 @@ Press `⌘F` (macOS) or `Ctrl+F` (Windows and Linux) in an assistant conversatio
 
 Assistants running on Codex can use native subagents in manual chats, automatic work, and resumed conversations. The assistant waits for the subagent results the task depends on and continues the original request. If the assistant has already ended its reply, subagent completion wakes the original conversation so it can finish the remaining work. Explicit single collaboration mode disables subagents. Continuation uses the original task's source scope and approval requirements.
 
+If **My assistants** cannot load because the execution device is offline, connect that device to the network, open Wework on it, and select **Retry**. Select **View device status** to check the device or expand **What happens if I switch devices?** to see which conversations and connections stay on the original device.
+
 If the execution device is offline or denies access from this device, open **Manage assistant** and choose another device under **Where to run**. The selector is unavailable while the change saves.
 
 Open **Left sidebar → My assistants**, then select an assistant. Your messages appear in blue bubbles on the right. Assistant replies appear in gray bubbles on the left. Summaries of answered ordinary questions are hidden once the assistant replies. While native subagents work in the background, send another message in the same main conversation without cancelling the children or waiting in the ordinary task queue. Failed sends retain their content and attachments. Private Codex chats you initiate here default to **Full access**, the same as ordinary tasks. Codex reviews risky commands by default. Resolve pending questions and permission requests through their original cards. Chat messages never substitute for authorization. Independently tracked tasks are reserved for work that actually needs a separate conversation, workspace or lifecycle, not merely to keep chat available. On desktop, use the **Open right panel** button in the title bar to open the sidebar and select **Browser** or another available tool.
@@ -143,6 +145,8 @@ When two teams include the same source assistant, copying them on the same devic
 <a id="assistant-role-delegation"></a>
 
 ## Delegate work to another assistant
+
+In **My assistants**, select a name above your personal chat to talk to that assistant directly. You can also select **Default assistant** and ask it to delegate. Hover over **Default assistant** or use Tab to focus it for a tip about delegation.
 
 In **My assistants**, name an assistant when you hand off work. When you leave the choice open, the assistant can assign work automatically if the responsibilities clearly match. If the choice affects the outcome and several assistants fit, the assistant asks first. One request can be split across assistants, and an assistant can hand off a part that calls for different expertise.
 

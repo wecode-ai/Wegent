@@ -5,8 +5,10 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-import { KnowledgeTree } from '@/features/knowledge/document/components/KnowledgeTree'
-import type { TreeNode } from '@/features/knowledge/document/hooks/useKnowledgeTree'
+import {
+  KnowledgeTree,
+  type TreeNode,
+} from '@/features/knowledge/document/components/KnowledgeTree'
 import type { Group } from '@/types/group'
 import type { KnowledgeBase } from '@/types/knowledge'
 

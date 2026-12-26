@@ -293,9 +293,9 @@ impl RuntimeWorkRpcHandler {
                 let request = if route_nested {
                     route_request.clone()
                 } else {
-                    self.request_for_codex_event(
+                    self.map_loaded_codex_event_request(
                         &local_task_id,
-                        &route_request,
+                        route_request.clone(),
                         notification_turn_id.as_deref(),
                     )
                 };
@@ -466,7 +466,7 @@ impl RuntimeWorkRpcHandler {
                         if let Some(turn_id) = codex_notification_turn_id(&message) {
                             let accepted = self
                                 .store
-                                .read_task(
+                                .read_loaded_task(
                                     &local_task_id,
                                     crate::runtime_work::lifecycle::native_execution_state,
                                 )
@@ -546,7 +546,7 @@ impl RuntimeWorkRpcHandler {
                             .or_else(|| item["client_id"].as_str());
                         let display = client_id.and_then(|client_id| {
                             self.store
-                                .read_task(&local_task_id, |link| {
+                                .read_loaded_task(&local_task_id, |link| {
                                     link.runtime_handle["userMessagePresentations"]
                                         .as_array()?
                                         .iter()
@@ -585,7 +585,7 @@ impl RuntimeWorkRpcHandler {
                     let event_request = if route_nested {
                         route_request
                     } else {
-                        self.map_codex_event_request(
+                        self.map_loaded_codex_event_request(
                             &local_task_id,
                             route_request,
                             notification_turn_id.as_deref(),

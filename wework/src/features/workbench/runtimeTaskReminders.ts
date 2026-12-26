@@ -27,7 +27,6 @@ import {
 import { useStandInMessageReminders } from './useStandInMessageReminders'
 import { getRuntimeTaskLifecycleKey as getRuntimeTaskReminderKey } from './runtimeTaskLifecycle/RuntimeTaskMachine'
 import { useUnlistedStandInTasks } from '@/features/notifications/useUnlistedStandInTasks'
-import type { StandInExecutorApi } from '@/api/standIn'
 import type { WorkbenchServices } from './workbenchServices'
 import { RuntimeTaskRemindersContext, WorkbenchSidebarRemindersContext } from './workbenchContexts'
 import type {
@@ -127,8 +126,7 @@ export function useRuntimeTaskReminders({
   userId,
   lifecycleStore,
   lifecycleSnapshot,
-  standInApi,
-  runtimeApi,
+  services,
   publish,
 }: {
   runtimeWork: RuntimeWorkListResponse | null | undefined
@@ -136,8 +134,7 @@ export function useRuntimeTaskReminders({
   userId?: number
   lifecycleStore: RuntimeTaskLifecycleStore
   lifecycleSnapshot: RuntimeTaskLifecycleStoreSnapshot
-  standInApi?: StandInExecutorApi
-  runtimeApi?: WorkbenchServices['runtimeWorkApi']
+  services?: WorkbenchServices
   publish?: (reminders: RuntimeTaskReminderState) => void
 }) {
   const [appPreferences] = useState(createAppPreferencesStore)
@@ -159,7 +156,7 @@ export function useRuntimeTaskReminders({
     sidebarItems,
     lifecycleSnapshot,
     lifecycleStore,
-    standInApi
+    services?.standInApi
   )
   const interactions = useSyncExternalStore(
     lifecycleStore.subscribe,
@@ -199,7 +196,7 @@ export function useRuntimeTaskReminders({
     notificationPreferences,
     devices,
     userId,
-    runtimeApi
+    services
   )
   const source = useMemo(() => createRuntimeTaskReminderSource(lifecycleStore), [lifecycleStore])
   const subscribe = useCallback(

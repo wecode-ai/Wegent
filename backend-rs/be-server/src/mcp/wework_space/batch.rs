@@ -121,6 +121,7 @@ impl Arguments {
                     (&c.request_id, &c.target.space)
                 }
                 Entry::Create(create) if name == CREATE_NAME && create.valid() => {
+                    wegent_protocol::issue_creation::creation_assignee(&create.item)?;
                     (&create.request_id, &create.space)
                 }
                 Entry::Edit(edit)

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useMemo, useState } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import * as workspaceWindow from '@/features/workspace-tabs/workspaceWindow'
 import { RuntimeTaskLifecycleProvider } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskLifecycleProvider'
 import { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskLifecycleStore'
 import { getRuntimeTaskLifecycleKey } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
@@ -18,6 +19,7 @@ import type {
   RuntimeTaskPinRequest,
   RuntimeTaskSummary,
 } from '@/types/api'
+import { createSidebarProjectArchives } from './sidebarProjectArchives'
 import { ProjectItem } from './DesktopSidebarProjectItem'
 import {
   schedulePendingRuntimeTaskArchive,
@@ -152,7 +154,8 @@ describe('SidebarDelegatedTaskGroup', () => {
     }
   })
 
-  test('renders non-interactive collapsed summary, unmounts children while collapsed, accordion-switches, and preserves double-click rename on title only', async () => {
+  test('renders non-interactive collapsed summary, unmounts children while collapsed, accordion-switches, and separates conversation actions from delegation controls', async () => {
+    const openWindow = vi.spyOn(workspaceWindow, 'openWorkspaceRouteWindow').mockResolvedValue(true)
     const store = new RuntimeTaskLifecycleStore('test')
     const onRename = vi.fn()
     const items = [
@@ -182,8 +185,17 @@ describe('SidebarDelegatedTaskGroup', () => {
     await userEvent.dblClick(chevronA)
     expect(screen.queryByTestId('rename-runtime-local-task-input-parent-a')).toBeNull()
 
-    // Double-clicking the task title DOES open the rename dialog.
+    expect(openWindow).not.toHaveBeenCalled()
     await userEvent.dblClick(screen.getByTestId('runtime-local-task-title-parent-a'))
+    expect(openWindow).toHaveBeenCalledExactlyOnceWith(
+      'task',
+      expect.stringContaining('taskId=parent-a'),
+      'Parent A'
+    )
+    expect(screen.queryByTestId('rename-runtime-local-task-input-parent-a')).toBeNull()
+    await userEvent.click(screen.getByTestId('runtime-local-task-rename-parent-a'))
+    expect(openWindow).toHaveBeenCalledTimes(1)
+    openWindow.mockRestore()
     expect(screen.getByTestId('rename-runtime-local-task-input-parent-a')).toBeInTheDocument()
     await userEvent.keyboard('{Escape}')
 
@@ -583,10 +595,12 @@ describe('SidebarDelegatedTaskGroup', () => {
       deviceWorkspaces: [taskItem.workspace],
     } as unknown as RuntimeProjectWork
 
+    const projectArchives = createSidebarProjectArchives()
     function ProjectHarness() {
       const [expanded, setExpanded] = useState(true)
       return (
         <ProjectItem
+          projectArchives={projectArchives}
           project={project}
           expanded={expanded}
           localHarnessSessions={[]}

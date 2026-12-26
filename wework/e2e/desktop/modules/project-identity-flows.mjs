@@ -104,6 +104,20 @@ export async function verifyLocalAndCloudProjectIdentity(control, projectTitle, 
   const localProjectId = projectIds.find(projectId => projectId !== cloudProjectId)
   assert.ok(snapshot.testIds.includes(`project-remote-folder-icon-${cloudProjectId}`))
   assert.ok(snapshot.testIds.includes(`project-folder-icon-${localProjectId}`))
+  const order = JSON.parse(
+    await control.command('getTestIdOrder', '[data-testid="runtime-project-sortable-list"]')
+  )
+  const expected = [
+    `project-device-heading-${local.device_id}`,
+    `project-row-${localProjectId}`,
+    `project-device-heading-${cloud.device_id}`,
+    `project-row-${cloudProjectId}`,
+  ]
+  assert.deepEqual(
+    order.filter(id => expected.includes(id)),
+    expected,
+    'Same-path projects must remain under separate device headings with this device first'
+  )
   return localProjectId
 }
 
@@ -114,6 +128,19 @@ export async function verifySamePathCloudProjectTask(
   cloudId,
   localId
 ) {
+  const toggleGrouping = async () => {
+    await control.command('clickWhenEnabled', '[data-testid="projects-section-menu"]')
+    await control.command('clickWhenEnabled', '[data-testid="projects-section-group-by-device"]')
+  }
+  await toggleGrouping()
+  const flatList = '[data-testid="project-list-all"]'
+  await control.command('waitFor', `${flatList} [data-testid="project-row-${localId}"]`)
+  await control.command('waitFor', `${flatList} [data-testid="project-row-${cloudId}"]`)
+  await toggleGrouping()
+  await control.command(
+    'waitFor',
+    `[data-testid="project-list-${CLOUD_DEVICE_ID}"] [data-testid="project-row-${cloudId}"]`
+  )
   control.setScenario('fresh_chat')
   const cloudRow = `[data-testid="project-row-${cloudId}"]`
   await control.command('hover', cloudRow)

@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import tempfile
@@ -22,14 +23,13 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from e2e.cloud_gateway_goal_recovery import Executor, bearer, checked, wait_for
 from jose import jwt
 
 from app.core.config import settings
-from e2e.cloud_gateway_goal_recovery import Executor, bearer, checked, wait_for
 
 TASK_TOKEN_ENDPOINT = "/api/users/me/wegent-runtime"
 USER_ENDPOINT = "/api/users/me"
-FINGERPRINT_PATTERN = re.compile(r"E2E_FINGERPRINT=([0-9a-f]{64}) E2E_STATUS=(\d{3})")
 CREDENTIAL_RECORD_PATTERN = re.compile(
     r"codex thread credential recorded thread_id=(\S+) "
     r"task_shell_identity_sha256=([0-9a-f]{64})"
@@ -168,7 +168,8 @@ class CodexTaskTokenRefresh(unittest.TestCase):
             'fingerprint="$(printf \'%s\' "$token" | sha256sum | cut -d " " -f 1)"\n'
             "status=\"$(curl -sS -o /dev/null -w '%{http_code}' "
             f'-H "Authorization: Bearer $token" \'{self.base}{endpoint}\')"\n'
-            'printf \'E2E_FINGERPRINT=%s E2E_STATUS=%s\\n\' "$fingerprint" "$status"'
+            "printf 'E2E_TURN=%s E2E_FINGERPRINT=%s E2E_STATUS=%s\\n' "
+            f'{shlex.quote(prompt)} "$fingerprint" "$status"'
         )
         scenario = {
             "matchText": prompt,
@@ -248,14 +249,40 @@ class CodexTaskTokenRefresh(unittest.TestCase):
         )
         self.assertTrue(sent.get("accepted"), sent)
 
-    def wait_done(self, executor: Executor, task_id: str, timeout: float = 120) -> None:
-        def completed() -> bool:
+    def wait_for_turn(
+        self, executor: Executor, task_id: str, prompt: str, timeout: float = 120
+    ) -> tuple[str, int]:
+        # A follow-up can briefly see the previous "done" state and its tool
+        # output in the model history. Only this turn's output proves it ran.
+        pattern = re.compile(
+            rf"E2E_TURN={re.escape(prompt)} "
+            r"E2E_FINGERPRINT=([0-9a-f]{64}) E2E_STATUS=(\d{3})"
+        )
+
+        def completed() -> tuple[str, int] | None:
             task = executor.rpc("runtime.tasks.get", taskId=task_id)["task"]
             if task.get("status") == "failed":
                 raise AssertionError(json.dumps(task, ensure_ascii=False))
-            return task.get("status") == "done" and not task.get("running", False)
+            if task.get("status") != "done" or task.get("running", False):
+                return None
+            response = self.model.get("/tool-scenarios", params={"matchText": prompt})
+            if response.status_code == 404:
+                return None
+            response.raise_for_status()
+            scenario = response.json()
+            if scenario["nextStep"] < len(scenario["steps"]):
+                return None
+            latest = scenario["capturedRequests"][-1]
+            match = pattern.search(json.dumps(latest["input"]))
+            if not match:
+                self.fail(f"Missing tool output for completed turn {prompt}")
+            return match[1], int(match[2])
 
-        wait_for(f"task {task_id} completion", completed, timeout)
+        return wait_for(
+            f"task {task_id} completion and tool output for {prompt}",
+            completed,
+            timeout,
+        )
 
     def thread_id(self, executor: Executor, task_id: str) -> str:
         thread_id = executor.rpc("runtime.tasks.get", taskId=task_id)["task"].get(
@@ -264,19 +291,6 @@ class CodexTaskTokenRefresh(unittest.TestCase):
         self.assertIsInstance(thread_id, str)
         self.assertTrue(thread_id)
         return thread_id
-
-    def observed_credentials(self, prompt: str) -> tuple[str, int]:
-        def captured() -> tuple[str, int] | None:
-            response = self.model.get("/tool-scenarios", params={"matchText": prompt})
-            if response.status_code == 404:
-                return None
-            response.raise_for_status()
-            scenario = response.json()
-            payload = json.dumps(scenario.get("capturedRequests", []))
-            matches = FINGERPRINT_PATTERN.findall(payload)
-            return (matches[-1][0], int(matches[-1][1])) if matches else None
-
-        return wait_for(f"authenticated tool output for {prompt}", captured, 30)
 
     def unload_count(self, log: str) -> int:
         return log.count("codex thread admission requires unloading")
@@ -354,7 +368,10 @@ try:
                 "id": request.get("id"),
                 "error": {
                     "code": -32603,
-                    "message": "failed to load configuration: timed out refreshing cloud config bundle",
+                    "message": (
+                        "failed to load configuration: "
+                        "timed out refreshing cloud config bundle"
+                    ),
                 },
             }
             with write_lock:
@@ -462,11 +479,9 @@ raise SystemExit(code)
         with self.executor() as executor:
             self.configure_turn(first, TASK_TOKEN_ENDPOINT, "FIRST_DONE_" + self.marker)
             task_id, address = self.create_task(executor, first, token_a)
-            self.wait_done(executor, task_id)
+            observed = self.wait_for_turn(executor, task_id, first)
             original_thread = self.thread_id(executor, task_id)
-            self.assertEqual(
-                self.observed_credentials(first), (self.fingerprint(token_a), 200)
-            )
+            self.assertEqual(observed, (self.fingerprint(token_a), 200))
             unloads_before = self.unload_count(executor.log.read_text())
 
             self.configure_turn(
@@ -480,8 +495,7 @@ raise SystemExit(code)
                 token_a,
                 2,
             )
-            self.wait_done(executor, task_id)
-            credential, status = self.observed_credentials(second)
+            credential, status = self.wait_for_turn(executor, task_id, second)
             self.assertEqual(self.thread_id(executor, task_id), original_thread)
             self.assertEqual(
                 self.unload_count(executor.log.read_text()), unloads_before
@@ -499,11 +513,9 @@ raise SystemExit(code)
             fresh = self.task_token(2, ttl_seconds=3600)
             self.configure_turn(first, TASK_TOKEN_ENDPOINT, "FIRST_DONE_" + self.marker)
             task_id, address = self.create_task(executor, first, expired)
-            self.wait_done(executor, task_id)
+            observed = self.wait_for_turn(executor, task_id, first)
             original_thread = self.thread_id(executor, task_id)
-            self.assertEqual(
-                self.observed_credentials(first), (self.fingerprint(expired), 200)
-            )
+            self.assertEqual(observed, (self.fingerprint(expired), 200))
             unloads_before = self.unload_count(executor.log.read_text())
             wait_for(
                 "old task token rejection",
@@ -515,9 +527,9 @@ raise SystemExit(code)
                 second, TASK_TOKEN_ENDPOINT, "SECOND_DONE_" + self.marker
             )
             self.send_turn(executor, task_id, address, second, fresh, 2)
-            self.wait_done(executor, task_id)
             self.assertEqual(
-                self.observed_credentials(second), (self.fingerprint(fresh), 200)
+                self.wait_for_turn(executor, task_id, second),
+                (self.fingerprint(fresh), 200),
             )
             self.assertEqual(self.thread_id(executor, task_id), original_thread)
             log = executor.log.read_text()
@@ -536,18 +548,15 @@ raise SystemExit(code)
         with self.executor() as executor:
             self.configure_turn(first, TASK_TOKEN_ENDPOINT, "FIRST_DONE_" + self.marker)
             task_id, address = self.create_task(executor, first, personal)
-            self.wait_done(executor, task_id)
+            observed = self.wait_for_turn(executor, task_id, first)
             original_thread = self.thread_id(executor, task_id)
-            self.assertEqual(
-                self.observed_credentials(first), (self.fingerprint(personal), 200)
-            )
+            self.assertEqual(observed, (self.fingerprint(personal), 200))
 
             self.configure_turn(
                 second, TASK_TOKEN_ENDPOINT, "SECOND_DONE_" + self.marker
             )
             self.send_turn(executor, task_id, address, second, project_group, 2)
-            self.wait_done(executor, task_id)
-            used, status = self.observed_credentials(second)
+            used, status = self.wait_for_turn(executor, task_id, second)
             self.assertEqual(self.thread_id(executor, task_id), original_thread)
 
         self.assertEqual(used, self.fingerprint(project_group))
@@ -563,11 +572,9 @@ raise SystemExit(code)
         with self.executor(cloud_failure_proxy=True) as executor:
             self.configure_turn(first, TASK_TOKEN_ENDPOINT, "FIRST_DONE_" + self.marker)
             task_id, address = self.create_task(executor, first, previous)
-            self.wait_done(executor, task_id)
+            observed = self.wait_for_turn(executor, task_id, first)
             original_thread = self.thread_id(executor, task_id)
-            self.assertEqual(
-                self.observed_credentials(first), (self.fingerprint(previous), 200)
-            )
+            self.assertEqual(observed, (self.fingerprint(previous), 200))
 
             flag = self.home / "fail-resume-once"
             flag.write_text("1")
@@ -599,8 +606,7 @@ raise SystemExit(code)
                 second, TASK_TOKEN_ENDPOINT, "SECOND_DONE_" + self.marker
             )
             self.send_turn(executor, task_id, address, second, current, 3)
-            self.wait_done(executor, task_id)
-            used, status = self.observed_credentials(second)
+            used, status = self.wait_for_turn(executor, task_id, second)
             self.assertEqual(self.thread_id(executor, task_id), original_thread)
 
         self.assertEqual(used, self.fingerprint(current))

@@ -133,7 +133,8 @@ pub(super) async fn ensure_managed_activity(
         sender_name: agent.as_ref().map(|(title,)| title.as_str()).unwrap_or_default(),
         message_type: "agent_status",
         content: "",
-        metadata: json!({"execution_id": row.id, "executor_type": "project_robot", "run_status": "running", "run_id": notifications::uuid()}),
+        metadata: json!({"execution_id": row.id, "executor_type": "project_robot", "run_status": "running", "run_id": notifications::uuid(),
+            "dispatch_protocol_version": context["dispatch_protocol_version"], "dispatch_role": context["dispatch_role"]}),
         trigger_message_id: trigger,
         reply_to_message_id: trigger,
         thread_root_message_id: trigger,
@@ -162,8 +163,35 @@ pub(crate) async fn terminal_on(
     let revoked = super::model::revoked_cancellation(status, &row.execution_note)
         || super::model::revoked_cancellation(status, note);
     let detail = if revoked { "" } else { detail };
-    if !revoked && row.context()["dispatch_role"] == "member" {
-        tx.execute("UPDATE loop_item_executions SET execution_payload=JSON_SET(execution_payload,'$.assignment_result',?), error_message=IF(?='failed',?,error_message) WHERE id=?", (detail, status, detail, row.id)).await?;
+    let origin = row.context();
+    if matches!(status, "failed" | "cancelled")
+        && let Some(answer) = wegent_project_coordination::project_execution::manager_reply::ManagerAnswer::from_origin(row.id, &origin)
+    {
+        answer.restore(tx).await?;
+    }
+    if !revoked && origin["dispatch_role"] == "member" {
+        if status == "completed" {
+            wegent_project_coordination::project_store::save_member_result(
+                tx,
+                &row.cloud_project_id,
+                &row.loop_item_id,
+                row.id,
+                detail,
+            )
+            .await?;
+        } else if status == "failed" {
+            tx.execute(
+                "UPDATE loop_item_executions SET error_message=? WHERE id=?",
+                (
+                    detail
+                        .chars()
+                        .take(wegent_runtime_execution::execution_aggregate::ERROR_LIMIT)
+                        .collect::<String>(),
+                    row.id,
+                ),
+            )
+            .await?;
+        }
     }
     let mut output = Vec::new();
     if let Some(mut message) = linked(tx, row).await? {

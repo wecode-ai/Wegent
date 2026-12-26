@@ -873,6 +873,9 @@ export function installTurnUpdateProbe() {
       settled.add(payload.taskId)
       onSettled?.(payload.taskId)
     }
+    // Keep the trace marker inside the measured task, but distinguish observer
+    // time from subscriber delivery when the renderer is descheduled.
+    update.probeEndedAt = performance.now()
   }
   listeners.add(listener)
   window.__weworkProfileTurnUpdates = {
@@ -903,7 +906,7 @@ export function installTurnUpdateProbe() {
       let index = 0
       return updates
         .filter(update => update.taskId === taskId)
-        .map(({ turnId, sequence, status, observedAt, afterDeliveryAt }) => {
+        .map(({ turnId, sequence, status, observedAt, probeEndedAt, afterDeliveryAt }) => {
           while (
             longTasks[index] &&
             longTasks[index].startTime + longTasks[index].duration <= observedAt
@@ -922,7 +925,7 @@ export function installTurnUpdateProbe() {
             observedAt,
             afterDeliveryAt,
             longTaskMs: longTask?.duration ?? 0,
-            ...(longTask && { longTaskStartMs: longTask.startTime }),
+            ...(longTask && { longTaskStartMs: longTask.startTime, probeEndedAt }),
             ...(frame && {
               frame: {
                 startMs: frame.startTime,
@@ -2285,6 +2288,17 @@ export function createDesktopScenario({
             'utf8'
           ).catch(() => '')
           report.turnDeliveryTimings = readTurnDeliveryTimings(runtimeLog, turnUpdates)
+          for (const update of turnUpdates) {
+            if (update.longTaskMs < limits.maxTurnUpdateLongTaskMs) continue
+            const { sequence, observedAt, probeEndedAt, afterDeliveryAt } = update
+            console.warn('[renderer-profile] Slow turn phases', {
+              sequence,
+              beforeProbeMs: observedAt - update.longTaskStartMs,
+              probeMs: probeEndedAt - observedAt,
+              toMicrotaskMs: afterDeliveryAt - probeEndedAt,
+              longTaskMs: update.longTaskMs,
+            })
+          }
           // Surface wall time and thread CPU together without changing the wall-time gate.
           for (const { status, task, timing } of singleTaskTrace?.result?.turnTasks ?? []) {
             if (!task || task.dur < limits.maxTurnUpdateLongTaskMs * 1000) continue
