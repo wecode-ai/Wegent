@@ -19,6 +19,7 @@ import {
 import { writeFileSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
 import {
+  assertMatrixSkillContinuity,
   assertProgressiveHi,
   captureMatrixRequest,
   countModelRequest,
@@ -5355,6 +5356,7 @@ class DesktopE2EServer {
     this.assertMatrixRequestEnvelope(model, body, headers)
     if (state.stage === 'hi') {
       const budget = countModelRequest(body)
+      const declarations = wireDeclarations(body, model.protocol)
       writeFileSync(`${evidenceDirectory}.hi-budget.json`, JSON.stringify(budget, null, 2))
       state.hi = {
         skills: matrixSkillNames(body),
@@ -5362,23 +5364,14 @@ class DesktopE2EServer {
         declarationForm: body.input?.some(item => item.type === 'additional_tools')
           ? 'additional_tools'
           : 'top-level-tools',
-        tools: wireDeclarations(body, model.protocol).map(tool => ({
+        tools: declarations.map(tool => ({
           name: tool.name ?? tool.type,
           namespace: tool.namespace ?? null,
         })),
       }
       try {
         this.matrixSkillBaselines ??= {}
-        const baseline = (this.matrixSkillBaselines[model.execution] ??= state.hi.skills)
-        const hasHostedWebSearch = wireDeclarations(body, model.protocol).some(
-          tool => tool.type === 'web_search'
-        )
-        const missing = baseline.filter(
-          name =>
-            !state.hi.skills.includes(name) &&
-            !(hasHostedWebSearch && name === 'wework-web-search-builtin:web-search')
-        )
-        assert.deepEqual(missing, [], 'Protocol switching lost enabled skill metadata')
+        assertMatrixSkillContinuity(this.matrixSkillBaselines, model, state.hi.skills, declarations)
         assertProgressiveHi(body, model, budget)
       } catch (error) {
         recordMatrixFailure(this, 'hi', error)

@@ -3000,13 +3000,14 @@ async function configureDesktopRuntime(): Promise<void> {
     if (config.mode === 'direct') return async () => null
     return (url: string) => resolveSystemProxy(session.defaultSession, url)
   }
+  const requestLocalRuntime = (method: string, params: Record<string, unknown>) => {
+    if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+    return desktopRuntime.requestExecutor(method, params)
+  }
   const modelRuntimeRequest = new ModelRuntimeRequest(
     modelConfiguration,
     {
-      request: (method, params) => {
-        if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
-        return desktopRuntime.requestExecutor(method, params)
-      },
+      request: requestLocalRuntime,
       dispose: () => {},
     },
     input => cloudModelRuntime!.transport(input),
@@ -3434,6 +3435,7 @@ async function configureDesktopRuntime(): Promise<void> {
           executorPid: () => desktopRuntime?.diagnostics().executorPid ?? null,
           modelConfiguration,
           requestModelRuntime: input => modelRuntimeRequest.request(input),
+          submitTaskInput: requestLocalRuntime,
           syncLocalModels: () => desktopRuntime!.syncLocalModels(),
           secureStorage,
           takePendingWorkspaceOpenRequests,

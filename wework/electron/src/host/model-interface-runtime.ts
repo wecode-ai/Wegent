@@ -4,12 +4,20 @@ import type {
   ResolvedProviderModel,
 } from './model-configuration-contract.js'
 
-const MODEL_RUNTIME_METHODS = new Set([
+const TASK_INPUT_METHODS = new Set([
   'runtime.tasks.create',
   'runtime.tasks.send',
   'runtime.tasks.handoff.retry',
   'runtime.tasks.rollback',
   'runtime.tasks.interrupt_and_send',
+])
+
+export function isTaskInputMethod(method: string): boolean {
+  return TASK_INPUT_METHODS.has(method)
+}
+
+const MODEL_RUNTIME_METHODS = new Set([
+  ...TASK_INPUT_METHODS,
   'runtime.tasks.fork_at_turn',
   'runtime.tasks.compact',
   'runtime.tasks.supervisor.set',

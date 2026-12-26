@@ -32,9 +32,9 @@ fn require_current_handoff_session(
 }
 
 pub(super) enum OwnerMessage {
-    Direct,
+    Direct { desktop: bool },
     IssueWakeup,
-    Interrupt,
+    Interrupt { desktop: bool },
     AuthenticatedControl(ControlAccountScope),
 }
 
@@ -514,7 +514,7 @@ impl RuntimeWorkRpcHandler {
         super::dispatch::boxed_rpc(|| {
             self.create_task_after_local_checks(
                 create,
-                TaskStartInput::Other,
+                TaskStartInput::DesktopCreate,
                 None,
                 None,
                 Some(scope),
@@ -677,22 +677,29 @@ impl RuntimeWorkRpcHandler {
             .unwrap_or_else(|| local_task_id.clone());
         let mut request = execution_request(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "executionRequest is required"))?;
-        let input = if matches!(input, TaskStartInput::DesktopCreate) {
-            // Only the app IPC entry point can request this check. Unverified chats
-            // remain ordinary tasks and never acquire a personal control grant.
-            if failed_start.is_none()
-                && super::runtime_rpc::desktop_personal_create(&payload, &request, &self.device_id)
+        let direct = matches!(input, TaskStartInput::DesktopCreate)
+            && super::runtime_rpc::desktop_owner_create(&payload, &request, &self.device_id);
+        apply_runtime_payload_metadata(&mut request, &payload);
+        if direct {
+            request.direct_owner_id = match &failed_start {
+                Some(previous) => super::runtime_rpc::matching_task_owner(&request, previous),
+                None => request.extra.get("user_id").and_then(Value::as_i64),
+            };
+        }
+        let input = match input {
+            TaskStartInput::DesktopCreate
+                if direct
+                    && failed_start.is_none()
+                    && sync_account_scope.is_none()
+                    && !super::runtime_rpc::has_code_workspace(&payload, &request) =>
             {
                 self.desktop_create_scope()
                     .await
                     .map_or(TaskStartInput::Other, TaskStartInput::PersonalControl)
-            } else {
-                TaskStartInput::Other
             }
-        } else {
-            input
+            TaskStartInput::DesktopCreate => TaskStartInput::Other,
+            other => other,
         };
-        apply_runtime_payload_metadata(&mut request, &payload);
         let provider_instance = self.resolve_new_task_provider(&runtime, &payload, &request)?;
         request.extra.remove(side_source::SIDE_PARENT);
         if is_codex_runtime(&runtime)
@@ -1711,8 +1718,12 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
         owner_input: bool,
     ) -> Result<Value, AppIpcError> {
-        self.send_owner_message(payload, owner_input.then_some(OwnerMessage::Direct), None)
-            .await
+        self.send_owner_message(
+            payload,
+            owner_input.then_some(OwnerMessage::Direct { desktop: false }),
+            None,
+        )
+        .await
     }
 
     pub(super) async fn send_owner_message(
@@ -1721,7 +1732,9 @@ impl RuntimeWorkRpcHandler {
         owner: Option<OwnerMessage>,
         submitted: Option<super::submitted_model::SubmittedInterfaceSource<'_>>,
     ) -> Result<Value, AppIpcError> {
-        if matches!(owner, Some(OwnerMessage::Direct)) && payload["action"] == "pipeline:confirm" {
+        if matches!(owner, Some(OwnerMessage::Direct { .. }))
+            && payload["action"] == "pipeline:confirm"
+        {
             if let Some(binding) = submitted {
                 binding.backend(self)?;
                 self.validate_submitted_interface(&payload, binding.envelope())?;
@@ -1807,7 +1820,7 @@ impl RuntimeWorkRpcHandler {
         self.send_message_with_task_gate(
             sanitized_send,
             MessageSendContext {
-                owner_message: Some(OwnerMessage::Direct),
+                owner_message: Some(OwnerMessage::Direct { desktop: true }),
                 portable_scope: proof,
                 ..Default::default()
             },
@@ -2004,10 +2017,11 @@ impl RuntimeWorkRpcHandler {
         context: MessageSendContext,
     ) -> Result<Value, AppIpcError> {
         // All callers hold the task send gate until acceptance is recorded.
-        let is_manual_user_send = matches!(context.owner_message, Some(OwnerMessage::Direct))
-            && !context.from_event
-            && context.stand_in_admission.is_none()
-            && context.handoff_retry.is_none();
+        let is_manual_user_send =
+            matches!(context.owner_message, Some(OwnerMessage::Direct { .. }))
+                && !context.from_event
+                && context.stand_in_admission.is_none()
+                && context.handoff_retry.is_none();
         let question = self.unanswered_async_question_reply(&payload)?;
         let dispatch = super::dispatch::boxed_rpc(|| {
             self.dispatch_message_with_activity_checks(payload, context)
@@ -2280,12 +2294,12 @@ impl RuntimeWorkRpcHandler {
             });
         let owner_input = matches!(
             owner_message,
-            Some(OwnerMessage::Direct | OwnerMessage::IssueWakeup)
+            Some(OwnerMessage::Direct { .. } | OwnerMessage::IssueWakeup)
         ) && !reply_input;
         let ordinary_input = question_response.is_none();
         let handoff = !payload["expectedStandInRun"].is_null();
         if handoff
-            && (!matches!(owner_message, Some(OwnerMessage::Direct))
+            && (!matches!(owner_message, Some(OwnerMessage::Direct { .. }))
                 || activity
                 || from_event
                 || !ordinary_input
@@ -2330,7 +2344,7 @@ impl RuntimeWorkRpcHandler {
                         .respond_to_shell_approval(
                             &local_task_id,
                             &response,
-                            matches!(owner_message, Some(OwnerMessage::Direct)),
+                            matches!(owner_message, Some(OwnerMessage::Direct { .. })),
                             None,
                         )
                         .map(MessageDispatch::Completed);
@@ -2664,10 +2678,17 @@ impl RuntimeWorkRpcHandler {
                 ("new_session", request.new_session.to_string()),
             ],
         );
-        if request.runtime_project_key.is_none() {
-            request.runtime_project_key = existing_link
-                .as_ref()
-                .and_then(|link| link.runtime_project_key.clone());
+        if let Some(link) = existing_link.as_ref() {
+            let desktop_input = !activity
+                && !from_event
+                && matches!(
+                    owner_message,
+                    Some(
+                        OwnerMessage::Direct { desktop: true }
+                            | OwnerMessage::Interrupt { desktop: true }
+                    )
+                );
+            super::runtime_rpc::bind_continuation(&mut request, &payload, link, desktop_input);
         }
         if request.runtime_workspace_roots.is_empty() {
             request.runtime_workspace_roots = existing_link
@@ -2920,7 +2941,7 @@ impl RuntimeWorkRpcHandler {
             let permission_source = if !activity
                 && !from_event
                 && owner_input
-                && matches!(owner_message, Some(OwnerMessage::Direct))
+                && matches!(owner_message, Some(OwnerMessage::Direct { .. }))
                 && !super::automatic_turns::is_automatic_input(&request)
                 && existing_link
                     .as_ref()
@@ -3052,7 +3073,10 @@ impl RuntimeWorkRpcHandler {
             }
             return Err(err);
         }
-        if !activity && direct_owner_input && matches!(owner_message, Some(OwnerMessage::Direct)) {
+        if !activity
+            && direct_owner_input
+            && matches!(owner_message, Some(OwnerMessage::Direct { .. }))
+        {
             self.stamp_direct_issue_coordination(&mut request);
         }
         let control_target_scope = match &owner_message {
@@ -3152,6 +3176,15 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn interrupt_and_send(&self, payload: Value) -> Result<Value, AppIpcError> {
+        self.interrupt_and_send_from(payload, OwnerMessage::Interrupt { desktop: false })
+            .await
+    }
+
+    pub(super) async fn interrupt_and_send_from(
+        &self,
+        payload: Value,
+        owner: OwnerMessage,
+    ) -> Result<Value, AppIpcError> {
         let requested_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         let local_task_id = self.canonical_local_task_id(&requested_task_id);
@@ -3189,7 +3222,7 @@ impl RuntimeWorkRpcHandler {
             }
             // Ordinary admission rechecks a newer owner under the reacquired gate.
             return self
-                .send_message_after_local_checks(payload, prepared, Some(OwnerMessage::Interrupt))
+                .send_message_after_local_checks(payload, prepared, Some(owner))
                 .await;
         }
         if let Some(thread_id) = thread_id.as_deref() {
@@ -3203,11 +3236,7 @@ impl RuntimeWorkRpcHandler {
                 .await
             {
                 return self
-                    .send_message_after_local_checks(
-                        payload,
-                        prepared,
-                        Some(OwnerMessage::Interrupt),
-                    )
+                    .send_message_after_local_checks(payload, prepared, Some(owner))
                     .await;
             }
             let provider_stopped = matches!(
@@ -3225,7 +3254,7 @@ impl RuntimeWorkRpcHandler {
                 );
             }
         }
-        self.send_message_after_local_checks(payload, prepared, Some(OwnerMessage::Interrupt))
+        self.send_message_after_local_checks(payload, prepared, Some(owner))
             .await
     }
 
@@ -3353,7 +3382,11 @@ impl RuntimeWorkRpcHandler {
         CodexInterruptOutcome::StillActive
     }
 
-    pub(super) async fn rollback_task(&self, mut payload: Value) -> Result<Value, AppIpcError> {
+    pub(super) async fn rollback_task(
+        &self,
+        mut payload: Value,
+        desktop_input: bool,
+    ) -> Result<Value, AppIpcError> {
         let requested_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
         // Keep the exact edited draft even when the provider normalizes its prompt.
@@ -3401,6 +3434,12 @@ impl RuntimeWorkRpcHandler {
         self.refresh_shared_conversation_request(&mut request)
             .await?;
         self.refresh_stand_in_confirmation(&local_task_id, &existing_link.runtime, &mut request)?;
+        super::runtime_rpc::bind_continuation(
+            &mut request,
+            &payload,
+            &existing_link,
+            desktop_input,
+        );
         request.new_session = false;
         if !workspace_path.is_empty() {
             request.project_workspace_path = Some(workspace_path.clone());
@@ -5492,7 +5531,11 @@ mod tests {
                 assert_eq!(action.unwrap_err().code, "unsupported_runtime");
             }
             assert_eq!(
-                handler.rollback_task(payload).await.unwrap_err().code,
+                handler
+                    .dispatch("runtime.tasks.rollback", payload)
+                    .await
+                    .unwrap_err()
+                    .code,
                 edit_error
             );
         }
@@ -5520,14 +5563,17 @@ mod tests {
         handler.store.upsert_task(task);
 
         let error = handler
-            .rollback_task(json!({
-                "taskId":"task",
-                "runtime":"claude_code",
-                "threadId":"native-session",
-                "clientUserMessageId":"replacement",
-                "retrySourceTurnId":"earlier-turn",
-                "executionRequest":{"prompt":"Revise my last message","user_id":0},
-            }))
+            .dispatch(
+                "runtime.tasks.rollback",
+                json!({
+                    "taskId":"task",
+                    "runtime":"claude_code",
+                    "threadId":"native-session",
+                    "clientUserMessageId":"replacement",
+                    "retrySourceTurnId":"earlier-turn",
+                    "executionRequest":{"prompt":"Revise my last message","user_id":0},
+                }),
+            )
             .await
             .unwrap_err();
         assert_eq!(error.code, "invalid_turn_revision", "{}", error.message);
@@ -5921,6 +5967,16 @@ mod scoped_admission_tests {
             "executionRequest":{"new_session":true,"team_namespace":"default","history":[]},
         });
         validate_sync_personal_create(&task).unwrap();
+        let mut workspace = task.clone();
+        workspace["executionRequest"]["runtime_project_key"] = json!("code");
+        workspace["executionRequest"]["user_id"] = json!(7);
+        validate_sync_personal_create(&workspace).unwrap();
+        let request = execution_request(&workspace).unwrap();
+        assert!(super::super::runtime_rpc::desktop_owner_create(
+            &workspace,
+            &request,
+            "local-device"
+        ));
         for (field, value) in [
             ("origin", json!({"type":"issue_dispatch"})),
             ("cloudProjectId", json!(42)),

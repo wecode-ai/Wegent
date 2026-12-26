@@ -64,9 +64,13 @@ export function hostDisconnectHandler(ctx) {
   return () => exit(0)
 }
 
-// Only trusted services on the private pipe can send requests with a browser session.
+// Keep credentials, browser writes and Owner input routing on the private host pipe.
 function privateCapability(name) {
-  return name.startsWith('secureStorage.') || name === 'browser.projectPost'
+  return (
+    name.startsWith('secureStorage.') ||
+    name === 'browser.projectPost' ||
+    name === 'runtime.submitTaskInput'
+  )
 }
 
 async function describe(req, res, client) {
@@ -97,7 +101,6 @@ async function invoke(req, res, client) {
     if (!isRecord(body) || typeof body.capability !== 'string' || !isRecord(body.params)) {
       throw new ElectronHostError('invalid_params', 'Request must contain capability and params')
     }
-    // Browser writes and secrets stay on the private host pipe.
     if (privateCapability(body.capability)) {
       throw new ElectronHostError(
         'capability_denied',

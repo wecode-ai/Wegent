@@ -116,8 +116,12 @@ impl Drop for ControlMcpExecution {
 }
 
 pub(crate) fn retain_control_mcp_context(
-    handle: &str,
+    config: &super::mcp::SpaceMcpClientConfig,
 ) -> Result<Option<ControlMcpExecution>, String> {
+    let handle = config
+        .headers
+        .get("X-Wework-Mcp-Context")
+        .ok_or_else(|| "Wework control MCP context is unavailable".to_owned())?;
     let contexts = {
         let registry = running_endpoint()
             .lock()
@@ -678,7 +682,15 @@ fn registered_context(
         Some(registered) if registered.context.surface() != expected_surface => {
             Err("context_surface_mismatch")
         }
-        Some(registered) => Ok(registered.context.clone()),
+        Some(registered) => {
+            let mut context = registered.context.clone();
+            // Only a running execution can authorize a read. Registration and
+            // the idle transport both outlive the execution that uses them.
+            if registered.active_executions == 0 {
+                context.clear_direct_owner();
+            }
+            Ok(context)
+        }
     };
     contexts.expire(now);
     result

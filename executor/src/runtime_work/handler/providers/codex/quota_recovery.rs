@@ -420,6 +420,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(false);
         }
         turn.prepare_native_continuation(recovery.thread_id.clone());
+        turn.queue_direct_owner();
         set_wait(&mut turn, &wait);
         let task = turn.local_task_id.clone();
         self.park_quota_turn_locked(turn, Some(execution_id))

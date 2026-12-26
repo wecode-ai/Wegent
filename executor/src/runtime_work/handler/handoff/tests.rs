@@ -48,7 +48,7 @@ async fn verify_stale_codex_window() {
         "stale_handoff_session"
     );
     assert_eq!(
-        handler.rollback_task(payload).await.unwrap_err().code,
+        handler.rollback_task(payload, true).await.unwrap_err().code,
         "stale_handoff_session"
     );
     assert_eq!(

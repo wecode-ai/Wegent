@@ -576,6 +576,36 @@ function createIsolatedClipboardRouter(
   return { router, targetWindow, notificationNavigation }
 }
 
+test('limits desktop task input to the core app and exact input methods', async () => {
+  const submitTaskInput = vi.fn(async () => ({ accepted: true }))
+  const { router } = createIsolatedClipboardRouter(true, undefined, undefined, { submitTaskInput })
+  const params = { taskId: 'code-task', executionRequest: { runtime_project_key: 'repo' } }
+  const invoke = (method: string, principal = WEWORK_APP_PRINCIPAL) =>
+    router.invoke(principal, 'runtime.submitTaskInput', { method, params })
+  for (const method of [
+    'runtime.tasks.create',
+    'runtime.tasks.send',
+    'runtime.tasks.rollback',
+    'runtime.tasks.interrupt_and_send',
+  ]) {
+    await expect(invoke(method)).resolves.toEqual({ accepted: true })
+    expect(submitTaskInput).toHaveBeenLastCalledWith(method, params)
+  }
+  for (const method of [
+    'runtime.tasks.sync_account_scope',
+    'runtime.tasks.send_personal_scoped',
+    'runtime.tasks.send ',
+    'runtime.tasks.list',
+    'device.execute_command',
+  ]) {
+    await expect(invoke(method)).rejects.toMatchObject({ code: 'capability_denied' })
+  }
+  await expect(invoke('runtime.tasks.create', WEWORK_WORKBENCH_PRINCIPAL)).rejects.toMatchObject({
+    code: 'capability_denied',
+  })
+  expect(submitTaskInput).toHaveBeenCalledTimes(4)
+})
+
 test('allows a foreground workspace with no selected browser tab and rejects malformed labels', async () => {
   const setActiveTab = vi.fn()
   const { router } = createIsolatedClipboardRouter(

@@ -70,6 +70,7 @@ export function createWeworkDesktopService(client) {
       getState: () => invoke('rendererHealth.getState'),
     }),
     runtime: Object.freeze({
+      submitTaskInput: (method, params) => invoke('runtime.submitTaskInput', { method, params }),
       approveTemporaryConnection: (source, scope, account) =>
         invoke('runtime.approveTemporaryConnection', { source, scope, account }),
       temporaryConnectionApproval: (action, scope, sha256, account) =>

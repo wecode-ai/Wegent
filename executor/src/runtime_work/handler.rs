@@ -41,7 +41,7 @@ use crate::{
         host::HookService,
         model::HookUser,
     },
-    local::app_ipc::{AppIpcError, RuntimeWorkHandler},
+    local::app_ipc::{AppIpcError, LocalEndpointRole, RuntimeWorkHandler},
     logging::log_executor_event,
     protocol::ExecutionRequest,
     runner::ExecutionOutcome,
@@ -617,7 +617,7 @@ fn hook_rpc_error(error: String) -> AppIpcError {
 
 enum RpcControl {
     Unscoped,
-    DesktopCreate,
+    Desktop,
     Personal(Option<turns::ControlAccountScope>),
 }
 
@@ -648,6 +648,7 @@ pub struct RuntimeWorkRpcHandler {
     assistant_execution_placements: Arc<Mutex<stand_in_lifecycle::ExecutionPlacements>>,
     remote_role_result_hints:
         Arc<Mutex<std::collections::VecDeque<stand_in_role_results::RemoteRoleResultHint>>>,
+    dispatch_waits: Arc<stand_in_dispatches::DispatchWaits>,
     local_role_dispatch_wakeup: Arc<tokio::sync::Notify>,
     remote_role_result_wakeup: Arc<tokio::sync::Notify>,
     device_role_relay: Arc<Mutex<Option<super::reader::DeviceRoleConnection>>>,
@@ -1245,9 +1246,7 @@ impl RuntimeWorkRpcHandler {
         for turn in persisted_turns.active_goal_turns.values_mut() {
             turn.initial_thread_goal = None;
             turn.request.prompt = Value::String(String::new());
-            // Goal continuation is not a resubmission of its original user command.
-            turn.request.extra.remove("runtime_command_id");
-            turn.request.extra.remove("runtime_command_input");
+            turns::clear_previous_input(&mut turn.request);
             turn.request
                 .extra
                 .insert(RESUME_GOAL_ONLY_MARKER.to_owned(), Value::Bool(true));
@@ -1358,6 +1357,7 @@ impl RuntimeWorkRpcHandler {
             stand_in_lifecycle_gate: Arc::new(Mutex::new(())),
             assistant_execution_placements: Arc::default(),
             remote_role_result_hints: Arc::default(),
+            dispatch_waits: Arc::default(),
             local_role_dispatch_wakeup: Arc::default(),
             remote_role_result_wakeup: Arc::default(),
             device_role_relay: Arc::default(),
@@ -1811,7 +1811,7 @@ impl RuntimeWorkRpcHandler {
         let stand_in_operation = self.stand_in_operation(method, &payload);
         let receipt = self.conversation_receipt(method, &payload);
         let result = match (method, control) {
-            ("runtime.tasks.create", RpcControl::DesktopCreate) => dispatch::boxed_rpc(|| {
+            ("runtime.tasks.create", RpcControl::Desktop) => dispatch::boxed_rpc(|| {
                 self.create_task_with_initial_permissions(
                     payload,
                     tasks::TaskStartInput::DesktopCreate,
@@ -1832,8 +1832,26 @@ impl RuntimeWorkRpcHandler {
                 let owner = scope.map(tasks::OwnerMessage::AuthenticatedControl);
                 dispatch::boxed_rpc(|| self.send_owner_message(payload, owner, submitted_send))
             }
-            ("runtime.tasks.send", _) if submitted_send.is_some() => dispatch::boxed_rpc(|| {
-                self.send_owner_message(payload, Some(tasks::OwnerMessage::Direct), submitted_send)
+            ("runtime.tasks.send", route)
+                if matches!(route, RpcControl::Desktop) || submitted_send.is_some() =>
+            {
+                let owner = tasks::OwnerMessage::Direct {
+                    desktop: matches!(route, RpcControl::Desktop),
+                };
+                dispatch::boxed_rpc(|| {
+                    self.send_owner_message(payload, Some(owner), submitted_send)
+                })
+            }
+            ("runtime.tasks.interrupt_and_send", RpcControl::Desktop) => {
+                dispatch::boxed_rpc(|| {
+                    self.interrupt_and_send_from(
+                        payload,
+                        tasks::OwnerMessage::Interrupt { desktop: true },
+                    )
+                })
+            }
+            ("runtime.tasks.rollback", route) => dispatch::boxed_rpc(|| {
+                self.rollback_task(payload, matches!(route, RpcControl::Desktop))
             }),
             _ => self.dispatch_method(method, payload),
         }

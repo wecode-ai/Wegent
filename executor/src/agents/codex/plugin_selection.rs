@@ -35,31 +35,27 @@ impl CodexLaunchConfig {
                 .as_object()
                 .is_some_and(|projects| !projects.is_empty())
         {
+            // Preserve the route while project bindings select their plugins.
             // Only Codex knows which project layers are trusted for this cwd.
-            self.resolve_project_search = true;
+            self.project_search_tool = Some(tool);
         } else {
-            self.inherit_search_mode(Some(home));
+            self.inherit_search_mode(tool, Some(home));
         }
     }
 
-    pub(super) fn inherit_search_mode(&mut self, config: Option<&Value>) {
-        let Some(config) = config.filter(|value| value.is_object()) else {
+    pub(super) fn inherit_search_mode(&mut self, tool: NativeTool, config: Option<&Value>) {
+        let config = config.filter(|value| value.is_object());
+        // Hosted search requires an explicit opt-in. Omitting the setting lets
+        // Codex advertise its default search tool alongside the bundled plugin.
+        let mode = config
+            .and_then(codex_web_search_mode)
+            .or_else(|| matches!(tool, NativeTool::Hosted).then(|| "disabled".to_owned()));
+        if config.is_none() || mode.as_deref() == Some("disabled") {
             self.plugins.keep_available(SEARCH_PLUGIN);
-            return;
-        };
-        // Use the same value for tool selection and the thread reload identity.
-        if let Some(mode) = codex_web_search_mode(config) {
-            if mode == "disabled" {
-                self.plugins.keep_available(SEARCH_PLUGIN);
-            }
+        }
+        if let Some(mode) = mode {
             self.thread_config
                 .insert("web_search".into(), Value::String(mode));
-        } else if matches!(
-            self.plugins.alternatives.get(SEARCH_PLUGIN),
-            Some(NativeTool::Hosted)
-        ) {
-            // Hosted search requires an explicit opt-in.
-            self.plugins.keep_available(SEARCH_PLUGIN);
         }
     }
 }
@@ -208,6 +204,26 @@ mod tests {
     }
 
     #[test]
+    fn hosted_search_uses_the_same_opt_in_for_threads_and_plugins() {
+        let request = ExecutionRequest::default();
+        for (config, expected, disabled) in [
+            (json!({}), "disabled", json!([])),
+            (json!({"web_search":"live"}), "live", json!([SEARCH_PLUGIN])),
+        ] {
+            let mut launch = CodexLaunchConfig::default();
+            launch.configure_search(&request, &config, NativeTool::Hosted);
+            launch.plugins.model_supports_hosted_tools = true;
+            let start = thread_start_params(&request, &launch);
+            let resume = thread_resume_params("thread", &request, &launch);
+            assert_eq!(start["config"]["web_search"], expected);
+            assert_eq!(resume["config"]["web_search"], expected);
+            let turn =
+                turn_start_params("thread", &request, &launch, vec![text_input("hi".into())]);
+            assert_eq!(turn["disabledPluginIds"], disabled);
+        }
+    }
+
+    #[test]
     fn inherited_search_changes_refresh_the_thread_without_overriding_project_policy() {
         let home = json!({"web_search":"live","projects":{"/project":{"trust_level":"trusted"}}});
         let mut request = ExecutionRequest::default();
@@ -221,8 +237,8 @@ mod tests {
         request.project_workspace_path = Some("/project".into());
         let mut launch = CodexLaunchConfig::default();
         launch.configure_search(&request, &home, NativeTool::Standalone);
-        assert!(launch.resolve_project_search);
-        launch.inherit_search_mode(Some(&json!({"web_search":"disabled"})));
+        let tool = launch.project_search_tool.take().unwrap();
+        launch.inherit_search_mode(tool, Some(&json!({"web_search":"disabled"})));
         let desired = mcp_reload::thread_context_configuration(&thread_resume_params(
             "thread", &request, &launch,
         ));
@@ -239,6 +255,15 @@ mod tests {
             vec![text_input("search".into())],
         );
         assert_eq!(turn["disabledPluginIds"], json!([]));
+
+        // A project can bind the plugin before Codex resolves its search policy.
+        let mut launch = CodexLaunchConfig::default();
+        launch.configure_search(&request, &home, NativeTool::Hosted);
+        launch.plugins.keep_available(SEARCH_PLUGIN);
+        let tool = launch.project_search_tool.take().unwrap();
+        launch.inherit_search_mode(tool, Some(&json!({})));
+        let resume = thread_resume_params("thread", &request, &launch);
+        assert_eq!(resume["config"]["web_search"], "disabled");
     }
 
     #[test]

@@ -19,6 +19,7 @@ test('authenticates the registered host routes before any capability dispatch', 
         'secureStorage.get',
         'secureStorage.set',
         'browser.projectPost',
+        'runtime.submitTaskInput',
       ],
     }),
     invoke: async () => {
@@ -89,7 +90,7 @@ test('requests bounded DSH exit when the Electron host disconnects', () => {
   assert.deepEqual(exits, [0])
 })
 
-test('denies browser session POST and secret reads, writes and deletes over HTTP even for authenticated same-origin requests', async t => {
+test('denies private browser, secret and Owner operations even for authenticated same-origin HTTP requests', async t => {
   const routes = new Map()
   const cleanups = []
   let invocations = 0
@@ -121,6 +122,7 @@ test('denies browser session POST and secret reads, writes and deletes over HTTP
     'secureStorage.set',
     'secureStorage.delete',
     'browser.projectPost',
+    'runtime.submitTaskInput',
   ]) {
     const req = Readable.from([
       JSON.stringify({
