@@ -644,6 +644,7 @@ pub struct RuntimeWorkRpcHandler {
     assistant_execution_placements: Arc<Mutex<stand_in_lifecycle::ExecutionPlacements>>,
     remote_role_result_hints:
         Arc<Mutex<std::collections::VecDeque<stand_in_role_results::RemoteRoleResultHint>>>,
+    dispatch_waits: Arc<stand_in_dispatches::DispatchWaits>,
     local_role_dispatch_wakeup: Arc<tokio::sync::Notify>,
     remote_role_result_wakeup: Arc<tokio::sync::Notify>,
     device_role_relay: Arc<Mutex<Option<super::reader::DeviceRoleConnection>>>,
@@ -1332,6 +1333,7 @@ impl RuntimeWorkRpcHandler {
             stand_in_lifecycle_gate: Arc::new(Mutex::new(())),
             assistant_execution_placements: Arc::default(),
             remote_role_result_hints: Arc::default(),
+            dispatch_waits: Arc::default(),
             local_role_dispatch_wakeup: Arc::default(),
             remote_role_result_wakeup: Arc::default(),
             device_role_relay: Arc::default(),
