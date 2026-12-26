@@ -2947,68 +2947,122 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     return { runtime, lifecycle, emit, Session, registry }
   }
 
-  it('drains a queued follow-up only for the thread confirmed by history', async () => {
-    const { runtime, lifecycle, emit, Session, registry } = localSession()
-    const selected = { ...first, threadId: 'previous' }
-    const sendMessage = vi.fn().mockResolvedValue({ accepted: true })
-    const publish = (event: string, threadId: string, subtaskId = 'shared') =>
-      act(() =>
-        emit({
-          event,
-          payload: { ...first, subtaskId, data: { task: { taskId: first.taskId, threadId } } },
+  it.each(['same', 'rotated', 'old read before completion', 'old read after completion'] as const)(
+    'drains a queued follow-up only for the active segment (%s)',
+    async mode => {
+      const { runtime, lifecycle, emit, Session, registry } = localSession()
+      const selected = { ...first, threadId: 'previous' }
+      const sendMessage = vi.fn().mockResolvedValue({ accepted: true })
+      const rotating = mode !== 'same'
+      const current = rotating ? 'next' : 'active'
+      const reading = mode.startsWith('old read')
+      const delayed = deferred<RuntimeTranscriptResponse>()
+      const finishOldRead = () =>
+        act(async () => {
+          delayed.resolve({ ...page('stale'), threadId: 'active', running: true })
         })
-      )
-    try {
-      await act(() => renderer.update(<Session />))
-      const history = {
-        ...page(''),
-        messages: [],
-        threadId: 'active',
-        supersededTurnIds: ['removed'],
+      const publish = (event: string, threadId: string, subtaskId = 'shared') => {
+        const conversationSessions =
+          threadId === 'next' ? [{ threadId: 'previous' }, { threadId: 'active' }] : []
+        const task = {
+          taskId: first.taskId,
+          threadId,
+          runtimeHandle: { threadId, conversationSessions },
+        }
+        return act(() => emit({ event, payload: { ...first, subtaskId, data: { task } } }))
       }
-      getTranscript.mockResolvedValueOnce({ ...history, running: true })
-      await open(selected)
-      await act(async () => {
-        await state.reloadTranscript(selected)
-      })
-      await runtime.subscribe(
-        selected,
-        event => state.dispatchMessages({ type: 'stream', event }),
-        vi.fn()
-      )
-      await publish('response.created', 'active')
-      const queue = new FollowUpQueue(
-        {
-          api: { sendMessage, guideTask: vi.fn() },
-          lifecycle,
-          publish: vi.fn(),
-          captureReceipt: state.captureReceipt,
-        },
-        registry,
-        selected
-      )
-      queue.observe(true, undefined, true)
-      await queue.submit(
-        'queue',
-        pendingMessage('follow', 'Follow up', [], { modelName: 'model', options: {} })
-      )
-      await publish('response.completed', 'previous')
-      await publish('response.created', 'previous', 'stale')
-      await publish('response.created', 'active', 'removed')
-      expect(state.messages).toMatchObject([{ status: 'streaming', subtaskId: 'shared' }])
-      expect(lifecycle.activeSubtaskId(selected)).toBe('shared')
-      expect(getTranscript).toHaveBeenCalledTimes(1)
-      expect(queue.getSnapshot()).toHaveLength(1)
-      expect(sendMessage).not.toHaveBeenCalled()
-      getTranscript.mockResolvedValueOnce({ ...history, running: false })
-      await publish('response.completed', 'active')
-      expect(sendMessage).toHaveBeenCalledOnce()
-      expect(queue.getSnapshot()).toEqual([])
-      expect(getTranscript).toHaveBeenCalledTimes(2)
-    } finally {
-      runtime.dispose()
+      try {
+        await act(() => renderer.update(<Session />))
+        const history = {
+          ...page(''),
+          messages: [],
+          threadId: 'active',
+          supersededTurnIds: ['removed'],
+        }
+        getTranscript.mockResolvedValueOnce({ ...history, running: true })
+        await open(selected)
+        await act(async () => {
+          await state.reloadTranscript(selected)
+        })
+        await runtime.subscribe(
+          selected,
+          event => state.dispatchMessages({ type: 'stream', event }),
+          vi.fn()
+        )
+        if (reading) {
+          getTranscript.mockReturnValueOnce(delayed.promise)
+          await act(() => {
+            void state.reloadTranscript(selected)
+          })
+        }
+        await publish('response.created', current)
+        await act(() =>
+          emit({
+            event: 'response.output_text.delta',
+            payload: {
+              ...first,
+              subtaskId: 'shared',
+              data: { item_id: 'answer', delta: 'visible', item_offset_chars: 0 },
+            },
+          })
+        )
+        if (mode === 'old read before completion') await finishOldRead()
+        const queue = new FollowUpQueue(
+          {
+            api: { sendMessage, guideTask: vi.fn() },
+            lifecycle,
+            publish: vi.fn(),
+            captureReceipt: state.captureReceipt,
+          },
+          registry,
+          selected
+        )
+        queue.observe(true, undefined, true)
+        await queue.submit(
+          'queue',
+          pendingMessage('follow', 'Follow up', [], { modelName: 'model', options: {} })
+        )
+        if (rotating) await publish('response.completed', 'active')
+        await publish('response.completed', 'previous')
+        await publish('response.created', 'previous', 'stale')
+        await publish('response.created', current, 'removed')
+        expect(state.messages).toMatchObject([
+          { status: 'streaming', subtaskId: 'shared', content: 'visible' },
+        ])
+        expect(lifecycle.activeSubtaskId(selected)).toBe('shared')
+        expect(getTranscript).toHaveBeenCalledTimes(reading ? 2 : 1)
+        expect(queue.getSnapshot()).toHaveLength(1)
+        expect(sendMessage).not.toHaveBeenCalled()
+        getTranscript.mockResolvedValueOnce({
+          ...history,
+          threadId: current,
+          running: false,
+          messages: [
+            {
+              id: 'final',
+              role: 'assistant',
+              status: 'completed',
+              content: 'settled',
+              subtaskId: 'shared',
+            },
+          ],
+        })
+        await publish('response.completed', current)
+        if (mode === 'old read after completion') await finishOldRead()
+        expect(state.readEventScope(selected)?.threadId).toBe(current)
+        expect(state.messages.some(m => m.content === 'settled' && m.status === 'completed')).toBe(
+          true
+        )
+        expect(state.messages.some(m => m.content === 'stale')).toBe(false)
+        expect(sendMessage).toHaveBeenCalledOnce()
+        expect(queue.getSnapshot()).toEqual([])
+        expect(getTranscript).toHaveBeenCalledTimes(reading ? 3 : 2)
+      } finally {
+        if (reading) await finishOldRead()
+        runtime.dispose()
+      }
     }
-  })
+  )
 
   it.each(['receipt', 'history'] as const)(
     'keeps a completion before creation acknowledgement when %s arrives first',

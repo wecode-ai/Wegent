@@ -63,7 +63,7 @@ interface ConversationSnapshot {
   settledInputs: Map<string, ChatAction>
   hydrationMessages?: ChatMessage[]
   recovering?: boolean
-  pending?: Promise<RuntimeTranscriptResponse | null>
+  pending?: { threadId?: string | null; request: Promise<RuntimeTranscriptResponse | null> }
   older?: Promise<void>
 }
 
@@ -366,6 +366,20 @@ export function useMobileTranscript(
     []
   )
 
+  const bindThread = useCallback(
+    (entry: ConversationSnapshot, threadId?: string | null) => {
+      if (!threadId) return
+      entry.threadId = threadId
+      const store = entry.store
+      if (store && store.address.threadId !== threadId) {
+        void store.write([])
+        entry.previewRead = undefined
+        entry.store = cache?.preview({ ...store.address, threadId })
+      }
+    },
+    [cache]
+  )
+
   const dispatchToAddress = useCallback(
     (address: RuntimeTaskAddress, action: ChatAction) => {
       const entry = entryFor(address)
@@ -376,6 +390,11 @@ export function useMobileTranscript(
           if (route === 'other-thread' && entry.hydrationMessages) entry.buffered.push(action)
           return
         }
+        if (
+          identity?.previousThreadId &&
+          identity.previousThreadId === (entry.threadId ?? address.threadId)
+        )
+          bindThread(entry, identity.threadId)
       }
       const key =
         action.type === 'user-input-response'
@@ -403,7 +422,7 @@ export function useMobileTranscript(
       entry.touchedAt = Date.now()
       publish(address, entry)
     },
-    [entryFor, publish]
+    [bindThread, entryFor, publish]
   )
 
   // Retain the original thread generation, not the whole conversation. A task
@@ -492,12 +511,14 @@ export function useMobileTranscript(
       const entry = entryFor(address)
       const key = runtimeTaskKey(address)
       if (!entry.store) entry.store = cache?.preview(address)
-      if (reason === 'reconnect') beginRecovery(entry)
+      const previousSegment = entry.pending && entry.pending.threadId !== entry.threadId
+      if (reason === 'reconnect' || (previousSegment && !entry.recovering)) beginRecovery(entry)
       const buffered = entry.buffered
       if (entry.pending) {
-        if (!entry.recovering || reason === 'refresh') return entry.pending
-        // A read started before the socket was ready cannot repair the gap on connection.
-        return entry.pending
+        if (!previousSegment && (!entry.recovering || reason === 'refresh'))
+          return entry.pending.request
+        // A read preceding a reconnect or a native segment change cannot cover the new turn.
+        return entry.pending.request
           .catch(() => null)
           .then(() => {
             const active = currentAddress.current
@@ -508,7 +529,7 @@ export function useMobileTranscript(
               buffered !== entry.buffered
             )
               return null
-            return entry.pending ?? readLatest(active)
+            return entry.pending?.request ?? readLatest(active)
           })
       }
       const recovering = entry.recovering
@@ -533,11 +554,14 @@ export function useMobileTranscript(
         setLoading(!entry.loaded && entry.messages.length === 0)
       entry.hydrationMessages ??= entry.messages
       const receive = observeRead?.(address)
+      const requestedThread = entry.threadId
       const request = reader
         .getTranscript(address)
         .then(transcript => {
           diagnostic('Read received', { receivedMessages: transcript.messages.length })
           if (entries.current.get(key) !== entry || entry.buffered !== buffered) return null
+          if (requestedThread !== entry.threadId && transcript.threadId !== entry.threadId)
+            return null
           receive?.(transcript)
           const previousThread = entry.threadId ?? address.threadId
           const changedThread = Boolean(
@@ -573,15 +597,10 @@ export function useMobileTranscript(
           entry.previewOverlay = undefined
           entry.loaded = true
           entry.title = transcript.title
-          entry.threadId = transcript.threadId ?? entry.threadId
+          bindThread(entry, transcript.threadId)
           entry.touchedAt = Date.now()
           diagnostic('Hydrated', { buffered: entry.buffered.length })
           publish(address, entry)
-          const store = entry.store
-          if (store && entry.threadId && store.address.threadId !== entry.threadId) {
-            void store.write([])
-            entry.store = cache?.preview({ ...store.address, threadId: entry.threadId })
-          }
           void entry.store?.write(entry.messages)
           return transcript
         })
@@ -591,7 +610,8 @@ export function useMobileTranscript(
           })
           if (
             entries.current.get(key) !== entry ||
-            (entry.buffered !== buffered && !accessDenied(cause))
+            ((entry.buffered !== buffered || requestedThread !== entry.threadId) &&
+              !accessDenied(cause))
           )
             return null
           if (recovering) entry.recovering = true
@@ -610,10 +630,10 @@ export function useMobileTranscript(
           )
             setLoading(false)
         })
-      entry.pending = request
+      entry.pending = { threadId: requestedThread, request }
       return request
     },
-    [currentAddress, failRead, entryFor, observeRead, cache, publish, reader]
+    [currentAddress, failRead, entryFor, observeRead, bindThread, cache, publish, reader]
   )
 
   const loadOlder = useCallback(

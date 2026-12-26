@@ -50,6 +50,7 @@ export function transcriptEventIdentity(
   const inner = eventThread(data)
   if (thread === null || inner === null || (thread && inner && thread !== inner)) return
   let threadId = thread ?? inner
+  let previousThreadId: string | undefined
   if (data.task != null) {
     const task = record(data.task)
     const owner = idValue(task.taskId) ?? idValue(task.task_id)
@@ -58,9 +59,15 @@ export function transcriptEventIdentity(
     if (nested) {
       if (!owner || (threadId && threadId !== nested)) return
       threadId = nested
+      // bind_thread appends the closed native segment before publishing
+      // the admitted task. Only its immediate successor can advance a live view.
+      const handle = record(task.runtimeHandle)
+      const sessions = handle.conversationSessions
+      if (eventThread(handle) === nested && Array.isArray(sessions))
+        previousThreadId = idValue(record(sessions.at(-1)).threadId)
     }
   }
-  return { ...base, threadId }
+  return { ...base, threadId, previousThreadId }
 }
 
 export interface TranscriptEventScope {
@@ -75,7 +82,13 @@ export function transcriptEventRoute(
 ) {
   if (!identity || (identity.taskId && identity.taskId !== address.taskId)) return 'discard'
   const current = scope?.threadId ?? address.threadId
-  if (identity.threadId && current && identity.threadId !== current) return 'other-thread'
+  if (
+    identity.threadId &&
+    current &&
+    identity.threadId !== current &&
+    identity.previousThreadId !== current
+  )
+    return 'other-thread'
   if (identity.subtaskId && scope?.supersededTurnIds.has(identity.subtaskId)) return 'discard'
   return 'current'
 }
