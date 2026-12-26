@@ -101,13 +101,17 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     vi.restoreAllMocks()
   })
 
-  function streamText(delta: string) {
+  function streamText(delta: string, clientUserMessageId?: string) {
     return act(() =>
       state.dispatchMessages({
         type: 'stream',
         event: {
           name: 'response.output_text.delta',
-          payload: { subtaskId: 'turn', data: { itemId: 'text', delta, offset: 0 } },
+          payload: {
+            subtaskId: 'turn',
+            clientUserMessageId,
+            data: { itemId: 'text', delta, offset: 0 },
+          },
         },
       })
     )
@@ -1959,8 +1963,20 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     const order = messageOrder(firstFrame)
     const inputs = pendingMobileUserInput(state.readMessages(first))
     expect(firstFrame).toHaveLength(560)
+    // The first update builds the turn index. A delayed client ID must not invalidate it.
+    const historical = liveMessages(firstFrame)[0]!
+    const id = historical.id
+    let reads = 0
+    Object.defineProperty(historical, 'id', {
+      get() {
+        reads++
+        return id
+      },
+    })
     for (let i = 0; i < 16; i++) {
-      await streamText('Update ' + i)
+      reads = 0
+      await streamText('Update ' + i, i < 3 ? undefined : 'delayed-client')
+      if (i > 0) expect(reads).toBe(0)
       expect(messageOrder(state.messages)).toBe(order)
       expect(liveMessages(state.messages)).toBe(state.readMessages(first))
       expect(pendingMobileUserInput(liveMessages(state.messages))).toBe(inputs)

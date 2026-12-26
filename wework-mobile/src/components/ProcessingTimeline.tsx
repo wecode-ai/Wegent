@@ -61,37 +61,42 @@ export function ProcessingTimeline({
   const tokens = mobileTokens(theme.dark)
   const cancelled = message.runtimeStatus === 'cancelled'
   const streaming = !cancelled && message.status === 'streaming'
-  const { interleaved, segments } = useMemo(
+  const { blocks, interleaved, segments } = useMemo(
     () => projectAssistantTimeline(message, showThinkingBlocks),
     [message, showThinkingBlocks]
   )
   const images = useMemo(() => generatedImagesFromBlocks(message.blocks), [message.blocks])
   const position = timelineAnchors(message)
-  const rows = useMemo(
-    () =>
-      streaming
-        ? []
-        : segments.flatMap(segment =>
-            segment.kind === 'processing'
-              ? buildMessageDisplaySegments(segment.blocks, '', showThinkingBlocks).flatMap(
-                  group => group.rows
-                )
-              : []
-          ),
-    [segments, showThinkingBlocks, streaming]
-  )
+  // Child streams keep the visible parent blocks but replace the default
+  // segment wrapper. Only interleaved prose changes the grouping boundaries.
+  const ordered = interleaved ? segments : undefined
+  const rows = useMemo(() => {
+    if (streaming) return []
+    const displayRows = (source: typeof blocks) =>
+      buildMessageDisplaySegments(source, '', showThinkingBlocks).flatMap(group => group.rows)
+    return ordered
+      ? ordered.flatMap(segment =>
+          segment.kind === 'processing' ? displayRows(segment.blocks) : []
+        )
+      : displayRows(blocks)
+  }, [blocks, ordered, showThinkingBlocks, streaming])
   const [expanded, setExpanded] = useState(false)
-  const collapsed = useAutomaticCollapse(
+  const eligible =
     !interleaved &&
-      !cancelled &&
-      !message.runtimeGuidanceSplitBefore &&
-      !message.runtimeGuidanceContinuation &&
-      shouldCollapseCompletedProcessing(message.blocks, message.content, rows, message.status) &&
+    !cancelled &&
+    !message.runtimeGuidanceSplitBefore &&
+    !message.runtimeGuidanceContinuation &&
+    shouldCollapseCompletedProcessing(message.blocks, message.content, rows, message.status)
+  const canCollapse = useMemo(
+    () =>
+      eligible &&
       !rows.some(
         row =>
           isRequestUserInputRow(row) || (row.type === 'narrative' && row.block.type === 'thinking')
-      )
+      ),
+    [eligible, rows]
   )
+  const collapsed = useAutomaticCollapse(canCollapse)
   const hidden = collapsed && !expanded
   const hasFailure = useMemo(
     () =>

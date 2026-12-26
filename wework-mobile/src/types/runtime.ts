@@ -336,6 +336,7 @@ export interface ConversationItem {
 }
 
 export interface ChatMessage extends RuntimeAssistantMetadata {
+  runtimeClientUserMessageId?: WorkbenchMessage['runtimeClientUserMessageId']
   runtimeGuidance?: boolean | null
   pendingDelivery?: boolean
   id: string

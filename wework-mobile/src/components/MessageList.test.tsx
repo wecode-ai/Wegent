@@ -1,7 +1,7 @@
 import { submittedAttachment } from '@/domain/mobileUploadPreview'
 import * as Clipboard from 'expo-clipboard'
 import { chatReducer } from '@/domain/chatReducer'
-import { projectAssistantTimeline } from '@/domain/messagePresentation'
+import { buildMessageDisplaySegments, projectAssistantTimeline } from '@/domain/messagePresentation'
 import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
 import { hydrateRuntimeTranscript } from '@/domain/runtimeTranscriptHydration'
 import { createPreviewOverlay } from '@/domain/transcriptRows'
@@ -852,6 +852,81 @@ describe('conversation waiting, streaming and native list integration (PC contra
       }
       await render(initial, { historyLoaded: false })
       await copy('First\n\nLast')
+    }
+  )
+
+  it.each([8, 128, 512])(
+    'retains %i completed parent rows while a child keeps streaming',
+    async count => {
+      const overlay = createPreviewOverlay([user])
+      let live: ChatMessage[] = []
+      const dispatch = (name: string, data: Record<string, unknown>) => {
+        live = chatReducer(live, {
+          type: 'stream',
+          event: { name, payload: { subtaskId: 'turn', data } },
+        })
+        return render(overlay.rows(live), { historyLoaded: false })
+      }
+      await dispatch('response.completed', {
+        blocks: [
+          ...Array.from({ length: count }, (_, i) => ({
+            id: 'row-' + i,
+            type: 'text',
+            content: 'Step ' + i,
+            status: 'done',
+          })),
+          { id: 'agent', type: 'subagent', agent_thread_id: 'child', status: 'streaming' },
+          {
+            id: 'note',
+            type: 'text',
+            parent_tool_use_id: 'agent',
+            content: 'A',
+            status: 'streaming',
+          },
+        ],
+      })
+      const initial = live[0]!
+      const { blocks, interleaved } = projectAssistantTimeline(initial)
+      expect(interleaved).toBe(false)
+      const rows = buildMessageDisplaySegments(blocks, '')[0]!.rows
+      expect(rows).toHaveLength(count)
+      let reads = 0
+      rows.forEach((row, index) => {
+        Object.defineProperty(rows, index, {
+          get() {
+            reads++
+            return row
+          },
+        })
+      })
+      for (const expected of ['A!', 'A!!']) {
+        await dispatch('response.block.updated', {
+          block_id: 'note',
+          updates: { status: 'streaming', content_delta: '!' },
+        })
+        expect(boundary.timeline.mock.lastCall![0].message).toBe(live[0])
+        expect(live[0]!.blocks!.at(-1)).toMatchObject({ content: expected })
+        expect(live[0]!.status).toBe('completed')
+        expect(reads).toBe(0)
+      }
+      const toggle = 'completed-processing-toggle-' + initial.id
+      await dispatch('response.output_text.done', { item_id: 'answer', text: 'Done' })
+      await dispatch('response.block.updated', { block_id: 'note', updates: { status: 'done' } })
+      expect(renderer!.root.findAllByProps({ testID: toggle })).toHaveLength(0)
+      await dispatch('response.block.updated', { block_id: 'agent', updates: { status: 'done' } })
+      expect(button(toggle).props.accessibilityState.expanded).toBe(false)
+      await act(() => button(toggle).props.onPress())
+      expect(reads).toBe(0)
+      await dispatch('response.block.updated', {
+        block_id: 'row-0',
+        updates: { content: 'Revised' },
+      })
+      expect(button(toggle).props.accessibilityState.expanded).toBe(true)
+      expect(renderer!.root.findAllByType('AssistantMarkdown' as never)[0]!.props.children).toBe(
+        'Revised'
+      )
+      expect(rows[0]).toMatchObject({ block: { content: 'Step 0' } })
+      expect(initial.blocks!.at(-1)).toMatchObject({ content: 'A' })
     }
   )
 

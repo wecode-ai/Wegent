@@ -5,7 +5,8 @@ import { EmptyBTree, type default as BTree } from 'sorted-btree'
 export class UserMessageIndex {
   constructor(
     private readonly positions = new Map<string, number>(),
-    private readonly appended: BTree<string, number> = EmptyBTree
+    private readonly appended: BTree<string, number> = EmptyBTree,
+    private replies: BTree<string, number> = EmptyBTree
   ) {}
 
   position(id: string) {
@@ -14,13 +15,36 @@ export class UserMessageIndex {
 
   // A live steer starts a streaming segment, so it cannot be edited in place yet.
   appendGuidance(id: string, position: number) {
-    return new UserMessageIndex(this.positions, this.appended.with(id, position))
+    return new UserMessageIndex(this.positions, this.appended.with(id, position), this.replies)
+  }
+
+  reply(id: string) {
+    return this.replies.get(id)
+  }
+
+  private recordReply(id: string, index: number) {
+    return this.position(id) !== undefined || this.replies.has(id)
+      ? this.replies
+      : this.replies.with(id, index)
+  }
+
+  // The first delta carrying the client ID can arrive after the row was created.
+  withReply(id: string, index: number) {
+    const replies = this.recordReply(id, index)
+    if (replies === this.replies) return this
+    const next = new UserMessageIndex(this.positions, this.appended, replies)
+    next.lastGuidance = this.lastGuidance
+    next.editable = this.editable
+    return next
   }
 
   private lastGuidance?: string
   editable?: string
 
   add(message: ChatMessage, position: number) {
+    const client = message.runtimeClientUserMessageId
+    if (client && message.role === 'assistant' && message.subtaskId)
+      this.replies = this.recordReply(client, position)
     if (message.role === 'user') {
       this.positions.set(message.id, position)
       this.lastGuidance = message.runtimeGuidance ? message.id : undefined
@@ -32,6 +56,15 @@ export class UserMessageIndex {
   }
 }
 export const userMessageIndices = new WeakMap<ChatMessage[], UserMessageIndex>()
+export function userMessageIndex(messages: ChatMessage[]) {
+  const cached = userMessageIndices.get(messages)
+  if (cached) return cached
+  const index = new UserMessageIndex()
+  messages.forEach((message, i) => index.add(message, i))
+  userMessageIndices.set(messages, index)
+  return index
+}
+
 export function editableGuidance(messages: ChatMessage[], id: string) {
   return userMessageIndices.get(messages)?.editable === id
 }

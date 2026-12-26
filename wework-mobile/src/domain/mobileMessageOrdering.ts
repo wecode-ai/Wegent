@@ -1,7 +1,7 @@
 import BTree from 'sorted-btree'
 import { rebindUploadPreviews } from './mobileUploadPreview'
 import { activeMessage, applyActivityDelta } from './messageActivity'
-import { UserMessageIndex, userMessageIndices } from './editableGuidance'
+import { UserMessageIndex, userMessageIndex, userMessageIndices } from './editableGuidance'
 import { retainPendingMobileUserInput } from './requestUserInput'
 import { indexMessages, ItemRows, replaceStreamRow } from './transcriptRows'
 import { sameDisplayOrder, withDisplayItems } from './mobileDisplayItems'
@@ -17,15 +17,10 @@ import {
   createResponseApiStreamState,
   emitResponseApiEvent,
 } from '../../../packages/chat-core/src/response-api-stream'
-import type {
-  ProcessingBlock,
-  WorkbenchMessage,
-} from '../../../packages/chat-core/src/runtime-conversation'
+import type { ProcessingBlock } from '../../../packages/chat-core/src/runtime-conversation'
 import type { ChatBlockStatus, ChatMessage, ChatProcessingBlock } from '@/types/runtime'
 import { isActiveStatus, isTerminalBlockStatus, sameNativeSubagent } from './mobileProcessingBlocks'
 import { insertMissingOrderedEntries } from '../../../packages/chat-core/src/ordered-conversation-entries'
-
-type StreamRow = ChatMessage & Pick<WorkbenchMessage, 'runtimeClientUserMessageId'>
 
 interface TurnSlots {
   firstUser?: number
@@ -40,7 +35,6 @@ const positions = new WeakMap<
   ChatMessage[],
   {
     users: Map<string, number>
-    replies: Map<string, number>
     turns: BTree<string, TurnSlots>
   }
 >()
@@ -56,12 +50,8 @@ function streamPositions(messages: ChatMessage[]) {
 
 function positionBuilder() {
   const users = new Map<string, number>()
-  const replies = new Map<string, number>()
   const turns = new BTree<string, TurnSlots>()
-  function add(
-    { role, id, subtaskId, runtimeClientUserMessageId: client }: StreamRow,
-    index: number
-  ) {
+  function add({ role, id, subtaskId }: ChatMessage, index: number) {
     if (role === 'user' && !users.has(id)) users.set(id, index)
     if (!subtaskId) return
     let slots = turns.get(subtaskId)
@@ -72,14 +62,9 @@ function positionBuilder() {
     if (role === 'user') {
       slots.firstUser ??= index
       slots.lastUser = index
-    } else if (role === 'assistant') {
-      // A continuation can repeat the original client ID. Keep its first reply.
-      if (client && !users.has(client) && slots.firstUser === undefined && !replies.has(client))
-        replies.set(client, slots.assistants[0] ?? index)
-      slots.assistants.push(index)
-    }
+    } else if (role === 'assistant') slots.assistants.push(index)
   }
-  return { index: { users, replies, turns }, add }
+  return { index: { users, turns }, add }
 }
 
 // Only completed assistant rows disappear. Compact once and update shifted
@@ -140,11 +125,14 @@ function updateOwners(
 
 // A queued send or asynchronous answer may be acknowledged after its reply.
 export function insertStreamUser(state: ChatMessage[], user: ChatMessage) {
-  const index = streamPositions(state).replies.get(user.id)
-  if (index === undefined) return [...state, user]
-  const subtaskId = state[index]!.subtaskId
+  const reply = userMessageIndex(state).reply(user.id)
+  if (reply === undefined) return [...state, user]
+  const subtaskId = state[reply]!.subtaskId!
+  const turn = streamPositions(state).turns.get(subtaskId)!
+  // A continuation can repeat the client ID of a different, already bound user.
+  if (turn.firstUser !== undefined && turn.firstUser < reply) return [...state, user]
   const next = state.slice()
-  next.splice(index, 0, { ...user, subtaskId, turnId: subtaskId })
+  next.splice(turn.assistants[0]!, 0, { ...user, subtaskId, turnId: subtaskId })
   return next
 }
 
@@ -490,7 +478,7 @@ export function acceptsChildCreation(
 export function updateStreamAssistant(
   state: ChatMessage[],
   identity: StreamIdentity,
-  update: (message: StreamRow) => ChatMessage
+  update: (message: ChatMessage) => ChatMessage
 ): ChatMessage[] {
   const { index, earlier, boundary, assistants } = streamAssistantTarget(state, identity)
   if (index < 0) {
@@ -516,7 +504,7 @@ export function updateStreamAssistant(
     )
   }
 
-  const previous: StreamRow = state[index]!
+  const previous = state[index]!
   const client = previous.runtimeClientUserMessageId ?? identity.clientUserMessageId
   const message = update({
     ...previous,
@@ -524,7 +512,10 @@ export function updateStreamAssistant(
     runtimeClientUserMessageId: client,
   })
   const next = replaceAssistant(state, index, message, earlier)
-  if (client !== previous.runtimeClientUserMessageId) positions.delete(next)
+  if (client && client !== previous.runtimeClientUserMessageId) {
+    const users = userMessageIndices.get(state)
+    if (users) userMessageIndices.set(next, users.withReply(client, index))
+  }
   return next
 }
 

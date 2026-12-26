@@ -1,4 +1,4 @@
-import { userMessageIndices } from './editableGuidance'
+import { userMessageIndex, userMessageIndices } from './editableGuidance'
 import {
   blockPosition,
   replaceBlockContents,
@@ -182,20 +182,13 @@ export function chatReducer(state: ChatMessage[], action: ChatAction): ChatMessa
     : next
 }
 
-function userPosition(state: ChatMessage[], id: string) {
-  const users = userMessageIndices.get(state)
-  if (users) return users.position(id)
-  const index = state.findIndex(row => row.role === 'user' && row.id === id)
-  return index < 0 ? undefined : index
-}
-
 function reduceChat(
   state: ChatMessage[],
   action: Exclude<ChatAction, { type: 'stream' }>
 ): ChatMessage[] {
   switch (action.type) {
     case 'follow-up': {
-      const index = userPosition(state, action.message.id)
+      const index = userMessageIndex(state).position(action.message.id)
       if (index === undefined)
         return action.correction ? state : insertStreamUser(state, action.message)
       if (!action.correction) return state
@@ -210,7 +203,7 @@ function reduceChat(
     case 'merge-latest':
       return mergeLatestMessages(state, transcriptMessages(action.messages), action)
     case 'user-delivered': {
-      const index = userPosition(state, action.id)
+      const index = userMessageIndex(state).position(action.id)
       if (index === undefined || !state[index]?.pendingDelivery) return state
       const next = state.slice()
       next[index] = { ...state[index], pendingDelivery: false }
@@ -221,7 +214,7 @@ function reduceChat(
     case 'user-input-cancelled':
       return settleMobileUserInput(state, action.key)
     case 'optimistic-user': {
-      const index = userPosition(state, action.id)
+      const index = userMessageIndex(state).position(action.id)
       if (index !== undefined) {
         const current = state[index]!
         const user = withUploadPreviews(action, current)
