@@ -10,11 +10,9 @@ import {
 } from './mobileMessageFields'
 import { mergeFileChangesSummaries } from './mobileFileChanges'
 import type {
-  ChatBlockStatus,
   ChatFileChangesSummary,
   ChatMessage,
   ChatProcessingBlock,
-  ChatSubagentBlock,
   RuntimeTranscriptMessage,
   RequestUserInputResponse,
 } from '@/types/runtime'
@@ -22,7 +20,6 @@ import {
   applyMobileUserInputResponse,
   pendingMobileUserInput,
   retainPendingMobileUserInput,
-  preserveMobileUserInput,
   resolveMobileUserInput,
   settleMobileUserInput,
 } from './requestUserInput'
@@ -39,12 +36,14 @@ import {
 } from './mobileMessageOrdering'
 import { normalizeTurnFileChanges } from '../../../packages/chat-core/src/turn-file-changes'
 import { normalizeProcessingBlock } from '../../../packages/chat-core/src/runtime-transcript-blocks'
-import { mergeProcessingBlockUpdate } from '../../../packages/chat-core/src/workbench-message-reducer'
 import {
+  applyMobileBlockUpdate,
+  type BlockUpdates,
   finalizeBlocks,
   isActiveStatus,
   isTerminalBlockStatus,
   normalizeBlockStatus,
+  preserveMobileToolState,
 } from './mobileProcessingBlocks'
 
 export interface RuntimeStreamEvent {
@@ -66,23 +65,6 @@ export type ChatAction =
   | { type: 'user-delivered'; id: string }
   | { type: 'user-input-response'; response: RequestUserInputResponse }
   | { type: 'user-input-cancelled'; key: string }
-
-interface BlockUpdates {
-  content?: string
-  contentDelta?: string
-  toolInput?: Record<string, unknown>
-  toolOutput?: unknown
-  toolOutputDelta?: string
-  renderPayload?: unknown
-  fileChanges?: ChatFileChangesSummary
-  status?: ChatBlockStatus
-  completedAt?: number
-  durationMs?: number
-  output?: string
-  summary?: string
-  parentToolUseId?: string
-  agentStatus?: 'running' | 'done' | 'interrupted'
-}
 
 export function chatReducer(state: ChatMessage[], action: ChatAction): ChatMessage[] {
   if (
@@ -124,14 +106,20 @@ export function chatReducer(state: ChatMessage[], action: ChatAction): ChatMessa
       retainPendingMobileUserInput(state, next)
       return next
     }
-    return resolveMobileUserInput(preserveMobileUserInput(state, next))
+    return resolveMobileUserInput(preserveMobileToolState(state, next))
   }
-  return resolveMobileUserInput(preserveMobileUserInput(state, reduceChat(state, action)))
+  if (action.type === 'prepend' || action.type === 'merge-latest') {
+    const page = transcriptMessages(action.messages)
+    const prepend = action.type === 'prepend'
+    const next = prepend ? uniqueMessages([...page, ...state]) : mergeLatestMessages(state, page)
+    return resolveMobileUserInput(preserveMobileToolState(state, next, prepend ? page : state))
+  }
+  return resolveMobileUserInput(preserveMobileToolState(state, reduceChat(state, action)))
 }
 
 function reduceChat(
   state: ChatMessage[],
-  action: Exclude<ChatAction, { type: 'stream' }>
+  action: Exclude<ChatAction, { type: 'stream' | 'prepend' | 'merge-latest' }>
 ): ChatMessage[] {
   switch (action.type) {
     case 'follow-up': {
@@ -144,10 +132,6 @@ function reduceChat(
     }
     case 'replace':
       return uniqueMessages(transcriptMessages(action.messages))
-    case 'prepend':
-      return uniqueMessages([...transcriptMessages(action.messages), ...state])
-    case 'merge-latest':
-      return mergeLatestMessages(state, transcriptMessages(action.messages))
     case 'user-delivered':
       return state.map(message =>
         message.id === action.id ? { ...message, pendingDelivery: false } : message
@@ -605,51 +589,7 @@ function updateBlock(message: ChatMessage, blockId: string, updates: BlockUpdate
   if (updates.status && isTerminalBlockStatus(current.status) && isActiveStatus(updates.status))
     return message
   const blocks = (message.blocks ?? []).map(block => {
-    if (block.id !== blockId) return block
-    if (block.type === 'subagent')
-      return mergeProcessingBlockUpdate(block, updates) as ChatSubagentBlock
-    const status = updates.status ?? block.status
-    const timing = {
-      ...(updates.parentToolUseId !== undefined && { parentToolUseId: updates.parentToolUseId }),
-      ...(updates.durationMs !== undefined && { durationMs: Math.max(0, updates.durationMs) }),
-      ...((updates.completedAt !== undefined || isTerminalBlockStatus(status)) && {
-        completedAt:
-          updates.completedAt ??
-          (updates.durationMs !== undefined
-            ? block.createdAt + Math.max(0, updates.durationMs)
-            : (block.completedAt ?? Date.now())),
-      }),
-    }
-    if (block.type === 'tool') {
-      return {
-        ...block,
-        ...timing,
-        status,
-        ...(updates.toolInput && { toolInput: updates.toolInput }),
-        ...(updates.toolOutput !== undefined && { toolOutput: updates.toolOutput }),
-        ...(updates.toolOutputDelta !== undefined && {
-          toolOutput: `${block.toolOutput ?? ''}${updates.toolOutputDelta}`,
-        }),
-        ...(updates.renderPayload !== undefined && { renderPayload: updates.renderPayload }),
-      }
-    }
-    if (block.type === 'file_changes') {
-      return {
-        ...block,
-        ...timing,
-        status,
-        ...(updates.fileChanges && { fileChanges: updates.fileChanges }),
-      }
-    }
-    return {
-      ...block,
-      ...timing,
-      status,
-      ...(updates.content !== undefined && { content: updates.content }),
-      ...(updates.contentDelta !== undefined && {
-        content: `${block.content}${updates.contentDelta}`,
-      }),
-    }
+    return block.id === blockId ? applyMobileBlockUpdate(block, updates) : block
   })
   const updatedMessage = {
     ...clearError(message),
