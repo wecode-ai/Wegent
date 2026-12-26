@@ -229,6 +229,7 @@ export interface DirectHumanAssignmentReceipt {
     | "failed"
     | "cancelled";
   reasonCode: string | null;
+  failureCode?: string | null;
   runtimeTaskId: string | null;
   deliveryId: string | null;
   publicMessageId?: string | null;

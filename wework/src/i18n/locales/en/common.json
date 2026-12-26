@@ -5434,6 +5434,11 @@
     "aitable_refreshing": "Refreshing",
     "aitable_loaded": "Synced",
     "dispatch": {
+      "previous_turn": "The previous turn is still running. This assignment will start automatically when it finishes.",
+      "workspace_unavailable": "The working directory is unavailable on the execution device. Check assistant settings.",
+      "workspace_not_git": "The working directory is not a Git repository. Check assistant settings.",
+      "execution_rejected": "The assistant could not start. Check the execution environment and try again.",
+      "runtime_failed": "Execution failed. Check the conversation for error details.",
       "queued": "Assistant queued",
       "waiting_device": "Waiting for a device",
       "blocked_policy": "Automatic handling is off",

@@ -4371,6 +4371,7 @@ impl RuntimeWorkRpcHandler {
         if self.native_task_holds_capacity(local_task_id) {
             return;
         }
+        self.dispatch_waits.release(local_task_id);
         let queue_reconciled = self.queue_reconciled.load(Ordering::Acquire);
         let mut delta = {
             let mut scheduler = self
