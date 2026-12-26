@@ -553,7 +553,8 @@ async fn call_tool_for_user<M: brz_mysql::Mysql>(
         }
     };
     if app.transport == "http" {
-        return match call_http_tool(&app, upstream_name, &arguments, &headers).await {
+        return match call_http_tool(&app, user.users_id, upstream_name, &arguments, &headers).await
+        {
             HttpToolOutcome::Result(result) => result,
             HttpToolOutcome::Unauthorized(message) => {
                 unauthorized(mysql, &app, user.users_id, &message, attempted_access).await
@@ -589,6 +590,7 @@ async fn call_tool_for_user<M: brz_mysql::Mysql>(
 /// Run one configured HTTP operation for a `transport = "http"` app.
 async fn call_http_tool(
     app: &ConnectorApp,
+    user: i64,
     upstream_name: &str,
     arguments: &Value,
     headers: &[(String, String)],
@@ -600,7 +602,7 @@ async fn call_http_tool(
     let Some(tool) = definitions.iter().find(|tool| tool.name == upstream_name) else {
         return HttpToolOutcome::Result(failure("Connector tool not found"));
     };
-    match http_tools::call(app, tool, arguments, headers).await {
+    match http_tools::call(app, user, tool, arguments, headers).await {
         Ok(call) => HttpToolOutcome::Result(success(&call)),
         Err(http_tools::HttpToolError::InvalidArguments(message)) => {
             HttpToolOutcome::Result(failure(message))

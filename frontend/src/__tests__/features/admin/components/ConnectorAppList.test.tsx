@@ -3,9 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import '@testing-library/jest-dom'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { adminApis } from '@/apis/admin'
+import { removeToken } from '@/apis/user'
 import ConnectorAppList from '@/features/admin/components/ConnectorAppList'
 
 const mockToast = jest.fn()
@@ -129,6 +130,8 @@ jest.mock('@/components/ui/alert-dialog', () => {
 
 jest.mock('@/apis/admin', () => ({
   adminApis: {
+    getConnectorProfiles: jest.fn(),
+    setConnectorProfileEnabled: jest.fn(),
     getConnectorApps: jest.fn(),
     getUserConnectorApps: jest.fn(),
     createConnectorApp: jest.fn(),
@@ -143,9 +146,44 @@ jest.mock('@/apis/admin', () => ({
 
 const mockedAdminApis = adminApis as jest.Mocked<typeof adminApis>
 
+const baseApp = {
+  description: '',
+  icon_url: null,
+  enabled: true,
+  visibility: 'all' as const,
+  allowed_roles: [],
+  auth_type: 'oauth2' as const,
+  tool_loading_mode: 'lazy' as const,
+  keywords: [],
+  oauth_scope: null,
+  oauth_client_registered: false,
+  transport: 'streamable-http' as const,
+  mcp_url: 'https://mcp.example.test/app',
+  provider_header_names: [],
+  provider_headers_configured: false,
+  forward_user_context_headers: false,
+  tool_allowlist: [],
+  http_tools: [],
+  connection_count: 0,
+  created_at: '2026-01-01T00:00:00',
+  updated_at: '2026-01-01T00:00:00',
+}
+
+const profile = {
+  slug: 'private-docs',
+  name: 'Private Docs',
+  description: '',
+  enabled: false,
+  auth_type: 'bearer' as const,
+  tools: ['list_docs'],
+  allowed_roles: ['contributor'],
+  revision: 'v1',
+}
+
 describe('ConnectorAppList', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockedAdminApis.getConnectorProfiles.mockResolvedValue([])
     mockedAdminApis.getConnectorApps.mockResolvedValue([])
     mockedAdminApis.getUserConnectorApps.mockResolvedValue([])
     mockedAdminApis.createConnectorApp.mockResolvedValue({} as never)
@@ -339,29 +377,75 @@ describe('ConnectorAppList', () => {
     })
   })
 
-  test('filters connector apps by name, id, description, or keyword', async () => {
-    const baseApp = {
-      description: '',
-      icon_url: null,
+  test('isolates profile failures and keeps managed apps out of the editable catalog', async () => {
+    let fail!: (reason: Error) => void
+    mockedAdminApis.getConnectorProfiles
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            fail = reject
+          })
+      )
+      .mockResolvedValueOnce([profile])
+    mockedAdminApis.getConnectorApps.mockResolvedValue([
+      { ...baseApp, id: 1, slug: 'docs', name: 'Docs' },
+      { ...baseApp, ...profile, id: 2, managed: true },
+    ])
+    mockedAdminApis.setConnectorProfileEnabled.mockResolvedValueOnce({
+      ...profile,
       enabled: true,
-      visibility: 'all' as const,
-      allowed_roles: [],
-      auth_type: 'oauth2' as const,
-      tool_loading_mode: 'lazy' as const,
-      keywords: [],
-      oauth_scope: null,
-      oauth_client_registered: false,
-      transport: 'streamable-http' as const,
-      mcp_url: 'https://mcp.example.test/app',
-      provider_header_names: [],
-      provider_headers_configured: false,
-      forward_user_context_headers: false,
-      tool_allowlist: [],
-      http_tools: [],
-      connection_count: 0,
-      created_at: '2026-01-01T00:00:00',
-      updated_at: '2026-01-01T00:00:00',
+      revision: 'v2',
+    })
+    render(<ConnectorAppList />)
+    expect(await screen.findByTestId('connector-app-card-1')).toBeInTheDocument()
+    expect(screen.queryByTestId('connector-app-card-2')).not.toBeInTheDocument()
+    await act(async () => fail(new Error('Unavailable')))
+    fireEvent.click(screen.getByTestId('retry-connector-profiles'))
+    const toggle = await screen.findByTestId('toggle-connector-profile-private-docs')
+    fireEvent.click(toggle)
+    await waitFor(() => expect(toggle).toHaveTextContent('connector_apps.disable'))
+    expect(mockedAdminApis.setConnectorProfileEnabled).toHaveBeenCalledWith(
+      profile.slug,
+      true,
+      'v1'
+    )
+    expect(mockedAdminApis.getConnectorApps).toHaveBeenCalledTimes(1)
+  })
+
+  test('revokes a previous activation and clears the catalog on an account change', async () => {
+    mockedAdminApis.getConnectorProfiles.mockResolvedValueOnce([
+      { ...profile, needs_reactivation: true },
+    ])
+    mockedAdminApis.setConnectorProfileEnabled.mockResolvedValueOnce({
+      ...profile,
+      revision: 'disabled',
+    })
+    const { unmount } = render(<ConnectorAppList />)
+    try {
+      const card = await screen.findByTestId('connector-profile-private-docs')
+      expect(card).toHaveTextContent('connector_apps.profiles.changed')
+      expect(screen.getByTestId('toggle-connector-profile-private-docs')).toBeEnabled()
+      fireEvent.click(screen.getByTestId('disable-connector-profile-private-docs'))
+      await waitFor(() => expect(card).toHaveTextContent('connector_apps.disabled'))
+      expect(mockedAdminApis.setConnectorProfileEnabled).toHaveBeenCalledWith(
+        profile.slug,
+        false,
+        profile.revision
+      )
+      expect(screen.queryByTestId('disable-connector-profile-private-docs')).not.toBeInTheDocument()
+      act(() => {
+        localStorage.setItem('auth_token', 'new-session')
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      })
+      expect(card).not.toBeInTheDocument()
+      expect(await screen.findByText('connector_apps.empty')).toBeInTheDocument()
+    } finally {
+      unmount()
+      removeToken()
     }
+  })
+
+  test('filters connector apps by name, id, description, or keyword', async () => {
     mockedAdminApis.getConnectorApps.mockResolvedValue([
       {
         ...baseApp,
@@ -381,8 +465,7 @@ describe('ConnectorAppList', () => {
 
     render(<ConnectorAppList />)
 
-    await waitFor(() => expect(mockedAdminApis.getConnectorApps).toHaveBeenCalled())
-    const search = screen.getByTestId('search-connector-apps')
+    const search = await screen.findByTestId('search-connector-apps')
 
     fireEvent.change(search, { target: { value: 'figma' } })
     expect(screen.getByTestId('connector-app-card-12')).toBeInTheDocument()

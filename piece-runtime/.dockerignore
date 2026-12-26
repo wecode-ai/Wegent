@@ -1,0 +1,11 @@
+*
+!package.json
+!package-lock.json
+!NOTICE.txt
+!build.mjs
+!catalog.mjs
+!load.mjs
+!policies.mjs
+!server.mjs
+!transport.mjs
+!worker.mjs

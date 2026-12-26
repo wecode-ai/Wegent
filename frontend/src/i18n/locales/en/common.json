@@ -689,6 +689,16 @@
     "drag_to_reorder": "Drag to reorder",
     "reorder_failed": "Failed to reorder Git tokens",
     "connector_apps": {
+      "credentials": {
+        "add": "Add credentials",
+        "replace": "Replace credentials",
+        "title": "Personal credentials for {{name}}",
+        "description": "Wegent encrypts and stores these credentials for your account on this deployment. The app checks them when you use a tool. To replace them, enter all fields again.",
+        "saved": "Credentials saved",
+        "save_failed": "Could not save credentials. Enter them again and retry.",
+        "changed": "The app or your connection changed. Check the current settings before saving again.",
+        "confirm_disconnect": "Disconnecting “{{name}}” deletes your saved credentials for this app. Disconnect?"
+      },
       "title": "App Connections",
       "description": "External apps connected by admins. Authorize them to use in tasks.",
       "empty": "No apps available",

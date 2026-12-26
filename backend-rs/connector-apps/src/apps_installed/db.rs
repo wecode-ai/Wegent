@@ -332,7 +332,17 @@ pub async fn personal_connector_user<M: Mysql>(
 /// Match the exact slug even with a case-insensitive database collation.
 /// Shared profiles request only the referenced definitions. Grants are batched by user_responses.
 pub(crate) async fn referenced_apps(mysql: &impl Mysql, scope: &str) -> MysqlResult<Vec<KindRow>> {
-    let refs = scope.split(',').collect::<HashSet<_>>();
+    named_apps(mysql, scope.split(',')).await
+}
+
+pub(crate) async fn named_apps<'a>(
+    mysql: &impl Mysql,
+    slugs: impl Iterator<Item = &'a str> + Send,
+) -> MysqlResult<Vec<KindRow>> {
+    let refs = slugs.collect::<HashSet<_>>();
+    if refs.is_empty() {
+        return Ok(vec![]);
+    }
     let names = refs
         .iter()
         .map(|s| quote_sql_literal(s))
@@ -368,6 +378,7 @@ pub(crate) async fn scoped_catalog<M: Mysql>(
     }
 }
 
+#[cfg(test)]
 pub async fn list_connector_app_kinds<M>(mysql: &M) -> MysqlResult<Vec<KindRow>>
 where
     M: Mysql,
@@ -483,7 +494,8 @@ pub(crate) async fn connector_apps_at_endpoint(
         .await
 }
 
-/// Load active grants for the requested catalog apps in one text query.
+/// Read the requested grants in one query. Personal credential forms also
+/// need the last revocation marker, even while the row is inactive.
 pub(crate) async fn list_connector_connections<'a, M, I>(
     mysql: &M,
     user_id: i64,
@@ -491,23 +503,34 @@ pub(crate) async fn list_connector_connections<'a, M, I>(
 ) -> MysqlResult<Vec<KindRow>>
 where
     M: Mysql,
-    I: IntoIterator<Item = &'a str> + Send,
+    I: IntoIterator<Item = (&'a str, bool)> + Send,
 {
-    let mut seen = HashSet::new();
-    let names = slugs
-        .into_iter()
-        .filter(|slug| seen.insert(*slug))
-        .map(quote_sql_literal)
-        .collect::<Vec<_>>();
+    let mut names = Vec::new();
+    let mut history = Vec::new();
+    for (slug, include_inactive) in slugs {
+        let name = quote_sql_literal(slug);
+        if include_inactive {
+            history.push(name.clone());
+        }
+        names.push(name);
+    }
     if names.is_empty() {
         return Ok(Vec::new());
     }
+    let activity = if history.is_empty() {
+        "kinds.is_active = 1".to_owned()
+    } else {
+        format!(
+            "(kinds.is_active = 1 OR kinds.name IN ({}))",
+            history.join(", ")
+        )
+    };
     mysql
         .fetch_all(
             format!(
                 "SELECT {KIND_COLUMNS} FROM kinds \
                  WHERE kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' \
-                 AND kinds.user_id = {user_id} AND kinds.name IN ({}) AND kinds.is_active = 1",
+                 AND kinds.user_id = {user_id} AND kinds.name IN ({}) AND {activity}",
                 names.join(", ")
             ),
             (),

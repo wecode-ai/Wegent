@@ -29,6 +29,7 @@ use wegent_identity::flexible_auth::hex_sha256;
 use super::connection::{self, ConnectorConnection, render_datetime};
 use super::db::{self, KindRow};
 use super::service::ConnectorApp;
+use crate::profiles::{self, OAuthClient};
 use crate::sensitive_data::{CryptoError, decrypt_sensitive_data, encrypt_sensitive_data};
 
 #[path = "refresh_diagnostics.rs"]
@@ -183,10 +184,9 @@ impl OAuthConfig {
     }
 }
 
-/// The token request for one app: the dedicated GitHub app or the stored DCR
-/// registration.
 enum TokenRequest {
     Dynamic(StoredClient),
+    Configured(&'static OAuthClient),
     GitHub {
         client_id: String,
         client_key: String,
@@ -197,6 +197,7 @@ impl TokenRequest {
     fn endpoint<'a>(&'a self, config: &'a OAuthConfig) -> &'a str {
         match self {
             Self::Dynamic(client) => client.token_endpoint.as_str(),
+            Self::Configured(client) => &client.token_endpoint,
             Self::GitHub { .. } => config.github_token_endpoint.as_str(),
         }
     }
@@ -205,6 +206,10 @@ impl TokenRequest {
     fn form<'a>(&'a self, refresh_token: &'a str) -> Vec<(&'a str, &'a str)> {
         match self {
             Self::Dynamic(client) => refresh_form(client, refresh_token),
+            Self::Configured(_) => vec![
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh_token),
+            ],
             Self::GitHub {
                 client_id,
                 client_key,
@@ -317,7 +322,7 @@ async fn refresh_impl<M: Mysql>(
     let refresh_token = previous
         .refresh_token()
         .ok_or(RefreshError::Crypto(CryptoError::Unreadable))?;
-    let (request, registration) = if automatic {
+    let (request, registration) = if automatic || profiles::managed(app) {
         bound_request(mysql, app, &previous).await?
     } else {
         token_request(mysql, app, &previous, config).await?
@@ -343,10 +348,9 @@ async fn refresh_impl<M: Mysql>(
             }
         }
     };
-    let form = request.form(&refresh_token);
     // A rejected request and a rejected payload both mean the stored grant is
     // unusable, so both must clear it before reporting the rejection.
-    let grant = match request_tokens(&app.slug, request.endpoint(config), &form).await {
+    let grant = match request.exchange(&app.slug, config, &refresh_token).await {
         Ok(grant) => grant,
         Err(error) => {
             tracing::warn!(
@@ -589,7 +593,20 @@ async fn bound_request<M: Mysql>(
     if client.client_id.is_empty() || client.resource.as_deref() != Some(app.mcp_url.as_str()) {
         return Err(RefreshError::Unavailable);
     }
-    Ok((TokenRequest::Dynamic(client), Some((app.id, id))))
+    let request = match profiles::oauth(&fresh.slug, &fresh.oauth_epoch)
+        .map_err(|_| RefreshError::Unavailable)?
+    {
+        Some(config)
+            if profiles::binding(&fresh).is_some()
+                && config.client_id == client.client_id
+                && config.token_endpoint == client.token_endpoint =>
+        {
+            TokenRequest::Configured(config)
+        }
+        Some(_) => return Err(RefreshError::Unavailable),
+        None => TokenRequest::Dynamic(client),
+    };
+    Ok((request, Some((app.id, id))))
 }
 
 fn github_token_request(config: &OAuthConfig) -> Result<TokenRequest, RefreshError> {
@@ -604,9 +621,9 @@ fn github_token_request(config: &OAuthConfig) -> Result<TokenRequest, RefreshErr
 
 #[path = "refresh_exchange.rs"]
 mod exchange;
+use exchange::refresh_form;
 #[cfg(test)]
-use exchange::parse_grant;
-use exchange::{refresh_form, request_tokens};
+use exchange::{parse_grant, request_tokens};
 
 /// `save_oauth_connection`: the replacement `kinds.json` document.
 fn connection_payload(
@@ -945,11 +962,7 @@ async fn load_refresh_row<M: Mysql>(
 ) -> Result<KindRow, RefreshError> {
     // An issued rotation can be saved while the app is disabled, but a caller
     // must not receive that credential until the app is enabled again.
-    let row = if app.slug == GITHUB_SLUG {
-        db::find_connector_connection(mysql, &app.slug, user_id).await
-    } else {
-        db::find_bound_app_connection(mysql, &app.slug, user_id, Some((app.id, &app.mcp_url))).await
-    };
+    let row = super::service::credential_row(mysql, app, user_id).await;
     row.map_err(RefreshError::Database)?
         .ok_or(RefreshError::Unavailable)
 }
@@ -961,7 +974,9 @@ pub(super) async fn load_refresh_row_from_writer<M: Mysql>(
     app: &ConnectorApp,
     user_id: i64,
 ) -> Result<KindRow, RefreshError> {
-    let row = if app.slug == GITHUB_SLUG {
+    let row = if profiles::managed(app) {
+        db::current_grant::load_managed(mysql, app, user_id).await
+    } else if app.slug == GITHUB_SLUG {
         let sql = db::connector_connection_statement(&app.slug, user_id);
         mysql
             .with_transaction(async move |tx| tx.fetch_optional(sql, ()).await)
