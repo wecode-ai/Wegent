@@ -10,7 +10,7 @@ import {
   presentationKey,
   processingSummary,
   rootProcessingBlocks,
-  takeParentEdits,
+  takeTimelineEdits,
 } from './mobileSubagents'
 import { createIndexedEditor } from './transcriptRows'
 import { displayOrder, retainProcessingEdits } from './mobileDisplayItems'
@@ -208,7 +208,7 @@ function timelineBlocks(message: ChatMessage, thinking: boolean) {
   if (!root.length) return emptyBlocks
   const cancelled = isCancelledAssistantMessage(message)
   const key = presentationKey(message.blocks, thinking ? 'thinking' : 'parent')
-  const edits = !thinking && takeParentEdits(key)
+  const edits = takeTimelineEdits(key)
   const cached = visibleTimelines.get(edits ? edits.base : key)
   const content =
     !edits && cached?.texts.size === 0
@@ -243,7 +243,8 @@ function timelineBlocks(message: ChatMessage, thinking: boolean) {
       texts.set(text, (texts.get(text) ?? 0) + 1)
       if (text === content) continue
     }
-    if (block.type === 'text' || block.type === 'plan') positions.set(block.id, blocks.length)
+    if (block.type === 'text' || block.type === 'plan' || block.type === 'thinking')
+      positions.set(block.id, blocks.length)
     // Live output belongs to the immutable transcript. The timeline presents
     // the command input and status, so never cache a partial output here.
     if (block.type === 'tool' && isActiveStatus(block.status) && block.toolOutput !== undefined) {

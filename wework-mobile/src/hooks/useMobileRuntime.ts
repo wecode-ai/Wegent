@@ -37,7 +37,7 @@ import type { RuntimeCacheSnapshot } from '@/services/runtimeCache'
 import { useMobileRuntimeSession, type MobileLocalRuntimeOptions } from './useMobileRuntimeSession'
 import { useMobileProjectCreation } from './useMobileProjectCreation'
 import { useRuntimePermissionPreference } from './useRuntimePermissionPreference'
-import { useMobileTranscript } from './useMobileTranscript'
+import { useMobileTranscript, type TranscriptRevocation } from './useMobileTranscript'
 import { mobileModelTarget, useMobileModels } from './useMobileModels'
 import { useRuntimeLifecycleEvents } from './useRuntimeLifecycleEvents'
 import { useRuntimeDeviceRefresh } from './useRuntimeDeviceRefresh'
@@ -214,6 +214,22 @@ export function useMobileRuntime(
     [clearFailure, local, reportFailure]
   )
 
+  const revokeSubscription = useCallback(
+    (active: RuntimeTaskAddress, source: TranscriptRevocation) => {
+      const owner = activeSubscription.current
+      if (!owner || owner.revoked) return
+      owner.revoked = source === 'remote' ? 'remote' : 'cache'
+      unsubscribeRef.current?.()
+      unsubscribeRef.current = null
+      // A denied read records its own retry. A sibling read or a child RPC
+      // can also clear the visible page, which needs a separate subscription.
+      if (owner.provisional || source === 'removed') return
+      if (source === 'remote' || runtimeTranscriptKey(active) !== runtimeTranscriptKey(source))
+        reportTranscriptFailure(DEVICE_UNAVAILABLE, active, 'revoked')
+    },
+    [reportTranscriptFailure]
+  )
+
   const currentTaskRunning = currentAddress
     ? projectedRuntimeTaskRunning(currentTask, taskRunningByKey.get(runtimeTaskKey(currentAddress)))
     : false
@@ -276,7 +292,14 @@ export function useMobileRuntime(
     retainDevices: retainTranscriptDevices,
     revokeDevices,
     forget: forgetTranscript,
-  } = useMobileTranscript(api, currentAddressRef, reportTranscriptFailure, observeTranscript, cache)
+  } = useMobileTranscript(
+    api,
+    currentAddressRef,
+    reportTranscriptFailure,
+    observeTranscript,
+    cache,
+    revokeSubscription
+  )
 
   const historyFailure = useMemo(() => {
     if (historyLoaded || messages.length || !currentAddress || !failures.length) return
@@ -291,18 +314,8 @@ export function useMobileRuntime(
   }, [currentAddress, failures, historyLoaded, messages.length, retryFailure])
 
   useLayoutEffect(
-    () =>
-      stream.subscribeAccessRevoked?.(id => {
-        const address = currentAddressRef.current
-        const owner = address?.deviceId === id ? activeSubscription.current : null
-        const retryable = owner && !owner.revoked && !owner.provisional
-        if (owner) owner.revoked ??= 'remote'
-        revokeDevices(new Set([id]))
-        // Clearing the parent also unmounts the denied child read. A pending
-        // create has no page to reload and keeps its own draft recovery.
-        if (retryable && address) reportTranscriptFailure(DEVICE_UNAVAILABLE, address, 'revoked')
-      }),
-    [stream, revokeDevices, reportTranscriptFailure]
+    () => stream.subscribeAccessRevoked?.(id => revokeDevices(new Set([id]))),
+    [stream, revokeDevices]
   )
 
   const userInput = useMobileUserInput({
@@ -395,19 +408,6 @@ export function useMobileRuntime(
     emptyWork: EMPTY_WORK,
   })
 
-  useLayoutEffect(
-    () =>
-      cache.subscribeRevocations(ids => {
-        const address = currentAddressRef.current
-        if (!address || !ids.has(address.deviceId)) return
-        // Stop callbacks immediately. A pending create still owns its rollback.
-        if (activeSubscription.current) activeSubscription.current.revoked ??= 'cache'
-        unsubscribeRef.current?.()
-        unsubscribeRef.current = null
-      }),
-    [cache]
-  )
-
   const subscribe = useCallback(
     (address: RuntimeTaskAddress, waitForConnection = true, owner: SubscriptionOwner = {}) => {
       activeSubscription.current = owner
@@ -466,7 +466,7 @@ export function useMobileRuntime(
       !unsubscribeRef.current &&
       runtimeTranscriptKey(current) === runtimeTranscriptKey(address)
     )
-      return subscribeAndRead(address)
+      return subscribeAndRead(current)
     await reloadTranscript(address)
   }
 
@@ -607,6 +607,12 @@ export function useMobileRuntime(
     readMessages,
   })
 
+  const refreshAfterTurn = useCallback(
+    (address: RuntimeTaskAddress) =>
+      activeSubscription.current?.revoked ? Promise.resolve(null) : reloadTranscript(address),
+    [reloadTranscript]
+  )
+
   useRuntimeLifecycleEvents({
     onIdle,
     stream,
@@ -616,7 +622,7 @@ export function useMobileRuntime(
     setCurrentAddress,
     commitDeviceWork,
     publishTaskLifecycle,
-    reloadTranscript,
+    reloadTranscript: refreshAfterTurn,
   })
 
   const cacheRefs = useMemo(

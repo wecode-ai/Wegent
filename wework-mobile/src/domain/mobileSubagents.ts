@@ -10,8 +10,9 @@ import type {
   ChatNarrativeBlock,
   ChatProcessingBlock,
   ChatSubagentBlock,
+  RuntimeTranscriptMessage,
 } from '@/types/runtime'
-import { isActiveStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
+import { isActiveStatus, isTerminalBlockStatus, normalizeBlock } from './mobileProcessingBlocks'
 import type { ProcessingBlock } from '../../../packages/chat-core/src/runtime-conversation'
 import { isRequestUserInputBlock } from '../../../packages/chat-core/src/runtime-user-input'
 import { createIndexedEditor, ItemRows } from './transcriptRows'
@@ -47,7 +48,8 @@ interface BlockPosition {
 }
 interface BlockLayout {
   positions: Map<string, BlockPosition>
-  parentContent: object
+  parent?: object
+  thinking?: object
   allRoots: boolean
   firstTimed: number
   lastTimed: number
@@ -58,25 +60,26 @@ const layouts = new WeakMap<ChatProcessingBlock[], BlockLayout>()
 
 // Several stream events can arrive before React renders. Keep just the latest
 // edit per block and the last projected key, never a chain of older frames.
-interface ParentEdits {
+interface TimelineEdits {
   base: object
   blocks: BTree<string, ChatNarrativeBlock>
 }
-const parentEdits = new WeakMap<object, ParentEdits>()
+const timelineEdits = new WeakMap<object, TimelineEdits>()
 
-export function takeParentEdits(key: object) {
-  const edits = parentEdits.get(key)
-  parentEdits.delete(key)
+export function takeTimelineEdits(key: object) {
+  const edits = timelineEdits.get(key)
+  timelineEdits.delete(key)
   return edits
 }
 
-function nextParentContent(previous: object, block: ChatProcessingBlock) {
+function nextTimelineContent(previous: object | undefined, block: ChatProcessingBlock) {
+  if (!previous) return
   const key = {}
-  if (block.type === 'text' || block.type === 'plan') {
-    const pending = parentEdits.get(previous)
+  if (block.type === 'text' || block.type === 'plan' || block.type === 'thinking') {
+    const pending = timelineEdits.get(previous)
     const blocks = pending?.blocks.clone() ?? new BTree<string, ChatNarrativeBlock>()
     blocks.set(block.id, block)
-    parentEdits.set(key, { base: pending?.base ?? previous, blocks })
+    timelineEdits.set(key, { base: pending?.base ?? previous, blocks })
   }
   return key
 }
@@ -118,7 +121,6 @@ function layout(blocks: ChatProcessingBlock[]) {
   add(blocks)
   const result: BlockLayout = {
     positions,
-    parentContent: {},
     allRoots,
     firstTimed,
     lastTimed,
@@ -144,8 +146,7 @@ export function presentationKey(
   view: 'tools' | 'parent' | 'thinking'
 ) {
   const index = layout(blocks)
-  if (view === 'thinking') return index
-  return view === 'tools' ? index.positions : index.parentContent
+  return view === 'tools' ? index.positions : (index[view] ??= {})
 }
 
 export function sameBlockLayout(before?: ChatProcessingBlock[], after?: ChatProcessingBlock[]) {
@@ -306,6 +307,13 @@ export function thinkingAfterBlock(
   const thinking = block.type === 'thinking' || (created && block.type === 'tool')
   if (!thinking && block.type !== 'text' && block.type !== 'plan')
     return message.streamingThinkingContent
+  // The detail may be open before the parent row has ever been rendered.
+  if (
+    !created &&
+    projections.get(blocks)?.children.has(block.id) &&
+    sameBlockLayout(message.blocks, blocks)
+  )
+    return message.streamingThinkingContent
   const root = rootProcessingBlocks(blocks)!
   // An unchanged child cannot clear the parent's preview or revive old reasoning.
   if (
@@ -331,19 +339,18 @@ function retainLayout(
   const index = layout(previous)
   const block = next[changed]!
   const delta = Number(keepsTimelineOpen(block)) - Number(keepsTimelineOpen(previous[changed]!))
-  const parentChanged =
-    !outputOnly &&
-    block.type !== 'thinking' &&
-    block.type !== 'subagent' &&
-    (!index.visible || index.visible.has(block.id))
+  const visibleChanged =
+    !outputOnly && block.type !== 'subagent' && (!index.visible || index.visible.has(block.id))
   layouts.set(
     next,
-    delta || parentChanged || block.type === 'thinking'
+    delta || visibleChanged
       ? {
           ...index,
-          parentContent: parentChanged
-            ? nextParentContent(index.parentContent, block)
-            : index.parentContent,
+          parent:
+            visibleChanged && block.type !== 'thinking'
+              ? nextTimelineContent(index.parent, block)
+              : index.parent,
+          thinking: visibleChanged ? nextTimelineContent(index.thinking, block) : index.thinking,
           collapseBlockers: index.collapseBlockers + delta,
         }
       : index
@@ -355,6 +362,87 @@ function retainLayout(
     const position = index.visible?.get(block.id)
     roots.set(next, position === undefined ? visible : editBlock(visible, position, block))
   }
+}
+
+interface SubagentDetail {
+  message: ChatMessage
+  nested: ChatSubagentBlock[]
+  nestedPositions: Map<number, number>
+  textPositions: number[]
+}
+const details = new WeakMap<ChatSubagentBlock, SubagentDetail>()
+const editAgent = createIndexedEditor<ChatSubagentBlock>()
+
+// Only the selected agent becomes a root. Preserve deeper ownership.
+function detailBlock(parent: ChatSubagentBlock, child: ProcessingBlock) {
+  return {
+    ...child,
+    parentToolUseId: child.parentToolUseId === parent.id ? undefined : child.parentToolUseId,
+  }
+}
+
+export function mobileSubagentDetail(
+  block: ChatSubagentBlock,
+  normalize: (message: RuntimeTranscriptMessage) => ChatMessage
+) {
+  const cached = details.get(block)
+  if (cached) return cached
+  const nested: ChatSubagentBlock[] = []
+  const nestedPositions = new Map<number, number>()
+  const textPositions: number[] = []
+  const blocks = block.children?.map((child, index) => {
+    if (child.type === 'subagent') {
+      nestedPositions.set(index, nested.length)
+      nested.push(child)
+    }
+    if (child.type === 'text') textPositions.push(index)
+    return detailBlock(block, child)
+  })
+  const message = normalize({
+    id: block.id,
+    subtaskId: block.subtaskId,
+    role: 'assistant',
+    content: '',
+    blocks,
+    status: mobileSubagentActive(block) ? 'streaming' : 'completed',
+    createdAt: block.createdAt,
+  })
+  const detail = { message, nested, nestedPositions, textPositions }
+  details.set(block, detail)
+  return detail
+}
+
+// Only opened details have a normalized transcript. Structural changes and
+// file summaries still go through the complete transcript projection.
+function retainDetail(previous: ChatSubagentBlock, next: ChatSubagentBlock, index: number) {
+  const detail = details.get(previous)
+  const source = detail?.message.blocks
+  const child = next.children?.[index]
+  if (
+    !detail ||
+    !source ||
+    !child ||
+    child.type === 'file_changes' ||
+    source.length !== next.children?.length ||
+    source[index]?.id !== child.id
+  )
+    return
+  const item = detailBlock(next, child)
+  let nested = detail.nested
+  let blocks: ChatProcessingBlock[]
+  if (item.type === 'subagent') {
+    const position = detail.nestedPositions.get(index)
+    if (position === undefined || child.type !== 'subagent') return
+    nested = editAgent(nested, position, child)
+    blocks = editBlock(source, index, item)
+    retainLayout(source, blocks, index)
+  } else {
+    const normalized = normalizeBlock(next.subtaskId, item, next.createdAt + index)
+    if (!normalized) return
+    blocks = replaceBlockContents(source, index, normalized)
+    if (!sameBlockLayout(source, blocks)) return
+  }
+  details.set(next, { ...detail, nested, message: { ...detail.message, blocks } })
 }
 
 // Only the parent chain changes on a child delta. The shared projection still
@@ -380,6 +468,11 @@ function retainChildProjection(
     if (prior.anchorBlockId && !child.agentStatus) return
     const { status, agentStatus, completedAt, durationMs, output, summary } = child
     child = { ...prior, status, agentStatus, completedAt, durationMs, output, summary }
+    const detail = details.get(prior)
+    if (detail) {
+      const status = mobileSubagentActive(child) ? 'streaming' : 'completed'
+      details.set(child, { ...detail, message: { ...detail.message, status } })
+    }
     byId.set(key, child)
     changed.push(key)
   }
@@ -391,6 +484,7 @@ function retainChildProjection(
     const parent = byId.get(key)
     if (!parent?.children || parent.children[position.index]?.id !== child.id) return
     child = { ...parent, children: editChild(parent.children, position.index, child) }
+    retainDetail(parent, child, position.index)
     byId.set(key, child)
     changed.push(key)
     position = children.get(parent.id)

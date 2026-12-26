@@ -1,6 +1,6 @@
 import { ErrorNotice } from './errors/ErrorNotice'
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ActivityIndicator,
   Modal,
@@ -22,6 +22,7 @@ import { liveMessages } from '@/domain/transcriptRows'
 import {
   collectMobileSubagents,
   mobileSubagentActive,
+  mobileSubagentDetail,
   mobileSubagentId,
   mobileSubagentSummary,
 } from '@/domain/mobileSubagents'
@@ -33,6 +34,7 @@ import { LiquidGlassButton } from './LiquidGlass'
 import { SheetFilePreview } from './files/FilePreviewPresentation'
 import { FileChangesSummary } from './FileChangesSummary'
 import { ProcessingTimeline } from './ProcessingTimeline'
+import { renderItems } from './TimelineItems'
 
 const messages: Record<string, string> = {
   'subagent.agent': '智能体',
@@ -447,36 +449,21 @@ const SubagentConversation = memo(function SubagentConversation({
     projectBound,
     revision,
   ])
-  const live = useMemo(
-    () =>
-      chatReducer([], {
-        type: 'replace',
-        messages: [
-          {
-            id: block.id,
-            subtaskId: block.subtaskId,
-            role: 'assistant',
-            content: '',
-            blocks: block.children?.map(child => ({
-              ...child,
-              // The selected child is the root of this timeline.
-              parentToolUseId:
-                child.parentToolUseId === block.id ? undefined : child.parentToolUseId,
-            })),
-            status: running ? 'streaming' : 'completed',
-            createdAt: block.createdAt,
-          },
-        ],
-      }),
-    [block, running]
+  const { message, nested, textPositions } = mobileSubagentDetail(
+    block,
+    message => chatReducer([], { type: 'replace', messages: [message] })[0]!
   )
-  const loaded = history.messages.filter(
-    message =>
-      message.role === 'assistant' &&
-      (message.content.trim() || message.blocks?.length || message.fileChanges)
+  const loaded = useMemo(
+    () =>
+      history.messages.filter(
+        message =>
+          message.role === 'assistant' &&
+          (message.content.trim() || message.blocks?.length || message.fileChanges)
+      ),
+    [history.messages]
   )
   const showHistory = !running && loaded.length > 0
-  const content = showHistory ? loaded : live
+  const content = showHistory ? loaded : [message]
   const hasHistoryText =
     showHistory &&
     loaded.some(
@@ -484,13 +471,29 @@ const SubagentConversation = memo(function SubagentConversation({
         message.content.trim() ||
         message.blocks?.some(item => item.type === 'text' && item.content.trim())
     )
-  const childText = (block.children ?? [])
-    .flatMap(child => (child.type === 'text' ? [child.content.trim()] : []))
-    .join('\n\n')
-  const output =
-    !hasHistoryText && block.output?.trim() && !childText.includes(block.output.trim())
-      ? block.output
+  const fallback = !hasHistoryText && block.output?.trim()
+  const childText =
+    !hasHistoryText && (showHistory || fallback)
+      ? textPositions
+          .map(index => {
+            const child = block.children![index]!
+            return child.type === 'text' ? child.content.trim() : ''
+          })
+          .join('\n\n')
       : ''
+  const output = fallback && !childText.includes(fallback) ? block.output : ''
+  const first = nested[0]?.id
+  const renderChild = useCallback(
+    (child: ChatSubagentBlock) => (
+      <View key={child.id}>
+        {child.id !== first ? (
+          <View style={[styles.rowSeparator, { backgroundColor: tokens.separator }]} />
+        ) : null}
+        <AgentRow block={child} onPress={() => onSelect(mobileSubagentId(child))} />
+      </View>
+    ),
+    [first, onSelect, tokens.separator]
+  )
   return (
     <ScrollView testID="subagent-conversation" contentContainerStyle={styles.conversation}>
       {block.description?.trim() ? (
@@ -512,29 +515,16 @@ const SubagentConversation = memo(function SubagentConversation({
         <AssistantMarkdown>{childText}</AssistantMarkdown>
       ) : null}
       {output ? <AssistantMarkdown streaming={running}>{output}</AssistantMarkdown> : null}
-      {(() => {
-        const nestedSubagents = (block.children ?? []).filter(
-          (child): child is ChatSubagentBlock => child.type === 'subagent'
-        )
-        if (!nestedSubagents.length) return null
-        return (
-          <View
-            style={[
-              styles.groupCard,
-              { backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder },
-            ]}
-          >
-            {nestedSubagents.map((child, index) => (
-              <View key={child.id}>
-                {index > 0 ? (
-                  <View style={[styles.rowSeparator, { backgroundColor: tokens.separator }]} />
-                ) : null}
-                <AgentRow block={child} onPress={() => onSelect(mobileSubagentId(child))} />
-              </View>
-            ))}
-          </View>
-        )
-      })()}
+      {nested.length ? (
+        <View
+          style={[
+            styles.groupCard,
+            { backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder },
+          ]}
+        >
+          {renderItems(nested, renderChild, {})}
+        </View>
+      ) : null}
       {projectBound && !running ? (
         <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
           项目会话仅显示主对话中已有的子智能体记录

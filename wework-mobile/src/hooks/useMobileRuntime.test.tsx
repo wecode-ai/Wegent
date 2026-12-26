@@ -2442,6 +2442,117 @@ describe('creating a conversation on the only computer', () => {
     }
   })
 
+  it.each(['latest', 'older'])(
+    'keeps the current task retryable after a previous %s page revokes the device',
+    async page => {
+      const work = workFor('app-record-11')
+      const tasks = work.chats[0]!.tasks
+      tasks.push({ ...tasks[0]!, taskId: 'second', title: 'Second' })
+      work.totalTasks = 2
+      mocks.listWork.mockResolvedValue(work)
+      const denied = deferred<never>()
+      const history = (taskId: string) => ({
+        taskId,
+        running: false,
+        beforeCursor: 'previous',
+        messages: [{ id: 'saved', role: 'user', content: taskId }],
+      })
+      mocks.transcript.mockImplementation(async address => history(address.taskId))
+      await mount()
+      const first = state.conversations.find(item => item.address.taskId === 'task')!
+      const second = state.conversations.find(item => item.address.taskId === 'second')!
+      if (page === 'older') await act(() => state.openConversation(first))
+      mocks.transcript.mockReturnValueOnce(denied.promise)
+      let pending!: Promise<unknown>
+      await act(() => {
+        pending = page === 'older' ? state.loadMoreMessagesBefore() : state.openConversation(first)
+      })
+      await act(() => state.openConversation(second))
+      expect(state.messages[0]?.content).toBe('second')
+      const [, stale] = mocks.conversationSubscribe.mock.lastCall!
+      await act(async () => {
+        denied.reject(Object.assign(new Error('private reason'), { status: 403 }))
+        await pending
+      })
+      expect(state.messages).toEqual([])
+      expect(state.historyFailure?.error).toBe('设备已不可用，请刷新设备列表')
+      const background = state.failures.find(item => item.error === 'private reason')!
+      await act(() => state.retryFailure(background))
+      expect(mocks.transcript).toHaveBeenLastCalledWith(first.address)
+      expect(state.messages).toEqual([])
+      await act(async () => {
+        await state.historyFailure!.retry()
+      })
+      expect(mocks.transcript).toHaveBeenLastCalledWith(second.address)
+      expect(state.messages[0]?.content).toBe('second')
+      expect(mocks.conversationSubscribe.mock.lastCall![1]).not.toBe(stale)
+      expect(state.failures).toEqual([])
+    }
+  )
+
+  it.each(['projectSession', 'issueExecution'] as const)(
+    'retires a denied %s stream until explicit retry',
+    async scope => {
+      mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+      mocks.transcript.mockResolvedValue({
+        taskId: 'task',
+        running: false,
+        beforeCursor: 'previous',
+        messages: [{ id: 'fresh', role: 'user', content: 'Granted' }],
+      })
+      await mount()
+      const item = state.conversations[0]!
+      const address = { ...item.address, [scope]: { projectId: 'project', issueId: 'issue' } }
+      const denied = Object.assign(new Error('Denied'), { status: 403 })
+      mocks.transcript.mockRejectedValueOnce(denied)
+      await act(() => state.openConversation({ ...item, address }))
+      const delta = {
+        name: 'response.output_text.delta',
+        payload: { taskId: 'task', subtaskId: 'turn', data: { item_id: 'item', delta: 'arrived' } },
+      }
+      for (let cycle = 0; cycle < 2; cycle++) {
+        const [, stale, reconnect] = mocks.conversationSubscribe.mock.lastCall!
+        expect(state.historyFailure).toBeDefined()
+        expect(state.messages).toEqual([])
+        const requests = mocks.transcript.mock.calls.length
+        await act(() => stale(delta))
+        expect(state.messages).toEqual([])
+        await act(async () => {
+          reconnect()
+        })
+        await act(() =>
+          mocks.lifecycleSubscribe.mock.lastCall![0](address, {
+            name: 'response.completed',
+            payload: {},
+          })
+        )
+        expect(mocks.transcript).toHaveBeenCalledTimes(requests)
+        expect(state.historyFailure).toBeDefined()
+        await act(async () => {
+          await state.historyFailure!.retry()
+        })
+        expect(mocks.transcript).toHaveBeenLastCalledWith(address)
+        expect(state.historyFailure).toBeUndefined()
+        expect(state.failures).toEqual([])
+        const [, live, reconnected] = mocks.conversationSubscribe.mock.lastCall!
+        expect(live).not.toBe(stale)
+        await act(() => stale(delta))
+        expect(state.messages.map(m => m.content)).toEqual(['Granted'])
+        await act(() => live(delta))
+        expect(state.messages.map(m => m.content)).toEqual(['Granted', 'arrived'])
+        if (!cycle) {
+          mocks.transcript.mockRejectedValueOnce(new Error('offline'))
+          await act(() => state.loadMoreMessagesBefore())
+          expect(state.failures.some(f => f.id.startsWith('transcript-older:'))).toBe(true)
+          mocks.transcript.mockRejectedValueOnce(denied)
+          await act(async () => {
+            reconnected()
+          })
+        }
+      }
+    }
+  )
+
   it('reports revoked access only for the original open conversation send', async () => {
     const { fetcher, dispose } = await remoteConsentFixture()
     try {

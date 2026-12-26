@@ -67,6 +67,9 @@ function beginRecovery(entry: ConversationSnapshot) {
   entry.buffered = []
 }
 
+// A denied read identifies its own retry target. The active page can be a different task.
+export type TranscriptRevocation = RuntimeTaskAddress | 'remote' | 'removed'
+
 export function useMobileTranscript(
   reader: Pick<RuntimeApi, 'getTranscript'>,
   currentAddress: RefObject<RuntimeTaskAddress | null>,
@@ -80,7 +83,8 @@ export function useMobileTranscript(
     address: RuntimeTaskAddress,
     page?: 'older'
   ) => (response: RuntimeTranscriptResponse) => void,
-  cache?: Pick<RuntimeSessionCache, 'preview' | 'revokeDevices'>
+  cache?: Pick<RuntimeSessionCache, 'preview' | 'revokeDevices'>,
+  onRevoked?: (active: RuntimeTaskAddress, source: TranscriptRevocation) => void
 ) {
   const entries = useRef(new Map<string, ConversationSnapshot>())
   const messagesRef = useRef<ChatMessage[]>([])
@@ -166,42 +170,51 @@ export function useMobileTranscript(
   const inventory = useRef(new Set<string>())
   const disabled = useRef(new Set<string>())
   const revokeDevices = useCallback(
-    (removed: Set<string>, accountChanged = false) => {
+    (removed: Set<string>, source: TranscriptRevocation | 'account' = 'remote') => {
       if (!removed.size) return
       for (const [key, entry] of entries.current) {
         if (removed.has(entry.deviceId)) entries.current.delete(key)
       }
-      if (!accountChanged) cache?.revokeDevices(removed)
-      if (currentAddress.current && removed.has(currentAddress.current.deviceId)) reset()
+      const active = currentAddress.current
+      if (active && removed.has(active.deviceId)) {
+        onRevoked?.(active, source === 'account' ? 'removed' : source)
+        reset()
+      }
+      if (source !== 'account') cache?.revokeDevices(removed)
     },
-    [cache, currentAddress, reset]
+    [cache, currentAddress, onRevoked, reset]
   )
 
-  const discardPreview = useCallback(
-    (address: RuntimeTaskAddress, entry: ConversationSnapshot, cause: unknown) => {
-      if (cause instanceof MobileTransportError) return
-      entry.previewRead = undefined
+  const failRead = useCallback(
+    (address: RuntimeTaskAddress, entry: ConversationSnapshot | undefined, cause: unknown) => {
+      const error = cause instanceof Error ? cause.message : String(cause)
       if (accessDenied(cause)) {
         // Personal desktop consent covers all tasks. Project grants are independent.
         if (!address.projectSession && !address.issueExecution) {
-          revokeDevices(new Set([address.deviceId]))
-          return
+          revokeDevices(new Set([address.deviceId]), address)
+        } else {
+          void entry?.store?.write([])
+          const key = runtimeTaskKey(address)
+          entries.current.delete(key)
+          if (currentAddress.current && runtimeTaskKey(currentAddress.current) === key) {
+            onRevoked?.(currentAddress.current, address)
+            reset()
+          }
         }
-        void entry.store?.write([])
-        const key = runtimeTaskKey(address)
-        entries.current.delete(key)
-        if (currentAddress.current && runtimeTaskKey(currentAddress.current) === key) {
-          reset()
-        }
+        // A cleared page has no valid pagination cursor, even on a latest-page denial.
+        onError(error, address, 'revoked')
         return
       }
+      onError(error, address)
+      if (!entry || cause instanceof MobileTransportError) return
+      entry.previewRead = undefined
       if (!entry.loaded) void entry.store?.write([])
       if (entry.previewOverlay) {
         entry.previewOverlay = undefined
         publish(address, entry)
       }
     },
-    [currentAddress, publish, reset, revokeDevices]
+    [currentAddress, onError, onRevoked, publish, reset, revokeDevices]
   )
 
   const activate = useCallback(
@@ -316,11 +329,10 @@ export function useMobileTranscript(
         entry.hydrationMessages = undefined
         entry.buffered = []
       }
-      if (entry) discardPreview(address, entry, error)
+      failRead(address, entry, error)
       setLoading(false)
-      onError(error instanceof Error ? error.message : String(error), address)
     },
-    [currentAddress, discardPreview, onError]
+    [currentAddress, failRead]
   )
 
   const rename = useCallback((previous: RuntimeTaskAddress, next: RuntimeTaskAddress) => {
@@ -542,8 +554,7 @@ export function useMobileTranscript(
           )
             return null
           if (recovering) entry.recovering = true
-          discardPreview(address, entry, cause)
-          onError(cause instanceof Error ? cause.message : String(cause), address)
+          failRead(address, entry, cause)
           throw cause
         })
         .finally(() => {
@@ -561,7 +572,7 @@ export function useMobileTranscript(
       entry.pending = request
       return request
     },
-    [currentAddress, discardPreview, entryFor, observeRead, onError, cache, publish, reader]
+    [currentAddress, failRead, entryFor, observeRead, cache, publish, reader]
   )
 
   const loadOlder = useCallback(
@@ -606,9 +617,7 @@ export function useMobileTranscript(
         .catch(cause => {
           if (!isCurrentPage()) return
           if (accessDenied(cause)) {
-            discardPreview(address, entry, cause)
-            // The old cursor was invalidated. Use the standard latest-page retry.
-            onError(cause instanceof Error ? cause.message : String(cause), address, 'revoked')
+            failRead(address, entry, cause)
             return
           }
           if (
@@ -628,7 +637,7 @@ export function useMobileTranscript(
       publish(address, entry)
       return entry.older
     },
-    [currentAddress, discardPreview, entryFor, observeRead, onError, publish, reader]
+    [currentAddress, failRead, entryFor, observeRead, onError, publish, reader]
   )
 
   const loadMoreMessagesBefore = useCallback(async () => {
@@ -659,7 +668,7 @@ export function useMobileTranscript(
       }
       disabled.current = new Set(known.filter(id => !accountChanged && !allowed.has(id)))
       inventory.current = allowed
-      revokeDevices(removed, accountChanged)
+      revokeDevices(removed, accountChanged ? 'account' : 'removed')
     },
     [revokeDevices]
   )

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TurnFileChangesSummary } from '../../../packages/chat-core/src/runtime'
 import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
 import { chatReducer } from '@/domain/chatReducer'
+import { mobileSubagentSummary } from '@/domain/mobileSubagents'
 import type { ChatMessage, RuntimeTaskAddress } from '@/types/runtime'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import { FilePreviewProvider } from './files/FilePreviewProvider'
@@ -97,6 +98,17 @@ describe('conversation subagent entry and isolated child view', () => {
       renderer = create(tree())
     })
   }
+  const renderedText = () =>
+    renderer.root.findAllByType('Markdown' as never).map(node => node.props.children)
+  const updateBlock = (blockId: string, updates: Record<string, unknown>) => {
+    currentMessages = chatReducer(currentMessages, {
+      type: 'stream',
+      event: {
+        name: 'response.block.updated',
+        payload: { subtaskId: 'parent-turn', data: { blockId, updates } },
+      },
+    })
+  }
   beforeEach(() => {
     vi.clearAllMocks()
     api.getSubagentTranscript.mockResolvedValue(response)
@@ -186,6 +198,98 @@ describe('conversation subagent entry and isolated child view', () => {
     }
   })
 
+  it.each([
+    [8, 'nested'],
+    [64, 'flat'],
+    [256, 'nested'],
+  ] as const)('updates only the changed child among %i %s blocks', async (count, layout) => {
+    const child = agent('child')
+    const tools = Array.from({ length: count - 2 }, (_, index) => ({
+      id: `tool-${index}`,
+      parentToolUseId: child.id,
+      type: 'tool',
+      toolName: 'bash',
+      status: 'done',
+    }))
+    const reason = { ...child.children[0]!, id: 'reason', type: 'thinking', content: 'Plan' }
+    const children = [...tools, reason, ...child.children]
+    currentMessages =
+      layout === 'nested'
+        ? messages({ ...child, children })
+        : messages({ ...child, children: [] }, ...children)
+    await render()
+    await press('conversation-agents')
+    await press('subagent-open-child')
+    await press('processing-segment-toggle')
+    await press('tool-group-toggle-tool-group-tool-0')
+    const details = find('tool-group-details-tool-group-tool-0')
+    const blocks = () =>
+      (renderer.root.findByType(ProcessingTimeline).props.message as ChatMessage).blocks!
+    const initial = blocks()
+    const source = mobileSubagentSummary(currentMessages).owners.latest('child')!.children!
+    let reads = 0
+    for (const block of [...source, ...initial]) {
+      if (block.type !== 'tool') continue
+      const type = block.type
+      Object.defineProperty(block, 'type', {
+        get() {
+          reads++
+          return type
+        },
+      })
+    }
+    for (const [blockId, content_delta, expected] of [
+      ['text-child', '!', 'Live child output!'],
+      ['reason', 'A', 'PlanA'],
+      ['text-child', '?', 'Live child output!?'],
+      ['reason', 'B', 'PlanAB'],
+    ] as const) {
+      const before = blocks()
+      updateBlock(blockId, { content_delta })
+      await act(() => renderer.update(tree()))
+      expect(renderedText()).toContain(expected)
+      const changed = blocks().filter((item, index) => item !== before[index])
+      expect(changed.map(block => block.id)).toEqual([blockId])
+      expect(reads).toBe(0)
+      expect(find('tool-group-details-tool-group-tool-0') === details).toBe(true)
+    }
+    expect(initial.at(-1)).toMatchObject({ content: 'Live child output' })
+    expect(initial.at(-2)).toMatchObject({ content: 'Plan' })
+    expect(api.getSubagentTranscript).not.toHaveBeenCalled()
+  })
+
+  it('keeps nested previews separate and deduplicates the completed output without history', async () => {
+    address = { ...address!, projectSession: { projectId: 'project', issueId: 'issue' } }
+    const child = agent('child')
+    const nested = agent('nested')
+    currentMessages = messages({
+      ...child,
+      children: [
+        ...child.children,
+        {
+          ...nested,
+          parentToolUseId: child.id,
+          children: [{ ...nested.children[0]!, content: 'Nested' }],
+        },
+      ],
+    })
+    await render()
+    await press('conversation-agents')
+    await press('subagent-open-child')
+    updateBlock('text-nested', { content_delta: ' reply' })
+    await act(() => renderer.update(tree()))
+    expect(find('subagent-open-nested').findByProps({ children: 'Nested reply' })).toBeTruthy()
+    expect(renderedText()).toEqual(['Inspect child', 'Live child output'])
+    await press('subagent-open-nested')
+    expect(renderedText()).toEqual(['Inspect nested', 'Nested reply'])
+    updateBlock('text-nested', { content_delta: '!' })
+    updateBlock('block-nested', { status: 'done', output: 'Nested reply!' })
+    await act(() => renderer.update(tree()))
+    expect(renderedText()).toEqual(['Inspect nested', 'Nested reply!'])
+    expect(renderer.root.findByType(ProcessingTimeline).props.message.status).toBe('completed')
+    expect(api.getSubagentTranscript).not.toHaveBeenCalled()
+  })
+
   it('shows live child output while running and reads canonical history once it completes', async () => {
     const child = agent('child')
     const summary = {
@@ -217,8 +321,6 @@ describe('conversation subagent entry and isolated child view', () => {
         ],
       })
     )
-    const renderedText = () =>
-      renderer.root.findAllByType('Markdown' as never).map(node => node.props.children)
     await render()
     await press('conversation-agents')
     await press('subagent-open-child')
