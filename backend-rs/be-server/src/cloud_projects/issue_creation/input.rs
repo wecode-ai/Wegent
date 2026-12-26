@@ -46,6 +46,10 @@ pub(super) struct Input {
     pub(super) tags: Vec<String>,
     #[serde(skip)]
     pub(super) repeated_feedback_tag: bool,
+    #[serde(skip)]
+    pub(super) feedback_report_id: Option<String>,
+    #[serde(skip)]
+    pub(super) report_only: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]

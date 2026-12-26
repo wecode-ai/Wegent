@@ -14,6 +14,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::super::assignments::ensure_shadow;
 
+#[path = "feedback_submission_tests.rs"]
+mod feedback;
+
 struct Provider {
     base: String,
     calls: Arc<AtomicUsize>,
