@@ -1251,6 +1251,11 @@
       "id": "codeWorkspaceAssistants",
       "module": "chat",
       "text": "想知道这台电脑上有哪些助理可用？在你发起的代码项目对话里问「列出这台设备上的个人助理和启用状态」。"
+    },
+    {
+      "id": "groupProjectsByDevice",
+      "module": "sidebar",
+      "text": "想把不同电脑的项目排在一起？在侧栏「项目空间」旁点「…」，关闭「按设备分组」就能跨设备拖动项目调整顺序。"
     }
   ]
 }

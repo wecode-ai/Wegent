@@ -11,6 +11,13 @@ import {
   schedulePendingRuntimeTaskArchive,
   undoPendingRuntimeTaskArchive,
 } from './pendingRuntimeTaskArchives'
+import { qualifyLocalRuntimeSource } from '@/lib/local-runtime-sidebar-identity'
+import { runtimeProjectToProject } from '@/lib/runtime-project'
+import {
+  getSidebarDeviceIndex,
+  groupSidebarProjects,
+  labelSidebarProjectGroups,
+} from './sidebarProjectGroups'
 import { createRuntimeSidebarProjectStatusSource } from './runtimeSidebarProjectStatus'
 import {
   buildRuntimeSidebarDelegationGroups,
@@ -67,6 +74,70 @@ function makeItem(
   }
   return { workspace, task }
 }
+
+test('partitions saved project order by owner across route, status and discovery changes', () => {
+  const local = makeDevice('local-device')
+  const first = {
+    ...makeDevice('host-a-mobile', 'a'),
+    runtime_instance_id: 'beta',
+    name: 'Studio',
+    socket_device_id: 'relay',
+  }
+  const second = {
+    ...makeDevice('host-b-mobile', 'b'),
+    runtime_instance_id: 'alpha',
+    is_default: true,
+    name: 'Studio',
+  }
+  const projects = ['host-b-mobile', 'relay', 'local-device', 'host-a-mobile'].map(
+    (ownerDeviceId, index) => {
+      const runtimeProjectWork: RuntimeProjectWork = {
+        project: { key: String(index), name: 'Repo', stateDeviceId: 'local', ownerDeviceId },
+        deviceWorkspaces: [makeItem('task', { deviceId: ownerDeviceId }).workspace],
+      }
+      return { project: runtimeProjectToProject(runtimeProjectWork), runtimeProjectWork }
+    }
+  )
+  const devices = [second, local, first]
+  const groups = groupSidebarProjects(projects, getSidebarDeviceIndex(devices))
+  expect(
+    groups.map(group => group.items.map(item => item.runtimeProjectWork?.project.key))
+  ).toEqual([['2'], ['1', '3'], ['0']])
+  const labels = labelSidebarProjectGroups(groups, devices, 'Local', 'Other')
+  expect(labels[1].suffix).not.toBe(labels[2].suffix)
+  const localWork = projects[2].runtimeProjectWork
+  const address = 'z-host'
+  const localWithAddress = {
+    ...projects[2],
+    runtimeProjectWork: {
+      ...localWork,
+      project: qualifyLocalRuntimeSource(
+        { ...localWork.project, ownerDeviceId: address, stateDeviceId: address },
+        { deviceId: address, runtimeInstanceId: 'desktop', provenance: 'local-ipc' }
+      ),
+      deviceWorkspaces: [makeItem('task', { deviceId: address }).workspace],
+    },
+  }
+  for (const snapshot of [[], [second, makeDevice(address)]]) {
+    expect(
+      groupSidebarProjects([projects[0], localWithAddress], getSidebarDeviceIndex(snapshot)).map(
+        group => group.deviceId
+      )
+    ).toEqual([address, 'host-b-mobile'])
+  }
+  const cached = projects.filter(item => item.runtimeProjectWork.project.ownerDeviceId !== 'relay')
+  for (const snapshot of [[], [second], devices]) {
+    expect(
+      groupSidebarProjects(cached, getSidebarDeviceIndex(snapshot)).map(group => group.deviceId)
+    ).toEqual(['local-device', 'host-a-mobile', 'host-b-mobile'])
+  }
+  expect(
+    groupSidebarProjects(
+      [projects[1], projects[2], projects[0], projects[3]],
+      getSidebarDeviceIndex([{ ...first, status: 'offline' }, second, local])
+    )
+  ).toEqual(groups)
+})
 
 describe('buildRuntimeSidebarDelegationGroups', () => {
   test('nests stand_in_task children under visible parents and preserves sibling order', () => {

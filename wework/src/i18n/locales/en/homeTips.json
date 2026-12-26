@@ -1251,6 +1251,11 @@
       "id": "codeWorkspaceAssistants",
       "module": "chat",
       "text": "In a code project chat you started, ask “Which personal assistants are on this device, and which are enabled?”"
+    },
+    {
+      "id": "groupProjectsByDevice",
+      "module": "sidebar",
+      "text": "To arrange projects across devices, open … next to Project spaces in the sidebar and turn off “Group by device”. Then drag projects into place."
     }
   ]
 }

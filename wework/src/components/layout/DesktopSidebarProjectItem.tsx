@@ -35,24 +35,8 @@ import { openLocalWorkspace } from '@/lib/local-terminal'
 import { getRuntimeProjectSidebarStateKey } from '@/lib/runtime-project-state'
 import { cn } from '@/lib/utils'
 
-import type {
-  DeviceInfo,
-  ProjectWithTasks,
-  RuntimeProjectAppearanceRequest,
-  RuntimeProjectAppearance,
-  RuntimeProjectPinRequest,
-  RuntimeProjectReorderRequest,
-  RuntimeProjectTaskReorderRequest,
-  RuntimeProjectWork,
-  RuntimeTaskAddress,
-  RuntimeTaskPinRequest,
-} from '@/types/api'
-
-import type {
-  ArchiveRuntimeConversationsResult,
-  ArchiveRuntimeTaskOptions,
-  ArchiveRuntimeTaskResult,
-} from '@/features/workbench/workbenchContextTypes'
+import type { ProjectWithTasks, RuntimeProjectAppearance, RuntimeProjectWork } from '@/types/api'
+import type { ArchiveRuntimeTaskOptions } from '@/features/workbench/workbenchContextTypes'
 import { getWorkbenchPaneKey } from './workbenchPaneIdentity'
 
 import { SidebarHoverCard } from './SidebarHoverCard'
@@ -97,7 +81,7 @@ import {
   shouldShowProjectDeviceStatus,
 } from './desktopSidebarHelpers'
 import { RuntimeTaskRow } from './DesktopSidebarTaskRow'
-import type { ProjectCreateMenuPosition } from './desktopSidebarTypes'
+import type { DesktopSidebarProps, ProjectCreateMenuPosition } from './desktopSidebarTypes'
 import {
   ArchiveConversationsConfirmDialog,
   LocalHarnessSessionRow,
@@ -124,6 +108,7 @@ export function ProjectItem({
   unreadTaskKeys,
   collapsedReadTaskKeys,
   showDeviceMarker,
+  groupedByDevice,
   sidebarStateDeviceId,
   onStartNewProjectChat,
   onRemoveProject,
@@ -145,48 +130,40 @@ export function ProjectItem({
   onToggleDelegationParent,
   onActivateDelegationParent,
   onActivateDelegationChild,
-}: {
+}: Pick<
+  DesktopSidebarProps,
+  | 'devices'
+  | 'currentRuntimeTask'
+  | 'onStartNewProjectChat'
+  | 'onRemoveProject'
+  | 'onCreatePermanentWorktree'
+  | 'onSetRuntimeProjectPinned'
+  | 'onSetRuntimeProjectAppearance'
+  | 'onReorderRuntimeProjectTasks'
+  | 'onSetRuntimeTaskPinned'
+  | 'onOpenRuntimeTask'
+  | 'onMarkRuntimeTaskRead'
+  | 'onRenameRuntimeTask'
+  | 'onArchiveRuntimeTask'
+  | 'onArchiveProjectConversations'
+  | 'onOpenLocalHarnessSession'
+  | 'onCloseLocalHarnessSession'
+> & {
   nowMs?: number
   project: ProjectWithTasks
   expanded: boolean
   localHarnessSessions: LocalHarnessWorkbenchSession[]
   activeLocalHarnessSessionId: string | null
   onToggleProject: (projectId: number) => void
-  devices: DeviceInfo[]
   runtimeProjectWork?: RuntimeProjectWork
   runtimeProjectStatus: RuntimeSidebarProjectStatus
-  currentRuntimeTask?: RuntimeTaskAddress | null
   splitGroupMemberships: Readonly<Record<string, WorkbenchSplitGroupMembership>>
   unreadTaskKeys: ReadonlySet<string>
   collapsedReadTaskKeys: ReadonlySet<string>
   showDeviceMarker: boolean
+  groupedByDevice?: boolean
   sidebarStateDeviceId?: string | null
-  onStartNewProjectChat: (projectId: number) => void
-  onRemoveProject: (projectId: number) => Promise<void>
-  onCreatePermanentWorktree?: (data: {
-    deviceId: string
-    sourcePath: string
-    name: string
-  }) => Promise<void>
-  onReorderRuntimeProjects?: (data: RuntimeProjectReorderRequest) => Promise<void>
-  onSetRuntimeProjectPinned?: (data: RuntimeProjectPinRequest) => Promise<void>
-  onSetRuntimeProjectAppearance?: (data: RuntimeProjectAppearanceRequest) => Promise<void>
-  onReorderRuntimeProjectTasks?: (data: RuntimeProjectTaskReorderRequest) => Promise<void>
-  onSetRuntimeTaskPinned?: (data: RuntimeTaskPinRequest) => Promise<void>
   onRenameProject: (project: ProjectWithTasks, projectWork?: RuntimeProjectWork) => void
-  onOpenRuntimeTask?: (address: RuntimeTaskAddress) => Promise<void> | void
-  onMarkRuntimeTaskRead?: (address: RuntimeTaskAddress) => void
-  onRenameRuntimeTask?: (address: RuntimeTaskAddress, title: string) => Promise<void> | void
-  onArchiveRuntimeTask?: (
-    address: RuntimeTaskAddress,
-    options?: ArchiveRuntimeTaskOptions
-  ) => Promise<ArchiveRuntimeTaskResult | void> | ArchiveRuntimeTaskResult | void
-  onArchiveProjectConversations?: (
-    runtimeProjectKey: string,
-    options?: ArchiveRuntimeTaskOptions
-  ) => Promise<ArchiveRuntimeConversationsResult | void> | ArchiveRuntimeConversationsResult | void
-  onOpenLocalHarnessSession?: (sessionId: string) => void
-  onCloseLocalHarnessSession?: (sessionId: string) => void | Promise<void>
   delegationGroups?: RuntimeSidebarDelegationGroup[]
   expandedDelegationKeys?: ReadonlySet<string>
   onToggleDelegationParent?: (groupKey: string) => void
@@ -535,7 +512,11 @@ export function ProjectItem({
             aria-expanded={expanded}
             className={cn(
               'flex min-w-0 flex-1 items-center gap-2.5 text-left',
-              showProjectDeviceStatus ? 'pr-[132px]' : 'pr-[58px]'
+              showProjectDeviceStatus && !groupedByDevice
+                ? 'pr-[132px]'
+                : showProjectDeviceStatus && projectDeviceState.status !== 'online'
+                  ? 'pr-[96px]'
+                  : 'pr-[58px]'
             )}
           >
             <span
@@ -609,6 +590,7 @@ export function ProjectItem({
           {showProjectDeviceStatus && (
             <ProjectDeviceInlineStatus
               deviceState={projectDeviceState}
+              compact={groupedByDevice}
               workspaceDeviceName={runtimeWorkspaces?.[0]?.deviceName}
               testId={`project-device-status-${project.id}`}
               className="pointer-events-auto absolute right-2 top-1/2 max-w-[124px] -translate-y-1/2 justify-end text-right transition-opacity group-hover/project:opacity-0 group-focus-within/project:opacity-0"

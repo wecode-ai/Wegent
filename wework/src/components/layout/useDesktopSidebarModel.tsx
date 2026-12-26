@@ -186,6 +186,7 @@ export function useDesktopSidebarModel({
     chatsExpanded,
     priorityShowPinned,
     showOfflineDeviceItems,
+    groupProjectsByDevice,
     expandedProjectIds,
   } = useSyncExternalStore(sidebarPreferences.subscribe, sidebarPreferences.getSnapshot)
   const {
@@ -193,6 +194,7 @@ export function useDesktopSidebarModel({
     setChatsExpanded,
     setPriorityShowPinned,
     setShowOfflineDeviceItems,
+    setGroupProjectsByDevice,
     setExpandedProjectIds,
   } = sidebarPreferences
   const [releaseNotesDialogOpen, setReleaseNotesDialogOpen] = useState(false)
@@ -267,6 +269,7 @@ export function useDesktopSidebarModel({
     runtimeWorkByProjectId,
     pinnedProjects,
     regularSortableProjects,
+    projectGroups,
     standaloneLocalHarnessSessions,
     localHarnessSessionsByProjectId,
     chatTaskItems,
@@ -886,12 +889,15 @@ export function useDesktopSidebarModel({
     isArchivingProjectSection,
     setArchiveSectionMode,
     showOfflineDeviceItems,
+    groupProjectsByDevice,
     setShowOfflineDeviceItems,
+    setGroupProjectsByDevice,
     openProjectCreateDialog,
     projectCreateDialogOpen,
 
     showEmptyProjectCreateAction,
     regularSortableProjects,
+    projectGroups,
     displayedChatsExpanded,
     standaloneLocalHarnessSessions,
     chatTaskItemsWithPinState,

@@ -254,6 +254,19 @@ describe('runtime project identity', () => {
     expect(merged.projects[0].deviceWorkspaces[0].workspacePath).toBe('/srv/moved')
   })
 
+  test('keeps saved positions and resolves missing or tied positions across reversed snapshots', () => {
+    const entries = ['z', 'b', 'a', 'y', 'x'].map(key => project(key))
+    entries[0].project.sidebarOrder = 0
+    entries[1].project.sidebarOrder = entries[2].project.sidebarOrder = 1
+    const keys = (items: RuntimeProjectWork[]) =>
+      mergeRuntimeWorkLists(list(...items), list(), context).projects.map(work => work.project.key)
+    const order = keys(entries)
+    expect(order[0]).toBe('z')
+    expect(order.slice(1, 3).sort()).toEqual(['a', 'b'])
+    expect(order.slice(3).sort()).toEqual(['x', 'y'])
+    expect(keys([...entries].reverse())).toEqual(order)
+  })
+
   test('keeps the same project key and path on different executors separate', () => {
     const merged = mergeRuntimeWorkLists(
       list(project()),

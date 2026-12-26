@@ -149,13 +149,8 @@ function mergeRuntimeProjects(
     if (!target) groups.set(key, group)
   }
 
-  return [...groups.values()]
-    .map(group => ({
-      work: mergeProjectGroup(group, devices),
-      index: Math.min(
-        ...(group.references.length ? group.references : group.native).map(entry => entry.index)
-      ),
-    }))
+  return [...groups.entries()]
+    .map(([identity, group]) => ({ identity, work: mergeProjectGroup(group, devices) }))
     .sort((left, right) => {
       const leftOrder = left.work.project.sidebarOrder
       const rightOrder = right.work.project.sidebarOrder
@@ -163,7 +158,9 @@ function mergeRuntimeProjects(
         return leftOrder - rightOrder
       if (leftOrder != null && rightOrder == null) return -1
       if (leftOrder == null && rightOrder != null) return 1
-      return left.index - right.index
+      // Independent catalogs can report the same position or no position at all.
+      // Resolve those ties by identity, never by the order of incoming snapshots.
+      return left.identity < right.identity ? -1 : left.identity > right.identity ? 1 : 0
     })
     .map(entry => entry.work)
 }
