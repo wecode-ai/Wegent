@@ -1931,7 +1931,18 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
     pageUrl?: string | null
     target?: { origin?: string }
   } | null = null
+  const redirectedPage = new FakeWebContents()
   const manager = new EmbeddedBrowserManager(directory, event => {
+    if (event.type === 'open-request' && event.payload.baseLabel === 'pane-alias') {
+      manager.attach('pane-alias:2', redirectedPage as unknown as WebContents)
+      void manager.open({
+        label: 'pane-alias:2',
+        ownerLabel: 'pane-alias',
+        url: 'https://allowed.example.test/start',
+        bounds: { x: 0, y: 0, width: 800, height: 600 },
+      })
+      manager.setActiveTab('pane-alias', 'pane-alias:2')
+    }
     if (
       event.type === 'agent-state' &&
       event.payload.label === 'file-guard' &&
@@ -2032,7 +2043,6 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
     expect(committed).toBe(true)
 
     // 3. Opening an unopened pane whose resolvedLabel differs from label must still enforce post-redirect canReadSite.
-    const redirectedPage = new FakeWebContents()
     redirectedPage.commitUrl('https://allowed.example.test/start')
     redirectedPage.isLoadingMainFrame.mockReturnValue(false)
     redirectedPage.loadURL.mockImplementation(async () => {
@@ -2040,42 +2050,15 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
       redirectedPage.emit('did-navigate', {}, 'https://blocked.example.test/redirected', 200, 'OK')
       redirectedPage.emit('did-finish-load')
     })
-    const openManager = new EmbeddedBrowserManager(directory, event => {
-      if (event.type === 'open-request') {
-        openManager.attach('pane-alias:2', redirectedPage as unknown as WebContents)
-        void openManager.open({
-          label: 'pane-alias:2',
-          ownerLabel: 'pane-alias',
-          url: 'https://allowed.example.test/start',
-          bounds: { x: 0, y: 0, width: 800, height: 600 },
-        })
-        openManager.setActiveTab('pane-alias', 'pane-alias:2')
-      }
+    const redirected = await postBridge({
+      action: 'open',
+      label: 'pane-alias',
+      url: 'https://allowed.example.test/redirect-source',
     })
-    const openBridge = new EmbeddedBrowserBridge(openManager, directory, async () => true)
-    try {
-      await openBridge.start()
-      const openEnv = openBridge.environment()
-      const res = await fetch(openEnv.WEWORK_EMBEDDED_BROWSER_BRIDGE_URL + '/browser', {
-        method: 'POST',
-        headers: {
-          authorization: 'Bearer ' + openEnv.WEWORK_EMBEDDED_BROWSER_BRIDGE_TOKEN,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          action: 'open',
-          label: 'pane-alias',
-          url: 'https://allowed.example.test/redirect-source',
-        }),
-      })
-      expect(await res.json()).toMatchObject({
-        ok: true,
-        data: { ok: false, error: { code: 'site_denied' } },
-      })
-    } finally {
-      await openBridge.stop()
-      await openManager.stop()
-    }
+    expect(redirected).toMatchObject({
+      ok: true,
+      data: { ok: false, error: { code: 'site_denied' } },
+    })
 
     // 4. Async will-download after agent returns idle (and cross-origin redirect chain to blocked origin) must be prevented.
     await manager.setSiteRule({
@@ -2418,6 +2401,10 @@ test('browser_back blocks navigation to a blocked origin before calling goBack a
     ac.abort()
     await expect(aborted).rejects.toThrow(/cancelled/i)
     expect(manager.state('nav-cleanup').url).toBe('https://allowed.example.test/page#step1')
+    // A history read joins the same queue as both tabs' pending visit writes.
+    await expect(
+      manager.searchHistory({ text: entries[0]!.url, endTimeMs: null, offset: 0, maxResults: 1 })
+    ).resolves.toMatchObject([{ url: entries[0]!.url }])
   } finally {
     await bridge.stop()
     await manager.stop()

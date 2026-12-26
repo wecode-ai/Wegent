@@ -7,6 +7,7 @@ import { useState, type HTMLAttributes, type ReactNode } from "react";
 import type { ProjectChatMessage } from "@wegent/chat-core";
 import { formatIssueTimestamp } from "./issueTimestamp";
 import { IssueActivityAvatar, IssueActivityCard } from "./IssueActivityPresentation";
+import { issueActivitySender } from "./activityMessageUtils";
 import { publicExecutionReplyText } from "./activityDisplayBody";
 
 export interface IssueActivityThreadModel<T> {
@@ -268,16 +269,16 @@ export function IssueActivityThread({
               <span className="desktop-issue-reply-avatars" aria-hidden="true">
                 {[
                   ...new Map(
-                    replies.slice(-4).map(({ sender }) => [
-                      sender.type + ":" + sender.id,
-                      sender,
-                    ]),
+                    replies.slice(-4).map((reply) => {
+                      const author = issueActivitySender(reply, "");
+                      return [author.key, { ...author, agent: reply.sender.type === "agent" }] as const;
+                    }),
                   ).values(),
                 ].map((sender) => (
                   <IssueActivityAvatar
-                    key={sender.type + ":" + sender.id}
-                    author={sender.name}
-                    agent={sender.type === "agent"}
+                    key={sender.key}
+                    author={sender.label}
+                    agent={sender.agent}
                   />
                 ))}
               </span>

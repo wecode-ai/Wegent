@@ -232,6 +232,67 @@ test('rejects a side chat before the remote App HTTP transport can discard the s
   expect(fetch).toHaveBeenCalledTimes(2)
 })
 
+test('routes peer App composer catalog and plugin image reads to canonical execution_target_id', async () => {
+  status.mockResolvedValue({ running: true, ready: true, deviceId: 'desktop' })
+  const app = {
+    id: 2,
+    device_id: 'remote',
+    app_device_id: 'remote-alias',
+    device_type: 'app',
+    name: 'Remote',
+    status: 'online',
+    execution_target_id: 'remote-runtime',
+    runtime_features: { remoteTaskAccess: { version: 1, enabled: true } },
+  }
+  const fetch = vi.fn(async (url: string) =>
+    url.includes('/plugins/installed')
+      ? Response.json({ items: [] })
+      : Response.json({ items: [app] })
+  )
+  vi.stubGlobal('fetch', fetch)
+  remoteRequest.mockImplementation(async (method: string) => {
+    if (method === 'runtime.composer.catalog.read') {
+      return {
+        taskId: 'peer-task',
+        workspacePath: '/peer-workspace',
+        projectPluginIds: [],
+        apps: [],
+        skills: [],
+        marketplaces: [],
+        store: { storePath: '/store', plugins: [] },
+      }
+    }
+    if (method === 'runtime.composer.plugin_image.read') {
+      return { mimeType: 'image/png', bytesBase64: 'AA==' }
+    }
+    return {}
+  })
+  const { composerCatalogApi, cloudBackgroundApi } = createServices()
+  await cloudBackgroundApi!.listDevices!()
+
+  await expect(
+    composerCatalogApi!.readCatalog({ deviceId: 'remote-alias', taskId: 'peer-task' }, true)
+  ).resolves.toMatchObject({
+    taskId: 'peer-task',
+    workspacePath: '/peer-workspace',
+    cloudInventoryDeviceId: 'remote-runtime',
+  })
+  expect(remoteRequest).toHaveBeenCalledWith(
+    'runtime.composer.catalog.read',
+    { taskId: 'peer-task', forceRefresh: true },
+    'remote-runtime'
+  )
+
+  await expect(
+    composerCatalogApi!.readPluginImage!('remote-alias', '/plugins/pdf/icon.png')
+  ).resolves.toEqual({ mimeType: 'image/png', bytesBase64: 'AA==' })
+  expect(remoteRequest).toHaveBeenCalledWith(
+    'runtime.composer.plugin_image.read',
+    { path: '/plugins/pdf/icon.png' },
+    'remote-runtime'
+  )
+})
+
 test('refreshes an offline relay on demand and reuses the recovered route', async () => {
   status.mockResolvedValue({ running: false, deviceId: 'desktop' })
   const remote = { id: 2, device_id: 'remote', device_type: 'remote', name: 'Remote' }

@@ -30,14 +30,7 @@ fn owner_conversation(
 #[tokio::test]
 async fn remote_role_followup_recovers_only_after_the_parent_accepts_the_result() {
     let root = tempfile::tempdir().unwrap();
-    let handler = {
-        let _guard = crate::test_env::lock();
-        let _home = super::super::tests::ScalarEnv::set(
-            "WEGENT_EXECUTOR_HOME",
-            root.path().to_str().unwrap(),
-        );
-        RuntimeWorkRpcHandler::new("mac", "unused")
-    };
+    let handler = super::super::tests::isolated_runtime_work_handler_for_device(root.path(), "mac");
     let connection = ConnectionConfig {
         backend_url: "http://192.0.2.1".into(),
         auth_token: "fixture".into(),

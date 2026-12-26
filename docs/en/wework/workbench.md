@@ -217,6 +217,8 @@ Once a question's answer is accepted or the question is cancelled, both the ques
 
 For one project, open **Collaboration → select project → board**, then select the toolbar's **Needs my action** button and count; select it again to clear. This temporary filter resets when switching projects and does not change saved views. Use **Only issues needing my input** in board view settings for a persistent view; it evaluates the current viewer. Local discovery includes native ownership and explicit assignments to the current verified sign-in identity, without globally merging matching names or IDs. Answers use the session's actual author. If a question still targets another identity, explicitly transfer it to the current name before answering; old recipients and historical authors are never silently rewritten. Cloud authorization always uses the server's current account.
 
+**Needs my action** counts child issues too. When the filter hides a parent, its matching children appear at the top level of the board. After clearing the filter, select the child progress indicator on the parent card to see them again. Filtering preserves the original hierarchy.
+
 **With you for** measures elapsed calendar time since this handoff, not the record date or working time. Older work without reliable evidence shows **Handoff time not recorded**; an update timestamp never invents a wait. See [Issue human handoffs](./personal-stand-in.md#issue-human-handoffs) and [Waiting time and workflow analysis](./personal-stand-in.md#waiting-time-and-workflow-analysis) for transfer, acceptance, offline recovery and analysis limits. Ordinary work currently covers native projects; external-provider projects are not guaranteed to enumerate every Issue. Failed reads retain the last same-scope results and show a retry error, rather than reporting no pending work.
 
 ## Use IM notifications
@@ -293,6 +295,8 @@ Click a file in the **Files** sidebar to open it in the current preview. To open
 2. Select a file and right-click its path/path-toolbar region for supported actions.
 
 After an assistant or another app changes a file, click **Refresh preview** in the toolbar above the preview to reread the current file while keeping its source or preview mode.
+
+On desktop, use **Previous**, **Next** and **Last** below large text or source files to read the entire file. Large files are read-only. Markdown renders one page at a time. HTML loads in a sandbox and supports paging in source mode. Drag the playback position to seek in media supported by Chromium and the operating system.
 
 Excel workbooks (`.xlsx`, `.xlsm`) store the last calculated result of each formula and chart. When a script changes input cells without recalculating, those saved results are out of date. The preview recalculates common formulas (arithmetic, comparisons, cell and cross-sheet references, `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `ABS`, `ROUND` and `IF`) and the chart series that use them, and says so above the sheet. Formulas it cannot recalculate keep the saved result, and the preview shows how many may be out of date. The preview never changes the file; to update the file itself, open it in Excel or WPS, press Ctrl+Alt+Shift+F9 and save.
 

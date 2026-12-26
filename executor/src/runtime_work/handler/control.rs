@@ -380,7 +380,7 @@ impl RuntimeWorkRpcHandler {
         // cloud-context before reading locally. A transcript RPC to this device
         // would incorrectly require enabling remote control for local data.
         match self
-            .cloud_task_access(context, &self.device_id, &link.local_task_id)
+            .cloud_task_access(context, &self.cloud_device_id()?, &link.local_task_id)
             .await
         {
             Ok(()) => Ok(()),
@@ -469,7 +469,7 @@ impl RuntimeWorkRpcHandler {
             let context = Self::runtime_http_on(
                 &connection,
                 reqwest::Method::GET,
-                &cloud_task_context_path(&self.device_id, &task_id),
+                &cloud_task_context_path(&self.cloud_device_id()?, &task_id),
                 None,
             )
             .await?;
@@ -498,7 +498,7 @@ impl RuntimeWorkRpcHandler {
         link: &RuntimeTaskLink,
     ) -> Result<(), AppIpcError> {
         if cloud_bound(link) {
-            self.authorize_cloud_read(context, &self.device_id, &link.local_task_id)
+            self.authorize_cloud_read(context, &self.cloud_device_id()?, &link.local_task_id)
                 .await?;
         }
         Ok(())

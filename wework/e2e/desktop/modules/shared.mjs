@@ -1668,7 +1668,8 @@ async function createSingleRootLocalProject(
   const startedAt = Date.now()
   while (Date.now() - startedAt < timeoutMs) {
     const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot'))
-    if (snapshot.workbench?.currentProject?.name === name) return
+    if (snapshot.workbench?.currentProject?.name === name)
+      return snapshot.workbench.currentProject.id
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   throw new Error(`The created local project did not become the active composer project: ${name}`)

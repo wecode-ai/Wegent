@@ -8,6 +8,10 @@ use serde_json::{json, Value};
 
 use super::personal_stand_in::{matches_delegation_account, source_work_title};
 
+/// Caller-supplied identity fields can constrain a live connection, never select a new one.
+pub(crate) const SOURCE_IDENTITY_FIELDS: [&str; 5] =
+    ["providerId", "profile", "kind", "id", "transport"];
+
 /// A work and its messages after removing records owned by another DingTalk account.
 pub(crate) struct VisibleWork {
     pub work: Value,

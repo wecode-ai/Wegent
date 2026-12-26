@@ -4,18 +4,24 @@
 //! Write the Issue assignment event, current assignee and durable notification
 //! in the transaction that owns the Issue.
 
+mod approval;
 mod archive;
 mod cleanup;
+mod comments;
 mod completion;
+mod events;
 pub(crate) use completion::board;
 mod content;
 mod external;
+pub(crate) mod hierarchy;
 pub(crate) mod inbox;
 mod initial;
 mod journal;
 pub(crate) use journal::record_round_owner;
 mod manager;
-pub(crate) use manager::Manager;
+pub(crate) use manager::{
+    Manager, complete_manager_dispatch, require_dispatch_devices, require_review_followup,
+};
 pub(crate) mod notification;
 mod patch;
 mod position;
@@ -27,6 +33,7 @@ pub(crate) use repository::{active_assignee, refresh_on};
 mod request;
 mod runner;
 pub(crate) use initial::{InitialAssignment, InitialEffects, initial_assignment};
+pub(crate) use runner::routing_error;
 
 use std::sync::Arc;
 
@@ -154,7 +161,7 @@ pub(crate) async fn write_board_item(
             http,
             item_id,
             wegent_identity::flexible_auth::FlexibleUser(user),
-            false,
+            patch::Caller::Board,
             body,
         )
         .await
@@ -238,6 +245,15 @@ async fn assign(
         tracing::warn!(%error,"Manager handoff publication failed after commit");
     }
 
+    respond(state, item_id, saved, expected_project.is_none()).await
+}
+
+async fn respond(
+    state: &Arc<AppState>,
+    item_id: &str,
+    saved: Outcome,
+    refresh: bool,
+) -> Result<LoopItemResponse, FastApiError> {
     let saved = match saved {
         Outcome::Native(saved) => *saved,
         Outcome::External(saved) => {
@@ -255,7 +271,7 @@ async fn assign(
             return Ok(response);
         }
     };
-    finish_assignment(state, item_id, saved, expected_project.is_none()).await
+    finish_assignment(state, item_id, saved, refresh).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -701,6 +717,48 @@ mod tests {
         assert_eq!(
             error.body_json(),
             serde_json::json!({"detail":"Issue recipient must be an active user"})
+        );
+    }
+}
+
+#[test]
+fn collaboration_write_routes_registered() {
+    let routes =
+        brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>()
+            .flat_map(|entry| (entry.0.routes)())
+            .collect::<Vec<_>>();
+    for (method, path) in [
+        (32, "/api/v1/loop-items/:item_id/restore"),
+        (32, "/api/v1/loop-items/:item_id/comments"),
+        (32, "/api/v1/loop-items/:item_id/assignments"),
+        (1, "/api/v1/loop-items/:item_id/assignments/:assignment_id"),
+        (
+            32,
+            "/api/v1/loop-items/:item_id/tasks/:binding_id/change-requests",
+        ),
+        (32, "/api/v1/loop-items/:item_id/collaborators"),
+        (32, "/api/v1/cloud-projects/:project_id/loop-items/reorder"),
+        (32, "/api/v1/cloud-projects/:project_id/message-imports"),
+        (32, "/api/v1/projects/:project_id/message-imports"),
+        (32, "/api/v1/cloud-projects/:project_id/executions/batch"),
+        (
+            32,
+            "/api/v1/cloud-projects/:project_id/executions/assignment-status",
+        ),
+        (
+            32,
+            "/api/v1/cloud-projects/:project_id/executions/manager-decision",
+        ),
+        (
+            64,
+            "/api/v1/cloud-projects/:project_id/executions/:execution_id/runtime",
+        ),
+    ] {
+        assert!(
+            routes
+                .iter()
+                .any(|r| r.path == path && r.methods & method != 0),
+            "{path}"
         );
     }
 }

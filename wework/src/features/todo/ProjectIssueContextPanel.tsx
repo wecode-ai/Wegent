@@ -1,3 +1,4 @@
+import type { CloudLoopItem } from '@/api/deliveries'
 import { formatOperationError } from '@/lib/operation-error'
 import { WorkItemContextPanel } from '@/features/todo/WorkItemContextPanel'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
@@ -49,9 +50,10 @@ export function ProjectIssueContextPanel({
   const api = services.projectSpaceApis?.[store === 'local' ? 'local' : 'cloud']
   const userId = state.user?.id
   const deviceNamesById = useMemo(() => getWorkbenchDeviceNamesById(state.devices), [state.devices])
-  const openChildTask = useCallback(
-    (item: { id: string }) => openWeworkScheme(weworkIssueScheme(projectId, item.id, store)),
-    [projectId, store]
+  const openRelatedIssue = useCallback(
+    (item: CloudLoopItem) =>
+      openWeworkScheme(weworkIssueScheme(item.cloud_project_id, item.id, store)),
+    [store]
   )
   // Revalidate access before mounting any project-wide reads on tab reactivation.
   const resource = useMemo(
@@ -144,7 +146,7 @@ export function ProjectIssueContextPanel({
             }
           : undefined
       }
-      onOpenChildTask={openChildTask}
+      onOpenChildTask={openRelatedIssue}
       onOpenRuntimeTask={openRuntimeTask}
       onOpenTask={openRuntimeTask}
     />

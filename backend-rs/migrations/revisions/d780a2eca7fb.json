@@ -1,0 +1,23 @@
+{
+  "revision": "d780a2eca7fb",
+  "parents": [
+    "c6286d1c45ab"
+  ],
+  "source": "20261225_d780a2eca7fb_oauth_model_usage",
+  "upgrade": [
+    {
+      "sql": [
+        "CREATE INDEX ix_kinds_owner_page ON kinds (user_id, kind, namespace, id)",
+        "CREATE TABLE oauth_model_usage (\n  id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,\n  client_kind_id INT NOT NULL,\n  grant_id BIGINT NOT NULL,\n  tokens BIGINT NULL,\n  completed_at DATETIME NOT NULL,\n  KEY client_page(client_kind_id,id),\n  KEY grant_page(grant_id,id)\n) ENGINE=InnoDB CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "DROP TABLE oauth_model_usage",
+        "DROP INDEX ix_kinds_owner_page ON kinds"
+      ]
+    }
+  ]
+}

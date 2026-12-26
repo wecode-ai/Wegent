@@ -1,3 +1,8 @@
+import {
+  PREVIEW_SCHEME,
+  registerWorkspacePreview,
+  serveWorkspacePreview,
+} from './host/workspace-preview.js'
 import { installDevicePermissions } from './host/browser-device-permissions.js'
 import { ModelConfigurationStore } from './host/model-configuration-store.js'
 import { ModelRuntimeRequest } from './host/model-runtime-request.js'
@@ -71,7 +76,7 @@ import { existsSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { release } from 'node:os'
+import { homedir, release } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import {
@@ -150,6 +155,7 @@ import { DesktopRuntime } from './runtime/desktop-runtime.js'
 import { detectCoreDshStartupPluginFailure } from './host/core-dsh-startup-failure.js'
 import { startStartupMaintenance } from './host/startup-tasks.js'
 import { prepareDevelopmentHistory } from './runtime/development-history-migration.js'
+import { confirmFeedback } from './host/feedback-confirmation.js'
 import { captureFeedbackScreenshot } from './host/feedback-screenshot.js'
 import { acceptsBundle, FeedbackChannel } from './host/feedback-channel.js'
 import { FeedbackBundleManager } from './host/feedback-bundle-manager.js'
@@ -274,6 +280,16 @@ import { createPortableHistoryReader } from './host/portable-history.js'
 import { fixedWorkspaceWindowDescriptors } from './host/fixed-workspace-window-restore.js'
 
 protocol.registerSchemesAsPrivileged([
+  {
+    scheme: PREVIEW_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
   {
     scheme: MCP_APP_SCHEME,
     privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
@@ -2469,6 +2485,19 @@ function installIpc(): void {
     }
     return portableHistory
   }
+  protocol.handle(PREVIEW_SCHEME, serveWorkspacePreview)
+  ipcMain.on('workspace:preview', (event, input) => {
+    const [port] = event.ports
+    if (!port) return
+    if (
+      !desktopRuntime ||
+      !dshWindowLabels.has(event.sender.id) ||
+      event.senderFrame !== event.sender.mainFrame ||
+      new URL(event.senderFrame.url).origin !== new URL(desktopRuntime.coreDshUrl()).origin
+    )
+      return port.close()
+    void registerWorkspacePreview(port, new URL(event.senderFrame.url).origin, input)
+  })
   ipcMain.handle('portable-history:list', (event, input: unknown) =>
     requirePortableHistory(event).list(input)
   )
@@ -2919,6 +2948,23 @@ async function configureDesktopRuntime(): Promise<void> {
     logDirectories: runtimeLogDirectories,
     captureScreenshot: () => captureFeedbackScreenshot(mainWindow),
     channel: new FeedbackChannel(environment.VITE_WEWORK_FEEDBACK_URL),
+    diagnosticsDirectories: [join(app.getPath('userData'), 'diagnostics')],
+    childLogDirectories: [
+      {
+        prefix: 'codex',
+        directory: join(
+          environment.WEGENT_CODEX_HOME?.trim() || join(executorHome, 'codex'),
+          'log'
+        ),
+      },
+      {
+        prefix: 'claude',
+        directory: join(
+          environment.WEGENT_CLAUDE_HOME?.trim() || join(homedir(), '.claude'),
+          'logs'
+        ),
+      },
+    ],
   })
   const secureStorage = new SecureValueStore(app.getPath('userData'))
   const modelDataDirectory = realModelProfile || app.getPath('userData')
@@ -3043,6 +3089,7 @@ async function configureDesktopRuntime(): Promise<void> {
   )
   desktopControlBridge = new WeworkDesktopControlBridge({
     instanceId,
+    feedback: feedback.channel,
     diagnostics: async input => {
       if (input.action === 'feedback-destination') return feedback.channel.destination()
       if (input.action === 'feedback-receipt') {
@@ -3058,16 +3105,12 @@ async function configureDesktopRuntime(): Promise<void> {
         >
         const target = { projectId, destinationId }
         const host = feedback.channel.confirmationHost(target)
-        const copy = await readNativeDialogCopy(nativeDialogLanguage)
-        const { response } = await dialog.showMessageBox(window, {
-          type: 'question',
-          message: copy.feedback_submit_native_confirmation,
-          detail: `${host} · ${projectId}\n\n${acceptsBundle(target) ? copy.feedback_submit_native_bundle_notice : copy.feedback_submit_native_text_notice}\n\n${title}\n\n${description}`,
-          buttons: [copy.cancel, copy.feedback_submit],
-          defaultId: 0,
-          cancelId: 0,
-        })
-        if (response !== 1) return { state: 'cancelled' }
+        const confirmed = await confirmFeedback(
+          window,
+          { host, projectId, title, description, bundle: acceptsBundle(target) },
+          nativeDialogLanguage
+        )
+        if (!confirmed) return { state: 'cancelled' }
         return feedback.submitReport(target, reportId, title, description)
       }
       if (input.action === 'inspect-conversation') {

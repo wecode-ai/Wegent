@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { projectDirectory } from '../projectDirectory'
 import type { ResourceScope } from './resourceCatalogModel'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type {
@@ -112,15 +113,23 @@ export interface NavigationCollections {
   complete: boolean
   successfulLoads: number
 }
-export function mergeByKey<T>(collections: T[][], keyFor: (item: T) => string): T[] {
+function collectByKey<T>(
+  collections: T[][],
+  keyFor: (item: T) => string,
+  resolve?: (item: T) => T
+) {
   const merged = new Map<string, T>()
   for (const collection of collections) {
     for (const item of collection) {
       const key = keyFor(item)
-      if (!merged.has(key)) merged.set(key, item)
+      if (!merged.has(key)) merged.set(key, resolve ? resolve(item) : item)
     }
   }
-  return [...merged.values()]
+  return merged
+}
+
+export function mergeByKey<T>(collections: T[][], keyFor: (item: T) => string): T[] {
+  return [...collectByKey(collections, keyFor).values()]
 }
 function sameViewerAccess(cached: CollaborationProject, next: CollaborationProject) {
   const workspace = next.workspace_context
@@ -171,8 +180,8 @@ export function createNavigationProjectIndex() {
   }
   function replaceCloud(current: CollaborationProject[], incoming: CollaborationProject[]) {
     observe(current)
-    const nextCloud = reconcileNavigationProjects(
-      mergeByKey([incoming], project => project.id).filter(project => !local.has(project.id)),
+    const nextCloud = mergeNavigationProjects(
+      [incoming.filter(project => !local.has(project.id))],
       cloud
     )
     if (
@@ -182,55 +191,57 @@ export function createNavigationProjectIndex() {
       return current
     }
     cloud = nextCloud
-    indexed = [...local.values(), ...cloud]
+    indexed = projectDirectory.withPrefix(local, cloud)
     return indexed
   }
   return { observe, replaceCloud }
 }
 
-export function reconcileNavigationProjects(
-  incoming: CollaborationProject[],
-  cached: CollaborationProject[]
-): CollaborationProject[] {
-  const cachedById = new Map(cached.map(project => [project.id, project]))
-  return incoming.map(project => {
-    const cachedProject = cachedById.get(project.id)
-    if (
-      !cachedProject ||
-      cachedProject.project_store !== project.project_store ||
-      (cachedProject.current_user_id !== undefined &&
-        project.current_user_id !== undefined &&
-        cachedProject.current_user_id !== project.current_user_id) ||
-      !(cachedProject.version >= project.version)
-    )
-      return project
-    // Viewer authorization is not versioned with the project resource.
-    if (sameViewerAccess(cachedProject, project)) return cachedProject
-    return {
-      ...cachedProject,
-      ...('current_user_id' in project ? { current_user_id: project.current_user_id } : {}),
-      ...('current_user_name' in project ? { current_user_name: project.current_user_name } : {}),
-      ...('access_role' in project ? { access_role: project.access_role } : {}),
-      ...('workspace_access_role' in project
-        ? { workspace_access_role: project.workspace_access_role }
-        : {}),
-      ...('permission_sources' in project
-        ? { permission_sources: project.permission_sources }
-        : {}),
-      ...('workspace_context' in project ? { workspace_context: project.workspace_context } : {}),
-    }
-  })
+function reconcileProject(project: CollaborationProject, cachedProject?: CollaborationProject) {
+  if (
+    !cachedProject ||
+    cachedProject.project_store !== project.project_store ||
+    (cachedProject.current_user_id !== undefined &&
+      project.current_user_id !== undefined &&
+      cachedProject.current_user_id !== project.current_user_id) ||
+    !(cachedProject.version >= project.version)
+  )
+    return project
+  // Viewer authorization is not versioned with the project resource.
+  if (sameViewerAccess(cachedProject, project)) return cachedProject
+  return {
+    ...cachedProject,
+    ...('current_user_id' in project ? { current_user_id: project.current_user_id } : {}),
+    ...('current_user_name' in project ? { current_user_name: project.current_user_name } : {}),
+    ...('access_role' in project ? { access_role: project.access_role } : {}),
+    ...('workspace_access_role' in project
+      ? { workspace_access_role: project.workspace_access_role }
+      : {}),
+    ...('permission_sources' in project ? { permission_sources: project.permission_sources } : {}),
+    ...('workspace_context' in project ? { workspace_context: project.workspace_context } : {}),
+  }
 }
+
+export function mergeNavigationProjects(
+  collections: CollaborationProject[][],
+  cached?: CollaborationProject[]
+): CollaborationProject[] {
+  const previous = cached && projectDirectory.byId(cached)
+  const merged = collectByKey(
+    collections,
+    project => project.id,
+    previous && (project => reconcileProject(project, previous.get(project.id)))
+  )
+  return projectDirectory.snapshot(merged)
+}
+
 export function mergeRootNavigationSnapshots(
   snapshots: RootNavigationSnapshot[],
   workspaces: CollaborationWorkspace[]
 ): RootNavigationSnapshot {
   return {
     workspaces,
-    projects: mergeByKey(
-      snapshots.map(snapshot => snapshot.projects),
-      project => project.id
-    ),
+    projects: mergeNavigationProjects(snapshots.map(snapshot => snapshot.projects)),
     myWork: mergeByKey(
       snapshots.map(snapshot => snapshot.myWork),
       item => item.id
@@ -250,7 +261,7 @@ export async function loadNavigationCollections(
   let successfulLoads = 0
   const snapshot = (complete = false): NavigationCollections => ({
     workspaces: mergeByKey(workspaceCollections, workspace => workspace.id),
-    projects: mergeByKey(projectCollections, project => project.id),
+    projects: mergeNavigationProjects(projectCollections),
     complete,
     successfulLoads,
   })

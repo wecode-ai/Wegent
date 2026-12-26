@@ -4,6 +4,13 @@ import { createWorkbenchOwnerObservations } from './workbenchOwnerObservations'
 import { createWorkbenchRouteNavigation } from './workbenchRouteNavigation'
 import { createHarnessAppLaunchActor } from '@/features/harness-apps/harnessAppLaunchActor'
 import {
+  registerFeedbackRemoteRuntimeProvider,
+  unregisterFeedbackRemoteRuntimeProvider,
+  type FeedbackRemoteRuntimeProvider,
+} from '@/components/layout/activePaneDiagnostics'
+import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
+import { getWorkbenchDeviceIds } from '@/lib/workbench-device'
+import {
   createWorkbenchDebugPublisher,
   type WorkbenchDiagnosticInput,
 } from './workbenchDebugPublisher'
@@ -158,6 +165,43 @@ export function createWorkbenchSession(
   const routeNavigation = createWorkbenchRouteNavigation(state, operations.stableOpenRuntimeTask)
   const harnessLauncher = createHarnessAppLaunchActor()
   const diagnostics = createWorkbenchDebugPublisher()
+  const feedbackRemoteRuntime: FeedbackRemoteRuntimeProvider = {
+    isActive: () => observers > 0 && isHeld() && canNavigate(),
+    getDevices: () => {
+      const devices = state.getSnapshot().state.devices
+      const knownLocalId = getKnownLocalExecutorDeviceId()
+      const localAliases = new Set<string>(knownLocalId ? [knownLocalId] : [])
+      for (const device of devices) {
+        if (device.device_type === 'local') {
+          for (const alias of getWorkbenchDeviceIds(device)) localAliases.add(alias)
+        }
+      }
+      return devices.map(device => {
+        const aliases = getWorkbenchDeviceIds(device)
+        const isLocal =
+          device.device_type === 'local' || aliases.some(alias => localAliases.has(alias))
+        return {
+          deviceId: device.device_id,
+          aliases,
+          isLocal,
+          name: device.name || device.device_id,
+          deviceType:
+            device.device_type === 'cloud' ||
+            device.device_type === 'remote' ||
+            device.device_type === 'app'
+              ? device.device_type
+              : 'local',
+          status: device.status,
+          executorVersion: device.executor_version ?? null,
+        }
+      })
+    },
+    tailDeviceLogs: (deviceId, options) => {
+      const tail = input?.services.tailRemoteDeviceLogs
+      if (!tail) return Promise.reject(new Error('Remote device diagnostics are unavailable'))
+      return tail(deviceId, options)
+    },
+  }
   const coreDshModels = createCoreDshModelPublisher()
   const workbenchTelemetry = createWorkbenchTelemetry(state)
   const ownerObservations = createWorkbenchOwnerObservations(state, tabId)
@@ -174,6 +218,7 @@ export function createWorkbenchSession(
     routeNavigation.stop()
     harnessLauncher.dispose()
     diagnostics.suspend()
+    unregisterFeedbackRemoteRuntimeProvider(feedbackRemoteRuntime)
     notifications.release()
     suspendAppshots()
     if (!running) return
@@ -299,6 +344,8 @@ export function createWorkbenchSession(
       input.onStartupReadyChange?.(ready)
     }
     routeNavigation.update(observers > 0 && active && input.taskRouteActive === true, taskReminders)
+    if (observers > 0 && active) registerFeedbackRemoteRuntimeProvider(feedbackRemoteRuntime)
+    else unregisterFeedbackRemoteRuntimeProvider(feedbackRemoteRuntime)
     if (observers && active && input.appshotReceiver) {
       releaseAppshots ??= retainAppshotReceiver(
         () => {
@@ -356,6 +403,7 @@ export function createWorkbenchSession(
           if (observerVersion !== version || observers) return
           routeNavigation.stop()
           diagnostics.suspend()
+          unregisterFeedbackRemoteRuntimeProvider(feedbackRemoteRuntime)
           notifications.release()
           suspendAppshots()
           ownerObservations.suspend()

@@ -39,6 +39,15 @@ export function createWeworkDesktopService(client) {
       show: options => invoke('notification.show', options),
     }),
     browser: Object.freeze({
+      async projectPost(request, signal) {
+        // Navigation may outlive cancellation. The one-shot ticket stays on the private host pipe.
+        const prepared = await invoke('browser.projectPost', { phase: 'prepare', request })
+        if (!prepared?.ticket) return prepared
+        return invoke('browser.projectPost', {
+          phase: signal?.aborted ? 'cancel' : 'send',
+          ticket: prepared.ticket,
+        })
+      },
       setRequestHeaderRule: rule => invoke('browser.setRequestHeaderRule', rule),
       removeRequestHeaderRule: id => invoke('browser.removeRequestHeaderRule', { id }),
       createBackgroundPage: id => invoke('browser.createBackgroundPage', { id }),

@@ -268,9 +268,13 @@ fn bind_interactive_tools(request: &ExecutionRequest, launch: &mut Launch) {
             headers,
         );
     }
-    if let Some((address, token)) = codex::mcp_config::diagnostics_mcp_endpoint() {
+    if let Some(endpoint) = codex::mcp_config::diagnostics_mcp_endpoint() {
         if workbench_control::ControlContext::authorized_address(request).is_some() {
-            launch.add_http_mcp_server("wework_diagnostics", address, authorization(token));
+            launch.add_http_mcp_server(
+                "wework_diagnostics",
+                endpoint.address,
+                authorization(endpoint.token),
+            );
         }
     }
 }

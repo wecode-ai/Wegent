@@ -157,7 +157,6 @@ impl Board<'_> {
             .await
             .map_err(assignment_write_error)?
             .ok_or_else(HttpError::todo_not_found)?;
-        self.access(tx, &item).await?;
         let access = self.access(tx, &item).await?;
         project_response_on(
             self.state,
@@ -198,7 +197,7 @@ impl Board<'_> {
         let Some(schema) = schema else {
             return Ok(current);
         };
-        let item = repository::item_on(&mut &mut *tx, id, true)
+        let mut item = repository::item_on(&mut &mut *tx, id, true)
             .await
             .map_err(assignment_write_error)?
             .ok_or_else(HttpError::todo_not_found)?;
@@ -223,40 +222,13 @@ impl Board<'_> {
             return self.read(tx, id).await;
         }
         let request = transition_request.ok_or_else(FastApiError::internal)?;
-        let previous = item.entity.status.as_deref().unwrap_or_default();
-        if let Some((schema, pending)) =
-            transition(tx, &item, self.actor, &access, &request).await?
-        {
-            let updated = repository::refresh_on(&mut &mut *tx, id)
-                .await
-                .map_err(assignment_write_error)?;
-            let history = updated
-                .metadata()
-                .and_then(|m| m.status_history.as_ref())
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            let payload = json!({"id":id,"title":updated.title,"version":updated.version,"status":updated.status,"previous_status":previous,"priority":updated.priority,"tags":current.tags,"status_history_length":history});
-            enqueue(
-                tx,
-                &schema,
-                EditEvent {
-                    project: &updated.cloud_project_id,
-                    item: id,
-                    version: updated.version,
-                    previous_status: Some(previous),
-                    actor: self.actor.id,
-                    rule: None,
-                    payload,
-                },
-                pending,
-            )
-            .await
-            .map_err(assignment_write_error)?;
-        }
-        repository::refresh_on(&mut &mut *tx, id)
-            .await
-            .map_err(assignment_write_error)?;
-        self.read(tx, id).await
+        let (fields, changed) =
+            apply_transition_fields(tx, &mut item, self.actor, &access, &request, Some(schema))
+                .await?;
+        let staged =
+            transition_with_fields(tx, &item, self.actor, &access, &request, fields, changed)
+                .await?;
+        self.finish_transition(tx, &item, staged).await
     }
 
     /// Manager status transition: Developer admission without the batch
@@ -290,25 +262,37 @@ impl Board<'_> {
         }
         let body = json!({"version": version, "status": target});
         let request = Request::parse_patch(&body)?.ok_or_else(FastApiError::internal)?;
-        let previous = item.entity.status.as_deref().unwrap_or_default();
-        if let Some((schema, pending)) =
-            transition(tx, &item, self.actor, &access, &request).await?
-        {
-            let updated = repository::refresh_on(&mut &mut *tx, id)
-                .await
-                .map_err(assignment_write_error)?;
-            let history = updated
-                .metadata()
-                .and_then(|m| m.status_history.as_ref())
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            let payload = json!({"id":id,"title":updated.title,"version":updated.version,"status":updated.status,"previous_status":previous,"priority":updated.priority,"tags":current.tags,"status_history_length":history});
+        let staged =
+            transition_with_fields(tx, &item, self.actor, &access, &request, vec![], false).await?;
+        self.finish_transition(tx, &item, staged).await
+    }
+
+    async fn finish_transition(
+        &self,
+        tx: &mut Tx,
+        item: &Item,
+        staged: Option<(LoopNodeSchema, cleanup::Pending)>,
+    ) -> Result<LoopItemResponse, FastApiError> {
+        // Use the same post-write snapshot for the receipt and automation filters.
+        let updated = self.read(tx, &item.entity.id).await?;
+        if let Some((schema, pending)) = staged {
+            let previous = item.entity.status.as_deref().unwrap_or_default();
+            let payload = json!({
+                "id": updated.id,
+                "title": updated.title,
+                "version": updated.version,
+                "status": updated.status,
+                "previous_status": previous,
+                "priority": updated.priority,
+                "tags": updated.tags,
+                "status_history_length": updated.status_history.len(),
+            });
             enqueue(
                 tx,
                 &schema,
                 EditEvent {
                     project: &updated.cloud_project_id,
-                    item: id,
+                    item: &updated.id,
                     version: updated.version,
                     previous_status: Some(previous),
                     actor: self.actor.id,
@@ -320,10 +304,7 @@ impl Board<'_> {
             .await
             .map_err(assignment_write_error)?;
         }
-        repository::refresh_on(&mut &mut *tx, id)
-            .await
-            .map_err(assignment_write_error)?;
-        self.read(tx, id).await
+        Ok(updated)
     }
 }
 

@@ -485,7 +485,7 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
               canEditLastUserMessage={canEditLastUserMessage}
               onRequestUserInputSubmit={paneSession.sendRequestUserInputResponse}
               onRequestUserInputIgnore={paneSession.ignoreRequestUserInput}
-              hideRequestUserInputBlocks={Boolean(pendingRequestUserInput)}
+              hideRequestUserInputBlocks
               hiddenRequestUserInputIds={paneSession.answeredRequestUserInputIds}
             />
             {!isCreatingWorktree && (

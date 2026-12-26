@@ -797,7 +797,7 @@ function DesktopWorkbenchConversationSurface({
                   issueExecutionReadOnly ? undefined : paneSession.editLastUserMessage
                 }
                 canEditLastUserMessage={issueExecutionReadOnly ? false : canEditLastUserMessage}
-                hideRequestUserInputBlocks={Boolean(pendingRequestUserInput)}
+                hideRequestUserInputBlocks
                 hiddenRequestUserInputIds={paneSession.answeredRequestUserInputIds}
                 onAddSelectionToConversation={addSelectionToConversation}
                 onAskSelectionInSidebar={askSelectionInSidebar}

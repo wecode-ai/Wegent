@@ -731,6 +731,9 @@ impl RuntimeWorkRpcHandler {
             format!("委派任务「{}」已结束（{}）", child.title, status)
         };
         let manual = source_parent && request["origin"]["manual"] == true;
+        let scoped_confirmation = parent.as_ref().is_some_and(|parent| {
+            super::stand_in_work::custom_codex_connection(&parent.runtime, &request["origin"])
+        });
         let mut payload = stand_in_result_activity(
             source,
             user,
@@ -745,7 +748,11 @@ impl RuntimeWorkRpcHandler {
         }
         payload["roleId"] = json!(recipient_role);
         payload["automaticStandIn"] = json!(source_parent || role_task);
-        payload["manualStandInConfirmation"] = json!(manual);
+        if scoped_confirmation {
+            payload["manualStandInDispatch"] = json!(manual);
+        } else {
+            payload["manualStandInConfirmation"] = json!(manual);
+        }
         Some(payload)
     }
 

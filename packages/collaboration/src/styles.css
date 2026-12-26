@@ -8,6 +8,7 @@
 @import './composer/styles.css';
 @import './conversation/file-change-motion.css';
 @import './conversation/history-progress.css';
+@import './conversation/subagent-activity.css';
 @import './issue-card/activity-shimmer.css';
 @import './markdown/styles.css';
 /*

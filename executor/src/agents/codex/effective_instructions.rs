@@ -18,6 +18,12 @@ pub(super) fn text(request: &ExecutionRequest, launch_config: &CodexLaunchConfig
         &launch_config.user_developer_instructions,
         &request.system_prompt,
     );
+    if let Some(bundle) = launch_config.feedback_includes_diagnostics {
+        instructions.push_str(
+            "\n\nWework defect or missing capability impedes work? Read the conversations skill's references/feedback.md",
+        );
+        instructions.push_str(if bundle { " (ZIP)." } else { " (text)." });
+    }
     if super::native_roles::coordinate_team(request) {
         let roles = request
             .bot
@@ -74,8 +80,9 @@ pub(super) fn text(request: &ExecutionRequest, launch_config: &CodexLaunchConfig
             instructions.push_str(concat!(
                 "\n\nWework collaboration decisions:\n",
                 "When blocked, check existing answers and pending questions first. Identify who has the missing information. An Issue creator may have filed on behalf of another reporter. ",
-                "Ask business questions in the Issue discussion. Use list_board_item_comments to find the Start work comment for your current turn, then use add_board_item_comment with its reply_to_comment_id. ",
+                "Ask business questions in the Issue discussion with add_board_item_comment. ",
                 "Notify the responsible person with mentions containing a user object with type=user, verified numeric id as a string and label. Plain @name does not notify. Use verified Issue participant data or get_assignment_candidates when available. Managers should pass known participant IDs and labels with assignments. Never guess an identity. ",
+                "As an assigned backend collaboration member, set wait_for_reply=true for a blocking question. Omit reply_to_comment_id to start a replyable discussion for this task. Never set wait_for_reply for FYI mentions or as the manager. For other questions use the Start work comment for your current turn as reply_to_comment_id. ",
                 "State the blocker, what is needed and why, and ask the person to use Reply on that question to continue this task. ",
                 "For missing reporter data better obtained privately, use wework_stand_in find_dingtalk_inquiry_targets and ask_dingtalk when authorized and available on this device. Confirm an exact direct contact, use a stable requestId, and request only the minimum redacted information. Never bypass approval or switch accounts. If unavailable or ambiguous, report the blocker in the Issue without exposing private data. ",
                 "Choose one channel per question. Continue independent work, then end the turn while waiting. Do not poll, duplicate the question in the final response, or use request_user_input or request_user_input_async for this collaboration flow. ",

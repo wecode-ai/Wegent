@@ -16,14 +16,14 @@ use wegent_project_coordination::{
     loop_tasks::loop_columns::CLOUD_CONTEXT_COLUMNS,
 };
 
-pub(super) struct Author {
+pub(super) struct Author<'a> {
     pub id: String,
     pub name: String,
     pub activity: Option<Message>,
-    pub has_public_output: bool,
+    pub execution: Option<&'a CommentExecution>,
 }
 
-impl Author {
+impl Author<'_> {
     pub fn member(&self) -> Option<&Message> {
         self.activity.as_ref().filter(|m| {
             m.meta()["dispatch_role"] == "member" || m.meta()["activity_type"] == "member_execution"
@@ -31,7 +31,7 @@ impl Author {
     }
 }
 
-fn next_manager(session: &str, round: &str) -> String {
+pub(crate) fn next_manager(session: &str, round: &str) -> String {
     let next = format!("{session}-manager-after-{round}");
     if next.chars().count() <= 255 {
         return next;
@@ -152,14 +152,14 @@ async fn check_assignment(
     Ok(())
 }
 
-async fn speaker(
+async fn speaker<'a>(
     state: &AppState,
     tx: &mut MysqlTransactionService,
-    runs: &[CommentExecution],
+    runs: &'a [CommentExecution],
     dispatch: &CommentExecution,
     who: &Identity,
     scope: &str,
-) -> Result<(String, Option<Message>, bool), WriteError> {
+) -> Result<(String, Option<Message>, Option<&'a CommentExecution>), WriteError> {
     let row = &dispatch.execution;
     let manager = dispatch.origin()["manager_agent_id"]
         .as_str()
@@ -193,7 +193,7 @@ async fn speaker(
                 None | Some("" | "manager_execution")
             )
         {
-            return Ok((manager.into(), Some(activity), false));
+            return Ok((manager.into(), Some(activity), None));
         }
         if m["dispatch_role"] == "member"
             && m["activity_type"] != "member_execution"
@@ -234,18 +234,14 @@ async fn speaker(
                     FastApiError::forbidden("Member execution authority is revoked").into(),
                 );
             }
-            return Ok((
-                activity.agent.clone(),
-                Some(activity),
-                member.origin()["public_output_execution_id"] == member.execution.id,
-            ));
+            return Ok((activity.agent.clone(), Some(activity), Some(member)));
         }
         if m["dispatch_id"] != who.dispatch_id {
             continue;
         }
         if m["activity_type"] == "member_execution" {
             check_assignment(tx, dispatch, &activity, scope, who).await?;
-            return Ok((activity.agent.clone(), Some(activity), false));
+            return Ok((activity.agent.clone(), Some(activity), None));
         }
         if m["activity_type"] == "manager_execution" && activity.agent == manager {
             let filter = format!(
@@ -260,23 +256,23 @@ async fn speaker(
                 &who.dispatch_id,
                 rounds.iter().map(Message::meta),
             )?;
-            return Ok((activity.agent.clone(), Some(activity), false));
+            return Ok((activity.agent.clone(), Some(activity), None));
         }
     }
     if initial == who.task_id {
-        return Ok((manager.into(), None, false));
+        return Ok((manager.into(), None, None));
     }
     Err(too_early("Collaboration session activity is not recorded").into())
 }
 
-pub(super) async fn resolve(
+pub(super) async fn resolve<'a>(
     state: &AppState,
     tx: &mut MysqlTransactionService,
-    runs: &[CommentExecution],
+    runs: &'a [CommentExecution],
     dispatch: &CommentExecution,
     who: &Identity,
     scope: &str,
-) -> Result<Author, WriteError> {
+) -> Result<Author<'a>, WriteError> {
     #[derive(FromMysqlRow)]
     struct Agent {
         #[mysql(rename = "loop_items_name")]
@@ -288,7 +284,7 @@ pub(super) async fn resolve(
         #[mysql(rename = "loop_items_cloud_project_id")]
         project: String,
     }
-    let (id, activity, has_public_output) = speaker(state, tx, runs, dispatch, who, scope).await?;
+    let (id, activity, execution) = speaker(state, tx, runs, dispatch, who, scope).await?;
     let agent: Option<Agent> = tx
         .fetch_optional(
             format!(
@@ -303,7 +299,7 @@ pub(super) async fn resolve(
         .filter(|a| a.status == "active" && a.project == dispatch.execution.cloud_project_id)
         .ok_or_else(|| conflict("Collaboration Agent is unavailable"))?;
     Ok(Author {
-        has_public_output,
+        execution,
         id,
         name: agent
             .title

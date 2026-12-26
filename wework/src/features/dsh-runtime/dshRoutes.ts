@@ -3,7 +3,7 @@ import type { WorkspaceTabKind } from '@/features/workspace-tabs/workspaceTabs'
 import { getDshSlotEntries, WEWORK_DSH_SLOTS, type WeworkDshSlotEntry } from './dshUiSlots'
 
 export interface WeworkDshRoute extends WeworkDshSlotEntry {
-  preference?: 'collaborationExperienceEnabled' | 'experimentalFeaturesEnabled'
+  preference?: 'experimentalFeaturesEnabled'
   workspaceTabKind?: WorkspaceTabKind
   icon?: string
   module?: string

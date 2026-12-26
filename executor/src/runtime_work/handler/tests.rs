@@ -671,7 +671,7 @@ async fn archive_blocks_already_dequeued_turn_from_launching_even_after_unarchiv
         .expect("unarchive should succeed");
     assert_eq!(unarchived["accepted"], true);
     assert!(handler
-        .prepare_authorized_launch(dequeued, None, None)
+        .prepare_authorized_launch(dequeued, None, None, None)
         .is_none());
     assert!(!handler.is_active_local_task("task-1"));
     let _ = fs::remove_dir_all(root);
@@ -724,7 +724,7 @@ async fn archive_cancellation_clears_worktree_preparation_for_subsequent_archive
         link.running = false;
     });
     assert!(handler
-        .prepare_authorized_launch(dequeued, None, None)
+        .prepare_authorized_launch(dequeued, None, None, None)
         .is_none());
     assert!(
         !handler
@@ -2100,10 +2100,17 @@ pub(super) fn isolated_runtime_work_handler(label: &str) -> (RuntimeWorkRpcHandl
 }
 
 fn isolated_runtime_work_handler_at(root: &Path) -> RuntimeWorkRpcHandler {
+    isolated_runtime_work_handler_for_device(root, "device-1")
+}
+
+pub(super) fn isolated_runtime_work_handler_for_device(
+    root: &Path,
+    device_id: &str,
+) -> RuntimeWorkRpcHandler {
     // Recovery runs during construction. Never load another test's process-wide executor home.
     let runtime_work_dir = root.join("runtime-work");
     let resources = RuntimeWorkResources {
-        device_id: "device-1".to_owned(),
+        device_id: device_id.to_owned(),
         codex_app_server: CodexAppServerClient::isolated_for_test("/bin/false", root.join("codex")),
         runtime_settings: RuntimeSettings::default(),
         store: RuntimeWorkStore::new(runtime_work_dir.join("index.json")),

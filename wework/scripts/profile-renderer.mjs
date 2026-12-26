@@ -59,6 +59,7 @@ import { resolveRendererSingleTaskHotspots } from './renderer-profile-turns.mjs'
 import { measureBoundRefresh, seedIssueHistory } from './profile-renderer-bound-refresh.mjs'
 import {
   concurrentPercent,
+  buildCpuSampler,
   cpuPercent,
   cpuSnapshot,
   peakTenSecondCpuWindow,
@@ -821,6 +822,10 @@ export function readTurnDeliveryTimings(log, updates) {
         startedAt,
         endedAt,
         sliceStartedAt,
+        ...(Number.isFinite(entry.eventsEndedAt) && { eventsEndedAt: entry.eventsEndedAt }),
+        ...(Number.isFinite(entry.diagnosticsEndedAt) && {
+          diagnosticsEndedAt: entry.diagnosticsEndedAt,
+        }),
         sliceEndedAt,
         microtaskAt,
       })
@@ -2467,6 +2472,7 @@ async function main() {
     stdio: 'inherit',
     env: {
       ...process.env,
+      WEWORK_PROFILE_CPU_SAMPLER: await buildCpuSampler(),
       WEWORK_E2E_APP_BIN: app,
       WEWORK_E2E_EXECUTOR_BIN: executor,
       WEWORK_E2E_DESKTOP_SCENARIO_ONLY: 'true',

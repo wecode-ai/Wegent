@@ -68,6 +68,17 @@ pub(super) async fn execute(
         ));
     }
     let project = context.project_id(args["space_id"].as_str().unwrap_or_default())?;
+    if let Some(project) = context.project.as_deref()
+        && matches!(name, "create_board_item" | "update_board_item")
+    {
+        crate::issue_assignment::hierarchy::require_scope(
+            &mut &state.mysql,
+            project,
+            args["item"]["parent_id"].as_str(),
+        )
+        .await
+        .map_err(|_| "Target is unavailable")?;
+    }
     match name {
         "create_board_item" => {
             if !args["item"].is_object() {

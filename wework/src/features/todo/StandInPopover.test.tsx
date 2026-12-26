@@ -1,3 +1,4 @@
+import { captureActivePaneDiagnostics } from '@/components/layout/activePaneDiagnostics'
 import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { type ReactNode, useState } from 'react'
@@ -799,9 +800,11 @@ it('keeps chat mounted and reads earlier runs only for the requested report peri
     </RuntimeTaskLifecycleProvider>
   )
   const chat = await screen.findByTestId('stand-in-conversation')
+  expect(captureActivePaneDiagnostics().deviceId).toBe('device')
   const toggle = await screen.findByTestId('stand-in-report-toggle')
   await user.click(toggle)
   expect(await screen.findByTestId('stand-in-report-row-issue')).toBeInTheDocument()
+  expect(captureActivePaneDiagnostics().deviceId).toBeNull()
   expect(screen.getByTestId('stand-in-report-carry')).toHaveTextContent('等待 sifang 回复')
   expect(screen.getByTestId('stand-in-report-filter-all')).toHaveTextContent('2')
   expect(reportRuns).not.toHaveBeenCalled()
@@ -1071,6 +1074,8 @@ describe('StandInOverviewPage create entry onboarding bypass', () => {
     const initialConversation = await screen.findByTestId('stand-in-conversation')
     expect(initialConversation.getAttribute('data-instance-id')).toContain('stand-in:local-dev:')
     expect(initialConversation.getAttribute('data-instance-id')).toContain('reviewer')
+    const localFeedback = captureActivePaneDiagnostics()
+    expect(localFeedback.deviceId).toBe('local-dev')
 
     await user.click(screen.getByTestId('stand-in-create-role'))
     await screen.findByTestId('stand-in-welcome-templates')
@@ -1078,6 +1083,8 @@ describe('StandInOverviewPage create entry onboarding bypass', () => {
     const createConversation = screen.getByTestId('stand-in-conversation')
     expect(createConversation.getAttribute('data-instance-id')).toContain('stand-in:cloud-dev:')
     expect(createConversation.getAttribute('data-instance-id')).not.toContain('reviewer')
+    expect(captureActivePaneDiagnostics().deviceId).toBe('cloud-dev')
+    expect(localFeedback.deviceId).toBe('local-dev')
 
     await user.click(screen.getByTestId('stand-in-direct-submit'))
 

@@ -175,6 +175,8 @@ pub enum TaskRuntimeError {
     VersionConflict,
     #[error("Local automation history is being prepared. Retry the same request after indexing.")]
     AutomationHistoryIndexing,
+    #[error("Coordinator batch or tool is no longer available")]
+    StandInCoordinatorUnavailable,
     #[error("Review the existing default assistant proposal before proposing another change")]
     StandInProposalPending,
     #[error("Continuation requires a successful specialist turn and delivery of its result to the parent conversation")]
@@ -513,6 +515,7 @@ mod project_migration;
 mod project_records;
 pub use project_migration::ProjectMigrationSnapshot;
 
+mod task_hierarchy;
 mod task_records;
 
 mod agent_records;
@@ -575,7 +578,6 @@ use providers::local_project_metadata;
 use providers::project_key_for_create;
 use providers::project_store_key;
 use providers::provider_credential_config;
-use providers::require_parent;
 use providers::task_provider_key;
 pub use providers::validate_provider;
 use record_rows::comment_row;
@@ -588,6 +590,7 @@ use record_rows::map_execution;
 use record_rows::move_runtime_comment_task_to_in_progress;
 use schema::unused_project_key;
 use schema::{migrate, schema_is_current};
+use task_hierarchy::require_parent;
 use validation::validate_chat_agent_runtime;
 use validation::validate_mcp_servers;
 use validation::validate_name;

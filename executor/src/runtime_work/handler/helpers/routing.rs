@@ -869,6 +869,7 @@ mod stand_in_request_snapshot_tests {
         request
             .extra
             .insert("standInManualConfirmation".into(), json!(true));
+        request.extra.insert("standInManualDispatch".into(), json!(true));
         request.extra.insert(
             "runtime_command_input".into(),
             json!({"message":"Do not retain command payload"}),
@@ -894,6 +895,7 @@ mod stand_in_request_snapshot_tests {
         }
         let execution = &saved["executionRequest"];
         assert!(execution.get("standInManualConfirmation").is_none());
+        assert!(execution.get("standInManualDispatch").is_none());
         assert!(execution.get("runtime_command_input").is_none());
         assert_eq!(execution["subtask_id"], "");
         assert_eq!(execution["model_config"]["max_output_tokens"], 16_384);

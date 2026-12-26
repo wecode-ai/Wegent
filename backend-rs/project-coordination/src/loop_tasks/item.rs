@@ -21,9 +21,7 @@ use super::http_error::HttpError;
 use super::item_access::{
     default_issue_security, project_task_provider, project_visibility, require_item_access,
 };
-use super::item_response::{
-    LoopItemDetailResponse, ProjectFacts, detail_values, response_values_for_invited_item,
-};
+use super::item_response::{LoopItemDetailResponse, ProjectFacts, detail_values};
 use super::loop_repository::{LoopItemRepository, split_external_item_id};
 use crate::ProjectState;
 use crate::board_snapshot::external_provider::{
@@ -117,7 +115,7 @@ async fn get_loop_item_body(
 
     // `detail_values` passes the access it already resolved into
     // `response_values`, so the projection must not read the access again.
-    let role = access.role.as_deref().unwrap_or("Developer");
+    let role = access.role.as_deref().filter(|_| !access.invited_only);
     let visibility = project_visibility(&project);
     let provider = project_task_provider(&project);
     let facts = ProjectFacts {
@@ -128,29 +126,7 @@ async fn get_loop_item_body(
         // projection does not consume it.
         default_issue_security: default_issue_security(&project),
     };
-    if access.invited_only {
-        let base = response_values_for_invited_item(&reads, &item, &current_user.0, &facts)
-            .await
-            .map_err(HttpError::into_fastapi)?;
-        // `detail_values` still issues the related read, but an
-        // `issue_invitation` access only allows the invited issue itself, so
-        // every related row is filtered out of `related_issues`.
-        if base.can_view_detail {
-            LoopItemRepository::new(&state.mysql)
-                .related_task_items(&item)
-                .await
-                .map_err(HttpError::internal)?;
-        }
-        return Ok(LoopItemDetailResponse {
-            item: base,
-            edit_context: None,
-            related_issues: Vec::new(),
-        });
-    }
-    // `LoopItemService.get_detail_values` -> `detail_values`: the full read
-    // context plus the related-issue projection (`related_issues`) and the
-    // unlinked-issue `edit_context` default.
-    detail_values(&reads, item, &current_user.0, &facts, role)
+    detail_values(&reads, item, &current_user.0, &facts, role, session)
         .await
         .map_err(HttpError::into_fastapi)
 }
@@ -322,24 +298,36 @@ mod tests {
                         "group":{"leader":{"kind":"agent","id":"7"}}, "round":2,"last_batch":"batch"
                      }).to_string()))]
                 } else if sql.contains("project_chat_messages") {
-                    vec![("metadata",Cell::Text(json!({"dispatch_assignments":[
-                    {"assignment_id":"dev","assignee_type":"agent","execution_id":665},
-                    {"assignment_id":"qa","assignee_type":"agent","execution_id":666},
-                    {"assignment_id":"review","assignee_type":"human","human_assignment_id":"human"}
-                ]}).to_string()))]
+                    let agent = |id: i64, name| {
+                        vec![
+                            ("entry_data", Cell::Text(json!({
+                                "assignment_id":name,"assignee_type":"agent","execution_id":id
+                            }).to_string())),
+                            ("id",Cell::I64(id+10)),
+                            ("status",Cell::Text("completed".into())),
+                        ]
+                    };
+                    let human = vec![
+                        ("entry_data",Cell::Text(json!({
+                            "assignment_id":"review","assignee_type":"human","human_assignment_id":"human"
+                        }).to_string())),
+                        ("id",Cell::Null),("status",Cell::Null),
+                    ];
+                    return (
+                        agent(0, ""),
+                        vec![agent(665, "dev"), agent(666, "qa"), human],
+                    );
                 } else if sql.contains("loop_item_executions") {
-                    let agent = |id| {
+                    let evidence = |id| {
                         vec![
                             ("id", Cell::I64(id)),
-                            ("latest", Cell::I64(id + 10)),
-                            ("status", Cell::Text("completed".into())),
                             (
                                 "evidence",
                                 Cell::Text(json!({"result":"private"}).to_string()),
                             ),
                         ]
                     };
-                    return (agent(0), vec![agent(665), agent(666)]);
+                    return (evidence(0), vec![evidence(675), evidence(676)]);
                 } else {
                     vec![
                         ("assignment", Cell::Text("human".into())),
@@ -375,7 +363,8 @@ mod tests {
         assert_eq!(view["assignments"][1]["executionId"], 676);
         assert!(view["assignments"][0].get("result").is_none());
         assert!(view["assignments"][2].get("deliveryId").is_none());
-        assert_eq!(db.queries().len(), 4);
+        // One root, one coherent round snapshot and one human-delivery query.
+        assert_eq!(db.queries().len(), 3);
         let (_, outcomes) = crate::loop_item_executions::manager_round_outcomes(
             &db.mysql,
             &detail.cloud_project_id,

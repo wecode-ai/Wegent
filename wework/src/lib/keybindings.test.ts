@@ -153,16 +153,16 @@ test('browser find releases shortcuts on internal pages and discards late replie
   }))
   const syncFind = vi.spyOn(browser, 'setEmbeddedBrowserFindOpen').mockResolvedValue()
   const evaluate = vi.spyOn(browser, 'evalEmbeddedBrowserJson').mockResolvedValue(null)
-  const view = render(
+  const panel = (expanded: boolean) =>
     createElement(WorkspaceBrowserTabPanel, {
       active: true,
-      expanded: true,
+      expanded,
       label,
       transferFromLabel: 'previous-tab',
       transferredUrl: page,
       transferredNativeLabel: label,
     })
-  )
+  const view = render(panel(true))
   const conversation = renderHook(() =>
     useConversationFind({ conversationKey: 'chat', messages: [], loading: false }, true)
   )
@@ -233,6 +233,15 @@ test('browser find releases shortcuts on internal pages and discards late replie
     expect(current).toHaveValue('')
     fireEvent.change(current, { target: { value: 'new' } })
     expect(view.getByTestId('workspace-browser-find-next-button')).toBeDisabled()
+
+    // A guest pointer event can precede the host's focus notification.
+    view.rerender(panel(false))
+    outside.focus()
+    fireEvent.pointerDown(current)
+    expect(document.activeElement).toBe(outside)
+    expect(find(outside)).toBe(false)
+    expect(conversation.result.current.open).toBe(true)
+    expect(view.queryByTestId('workspace-browser-find-bar')).toBeNull()
   } finally {
     conversation.unmount()
     outside.remove()

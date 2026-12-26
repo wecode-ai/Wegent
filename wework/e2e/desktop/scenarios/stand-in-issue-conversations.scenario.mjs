@@ -906,6 +906,8 @@ export function createDesktopScenario({
         },
       })
       await nativeSubagentResume.verify({
+        control,
+        executorHome,
         rpc,
         request,
         until,

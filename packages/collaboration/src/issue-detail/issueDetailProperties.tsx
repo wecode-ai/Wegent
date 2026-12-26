@@ -1,3 +1,5 @@
+import { IssueRelationPicker, issueReference } from './IssueRelationPicker'
+import { issueGroupLabel } from '../issueGroupLabel'
 import { useRef, useState, type ReactNode } from 'react'
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '../controls/Popover'
 import { Checkbox } from '../controls/Checkbox'
@@ -322,7 +324,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     setStatusHistoryOpen,
     setStatusHistoryTrigger,
     effectiveTasks,
-    parentOptions,
     statusLabel,
     parentItem,
     assigneeName,
@@ -590,6 +591,12 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       labels={priorityLabels}
     />
   )
+  const ownerLabel =
+    item?.assignee_group_id && !assigneeChanged && assigneeTarget === `group:${item.assignee_group_id}`
+      ? issueGroupLabel(item, {
+          leader: item.coordination?.leader?.name,
+        })
+      : null
   const assigneeValue = (
     <>
       {isAgentAssignee(assigneeTarget) ? (
@@ -604,12 +611,15 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         <CircleUserRound aria-hidden="true" size={16} />
       )}
       <strong
+        title={ownerLabel ?? undefined}
         className={cn(
           'font-normal',
+          ownerLabel && 'min-w-0 truncate',
           workspacePanel && 'desktop-issue-property-label min-w-0 truncate'
         )}
       >
-        {assigneeName ??
+        {ownerLabel ??
+          assigneeName ??
           (workspacePanel ? t('todo.assignee', '负责人') : t('todo.unassigned', '未指派'))}
       </strong>
       {item && !assigneeChanged && !workspacePanel
@@ -746,28 +756,21 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     options: t('todo.save_options', '保存选项'),
   }
   const parentSelect = (
-    <SearchableSelect
+    <IssueRelationPicker
+      key={project?.id}
       testId={isCreate ? 'cloud-todo-create-parent' : 'cloud-todo-detail-parent'}
-      accessibleLabel={t('todo.parent_issue', '父任务')}
-      value={parentId}
-      onChange={value => changeProperty('parentId', value)}
+      project={project}
+      directory={model.directory}
+      current={item}
+      candidates={props.allItems}
+      parent={{
+        value: parentId,
+        empty: isCreate ? t('todo.top_level_issue') : t('todo.no_parent_issue'),
+      }}
+      onSelect={model.chooseParent}
+      translate={t}
       disabled={!editable}
       className={overlayControlClass}
-      searchPlaceholder={t('todo.search_parent_issue', '搜索父任务')}
-      emptyLabel={t('todo.no_matching_parent_issue', '没有匹配的父任务')}
-      options={[
-        {
-          value: '',
-          label: isCreate
-            ? t('todo.top_level_issue', '顶层任务')
-            : t('todo.no_parent_issue', '无父任务'),
-        },
-        ...parentOptions.map(candidate => ({
-          value: candidate.id,
-          label: `${candidate.id} · ${candidate.title}`,
-          searchText: `${candidate.id} ${candidate.title}`,
-        })),
-      ]}
     />
   )
   const supportsStartDate = Boolean(
@@ -882,10 +885,12 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     />
   )
   const parentLabel = parentItem
-    ? `${parentItem.id} · ${parentItem.title}`
-    : isCreate
-      ? t('todo.top_level_issue', '顶层任务')
-      : t('todo.no_parent_issue', '无父任务')
+    ? issueReference(parentItem)
+    : parentId
+      ? t('todo.parent_unavailable')
+      : isCreate
+        ? t('todo.top_level_issue', '顶层任务')
+        : t('todo.no_parent_issue', '无父任务')
   const parentChip = (
     <span className={propChipClass}>
       <ListTodo className="h-3.5 w-3.5 text-text-muted" />
@@ -947,7 +952,10 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     emptyLabel: searchParticipants
       ? t('todo.no_matching_collaborator', '未找到可添加的用户，请核对用户名或完整邮箱。')
       : t('todo.no_matching_project_member', '未找到匹配的项目成员。'),
-    alreadyAddedLabel: t('todo.already_participating', '当前结果中的用户已参与此事项。可尝试输入完整用户名或邮箱。'),
+    alreadyAddedLabel: t(
+      'todo.already_participating',
+      '当前结果中的用户已参与此事项。可尝试输入完整用户名或邮箱。'
+    ),
     failedLabel: t('todo.add_collaborator_failed', '添加参与者失败'),
     busy: collaboratorBusy,
     label: searchParticipants
@@ -1192,7 +1200,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
                     {parentItem ? (
                       <>
                         <span className="shrink-0 font-mono text-xs font-normal text-text-secondary">
-                          {parentItem.id}
+                          {[parentItem.project_name, parentItem.id].filter(Boolean).join(' · ')}
                         </span>
                         <span aria-hidden="true" className="shrink-0 font-normal text-text-muted">
                           ·
