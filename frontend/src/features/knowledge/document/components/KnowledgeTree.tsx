@@ -40,10 +40,42 @@ import {
 } from '@/components/ui/dropdown'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getRuntimeConfigSync } from '@/lib/runtime-config'
-import type { TreeNode } from '../hooks/useKnowledgeTree'
 import type { KnowledgeBase, KnowledgeBaseType } from '@/types/knowledge'
 import type { Group } from '@/types/group'
 import { isAdvancedKnowledgeBase } from '../hooks/useAdvancedKnowledgeMode'
+
+export type TreeNodeType = 'category-root' | 'category-sub' | 'group-item' | 'kb-leaf'
+
+export interface TreeNode {
+  id: string
+  type: TreeNodeType
+  label: string
+  /** Icon name, for the category roots that still choose one by name. */
+  icon?: string
+  /** Which kind of knowledge base this node is, when it is one. Carried instead of
+   *  an icon name so the tree does not repeat the icon rule a fourth time. */
+  kbType?: KnowledgeBaseType
+  /** Knowledge base data (only for kb-leaf nodes) */
+  knowledgeBase?: KnowledgeBase
+  /** Group data (only for group-item nodes) */
+  group?: Group
+  /** Document count (only for kb-leaf nodes) */
+  docCount?: number
+  /** Children nodes */
+  children?: TreeNode[]
+  /** Is currently loading children */
+  loading?: boolean
+  /** Is expanded */
+  expanded?: boolean
+  /** Category scope for create actions */
+  scope?: 'personal' | 'group' | 'organization'
+  /** Group name for group scope */
+  groupName?: string
+  /** Can create KB in this node */
+  canCreate?: boolean
+  /** Can create group chat */
+  canCreateGroupChat?: boolean
+}
 
 interface KnowledgeTreeProps {
   /** Tree nodes data */
