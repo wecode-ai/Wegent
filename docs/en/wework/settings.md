@@ -50,6 +50,14 @@ The preference stays on the current device. Switching modes automatically restar
 Core DSH runtime so the plugin state takes effect immediately. Mode controls the Git plugin, so it
 cannot be enabled or disabled separately from the plugin management page.
 
+## Change settings from a personal task
+
+In a personal task on this device, ask “Set my personal task limit to three and leave the other limits unchanged” or “Make the workbench follow the system appearance.” The task can read the current value, save the requested fields and check the result without opening Settings.
+
+Available scopes include desktop preferences, the three task concurrency limits, Git worktree policy, local code project instructions and default models, Smart app residency and model selection, and installed DSH plugin enablement. Name the project, app or plugin you want to change. Changing automatic cleanup or retention can trigger pruning of archived worktrees.
+
+The current device reports which fields are writable. Collaboration dispatches, schedules and delegated assistant work cannot make these changes on your behalf. Sign-in, system permissions and privacy consent still require your participation. If a save times out, ask the task to check the current value first.
+
 ## General controls
 
 <a id="settings-controls"></a>
