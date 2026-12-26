@@ -15,7 +15,7 @@ const TTL_SECONDS: u64 = 600;
 // Outlast the 30-second MySQL transaction timeout and Redis finalization.
 const START_LEASE_SECONDS: u64 = 60;
 const START_WAIT: Duration = Duration::from_secs(10);
-const START_POLL: Duration = Duration::from_millis(100);
+const REDIS_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 pub fn pending_binding_index(user: i64) -> String {
     format!("subscription:binding:pending:index:{user}")
@@ -161,15 +161,20 @@ impl<'a> PendingKeys<'a> {
             .with_expiration(SetExpiration::Seconds(START_LEASE_SECONDS))
             .if_absent();
         let deadline = tokio::time::Instant::now() + START_WAIT;
-        let mut delay = START_POLL;
+        let mut delay = REDIS_RETRY_DELAY;
         loop {
-            if self
+            match self
                 .redis
                 .set_with(self.lease.as_str(), token, options)
                 .await
-                .map_err(redis_error)?
             {
-                return Ok(true);
+                Ok(true) => return Ok(true),
+                Ok(false) => {}
+                Err(error) => {
+                    // SET may have acquired the lease before its reply was lost.
+                    self.release_mutation(token).await;
+                    return Err(redis_error(error));
+                }
             }
             if tokio::time::Instant::now() + delay >= deadline {
                 return Ok(false);
@@ -226,15 +231,21 @@ impl<'a> PendingKeys<'a> {
             .await;
     }
 
-    pub(super) async fn finish_cancel(&self, token: &str) {
-        self.finish_mutation(token, "", "cancel").await;
+    pub(super) async fn release_mutation(&self, token: &str) {
+        self.finish_mutation(token, "", "release").await;
     }
 
     async fn finish_mutation(&self, token: &str, rollback: &str, operation: &str) {
-        let result: Result<i64, _> = self
-            .redis
-            .eval(FINISH, self.write_keys(), [token, rollback, operation])
-            .await;
+        let finish = || {
+            self.redis
+                .eval(FINISH, self.write_keys(), [token, rollback, operation])
+        };
+        let mut result: Result<i64, _> = finish().await;
+        // The token check also protects a new lease if the first FINISH applied.
+        if result.as_ref().is_err_and(|error| error.is_retriable()) {
+            tokio::time::sleep(REDIS_RETRY_DELAY).await;
+            result = finish().await;
+        }
         match result {
             Ok(outcome) if !rollback.is_empty() => tracing::info!(
                 user_id = self.user,

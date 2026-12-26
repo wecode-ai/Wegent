@@ -212,7 +212,7 @@ async fn cancel(
     let token = new_session_id()?;
     acquire_mutation(&keys, &token).await?;
     let result = cancel_current(state, &keys, user, subscription, &request).await;
-    keys.finish_cancel(&token).await;
+    keys.release_mutation(&token).await;
     let (applied, change) = result?;
     change.invalidate(state, user, subscription).await;
     let mut response = response("cancelled", subscription, request.channel, change.snapshot);
