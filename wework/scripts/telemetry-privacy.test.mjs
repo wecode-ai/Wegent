@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { verifyInitialTelemetryConsent } from '../e2e/desktop/modules/preferences-automation-flows.mjs'
 
-function receiver(properties) {
+function receiver(properties, exposure) {
   const event = {
     event: 'app_started',
     properties: {
@@ -14,9 +14,12 @@ function receiver(properties) {
       ...properties,
     },
   }
+  const payload = exposure
+    ? [event, { event: 'collaboration_funnel', properties: { ...event.properties, ...exposure } }]
+    : event
   let accepted = false
   return {
-    telemetryRequests: [{ payload: event, rawBody: JSON.stringify(event) }],
+    telemetryRequests: [{ payload, rawBody: JSON.stringify(payload) }],
     telemetryRequestCount: () => (accepted ? 1 : 0),
     command: async () => JSON.stringify({ testIds: [] }),
     awaitTelemetryEvent: async () => {
@@ -26,7 +29,13 @@ function receiver(properties) {
 }
 
 test('consent verification accepts the defined common metadata', async () => {
-  await verifyInitialTelemetryConsent(receiver({}), [])
+  const exposure = { source: 'unknown', step: 'entry_visible' }
+  await verifyInitialTelemetryConsent(receiver({}, exposure), [])
+  await assert.rejects(verifyInitialTelemetryConsent(receiver(exposure), []), /privacy allowlist/)
+  await assert.rejects(
+    verifyInitialTelemetryConsent(receiver({}, { ...exposure, step: 'unexpected' }), []),
+    /Unexpected collaboration_funnel property: step/
+  )
 })
 
 test('consent verification still rejects unlisted account attributes', async () => {
