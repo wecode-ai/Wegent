@@ -83,7 +83,7 @@ export const SubagentOverviewPanel = memo(function SubagentOverviewPanel({
 
   return (
     <section
-      className="h-full min-h-0 w-full overflow-y-auto bg-background px-4 py-5"
+      className="subagent-viewport h-full min-h-0 w-full overflow-y-auto bg-background px-4 py-5"
       data-testid="subagent-overview-panel"
     >
       <div className="mx-auto w-full max-w-lg">
