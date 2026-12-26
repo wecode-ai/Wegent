@@ -2141,6 +2141,49 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     }
   })
 
+  it('uses the native cursor when only a live reply overlaps a split latest page', async () => {
+    const prior = projectMobileRuntimeTranscript({
+      ...page(''),
+      messages: [],
+      threadId: 'root',
+      hasMoreBefore: false,
+      running: false,
+      turns: [
+        {
+          id: 'prior',
+          status: 'completed',
+          items: [{ id: 'previous', type: 'assistant_text', content: 'Previous' }],
+        },
+      ],
+    })
+    getTranscript.mockResolvedValueOnce(prior)
+    await load()
+    expect(state.beforeCursor).toBeNull()
+    await streamText('Done')
+    expect(state.messages.map(row => row.content)).toEqual(['Previous', 'Done'])
+    getTranscript.mockResolvedValueOnce(splitPage('tail', true))
+    await act(async () => {
+      await state.reloadTranscript(first)
+    })
+    expect(state.beforeCursor).toBe('older')
+    for (const part of ['older', 'oldest'] as const) {
+      const older = splitPage(part, true)
+      getTranscript.mockResolvedValueOnce(
+        part === 'oldest' ? { ...older, hasMoreBefore: true, beforeCursor: 'prior' } : older
+      )
+      await act(() => state.loadMoreMessagesBefore())
+      expect(getTranscript).toHaveBeenLastCalledWith(first, { beforeCursor: part })
+    }
+    getTranscript.mockResolvedValueOnce(prior)
+    await act(() => state.loadMoreMessagesBefore())
+    expect(getTranscript).toHaveBeenLastCalledWith(first, { beforeCursor: 'prior' })
+    expect(state.beforeCursor).toBeNull()
+    expect(state.messages.map(row => row.content)).toEqual(['Previous', 'Question', 'Done'])
+    expect(collectMobileSubagents(state.messages).map(agent => agent.agentThreadId)).toEqual([
+      'worker',
+    ])
+  })
+
   it('recovers a disjoint running page without carrying the interrupted reply into its tail', async () => {
     const history = (ids: string, active?: string, beforeCursor?: string) =>
       projectMobileRuntimeTranscript({

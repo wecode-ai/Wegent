@@ -173,40 +173,6 @@ export function bindStreamUser(
   return [...otherMessages.slice(0, target), user, ...otherMessages.slice(target)]
 }
 
-// Visit just the incoming page. On prepend the retained row owns the reply,
-// but either page may have observed a command exit before the other.
-export function preserveCommandExits(state: ChatMessage[], page: ChatMessage[], prepend: boolean) {
-  const target = prepend ? state : page
-  let result = target
-  if (!state.length) return target
-  for (const [rowIndex, row] of page.entries()) {
-    if (row.role !== 'assistant' || !row.subtaskId || !row.blocks) continue
-    for (const [slot, block] of row.blocks.entries()) {
-      if (block.type !== 'tool' || isTerminalBlockStatus(block.status) !== prepend) continue
-      if (prepend && !commandExecutionPayload(block)) continue
-      const { index } = streamAssistantTarget(state, { subtaskId: row.subtaskId, itemId: block.id })
-      const live = state[index]
-      if (!live?.blocks || !sameMessageTurn(live, row)) continue
-      const at = blockPosition(live.blocks, block.id)
-      if (!at || at.parent) continue
-      const other = live.blocks[at.index]!
-      if (other.type !== 'tool' || isTerminalBlockStatus(other.status) === prepend) continue
-      if (!prepend && !commandExecutionPayload(other)) continue
-      const exited = prepend ? block : other
-      const pending = prepend ? other : block
-      const merged = mergeToolSnapshot(exited, pending)
-      if (merged === pending) continue
-      const owner = prepend ? index : rowIndex
-      if (result === target) result = target.slice()
-      const previous = target[owner]!
-      if (result[owner] === previous)
-        result[owner] = { ...previous, blocks: previous.blocks!.slice() }
-      result[owner]!.blocks![prepend ? at.index : slot] = merged
-    }
-  }
-  return result
-}
-
 function prependReplyItems(earlier: ChatMessage, live: ChatMessage, boundary: JoinedReply) {
   // A stream can append, settle or discard its suffix while the older read is pending.
   const suffix = displayItems(live)
@@ -272,17 +238,20 @@ export function uniqueMessages(
       continue
     }
     indexed.delete(previous.id)
+    let merged = row
     if (
-      join &&
       row.role === 'assistant' &&
       previous.role === 'assistant' &&
       sameMessageTurn(row, previous)
     ) {
+      merged = recoverProcessingBlocks(previous, row, 'prepend')
+      if (join) merged = prependReplyItems(previous, merged, join)
+    }
+    if (!join && !merged.attachments && previous.attachments)
+      merged = { ...merged, attachments: previous.attachments }
+    if (merged !== row) {
       if (tail === newer) tail = newer.slice()
-      tail[i] = prependReplyItems(previous, row, join)
-    } else if (!row.attachments && previous.attachments) {
-      if (tail === newer) tail = newer.slice()
-      tail[i] = { ...row, attachments: previous.attachments }
+      tail[i] = merged
     }
   }
   if (opening >= 0) {
@@ -372,14 +341,32 @@ function preserveLiveProgress(live: ChatMessage, next: ChatMessage, recovery?: I
   }
 }
 
-// The parent transcript can contain only the native child placeholder. Its
-// next event may be an update by block ID, with neither content nor parent.
-function recoverSubagents(live: ChatMessage, next: ChatMessage) {
+// Only the verified overlap can carry exits between pages, even when
+// guidance changes the view ID. Avoid indexing unrelated retained turns.
+function recoverProcessingBlocks(live: ChatMessage, next: ChatMessage, page: 'latest' | 'prepend') {
   if (!next.blocks?.length || !live.blocks?.length) return next
   let observed: ReturnType<typeof mobileSubagentSummary> | undefined
   let blocks: ChatMessage['blocks']
   for (const [index, block] of next.blocks.entries()) {
-    if (block.type !== 'subagent' || !block.agentThreadId) continue
+    if (block.type === 'tool' && isActiveStatus(block.status)) {
+      const at = blockPosition(live.blocks, block.id)
+      if (!at || at.parent) continue
+      const exited = live.blocks[at.index]!
+      if (
+        exited.type !== 'tool' ||
+        !isTerminalBlockStatus(exited.status) ||
+        !commandExecutionPayload(exited)
+      )
+        continue
+      const merged = mergeToolSnapshot(exited, block)
+      if (merged === block) continue
+      blocks ??= next.blocks.slice()
+      blocks[index] = merged
+      continue
+    }
+    // A latest page can contain just the parent while the next child
+    // event has neither its original content nor a parent ID.
+    if (page === 'prepend' || block.type !== 'subagent' || !block.agentThreadId) continue
     if (
       block.children?.length &&
       (isTerminalBlockStatus(block.status) || !sameNativeSession(live, next))
@@ -458,7 +445,7 @@ export function mergeLatestMessages(
       return next
     if (live === splitReply)
       next = { ...next, runtimeClientUserMessageId: live.runtimeClientUserMessageId }
-    next = recoverSubagents(live, next)
+    next = recoverProcessingBlocks(live, next, 'latest')
     if (running && (next.status === 'pending' || next.status === 'streaming')) {
       if (live.status === 'completed' || live.status === 'failed') return live
       // Across a gap only positioned text beyond a matching page can survive.

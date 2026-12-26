@@ -117,12 +117,15 @@ type VisibleText = (turnId: string, itemId: string) => boolean
 // A latest read replaces its own range. Only a verified prefix outside that
 // range can be retained, never withdrawn items or an older copy of the tail.
 function restorePrefix(first: Turn, known: Turn | undefined, visible: VisibleText) {
+  // A live reply can share the tail's row ID before any part of this turn
+  // has been paged in. Only a native read can validate the previous cursor.
+  if (!known || !sameTurn(first, known)) return null
   // A supplied opening identity also covers a deliberately suppressed prompt.
   const turnId = first.id
-  if (!known || !turnId || first.clientUserMessageId) return first
+  if (!turnId || first.clientUserMessageId) return first
   // The assistant row ID spans the entire turn, including pages we have never read.
   const anchor = first.items[0]
-  if (!sameTurn(first, known) || !anchor) return null
+  if (!anchor) return null
   const boundary = known.items.findIndex(
     item => item.id === anchor.id && item.position === anchor.position
   )

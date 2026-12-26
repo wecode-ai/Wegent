@@ -57,7 +57,6 @@ import {
   insertStreamUser,
   withUploadPreviews,
   mergeLatestMessages,
-  preserveCommandExits,
   nativeSubagentBlock,
   nativeSubagentStatusTarget,
   uniqueMessages,
@@ -200,14 +199,10 @@ function reduceChat(
     }
     case 'replace':
       return uniqueMessages(transcriptMessages(action.messages))
-    case 'prepend': {
-      const page = transcriptMessages(action.messages)
-      return uniqueMessages(page, preserveCommandExits(state, page, true), action.boundary)
-    }
-    case 'merge-latest': {
-      const page = transcriptMessages(action.messages)
-      return mergeLatestMessages(state, preserveCommandExits(state, page, false), action)
-    }
+    case 'prepend':
+      return uniqueMessages(transcriptMessages(action.messages), state, action.boundary)
+    case 'merge-latest':
+      return mergeLatestMessages(state, transcriptMessages(action.messages), action)
     case 'user-delivered': {
       const index = userMessageIndex(state).position(action.id)
       if (index === undefined || !state[index]?.pendingDelivery) return state
