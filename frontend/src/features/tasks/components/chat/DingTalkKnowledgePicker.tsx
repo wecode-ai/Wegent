@@ -17,10 +17,10 @@ import { cn } from '@/lib/utils'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
   buildDingTalkDocContext,
-  collectDescendants,
+  visitDingTalkNodes,
   getDingTalkSelectedIds,
   getDingTalkSelectionKey,
-} from './DingTalkDocContextSelector'
+} from './dingtalkDocContext'
 import { KnowledgeSelectionControl } from './KnowledgeSelectionControl'
 
 export function countDingTalkNodes(nodes: DingtalkDocNode[]): number {
@@ -47,12 +47,13 @@ function filterDingTalkNodes(nodes: DingtalkDocNode[], query: string): DingtalkD
 }
 
 function getDingTalkNodeState(nodes: DingtalkDocNode[], selectedIds: Set<string>) {
-  const allIds = nodes.flatMap(collectDescendants)
-  const selectedCount = allIds.filter(id => selectedIds.has(id)).length
-  return {
-    selected: allIds.length > 0 && selectedCount === allIds.length,
-    partiallySelected: selectedCount > 0 && selectedCount < allIds.length,
-  }
+  let selected = false
+  let unselected = false
+  visitDingTalkNodes(nodes, (_, key) => {
+    if (selectedIds.has(key)) selected = true
+    else unselected = true
+  })
+  return { selected: selected && !unselected, partiallySelected: selected && unselected }
 }
 
 function DingTalkPickerLoading({ label }: { label: string }) {
@@ -217,62 +218,31 @@ export function useDingTalkKnowledgeSelection({
     [onDeselect, onDeselectMultiple]
   )
 
-  const collectContexts = useCallback(
-    (node: DingtalkDocNode, currentSelectedIds: Set<string>, workspace?: DingtalkDocNode) => {
-      const contexts: DingTalkDocContext[] = []
-      const visit = (item: DingtalkDocNode) => {
-        const selectionKey = getDingTalkSelectionKey(item.source, item.dingtalk_node_id)
-        if (!currentSelectedIds.has(selectionKey)) {
-          contexts.push(buildDingTalkDocContext(item, workspace))
-        }
-        item.children?.forEach(visit)
-      }
-      visit(node)
-      return contexts
+  const toggleNodeList = useCallback(
+    (nodes: DingtalkDocNode[], workspace?: DingtalkDocNode) => {
+      const selected: string[] = []
+      const additions: DingTalkDocContext[] = []
+      visitDingTalkNodes(nodes, (node, key) => {
+        if (selectedIds.has(key)) selected.push(key)
+        else additions.push(buildDingTalkDocContext(node, workspace))
+      })
+      if (additions.length) selectMultiple(additions)
+      else if (selected.length) deselectMultiple(selected)
     },
-    []
+    [deselectMultiple, selectMultiple, selectedIds]
   )
 
   const toggleNode = useCallback(
     (node: DingtalkDocNode, workspace?: DingtalkDocNode) => {
-      const selectionKey = getDingTalkSelectionKey(node.source, node.dingtalk_node_id)
       if (node.node_type === 'folder') {
-        const allIds = collectDescendants(node)
-        const allSelected = allIds.every(id => selectedIds.has(id))
-        if (allSelected) {
-          deselectMultiple(allIds)
-          return
-        }
-        const contexts = collectContexts(node, selectedIds, workspace)
-        if (contexts.length > 0) {
-          selectMultiple(contexts)
-        }
+        toggleNodeList([node], workspace)
         return
       }
-
-      if (selectedIds.has(selectionKey)) {
-        onDeselect(selectionKey)
-      } else {
-        onSelect(buildDingTalkDocContext(node, workspace))
-      }
+      const key = getDingTalkSelectionKey(node.source, node.dingtalk_node_id)
+      if (selectedIds.has(key)) onDeselect(key)
+      else onSelect(buildDingTalkDocContext(node, workspace))
     },
-    [collectContexts, deselectMultiple, onDeselect, onSelect, selectMultiple, selectedIds]
-  )
-
-  const toggleNodeList = useCallback(
-    (nodes: DingtalkDocNode[], workspace?: DingtalkDocNode) => {
-      const allIds = nodes.flatMap(collectDescendants)
-      const allSelected = allIds.length > 0 && allIds.every(id => selectedIds.has(id))
-      if (allSelected) {
-        deselectMultiple(allIds)
-        return
-      }
-      const contexts = nodes.flatMap(node => collectContexts(node, selectedIds, workspace))
-      if (contexts.length > 0) {
-        selectMultiple(contexts)
-      }
-    },
-    [collectContexts, deselectMultiple, selectMultiple, selectedIds]
+    [onDeselect, onSelect, selectedIds, toggleNodeList]
   )
 
   return {

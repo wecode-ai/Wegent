@@ -10,7 +10,7 @@ import {
   DingTalkDocumentColumn,
   DingTalkWikispaceRows,
 } from '@/features/tasks/components/chat/DingTalkKnowledgePicker'
-import { buildDingTalkDocContext } from '@/features/tasks/components/chat/DingTalkDocContextSelector'
+import { buildDingTalkDocContext } from '@/features/tasks/components/chat/dingtalkDocContext'
 import type { DingtalkDocNode } from '@/types/dingtalk-doc'
 
 const mockT = (key: string, params?: Record<string, string>) =>
