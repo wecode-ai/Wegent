@@ -58,6 +58,8 @@ Available scopes include desktop preferences, the three task concurrency limits,
 
 Try “Pin this task”, “Unpin this code project” or “Set the Open Settings shortcut to Control+Alt+K”. You can also list installed hooks and toggle those that allow it. An enabled hook can run its configured commands when the corresponding event occurs.
 
+You can also add, edit or remove global quick phrases and groups, reorder group steps, change a notification channel, inspect a linked Smart app’s verification status or export a package to Downloads. Disabling in-app delivery for collaboration or general notifications also marks that inbox as read. Task IM is independent. Check Downloads before repeating an export that timed out.
+
 The current device reports which fields are writable. Collaboration dispatches, schedules and delegated assistant work cannot make these changes on your behalf. Sign-in, system permissions and privacy consent still require your participation. If a save times out, ask the task to check the current value first.
 
 ## General controls

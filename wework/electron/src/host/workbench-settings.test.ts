@@ -42,3 +42,38 @@ test('desktop settings filter private data and validate the whole patch before p
     workbenchSettings({}, async () => ({ readable: false, preferences: {} }), update)
   ).rejects.toThrow()
 })
+
+test('a retained service must claim a request once and recheck its owner before saving', async () => {
+  const { requestWorkbenchService, handleWorkbenchService } =
+    await import('./workbench-service-request.js')
+  let id = ''
+  let active = true
+  const args = { scope: 'notifications', patch: { 'tasks.system': true } }
+  const response = requestWorkbenchService(
+    args,
+    async () => {
+      if (!active) throw new Error('Expired')
+    },
+    value => {
+      id = value
+    }
+  )
+  const call = (action: string) => handleWorkbenchService({ id, action })
+  expect(await call('complete')).toBeNull()
+  const claimed = await call('claim')
+  expect(claimed).toMatchObject({ args, claim: expect.any(String) })
+  expect(await call('complete')).toBeNull()
+  expect(await call('verify')).toBeNull()
+  expect(await call('claim')).toBeNull()
+  active = false
+  const rejection = expect(response).rejects.toThrow('unavailable')
+  expect(
+    await handleWorkbenchService({
+      id,
+      action: 'verify',
+      claim: claimed && typeof claimed === 'object' && claimed.claim,
+    })
+  ).toBeNull()
+  await rejection
+  expect(await call('complete')).toBeNull()
+})

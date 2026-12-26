@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -59,10 +60,34 @@ export class PreferencesStore {
     })
   }
 
+  editQuickPhrase(id: string, edit: Record<string, unknown>, verify: () => Promise<void>) {
+    return this.save({}, undefined, async current => {
+      const items = current.quickPhrases === undefined ? edit.defaults : current.quickPhrases
+      if (!Array.isArray(items)) throw new Error('Invalid saved phrases')
+      const index = items.findIndex(item => item?.id === id)
+      if (!isDeepStrictEqual(index < 0 ? null : items[index], edit.previous))
+        throw new Error('Phrase changed while editing')
+      const next = edit.next
+      if (next === null && index >= 0) items.splice(index, 1)
+      else if (isJsonObject(next) && next.id === id) items[index < 0 ? items.length : index] = next
+      else throw new Error('Invalid phrase edit')
+      await verify()
+      return { quickPhrases: items }
+    })
+  }
+
   update(
     patch: Record<string, unknown>,
     expectedTelemetryConsentRevision?: number
   ): Promise<Record<string, unknown>> {
+    return this.save(patch, expectedTelemetryConsentRevision)
+  }
+
+  private save(
+    patch: Record<string, unknown>,
+    expectedTelemetryConsentRevision?: number,
+    prepare?: (current: Record<string, unknown>) => Promise<Record<string, unknown>>
+  ) {
     const revoking = patch.telemetryEnabled === false || patch.detailedTelemetryEnabled === false
     const consent = this.diagnosticsConsent
     if (revoking) {
@@ -73,6 +98,7 @@ export class PreferencesStore {
     return this.trackWrite(async () => {
       const current = await this.readFile()
       if (this.readFailure) throw this.readFailure
+      if (prepare) patch = await prepare(current)
       const revision =
         Number.isSafeInteger(current.telemetryConsentRevision) &&
         Number(current.telemetryConsentRevision) >= 0

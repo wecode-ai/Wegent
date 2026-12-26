@@ -670,12 +670,16 @@ export class SmartAppManager {
     }
   }
 
-  async exportToDownloads(installationId: string): Promise<SmartAppSavedExport> {
+  async exportToDownloads(
+    installationId: string,
+    verify?: () => Promise<void>
+  ): Promise<SmartAppSavedExport> {
     const exported = await this.export(installationId)
     const downloadsDirectory = this.options.downloadsDirectory()
     await ensureDirectory(downloadsDirectory)
     const filename = `${safeName(exported.manifest.name)}-${exported.manifest.version}.zip`
     const destinationPath = await uniquePath(downloadsDirectory, filename)
+    if (verify) await verify()
     await copyFile(exported.archivePath, destinationPath)
     return { ...exported, destinationPath }
   }
@@ -687,6 +691,10 @@ export class SmartAppManager {
 
   async inspectVerification(installationId: string): Promise<SmartAppVerificationReport | null> {
     const installation = requiredLinkedInstallation(await this.readRegistry(), installationId)
+    return this.inspectInstallation(installation)
+  }
+
+  inspectInstallation(installation: SmartAppInstallation) {
     return this.verificationService.inspect(installation.packagePath)
   }
 

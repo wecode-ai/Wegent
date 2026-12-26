@@ -311,7 +311,7 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
     }).events
   }
 
-  const settings = createWorkbenchControlSettings({ uiTimeoutMs, findValue })
+  const settings = createWorkbenchControlSettings({ uiTimeoutMs, findValue, request })
   const steps = [
     ...settings.steps,
     [

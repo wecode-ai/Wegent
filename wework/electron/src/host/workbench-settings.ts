@@ -107,6 +107,7 @@ export async function workbenchSettings(
   services?: SettingsServices
 ) {
   const scope = args.scope ?? 'desktop'
+  if (scope === 'app_package') return appPackage(args, services)
   if (scope === 'keyboard') return keyboardSettings(args, services)
   if (scope !== 'desktop' && scope !== 'smart_app' && scope !== 'plugin')
     throw new InvalidSettings()
@@ -168,7 +169,10 @@ export async function publishPreferences(
 interface SettingsServices {
   notifyKeybindings: () => void
   verify: () => Promise<void>
-  apps: Pick<SmartAppManager, 'readSettings' | 'update'> | null
+  apps: Pick<
+    SmartAppManager,
+    'readSettings' | 'update' | 'inspectInstallation' | 'exportToDownloads'
+  > | null
   plugins: Pick<
     DesktopRuntime,
     'requestExecutor' | 'pluginSettingsPage' | 'setCoreDshPluginEnabled'
@@ -181,6 +185,9 @@ function appSettings(app: SmartAppInstallation) {
     displayName: app.manifest.displayName,
     modelKey: app.modelKey,
     resident: app.resident,
+    source: app.source,
+    state: app.state,
+    version: app.manifest.version,
   }
 }
 function pluginSettings(plugin: CoreDshPlugin) {
@@ -292,4 +299,46 @@ async function keyboardSettings(args: Preferences, services?: SettingsServices) 
       settings[item.command] = item.key
   }
   return { schema, settings }
+}
+
+const exporting = new Set<string>()
+async function appPackage(args: Preferences, services?: SettingsServices) {
+  const id = args.target
+  if (!services?.apps || typeof id !== 'string' || !id.trim() || args.offset !== undefined)
+    throw new InvalidSettings()
+  const schema = {
+    exportToDownloads: {
+      enum: [true],
+      description: 'Export one local archive. Check Downloads before retrying a timeout.',
+    },
+  }
+  const patch = args.patch
+  if (patch !== undefined) {
+    if (
+      !patch ||
+      typeof patch !== 'object' ||
+      Object.keys(patch).length !== 1 ||
+      !('exportToDownloads' in patch) ||
+      patch.exportToDownloads !== true
+    )
+      throw new InvalidSettings()
+    if (exporting.has(id)) throw new Error('Export in progress')
+    exporting.add(id)
+    try {
+      await services.verify()
+      const { destinationPath, sizeBytes, sha256 } = await services.apps.exportToDownloads(
+        id,
+        services.verify
+      )
+      return { schema, settings: { id, destinationPath, sizeBytes, sha256 } }
+    } finally {
+      exporting.delete(id)
+    }
+  }
+  const [app] = await services.apps.readSettings(id, 0, 1)
+  const report = app.source === 'linked' ? await services.apps.inspectInstallation(app) : null
+  const verification = report
+    ? { status: report.status, finishedAt: report.finishedAt, issues: report.issues.length }
+    : null
+  return { schema, settings: { ...appSettings(app), verification, exporting: exporting.has(id) } }
 }
