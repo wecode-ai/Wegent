@@ -1,6 +1,6 @@
 import type { RequestUserInputQuestion } from '@wegent/chat-core/runtime'
 import { executionDisplayStatus } from './issue-detail/executionStatus'
-import type { IssueCoordination } from './types'
+import type { IssueCoordination, IssuePendingReply } from './types'
 
 /** Shared Issue handoff state; execution progress is deliberately independent. */
 export interface IssueHumanRequest {
@@ -57,7 +57,7 @@ export interface IssueParticipationSource {
   execution_state?: string | null
   ai_state?: { status?: string | null } | null
   human_requests?: readonly IssueHumanRequest[]
-  coordination?: Pick<IssueCoordination, 'pendingReply'> | null
+  coordination?: Pick<IssueCoordination, 'pendingReply' | 'pendingMemberReplies'> | null
   processing_actor?: { kind: 'agent' | 'stand_in'; name: string } | null
   created_at?: string | null
   human_waiting_since?: string | null
@@ -76,21 +76,22 @@ function isPendingRequest(request: IssueHumanRequest): boolean {
   return request.status === 'pending' || request.status === 'answering'
 }
 
-export function pendingIssueHumanRequests(item: IssueParticipationSource): IssueHumanRequest[] {
+export function pendingIssueHumanRequests(
+  item: IssueParticipationSource,
+  viewer?: IssueParticipationViewer
+): IssueHumanRequest[] {
   if (isTerminal(item)) return []
-  return item.human_requests?.filter(isPendingRequest) ?? []
-}
-
-/** A manager's question stays in its original thread and has no runtime input form. */
-export function pendingIssueReply(item: IssueParticipationSource) {
-  const reply = item.coordination?.pendingReply
-  return reply?.recipients.length && !isTerminal(item) ? reply : undefined
+  return (
+    item.human_requests?.filter(
+      request =>
+        isPendingRequest(request) &&
+        (viewer === undefined || matchesViewer(humanTarget(item, request)?.id, viewer))
+    ) ?? []
+  )
 }
 
 export function hasPendingIssueInput(item: IssueParticipationSource): boolean {
-  return Boolean(
-    pendingIssueReply(item) || (!isTerminal(item) && item.human_requests?.some(isPendingRequest))
-  )
+  return Boolean(pendingInputs(item))
 }
 
 export function issueParticipation(item: IssueParticipationSource): 'ai' | 'human' | null {
@@ -112,53 +113,101 @@ export function standInProcessingActor(
     : undefined
 }
 
-export function issueHumanAssignees(
-  item: IssueParticipationSource
-): { id: number; name: string }[] {
-  const reply = pendingIssueReply(item)
-  if (reply) return reply.recipients
+type Person = IssuePendingReply['recipients'][number]
+
+function humanTarget(item: IssueParticipationSource, request?: IssueHumanRequest): Person | null {
   const ownerId = item.assignee_user_id ?? item.created_by_user_id
+  const id = request?.recipient_user_id ?? request?.responsible_user_id ?? ownerId
+  if (id == null) return null
   const ownerName =
     (ownerId === item.assignee_user_id ? item.assignee_name : null) ||
     (ownerId === item.created_by_user_id ? item.created_by_user_name : null)
+  const supplied =
+    request?.recipient_user_id != null ? request.recipient_name : request?.responsible_user_name
+  const name =
+    supplied ||
+    (id === ownerId ? ownerName : id === item.created_by_user_id ? item.created_by_user_name : null)
+  return { id, name: name?.trim() || '' }
+}
+
+interface PendingInputs {
+  replyRecipients: Person[]
+  assignees: Person[]
+  waitingSince: Map<string, string | null>
+}
+
+function earlierWait(current?: string | null, candidate?: string | null) {
+  if (!candidate || !Number.isFinite(Date.parse(candidate))) return current ?? null
+  return !current || Date.parse(candidate) < Date.parse(current) ? candidate : current
+}
+
+// Cards, filters and notifications share the same immutable Issue snapshot.
+// Index the recipients only. Each question keeps its own thread and comment ID.
+const inputByIssue = new WeakMap<IssueParticipationSource, PendingInputs | null>()
+
+function pendingInputs(item: IssueParticipationSource): PendingInputs | null {
+  if (isTerminal(item)) return null
+  const { pendingReply, pendingMemberReplies } = item.coordination ?? {}
+  if (!pendingReply && !pendingMemberReplies?.length && !item.human_requests?.length) return null
+  const cached = inputByIssue.get(item)
+  if (cached !== undefined) return cached
+  const assignees: Person[] = []
+  const waitingSince = new Map<string, string | null>()
+  function add(person: Person, since?: string) {
+    const key = String(person.id)
+    const previous = waitingSince.get(key)
+    if (previous === undefined) assignees.push(person)
+    waitingSince.set(key, earlierWait(previous, since))
+  }
+  function addReply(reply: IssuePendingReply) {
+    for (const recipient of reply.recipients) add(recipient, reply.waitingSince)
+  }
+  if (pendingReply) addReply(pendingReply)
+  pendingMemberReplies?.forEach(addReply)
   const requests = pendingIssueHumanRequests(item)
-  const targets = requests.length
-    ? requests.map(request => {
-        const id = request.recipient_user_id ?? request.responsible_user_id ?? ownerId
-        const supplied =
-          request.recipient_user_id != null ? request.recipient_name : request.responsible_user_name
-        return {
-          id,
-          name:
-            supplied ||
-            (id === ownerId
-              ? ownerName
-              : id === item.created_by_user_id
-                ? item.created_by_user_name
-                : null)
-        }
-      })
-    : [{ id: ownerId, name: ownerName }]
-  return targets.flatMap(target =>
-    target.id == null ? [] : [{ id: target.id, name: target.name?.trim() || '' }]
-  )
+  const replyRecipients = requests.length ? assignees.slice() : assignees
+  for (const request of requests) {
+    const person = humanTarget(item, request)
+    const since =
+      request.waiting_since ?? (request.recipient_user_id == null ? request.created_at : undefined)
+    if (person) add(person, since)
+  }
+  const inputs =
+    assignees.length || requests.length ? { replyRecipients, assignees, waitingSince } : null
+  inputByIssue.set(item, inputs)
+  return inputs
+}
+
+export function pendingIssueReplyRecipients(item: IssueParticipationSource) {
+  return pendingInputs(item)?.replyRecipients ?? []
+}
+
+export function issueHumanAssignees(item: IssueParticipationSource): Person[] {
+  const inputs = pendingInputs(item)
+  if (inputs) return inputs.assignees
+  const owner = humanTarget(item)
+  return owner ? [owner] : []
 }
 
 export type IssueParticipationViewer = string | number | readonly (string | number)[]
 
+function viewerIds(viewer: IssueParticipationViewer) {
+  return typeof viewer === 'object' ? viewer : [viewer]
+}
+
 function matchesViewer(id: unknown, viewer: IssueParticipationViewer): boolean {
-  const ids = typeof viewer === 'object' ? viewer : [viewer]
-  return ids.some(value => String(value) === String(id))
+  return id != null && viewerIds(viewer).some(value => String(value) === String(id))
 }
 
 export function issueNeedsUser(
   item: IssueParticipationSource,
   userId: IssueParticipationViewer
 ): boolean {
-  return (
-    issueParticipation(item) === 'human' &&
-    issueHumanAssignees(item).some(person => matchesViewer(person.id, userId))
-  )
+  if (issueParticipation(item) !== 'human') return false
+  const inputs = pendingInputs(item)
+  return inputs
+    ? viewerIds(userId).some(id => inputs.waitingSince.has(String(id)))
+    : matchesViewer(item.assignee_user_id ?? item.created_by_user_id, userId)
 }
 
 /** Missing historical handoff evidence must not become an invented waiting age. */
@@ -169,26 +218,13 @@ export function issueWaitingSince(
   userId: IssueParticipationViewer
 ): string | null {
   if (!issueNeedsUser(item, userId)) return null
-  const reply = pendingIssueReply(item)
-  if (reply) return Number.isFinite(Date.parse(reply.waitingSince)) ? reply.waitingSince : null
-  const requests = pendingIssueHumanRequests(item)
-  if (requests.length) {
-    const mine = requests.filter(request =>
-      matchesViewer(
-        request.recipient_user_id ??
-          request.responsible_user_id ??
-          item.assignee_user_id ??
-          item.created_by_user_id,
-        userId
-      )
-    )
-    const times = mine
-      .map(
-        request =>
-          request.waiting_since ?? (request.recipient_user_id == null ? request.created_at : null)
-      )
-      .filter((value): value is string => Boolean(value) && Number.isFinite(Date.parse(value!)))
-    return times.sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null
+  const inputs = pendingInputs(item)
+  if (inputs) {
+    let earliest: string | null = null
+    for (const id of viewerIds(userId)) {
+      earliest = earlierWait(earliest, inputs.waitingSince.get(String(id)))
+    }
+    return earliest
   }
   const currentPersonId = item.assignee_user_id ?? item.created_by_user_id
   const latestAssignment = item.assignment_history?.at(-1)

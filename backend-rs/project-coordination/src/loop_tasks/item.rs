@@ -23,7 +23,7 @@ use super::item_access::{
 };
 use super::item_response::{
     LoopItemDetailResponse, LoopItemResponse, ProjectFacts, coordination_header, detail_values,
-    pending_reply,
+    project_questions,
 };
 use super::loop_repository::{LoopItemRepository, split_external_item_id};
 use crate::ProjectState;
@@ -283,21 +283,20 @@ pub(crate) async fn enrich_external_list(
     }
     let ids = roots.keys().cloned().collect::<Vec<_>>();
     let params = vec!["?"; ids.len()].join(",");
-    let sql = format!(
-        "SELECT message_id, JSON_OBJECT('group',metadata->'$.group','round',metadata->'$.round',
-           'pending_reply',metadata->'$.pending_reply',
-           'manager_reply_comment_id',metadata->'$.manager_reply_comment_id')
-         FROM project_chat_messages WHERE message_id IN ({params}) AND message_type='coordination'
-         AND status='active' AND metadata->'$.pending_reply' IS NOT NULL"
-    );
+    let sql = crate::loop_item_executions::list_questions_sql(&params);
     let rows: Vec<(String, Json<Value>)> = mysql.fetch_all(sql, ids).await?;
     for (key, Json(root)) in rows {
-        if let Some((item, dispatch)) = roots.remove(&key)
-            && let Some(reply) = pending_reply(&root)
-        {
+        if let Some((item, dispatch)) = roots.remove(&key) {
+            let questions = root["member_questions"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice);
+            if root["pending_reply"].is_null() && questions.is_empty() {
+                continue;
+            }
             let mut view = coordination_header(&root, &dispatch, false);
-            view["pendingReply"] = reply;
-            item.coordination = Some(view);
+            if project_questions(&mut view, &root, questions) {
+                item.coordination = Some(view);
+            }
         }
     }
     Ok(())
@@ -521,12 +520,20 @@ mod tests {
                         "issue_coordination",
                         &["1", &id, "collaboration-group:42:current"],
                     );
-                    let root = json!({
+                    let mut root = json!({
                         "group":{"leader":{"kind":"agent","id":"7"}}, "round":2,
                         "pending_reply":{"thread":"thread","message_id":id,"question_id":60,
                             "recipients":[5],"recipient_names":{"5":"Sam","8":"private"},
                             "waiting_since":"2026-11-08T02:00:00Z","execution_id":99}
                     });
+                    if n % 2 == 0 {
+                        let first = root["pending_reply"].take();
+                        root["member_questions"] = json!([first, {
+                            "thread":"other","message_id":"another","question_id":61,
+                            "recipients":[9],"recipient_names":{"9":"Lee"},
+                            "waiting_since":"2026-11-08T02:01:00Z","execution_id":100
+                        }]);
+                    }
                     vec![
                         ("message_id", Cell::Text(key)),
                         ("root", Cell::Text(root.to_string())),
@@ -544,15 +551,23 @@ mod tests {
             let requests = db.requests();
             let roots = requests.iter().find(|q| q.sql == queries[1]).unwrap();
             assert_eq!(roots.args, count);
-            for item in &items[..count] {
+            for (index, item) in items[..count].iter().enumerate() {
                 let view = item.coordination.as_ref().unwrap();
-                assert_eq!(view["pendingReply"]["questionId"], item.id);
-                assert_eq!(
-                    view["pendingReply"]["recipients"],
-                    json!([{"id":5,"name":"Sam"}])
-                );
+                let reply = if index % 2 == 0 {
+                    assert!(view.get("pendingMemberReplies").is_none());
+                    &view["pendingReply"]
+                } else {
+                    assert!(view.get("pendingReply").is_none());
+                    let members = view["pendingMemberReplies"].as_array().unwrap();
+                    assert_eq!(members.len(), 2);
+                    assert_eq!(members[1]["threadId"], "other");
+                    assert_eq!(members[1]["recipients"], json!([{"id":9,"name":"Lee"}]));
+                    &members[0]
+                };
+                assert_eq!(reply["questionId"], item.id);
+                assert_eq!(reply["recipients"], json!([{"id":5,"name":"Sam"}]));
                 assert_eq!(view["canCoordinate"], false);
-                assert!(view["pendingReply"].get("execution_id").is_none());
+                assert!(reply.get("execution_id").is_none());
             }
             assert!(
                 items[count..]

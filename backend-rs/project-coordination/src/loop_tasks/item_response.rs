@@ -344,40 +344,6 @@ pub(super) struct CoordinationViewer<'a> {
     pub(super) item_status: &'a str,
 }
 
-// Project only public comment references and the verified recipients. The
-// coordination root also holds execution and delivery data private to the run.
-pub(super) fn pending_reply(root: &Value) -> Option<Value> {
-    let pending = root.get("pending_reply")?;
-    let question_id = pending["question_id"].as_u64().filter(|id| *id > 0)?;
-    // A follow-up still belongs to the original dispatch execution. Compare
-    // the monotonic comment boundary, not the continuation's execution ID.
-    if root["group"]["leader"]["kind"] != "agent"
-        || root["manager_reply_comment_id"]
-            .as_u64()
-            .is_some_and(|id| id >= question_id)
-    {
-        return None;
-    }
-    let thread = pending["thread"].as_str().filter(|id| !id.is_empty())?;
-    let question = pending["message_id"].as_str().filter(|id| !id.is_empty())?;
-    let since = pending["waiting_since"].as_str()?;
-    chrono::DateTime::parse_from_rfc3339(since).ok()?;
-    let recipients = pending["recipients"]
-        .as_array()?
-        .iter()
-        .map(|id| {
-            let id = id.as_u64().filter(|id| *id > 0)?;
-            let name = pending["recipient_names"].get(id.to_string())?.as_str()?;
-            Some(json!({"id":id,"name":name}))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    (!recipients.is_empty()).then(|| {
-        json!({
-            "threadId":thread, "questionId":question, "recipients":recipients, "waitingSince":since
-        })
-    })
-}
-
 pub(super) async fn coordination_view(
     mysql: &impl brz_mysql::Mysql,
     project_id: &str,
@@ -412,13 +378,13 @@ pub(super) async fn coordination_view(
             return Ok(None);
         }
         let group = &root.0["group"];
-        let (waiting, assignments) = match root.0["last_batch"].as_str() {
+        let (waiting, assignments, questions) = match root.0["last_batch"].as_str() {
             Some(batch) => {
                 crate::loop_item_executions::assignment_progress(mysql, project_id, item_id, batch)
                     .await
                     .map_err(HttpError::internal)?
             }
-            None => (false, Vec::new()),
+            None => (false, Vec::new(), Vec::new()),
         };
         let can_coordinate = viewer.execute
             && !waiting
@@ -431,9 +397,8 @@ pub(super) async fn coordination_view(
         view["assignments"] = Value::Array(assignments);
         if status == "active"
             && !matches!(viewer.item_status, "completed" | "cancelled" | "archived")
-            && let Some(reply) = pending_reply(&root.0)
         {
-            view["pendingReply"] = reply;
+            project_questions(&mut view, &root.0, &questions);
         }
         Some(view)
     } else {
@@ -901,8 +866,8 @@ fn activity_read_sequence(metadata: &ItemMetadata, user_id: i32) -> i64 {
 
 #[path = "item_response_views.rs"]
 mod item_response_views;
-pub(super) use item_response_views::coordination_header;
 use item_response_views::*;
+pub(super) use item_response_views::{coordination_header, project_questions};
 
 /// A metadata value that is a JSON string, cloned; otherwise `None`.
 fn json_string(value: Option<&Value>) -> Option<String> {

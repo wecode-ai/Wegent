@@ -760,7 +760,7 @@ When a team needs your input on a cloud project Issue, the manager or an assigne
 
 The current round stays open while the team waits. Only a mentioned person who still has permission to run the agent can answer the question. Other people can join the discussion without resuming the work. A business answer does not grant permission to perform an action.
 
-If the manager fails to process your answer, an available retry uses the original reply. If the question returns to waiting for your input, select **Reply** on that same question and answer again.
+If the system schedules a retry for the manager during status reconciliation, the retry uses your original answer. If the executor reports a failure directly or the system schedules no retry, the question returns to waiting while it is still current. Select **Reply** on that same question and answer again.
 
 The **Execution tasks** section lists these independent tasks separately. An increased task count normally means that a new top-level comment was sent; a thread reply adds another turn to the original task instead.
 

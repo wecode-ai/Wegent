@@ -65,6 +65,7 @@ pub(super) async fn ask(
     let mut pending = json!({
         "thread":thread, "message_id":message, "question_id":question,
         "recipients":audience.recipients, "execution_id":run.id,
+        "recipient_names":audience.recipient_names, "waiting_since":chrono::Utc::now().to_rfc3339(),
     });
     let (row, path) = if source.is_dispatch() {
         let id = match answer {
@@ -74,8 +75,6 @@ pub(super) async fn ask(
             Some(signed) => signed.root,
             None => ManagerReply::target(tx, source, who).await?,
         };
-        pending["recipient_names"] = json!(audience.recipient_names);
-        pending["waiting_since"] = json!(chrono::Utc::now().to_rfc3339());
         pending["runtime_task_id"] = json!(who.task_id);
         pending["turn_id"] = json!(who.turn_id);
         (id, "$.pending_reply".to_owned())
