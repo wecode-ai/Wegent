@@ -318,6 +318,7 @@ function ScopedCollaborationTemplatePage({
   onUse,
   onUseExisting,
   embedded = false,
+  allowPublication = !embedded,
   inSection = false,
   navigation: hostNavigation,
   footerTarget,
@@ -328,6 +329,7 @@ function ScopedCollaborationTemplatePage({
   onUse?(record: TemplateRecord): void
   onUseExisting?(record: TemplateRecord): void
   embedded?: boolean
+  allowPublication?: boolean
   inSection?: boolean
   navigation?: TemplatePageNavigation
   footerTarget?: HTMLElement | null
@@ -383,7 +385,7 @@ function ScopedCollaborationTemplatePage({
   )
   const { target, resource, snapshot } = useTemplatePublication(
     store,
-    !embedded && tab === 'mine' && !repair ? selected : null,
+    allowPublication && tab === 'mine' && !repair ? selected : null,
     detailState.selectedCache
   )
   const publication = snapshot.data
