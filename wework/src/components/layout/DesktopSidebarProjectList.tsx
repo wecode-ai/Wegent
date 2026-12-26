@@ -19,6 +19,7 @@ export function DesktopSidebarProjectList({
   projects,
   groups,
   devices,
+  registeredDeviceNames,
   groupByDevice,
   sidebarStateDeviceId,
   onReorder,
@@ -27,6 +28,7 @@ export function DesktopSidebarProjectList({
   projects: SidebarProject[]
   groups: SidebarProjectGroup[]
   devices: DesktopSidebarProps['devices']
+  registeredDeviceNames: DesktopSidebarProps['registeredDeviceNames']
   groupByDevice: boolean
   sidebarStateDeviceId: string | null
   onReorder: DesktopSidebarProps['onReorderRuntimeProjects']
@@ -37,14 +39,13 @@ export function DesktopSidebarProjectList({
   const labels = useMemo(
     () =>
       grouped
-        ? labelSidebarProjectGroups(
-            groups,
-            devices,
-            t('todo.workflow_execution_local_device'),
-            t('todo.other_projects')
-          )
+        ? labelSidebarProjectGroups(groups, devices, registeredDeviceNames, {
+            local: t('todo.workflow_execution_local_device'),
+            other: t('todo.other_projects'),
+            unknown: t('workbench.environment_device_unknown'),
+          })
         : [],
-    [groups, devices, grouped, t]
+    [groups, devices, registeredDeviceNames, grouped, t]
   )
   const move = async (moved: SidebarProject, before: SidebarProject | null) => {
     const request =
@@ -89,9 +90,7 @@ export function DesktopSidebarProjectList({
                     className="flex h-[30px] min-w-0 items-center gap-2.5 px-2.5 text-xs font-medium text-[rgb(var(--color-sidebar-text-secondary))]"
                   >
                     <Monitor aria-hidden="true" className="size-4 shrink-0" />
-                    <Tooltip
-                      label={group.deviceId ? `${label.name} · ${group.deviceId}` : label.name}
-                    >
+                    <Tooltip label={label.name}>
                       <span className="min-w-0 truncate">{label.name}</span>
                     </Tooltip>
                     {label.suffix && <span className="shrink-0 tabular-nums">{label.suffix}</span>}

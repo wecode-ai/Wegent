@@ -1878,6 +1878,14 @@ function usesCodexHistory(address: RuntimeTaskAddress): boolean {
     .usesLegacyHistory
 }
 
+function workspaceDeviceName(workspace: Record<string, unknown>, remote: boolean) {
+  return (
+    stringValue(workspace.deviceName) ??
+    stringValue(workspace.device_name) ??
+    (remote ? null : LOCAL_EXECUTOR_PLACEHOLDER)
+  )
+}
+
 function normalizeRuntimeWorkDeviceId(
   runtimeWork: RuntimeWorkListResponse,
   localDeviceId: string,
@@ -1909,11 +1917,7 @@ function normalizeRuntimeWorkDeviceId(
         workspace.workspaceSource === 'remote' && workspace.remoteHostId
           ? workspace.remoteHostId
           : localDeviceId,
-      deviceName:
-        stringValue(workspaceRecord.deviceName) ??
-        stringValue(workspaceRecord.device_name) ??
-        workspace.deviceName ??
-        LOCAL_EXECUTOR_PLACEHOLDER,
+      deviceName: workspaceDeviceName(workspaceRecord, workspace.workspaceSource === 'remote'),
       deviceStatus:
         stringValue(workspaceRecord.deviceStatus) ??
         stringValue(workspaceRecord.device_status) ??
@@ -2053,7 +2057,7 @@ function adaptRuntimeWorkListResponse(
       id: workspaceId,
       projectId: null,
       deviceId: workspaceDeviceId,
-      deviceName: remoteHostId ?? LOCAL_EXECUTOR_PLACEHOLDER,
+      deviceName: workspaceDeviceName(workspace, workspaceSource === 'remote'),
       deviceStatus: workspaceDeviceId === localDeviceId ? 'online' : 'offline',
       available: workspaceDeviceId === localDeviceId,
       workspacePath,

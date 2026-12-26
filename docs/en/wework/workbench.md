@@ -165,6 +165,8 @@ When checks fail, a merge conflict exists, or Merge Queue enters an abnormal sta
 
 In **Tasks → left sidebar → Project spaces**, unpinned projects from multiple devices appear under device headings by default, with this device first. A single device needs no heading. Pinned projects stay together at the top.
 
+The sidebar keeps showing the registered name when a remote device goes offline or remote control is turned off. Hover over the heading to read the full name. If the name cannot be determined, the heading reads “Unknown device”.
+
 Drag a project within its device group to change its position. To arrange projects across devices, open **…** next to **Project spaces** and clear **Group by device**. This option appears when there are multiple groups. It takes effect immediately and is saved on this device. Switching views keeps the saved order and leaves code folders in place. Creating a task, editing an existing project or reconnecting a device preserves the relative positions of existing projects.
 
 Select a project name to expand or collapse its runtime tasks. Collapsed projects use a closed-folder icon; expanding a project changes the icon to an open folder so its state is easy to recognize.

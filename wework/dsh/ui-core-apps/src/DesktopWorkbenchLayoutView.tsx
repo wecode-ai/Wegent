@@ -209,6 +209,7 @@ export function DesktopWorkbenchLayoutView({
       user={state.user}
       projects={state.projects}
       devices={state.devices}
+      registeredDeviceNames={state.registeredDeviceNames}
       cloudWorkStatus={cloudWorkStatus}
       runtimeWork={state.runtimeWork}
       runtimeWorkLoad={state.runtimeWorkLoad}
