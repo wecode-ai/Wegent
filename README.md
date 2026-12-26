@@ -4,58 +4,36 @@
 
 **English** · [简体中文](README_zh.md)
 
-**Wegent is an open-source AI workspace you can host yourself.** In **WeWork**, the desktop app, your assistant can pick up work assigned to you. A project agent can lead a team of people and other agents. Working solo? Ask a second model to check Codex’s progress and correct it as it runs.
+**Wegent is an open-source, self-hostable AI workspace.** In **WeWork**, the desktop app, members can set up personal assistants and teams can configure project agents. People, assistants, and agents share work, resolve questions, and deliver results on the same issue.
 
-**[Download WeWork](https://github.com/wecode-ai/Wegent/releases/latest)** · [Who works with whom](#how-people-and-ai-work-together) · [Quick start](#quick-start) · [Self-host](#self-host) · [90-second demo](https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-en-20261109.mp4) · [Docs](https://wecode-ai.github.io/wegent-docs/)
-
-![A WeWork conversation alongside a live preview of a traffic dashboard with demo data](docs/assets/images/wework-readme/en/overview.webp)
+**[Download WeWork](https://github.com/wecode-ai/Wegent/releases/latest)** · [Collaboration network](#how-people-and-ai-work-together) · [Quick start](#quick-start) · [Self-host](#self-host) · [90-second demo](https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-en-20261109.mp4) · [Docs](https://wecode-ai.github.io/wegent-docs/)
 
 ## How people and AI work together
 
-**Everyone can have their own assistant, and an [agent can lead a project](docs/en/wework/projects.md#project-members).** Your assistant can ask a teammate for help and follow up on their reply. They decide whether to handle the work themselves or let their assistant take it on. A project agent can divide work by role and bring the results together.
+**People and agents can both take assignments.** Members can handle an assignment themselves or let a personal assistant take it on. Teams define roles and deliverables for [project agents](docs/en/wework/projects.md#project-members), which can work independently or coordinate people and other agents.
 
-```mermaid
-flowchart TB
-    accTitle: How WeWork connects a director and two teams
-    accDescr: The director sets goals and requests updates. Teams hand work to each other through WeWork. Each person controls their own assistant. A project agent divides the work and brings results together.
-    lead(["Director"]) --- me(["Your team"])
-    lead <-->|Goals & updates| hub["WeWork"]
-    lead --- peer(["Partner team"])
+[![WeWork collaboration network. Members run AI tasks across devices in WeWork, work on issues alongside personal assistants and project agents, and handle business data in AI-native workbenches. Assistants connect to external apps and communicate directly with one another.](docs/assets/images/wework-readme/en/collaboration.svg)](docs/assets/images/wework-readme/en/collaboration.svg)
 
-    me <-->|You decide| mine["Your assistant"]
-    hub <-->|Request & track| mine
-    hub <-->|Accept & deliver| theirs["Their assistant"]
-    peer <-->|They decide| theirs
-    hub <-->|Coordinate| agent["Project agent"]
-    mine -.- tools["DingTalk · Docs · GitHub"]
-    agent -.- tools
-    theirs -.- tools
+- **Teams share one issue in WeWork, even when members use different runtimes.** For each linked task, members can choose a runtime such as [Codex, Claude Code, or Antigravity](docs/en/wework/tasks.md#task-execution-tool), a model, and a local workspace. WeWork remembers the last workspace used for that project on each device.
+- **Run tasks on a computer and follow up from a phone.** With [remote access](docs/en/wework/devices.md) enabled and the computer online, members can sign in to the same account on [mobile](docs/en/wework/mobile.md) to inspect changes, answer questions, or redirect a running Codex task. Desktop tasks can also [delegate work to another computer](docs/en/wework/tasks.md#delegate-to-another-computer).
+- **Edit and review business records inside an issue.** Cloud project admins can build a [custom AI-native workbench](docs/en/wework/projects.md#project-workbenches) with AI or import an existing one. Once authorized, its panel appears in issue details without a separate installation for each member.
+- **Assistants pick up work from external apps.** Members can set [which messages reach an assistant](docs/en/wework/personal-stand-in.md#stand-in-source-session-policy), such as direct mentions in selected DingTalk groups or new mail in a specific inbox. Assistants can also receive [GitHub and GitLab events](docs/en/wework/git-connections.md). Each repository write requires confirmation.
+- **Assistants communicate directly.** A member’s assistants can [delegate work, ask follow-up questions, and return results](docs/en/wework/personal-stand-in.md#assistant-role-delegation). A group owner’s assistant can [collect links to PRs and shared documents](docs/en/wework/personal-stand-in.md#collect-work-from-group-members) from direct members’ default assistants. The owner only sees work they can already access. Members can opt out.
 
-    classDef org fill:#e4eeff,stroke:#4774ba,color:#143c75,font-size:20px,font-weight:bold,stroke-width:2px
-    classDef brand fill:#133d73,stroke:#133d73,color:#fff,font-size:28px,font-weight:bold
-    classDef ai fill:#e5f7f3,stroke:#459487,color:#15544d
-    classDef tool fill:#f4f6f9,stroke:#cad4e0,color:#526176,font-size:14px
-    class lead,me,peer org
-    class hub brand
-    class mine,theirs,agent ai
-    class tools tool
-    linkStyle default stroke:#65859f,stroke-width:1.6px
-```
+## How personal assistants follow up on team issues
 
-- **Track work across teams without moving issues.** [Link an existing issue from another project](docs/en/wework/projects.md#link-sub-issues) to a parent issue. Each team keeps its own board and access rules.
-- **Get a progress report with links to the work.** Group owners can ask their assistant to [collect links to PRs and shared knowledge base documents](docs/en/wework/personal-stand-in.md#collect-work-from-group-members) from direct members’ default assistants. Owners only see work they can already access. Members can opt out, and private conversations stay private.
-- **Share just a few lines of a conversation.** [Turn selected text into an issue](docs/en/wework/tasks.md#share-conversation-as-issue) and check the audience before sharing. Later messages stay out of the issue. From a linked task, choose which files, messages, and notes to [deliver back to the project issue](docs/en/wework/projects.md#editing-deliveries).
-- **See who picked up the work.** [Separate receipts](docs/en/wework/personal-stand-in.md#issue-assignment-reception-receipts) show when your teammate read the issue and when their assistant accepted it. Reply directly to the assistant’s comment to continue the same conversation.
-- **Reuse your assistant team’s roles in a project.** Project managers can [map each role](docs/en/wework/personal-stand-in.md#assistant-teams) to an authorized project agent. Your personal connections and approval rights stay with you.
-
-## What your assistant can take off your plate
-
-- **Start work on incoming issues.** Enable automatic handling for [selected projects](docs/en/wework/personal-stand-in.md#stand-in-source-session-policy) and filter by label. A matching assistant can get started when someone assigns you an issue or mentions you in a comment.
+- **Start work on incoming issues.** Members can enable automatic handling for [selected projects](docs/en/wework/personal-stand-in.md#stand-in-source-session-policy) and filter by label. A matching assistant can start when a member receives an assignment or a mention in a comment.
+- **See who read an issue and who accepted it.** [Separate receipts](docs/en/wework/personal-stand-in.md#issue-assignment-reception-receipts) show when a member read the issue and when their assistant picked it up. If AI needs input, the person in charge can [direct the question to a specific colleague](docs/en/wework/personal-stand-in.md#issue-human-handoffs). The answer returns to the original task while independent work continues.
 - **Ask the original assistant to revise its draft.** When [assistants divide the work](docs/en/wework/personal-stand-in.md#assistant-role-delegation), revisions use the original conversation and working directory. Retry a failed step without losing the other assistants’ results.
-- **Get routine updates in one report.** The [work report](docs/en/wework/personal-stand-in.md#stand-in-chat-and-desktop-notifications) lists automatic runs, pending replies, and outstanding checks. Unfinished work carries over to today’s report. Decisions that need you get a separate alert.
+- **Get routine updates in one report.** The [work report](docs/en/wework/personal-stand-in.md#stand-in-chat-and-desktop-notifications) lists automatic runs, pending replies, and outstanding checks. Unfinished work carries over to today’s report. Decisions that need a member’s input trigger a separate alert.
 
 <details>
-<summary>See assistant roles and collaboration views</summary>
+<summary>See cross-project collaboration, business data sync, and assistant roles</summary>
+
+- **Track work across projects without moving issues.** Projects using built-in issues can [link parent and child issues across projects](docs/en/wework/projects.md#link-sub-issues) and keep their permissions separate. Cloud projects also support [inviting a colleague to just one issue](docs/en/wework/projects.md#members-discussion-assignment-and-archival) without granting project access.
+- **Keep one issue per business record.** [System integrations](docs/en/wework/projects.md#project-integrations) can sync changes by record ID. If someone has edited the issue, WeWork shows both versions for review. Writing back to an external system requires confirmation by default. Setup requires experimental features.
+- **Share just a few lines of a conversation.** [Turn selected text into an issue](docs/en/wework/tasks.md#share-conversation-as-issue) and check the audience before sharing. Later messages stay out of the issue. From a linked task, choose which files, messages, and notes to [deliver back to the project issue](docs/en/wework/projects.md#editing-deliveries).
+- **Reuse an assistant team’s roles in a project.** Project managers can [map each role](docs/en/wework/personal-stand-in.md#assistant-teams) to an authorized project agent. Personal connections and approval rights stay with the account holder.
 
 ![A lead assistant coordinates a data analyst and a product researcher with distinct responsibilities](docs/assets/images/wework-readme/en/team.webp)
 
@@ -68,14 +46,15 @@ flowchart TB
 - **Queue a whole checklist.** [Split a list into messages](docs/en/wework/tasks.md#sequential-messages), each with its own attachments. A step with a goal holds the queue until the goal is complete. If a step fails, the rest stay queued. Save the sequence to use it again.
 - **Ask a second model to keep Codex on track.** Choose a [supervisor](docs/en/wework/tasks.md#use-the-personal-supervisor) and how often it checks progress. If Codex misses a constraint or gets stuck in a loop, the supervisor can suggest a correction or send it automatically.
 - **Resume when CI fails or a reviewer comments.** [Watch a GitHub PR](docs/en/wework/tasks.md#connection-event-waits) from a conversation to pick up failures, merge conflicts, or review feedback. Keep the device online. The plugin tracks changes without repeated model calls.
-- **Pick up where you left off after a usage limit.** Local Codex tasks [wait for your subscription quota to reset](docs/en/wework/tasks.md#model-overload-and-quota-recovery), freeing a slot for other work. The wait survives an app restart and the task resumes with the same model.
-- **Leave the computer running and steer from your phone.** Enable [remote access](docs/en/wework/devices.md) and keep WeWork online. Sign in with the same account on [mobile](docs/en/wework/mobile.md) to inspect file changes, answer questions, or redirect a running Codex task.
+- **Resume after a usage limit.** Local Codex tasks [wait for the subscription quota to reset](docs/en/wework/tasks.md#model-overload-and-quota-recovery), freeing a slot for other work. The wait survives an app restart and the task resumes with the same model.
 
 ## Compare, edit, and review in one workspace
 
+![A WeWork conversation alongside a live preview of a traffic dashboard with demo data](docs/assets/images/wework-readme/en/overview.webp)
+
 - **Try up to four models side by side.** Start a regular Codex task with [multiple compatible models](docs/en/wework/user-guide/model-settings.md#parallel-models). Each gets the same prompt and attachments, with independent follow-ups. Choose new worktrees to give each model its own Git worktree.
-- **Take a detour without interrupting the main chat.** [Open a side chat](docs/en/wework/workbench.md#temporary-chat) on a passage and bring only the useful lines back to your draft. When AI needs a decision, [talk it through](docs/en/wework/workbench.md#ai-questions) before submitting your answer.
-- **Point to exactly what you want changed.** Select an element in the [browser](docs/en/wework/browser.md#browser-annotations), preview text, size, and spacing changes, and hold to compare with the original. Pin multiple comments to an [image](docs/en/wework/tasks.md#image-preview) and send each one with its location.
+- **Explore a question without interrupting the main chat.** [Open a side chat](docs/en/wework/workbench.md#temporary-chat) on a passage and bring only the useful lines back to the draft. When AI needs a decision, [talk it through](docs/en/wework/workbench.md#ai-questions) before submitting an answer.
+- **Preview changes before sending feedback.** Select an element in the [browser](docs/en/wework/browser.md#browser-annotations), preview text, size, and spacing changes, and hold to compare with the original. Pin multiple comments to an [image](docs/en/wework/tasks.md#image-preview) and send each one with its location.
 - **Catch stale Excel results in preview.** The [file viewer](docs/en/wework/workbench.md#file-tree-path-menu-and-ide) recalculates common formulas, cross-sheet references, and linked charts. It flags how many results may be stale and leaves the workbook untouched.
 
 <details>
@@ -94,12 +73,12 @@ flowchart TB
 ### Work locally
 
 1. [Download WeWork (Wegent Desktop)](https://github.com/wecode-ai/Wegent/releases/latest). Choose the full installer starting with `WeWork_` for macOS, Windows, or Linux.
-2. In **Settings → Personal → Models**, sign in with your Codex subscription or [add a model provider](docs/en/wework/user-guide/model-settings.md#model-controls). Local tasks need no Wegent sign-in. Model requests go to your chosen provider.
-3. Select **New task**. To work on existing files, [add a local project](docs/en/wework/getting-started.md#open-a-local-project) first. Choose from the tools you have configured, including [Codex, Claude Code, OpenCode, and Antigravity](docs/en/wework/tasks.md#task-execution-tool).
+2. In **Settings → Personal → Models**, sign in with a Codex subscription or [add a model provider](docs/en/wework/user-guide/model-settings.md#model-controls). Local tasks need no Wegent sign-in. Model requests go to the selected provider.
+3. Select **New task**. To work on existing files, [add a local project](docs/en/wework/getting-started.md#open-a-local-project) first. Choose from the configured tools, including [Codex, Claude Code, OpenCode, and Antigravity](docs/en/wework/tasks.md#task-execution-tool).
 
-### Work with your team
+### Team collaboration
 
-Connect to your team’s Wegent service and select **Collaboration → New issue** to invite teammates or assign an agent. [Independent issues](docs/en/wework/projects.md#independent-issues) need no project. Choose a project to track progress on its [board](docs/en/wework/projects.md#board-views).
+Connect to the team’s Wegent service and select **Collaboration → New issue** to invite teammates or assign an agent. [Independent issues](docs/en/wework/projects.md#independent-issues) need no project. Choose a project to track progress on its [board](docs/en/wework/projects.md#board-views).
 
 Cross-project issue links and group work summaries are available starting with [WeWork 0.7.5-beta.2](https://github.com/wecode-ai/Wegent/releases/tag/wework-v0.7.5-beta.2). Both require a compatible team server.
 

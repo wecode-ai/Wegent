@@ -4,58 +4,36 @@
 
 [English](README.md) · **简体中文**
 
-**Wegent 是开源、可自托管的 AI 工作平台。** 在桌面端 **WeWork**，个人助理可以接手分给你的工作，项目智能体可以协调同事和其他智能体共同交付。独自工作时，你还可以让另一个模型监督 Codex，发现跑偏就及时纠正。
+**Wegent 是开源、可自托管的 AI 工作平台。** 在桌面端 **WeWork**，成员可以配置个人助理，团队可以为项目设置智能体。成员、助理和智能体在同一条事项（Issue）里分工、答疑和交付。
 
-**[下载 WeWork](https://github.com/wecode-ai/Wegent/releases/latest)** · [协作关系图](#人和-ai-怎么协作) · [快速开始](#快速开始) · [自托管](#自托管) · [90 秒协作演示](https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-zh-20261109.mp4) · [文档](https://wecode-ai.github.io/wegent-docs/zh/)
-
-![WeWork 左侧是任务对话，右侧在内置浏览器中预览交互式流量仪表盘（演示数据）](docs/assets/images/wework-readme/zh/overview.webp)
+**[下载 WeWork](https://github.com/wecode-ai/Wegent/releases/latest)** · [协作网络](#人和-ai-怎么协作) · [快速开始](#快速开始) · [自托管](#自托管) · [90 秒协作演示](https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-zh-20261109.mp4) · [文档](https://wecode-ai.github.io/wegent-docs/zh/)
 
 ## 人和 AI 怎么协作
 
-**你和同事可以各自配备助理，项目也能由[智能体牵头](docs/zh/wework/projects.md#project-members)。** 你的助理可以找同事协作、跟进答复。同事决定亲自处理还是让自己的助理代办。项目智能体按职责分派工作，收齐各方成果后统一交付。
+**人和智能体都能承接任务。** 成员接到任务后，可以亲自处理，也可以让个人助理代办。团队为[项目智能体](docs/zh/wework/projects.md#project-members)设定职责和交付要求，让它独立执行，或牵头协调成员和其他智能体。
 
-```mermaid
-flowchart TB
-    accTitle: WeWork 如何连接负责人和不同团队
-    accDescr: 负责人设定目标并按需了解成果。你的团队与协作团队通过 WeWork 交接工作，成员各自授权助理，项目智能体负责分工与汇总。
-    lead(["部门负责人"]) --- me(["你的团队"])
-    lead <-->|定目标 · 按需汇总| hub["WeWork"]
-    lead --- peer(["协作团队"])
+[![WeWork 组织协作网络。成员通过 WeWork 跨设备执行 AI 任务，在事项里与个人助理、项目智能体协作，通过 AI 原生工作台处理业务数据。助理连接外部应用，也能彼此通信。](docs/assets/images/wework-readme/zh/collaboration.svg)](docs/assets/images/wework-readme/zh/collaboration.svg)
 
-    me <-->|本人授权| mine["你的助理"]
-    hub <-->|发起与跟进| mine
-    hub <-->|接手与交付| theirs["同事的助理"]
-    peer <-->|本人授权| theirs
-    hub <-->|分工与汇总| agent["项目智能体"]
-    mine -.- tools["钉钉 · 知识库 · GitHub"]
-    agent -.- tools
-    theirs -.- tools
+- **团队在 WeWork 里协作，成员各选执行引擎。** 在同一条事项下发起 AI 任务时，成员可以分别选择 [Codex、Claude Code、Antigravity 等底层引擎](docs/zh/wework/tasks.md#task-execution-tool)，并指定模型和本地工作区。WeWork 会在当前设备上记住该项目上次使用的工作区。
+- **电脑执行，手机跟进。** 电脑开启[远程访问](docs/zh/wework/devices.md)并保持在线后，成员用同一账号在[手机](docs/zh/wework/mobile.md)上查看改动、回答问题，或给正在运行的 Codex 补充要求。桌面任务也能[委派给另一台电脑](docs/zh/wework/tasks.md#delegate-to-another-computer)。
+- **成员在事项里就能编辑和复核业务记录。** 云端项目管理员可用 AI 创建工作台，也可直接导入。授权后，[自定义 AI 原生工作台](docs/zh/wework/projects.md#project-workbenches)能将业务面板嵌入事项详情，成员无需单独安装。
+- **助理从外部应用接手工作。** 成员可指定[钉钉群和收件箱](docs/zh/wework/personal-stand-in.md#stand-in-source-session-policy)，让助理只接收群里 @ 本人的消息，或跟进新邮件。助理也能接收 [GitHub 和 GitLab 事件](docs/zh/wework/git-connections.md)，写入仓库前仍需逐次确认。
+- **助理之间直接通信。** 同一成员的助理可以[互相委派、追问和回传成果](docs/zh/wework/personal-stand-in.md#assistant-role-delegation)。群组所有者的助理可以向直接成员的默认助理[收集 PR 和共享文档链接](docs/zh/wework/personal-stand-in.md#从-group-成员收集工作成果)。只汇总所有者有权查看的成果，成员可以关闭共享。
 
-    classDef org fill:#e4eeff,stroke:#4774ba,color:#143c75,font-size:20px,font-weight:bold,stroke-width:2px
-    classDef brand fill:#133d73,stroke:#133d73,color:#fff,font-size:28px,font-weight:bold
-    classDef ai fill:#e5f7f3,stroke:#459487,color:#15544d
-    classDef tool fill:#f4f6f9,stroke:#cad4e0,color:#526176,font-size:14px
-    class lead,me,peer org
-    class hub brand
-    class mine,theirs,agent ai
-    class tools tool
-    linkStyle default stroke:#65859f,stroke-width:1.6px
-```
+## 个人助理如何跟进团队事项
 
-- **跨团队跟进，事项留在原项目。** 在[父事项下关联另一个项目已有的事项](docs/zh/wework/projects.md#link-sub-issues)，两边各用自己的看板，访问权限保持不变。
-- **负责人能直接拿到成果链接。** 群组所有者可以让自己的助理[汇总成员的 PR 和共享知识库文档](docs/zh/wework/personal-stand-in.md#从-group-成员收集工作成果)。群组直接成员的默认助理只返回所有者有权查看的成果链接。成员可关闭这项共享，私聊内容不会公开。
-- **只分享对话里的几行。** [选中文字创建事项](docs/zh/wework/tasks.md#share-conversation-as-issue)，提交前核对可见范围。后续对话不会同步过去。项目成员可以从关联任务中挑选文件、消息和说明，[交付到原事项](docs/zh/wework/projects.md#编辑交付物)。
-- **同事看过了，还是助理接手了？** [事项回执](docs/zh/wework/personal-stand-in.md#issue-分配接收回执)分别记录「本人已读」和「助理已接收」的时间。直接回复助理的评论，它就能在原会话继续处理。
-- **项目能沿用你的助理团队分工。** 管理员可以把[个人助理团队](docs/zh/wework/personal-stand-in.md#assistant-teams)的各个岗位绑定到已授权的项目智能体。个人连接和审批权留在本人账号。
-
-## 个人助理能替你跟进到哪一步
-
-- **分给你的事项，助理可以先做。** 为[指定项目](docs/zh/wework/personal-stand-in.md#stand-in-source-session-policy)开启自动处理，按标签筛选事项。有人指派事项或在评论里 @ 你时，匹配的助理就能接手。
+- **分给成员的事项，助理可以先做。** 成员为[指定项目](docs/zh/wework/personal-stand-in.md#stand-in-source-session-policy)开启自动处理后，可按标签筛选事项。收到指派或在评论中被 @ 时，匹配的助理就能接手。
+- **成员已读和助理接单各有回执。** [事项详情](docs/zh/wework/personal-stand-in.md#issue-分配接收回执)能看到两个时间。AI 有问题时，负责人可以[指定一位同事回答](docs/zh/wework/personal-stand-in.md#issue-的人工介入闭环)。答复直接送回原任务，不依赖答案的工作照常进行。
 - **评审意见直接交回写初稿的助理。** 多位助理[分工协作](docs/zh/wework/personal-stand-in.md#assistant-role-delegation)时，返工沿用原会话和工作目录。某一步失败可以单独重试，其他助理的成果仍然保留。
-- **办完的事进报告，需要你决定的事单独提醒。** [工作报告](docs/zh/wework/personal-stand-in.md#助理聊天与桌面通知)汇总自动处理的结果，列出还在等谁回复、等哪项检查。昨天没办完的事留在今天的「持续跟进」。
+- **办完的事进报告，需要本人决定的事单独提醒。** [工作报告](docs/zh/wework/personal-stand-in.md#助理聊天与桌面通知)汇总自动处理的结果，列出还在等谁回复、等哪项检查。昨天没办完的事留在今天的「持续跟进」。
 
 <details>
-<summary>查看助理团队分工和协作界面</summary>
+<summary>查看跨项目协作、业务数据同步和助理团队分工</summary>
+
+- **跨项目跟进，事项留在原来的看板上。** 使用内置事项的项目可以[跨项目关联父子事项](docs/zh/wework/projects.md#link-sub-issues)，两个项目的权限保持独立。云端项目还可以[只邀请同事参与一条事项](docs/zh/wework/projects.md#项目成员讨论转派与归档)，无需开放整个项目。
+- **同一笔业务，持续更新同一条事项。** [系统接入](docs/zh/wework/projects.md#project-integrations)能按业务编号同步外部数据。有人改过事项时，WeWork 会并排显示差异，等人确认。回写业务系统前，默认每次都要确认。配置接入需开启实验性功能。
+- **只分享对话里的几行。** [选中文字创建事项](docs/zh/wework/tasks.md#share-conversation-as-issue)，提交前核对可见范围。后续对话不会同步过去。项目成员可以从关联任务中挑选文件、消息和说明，[交付到原事项](docs/zh/wework/projects.md#编辑交付物)。
+- **项目能沿用个人助理团队的分工。** 管理员可以把[个人助理团队](docs/zh/wework/personal-stand-in.md#assistant-teams)的各个岗位绑定到已授权的项目智能体。个人连接和审批权留在本人账号。
 
 ![按角色设置每位助理的职责，指定牵头助理汇总结果](docs/assets/images/wework-readme/zh/team.webp)
 
@@ -66,15 +44,16 @@ flowchart TB
 ## 长任务不用一直盯着
 
 - **整份清单按顺序执行。** [按顺序发送](docs/zh/wework/tasks.md#sequential-messages)能把列表拆成多条消息，每条都能带附件。前一步设了目标，就等目标完成再发下一条。失败时保留余下步骤，整组可以保存复用。
-- **让另一个模型检查 Codex 有没有跑偏。** 开启[监督](docs/zh/wework/tasks.md#使用助理监督)，自选巡检模型和频率。发现遗漏要求或反复卡在同一步时，可以先给你建议，也可以自动发出纠正指令。
+- **让另一个模型检查 Codex 有没有跑偏。** 开启[监督](docs/zh/wework/tasks.md#使用助理监督)，自选巡检模型和频率。发现遗漏要求或反复卡在同一步时，监督模型可以提出建议，也可以自动发出纠正指令。
 - **CI 失败或收到评审意见，原会话自动继续。** [订阅 GitHub PR](docs/zh/wework/tasks.md#connection-event-waits) 后，保持执行设备在线。等待期间由插件跟踪状态，无需反复调用模型。
 - **Codex 订阅额度恢复后接着跑。** 本机 Codex 任务会[排队等待](docs/zh/wework/tasks.md#模型过载与额度恢复)，释放执行名额。重开 WeWork 仍保留等待记录，额度恢复后沿用原模型继续。
-- **电脑继续跑，手机上改方向。** 在电脑上开启[远程访问](docs/zh/wework/devices.md)并保持 WeWork 在线，用同一账号在[手机](docs/zh/wework/mobile.md)上看文件改动、回答问题，或直接给运行中的 Codex 补充要求。
 
 ## 在工作台里比较方案、修改和验收
 
+![WeWork 左侧是任务对话，右侧在内置浏览器中预览交互式流量仪表盘（演示数据）](docs/assets/images/wework-readme/zh/overview.webp)
+
 - **同一个问题，最多四个模型并排做。** 新建普通 Codex 任务时可[多选兼容模型](docs/zh/wework/user-guide/model-settings.md#parallel-models)，共享第一条消息和附件，分别追问。选择新建工作树后，每个模型都在独立的 Git 工作树里修改文件。
-- **临时追问，挑出结论再带回主对话。** 选中一段回复[开侧聊](docs/zh/wework/workbench.md#temporary-chat)，只把想采用的几句放回主对话草稿。遇到 AI 等你回答的问题，也可以[先聊聊](docs/zh/wework/workbench.md#ai-questions)，想清楚再提交。
+- **临时追问，挑出结论再带回主对话。** 选中一段回复[开侧聊](docs/zh/wework/workbench.md#temporary-chat)，只把想采用的几句放回主对话草稿。遇到 AI 提出的问题，也可以[先聊聊](docs/zh/wework/workbench.md#ai-questions)，想清楚再提交。
 - **直接在网页和图片上提意见。** 在[浏览器](docs/zh/wework/browser.md#browser-annotations)点选元素，预览文字、尺寸和间距的变化，按住对照原版。在[图片](docs/zh/wework/tasks.md#image-preview)上可以钉多条评论，把每条意见连同位置一起发给 AI。
 - **Excel 预览会提示过期风险。** [工作台](docs/zh/wework/workbench.md#file-tree-path-menu-and-ide)会重算常用公式、跨表引用和相关图表，提示无法重算的公式数量。原文件保持不变。
 
@@ -94,7 +73,7 @@ flowchart TB
 ### 在本机使用
 
 1. [下载 WeWork（Wegent Desktop）](https://github.com/wecode-ai/Wegent/releases/latest)，选择适合 macOS、Windows 或 Linux 的 `WeWork_` 完整安装包。
-2. 在 **设置 → 个人 → 模型** 中登录 Codex 订阅，或[添加自己的模型服务](docs/zh/wework/user-guide/model-settings.md#model-controls)。本地任务无需登录 Wegent，模型请求会发往你选择的服务。
+2. 在 **设置 → 个人 → 模型** 中登录 Codex 订阅，或[添加自己的模型服务](docs/zh/wework/user-guide/model-settings.md#model-controls)。本地任务无需登录 Wegent，模型请求会发往所选服务。
 3. 点击 **新建任务** 即可开始。处理已有文件时，先[添加本地项目](docs/zh/wework/getting-started.md#打开本地项目)。新任务可选已配置的 [Codex、Claude Code、OpenCode 或 Antigravity](docs/zh/wework/tasks.md#task-execution-tool)。
 
 ### 和团队协作
