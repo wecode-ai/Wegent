@@ -1,3 +1,4 @@
+import { KEYBINDINGS_CHANGED_EVENT } from '../../../electron/src/shared/workbench-keybindings'
 import { applyLanguagePreference } from '@/i18n/languagePreference'
 import {
   APP_PREFERENCES_CHANGED_EVENT,
@@ -80,6 +81,8 @@ export function createAppPreferencesStore({
     window.addEventListener(APP_PREFERENCES_CHANGED_EVENT, handlePreferencesChanged)
     const unsubscribe = isElectronRuntime()
       ? subscribeDesktopHostEvents(event => {
+          if (event.type === 'keybindings.changed')
+            window.dispatchEvent(new Event(KEYBINDINGS_CHANGED_EVENT))
           if (event.type === 'preferences.changed')
             emitAppPreferencesChanged(mergeAppPreferences(event.payload))
         })

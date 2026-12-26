@@ -3278,7 +3278,12 @@ async function configureDesktopRuntime(): Promise<void> {
             enabled => systemSleep.setEnabled(enabled),
             (type, payload) => desktopHostEvents.publish(type, payload)
           ),
-        { apps: smartApps, plugins: desktopRuntime, verify }
+        {
+          apps: smartApps,
+          plugins: desktopRuntime,
+          verify,
+          notifyKeybindings: () => desktopHostEvents.publish('keybindings.changed', {}),
+        }
       ),
     confirmPluginInstall: request =>
       confirmCoreDshPluginInstall(request, mainWindow, nativeDialogLanguage),

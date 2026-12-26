@@ -266,6 +266,7 @@ use concurrency::{
 
 mod assistant_history_pagination;
 mod generated_issue_title;
+mod keybindings;
 mod system;
 mod tasks;
 mod text_generation;

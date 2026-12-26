@@ -7,6 +7,19 @@ fn invalid() -> AppIpcError {
     )
 }
 
+const MODEL_FIELDS: [&str; 4] = [
+    "modelSelection",
+    "projectAiModelSelection",
+    "supervisorModelSelection",
+    "friendlyTaskTitleModel",
+];
+
+fn model_options(patch: &Value) -> impl Iterator<Item = &Value> {
+    MODEL_FIELDS
+        .into_iter()
+        .filter_map(|key| patch[key].get("options"))
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) async fn control_workbench_settings(
         &self,
@@ -24,6 +37,32 @@ impl RuntimeWorkRpcHandler {
         }
         self.validate_control_origin(context, true)?;
 
+        if let Some(patch) = args.get("patch") {
+            for options in model_options(patch) {
+                let mut public = options.clone();
+                redact_execution_profile_secrets(&mut public);
+                if &public != options {
+                    return Err(invalid());
+                }
+            }
+        }
+        let mut reply = self.resolve_settings(context, args).await?;
+        for key in MODEL_FIELDS {
+            if let Some(options) = reply["settings"]
+                .get_mut(key)
+                .and_then(|model| model.get_mut("options"))
+            {
+                redact_execution_profile_secrets(options);
+            }
+        }
+        Ok(reply)
+    }
+
+    async fn resolve_settings(
+        &self,
+        context: &ControlContext,
+        args: Value,
+    ) -> Result<Value, AppIpcError> {
         let patch = args.get("patch");
         if patch.is_some_and(|value| {
             value
@@ -33,14 +72,17 @@ impl RuntimeWorkRpcHandler {
             return Err(invalid());
         }
         let scope = args["scope"].as_str().unwrap_or("desktop");
-        if scope == "project" {
+        if matches!(scope, "project" | "task_sidebar" | "project_sidebar") {
             let key = string_field(&args, "target").ok_or_else(invalid)?;
             if args.get("offset").is_some() {
                 return Err(invalid());
             }
-            return project_settings(key, patch.cloned()).await;
+            return match scope {
+                "project" => project_settings(key, patch.cloned()).await,
+                _ => self.sidebar_settings(context, scope, key, patch).await,
+            };
         }
-        let targeted = matches!(scope, "smart_app" | "plugin");
+        let targeted = matches!(scope, "smart_app" | "plugin" | "hook");
         if args.get("offset").is_some()
             && (!targeted || args.get("target").is_some() || patch.is_some())
             || args.get("target").is_some() && !targeted
@@ -49,6 +91,7 @@ impl RuntimeWorkRpcHandler {
             return Err(invalid());
         }
         let schema = match scope {
+            "hook" => return self.hook_settings(&args, patch).await,
             "runtime" => {
                 let limit = json!({"type":"integer","minimum":MIN_MAX_CONCURRENT_TASKS,"maximum":MAX_MAX_CONCURRENT_TASKS});
                 json!({"maxConcurrentTasks":limit,"maxConcurrentStandInTasks":limit,"maxConcurrentAgentTasks":limit})
@@ -135,4 +178,114 @@ async fn project_settings(key: String, patch: Option<Value>) -> Result<Value, Ap
         });
     }
     Ok(json!({"settings":settings,"schema":schema}))
+}
+
+impl RuntimeWorkRpcHandler {
+    async fn sidebar_settings(
+        &self,
+        context: &ControlContext,
+        scope: &str,
+        key: String,
+        patch: Option<&Value>,
+    ) -> Result<Value, AppIpcError> {
+        let schema = json!({"pinned":{"type":"boolean"}});
+        validate_patch(&schema, patch)?;
+        let task = scope == "task_sidebar";
+        let id = if task {
+            let (local, thread, cloud) =
+                self.read_control_target(&json!({"conversation_id":key}), |link| {
+                    if patch.is_some() && restricted_execution(link) {
+                        return Err(control_target_restriction(
+                            &self.device_id,
+                            &link.local_task_id,
+                            link.runtime_handle.get("origin"),
+                        ));
+                    }
+                    Ok((
+                        link.local_task_id.clone(),
+                        link.thread_id.clone(),
+                        cloud_bound(link),
+                    ))
+                })??;
+            if cloud {
+                self.authorize_bound_control_task(context, &local).await?;
+            }
+            thread.filter(|id| !id.trim().is_empty()).unwrap_or(local)
+        } else {
+            key
+        };
+        let desired = patch.and_then(|fields| fields["pinned"].as_bool());
+        let pinned = tokio::task::spawn_blocking(move || {
+            let index = CodexGlobalProjectIndex::load();
+            let previous = if task {
+                index.pinned_thread_order(&id).is_some()
+            } else {
+                index
+                    .project_for_key(&id)
+                    .filter(|p| p.key == id)
+                    .ok_or_else(invalid)?
+                    .pinned
+            };
+            let Some(pinned) = desired.filter(|pin| *pin != previous) else {
+                return Ok(previous);
+            };
+            if task {
+                set_codex_global_thread_pinned(&id, pinned, None)
+            } else {
+                set_codex_global_project_pinned(&id, pinned, None)
+            }
+            .map_err(|_| {
+                AppIpcError::new("codex_global_state_error", "Could not save sidebar pin")
+            })?;
+            Ok::<_, AppIpcError>(pinned)
+        })
+        .await
+        .map_err(|_| AppIpcError::new("settings_unavailable", "Sidebar unavailable"))??;
+        Ok(json!({"schema":schema,"settings":{"pinned":pinned}}))
+    }
+
+    async fn hook_settings(
+        &self,
+        args: &Value,
+        patch: Option<&Value>,
+    ) -> Result<Value, AppIpcError> {
+        let schema = json!({"enabled":{"type":"boolean"}});
+        validate_patch(&schema, patch)?;
+        let target = string_field(args, "target");
+        let offset = args["offset"].as_u64().unwrap_or_default() as usize;
+        let registry = self.hook_service.registry().clone();
+        let settings = if let Some(fields) = patch {
+            let id = target.ok_or_else(invalid)?;
+            let enabled = fields["enabled"].as_bool().ok_or_else(invalid)?;
+            let target_id = id.clone();
+            let name =
+                tokio::task::spawn_blocking(move || registry.update_enabled(&target_id, enabled))
+                    .await
+                    .map_err(|_| {
+                        AppIpcError::new("settings_unavailable", "Hook registry unavailable")
+                    })?
+                    .map_err(|_| invalid())?;
+            self.emit_hooks_changed(&id);
+            json!({"id":id,"displayName":name,"enabled":enabled,"canToggle":true})
+        } else {
+            tokio::task::spawn_blocking(move || {
+                let mut plugins = registry.discover().into_iter().map(|plugin| {
+                    json!({
+                        "id":plugin.manifest.id,"displayName":plugin.manifest.name,
+                        "enabled":plugin.enabled,"canToggle":plugin.policy.can_disable
+                    })
+                });
+                if let Some(id) = target {
+                    return plugins.find(|item| item["id"] == id).ok_or_else(invalid);
+                }
+                let mut page = plugins.skip(offset);
+                let items: Vec<_> = page.by_ref().take(25).collect();
+                let next = page.next().map(|_| offset + items.len());
+                Ok(json!({"items":items,"nextOffset":next}))
+            })
+            .await
+            .map_err(|_| AppIpcError::new("settings_unavailable", "Hook discovery failed"))??
+        };
+        Ok(json!({"settings":settings,"schema":schema}))
+    }
 }
