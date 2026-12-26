@@ -1651,6 +1651,8 @@
       "title": "Private connectors",
       "description": "Deployment settings define the apps, tools, eligible roles and OAuth clients. Once enabled, eligible users can connect an app in their personal settings.",
       "personal_credentials": "Personal credentials",
+      "changed": "Configuration changed",
+      "changed_hint": "Enable the new configuration or disable the app. Either choice invalidates previous authorizations in Wegent, even if you restore the old configuration.",
       "tools": "Available tools",
       "conflict": "The configuration changed or the app ID is in use. Check the latest configuration.",
       "load_failed": "Could not load private connectors."

@@ -33,6 +33,9 @@ pub struct ConnectorApp {
     pub description: String,
     pub(crate) icon_url: Option<String>,
     pub(crate) enabled: bool,
+    /// An enabled deployment that policy has suspended still needs an
+    /// explicit deactivation to invalidate its stored grants permanently.
+    pub(crate) activation_suspended: bool,
     pub(crate) visibility: String,
     pub(crate) allowed_roles: Vec<String>,
     pub(crate) auth_type: String,
@@ -182,6 +185,7 @@ pub fn row_to_app(row: &KindRow) -> ConnectorApp {
         icon_url: spec.icon_url,
         // `bool(spec.get("enabled", True))`.
         enabled: spec.enabled.unwrap_or(true),
+        activation_suspended: false,
         // `str(spec.get("visibility") or "all")`.
         visibility: if spec.visibility.is_empty() {
             "all".to_string()
@@ -226,8 +230,9 @@ pub fn row_to_app(row: &KindRow) -> ConnectorApp {
         created_at: row.kinds_created_at,
         updated_at: row.kinds_updated_at,
     };
-    if crate::profiles::managed(&app) && crate::profiles::binding(&app).is_none() {
+    if app.enabled && crate::profiles::managed(&app) && crate::profiles::binding(&app).is_none() {
         app.enabled = false;
+        app.activation_suspended = true;
     }
     app
 }

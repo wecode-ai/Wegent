@@ -12,6 +12,7 @@ export interface ConnectorProfile {
   auth_type: ConnectorAuthType
   tools: string[]
   enabled: boolean
+  needs_reactivation?: boolean
   revision: string
   allowed_roles: string[]
 }

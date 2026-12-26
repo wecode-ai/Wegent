@@ -32,6 +32,7 @@ struct Summary {
     tools: &'static std::collections::BTreeSet<String>,
     allowed_roles: &'static [String],
     enabled: bool,
+    needs_reactivation: bool,
     revision: String,
 }
 
@@ -43,8 +44,11 @@ struct Activation {
 }
 
 impl Profile {
-    fn summary(&'static self, enabled: bool, epoch: &str) -> Summary {
-        let revision = Sha256::digest(format!("{}:{epoch}:{enabled}", self.revision));
+    fn summary(&'static self, enabled: bool, needs_reactivation: bool, epoch: &str) -> Summary {
+        let revision = Sha256::digest(format!(
+            "{}:{epoch}:{enabled}:{needs_reactivation}",
+            self.revision
+        ));
         Summary {
             slug: &self.slug,
             name: &self.name,
@@ -53,15 +57,47 @@ impl Profile {
             tools: &self.tools,
             allowed_roles: &self.allowed_roles,
             enabled,
+            needs_reactivation,
             revision: format!("{revision:x}"),
         }
     }
 
     fn current(&'static self, app: Option<&ConnectorApp>) -> Summary {
         app.map_or_else(
-            || self.summary(false, ""),
-            |app| self.summary(managed(app) && app.enabled, &app.oauth_epoch),
+            || self.summary(false, false, ""),
+            |app| {
+                self.summary(
+                    managed(app) && app.enabled,
+                    app.activation_suspended,
+                    &app.oauth_epoch,
+                )
+            },
         )
+    }
+
+    fn transition(
+        &'static self,
+        app: Option<&ConnectorApp>,
+        change: &Activation,
+        tools: Vec<Value>,
+    ) -> Result<(Summary, Option<Value>), FastApiError> {
+        let current = self.current(app);
+        if current.revision != change.revision
+            || app.is_some_and(|a| !managed(a) || a.slug != self.slug)
+        {
+            return Err(FastApiError::detail(
+                StatusCode::CONFLICT,
+                "Connector profile has changed or the name is in use",
+            ));
+        }
+        // Both choices on a suspended activation must retire the old epoch.
+        // Otherwise reverting the deployment can resurrect a disabled grant.
+        if !current.needs_reactivation && current.enabled == change.enabled {
+            return Ok((current, None));
+        }
+        let epoch = format!("{PREFIX}{}:{}", self.revision, grant::new_generation()?);
+        let document = self.document(change.enabled, &epoch, tools);
+        Ok((self.summary(change.enabled, false, &epoch), Some(document)))
     }
 
     fn document(&self, enabled: bool, epoch: &str, tools: Vec<Value>) -> Value {
@@ -164,22 +200,10 @@ async fn save(
         .await
         .map_err(|_| FastApiError::internal())?;
     let app = row.as_ref().map(row_to_app);
-    let current = profile.current(app.as_ref());
-    if current.revision != change.revision
-        || app
-            .as_ref()
-            .is_some_and(|a| !managed(a) || a.slug != profile.slug)
-    {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Connector profile has changed or the name is in use",
-        ));
-    }
-    if current.enabled == change.enabled {
-        return Ok(current);
-    }
-    let epoch = format!("{PREFIX}{}:{}", profile.revision, grant::new_generation()?);
-    let document = profile.document(change.enabled, &epoch, tools);
+    let (summary, update) = profile.transition(app.as_ref(), change, tools)?;
+    let Some(document) = update else {
+        return Ok(summary);
+    };
     if let Some(row) = row {
         grant::update_document(tx, &row, &document, true)
             .await
@@ -188,11 +212,69 @@ async fn save(
         let payload = quote_sql_literal(&crate::json_compat::python_json_value(&document));
         tx.execute(format!("INSERT INTO kinds (user_id, kind, name, namespace, json, is_active, created_at, updated_at) VALUES (0, 'ConnectorApp', {slug}, 'system', {payload}, 1, NOW(), NOW())"),()).await.map_err(|_|FastApiError::internal())?;
     }
-    Ok(profile.summary(change.enabled, &epoch))
+    Ok(summary)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn disabling_a_suspended_activation_retires_its_grants_even_on_config_rollback() {
+        static PROFILE: std::sync::LazyLock<Profile> = std::sync::LazyLock::new(|| {
+            let mut profile: Profile = serde_json::from_value(json!({
+                "slug":"ap-chat","name":"Chat","piece":"slack","tools":["slack_get_channel_info"],
+                "fields":[{"key":"token","label":"Token","secret":true}]
+            }))
+            .unwrap();
+            profile.prepare("http://runtime").unwrap();
+            profile
+        });
+        let old = "piece-v1:previous:activation";
+        let mut row = db::KindRow {
+            kinds_id: 1,
+            kinds_user_id: 0,
+            kinds_kind: "ConnectorApp".into(),
+            kinds_name: PROFILE.slug.clone(),
+            kinds_namespace: "system".into(),
+            kinds_json: brz_mysql::Json(PROFILE.document(true, old, vec![]).into()),
+            kinds_is_active: true,
+            kinds_created_at: Default::default(),
+            kinds_updated_at: Default::default(),
+        };
+        let app = row_to_app(&row);
+        let suspended = PROFILE.current(Some(&app));
+        assert!(!suspended.enabled && suspended.needs_reactivation);
+        let change = Activation {
+            enabled: false,
+            revision: suspended.revision,
+        };
+        let (summary, document) = PROFILE.transition(Some(&app), &change, vec![]).unwrap();
+        let document =
+            document.expect("explicit disable must persist even when access is suspended");
+        assert_eq!(document["spec"]["enabled"], false);
+        assert_ne!(document["spec"]["oauthClientEpoch"], old);
+        assert!(!summary.enabled && !summary.needs_reactivation);
+        row.kinds_json = brz_mysql::Json(document.into());
+        let disabled = row_to_app(&row);
+        assert!(
+            PROFILE
+                .transition(Some(&disabled), &change, vec![])
+                .is_err()
+        );
+        let repeat = Activation {
+            enabled: false,
+            revision: summary.revision,
+        };
+        assert!(
+            PROFILE
+                .transition(Some(&disabled), &repeat, vec![])
+                .unwrap()
+                .1
+                .is_none()
+        );
+    }
+
     #[test]
     fn admin_profile_routes_are_registered() {
         use brz_http_server::__private::inventory;

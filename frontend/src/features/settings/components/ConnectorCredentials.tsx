@@ -4,10 +4,10 @@
 
 'use client'
 
-import { type FormEvent, useLayoutEffect, useRef, useState } from 'react'
+import { type FormEvent, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { adminApis } from '@/apis/admin'
-import { apiClient, ApiError } from '@/apis/client'
+import { ApiError } from '@/apis/client'
 import type { ConnectorCredentialField } from '@/apis/connectorProfiles'
 import { Button } from '@/components/ui/button'
 import {
@@ -22,7 +22,8 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
-import { CONNECTOR_AUTHORIZATION_CHANGED_EVENT } from '../connectorOAuth'
+import { notifyConnectorAuthorizationChanged } from '../connectorOAuth'
+import { useCurrentConnectorScope } from '../useConnectorScope'
 
 interface ConnectorCredentialsProps {
   slug: string
@@ -68,15 +69,7 @@ function CredentialDialog({
   const { toast } = useToast()
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
-  const active = useRef(false)
-  useLayoutEffect(() => {
-    active.current = true
-    return () => {
-      active.current = false
-    }
-  }, [])
-
-  const isCurrent = () => active.current && scope === apiClient.getCacheScope()
+  const isCurrent = useCurrentConnectorScope(scope)
 
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -94,10 +87,10 @@ function CredentialDialog({
     setFailed(false)
     try {
       await adminApis.saveConnectorCredentials(slug, values, revision)
+      notifyConnectorAuthorizationChanged(scope)
       if (!isCurrent()) return
       onClose()
       toast({ title: t('common:integrations.connector_apps.credentials.saved') })
-      window.dispatchEvent(new CustomEvent(CONNECTOR_AUTHORIZATION_CHANGED_EVENT))
     } catch (error) {
       if (!isCurrent()) return
       if (error instanceof ApiError && (error.status === 409 || error.status === 404)) {
@@ -110,7 +103,7 @@ function CredentialDialog({
               : 'common:integrations.connector_apps.credentials.changed'
           ),
         })
-        window.dispatchEvent(new CustomEvent(CONNECTOR_AUTHORIZATION_CHANGED_EVENT))
+        notifyConnectorAuthorizationChanged(scope)
       } else {
         setFailed(true)
       }

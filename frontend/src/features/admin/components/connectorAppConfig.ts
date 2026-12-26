@@ -7,6 +7,7 @@ import type {
   AdminConnectorAppCreate,
   ConnectorAuthType,
   ConnectorHttpToolDefinition,
+  ConnectorToolCallResponse,
   ConnectorToolLoadingMode,
   ConnectorTransport,
   ConnectorVisibility,
@@ -75,7 +76,7 @@ function normalizeToolLoadingMode(value?: string): ConnectorToolLoadingMode {
   return value === 'lazy' || value === 'skill' ? 'lazy' : 'static'
 }
 
-export function toolResultText(content: unknown): string | undefined {
+function toolResultText(content: unknown): string | undefined {
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return undefined
   const text = content
@@ -87,6 +88,18 @@ export function toolResultText(content: unknown): string | undefined {
     .filter(Boolean)
     .join('\n')
   return text || undefined
+}
+
+export function toolTestResult(response: ConnectorToolCallResponse) {
+  const description = toolResultText(response.content)
+  if (response.is_error || !description) return { description, failed: response.is_error }
+  // Some MCP servers report failures in a JSON payload without setting isError.
+  try {
+    const payload = JSON.parse(description) as { status?: unknown }
+    return { description, failed: payload?.status === 'error' }
+  } catch {
+    return { description, failed: false }
+  }
 }
 
 export function formFromApp(app: AdminConnectorApp): ConnectorForm {

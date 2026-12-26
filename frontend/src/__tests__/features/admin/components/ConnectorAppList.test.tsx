@@ -6,6 +6,7 @@ import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { adminApis } from '@/apis/admin'
+import { removeToken } from '@/apis/user'
 import ConnectorAppList from '@/features/admin/components/ConnectorAppList'
 
 const mockToast = jest.fn()
@@ -166,6 +167,17 @@ const baseApp = {
   connection_count: 0,
   created_at: '2026-01-01T00:00:00',
   updated_at: '2026-01-01T00:00:00',
+}
+
+const profile = {
+  slug: 'private-docs',
+  name: 'Private Docs',
+  description: '',
+  enabled: false,
+  auth_type: 'bearer' as const,
+  tools: ['list_docs'],
+  allowed_roles: ['contributor'],
+  revision: 'v1',
 }
 
 describe('ConnectorAppList', () => {
@@ -366,16 +378,6 @@ describe('ConnectorAppList', () => {
   })
 
   test('isolates profile failures and keeps managed apps out of the editable catalog', async () => {
-    const profile = {
-      slug: 'private-docs',
-      name: 'Private Docs',
-      description: '',
-      enabled: false,
-      auth_type: 'bearer' as const,
-      tools: ['list_docs'],
-      allowed_roles: ['contributor'],
-      revision: 'v1',
-    }
     let fail!: (reason: Error) => void
     mockedAdminApis.getConnectorProfiles
       .mockImplementationOnce(
@@ -408,6 +410,39 @@ describe('ConnectorAppList', () => {
       'v1'
     )
     expect(mockedAdminApis.getConnectorApps).toHaveBeenCalledTimes(1)
+  })
+
+  test('revokes a previous activation and clears the catalog on an account change', async () => {
+    mockedAdminApis.getConnectorProfiles.mockResolvedValueOnce([
+      { ...profile, needs_reactivation: true },
+    ])
+    mockedAdminApis.setConnectorProfileEnabled.mockResolvedValueOnce({
+      ...profile,
+      revision: 'disabled',
+    })
+    const { unmount } = render(<ConnectorAppList />)
+    try {
+      const card = await screen.findByTestId('connector-profile-private-docs')
+      expect(card).toHaveTextContent('connector_apps.profiles.changed')
+      expect(screen.getByTestId('toggle-connector-profile-private-docs')).toBeEnabled()
+      fireEvent.click(screen.getByTestId('disable-connector-profile-private-docs'))
+      await waitFor(() => expect(card).toHaveTextContent('connector_apps.disabled'))
+      expect(mockedAdminApis.setConnectorProfileEnabled).toHaveBeenCalledWith(
+        profile.slug,
+        false,
+        profile.revision
+      )
+      expect(screen.queryByTestId('disable-connector-profile-private-docs')).not.toBeInTheDocument()
+      act(() => {
+        localStorage.setItem('auth_token', 'new-session')
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      })
+      expect(card).not.toBeInTheDocument()
+      expect(await screen.findByText('connector_apps.empty')).toBeInTheDocument()
+    } finally {
+      unmount()
+      removeToken()
+    }
   })
 
   test('filters connector apps by name, id, description, or keyword', async () => {

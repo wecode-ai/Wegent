@@ -4,11 +4,10 @@
 
 'use client'
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Cable, Loader2, RefreshCw, Search } from 'lucide-react'
 import { adminApis, type UserConnectorApp } from '@/apis/admin'
-import { apiClient } from '@/apis/client'
-import { useUser } from '@/features/common/UserContext'
+import { useConnectorScope, useCurrentConnectorScope } from '@/features/settings/useConnectorScope'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -29,15 +28,15 @@ import {
   authorizeConnectorApp,
   CONNECTOR_AUTHORIZATION_CHANGED_EVENT,
   connectorOAuthErrorMessage,
+  notifyConnectorAuthorizationChanged,
 } from '@/features/settings/connectorOAuth'
 import { sortConnectorAppsByConnection } from '@/features/settings/connectorAppOrder'
 import { matchesConnectorAppQuery } from '@/features/settings/connectorAppSearch'
 import { ConnectorCredentials } from './ConnectorCredentials'
 
 export default function ConnectorAppConnections() {
-  const { user } = useUser()
-  const scope = apiClient.getCacheScope()
-  return <ConnectionCatalog key={JSON.stringify([user?.id, scope])} scope={scope} />
+  const { key, scope } = useConnectorScope()
+  return <ConnectionCatalog key={key} scope={scope} />
 }
 
 function ConnectionCatalog({ scope }: { scope: unknown }) {
@@ -46,7 +45,7 @@ function ConnectionCatalog({ scope }: { scope: unknown }) {
   const [apps, setApps] = useState<UserConnectorApp[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const activeRef = useRef(false)
+  const isCurrent = useCurrentConnectorScope(scope)
   const loadGenerationRef = useRef(0)
   const refreshesAwaitingCatalog = useRef(new Set<string>())
   const [authorizingSlug, setAuthorizingSlug] = useState<string | null>(null)
@@ -55,21 +54,15 @@ function ConnectionCatalog({ scope }: { scope: unknown }) {
   const [disconnectTarget, setDisconnectTarget] = useState<UserConnectorApp | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
 
-  useLayoutEffect(() => {
-    activeRef.current = true
-    return () => {
-      activeRef.current = false
-    }
-  }, [])
-
   const loadApps = useCallback(async () => {
+    if (!isCurrent()) return
     const generation = ++loadGenerationRef.current
     const settledRefreshes = [...refreshesAwaitingCatalog.current]
     setLoading(true)
     setLoadError(null)
     try {
       const fetched = await adminApis.getUserConnectorApps()
-      if (generation !== loadGenerationRef.current) return
+      if (!isCurrent() || generation !== loadGenerationRef.current) return
       setApps(sortConnectorAppsByConnection(fetched))
       if (settledRefreshes.length > 0) {
         settledRefreshes.forEach(slug => refreshesAwaitingCatalog.current.delete(slug))
@@ -80,16 +73,16 @@ function ConnectionCatalog({ scope }: { scope: unknown }) {
         })
       }
     } catch (error) {
-      if (generation !== loadGenerationRef.current) return
+      if (!isCurrent() || generation !== loadGenerationRef.current) return
       setLoadError(
         error instanceof Error && error.message
           ? error.message
           : t('common:integrations.connector_apps.load_failed')
       )
     } finally {
-      if (generation === loadGenerationRef.current) setLoading(false)
+      if (isCurrent() && generation === loadGenerationRef.current) setLoading(false)
     }
-  }, [t])
+  }, [isCurrent, t])
 
   useEffect(() => {
     void loadApps()
@@ -105,20 +98,21 @@ function ConnectionCatalog({ scope }: { scope: unknown }) {
   }, [loadApps])
 
   const authorize = async (app: UserConnectorApp) => {
+    if (!isCurrent()) return
     setAuthorizingSlug(app.slug)
     try {
-      await authorizeConnectorApp(app.slug, { isCurrent: () => activeRef.current })
-      if (!activeRef.current) return
+      await authorizeConnectorApp(app.slug, { isCurrent })
+      if (!isCurrent()) return
       toast({ title: t('common:integrations.connector_apps.authorized') })
     } catch (error) {
-      if (!activeRef.current || (error instanceof Error && error.name === 'AbortError')) return
+      if (!isCurrent() || (error instanceof Error && error.name === 'AbortError')) return
       toast({
         variant: 'destructive',
         title: t('common:integrations.connector_apps.authorization_failed'),
         description: connectorOAuthErrorMessage(t, error),
       })
     } finally {
-      if (activeRef.current) setAuthorizingSlug(null)
+      if (isCurrent()) setAuthorizingSlug(null)
     }
   }
 
@@ -129,31 +123,32 @@ function ConnectionCatalog({ scope }: { scope: unknown }) {
 
   const disconnect = async () => {
     const app = disconnectTarget
-    if (!app || scope !== apiClient.getCacheScope()) return
+    if (!app || !isCurrent()) return
     setDisconnectingSlug(app.slug)
     try {
       await adminApis.disconnectConnectorApp(app.slug)
-      if (!activeRef.current || scope !== apiClient.getCacheScope()) return
+      notifyConnectorAuthorizationChanged(scope)
+      if (!isCurrent()) return
       toast({ title: t('common:integrations.connector_apps.disconnected') })
       setDisconnectTarget(null)
-      window.dispatchEvent(new CustomEvent(CONNECTOR_AUTHORIZATION_CHANGED_EVENT))
     } catch (error) {
-      if (!activeRef.current || scope !== apiClient.getCacheScope()) return
+      if (!isCurrent()) return
       toast({
         variant: 'destructive',
         title: t('common:integrations.connector_apps.disconnect_failed'),
         description: app.credential_fields?.length ? undefined : (error as Error).message,
       })
     } finally {
-      setDisconnectingSlug(null)
+      if (isCurrent()) setDisconnectingSlug(null)
     }
   }
 
   const refreshConnection = async (app: UserConnectorApp) => {
+    if (!isCurrent()) return
     setRefreshingSlugs(slugs => new Set(slugs).add(app.slug))
     try {
       const connection = await adminApis.refreshConnectorApp(app.slug)
-      if (!activeRef.current) return
+      if (!isCurrent()) return
       // The backend probes the upstream, so only a clean result is a recovery.
       const recovered = connection.status === 'connected' && !connection.last_error
       toast({
@@ -166,7 +161,7 @@ function ConnectionCatalog({ scope }: { scope: unknown }) {
         description: recovered ? undefined : (connection.last_error ?? undefined),
       })
     } catch (error) {
-      if (!activeRef.current) return
+      if (!isCurrent()) return
       toast({
         variant: 'destructive',
         title: t('common:integrations.connector_apps.refresh_failed'),
@@ -174,8 +169,8 @@ function ConnectionCatalog({ scope }: { scope: unknown }) {
       })
     } finally {
       // A rejected refresh can revoke the stored grant even when the request fails.
-      if (activeRef.current) refreshesAwaitingCatalog.current.add(app.slug)
-      window.dispatchEvent(new CustomEvent(CONNECTOR_AUTHORIZATION_CHANGED_EVENT))
+      if (isCurrent()) refreshesAwaitingCatalog.current.add(app.slug)
+      notifyConnectorAuthorizationChanged(scope)
     }
   }
 

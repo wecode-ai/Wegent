@@ -7,8 +7,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Loader2, Pencil, Play, Plus, Power, PowerOff, Search } from 'lucide-react'
 import { adminApis } from '@/apis/admin'
-import { apiClient, ApiError } from '@/apis/client'
-import { useUser } from '@/features/common/UserContext'
+import { ApiError } from '@/apis/client'
+import { useConnectorScope, useCurrentConnectorScope } from '@/features/settings/useConnectorScope'
 import type {
   AdminConnectorApp,
   ConnectorAuthType,
@@ -63,7 +63,7 @@ import {
   CONNECTOR_SLUG_PATTERN,
   normalizeConnectorSlug,
   defaultConnectorKeywords,
-  toolResultText,
+  toolTestResult,
   formFromApp,
   parseHeaders,
   parseHttpTools,
@@ -72,11 +72,12 @@ import {
 import { ConnectorProfiles } from './ConnectorProfiles'
 
 export default function ConnectorAppList() {
-  const { user } = useUser()
-  return <ConnectorAppCatalog key={JSON.stringify([user?.id, apiClient.getCacheScope()])} />
+  const { key, scope } = useConnectorScope()
+  return <ConnectorAppCatalog key={key} scope={scope} />
 }
 
-function ConnectorAppCatalog() {
+function ConnectorAppCatalog({ scope }: { scope: unknown }) {
+  const isCurrent = useCurrentConnectorScope(scope)
   const { t } = useTranslation('admin')
   const { toast } = useToast()
   const [apps, setApps] = useState<AdminConnectorApp[]>([])
@@ -99,9 +100,11 @@ function ConnectorAppCatalog() {
   const visibleApps = apps.filter(app => matchesConnectorAppQuery(app, searchQuery))
 
   const loadApps = useCallback(async () => {
+    if (!isCurrent()) return
     setLoading(true)
     try {
       const adminApps = await adminApis.getConnectorApps()
+      if (!isCurrent()) return
       const editable = adminApps.filter(app => !app.managed)
       setApps(editable)
       if (!editable.some(app => app.enabled && app.auth_type === 'oauth2')) return
@@ -109,6 +112,7 @@ function ConnectorAppCatalog() {
         // The user projection only drives the authorize button; a failure there
         // must not hide the catalog or reset every status to "unauthorized".
         const userApps = await adminApis.getUserConnectorApps()
+        if (!isCurrent()) return
         setConnectionStatusBySlug(
           Object.fromEntries(userApps.map(app => [app.slug, app.connection.status]))
         )
@@ -119,15 +123,16 @@ function ConnectorAppCatalog() {
         // claiming every app is unauthorized.
       }
     } catch (error) {
+      if (!isCurrent()) return
       toast({
         variant: 'destructive',
         title: t('connector_apps.errors.load_failed'),
         description: (error as Error).message,
       })
     } finally {
-      setLoading(false)
+      if (isCurrent()) setLoading(false)
     }
-  }, [t, toast])
+  }, [isCurrent, t, toast])
 
   useEffect(() => {
     void loadApps()
@@ -152,6 +157,7 @@ function ConnectorAppCatalog() {
   }
 
   const save = async () => {
+    if (!isCurrent()) return
     let httpToolsMissing = false
     try {
       httpToolsMissing = form.transport === 'http' && parseHttpTools(form.httpTools).length === 0
@@ -188,10 +194,12 @@ function ConnectorAppCatalog() {
       } else {
         await adminApis.createConnectorApp(payload)
       }
+      if (!isCurrent()) return
       toast({ title: t('connector_apps.success.saved') })
       setDialogOpen(false)
       await loadApps()
     } catch (error) {
+      if (!isCurrent()) return
       const invalidHeaders = (error as Error).message === 'provider_headers_invalid'
       const invalidHttpTools = (error as Error).message === 'http_tools_invalid'
       toast({
@@ -206,28 +214,30 @@ function ConnectorAppCatalog() {
         description: invalidHeaders || invalidHttpTools ? undefined : (error as Error).message,
       })
     } finally {
-      setSaving(false)
+      if (isCurrent()) setSaving(false)
     }
   }
 
   const deleteConnectorApp = async () => {
     const app = deleteTarget
-    if (!app) return
+    if (!app || !isCurrent()) return
     setDeletingAppId(app.id)
     try {
       await adminApis.deleteConnectorApp(app.id)
+      if (!isCurrent()) return
       toast({ title: t('connector_apps.success.app_deleted') })
       setDeleteTarget(null)
       setDeleteStep(null)
       await loadApps()
     } catch (error) {
+      if (!isCurrent()) return
       toast({
         variant: 'destructive',
         title: t('connector_apps.errors.delete_failed'),
         description: (error as Error).message,
       })
     } finally {
-      setDeletingAppId(null)
+      if (isCurrent()) setDeletingAppId(null)
     }
   }
 
@@ -243,9 +253,11 @@ function ConnectorAppCatalog() {
   }
 
   const toggleAppEnabled = async (app: AdminConnectorApp) => {
+    if (!isCurrent()) return
     setTogglingAppId(app.id)
     try {
       await adminApis.updateConnectorApp(app.id, { enabled: !app.enabled })
+      if (!isCurrent()) return
       toast({
         title: t(
           app.enabled ? 'connector_apps.success.disabled' : 'connector_apps.success.enabled'
@@ -253,6 +265,7 @@ function ConnectorAppCatalog() {
       })
       await loadApps()
     } catch (error) {
+      if (!isCurrent()) return
       toast({
         variant: 'destructive',
         title: t(
@@ -263,35 +276,41 @@ function ConnectorAppCatalog() {
         description: (error as Error).message,
       })
     } finally {
-      setTogglingAppId(null)
+      if (isCurrent()) setTogglingAppId(null)
     }
   }
 
   const authorizeConnector = async (app: AdminConnectorApp) => {
+    if (!isCurrent()) return
     setAuthorizingAppId(app.id)
     try {
-      await authorizeConnectorApp(app.slug)
+      await authorizeConnectorApp(app.slug, { isCurrent })
+      if (!isCurrent()) return
       toast({ title: t('connector_apps.success.authorized') })
     } catch (error) {
+      if (!isCurrent()) return
       toast({
         variant: 'destructive',
         title: t('connector_apps.errors.authorization_failed'),
         description: connectorOAuthErrorMessage(t, error),
       })
     } finally {
-      setAuthorizingAppId(null)
+      if (isCurrent()) setAuthorizingAppId(null)
     }
   }
 
   const discoverTools = async (app: AdminConnectorApp) => {
+    if (!isCurrent()) return
     setDiscoveringId(app.id)
     try {
       const response = await adminApis.discoverConnectorAppTools(app.id)
+      if (!isCurrent()) return
       toast({
         title: t('connector_apps.success.discovered', { count: response.tools.length }),
         description: response.tools.map(tool => tool.raw_tool_name).join(', ') || undefined,
       })
     } catch (error) {
+      if (!isCurrent()) return
       const authRequired = error instanceof ApiError && error.status === 401
       toast({
         variant: 'destructive',
@@ -301,16 +320,18 @@ function ConnectorAppCatalog() {
         description: (error as Error).message,
       })
     } finally {
-      setDiscoveringId(null)
+      if (isCurrent()) setDiscoveringId(null)
     }
   }
 
   const testTool = async (app: AdminConnectorApp) => {
+    if (!isCurrent()) return
     setTestingId(app.id)
     let toolName = app.tool_allowlist[0] || app.http_tools[0]?.name
     try {
       if (!toolName) {
         const discovered = await adminApis.discoverConnectorAppTools(app.id)
+        if (!isCurrent()) return
         // Prefer a tool without required arguments so an empty test call can succeed
         const candidate =
           discovered.tools.find(tool => {
@@ -324,26 +345,17 @@ function ConnectorAppCatalog() {
         return
       }
       const response = await adminApis.testConnectorAppTool(app.id, toolName)
-      const resultText = toolResultText(response.content)
-      // Some MCP servers report failures inside the payload instead of isError
-      const payloadFailed = (() => {
-        if (!resultText) return false
-        try {
-          const parsed = JSON.parse(resultText) as { status?: unknown }
-          return parsed?.status === 'error'
-        } catch {
-          return false
-        }
-      })()
-      const failed = response.is_error || payloadFailed
+      if (!isCurrent()) return
+      const { description, failed } = toolTestResult(response)
       toast({
         variant: failed ? 'destructive' : undefined,
         title: failed
           ? t('connector_apps.errors.test_returned_error', { name: toolName })
           : t('connector_apps.success.tested'),
-        description: resultText,
+        description,
       })
     } catch (error) {
+      if (!isCurrent()) return
       const authRequired = error instanceof ApiError && error.status === 401
       toast({
         variant: 'destructive',
@@ -353,7 +365,7 @@ function ConnectorAppCatalog() {
         description: (error as Error).message,
       })
     } finally {
-      setTestingId(null)
+      if (isCurrent()) setTestingId(null)
     }
   }
 
@@ -370,7 +382,7 @@ function ConnectorAppCatalog() {
         </Button>
       </div>
 
-      <ConnectorProfiles showEmpty={!loading && apps.length === 0} />
+      <ConnectorProfiles isCurrent={isCurrent} showEmpty={!loading && apps.length === 0} />
       {loading ? (
         <div className="flex justify-center py-16">
           <Loader2 className="h-6 w-6 animate-spin text-text-muted" />
