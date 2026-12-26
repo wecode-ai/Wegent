@@ -65,33 +65,87 @@ export async function readRuntimeTranscript<T>(
   }
 }
 
-function parsePacket(response: unknown, offset: number, snapshot?: Packet): Packet {
+export async function readRuntimeTaskList<T>(
+  params: Record<string, unknown>,
+  request: (params: Record<string, unknown>) => Promise<unknown>,
+  signal?: AbortSignal,
+  release?: (page: unknown) => void
+): Promise<T> {
+  signal?.throwIfAborted()
+  const query = { ...params, taskListProtocolVersion: 1 }
+  const response = await request(query)
+  try {
+    signal?.throwIfAborted()
+    if (!isRecord(response) || response.taskListProtocolVersion === undefined) return response as T
+    // Task lists have a sequential cursor. Only transcript snapshots support read-ahead.
+    const decoder = createBrowserDecoder(signal, 64 * 1024 * 1024)
+    try {
+      const first = parsePacket(response, 0, undefined, 'taskList')
+      let packet = first
+      for (;;) {
+        await pushPacket(packet, decoder)
+        signal?.throwIfAborted()
+        if (packet.end === first.totalBytes) break
+        const taskListTransfer = { snapshotId: first.snapshotId, offset: packet.end }
+        const page = await request({ ...query, taskListTransfer })
+        signal?.throwIfAborted()
+        packet = parsePacket(page, packet.end, first, 'taskList')
+      }
+      const result = await decoder.finish()
+      if (!isRecord(result) || result.success !== true || !Array.isArray(result.workspaces))
+        throw invalidTaskList()
+      return result as T
+    } finally {
+      decoder.release()
+    }
+  } catch (error) {
+    release?.(response)
+    throw error
+  }
+}
+
+function invalidTaskList(): Error {
+  return new Error('Invalid or incomplete cloud task list transfer')
+}
+
+function parsePacket(
+  response: unknown,
+  offset: number,
+  snapshot?: Packet,
+  kind: 'transcript' | 'taskList' = 'transcript'
+): Packet {
+  const list = kind === 'taskList'
+  const invalid = list ? invalidTaskList : invalidTransfer
   checkFailure(response)
-  if (!isRecord(response) || response.transcriptProtocolVersion !== 2) throw invalidTransfer()
+  if (!isRecord(response) ||
+    (list ? response.taskListProtocolVersion !== 1 : response.transcriptProtocolVersion !== 2))
+    throw invalid()
   const transfer = response.transfer
-  if (!isRecord(transfer) || transfer.encoding !== 'gzip+base64+json') throw invalidTransfer()
+  if (!isRecord(transfer) || transfer.encoding !== 'gzip+base64+json') throw invalid()
   const { snapshotId, totalBytes, nextOffset, payload } = transfer
   if (
     typeof snapshotId !== 'string' ||
-    !/^[a-f0-9]{64}$/.test(snapshotId) ||
+    !(list ? /^[a-f0-9]{32}$/ : /^[a-f0-9]{64}$/).test(snapshotId) ||
     typeof totalBytes !== 'number' ||
     !Number.isSafeInteger(totalBytes) ||
+    (list && totalBytes > 32 * 1024 * 1024) ||
     (snapshot && (snapshotId !== snapshot.snapshotId || totalBytes !== snapshot.totalBytes)) ||
     transfer.offset !== offset ||
     typeof payload !== 'string' ||
     !payload.length ||
     payload.length > TRANSCRIPT_BASE64_CHARS
   )
-    throw invalidTransfer()
+    throw invalid()
   const end = nextOffset === null ? totalBytes : nextOffset
   if (
     typeof end !== 'number' ||
     !Number.isSafeInteger(end) ||
     end <= offset ||
     end - offset > TRANSCRIPT_CHUNK_BYTES ||
+    (list && nextOffset !== null && end - offset !== TRANSCRIPT_CHUNK_BYTES) ||
     (nextOffset !== null && end >= totalBytes)
   )
-    throw invalidTransfer()
+    throw invalid()
   return { snapshotId, totalBytes, offset, end, payload }
 }
 
@@ -174,11 +228,11 @@ export function decodeBase64Chunk(
 const GZIP_WRITE_BYTES = 16 * 1024
 const DECODE_SLICE_MS = 12
 
-function createBrowserDecoder(signal?: AbortSignal): RuntimeTranscriptDecoder {
+function createBrowserDecoder(signal?: AbortSignal, maxBytes?: number): RuntimeTranscriptDecoder {
   const gzip = new DecompressionStream('gzip')
   const writer = gzip.writable.getWriter()
   // Observe failures even if a cancelled transfer never calls finish().
-  const result = readJson(gzip.readable, signal).then(
+  const result = readJson(gzip.readable, signal, maxBytes).then(
     value => ({ value }),
     (error: unknown) => ({ error })
   )
@@ -239,7 +293,8 @@ export async function decodeBrowserGzipJson(
   }
 }
 
-async function readJson(stream: ReadableStream<Uint8Array>, signal?: AbortSignal) {
+async function readJson(stream: ReadableStream<Uint8Array>, signal?: AbortSignal, maxBytes?: number) {
+  let decodedBytes = 0
   const reader = stream.getReader()
   const utf8 = new TextDecoder('utf-8', { fatal: true })
   const prefix: Uint8Array[] = []
@@ -249,6 +304,8 @@ async function readJson(stream: ReadableStream<Uint8Array>, signal?: AbortSignal
       const { done, value } = await reader.read()
       signal?.throwIfAborted()
       if (done) break
+      decodedBytes += value.byteLength
+      if (maxBytes !== undefined && decodedBytes > maxBytes) throw invalidTaskList()
       if (!json) {
         if (!hasLongLiteral(value)) {
           prefix.push(value)

@@ -703,6 +703,15 @@ export function createHybridWorkbenchServices(
     }
     const api = createRuntimeWorkApiFromIpc(
       (method, params, _deviceId, requestOptions) => {
+        if (method === 'runtime.tasks.list' && requestOptions?.signal) {
+          return cloudRuntimeIpc.request(
+            method,
+            params,
+            logicalDeviceId,
+            undefined,
+            requestOptions.signal
+          )
+        }
         const handle = params?.runtimeHandle as { wegentTeam?: { id?: number } } | undefined
         if (method === 'runtime.tasks.create' && handle?.wegentTeam?.id) {
           // The Backend caps execution at 600 seconds and allows five more for its ACK.

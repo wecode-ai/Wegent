@@ -15,6 +15,24 @@ use crate::runtime_work::CONNECTION_EVENT_SUBSCRIPTIONS;
 
 use crate::logging::{format_executor_log, write_executor_error_line, write_executor_log_line};
 
+mod task_lists;
+pub(super) use task_lists::TaskListTransfers;
+
+// Base64 plus metadata fits below the 512 KiB compression threshold on both hops.
+pub(crate) const CHUNK_BYTES: usize = 360 * 1024;
+
+pub(crate) fn transfer_chunk(id: &str, offset: usize, total: usize, bytes: &[u8]) -> Value {
+    let next = offset + bytes.len();
+    json!({
+        "snapshotId": id,
+        "encoding": RUNTIME_RPC_COMPRESSED_ENCODING,
+        "offset": offset,
+        "nextOffset": if next < total { Some(next) } else { None },
+        "totalBytes": total,
+        "payload": BASE64_STANDARD.encode(bytes),
+    })
+}
+
 const RUNTIME_RPC_COMPRESSION_THRESHOLD_BYTES: usize = 512 * 1024;
 const APP_IPC_COMPRESSION_THRESHOLD_BYTES: usize = 1024 * 1024;
 const RUNTIME_RPC_MAX_ENCODED_BYTES: usize = 980_000;
@@ -66,6 +84,7 @@ impl TaskListEncoder {
             raw.get().as_bytes(),
             APP_IPC_MAX_ENCODED_BYTES,
             "app_ipc",
+            None,
         );
         let encoding: Arc<RawValue> = serde_json::value::to_raw_value(&envelope)?.into();
         if raw_size <= TASK_LIST_ENCODING_CACHE_MAX_BYTES
@@ -171,7 +190,11 @@ impl<T: Serialize> Serialize for WithField<'_, T> {
     }
 }
 
-pub(super) fn encode_runtime_rpc_response(method: &str, response: Value) -> Value {
+pub(super) fn encode_runtime_rpc_response(
+    method: &str,
+    response: Value,
+    transfer: Option<&TaskListTransfers>,
+) -> Value {
     encode_json_response(
         "runtime:rpc",
         method,
@@ -179,6 +202,7 @@ pub(super) fn encode_runtime_rpc_response(method: &str, response: Value) -> Valu
         RUNTIME_RPC_COMPRESSION_THRESHOLD_BYTES,
         RUNTIME_RPC_MAX_ENCODED_BYTES,
         "runtime_rpc",
+        transfer,
     )
 }
 
@@ -190,6 +214,7 @@ pub(crate) fn encode_app_ipc_response(method: &str, response: Value) -> Value {
         APP_IPC_COMPRESSION_THRESHOLD_BYTES,
         APP_IPC_MAX_ENCODED_BYTES,
         "app_ipc",
+        None,
     )
 }
 
@@ -200,6 +225,7 @@ fn encode_json_response(
     compression_threshold_bytes: usize,
     max_encoded_bytes: usize,
     error_prefix: &str,
+    transfer: Option<&TaskListTransfers>,
 ) -> Value {
     let raw = match serde_json::to_vec(&response) {
         Ok(raw) => raw,
@@ -218,7 +244,14 @@ fn encode_json_response(
         return response;
     }
 
-    compressed_response(log_prefix, method, &raw, max_encoded_bytes, error_prefix)
+    compressed_response(
+        log_prefix,
+        method,
+        &raw,
+        max_encoded_bytes,
+        error_prefix,
+        transfer,
+    )
 }
 
 // The wire path already owns the serialized result. Keep those bytes for plain
@@ -242,6 +275,7 @@ pub(crate) fn serialize_app_ipc_response(
             raw.get().as_bytes(),
             APP_IPC_MAX_ENCODED_BYTES,
             "app_ipc",
+            None,
         ))?;
         compressed.as_ref()
     } else {
@@ -301,6 +335,7 @@ fn compressed_response(
     raw: &[u8],
     max_encoded_bytes: usize,
     error_prefix: &str,
+    transfer: Option<&TaskListTransfers>,
 ) -> Value {
     // Task inventories are frequently refreshed over the local pipe. Below
     // half the wire limit their uncompressed size leaves room for base64 and
@@ -346,6 +381,9 @@ fn compressed_response(
         .unwrap_or(usize::MAX);
 
     if envelope_bytes > max_encoded_bytes {
+        if let Some(store) = transfer.filter(|_| raw.len() <= 64 * 1024 * 1024) {
+            return store.start(compressed);
+        }
         write_executor_error_line(&format_executor_log(
             &format!("{log_prefix} compressed response exceeds transport limit"),
             &[
@@ -530,7 +568,8 @@ mod tests {
             }],
         });
 
-        let encoded = encode_runtime_rpc_response("runtime.tasks.transcript", response.clone());
+        let encoded =
+            encode_runtime_rpc_response("runtime.tasks.transcript", response.clone(), None);
         assert_eq!(decode_test_payload(&encoded), response);
         assert_eq!(
             encoded["__runtimeRpcEncoding"],
@@ -550,7 +589,7 @@ mod tests {
             "payload": BASE64_STANDARD.encode(deterministic_bytes(715_000)),
         });
 
-        let encoded = encode_runtime_rpc_response("runtime.tasks.transcript", response);
+        let encoded = encode_runtime_rpc_response("runtime.tasks.transcript", response, None);
         let encoded_bytes = serde_json::to_vec(&encoded).unwrap().len();
 
         assert_eq!(
@@ -583,11 +622,68 @@ mod tests {
             )),
         });
 
-        let encoded = encode_runtime_rpc_response("runtime.tasks.transcript", response);
+        let encoded = encode_runtime_rpc_response("runtime.tasks.transcript", response, None);
 
         assert_eq!(encoded["success"], false);
         assert_eq!(encoded["code"], "runtime_rpc_response_too_large");
         assert!(serde_json::to_vec(&encoded).unwrap().len() < 1_000_000);
+    }
+
+    #[tokio::test]
+    async fn large_task_list_is_one_immutable_connection_scoped_snapshot() {
+        let transfers = TaskListTransfers::default();
+        let response = json!({
+            "success": true,
+            "workspaces": [{"tasks": [{"title": BASE64_STANDARD.encode(
+                deterministic_bytes(RUNTIME_RPC_MAX_ENCODED_BYTES)
+            )}]}],
+        });
+        let list = "runtime.tasks.list";
+        assert_eq!(
+            encode_runtime_rpc_response(list, response.clone(), None)["code"],
+            "runtime_rpc_response_too_large"
+        );
+        let mut page = encode_runtime_rpc_response(list, response.clone(), Some(&transfers));
+        let id = page["transfer"]["snapshotId"].clone();
+        let abandoned = encode_runtime_rpc_response(list, response.clone(), Some(&transfers));
+        let release = json!({
+            "snapshotId": abandoned["transfer"]["snapshotId"],
+            "release": true
+        });
+        assert_eq!(transfers.resume(&release)["released"], true);
+        assert_eq!(transfers.resume(&release)["released"], false);
+        let mut compressed = Vec::new();
+        loop {
+            assert!(
+                serde_json::to_vec(&page).unwrap().len() < RUNTIME_RPC_COMPRESSION_THRESHOLD_BYTES
+            );
+            assert_eq!(page["taskListProtocolVersion"], 1);
+            let transfer = &page["transfer"];
+            assert_eq!(transfer["offset"], compressed.len());
+            assert_eq!(transfer["snapshotId"], id);
+            compressed.extend(
+                BASE64_STANDARD
+                    .decode(transfer["payload"].as_str().unwrap())
+                    .unwrap(),
+            );
+            let cursor = json!({"snapshotId":id, "offset":compressed.len()});
+            if transfer["nextOffset"].is_null() {
+                assert_eq!(transfer["totalBytes"], compressed.len());
+                assert_eq!(transfers.resume(&cursor)["code"], "task_list_expired");
+                break;
+            }
+            assert_eq!(
+                TaskListTransfers::default().resume(&cursor)["code"],
+                "task_list_expired"
+            );
+            assert_eq!(
+                transfers.resume(&json!({"snapshotId":id,"offset":1}))["code"],
+                "bad_request"
+            );
+            page = transfers.resume(&cursor);
+        }
+        let decoded: Value = serde_json::from_reader(GzDecoder::new(&compressed[..])).unwrap();
+        assert_eq!(decoded, response);
     }
 
     fn deterministic_bytes(length: usize) -> Vec<u8> {

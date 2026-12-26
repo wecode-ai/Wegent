@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::local::app_ipc::AppIpcError;
+use crate::local::backend::runtime_rpc_encoding::{transfer_chunk, CHUNK_BYTES};
 use crate::logging::{format_executor_log, write_executor_log_line};
 
 pub(super) const VERSION: u64 = 2;
@@ -116,9 +117,6 @@ impl TranscriptDecoder {
         Ok(Some(std::mem::take(transcript)))
     }
 }
-// Base64 plus metadata stays below the 512 KiB compression threshold and the
-// 980,000 byte relay limit, regardless of how compressible the history is.
-const CHUNK_BYTES: usize = 360 * 1024;
 const STRING_BYTES: usize = 1024;
 const SNAPSHOT_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -414,18 +412,10 @@ pub(super) fn read_chunk(directory: &Path, request: &Value) -> Result<Value, App
 }
 
 fn chunk(id: &str, offset: usize, total: usize, bytes: &[u8]) -> Value {
-    let next = offset + bytes.len();
     json!({
         "success": true,
         "transcriptProtocolVersion": VERSION,
-        "transfer": {
-            "snapshotId": id,
-            "encoding": "gzip+base64+json",
-            "offset": offset,
-            "nextOffset": if next < total { Some(next) } else { None },
-            "totalBytes": total,
-            "payload": STANDARD.encode(bytes),
-        }
+        "transfer": transfer_chunk(id, offset, total, bytes),
     })
 }
 
