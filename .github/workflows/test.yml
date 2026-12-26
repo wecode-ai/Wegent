@@ -395,6 +395,9 @@ jobs:
           set -o pipefail
           cargo test --locked --lib -- --ignored loop_tasks::assignment_index::mysql_tests issue_assignment::events:: \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/assignment-index-mysql.log
+          bash ../.github/scripts/run-rust-ignored-test.sh wegent-backend-rs \
+            project_activity_comments::collaboration::manager_reply::tests::manager_questions_resume_once_for_a_matching_reply --exact \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/manager-reply-mysql.log
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-project-participation human_requests::mysql_tests \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/human-requests-mysql.log
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-backend-rs \

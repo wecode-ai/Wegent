@@ -292,7 +292,7 @@ export class TurnAliasChanges {
 
 // Build the base once during full hydration. Changed entries live in a
 // copy-on-write tree, so branching an older snapshot never copies its base.
-class SnapshotMap<T> {
+export class SnapshotMap<T> {
   private readonly base: Map<string, T>
   private readonly changes?: BTree<string, T | null>
 

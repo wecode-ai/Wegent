@@ -20,6 +20,12 @@ use super::super::conversation::primary_value;
 use crate::transaction_outcome::{self, Completion};
 
 const READ_PENDING: &str = r#"
+local function session_id(raw)
+  if not raw or raw == "" then return "" end
+  local ok, data = pcall(cjson.decode,raw)
+  if not ok or type(data) ~= "table" or type(data.session_id) ~= "string" then return "" end
+  return data.session_id
+end
 local index = redis.call("get",KEYS[1])
 if not index then return nil end
 -- Only the current and displaced targets must wait for the start to settle.
@@ -28,6 +34,16 @@ local lease = undo and redis.call("get",KEYS[5])
 if lease then
   local saved = cjson.decode(undo)
   if (not saved[4] or saved[4] == lease) and (index == KEYS[2] or saved[1][1] == KEYS[2]) then
+    -- Attribute first delivery to the session visible before this start.
+    -- An empty marker means neither the old nor the candidate owned it.
+    if not redis.call("get",KEYS[3]) then
+      local previous
+      if saved[1][1] == KEYS[2] then
+        if index == KEYS[2] then previous = saved[2][1]
+        else previous = redis.call("get",KEYS[2]) end
+      end
+      redis.call("setex",KEYS[3],600,session_id(previous))
+    end
     return redis.error_reply("Subscription binding start is still settling")
   end
 end
@@ -36,10 +52,8 @@ local pending = redis.call("get",KEYS[2])
 if not pending then return nil end
 local session = ARGV[1]
 if session == "" then
-  local ok, data = pcall(cjson.decode,pending)
-  if not ok or type(data) ~= "table" or type(data.session_id) ~= "string"
-    or data.session_id == "" then return pending end
-  session = data.session_id
+  session = session_id(pending)
+  if session == "" then return pending end
 end
 local attempt = redis.call("get",KEYS[3])
 if attempt and attempt ~= session then return nil end

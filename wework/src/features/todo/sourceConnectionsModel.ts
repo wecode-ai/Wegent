@@ -2,13 +2,10 @@ import type {
   LocalConnectorAuthResult,
   LocalConnectorAuthTarget,
 } from '@/api/local/localConnectorAuth'
-import {
-  STAND_IN_DINGTALK_PROVIDER,
-  type StandInRole,
-  type StandInSourceConnection,
-} from '@/api/personalStandIn'
+import { STAND_IN_DINGTALK_PROVIDER, type StandInSourceConnection } from '@/api/personalStandIn'
 import type { StandInExecutorApi, ConnectionProviderDescriptor } from '@/api/standIn'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
+import type { ConnectionScopeBinding } from './standInConnectionSettingsModel'
 import type { ConnectionScopeRule } from './ConnectionScopeFields'
 import {
   buildManagedAuthDialogTarget,
@@ -47,14 +44,12 @@ export type SourceConnection = Pick<
 >
 
 type Connection = SourceConnection
-export interface SourceConnectionsInput {
-  role: StandInRole
+export type SourceConnectionsInput = ConnectionScopeBinding & {
   provider: ConnectionProviderDescriptor
   api: StandInExecutorApi
   deviceId: string
   localDeviceId: string
   disabled: boolean
-  onChange(role: StandInRole): void
   onReady?(): void | Promise<unknown>
   allResourcesLabel: string
   allMessagesLabel: string
@@ -332,6 +327,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       setAuthOpen(true)
       return
     }
+    if (!input.role && state.managedAuth?.kind === 'local') return
     const preDecision = remoteAuthOpenDecision(state.managedAuth)
     if (preDecision === 'block') return
     if (preDecision === 'sync') {
@@ -363,6 +359,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
           prepareRuntime,
         })
         if (!listeners.size) return
+        if (!input.role && refreshed?.kind === 'local') return
         const decision = remoteAuthOpenDecision(refreshed, { requireResolved: true })
         if (decision === 'sync') {
           if (input.onReady) startRemoteSync()
@@ -442,8 +439,9 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   }
   const identity = (row: Connection) => JSON.stringify([row.profile, row.kind, row.id])
   const update = (connections: StandInSourceConnection[]) => {
+    if (!input.role) return
     let ordered = connections
-    if (input.provider.id === STAND_IN_DINGTALK_PROVIDER && initial.role.connections?.length) {
+    if (input.provider.id === STAND_IN_DINGTALK_PROVIDER && initial.role?.connections?.length) {
       const key = (row: StandInSourceConnection) =>
         JSON.stringify([row.providerId, row.profile, row.kind, row.id])
       const pending = new Map(connections.map(row => [key(row), row]))
@@ -470,7 +468,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   const initialPolicy = () => ({
     automatic: true,
     askBeforeAct: true,
-    immediate: input.provider.id === STAND_IN_DINGTALK_PROVIDER || input.role.id !== '@primary',
+    immediate: input.provider.id === STAND_IN_DINGTALK_PROVIDER || input.role?.id !== '@primary',
   })
   const covers = (row: StandInSourceConnection, item: Connection) =>
     row.providerId === input.provider.id &&
@@ -478,7 +476,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     row.profile === item.profile &&
     row.kind === item.kind
   const select = (item: Connection, checked: boolean) => {
-    if (!listeners.size || state.busy || input.disabled) return
+    if (!listeners.size || state.busy || input.disabled || !input.role) return
     const connections = input.role.connections ?? []
     const exact = connections.find(row => matches(row, item))
     const all = connections.find(row => covers(row, item))
@@ -519,7 +517,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     )
   }
   const selectAll = async (resourceKind: string, checked: boolean) => {
-    if (!listeners.size || state.busy || input.disabled) return
+    if (!listeners.size || state.busy || input.disabled || !input.role) return
     if (!checked) {
       update(
         (input.role.connections ?? []).filter(
@@ -534,7 +532,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       return
     }
     const addAllScope = (item: Connection) => {
-      const connections = input.role.connections ?? []
+      const connections = input.role?.connections ?? []
       if (connections.some(row => matches(row, item) && row.collectionKey === item.collectionKey))
         return
       update([
@@ -608,7 +606,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   })
   const changeDingTalkRule = (kind: string, rule: ConnectionScopeRule) => {
     const profile = dingTalkAccount()
-    if (!profile) return
+    if (!profile || !input.role) return
     resetSearch()
     const current = input.role.connections ?? []
     const matchesKind = (row: StandInSourceConnection) =>
@@ -625,7 +623,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   }
   const setAllDingTalkMessages = () => {
     const profile = dingTalkAccount()
-    if (!profile) return
+    if (!profile || !input.role) return
     resetSearch()
     const current = input.role.connections ?? []
     const isAccount = (row: StandInSourceConnection) =>
@@ -666,7 +664,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     changeDingTalkRule,
     resetSearch,
     replaceProviderRows(next: StandInSourceConnection[]) {
-      if (!listeners.size || input.disabled) return
+      if (!listeners.size || input.disabled || !input.role) return
       update([
         ...(input.role.connections ?? []).filter(row => row.providerId !== input.provider.id),
         ...next,
@@ -752,7 +750,12 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
         autoLoaded = false
         invalidateSearch()
       }
-      if (next.provider.resourceSelection === 'list' && !nextAuthorizationRequired && !autoLoaded) {
+      if (
+        next.role &&
+        next.provider.resourceSelection === 'list' &&
+        !nextAuthorizationRequired &&
+        !autoLoaded
+      ) {
         autoLoaded = true
         void loadResources('')
       }

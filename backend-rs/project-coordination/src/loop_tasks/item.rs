@@ -21,7 +21,10 @@ use super::http_error::HttpError;
 use super::item_access::{
     default_issue_security, project_task_provider, project_visibility, require_item_access,
 };
-use super::item_response::{LoopItemDetailResponse, ProjectFacts, detail_values};
+use super::item_response::{
+    LoopItemDetailResponse, LoopItemResponse, ProjectFacts, coordination_header, detail_values,
+    project_questions,
+};
 use super::loop_repository::{LoopItemRepository, split_external_item_id};
 use crate::ProjectState;
 use crate::board_snapshot::external_provider::{
@@ -223,30 +226,100 @@ pub async fn external_item(
     Ok(item)
 }
 
-async fn enrich_external_detail(
-    mysql: &impl brz_mysql::Mysql,
-    item: &mut super::item_response::LoopItemResponse,
+// The provider controls current ownership. Its group label must still match
+// the local assignment before using any private coordination state.
+fn apply_external_shadow(
+    item: &mut LoopItemResponse,
     shadow: &serde_json::Value,
-    viewer: i32,
-) -> Result<(), HttpError> {
+) -> Option<String> {
     item.badges = super::item_response::issue_badges_value(shadow.get("badges"));
-    let Some(group) = item.assignee_group_id.as_deref() else {
-        return Ok(());
-    };
+    let group = item.assignee_group_id.as_deref()?;
     if !item.permissions.execute
         || group != crate::project_group_access::member_id(&shadow["collaboration_group"])
     {
+        return None;
+    }
+    crate::project_group_access::current_dispatch_id(shadow)
+}
+
+/// Read badges and dispatch identity from the same shadow snapshot after
+/// provider visibility checks. A list needs only the active questions, never
+/// per-Issue assignment or delivery queries.
+pub(crate) async fn enrich_external_list(
+    mysql: &impl brz_mysql::Mysql,
+    items: &mut [LoopItemResponse],
+) -> brz_mysql::MysqlResult<()> {
+    use crate::project_group_access::coordination_key;
+    use brz_mysql::Json;
+    use serde_json::Value;
+    use std::collections::HashMap;
+
+    let ids = items
+        .iter()
+        .filter(|item| item.can_view_detail)
+        .map(|item| item.id.clone())
+        .collect::<Vec<_>>();
+    let shadows = super::loop_repository::item_metadata_for_ids_on(&mut &*mysql, &ids).await?;
+    let mut roots = HashMap::new();
+    for item in items.iter_mut().filter(|item| item.can_view_detail) {
+        let Some(Some(shadow)) = shadows.get(&item.id) else {
+            continue;
+        };
+        let Some(dispatch) = apply_external_shadow(item, shadow) else {
+            continue;
+        };
+        if matches!(item.status.as_str(), "completed" | "cancelled" | "archived") {
+            continue;
+        }
+        let key = coordination_key(
+            "issue_coordination",
+            &[&item.cloud_project_id, &item.id, &dispatch],
+        );
+        roots.insert(key, (item, dispatch));
+    }
+    drop(shadows);
+    if roots.is_empty() {
         return Ok(());
     }
-    if let Some(dispatch) = crate::project_group_access::current_dispatch_id(shadow) {
+    let ids = roots.keys().cloned().collect::<Vec<_>>();
+    let params = vec!["?"; ids.len()].join(",");
+    let sql = crate::loop_item_executions::list_questions_sql(&params);
+    let rows: Vec<(String, Json<Value>)> = mysql.fetch_all(sql, ids).await?;
+    for (key, Json(root)) in rows {
+        if let Some((item, dispatch)) = roots.remove(&key) {
+            let questions = root["member_questions"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice);
+            if root["pending_reply"].is_null() && questions.is_empty() {
+                continue;
+            }
+            let mut view = coordination_header(&root, &dispatch, false);
+            if project_questions(&mut view, &root, questions) {
+                item.coordination = Some(view);
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn enrich_external_detail(
+    mysql: &impl brz_mysql::Mysql,
+    item: &mut LoopItemResponse,
+    shadow: &serde_json::Value,
+    viewer: i32,
+) -> Result<(), HttpError> {
+    if let Some(dispatch) = apply_external_shadow(item, shadow) {
         item.coordination = super::item_response::coordination_view(
             mysql,
             &item.cloud_project_id,
             &item.id,
             &dispatch,
-            viewer,
-            item.permissions.execute,
-            true,
+            super::item_response::CoordinationViewer {
+                id: viewer,
+                execute: item.permissions.execute,
+                active_only: true,
+                item_status: &item.status,
+            },
         )
         .await?;
     }
@@ -295,7 +368,12 @@ mod tests {
                 let row = if sql.contains("project_chat_messages_status") {
                     vec![("project_chat_messages_status",Cell::Text(status.into())),
                      ("project_chat_messages_metadata",Cell::Text(json!({
-                        "group":{"leader":{"kind":"agent","id":"7"}}, "round":2,"last_batch":"batch"
+                        "group":{"leader":{"kind":"agent","id":"7"}}, "round":2,"last_batch":"batch",
+                        "pending_reply":{
+                            "thread":"thread","message_id":"question","question_id":60,
+                            "recipients":[9,5],"recipient_names":{"5":"Sam","9":"Lee","8":"private"},
+                            "waiting_since":"2026-11-08T02:00:00Z","execution_id":99
+                        }
                      }).to_string()))]
                 } else if sql.contains("project_chat_messages") {
                     let agent = |id: i64, name| {
@@ -357,9 +435,19 @@ mod tests {
         super::enrich_external_detail(&db.mysql, &mut detail, &shadow, 5)
             .await
             .unwrap();
-        let view = detail.coordination.unwrap();
+        let view = detail.coordination.take().unwrap();
         assert_eq!(view["dispatchId"], "collaboration-group:42:current");
         assert_eq!(view["waitingForMembers"], false);
+        assert_eq!(view["canCoordinate"], false);
+        assert_eq!(
+            view["pendingReply"],
+            json!({
+                "threadId":"thread", "questionId":"question",
+                "recipients":[{"id":9,"name":"Lee"},{"id":5,"name":"Sam"}],
+                "waitingSince":"2026-11-08T02:00:00Z"
+            })
+        );
+        assert!(detail.human_requests.is_empty());
         assert_eq!(view["assignments"][1]["executionId"], 676);
         assert!(view["assignments"][0].get("result").is_none());
         assert!(view["assignments"][2].get("deliveryId").is_none());
@@ -375,6 +463,119 @@ mod tests {
         .unwrap();
         assert_eq!(outcomes[0]["result"], "private");
         assert_eq!(outcomes[2]["deliveryId"], "reviewed");
+        detail.status = "completed".into();
+        super::enrich_external_detail(&db.mysql, &mut detail, &shadow, 5)
+            .await
+            .unwrap();
+        assert!(detail.coordination.unwrap().get("pendingReply").is_none());
+    }
+
+    #[tokio::test]
+    async fn external_lists_batch_only_current_executable_questions() {
+        use crate::project_group_access::coordination_key;
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+        use serde_json::json;
+
+        for count in [1, 8] {
+            let project = ProjectRow::with_task_provider("github");
+            let mut items = Vec::new();
+            for n in 1..=count + 3 {
+                let issue = serde_json::from_value(json!({
+                    "number":n,"labels":["wegent:assignee:group:42","wegent:status:in_progress"]
+                }))
+                .unwrap();
+                let item = issue_response_with_on(
+                    &mut &KindQueryCapture::default(),
+                    &project,
+                    "Developer",
+                    5,
+                    &issue,
+                    n % 2 == 0,
+                    false,
+                    None,
+                )
+                .await
+                .unwrap()
+                .into_loop_items();
+                items.push(item);
+            }
+            items[count].permissions.execute = false;
+            items[count + 1].assignee_group_id = Some("43".into());
+            items[count + 2].status = "completed".into();
+            let db = MysqlRows::start_results(move |sql| {
+                let row = |n| {
+                    let id = format!("WEWORK-{n}");
+                    if sql.contains("FROM loop_items") {
+                        let shadow = json!({
+                            "collaboration_group":{"id":42},
+                            "collaboration_group_assignment_key":"current",
+                            "badges":[{"id":"badge","label":"Review"}]
+                        });
+                        return vec![
+                            ("loop_items_id", Cell::Text(id)),
+                            ("loop_items_metadata", Cell::Text(shadow.to_string())),
+                        ];
+                    }
+                    let key = coordination_key(
+                        "issue_coordination",
+                        &["1", &id, "collaboration-group:42:current"],
+                    );
+                    let mut root = json!({
+                        "group":{"leader":{"kind":"agent","id":"7"}}, "round":2,
+                        "pending_reply":{"thread":"thread","message_id":id,"question_id":60,
+                            "recipients":[5],"recipient_names":{"5":"Sam","8":"private"},
+                            "waiting_since":"2026-11-08T02:00:00Z","execution_id":99}
+                    });
+                    if n % 2 == 0 {
+                        let first = root["pending_reply"].take();
+                        root["member_questions"] = json!([first, {
+                            "thread":"other","message_id":"another","question_id":61,
+                            "recipients":[9],"recipient_names":{"9":"Lee"},
+                            "waiting_since":"2026-11-08T02:01:00Z","execution_id":100
+                        }]);
+                    }
+                    vec![
+                        ("message_id", Cell::Text(key)),
+                        ("root", Cell::Text(root.to_string())),
+                    ]
+                };
+                (row(1), (1..=count + 3).rev().map(row).collect())
+            })
+            .await;
+            super::enrich_external_list(&db.mysql, &mut items)
+                .await
+                .unwrap();
+            let queries = db.queries();
+            assert_eq!(queries.len(), 2);
+            // The wire log also includes the connection setup statements.
+            let requests = db.requests();
+            let roots = requests.iter().find(|q| q.sql == queries[1]).unwrap();
+            assert_eq!(roots.args, count);
+            for (index, item) in items[..count].iter().enumerate() {
+                let view = item.coordination.as_ref().unwrap();
+                let reply = if index % 2 == 0 {
+                    assert!(view.get("pendingMemberReplies").is_none());
+                    &view["pendingReply"]
+                } else {
+                    assert!(view.get("pendingReply").is_none());
+                    let members = view["pendingMemberReplies"].as_array().unwrap();
+                    assert_eq!(members.len(), 2);
+                    assert_eq!(members[1]["threadId"], "other");
+                    assert_eq!(members[1]["recipients"], json!([{"id":9,"name":"Lee"}]));
+                    &members[0]
+                };
+                assert_eq!(reply["questionId"], item.id);
+                assert_eq!(reply["recipients"], json!([{"id":5,"name":"Sam"}]));
+                assert_eq!(view["canCoordinate"], false);
+                assert!(reply.get("execution_id").is_none());
+            }
+            assert!(
+                items[count..]
+                    .iter()
+                    .all(|item| item.coordination.is_none())
+            );
+            assert!(items.iter().all(|item| item.badges[0]["id"] == "badge"));
+        }
     }
 
     #[tokio::test]

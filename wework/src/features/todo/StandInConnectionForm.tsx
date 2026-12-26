@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 
 export function StandInConnectionForm({
   account,
+  accountOnly,
   accountDetails,
   scope,
   trigger,
@@ -12,6 +13,7 @@ export function StandInConnectionForm({
   fillScope = true,
 }: {
   account?: ReactNode
+  accountOnly?: boolean
   accountDetails?: ReactNode
   scope: ReactNode
   trigger?: ReactNode
@@ -21,6 +23,7 @@ export function StandInConnectionForm({
   fillScope?: boolean
 }) {
   const { t } = useTranslation('common')
+  if (accountOnly) return <>{account}</>
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4" data-testid="stand-in-connection-form">
       {account != null && (

@@ -14,6 +14,49 @@ const LATEST: &str = "LEFT JOIN loop_item_executions e ON e.id=(
       AND attempt.loop_item_id=original.loop_item_id
     ORDER BY attempt.id DESC LIMIT 1)";
 
+// Keep the detail view and provider lists on the same assignment snapshot.
+// Filter after electing the latest attempt so a failed retry hides the old question.
+fn assignment_rows(extra_columns: &str) -> String {
+    format!(
+        "JOIN JSON_TABLE(b.metadata, '$.dispatch_assignments[*]' COLUMNS(
+    ord FOR ORDINALITY, {extra_columns} agent_id VARCHAR(128) PATH '$.agent_id',
+    pending JSON PATH '$.pending_reply',
+    initial_id BIGINT PATH '$.execution_id',
+    continuation_id BIGINT PATH '$.continuation_execution_id'
+)) j ON TRUE
+LEFT JOIN loop_item_executions original
+  ON original.id=COALESCE(j.continuation_id,j.initial_id)
+ AND original.cloud_project_id=b.project_id AND original.loop_item_id=b.task_id
+ {LATEST}"
+    )
+}
+
+const CURRENT_QUESTION: &str = "j.pending->'$.execution_id'=e.id
+    AND e.agent_id=j.agent_id
+    AND e.status IN ('claimed','running','completed')
+    AND b.metadata->>'$.activity_type'='manager_assignment'";
+
+pub(crate) fn list_questions_sql(params: &str) -> String {
+    let assignments = assignment_rows("");
+    format!(
+        "SELECT r.message_id, JSON_OBJECT('group',r.metadata->'$.group','round',r.metadata->'$.round',
+           'pending_reply',r.metadata->'$.pending_reply',
+           'manager_reply_comment_id',r.metadata->'$.manager_reply_comment_id',
+           'member_questions',(
+              SELECT JSON_ARRAYAGG(j.pending)
+              FROM project_chat_messages b {assignments}
+              WHERE b.message_id=r.metadata->>'$.last_batch'
+                AND b.project_id=r.metadata->>'$.project_id' AND b.task_id=r.metadata->>'$.issue_id'
+                AND JSON_CONTAINS_PATH(b.metadata,'one','$.dispatch_assignments[*].pending_reply')
+                AND j.pending IS NOT NULL
+                AND {CURRENT_QUESTION}
+           ))
+         FROM project_chat_messages r WHERE r.message_id IN ({params})
+           AND r.message_type='coordination' AND r.status='active'
+           AND (r.metadata->'$.pending_reply' IS NOT NULL OR r.metadata->'$.last_batch' IS NOT NULL)"
+    )
+}
+
 pub(super) struct Snapshot {
     pub entries: Vec<Value>,
     pub agents: HashMap<i64, (i64, String)>,
@@ -25,27 +68,29 @@ impl Snapshot {
         project: &str,
         issue: &str,
         batch: &str,
+        include_questions: bool,
     ) -> MysqlResult<Self> {
+        // The round monitor only needs the execution ID for its barrier.
+        let question = if include_questions {
+            format!("'member_question',IF({CURRENT_QUESTION},j.pending,NULL),")
+        } else {
+            String::new()
+        };
+        let assignments = assignment_rows(
+            "assignment_id JSON PATH '$.assignment_id', assignee_type JSON PATH '$.assignee_type',
+             assignee_id JSON PATH '$.assignee_id', human_user_id JSON PATH '$.human_user_id',
+             human_assignment_id JSON PATH '$.human_assignment_id', assignment_status JSON PATH '$.status',"
+        );
         let sql = format!(
             "SELECT JSON_OBJECT(
-                'assignment_id',j.entry_data->'$.assignment_id',
-                'assignee_type',j.entry_data->'$.assignee_type',
-                'assignee_id',COALESCE(j.entry_data->'$.assignee_id',j.entry_data->'$.human_user_id'),
-                'human_assignment_id',j.entry_data->'$.human_assignment_id',
+                'assignment_id',j.assignment_id, 'assignee_type',j.assignee_type,
+                'assignee_id',COALESCE(j.assignee_id,j.human_user_id),
+                'human_assignment_id',j.human_assignment_id,
                 'execution_id',j.initial_id,'continuation_execution_id',j.continuation_id,
-                'pending_reply',JSON_OBJECT('execution_id',j.entry_data->'$.pending_reply.execution_id'),
-                'status',j.entry_data->'$.status'
+                'pending_reply',JSON_OBJECT('execution_id',j.pending->'$.execution_id'),
+                {question} 'status',j.assignment_status
              ) AS entry_data, e.id, e.status
-             FROM project_chat_messages b
-             JOIN JSON_TABLE(b.metadata, '$.dispatch_assignments[*]' COLUMNS(
-                ord FOR ORDINALITY, entry_data JSON PATH '$',
-                initial_id BIGINT PATH '$.execution_id',
-                continuation_id BIGINT PATH '$.continuation_execution_id'
-             )) j ON TRUE
-             LEFT JOIN loop_item_executions original
-               ON original.id=COALESCE(j.continuation_id,j.initial_id)
-              AND original.cloud_project_id=b.project_id AND original.loop_item_id=b.task_id
-             {LATEST}
+             FROM project_chat_messages b {assignments}
              WHERE b.message_id=? AND b.project_id=? AND b.task_id=? ORDER BY j.ord"
         );
         let rows: Vec<(Json<Value>, Option<i64>, Option<String>)> =

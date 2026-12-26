@@ -52,21 +52,19 @@ pub fn runtime_origin_context(intent: &Value) -> Value {
 
 /// `_serialize_execution_intent(runtime_selection=..., origin_context=...)`
 /// over the previous attempt's stored intent.
-pub fn retry_execution_payload(payload: Option<&str>) -> String {
-    let intent = execution_intent(payload);
+pub fn retry_execution_payload(intent: &Value) -> String {
     format!(
         "{{\"schema_version\":2,\"runtime_selection\":{},\"origin_context\":{}}}",
-        runtime_selection(&intent),
-        runtime_origin_context(&intent)
+        runtime_selection(intent),
+        runtime_origin_context(intent)
     )
 }
 
 /// `execution_runtime_task_id`: `str(origin.comment_continue_task_id or
 /// runtime_task_id_for(id))`, so any truthy reported value is converted with
 /// Python's `str`.
-pub fn retry_runtime_task_id(payload: Option<&str>, retry_id: i64) -> String {
-    let intent = execution_intent(payload);
-    runtime_origin_context(&intent)
+pub fn retry_runtime_task_id(intent: &Value, retry_id: i64) -> String {
+    intent["origin_context"]
         .get("comment_continue_task_id")
         .filter(|value| python_truthy(value))
         .map(python_str)
@@ -81,7 +79,8 @@ mod tests {
     fn v1_intents_keep_the_whole_selection_and_reject_non_objects() {
         // V1 rows stored the selection dictionary directly at the top level.
         let payload = Some(r#"{"executor_kind":"local","device_id":"device-1"}"#);
-        let parsed: Value = serde_json::from_str(&retry_execution_payload(payload)).unwrap();
+        let parsed: Value =
+            serde_json::from_str(&retry_execution_payload(&execution_intent(payload))).unwrap();
         assert_eq!(
             parsed,
             json!({
@@ -123,19 +122,22 @@ mod tests {
             r#"{"schema_version":2,"runtime_selection":{"executor_kind":"local"},"origin_context":{"comment_continue_task_id":"thread-1"}}"#,
         );
         assert_eq!(
-            retry_execution_payload(payload),
+            retry_execution_payload(&execution_intent(payload)),
             r#"{"schema_version":2,"runtime_selection":{"executor_kind":"local"},"origin_context":{"comment_continue_task_id":"thread-1"}}"#
         );
-        assert_eq!(retry_runtime_task_id(payload, 9), "thread-1");
         assert_eq!(
-            retry_runtime_task_id(Some(r#"{"schema_version":2,"origin_context":{}}"#), 9),
+            retry_runtime_task_id(&execution_intent(payload), 9),
+            "thread-1"
+        );
+        assert_eq!(
+            retry_runtime_task_id(&json!({"schema_version":2,"origin_context":{}}), 9),
             "codex-queue-9"
         );
         // `str(value or canonical)`: a truthy non-string reported thread id is
         // converted with Python's `str`.
         assert_eq!(
             retry_runtime_task_id(
-                Some(r#"{"origin_context":{"comment_continue_task_id":77}}"#),
+                &json!({"origin_context":{"comment_continue_task_id":77}}),
                 9
             ),
             "77"

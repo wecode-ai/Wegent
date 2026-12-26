@@ -627,33 +627,6 @@ export interface FinalPromptData {
   final_prompt: string
 }
 
-// Dify Types
-export interface DifyApp {
-  id: string
-  name: string
-  mode: 'chat' | 'workflow' | 'agent' | 'chatflow'
-  icon: string
-  icon_background: string
-}
-
-export interface DifyBotPrompt {
-  difyAppId?: string
-  params?: Record<string, unknown>
-}
-
-export interface DifyParameterField {
-  variable: string
-  label: string
-  type: 'text-input' | 'select' | 'paragraph'
-  required?: boolean
-  default?: string
-  options?: Array<{ label: string; value: string }>
-}
-
-export interface DifyParametersSchema {
-  user_input_form: DifyParameterField[]
-}
-
 // Attachment Types
 export type AttachmentStatus = 'uploading' | 'parsing' | 'ready' | 'failed'
 
@@ -679,14 +652,6 @@ export interface Attachment {
   truncation_info?: TruncationInfo | null
   cover_url?: string | null
   local_preview_url?: string
-}
-
-export interface AttachmentUploadState {
-  file: File | null
-  attachment: Attachment | null
-  isUploading: boolean
-  uploadProgress: number
-  error: string | null
 }
 
 export interface MultiAttachmentUploadState {

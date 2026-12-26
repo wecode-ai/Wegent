@@ -8,7 +8,10 @@ import {
   runtimeMessageToWorkbenchMessage,
   runtimeTranscriptTurnsToConversationTurns,
 } from '@wegent/chat-core/runtime-transcript'
-import { projectRuntimeConversationTurns } from '@wegent/chat-core/runtime-conversation-turns'
+import {
+  appendHistory,
+  projectRuntimeConversationTurns,
+} from '@wegent/chat-core/runtime-conversation-turns'
 import { createCollaborationTranslator } from '../i18n'
 import { ConversationTranslationProvider } from './ConversationTranslation'
 import { UserMessage } from './UserMessage'
@@ -229,14 +232,25 @@ it('preserves the native history origin through transcript projection while hidi
     </MarkdownServicesProvider>
   )
   const earlier = { ...historyResult, id: 'earlier', content: 'Checking' }
-  render(list([historyUser, earlier, historyResult]))
+  const activityPage = [historyUser, earlier]
+  const automated = appendHistory(activityPage, [historyResult])
+  render(list(automated))
   expect(container.querySelectorAll('[data-run]')).toHaveLength(1)
   expect(container.querySelector('[data-run="123"]')?.getAttribute('data-result')).toBe(
     historyResult.id
   )
   expect(container.textContent).not.toContain('internal-task-42')
-  render(list([historyUser, { ...message(), turnId: historyUser.turnId }, historyResult]))
+  const human = { ...message(), turnId: historyUser.turnId }
+  const withHuman = appendHistory(activityPage, [human, historyResult])
+  render(list(withHuman))
   expect(container.querySelector('[data-run]')).toBeNull()
+  // A later trigger cannot take back a turn that now has a human prompt.
+  render(list(appendHistory(withHuman, [{ ...historyUser, id: 'later-trigger' }])))
+  expect(container.querySelector('[data-run]')).toBeNull()
+  render(list(automated))
+  expect(container.querySelector('[data-run="123"]')?.getAttribute('data-result')).toBe(
+    historyResult.id
+  )
 })
 
 it.each(['zh-CN', 'en'])(

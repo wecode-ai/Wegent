@@ -1,5 +1,7 @@
 import { ChildIssueStatus } from './ChildIssueStatus'
 import { IssueWorkbenchPanel } from '../project-workbench/IssueWorkbenchPanel'
+import { WaitingForPersonIcon } from '../issue-card/CollaborationIssueCard'
+import { pendingIssueReplyRecipients } from '../issueParticipation'
 import { useContext } from 'react'
 import { IssueDescriptionLoadContext, IssueDescriptionLoadNotice } from './IssueDescriptionLoad'
 import { Button as ControlButton } from '../markdown/Button'
@@ -135,6 +137,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
   const draftForm = props.mode === 'create' ? props.draftForm : undefined
   const showStandaloneTags = !twoColumn && (!draftForm || Boolean(project))
   const showInlineCreateTags = isCreate && showStandaloneTags && !draftForm?.propertiesDisclosure
+  const replyRecipients = item ? pendingIssueReplyRecipients(item) : []
   const coordinationPanel = editProps &&
     item?.coordination &&
     (item.coordination.canCoordinate || item.coordination.waitingForMembers) &&
@@ -564,6 +567,16 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
         {model.notice && (
           <p role="status" className="truncate py-1 text-sm text-text-secondary">
             {model.notice}
+          </p>
+        )}
+        {replyRecipients.length > 0 && (
+          <p role="status" className="flex items-center gap-1.5 py-1 text-sm text-text-secondary">
+            <WaitingForPersonIcon />
+            {t('todo.round_waiting_for_reply', undefined, {
+              name: replyRecipients
+                .map(person => person.name)
+                .join(t('todo.round_recipient_separator')),
+            })}
           </p>
         )}
         {workspacePanel ? (

@@ -162,7 +162,13 @@ pub(crate) async fn terminal_on(
     let revoked = super::model::revoked_cancellation(status, &row.execution_note)
         || super::model::revoked_cancellation(status, note);
     let detail = if revoked { "" } else { detail };
-    if !revoked && row.context()["dispatch_role"] == "member" {
+    let origin = row.context();
+    if matches!(status, "failed" | "cancelled")
+        && let Some(answer) = wegent_project_coordination::project_execution::manager_reply::ManagerAnswer::from_origin(row.id, &origin)
+    {
+        answer.restore(tx).await?;
+    }
+    if !revoked && origin["dispatch_role"] == "member" {
         tx.execute("UPDATE loop_item_executions SET execution_payload=JSON_SET(execution_payload,'$.assignment_result',?), error_message=IF(?='failed',?,error_message) WHERE id=?", (detail, status, detail, row.id)).await?;
     }
     let mut output = Vec::new();
