@@ -146,6 +146,8 @@ When two teams include the same source assistant, copying them on the same devic
 
 ## Delegate work to another assistant
 
+In **My assistants**, select a name above your personal chat to talk to that assistant directly. You can also select **Default assistant** and ask it to delegate. Hover over **Default assistant** or use Tab to focus it for a tip about delegation.
+
 In **My assistants**, name an assistant when you hand off work. When you leave the choice open, the assistant can assign work automatically if the responsibilities clearly match. If the choice affects the outcome and several assistants fit, the assistant asks first. One request can be split across assistants, and an assistant can hand off a part that calls for different expertise.
 
 After a developer delivers a draft, the assigning assistant can send review comments back to the original task. You can also wait for the result, then say “Have the developer revise that draft” in the same chat. The developer continues in the original task with its conversation, workspace, and permissions. An assistant can handle several independent tasks in parallel. The assigning assistant can look up its earlier assignments in this chat. If there are multiple drafts, use the task title to identify the one you want revised.
