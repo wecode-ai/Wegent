@@ -2,8 +2,83 @@
 //! invalidating unrelated calendars or requiring a second traversal of history.
 use super::*;
 use std::cmp::Reverse;
+use std::time::Instant;
 
-type OrderedIds = BTreeSet<(Reverse<DateTime<Utc>>, String)>;
+const INTAKE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
+
+type Occurrence = (Reverse<DateTime<Utc>>, String);
+type OrderedIds = BTreeSet<Occurrence>;
+
+#[derive(Clone, Default)]
+struct PendingCalendar {
+    occurrences: OrderedIds,
+    retry_at: Option<Instant>,
+}
+
+// Index just the oldest unqueued run of each calendar. A failed run stays at
+// the front of its own calendar while other calendars remain discoverable.
+#[derive(Clone, Default)]
+struct CalendarIntake {
+    calendars: BTreeMap<String, PendingCalendar>,
+    ready: OrderedIds,
+    retries: BTreeSet<(Instant, String)>,
+    prefer_ready: bool,
+}
+
+impl CalendarIntake {
+    fn update(&mut self, calendar: &str, edit: impl FnOnce(&mut OrderedIds)) {
+        let queue = self.calendars.entry(calendar.to_owned()).or_default();
+        let old = queue.occurrences.last().cloned();
+        edit(&mut queue.occurrences);
+        let new = queue.occurrences.last();
+        if let Some(previous) = old {
+            if Some(&previous) == new {
+                return;
+            }
+            if let Some(deadline) = queue.retry_at.take() {
+                self.retries.remove(&(deadline, previous.1));
+            } else {
+                self.ready.remove(&previous);
+            }
+        }
+        if let Some(head) = new {
+            self.ready.insert(head.clone());
+        } else {
+            self.calendars.remove(calendar);
+        }
+    }
+
+    fn defer(&mut self, calendar: &str, id: &str, now: Instant) {
+        let Some(queue) = self.calendars.get_mut(calendar) else {
+            return;
+        };
+        let Some(head) = queue.occurrences.last().filter(|(_, run)| run == id) else {
+            return;
+        };
+        let deadline = now + INTAKE_RETRY_DELAY;
+        if let Some(old) = queue.retry_at.replace(deadline) {
+            self.retries.remove(&(old, id.to_owned()));
+        } else {
+            self.ready.remove(head);
+        }
+        self.retries.insert((deadline, id.to_owned()));
+    }
+
+    fn next(&mut self, now: Instant) -> Option<&str> {
+        let ready = self.ready.last().map(|(_, id)| id.as_str());
+        let retry = self.retries.first().filter(|(at, _)| *at <= now);
+        // Alternate when both are eligible, even when polling slower than
+        // the retry delay. Neither a stuck write nor a backlog can starve peers.
+        if let Some((_, id)) = retry {
+            if !self.prefer_ready || ready.is_none() {
+                self.prefer_ready = true;
+                return Some(id);
+            }
+        }
+        self.prefer_ready = false;
+        ready
+    }
+}
 
 #[derive(Clone, Default)]
 struct CalendarTimeline {
@@ -46,7 +121,7 @@ struct RunningCalendars {
 #[derive(Clone, Default)]
 pub(super) struct CalendarIndex {
     // Rebuilt from durable pending runs on restart. Event identity is stable by run ID.
-    awaiting_intake: BTreeMap<i64, OrderedIds>,
+    awaiting_intake: BTreeMap<i64, CalendarIntake>,
     running_by_calendar: BTreeSet<(String, String)>,
     running: BTreeMap<i64, RunningCalendars>,
     entries: CalendarTimeline,
@@ -121,9 +196,11 @@ impl CalendarIndex {
     }
 
     fn forget_intake(&mut self, owner: i64, run: &AutomationRun) {
-        if let Some(ids) = self.awaiting_intake.get_mut(&owner) {
-            ids.remove(&(Reverse(run.scheduled_for), run.id.clone()));
-            if ids.is_empty() {
+        if let Some(intake) = self.awaiting_intake.get_mut(&owner) {
+            intake.update(&run.automation_id, |ids| {
+                ids.remove(&(Reverse(run.scheduled_for), run.id.clone()));
+            });
+            if intake.calendars.is_empty() {
                 self.awaiting_intake.remove(&owner);
             }
         }
@@ -142,7 +219,9 @@ impl CalendarIndex {
                 self.awaiting_intake
                     .entry(binding.user_id)
                     .or_default()
-                    .insert((Reverse(run.scheduled_for), run.id.clone()));
+                    .update(&run.automation_id, |ids| {
+                        ids.insert((Reverse(run.scheduled_for), run.id.clone()));
+                    });
             }
             Arc::make_mut(&mut self.runs)
                 .entry(run.automation_id.clone())
@@ -255,8 +334,22 @@ impl AutomationStore {
             .is_some_and(|(calendar, _)| calendar == id))
     }
 
-    /// Bound discovery to the oldest unqueued occurrence per owner per poll.
+    /// Discover at most one eligible occurrence per owner per poll.
     pub fn next_calendar_intake(&self) -> Result<Option<AutomationRun>, String> {
+        let ScheduleScope::Calendar(owner) = self.scope else {
+            return Err("Calendar owner required".into());
+        };
+        let mut state = self.lock_state()?;
+        let id = state
+            .calendar_index
+            .awaiting_intake
+            .get_mut(&owner)
+            .and_then(|intake| intake.next(Instant::now()))
+            .map(str::to_owned);
+        Ok(id.and_then(|id| state.run(&id).cloned()))
+    }
+
+    pub fn calendar_intake_ready(&self, run: &AutomationRun) -> Result<bool, String> {
         let ScheduleScope::Calendar(owner) = self.scope else {
             return Err("Calendar owner required".into());
         };
@@ -265,9 +358,29 @@ impl AutomationStore {
             .calendar_index
             .awaiting_intake
             .get(&owner)
-            .and_then(|ids| ids.last())
-            .and_then(|(_, id)| state.run(id))
-            .cloned())
+            .and_then(|intake| intake.calendars.get(&run.automation_id))
+            .is_some_and(|queue| {
+                queue
+                    .occurrences
+                    .last()
+                    .is_some_and(|(_, id)| id == &run.id)
+                    && queue.retry_at.is_none_or(|at| at <= Instant::now())
+            }))
+    }
+
+    pub fn defer_calendar_intake(&self, run: &AutomationRun) -> Result<(), String> {
+        let ScheduleScope::Calendar(owner) = self.scope else {
+            return Err("Calendar owner required".into());
+        };
+        if let Some(intake) = self
+            .lock_state()?
+            .calendar_index
+            .awaiting_intake
+            .get_mut(&owner)
+        {
+            intake.defer(&run.automation_id, &run.id, Instant::now());
+        }
+        Ok(())
     }
 
     pub fn acknowledge_calendar_intake(&self, run: &AutomationRun) -> Result<(), String> {
@@ -426,5 +539,49 @@ impl AutomationStore {
 
     pub fn get_run(&self, id: &str) -> Option<AutomationRun> {
         self.state.lock().ok()?.run(id).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calendar_retry_keeps_later_occurrences_blocked_without_blocking_other_calendars() {
+        let mut intake = CalendarIntake::default();
+        let now = Instant::now();
+        let occurrence = |day, id: &str| {
+            (
+                Reverse(DateTime::UNIX_EPOCH + Duration::days(day)),
+                id.to_owned(),
+            )
+        };
+        intake.update("a", |ids| {
+            ids.insert(occurrence(2, "tomorrow"));
+            ids.insert(occurrence(1, "today"));
+        });
+        intake.update("b", |ids| {
+            ids.insert(occurrence(3, "other"));
+        });
+        assert_eq!(intake.next(now), Some("today"));
+        intake.defer("a", "today", now);
+        assert_eq!(intake.next(now), Some("other"));
+        let later = now + std::time::Duration::from_millis(1);
+        intake.defer("b", "other", later);
+        assert_eq!(intake.next(later), None);
+        let retry = now + INTAKE_RETRY_DELAY;
+        assert_eq!(intake.next(retry), Some("today"));
+        intake.defer("a", "today", retry);
+        assert_eq!(intake.next(retry), None);
+        let recovered = retry + INTAKE_RETRY_DELAY;
+        assert_eq!(intake.next(recovered), Some("other"));
+        intake.update("b", |ids| {
+            ids.remove(&occurrence(3, "other"));
+        });
+        assert_eq!(intake.next(recovered), Some("today"));
+        intake.update("a", |ids| {
+            ids.remove(&occurrence(1, "today"));
+        });
+        assert_eq!(intake.next(recovered), Some("tomorrow"));
     }
 }
