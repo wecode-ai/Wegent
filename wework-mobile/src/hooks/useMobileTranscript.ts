@@ -9,7 +9,7 @@ import {
 import { userMessageIndices } from '@/domain/editableGuidance'
 import { type MobileInputSettlement, resolveMobileUserInput } from '@/domain/requestUserInput'
 import { olderTranscriptPage, type TranscriptEdges } from '@/domain/runtimeTranscript'
-import { createPreviewOverlay, type PreviewOverlay } from '@/domain/transcriptRows'
+import { createPreviewOverlay, previewRows, type PreviewOverlay } from '@/domain/transcriptRows'
 import {
   excludeSupersededMessages,
   hydrateRuntimeTranscript,
@@ -43,6 +43,12 @@ function accessDenied(cause: unknown) {
 interface ConversationSnapshot {
   deviceId: string
   receiptOwner: symbol
+  openingReceipt?: {
+    owner: symbol
+    client?: string
+    turn?: string
+    prompts?: ReadonlyMap<string, ChatMessage>
+  }
   store?: TranscriptPreview
   previewRead?: Promise<ChatMessage[]>
   previewOverlay?: PreviewOverlay
@@ -61,6 +67,78 @@ interface ConversationSnapshot {
   recovering?: boolean
   pending?: { threadId?: string | null; request: Promise<RuntimeTranscriptResponse | null> }
   older?: Promise<void>
+}
+
+type SegmentEvent = NonNullable<ReturnType<typeof transcriptEventIdentity>>
+
+function changeReceiptOwner(entry: ConversationSnapshot, opening?: SegmentEvent) {
+  entry.openingReceipt = opening
+    ? {
+        owner: entry.receiptOwner,
+        turn: opening.subtaskId,
+        prompts: userMessageIndices.get(entry.messages)?.unbound,
+      }
+    : undefined
+  entry.receiptOwner = Symbol()
+  entry.settledInputs.clear()
+}
+
+function acceptsReceipt(entry: ConversationSnapshot | undefined, owner: symbol, client?: string) {
+  return (
+    entry?.receiptOwner === owner ||
+    (client !== undefined &&
+      entry?.openingReceipt?.owner === owner &&
+      entry.openingReceipt.client === client)
+  )
+}
+
+// Native turn and item IDs can start over in each segment. The old timeline
+// must stop owning live updates before the first event of the new segment.
+function closeSegment(entry: ConversationSnapshot, previous: string, identity: SegmentEvent) {
+  changeReceiptOwner(entry, identity)
+  const preview = previewRows(entry.messages).map(row => ({
+    ...row,
+    threadId: previous,
+    id: entry.openingReceipt?.prompts?.has(row.id) ? row.id : JSON.stringify([previous, row.id]),
+    status: 'completed' as const,
+  }))
+  entry.previewOverlay = preview.length ? createPreviewOverlay(preview) : undefined
+  entry.messages = []
+  entry.beforeCursor = null
+  entry.edges = undefined
+  entry.paginationGeneration++
+  entry.older = undefined
+  // A pending read can still return the new page. Only replay its segment.
+  if (entry.hydrationMessages) {
+    entry.hydrationMessages = entry.messages
+    entry.buffered.length = 0
+  }
+}
+
+// runtime.turn.updated can announce the segment before response.created
+// identifies its opening prompt. Never restore an unrelated pending send.
+function admitOpeningPrompt(entry: ConversationSnapshot, identity: SegmentEvent) {
+  const opening = entry.openingReceipt
+  const client = identity.clientUserMessageId
+  if (
+    !opening ||
+    opening.client ||
+    !client ||
+    !identity.threadId ||
+    identity.threadId !== entry.threadId ||
+    !identity.subtaskId ||
+    identity.subtaskId !== opening.turn
+  )
+    return
+  opening.client = client
+  const prompt = opening.prompts?.get(client)
+  opening.prompts = undefined
+  if (!prompt) return
+  const restore: ChatAction = prompt.pendingDelivery
+    ? { ...prompt, type: 'optimistic-user' }
+    : { type: 'follow-up', message: prompt }
+  if (entry.hydrationMessages) entry.buffered.push(restore)
+  entry.messages = chatReducer(entry.messages, restore, entry.settledInputs)
 }
 
 // The stream resumes before the new page can start, especially if an older
@@ -388,9 +466,13 @@ export function useMobileTranscript(
         }
         if (
           identity?.previousThreadId &&
+          identity.threadId !== identity.previousThreadId &&
           identity.previousThreadId === (entry.threadId ?? address.threadId)
-        )
+        ) {
+          closeSegment(entry, identity.previousThreadId, identity)
           bindThread(entry, identity.threadId)
+        }
+        if (identity?.clientUserMessageId) admitOpeningPrompt(entry, identity)
       }
       if (action.type === 'user-input-response') {
         const key = requestUserInputResponseKey(action.response)
@@ -415,7 +497,11 @@ export function useMobileTranscript(
       const key = runtimeTaskKey(address)
       const owner = entries.current.get(key)?.receiptOwner
       return (action: ChatAction) => {
-        if (!owner || entries.current.get(key)?.receiptOwner !== owner) return false
+        const client =
+          action.type === 'follow-up' && !action.correction && !action.message.runtimeGuidance
+            ? action.message.id
+            : undefined
+        if (!owner || !acceptsReceipt(entries.current.get(key), owner, client)) return false
         dispatchToAddress(address, action)
         return true
       }
@@ -443,7 +529,7 @@ export function useMobileTranscript(
       const key = runtimeTaskKey(address)
       const entry = entryFor(address)
       const owner = entry.receiptOwner
-      const retained = () => entries.current.get(key)?.receiptOwner === owner
+      const retained = () => acceptsReceipt(entries.current.get(key), owner, action.id)
       const previous = entry.messages
       const bufferedIndex = entry.buffered.length
       dispatchToAddress(address, action)
@@ -551,8 +637,7 @@ export function useMobileTranscript(
             previousThread && transcript.threadId && previousThread !== transcript.threadId
           )
           if (changedThread) {
-            entry.receiptOwner = Symbol()
-            entry.settledInputs.clear()
+            changeReceiptOwner(entry)
             entry.supersededTurnIds.clear()
           }
           for (const id of transcript.supersededTurnIds ?? []) entry.supersededTurnIds.add(id)
@@ -565,10 +650,11 @@ export function useMobileTranscript(
             recovering,
             edges: entry.edges,
           })
+          const firstPage = !entry.edges
           entry.messages = hydrated.messages
           entry.edges = hydrated.edges
           const reachedStart = transcript.hasMoreBefore === false && !transcript.beforeCursor
-          if (!entry.loaded || changedThread || hydrated.resetPagination || reachedStart) {
+          if (firstPage || changedThread || hydrated.resetPagination || reachedStart) {
             entry.edges.oldest = hydrated.firstTurn
             entry.edges.olderChildren = undefined
             entry.beforeCursor = transcript.beforeCursor ?? null

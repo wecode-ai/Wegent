@@ -72,16 +72,19 @@ function mobileRows(
       slot++
       return block.type === 'subagent' ? projectedAgent(block) : { ...block }
     })
+    const id =
+      message.runtimeGuidanceContinuation &&
+      message.turnId &&
+      before?.runtimeGuidance &&
+      before.role === 'user' &&
+      before.turnId === message.turnId
+        ? mobileAssistantViewId(message.turnId, before)
+        : message.id
     return {
       ...message,
-      id:
-        message.runtimeGuidanceContinuation &&
-        message.turnId &&
-        before?.runtimeGuidance &&
-        before.role === 'user' &&
-        before.turnId === message.turnId
-          ? mobileAssistantViewId(message.turnId, before)
-          : message.id,
+      // Native turn IDs are local to a segment. Only the active segment
+      // shares view keys with the live stream.
+      id: turn?.sessionOffset ? JSON.stringify([turn.sessionOffset, id]) : id,
       taskId: source.taskId,
       threadId: source.threadId || undefined,
       sessionOffset: turn?.sessionOffset,

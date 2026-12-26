@@ -2520,6 +2520,66 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     ])
   })
 
+  it('keeps a reused turn separate through native rotation, refresh and older pages', async () => {
+    const history = (content: string, threadId: string, sessionOffset = 0) =>
+      projectMobileRuntimeTranscript({
+        ...page('', content === 'new' ? 'older' : null),
+        threadId,
+        running: content === 'new',
+        messages: [],
+        turns: [
+          {
+            id: 'turn',
+            status: content === 'new' ? 'inProgress' : 'completed',
+            sessionOffset,
+            items: [{ id: 'text', type: 'assistant_text', content }],
+          },
+        ],
+      })
+    getTranscript.mockResolvedValueOnce(history('old', 'a'))
+    await load()
+    const task = {
+      taskId: first.taskId,
+      threadId: 'b',
+      runtimeHandle: { threadId: 'b', conversationSessions: [{ threadId: 'a' }] },
+    }
+    await act(() =>
+      state.dispatchMessages({
+        type: 'stream',
+        event: {
+          name: 'response.created',
+          payload: { ...first, subtaskId: 'turn', data: { task } },
+        },
+      })
+    )
+    await streamText('new')
+    expect(state.messages.map(row => row.content)).toEqual(['old', 'new'])
+    expect(liveMessages(state.messages).map(row => row.content)).toEqual(['new'])
+    const next = history('new', 'b')
+    getTranscript.mockResolvedValueOnce(next)
+    await act(async () => {
+      await state.reloadTranscript(first)
+    })
+    getTranscript.mockResolvedValueOnce(history('old', 'b', -1))
+    await act(() => state.loadMoreMessagesBefore())
+    expect(getTranscript.mock.lastCall?.[1]).toEqual({ beforeCursor: 'older' })
+    expect(state.messages.map(row => row.content)).toEqual(['old', 'new'])
+    await act(() =>
+      state.dispatchMessages({
+        type: 'stream',
+        event: {
+          name: 'response.output_text.delta',
+          payload: {
+            ...first,
+            subtaskId: 'turn',
+            data: { item_id: 'text', item_offset_chars: 3, delta: '!' },
+          },
+        },
+      })
+    )
+    expect(state.messages.map(row => row.content)).toEqual(['old', 'new!'])
+  })
+
   it('recovers a disjoint running page without carrying the interrupted reply into its tail', async () => {
     const history = (ids: string, active?: string, beforeCursor?: string) =>
       projectMobileRuntimeTranscript({

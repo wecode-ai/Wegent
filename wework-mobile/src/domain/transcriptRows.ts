@@ -169,6 +169,29 @@ export interface PreviewOverlay {
   rows(live: ChatMessage[]): ChatMessage[]
 }
 
+export const MAX_PREVIEW_MESSAGES = 48
+
+// A native segment can close before the first page of its successor arrives.
+// Keep the same bounded, read-only text preview as a cold open.
+export function previewRows(messages: readonly ChatMessage[]) {
+  const rows = []
+  let budget = 32000
+  for (let i = messages.length - 1; i >= Math.max(0, messages.length - MAX_PREVIEW_MESSAGES); i--) {
+    const { id, role, content, createdAt, status, pendingDelivery } = messages[i]
+    if (
+      status !== 'completed' ||
+      pendingDelivery ||
+      !content ||
+      (role !== 'assistant' && role !== 'user')
+    )
+      continue
+    budget -= id.length + content.length
+    if (budget < 0) break
+    rows.push({ id, role, content, createdAt })
+  }
+  return rows.reverse()
+}
+
 export function indexMessages(messages: ChatMessage[], unique = new Map<string, ChatMessage>()) {
   for (const message of messages) {
     const attachments = unique.get(message.id)?.attachments

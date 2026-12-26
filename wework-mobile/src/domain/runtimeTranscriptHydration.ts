@@ -342,7 +342,7 @@ function indexAssistantText(
   const index = new Map<string, { content: string }>()
   for (const message of messages) {
     const turn = message.subtaskId
-    if (message.role !== 'assistant' || !turn) continue
+    if (message.role !== 'assistant' || !turn || message.sessionOffset) continue
     const exits = page?.turns.has(turn) ? page.commandExits : undefined
     let gaps: InterruptedRow | undefined
     let slot = -1

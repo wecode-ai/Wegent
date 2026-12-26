@@ -1,11 +1,11 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
 import * as FileSystem from 'expo-file-system/legacy'
+import { MAX_PREVIEW_MESSAGES, previewRows } from '@/domain/transcriptRows'
 import type { ChatMessage, RuntimeTaskAddress } from '@/types/runtime'
 import { recordMobileDiagnosticFailure } from './mobileDiagnostics'
 
 // One file lookup per open. A slot collision is a miss, never a different conversation.
-const MAX_MESSAGES = 48
 const MAX_BYTES = 128 * 1024
 const MAX_AGE = 24 * 60 * 60 * 1000
 interface PreviewDevice {
@@ -92,25 +92,6 @@ export interface TranscriptPreview {
   write(messages: readonly ChatMessage[]): Promise<void>
 }
 
-function previewRows(messages: readonly ChatMessage[]) {
-  const rows = []
-  let budget = 32000
-  for (let i = messages.length - 1; i >= Math.max(0, messages.length - MAX_MESSAGES); i--) {
-    const { id, role, content, createdAt, status, pendingDelivery } = messages[i]
-    if (
-      status !== 'completed' ||
-      pendingDelivery ||
-      !content ||
-      (role !== 'assistant' && role !== 'user')
-    )
-      continue
-    budget -= id.length + content.length
-    if (budget < 0) break
-    rows.push({ id, role, content, createdAt })
-  }
-  return rows.reverse()
-}
-
 function decode(raw: string, key: string): ChatMessage[] {
   const { owner, savedAt, rows } = JSON.parse(raw)
   if (
@@ -119,7 +100,7 @@ function decode(raw: string, key: string): ChatMessage[] {
     savedAt > Date.now() ||
     Date.now() - savedAt > MAX_AGE ||
     !Array.isArray(rows) ||
-    rows.length > MAX_MESSAGES
+    rows.length > MAX_PREVIEW_MESSAGES
   )
     return []
   const ids = new Set<string>()

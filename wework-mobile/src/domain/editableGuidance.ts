@@ -1,4 +1,5 @@
 import type { ChatMessage } from '@/types/runtime'
+import { unboundLocalPrompt } from './messageActivity'
 import { EmptyBTree, type default as BTree } from 'sorted-btree'
 
 // Build alongside transcript projection; text deltas do not change user positions.
@@ -6,7 +7,8 @@ export class UserMessageIndex {
   constructor(
     private readonly positions = new Map<string, number>(),
     private readonly appended: BTree<string, number> = EmptyBTree,
-    private replies: BTree<string, number> = EmptyBTree
+    private replies: BTree<string, number> = EmptyBTree,
+    public unbound?: Map<string, ChatMessage>
   ) {}
 
   position(id: string) {
@@ -15,7 +17,12 @@ export class UserMessageIndex {
 
   // A live steer starts a streaming segment, so it cannot be edited in place yet.
   appendGuidance(id: string, position: number) {
-    return new UserMessageIndex(this.positions, this.appended.with(id, position), this.replies)
+    return new UserMessageIndex(
+      this.positions,
+      this.appended.with(id, position),
+      this.replies,
+      this.unbound
+    )
   }
 
   reply(id: string) {
@@ -32,7 +39,7 @@ export class UserMessageIndex {
   withReply(id: string, index: number) {
     const replies = this.recordReply(id, index)
     if (replies === this.replies) return this
-    const next = new UserMessageIndex(this.positions, this.appended, replies)
+    const next = new UserMessageIndex(this.positions, this.appended, replies, this.unbound)
     next.lastGuidance = this.lastGuidance
     next.editable = this.editable
     return next
@@ -42,10 +49,12 @@ export class UserMessageIndex {
   editable?: string
 
   add(message: ChatMessage, position: number) {
+    if (message.sessionOffset) return
     const client = message.runtimeClientUserMessageId
     if (client && message.role === 'assistant' && message.subtaskId)
       this.replies = this.recordReply(client, position)
     if (message.role === 'user') {
+      if (unboundLocalPrompt(message)) (this.unbound ??= new Map()).set(message.id, message)
       this.positions.set(message.id, position)
       this.lastGuidance = message.runtimeGuidance ? message.id : undefined
       this.editable = undefined

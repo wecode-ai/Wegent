@@ -60,7 +60,8 @@ function streamPositions(messages: ChatMessage[]) {
 function positionBuilder() {
   const users = new Map<string, number>()
   const turns = new BTree<string, TurnSlots>()
-  function add({ role, id, subtaskId }: ChatMessage, index: number) {
+  function add({ role, id, subtaskId, sessionOffset }: ChatMessage, index: number) {
+    if (sessionOffset) return
     if (role === 'user' && !users.has(id)) users.set(id, index)
     if (!subtaskId) return
     let slots = turns.get(subtaskId)

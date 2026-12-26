@@ -126,8 +126,8 @@ describe('creating a conversation on the only computer', () => {
     }
   )
 
-  it.each(['before', 'after', 'roundtrip'])(
-    'ignores an interrupt receipt %s rotating the active thread',
+  it.each(['before', 'after', 'roundtrip', 'native', 'admitted'])(
+    'binds an interrupt receipt only to its confirmed thread (%s)',
     async order => {
       const { address } = await openRunning()
       const history = (threadId: string) => ({
@@ -160,6 +160,36 @@ describe('creating a conversation on the only computer', () => {
           await send
         })
       if (order === 'before') await confirm()
+      const native = order === 'native' || order === 'admitted'
+      if (native) {
+        const task = {
+          taskId: address.taskId,
+          threadId: 'second',
+          runtimeHandle: { threadId: 'second', conversationSessions: [{ threadId: 'first' }] },
+        }
+        const event = {
+          name: 'response.created',
+          payload: {
+            taskId: address.taskId,
+            subtaskId: 'next',
+            clientUserMessageId:
+              order === 'admitted' ? mocks.sendMessage.mock.lastCall![2] : 'other',
+            data: { task },
+          },
+        }
+        await act(() => {
+          if (order === 'admitted') {
+            const early = {
+              name: 'runtime.turn.updated',
+              payload: { ...event.payload, clientUserMessageId: undefined },
+            }
+            mocks.lifecycleSubscribe.mock.lastCall![0](address, early)
+            mocks.conversationSubscribe.mock.lastCall![1](early)
+          }
+          mocks.lifecycleSubscribe.mock.lastCall![0](address, event)
+          mocks.conversationSubscribe.mock.lastCall![1](event)
+        })
+      }
       await act(async () => {
         pending.resolve(history('second'))
       })
@@ -167,7 +197,10 @@ describe('creating a conversation on the only computer', () => {
       if (order !== 'before') await confirm()
       expect(state.messages.map(m => m.content)).toEqual([
         order === 'roundtrip' ? 'first' : 'second',
+        ...(order === 'admitted' ? ['old draft'] : []),
+        ...(native ? [''] : []),
       ])
+      mocks.randomUUID.mockReturnValueOnce('next-interrupt')
       await act(async () => {
         await state.followUp!.submit('interrupt', 'current draft', [])
       })
