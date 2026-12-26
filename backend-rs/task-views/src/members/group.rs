@@ -39,14 +39,15 @@ impl Group {
         id: i64,
         lock: bool,
     ) -> Result<Option<Self>, FastApiError> {
+        // MySQL marks JSON-extracted text as binary. Cast it for String decoding.
         let suffix = if lock { " FOR UPDATE" } else { "" };
         tx.fetch_optional(format!(
             "SELECT id, user_id, is_group_chat, NOW() AS db_time, \
              COALESCE(NULLIF(json->>'$.spec.title', 'null'), NULLIF(name,''), 'Untitled') AS title, \
              IF(json->'$.spec.is_group_chat' = true, 1, 0) AS spec_group, \
-             NULLIF(json->>'$.spec.teamRef.name','null') AS team_name, \
+             CAST(NULLIF(json->>'$.spec.teamRef.name','null') AS CHAR CHARACTER SET utf8mb4) AS team_name, \
              CAST(NULLIF(json->>'$.spec.teamRef.user_id','null') AS SIGNED) AS team_owner, \
-             COALESCE(json->>'$.spec.teamRef.namespace','default') AS team_namespace \
+             CAST(COALESCE(json->>'$.spec.teamRef.namespace','default') AS CHAR CHARACTER SET utf8mb4) AS team_namespace \
              FROM `{table}` WHERE id = ? AND kind = 'Task' AND is_active IN (1,2){suffix}"
         ), (id,)).await.map_err(internal)
     }
@@ -87,7 +88,7 @@ impl Group {
             state
                 .mysql
                 .fetch_optional(
-                    "SELECT id, json->>'$.spec.displayName' AS display_name FROM kinds \
+                    "SELECT id, CAST(json->>'$.spec.displayName' AS CHAR CHARACTER SET utf8mb4) AS display_name FROM kinds \
              WHERE kind='Team' AND name=? AND namespace=? AND user_id=? AND is_active=1 LIMIT 1",
                     (name, self.team_namespace.as_str(), owner),
                 )
