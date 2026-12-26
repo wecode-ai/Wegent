@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::super::codex_timeline::next_open_timeline_turn_id;
-use super::command_items::{merge_codex_command_item, merge_codex_turn_items};
+use super::command_items::{command_has_exited, merge_codex_command_item, merge_codex_turn_items};
 use super::*;
 
 impl ActiveCodexTranscriptItems {
@@ -493,7 +493,7 @@ impl RuntimeWorkRpcHandler {
             ) {
                 super::super::mcp_elicitation::merge(existing, item)
             } else {
-                merge_codex_command_item(existing, item)
+                merge_codex_command_item(existing.take(), item)
             };
             if existing.get("createdAt").is_none() && existing.get("created_at").is_none() {
                 if let (Some(object), Some(created_at)) = (existing.as_object_mut(), created_at) {
@@ -652,8 +652,7 @@ impl RuntimeWorkRpcHandler {
                         .flatten()
                         .find(|native| native["id"] == item["id"]);
                     existing.is_none_or(|native| {
-                        item_type(native) == "commandexecution"
-                            && !matches!(native["status"].as_str(), Some("completed" | "failed"))
+                        item_type(native) == "commandexecution" && !command_has_exited(native)
                     })
                 })
                 .collect();

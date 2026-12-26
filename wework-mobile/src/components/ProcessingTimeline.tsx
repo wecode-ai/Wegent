@@ -51,14 +51,19 @@ export function ProcessingTimeline({
   onOutputCopied?: ComponentProps<typeof AssistantMarkdown>['onOutputCopied']
 } & UserInputPresentation) {
   const cancelled = message.runtimeStatus === 'cancelled'
+  const turnEnded =
+    !message.runtimeGuidanceSplitBefore &&
+    (cancelled || message.status === 'completed' || message.status === 'failed')
   const { interleaved, segments } = useMemo(() => projectAssistantTimeline(message), [message])
   const images = useMemo(() => generatedImagesFromBlocks(message.blocks), [message.blocks])
   const processing = useMemo(
     () =>
       segments.map(segment =>
-        segment.kind === 'processing' ? buildMessageDisplaySegments(segment.blocks, '') : []
+        segment.kind === 'processing'
+          ? buildMessageDisplaySegments(segment.blocks, '', turnEnded)
+          : []
       ),
-    [segments]
+    [segments, turnEnded]
   )
   const rows = useMemo(
     () => processing.flatMap(segments => segments.flatMap(segment => segment.rows)),
@@ -76,7 +81,7 @@ export function ProcessingTimeline({
   const hidden = collapsed && !expanded
   const streaming = !cancelled && message.status === 'streaming'
   const duration =
-    !streaming && rows.length > 0
+    !streaming && rows.some(row => row.type !== 'tool' || !row.background)
       ? processingDurationLabel(
           message.blocks,
           message.createdAt,
@@ -227,6 +232,9 @@ const ProcessingSegment = memo(
 function sameDisplayRow(previous: MessageDisplayRow, next: MessageDisplayRow): boolean {
   if (previous === next) return true
   if (previous.id !== next.id || previous.type !== next.type) return false
+  if (previous.type === 'tool' && next.type === 'tool') {
+    return previous.background === next.background && previous.block === next.block
+  }
   if (previous.type === 'tool-group' && next.type === 'tool-group') {
     return (
       previous.kind === next.kind &&
@@ -271,7 +279,7 @@ function ToolProcessingSegment({ rows, live }: { rows: MessageDisplayRow[]; live
           size={15}
         />
         <Text numberOfLines={1} style={[styles.segmentTitle, { color }]} variant="bodyMedium">
-          {processingSegmentTitle(rows)}
+          {processingSegmentTitle(stats)}
         </Text>
         <ProcessingStats color={color} stats={stats} />
         {running ? <ActivityIndicator size={14} /> : null}
@@ -346,6 +354,7 @@ function ProcessingStats({
 }
 
 function isProcessingRowRunning(row: MessageDisplayRow): boolean {
+  if (row.type === 'tool' && row.background) return false
   if (row.type === 'tool-group') {
     return row.blocks.some(block => block.status !== 'done' && block.status !== 'error')
   }
@@ -412,7 +421,7 @@ function ProcessingRow({ row }: { row: MessageDisplayRow }) {
     return <ToolActivityGroup row={row} />
   }
   if (row.type === 'file-changes') return <FileChangesActivityGroup block={row.block} />
-  if (row.type === 'tool') return <ToolActivity block={row.block} kind={row.kind} />
+  if (row.type === 'tool') return <ToolActivity row={row} />
 
   const { block } = row
   if (!block.content.trim()) return null
@@ -461,9 +470,10 @@ function ToolActivityGroup({ row }: { row: Extract<MessageDisplayRow, { type: 't
   )
 }
 
-function ToolActivity({ block, kind }: { block: ChatToolBlock; kind: ToolActivityKind }) {
+function ToolActivity({ row }: { row: Extract<MessageDisplayRow, { type: 'tool' }> }) {
   const theme = useTheme()
-  const running = block.status !== 'done' && block.status !== 'error'
+  const { block, kind, background } = row
+  const running = isProcessingRowRunning(row)
   const color = block.status === 'error' ? theme.colors.error : theme.colors.onSurfaceVariant
   if (isContextCompactionName(block.toolName)) return <ContextCompactionActivity block={block} />
   return (
@@ -478,8 +488,12 @@ function ToolActivity({ block, kind }: { block: ChatToolBlock; kind: ToolActivit
             size={18}
           />
         )}
-        <Text style={[styles.activityLabel, { color }]} variant="bodyMedium">
-          {toolStatusLabel(block, kind)}
+        <Text
+          numberOfLines={background ? 2 : undefined}
+          style={[styles.activityLabel, { color }]}
+          variant="bodyMedium"
+        >
+          {background ? `后台运行中 · ${toolDetail(block)}` : toolStatusLabel(block, kind)}
         </Text>
       </View>
     </View>
