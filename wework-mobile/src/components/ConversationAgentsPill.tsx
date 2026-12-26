@@ -20,10 +20,11 @@ import {
 import { chatReducer } from '@/domain/chatReducer'
 import { liveMessages } from '@/domain/transcriptRows'
 import {
-  collectMobileSubagents,
   mobileSubagentActive,
   mobileSubagentDetail,
   mobileSubagentId,
+  mobileSubagentOverview,
+  mobileSubagentPreviewSource,
   mobileSubagentSummary,
 } from '@/domain/mobileSubagents'
 import { mobileTokens } from '@/mobileTokens'
@@ -96,7 +97,7 @@ function AgentMenu({
   address,
   api,
   running,
-  summary: { owners, active },
+  summary,
 }: ConversationAgentsPillProps & {
   address: RuntimeTaskAddress
   summary: ReturnType<typeof mobileSubagentSummary>
@@ -106,6 +107,7 @@ function AgentMenu({
   const [open, setOpen] = useState(false)
   const [presented, setPresented] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const { owners, active } = summary
   // iOS keeps the native sheet mounted until the closing animation finishes.
   const mounted = open || presented
   const selected = mounted && selectedId !== null ? owners.latest(selectedId) : undefined
@@ -260,10 +262,7 @@ function AgentMenu({
                   </View>
                 </View>
 
-                <AgentGroups
-                  agents={collectMobileSubagents(liveMessages(messages))}
-                  onSelect={setSelectedId}
-                />
+                <AgentGroups agents={mobileSubagentOverview(summary)} onSelect={setSelectedId} />
               </ScrollView>
             ) : null}
             {open && selected ? <SheetFilePreview /> : null}
@@ -278,29 +277,47 @@ const AgentGroups = memo(function AgentGroups({
   agents,
   onSelect,
 }: {
-  agents: ChatSubagentBlock[]
+  agents: ReturnType<typeof mobileSubagentOverview>
   onSelect: (id: string) => void
 }) {
   const theme = useTheme()
   const tokens = mobileTokens(theme.dark)
+  const groups = useMemo(
+    () =>
+      (['running', 'ended'] as const).map(group => ({
+        group,
+        render: ({ id, block, first }: (typeof agents.rows)[number]) => {
+          if (mobileSubagentActive(block) !== (group === 'running')) return null
+          return (
+            <View key={id}>
+              {!first ? (
+                <View style={[styles.rowSeparator, { backgroundColor: tokens.separator }]} />
+              ) : null}
+              <AgentRow block={block} onSelect={onSelect} />
+            </View>
+          )
+        },
+      })),
+    [onSelect, tokens.separator]
+  )
   return (
     <View style={styles.group} testID="subagent-children-group">
       <Text
         variant="labelMedium"
         style={[styles.sectionLabel, { color: theme.colors.onSurfaceVariant }]}
       >
-        {`子智能体（${agents.length}）`}
+        {`子智能体（${agents.rows.length}）`}
       </Text>
-      {[true, false].map(running => {
-        const group = agents.filter(block => mobileSubagentActive(block) === running)
-        if (!group.length) return null
+      {groups.map(({ group, render }) => {
+        const count = agents[group].size
+        if (!count) return null
         return (
-          <View key={String(running)} style={styles.subGroup}>
+          <View key={group} style={styles.subGroup}>
             <Text
               variant="labelSmall"
               style={[styles.subGroupLabel, { color: theme.colors.onSurfaceVariant }]}
             >
-              {running ? '进行中' : '已结束'} · {group.length}
+              {group === 'running' ? '进行中' : '已结束'} · {count}
             </Text>
             <View
               style={[
@@ -308,14 +325,7 @@ const AgentGroups = memo(function AgentGroups({
                 { backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder },
               ]}
             >
-              {group.map((block, index) => (
-                <View key={mobileSubagentId(block)}>
-                  {index > 0 ? (
-                    <View style={[styles.rowSeparator, { backgroundColor: tokens.separator }]} />
-                  ) : null}
-                  <AgentRow block={block} onPress={() => onSelect(mobileSubagentId(block))} />
-                </View>
-              ))}
+              {renderItems(agents.rows, render, {})}
             </View>
           </View>
         )
@@ -339,7 +349,13 @@ function subagentRowPreview(block: ChatSubagentBlock): string {
   return getSubagentPreview(block, translate)
 }
 
-function AgentRow({ block, onPress }: { block: ChatSubagentBlock; onPress: () => void }) {
+const AgentRow = memo(function AgentRow({
+  block,
+  onSelect,
+}: {
+  block: ChatSubagentBlock
+  onSelect: (id: string) => void
+}) {
   const theme = useTheme()
   const tokens = mobileTokens(theme.dark)
   const interrupted = block.agentStatus === 'interrupted'
@@ -349,7 +365,7 @@ function AgentRow({ block, onPress }: { block: ChatSubagentBlock; onPress: () =>
     <Pressable
       testID={`subagent-open-${mobileSubagentId(block)}`}
       accessibilityRole="button"
-      onPress={onPress}
+      onPress={() => onSelect(mobileSubagentId(block))}
       style={styles.agentRow}
     >
       <View style={[styles.iconBadge, { backgroundColor: tokens.compactTagBg }]}>
@@ -364,7 +380,7 @@ function AgentRow({ block, onPress }: { block: ChatSubagentBlock; onPress: () =>
           variant="bodySmall"
           style={{ color: theme.colors.onSurfaceVariant }}
         >
-          {subagentRowPreview(block)}
+          {subagentRowPreview(mobileSubagentPreviewSource(block))}
         </Text>
       </View>
       <Text
@@ -384,7 +400,7 @@ function AgentRow({ block, onPress }: { block: ChatSubagentBlock; onPress: () =>
       <Ionicons name="chevron-forward" size={15} color={theme.colors.onSurfaceVariant} />
     </Pressable>
   )
-}
+})
 
 const SubagentConversation = memo(function SubagentConversation({
   open,
@@ -489,7 +505,7 @@ const SubagentConversation = memo(function SubagentConversation({
         {child.id !== first ? (
           <View style={[styles.rowSeparator, { backgroundColor: tokens.separator }]} />
         ) : null}
-        <AgentRow block={child} onPress={() => onSelect(mobileSubagentId(child))} />
+        <AgentRow block={child} onSelect={onSelect} />
       </View>
     ),
     [first, onSelect, tokens.separator]

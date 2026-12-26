@@ -25,20 +25,6 @@ export function sameRuntimeAddress(
   return current?.deviceId === candidate.deviceId && current.taskId === candidate.taskId
 }
 
-// A single execution can be viewed under independent grants. Never join their history reads.
-export function runtimeTranscriptKey(address: RuntimeTaskAddress): string {
-  const { projectSession, issueExecution } = address
-  if (!projectSession && !issueExecution) return runtimeTaskKey(address)
-  return JSON.stringify([
-    address.deviceId,
-    address.taskId,
-    projectSession?.projectId,
-    projectSession?.issueId,
-    issueExecution?.projectId,
-    issueExecution?.issueId,
-  ])
-}
-
 export function createRuntimeTaskId(): string {
   const seed = `codex-${Crypto.randomUUID()}`
   let hash = 0

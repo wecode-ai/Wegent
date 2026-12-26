@@ -912,8 +912,13 @@ describe('ChatComposer', () => {
     function Session({ running }: { running: boolean }) {
       const { followUp } = useMobileFollowUp({
         ...host,
+        captureReceipt: owner => action => {
+          host.dispatch(owner, action)
+          return true
+        },
         address: target,
         current: { current: target },
+        historyLoaded: true,
         running,
         selection: { modelName: 'm', options: {} },
         preference: 'queue',
@@ -1103,7 +1108,7 @@ describe('ChatComposer', () => {
       api: { sendMessage: vi.fn().mockResolvedValue({ accepted: true }), guideTask: vi.fn() },
       lifecycle: new RuntimeTaskLifecycleProjection(),
       publish: vi.fn(),
-      dispatch: vi.fn(),
+      captureReceipt: () => vi.fn(),
     }
     let actions: MobileFollowUp
     function Session({ account, running }: { account: string; running: boolean }) {
@@ -1111,6 +1116,7 @@ describe('ChatComposer', () => {
         ...host,
         address,
         current: { current: address },
+        historyLoaded: true,
         selection: { modelName: 'm', options: {} },
         preference: 'queue',
         running,

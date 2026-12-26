@@ -16,7 +16,11 @@ import type {
 import type { ChatAction } from '@/domain/chatReducer'
 import { attachmentFallbackMessage } from './runtimeUserMessage'
 import { isPhoneLocalDeviceId } from './phoneDeviceId'
-import { runtimeTaskKey, type RuntimeTaskLifecycleProjection } from './runtimeTaskLifecycle'
+import {
+  runtimeTaskKey,
+  runtimeTranscriptKey,
+  type RuntimeTaskLifecycleProjection,
+} from './runtimeTaskLifecycle'
 
 type Mode = 'queue' | 'guide' | 'interrupt'
 
@@ -31,14 +35,61 @@ function deliveryError(mode: Mode, reason: string, code?: string | null) {
   return new Error(`${reason}\n${operation} · ${code}`)
 }
 
-export class FollowUpRegistry extends Map<string, FollowUpQueue> {
+export class FollowUpRegistry {
   active = true
+  // Terminal events carry only the execution ID. Keep each grant's queue private.
+  private readonly devices = new Map<string, Map<string, Map<string, FollowUpQueue>>>()
+
+  get(address: RuntimeTaskAddress) {
+    return this.devices
+      .get(address.deviceId)
+      ?.get(address.taskId)
+      ?.get(runtimeTranscriptKey(address))
+  }
+
+  update(address: RuntimeTaskAddress, queue: FollowUpQueue, pending: boolean) {
+    const { deviceId, taskId } = address
+    const key = runtimeTranscriptKey(address)
+    const tasks = this.devices.get(deviceId)
+    const queues = tasks?.get(taskId)
+    if (pending) {
+      if (queues) queues.set(key, queue)
+      else if (tasks) tasks.set(taskId, new Map([[key, queue]]))
+      else this.devices.set(deviceId, new Map([[taskId, new Map([[key, queue]])]]))
+    } else if (tasks && queues?.get(key) === queue) {
+      queues.delete(key)
+      if (!queues.size) tasks.delete(taskId)
+      if (!tasks.size) this.devices.delete(deviceId)
+    }
+  }
+
+  revoke(target: RuntimeTaskAddress | ReadonlySet<string>) {
+    if ('taskId' in target) {
+      this.get(target)?.suspend()
+      return
+    }
+    for (const device of target) {
+      const tasks = this.devices.get(device)
+      if (!tasks) continue
+      for (const queues of tasks.values()) for (const queue of queues.values()) queue.suspend()
+    }
+  }
+
+  onIdle(address: RuntimeTaskAddress, lifecycle: RuntimeTaskLifecycleProjection) {
+    const queues = this.devices.get(address.deviceId)?.get(address.taskId)
+    if (!queues) return
+    const key = runtimeTaskKey(address)
+    // The first ready queue starts the next turn synchronously.
+    for (const queue of queues.values()) queue.observe(lifecycle.isRunning(key))
+  }
 }
+
+export type CaptureReceipt = (address: RuntimeTaskAddress) => (action: ChatAction) => boolean
 export interface FollowUpHost {
   api: Pick<RuntimeApi, 'sendMessage' | 'guideTask'>
   lifecycle: RuntimeTaskLifecycleProjection
   publish: () => void
-  dispatch: (address: RuntimeTaskAddress, action: ChatAction) => void
+  captureReceipt: CaptureReceipt
 }
 export interface MobileFollowUp {
   behavior?: ComposerFollowUpBehavior
@@ -79,6 +130,7 @@ export class FollowUpQueue {
   private busy = true
   private task?: RuntimeTaskSummary
   private inFlight = false
+  private suspended = false
   private readonly key: string
   constructor(
     private readonly host: FollowUpHost,
@@ -87,12 +139,16 @@ export class FollowUpQueue {
   ) {
     this.key = runtimeTaskKey(address)
     this.pending.subscribe(() => {
-      if (this.pending.size) this.registry.set(this.key, this)
-      else this.registry.delete(this.key)
+      this.registry.update(this.address, this, this.pending.size > 0)
     })
   }
 
-  observe(running: boolean, task?: RuntimeTaskSummary) {
+  suspend() {
+    this.suspended = true
+  }
+
+  observe(running: boolean, task?: RuntimeTaskSummary, historyLoaded = false) {
+    if (historyLoaded) this.suspended = false
     this.task = task
     if (this.busy !== running) this.revision++
     this.busy = running
@@ -102,7 +158,8 @@ export class FollowUpQueue {
   private pump() {
     if (
       !this.registry.active ||
-      this.registry.get(this.key) !== this ||
+      this.suspended ||
+      this.registry.get(this.address) !== this ||
       this.editing ||
       this.inFlight
     )
@@ -144,7 +201,7 @@ export class FollowUpQueue {
     this.pump()
   }
   async expedite(id: string, mode: Mode) {
-    if (!this.registry.active || this.registry.get(this.key) !== this) return
+    if (!this.registry.active || this.registry.get(this.address) !== this) return
     if (this.inFlight || this.editing) throw new Error('请等待当前操作完成')
     if (mode !== 'queue' && !this.busy) throw new Error('当前回复已结束')
     if (mode === 'queue' && this.busy) {
@@ -177,6 +234,7 @@ export class FollowUpQueue {
 
   private async deliver(message: RuntimePaneQueuedMessage, mode: Mode) {
     if (!this.registry.active) throw new Error('会话已切换')
+    if (this.suspended) throw new Error('请先重新加载会话')
     if (this.inFlight) throw new Error('正在发送，请稍后重试')
     const delivery =
       mode === 'guide' && !this.host.lifecycle.canGuideTurn(this.key, this.busy, this.task)
@@ -196,8 +254,9 @@ export class FollowUpQueue {
   }
 
   private async send(message: RuntimePaneQueuedMessage, mode: Mode) {
-    const { api, lifecycle, publish, dispatch } = this.host
+    const { api, lifecycle, publish, captureReceipt } = this.host
     const address = this.address
+    const applyReceipt = captureReceipt(address)
     const attachmentIds = message.attachments?.map(file => file.id) ?? []
     const files = isPhoneLocalDeviceId(address.deviceId)
       ? { attachmentIds, localAttachments: message.attachments }
@@ -250,7 +309,7 @@ export class FollowUpQueue {
       }
     }
     if (!this.registry.active) return
-    dispatch(address, {
+    applyReceipt({
       type: 'follow-up',
       correction: Boolean(correction),
       message: {

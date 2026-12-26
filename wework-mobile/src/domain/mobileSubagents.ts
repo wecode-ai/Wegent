@@ -29,8 +29,21 @@ interface AgentIndex {
   rows: BTree<number, Agents>
   owners: ItemRows<ChatSubagentBlock>
   active: number
+  overview?: AgentOverview
+}
+interface OverviewRow {
+  id: string
+  block: ChatSubagentBlock
+  first: boolean
+}
+interface AgentOverview {
+  positions: Map<string, number>
+  rows: OverviewRow[]
+  running: BTree<number, boolean>
+  ended: BTree<number, boolean>
   ordered?: ChatSubagentBlock[]
 }
+const editOverviewRow = createIndexedEditor<OverviewRow>()
 const agentRows = new WeakMap<ChatMessage[], AgentIndex>()
 interface Projection {
   agents?: Agents
@@ -445,6 +458,36 @@ function retainDetail(previous: ChatSubagentBlock, next: ChatSubagentBlock, inde
   details.set(next, { ...detail, nested, message: { ...detail.message, blocks } })
 }
 
+// Desktop's preview only needs the last nonblank text. Keep its candidates
+// for displayed rows so a delta never has to reverse the entire child list.
+const previewTexts = new WeakMap<ProcessingBlock[], BTree<number, boolean>>()
+export function mobileSubagentPreviewSource(block: ChatSubagentBlock) {
+  const children = block.children
+  if (!children || children.length < 2 || block.output?.trim() || block.summary?.trim())
+    return block
+  let texts = previewTexts.get(children)
+  if (!texts) {
+    texts = new BTree<number, boolean>()
+    for (const [index, child] of children.entries()) {
+      if (child.type === 'text' && child.content.trim()) texts.set(index, true)
+    }
+    previewTexts.set(children, texts)
+  }
+  const last = texts.maxKey()
+  return { ...block, children: last === undefined ? undefined : [children[last]!] }
+}
+
+function editProjectedChild(children: ProcessingBlock[], index: number, child: ProcessingBlock) {
+  const next = editChild(children, index, child)
+  let texts = previewTexts.get(children)
+  if (texts) {
+    if (child.type === 'text' && Boolean(child.content.trim()) !== texts.has(index))
+      texts = texts.has(index) ? texts.without(index) : texts.with(index, true)
+    previewTexts.set(next, texts)
+  }
+  return next
+}
+
 // Only the parent chain changes on a child delta. The shared projection still
 // owns insertion, removal, reparenting and spawn/wait reconciliation.
 function retainChildProjection(
@@ -483,7 +526,7 @@ function retainChildProjection(
     const key = position.parent
     const parent = byId.get(key)
     if (!parent?.children || parent.children[position.index]?.id !== child.id) return
-    child = { ...parent, children: editChild(parent.children, position.index, child) }
+    child = { ...parent, children: editProjectedChild(parent.children, position.index, child) }
     retainDetail(parent, child, position.index)
     byId.set(key, child)
     changed.push(key)
@@ -546,6 +589,8 @@ function updateRow(summary: AgentIndex, index: number, agents?: Agents, changed?
     const after = summary.owners.latest(id)
     if (before && mobileSubagentActive(before)) summary.active--
     if (after && mobileSubagentActive(after)) summary.active++
+    if (summary.overview && after && before !== after)
+      summary.overview = editOverview(summary.overview, id, after)
   }
   if (agents) summary.rows.set(index, agents)
   else summary.rows.delete(index)
@@ -567,6 +612,7 @@ export function retainSubagentRows(previous: ChatMessage[], next: ChatMessage[],
     rows: summary.rows.clone(),
     owners: summary.owners.clone(),
     active: summary.active,
+    overview: projection?.changed ? summary.overview : undefined,
   }
   updateRow(updated, index, agents, projection?.changed)
   agentRows.set(next, updated)
@@ -584,17 +630,57 @@ export function mobileSubagentSummary(messages: ChatMessage[]) {
   return summary
 }
 
-/** Match DesktopWorkbenchMain's overview: latest block per child identity, including descendants. */
-export function collectMobileSubagents(messages: ChatMessage[]): ChatSubagentBlock[] {
-  const summary = mobileSubagentSummary(messages)
-  if (!summary.ordered) {
-    const conversations = new Map<string, ChatSubagentBlock>()
-    for (const agents of summary.rows.values()) {
-      for (const id of agents.order) conversations.set(id, agents.byId.get(id)!)
+// Desktop keeps the first position and the latest owner of each thread.
+// Both groups use that order, so moving between them never shifts other slots.
+export function mobileSubagentOverview(summary: AgentIndex) {
+  if (summary.overview) return summary.overview
+  const positions = new Map<string, number>()
+  const rows: OverviewRow[] = []
+  const running = new BTree<number, boolean>()
+  const ended = new BTree<number, boolean>()
+  for (const agents of summary.rows.values()) {
+    for (const id of agents.order) {
+      if (positions.has(id)) continue
+      const block = summary.owners.latest(id)!
+      const group = mobileSubagentActive(block) ? running : ended
+      positions.set(id, rows.length)
+      group.set(rows.length, true)
+      rows.push({ id, block, first: group.size === 1 })
     }
-    summary.ordered = [...conversations.values()]
   }
-  return summary.ordered
+  summary.overview = { positions, rows, running, ended }
+  return summary.overview
+}
+
+function editOverview(previous: AgentOverview, id: string, block: ChatSubagentBlock) {
+  const index = previous.positions.get(id)!
+  const next = { ...previous }
+  if (previous.ordered) next.ordered = editAgent(previous.ordered, index, block)
+  const group = mobileSubagentActive(block) ? 'running' : 'ended'
+  if (!previous[group].has(index)) {
+    const other = group === 'running' ? 'ended' : 'running'
+    next[other] = previous[other].without(index)
+    next[group] = previous[group].with(index, true)
+    // Only the old and new leading rows may need a different separator.
+    for (const first of [previous[group].minKey(), next[other].minKey()]) {
+      if (first === undefined) continue
+      const row = previous.rows[first]!
+      const leading = first === next[group].minKey() || first === next[other].minKey()
+      if (row.first !== leading)
+        next.rows = editOverviewRow(next.rows, first, { ...row, first: leading })
+    }
+  }
+  next.rows = editOverviewRow(next.rows, index, {
+    id,
+    block,
+    first: index === next[group].minKey(),
+  })
+  return next
+}
+
+export function collectMobileSubagents(messages: ChatMessage[]): ChatSubagentBlock[] {
+  const overview = mobileSubagentOverview(mobileSubagentSummary(messages))
+  return (overview.ordered ??= overview.rows.map(row => row.block))
 }
 
 export function mobileSubagentActive(block: ChatSubagentBlock): boolean {

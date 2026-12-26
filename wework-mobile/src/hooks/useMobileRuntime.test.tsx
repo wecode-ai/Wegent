@@ -77,6 +77,174 @@ describe('creating a conversation on the only computer', () => {
     return { actions: state.followUp!, address, complete }
   }
 
+  async function denyOnReconnect() {
+    mocks.transcript.mockRejectedValueOnce(Object.assign(new Error('Denied'), { status: 403 }))
+    await act(async () => {
+      mocks.conversationSubscribe.mock.lastCall![2]()
+    })
+    expect(state.messages).toEqual([])
+    expect(state.historyFailure).toBeDefined()
+  }
+
+  async function retryDeniedHistory() {
+    await act(async () => {
+      await state.historyFailure!.retry()
+    })
+  }
+
+  it.each(['guide', 'interrupt'] as const)(
+    'does not recreate a revoked transcript from late %s receipts',
+    async mode => {
+      const { address } = await openRunning()
+      const item = state.conversations[0]!
+      for (const reopen of [false, true]) {
+        await act(() =>
+          mocks.lifecycleSubscribe.mock.lastCall![0](address, {
+            name: 'response.created',
+            payload: { subtaskId: 'turn' },
+          })
+        )
+        const reply = deferred<{ accepted: true }>()
+        const api = mode === 'guide' ? mocks.guideTask : mocks.sendMessage
+        api.mockReturnValueOnce(reply.promise)
+        let sent!: Promise<string>
+        await act(() => {
+          sent = state.followUp!.submit(mode, 'old draft', [])
+        })
+        expect(api.mock.lastCall?.[1]).toBe('old draft')
+        await denyOnReconnect()
+        if (reopen) await act(() => state.openConversation(item))
+        await act(async () => {
+          reply.resolve({ accepted: true })
+          await sent
+        })
+        expect(state.messages).toEqual([])
+        if (!reopen) await retryDeniedHistory()
+        expect(state.historyLoaded).toBe(true)
+        expect(state.failures).toEqual([])
+      }
+    }
+  )
+
+  it('does not settle a new question or start a turn with an answer accepted after revocation', async () => {
+    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+    await mount()
+    const item = state.conversations[0]!
+    const question = {
+      kind: 'request_user_input',
+      requestId: 0,
+      interactionScope: 'turn',
+      delivery: 'async',
+      questions: [{ id: 'choice', question: 'Choose' }],
+    }
+    mocks.transcript.mockResolvedValue({
+      taskId: 'task',
+      running: false,
+      messages: [
+        {
+          id: 'assistant',
+          subtaskId: 'turn',
+          role: 'assistant',
+          content: '',
+          blocks: [
+            {
+              id: 'question',
+              type: 'tool',
+              toolName: 'request_user_input',
+              status: 'pending',
+              renderPayload: question,
+            },
+          ],
+        },
+      ],
+    })
+    await act(() => state.openConversation(item))
+    const response = {
+      requestId: 0,
+      interactionScope: 'turn',
+      answers: { choice: { answers: ['One'] } },
+    }
+    const reply = deferred<{ accepted: true }>()
+    mocks.sendMessage.mockReturnValueOnce(reply.promise)
+    let pending!: Promise<boolean>
+    await act(() => {
+      pending = state.respondToUserInput(response)
+    })
+    expect(mocks.sendMessage.mock.lastCall?.[1]).toBe('One')
+    await denyOnReconnect()
+    await retryDeniedHistory()
+    const fresh = state.messages
+    expect(state.running).toBe(false)
+    await act(async () => {
+      reply.resolve({ accepted: true })
+      expect(await pending).toBe(true)
+    })
+    expect(state.messages).toBe(fresh)
+    expect(state.running).toBe(false)
+    await act(async () => {
+      expect(await state.respondToUserInput(response)).toBe(true)
+    })
+    expect(state.messages.at(-1)?.content).toBe('One')
+    expect(state.running).toBe(true)
+  })
+
+  it.each(['before', 'after'])(
+    'pauses messages queued %s access is revoked until history recovers',
+    async when => {
+      const { actions, complete } = await openRunning()
+      if (when === 'before') await actions.submit('queue', 'pending', [])
+      await denyOnReconnect()
+      if (when === 'after') await state.followUp!.submit('queue', 'pending', [])
+      await act(complete)
+      expect(mocks.sendMessage).not.toHaveBeenCalled()
+      expect(actions.queue!.getSnapshot()).toHaveLength(1)
+      mocks.transcript.mockResolvedValueOnce({ taskId: 'task', running: false, messages: [] })
+      await retryDeniedHistory()
+      expect(mocks.sendMessage).toHaveBeenCalledOnce()
+      expect(actions.queue!.getSnapshot()).toEqual([])
+    }
+  )
+
+  it('keeps pending drafts and sends separate across grants for the same execution', async () => {
+    const { actions, address, complete } = await openRunning()
+    const item = state.conversations[0]!
+    const project = { ...address, projectSession: { projectId: 'project', issueId: 'issue' } }
+    const openProject = () => act(() => state.openConversation({ ...item, address: project }))
+    await act(() =>
+      mocks.lifecycleSubscribe.mock.lastCall![0](address, {
+        name: 'response.created',
+        payload: { subtaskId: 'turn' },
+      })
+    )
+    mocks.randomUUID
+      .mockReturnValueOnce('personal')
+      .mockReturnValueOnce('guidance')
+      .mockReturnValueOnce('project')
+    await actions.submit('queue', 'private', [])
+    await openProject()
+    expect(state.followUp!.queue!.getSnapshot()).toEqual([])
+    await expect(actions.submit('guide', 'stale', [])).rejects.toThrow('会话已切换')
+    await act(async () => {
+      await state.followUp!.submit('guide', 'new draft', [])
+    })
+    expect(mocks.guideTask.mock.lastCall?.[0]).toEqual(project)
+    await state.followUp!.submit('queue', 'scoped', [])
+    await act(() => state.openConversation(item))
+    expect(state.followUp!.queue!.getSnapshot().map(m => m.content)).toEqual(['private'])
+    await openProject()
+    expect(state.followUp!.queue!.getSnapshot().map(m => m.content)).toEqual(['scoped'])
+    await act(() => state.startNewConversation())
+    await act(complete)
+    expect(mocks.sendMessage.mock.calls.map(([target, text]) => [target, text])).toEqual([
+      [address, 'private'],
+    ])
+    await act(complete)
+    expect(mocks.sendMessage.mock.calls.map(([target, text]) => [target, text])).toEqual([
+      [address, 'private'],
+      [project, 'scoped'],
+    ])
+  })
+
   it('holds an edit across completion and delivers the saved text once to its original conversation', async () => {
     const { actions, address, complete } = await openRunning()
     expect(actions.canGuide).toBe(true)

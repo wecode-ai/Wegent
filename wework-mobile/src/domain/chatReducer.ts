@@ -570,15 +570,16 @@ function createBlock(
   if (existing && isTerminalBlockStatus(existing.status) && isActiveStatus(incoming.status)) {
     return message
   }
-  // A snapshot can already include later plan deltas when the creation event
-  // is replayed. Truncated plans retain their original code point offset.
+  // History may already include later process text or plan deltas. A truncated
+  // snapshot retains the original code point offset instead of the prefix.
   if (
     !replacesItemId &&
-    existing?.type === 'plan' &&
-    incoming.type === 'plan' &&
+    (incoming.type === 'plan' || (incoming.type === 'text' && !incoming.parentToolUseId)) &&
+    existing?.type === incoming.type &&
     isActiveStatus(incoming.status) &&
     (existing.content.startsWith(incoming.content) ||
-      (existing.contentOriginalChars ?? 0) > codePointLength(incoming.content))
+      (existing.contentOriginalChars !== undefined &&
+        existing.contentOriginalChars > codePointLength(incoming.content)))
   )
     return message
   const blocks = mergeBlock(message.blocks ?? [], mergeToolSnapshot(existing, incoming))

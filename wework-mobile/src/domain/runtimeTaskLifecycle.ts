@@ -63,6 +63,10 @@ export class RuntimeTaskLifecycleProjection {
     return new Map(this.runningByTask)
   }
 
+  isRunning(key: string) {
+    return this.runningByTask.get(key) === true
+  }
+
   canGuideTurn(key: string, running: boolean, task?: RuntimeTaskSummary): boolean {
     const execution = task?.executionState
     const active =
@@ -226,6 +230,20 @@ export class RuntimeTaskLifecycleProjection {
 
 export function runtimeTaskKey(address: Pick<RuntimeTaskAddress, 'deviceId' | 'taskId'>): string {
   return JSON.stringify([address.deviceId, address.taskId])
+}
+
+// One execution has one turn lifecycle, but its grants must not share reads or drafts.
+export function runtimeTranscriptKey(address: RuntimeTaskAddress): string {
+  const { projectSession, issueExecution } = address
+  if (!projectSession && !issueExecution) return runtimeTaskKey(address)
+  return JSON.stringify([
+    address.deviceId,
+    address.taskId,
+    projectSession?.projectId,
+    projectSession?.issueId,
+    issueExecution?.projectId,
+    issueExecution?.issueId,
+  ])
 }
 
 export function isRunningRuntimeEvent(name: string): boolean {

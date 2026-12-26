@@ -9,7 +9,7 @@ import {
   type MobileFollowUp,
 } from '../domain/followUpQueue'
 export type { MobileFollowUp } from '../domain/followUpQueue'
-import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
+import { runtimeTaskKey, runtimeTranscriptKey } from '@/domain/runtimeTaskLifecycle'
 import type {
   ChatMessage,
   ModelSelectionConfig,
@@ -34,6 +34,7 @@ interface Options extends FollowUpHost {
   selection: ModelSelectionConfig | null
   preference: 'queue' | 'guide'
   running: boolean
+  historyLoaded: boolean
   backendIdentity: string | null
   ownsLocal: (device: string) => boolean
   localScope?: string
@@ -45,11 +46,12 @@ export function useMobileFollowUp(options: Options) {
     api,
     lifecycle,
     publish,
-    dispatch,
+    captureReceipt,
     address,
     task,
     selection,
     running,
+    historyLoaded,
     current,
     readMessages,
   } = options
@@ -57,26 +59,40 @@ export function useMobileFollowUp(options: Options) {
   const remote = useRegistry(api, options.backendIdentity)
   const registry = address && options.ownsLocal(address.deviceId) ? local : remote
   const key = address && runtimeTaskKey(address)
+  const scope = address && runtimeTranscriptKey(address)
   const queue = useMemo(
     () =>
       address && key
-        ? (registry.get(key) ??
-          new FollowUpQueue({ api, lifecycle, publish, dispatch }, registry, address))
+        ? (registry.get(address) ??
+          new FollowUpQueue({ api, lifecycle, publish, captureReceipt }, registry, address))
         : null,
-    [registry, key, api, lifecycle, publish, dispatch]
+    [registry, scope, api, lifecycle, publish, captureReceipt]
   )
   useLayoutEffect(() => {
-    queue?.observe(running, task)
-  }, [queue, running, task])
+    queue?.observe(running, task, historyLoaded)
+  }, [queue, running, task, historyLoaded])
+  const revoke = useMemo(
+    () => (target: RuntimeTaskAddress | ReadonlySet<string>) => {
+      // Empty queues are not registered until the first draft is added.
+      if (
+        queue &&
+        address &&
+        ('taskId' in target ? runtimeTranscriptKey(target) === scope : target.has(address.deviceId))
+      )
+        queue.suspend()
+      local.revoke(target)
+      remote.revoke(target)
+    },
+    [address, local, queue, remote, scope]
+  )
   const onIdle = useMemo(
     () => (target: RuntimeTaskAddress) => {
-      const id = runtimeTaskKey(target)
-      const pending = local.get(id) ?? remote.get(id)
-      pending?.observe(false)
+      local.onIdle(target, lifecycle)
+      remote.onIdle(target, lifecycle)
     },
-    [local, remote]
+    [local, remote, lifecycle]
   )
-  if (!address || !key || !queue) return { onIdle }
+  if (!address || !key || !queue) return { onIdle, revoke }
   const canGuide = (task?.runtime ?? address.runtime) === 'codex'
   const turn = lifecycle.activeTurn(key)
   const phase = task?.executionState?.phase
@@ -89,7 +105,7 @@ export function useMobileFollowUp(options: Options) {
         lifecycle.canGuideTurn(key, running, task))) &&
     (turn?.persistent ?? task?.modelSelection?.options?.reasoning === 'persistent')
   const checkCurrent = () => {
-    if (!registry.active || !current.current || runtimeTaskKey(current.current) !== key)
+    if (!registry.active || !current.current || runtimeTranscriptKey(current.current) !== scope)
       throw new Error('会话已切换')
   }
   const followUp: MobileFollowUp = {
@@ -124,5 +140,5 @@ export function useMobileFollowUp(options: Options) {
       await queue.direct(message, append ? 'guide' : 'queue')
     },
   }
-  return { followUp, onIdle }
+  return { followUp, onIdle, revoke }
 }

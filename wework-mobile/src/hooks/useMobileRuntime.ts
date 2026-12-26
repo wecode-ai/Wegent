@@ -20,6 +20,7 @@ import {
   projectedRuntimeTaskRunning,
   RuntimeTaskLifecycleProjection,
   runtimeTaskKey,
+  runtimeTranscriptKey,
   type RuntimeSendTransition,
 } from '@/domain/runtimeTaskLifecycle'
 import { createConversationWorkspace } from '@/domain/runtimeConversationWorkspace'
@@ -51,7 +52,6 @@ import { clearMobileTaskOutcome, recordMobileTaskOutcome } from '@/telemetry/tas
 import { useConversationActions } from './useConversationActions'
 import {
   runtimeTaskRunning,
-  runtimeTranscriptKey,
   sameRuntimeAddress,
   createRuntimeTaskId,
   titleFrom,
@@ -186,6 +186,7 @@ export function useMobileRuntime(
   const stopRequestsRef = useRef(new Set<string>())
 
   const transcriptRetry = useRef<(address: RuntimeTaskAddress) => Promise<unknown>>(async () => {})
+  const revokeFollowUp = useRef<ReturnType<typeof useMobileFollowUp>['revoke'] | null>(null)
   const reportTranscriptFailure = useCallback(
     (
       error: string,
@@ -194,7 +195,10 @@ export function useMobileRuntime(
       retry?: () => Promise<unknown>
     ) => {
       const key = runtimeTranscriptKey(address)
-      if (page === 'revoked') clearFailure(`transcript-older:${key}`)
+      if (page === 'revoked') {
+        revokeFollowUp.current?.(address)
+        clearFailure(`transcript-older:${key}`)
+      }
       const older = page === 'older'
       const phoneOwned = local?.ownsDevice(address.deviceId) ?? false
       const title =
@@ -286,6 +290,7 @@ export function useMobileRuntime(
     rename: renameTranscript,
     dispatchMessages,
     dispatchToAddress,
+    captureReceipt,
     readMessages,
     reloadTranscript,
     loadMoreMessagesBefore,
@@ -322,7 +327,7 @@ export function useMobileRuntime(
     api,
     currentAddress: currentAddressRef,
     readMessages,
-    dispatch: dispatchToAddress,
+    captureReceipt,
     isRunning: address => runtimeTaskRunning(address, workRef.current, lifecycle.snapshot()),
     modelSelection,
     onTurnStarted: address => {
@@ -590,22 +595,25 @@ export function useMobileRuntime(
     setTaskRunningByKey(lifecycle.snapshot())
   }, [lifecycle])
 
-  const { followUp, onIdle } = useMobileFollowUp({
+  const { followUp, onIdle, revoke } = useMobileFollowUp({
     api,
     lifecycle,
     publish: publishTaskLifecycle,
-    dispatch: dispatchToAddress,
+    captureReceipt,
     address: currentAddress,
     current: currentAddressRef,
     task: currentTask,
     selection: modelSelection,
     preference: followUpPreference,
     running: currentTaskRunning,
+    historyLoaded,
     backendIdentity,
     ownsLocal: device => Boolean(local?.ownsDevice(device)),
     localScope: local?.accountScope,
     readMessages,
   })
+  revokeFollowUp.current = revoke
+  useLayoutEffect(() => cache.subscribeRevocations(revoke), [cache, revoke])
 
   const refreshAfterTurn = useCallback(
     (address: RuntimeTaskAddress) =>

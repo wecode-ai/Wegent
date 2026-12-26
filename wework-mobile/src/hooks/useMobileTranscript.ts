@@ -20,7 +20,7 @@ import type { RuntimeSessionCache } from '@/services/runtimeSessionCache'
 import type { TranscriptPreview } from '@/services/transcriptPreview'
 import { recordMobileDiagnostic, recordMobileDiagnosticFailure } from '@/services/mobileDiagnostics'
 import type { ChatMessage, RuntimeTaskAddress, RuntimeTranscriptResponse } from '@/types/runtime'
-import { runtimeTranscriptKey as runtimeTaskKey } from './mobileRuntimeHelpers'
+import { runtimeTranscriptKey as runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
 
 // The PC bounds apply to live snapshots. Disk previews are presentation-only.
 const MAX_CONVERSATIONS = 50
@@ -391,6 +391,21 @@ export function useMobileTranscript(
     [entryFor, publish]
   )
 
+  // A late receipt still belongs to a retained background conversation, but not
+  // to a reopened transcript with the same device, task and grant.
+  const captureReceipt = useCallback(
+    (address: RuntimeTaskAddress) => {
+      const key = runtimeTaskKey(address)
+      const entry = entries.current.get(key)
+      return (action: ChatAction) => {
+        if (!entry || entries.current.get(key) !== entry) return false
+        dispatchToAddress(address, action)
+        return true
+      }
+    },
+    [dispatchToAddress]
+  )
+
   const dispatchMessages = useCallback(
     (action: ChatAction) => {
       const address = currentAddress.current
@@ -449,8 +464,8 @@ export function useMobileTranscript(
   )
 
   const readMessages = useCallback(
-    (address: RuntimeTaskAddress) => entryFor(address).messages,
-    [entryFor]
+    (address: RuntimeTaskAddress) => entries.current.get(runtimeTaskKey(address))?.messages ?? [],
+    []
   )
 
   const reloadTranscript = useCallback(
@@ -687,6 +702,7 @@ export function useMobileTranscript(
     rename,
     dispatchMessages,
     dispatchToAddress,
+    captureReceipt,
     readMessages,
     reloadTranscript,
     loadMoreMessagesBefore,

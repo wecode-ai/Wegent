@@ -890,7 +890,7 @@ describe('phone-local PC protocol adapter', () => {
       const address = { deviceId, taskId: 'original' }
       const lifecycle = new RuntimeTaskLifecycleProjection()
       const queue = new FollowUpQueue(
-        { api, lifecycle, dispatch: vi.fn(), publish: vi.fn() },
+        { api, lifecycle, captureReceipt: () => vi.fn(), publish: vi.fn() },
         new FollowUpRegistry(),
         address
       )

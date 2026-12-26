@@ -737,6 +737,69 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     }
   )
 
+  function dispatchTurnEvent(name: string, data: Record<string, unknown>, threadId = 'root') {
+    state.dispatchMessages({
+      type: 'stream',
+      event: { name, payload: { subtaskId: 'turn', threadId, data } },
+    })
+  }
+
+  it('keeps newer process text when replaying a buffered block creation', async () => {
+    const block = { id: 'progress', type: 'text', content: 'Check', status: 'streaming' } as const
+    const history = (content: string) =>
+      projectMobileRuntimeTranscript({
+        ...page(''),
+        threadId: 'root',
+        running: true,
+        messages: [],
+        turns: [
+          {
+            id: 'turn',
+            status: 'inProgress',
+            items: [{ id: block.id, type: 'block', block: { ...block, content } }],
+          },
+        ],
+      })
+    const append = (content_delta: string, content_offset?: number) =>
+      dispatchTurnEvent('response.block.updated', {
+        block_id: block.id,
+        updates: {
+          content_delta,
+          status: 'streaming',
+          ...(content_offset != null && { content_offset }),
+        },
+      })
+    await open()
+    for (const [reason, content, offset, delta] of [
+      ['subscribe', 'Checking', 8, ' files'],
+      ['reconnect', 'Checking files', 14, ' now'],
+    ] as const) {
+      getTranscript.mockResolvedValueOnce(history(content))
+      await act(async () => {
+        const read = state.reloadTranscript(first, reason)
+        dispatchTurnEvent('response.block.created', { block })
+        expect(state.readMessages(first)[0]?.blocks).toMatchObject([
+          { ...block, content: reason === 'subscribe' ? block.content : content },
+        ])
+        await read
+      })
+      const hydrated = state.messages[0]!
+      expect(projectAssistantTimeline(hydrated).blocks).toMatchObject([{ ...block, content }])
+      await act(() => {
+        append(delta, offset)
+        append(delta, offset)
+      })
+      expect(projectAssistantTimeline(state.messages[0]!).blocks).toMatchObject([
+        { content: content + delta },
+      ])
+      expect(projectAssistantTimeline(hydrated).blocks).toMatchObject([{ content }])
+    }
+    await act(() => append('!'))
+    expect(projectAssistantTimeline(state.messages[0]!).blocks).toMatchObject([
+      { content: 'Checking files now!' },
+    ])
+  })
+
   function nativeChildStream() {
     const agent = {
       id: 'subagent-worker',
@@ -781,18 +844,13 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
           },
         ],
       })
-    const dispatch = (name: string, data: Record<string, unknown>, threadId = 'root') =>
-      state.dispatchMessages({
-        type: 'stream',
-        event: { name, payload: { subtaskId: 'turn', threadId, data } },
-      })
     const append = (content_delta: string) =>
-      dispatch('response.block.updated', {
+      dispatchTurnEvent('response.block.updated', {
         block_id: child.id,
         updates: { content_delta, status: 'streaming' },
       })
     const current = () => collectMobileSubagents(state.messages)[0]!
-    return { agent, child, history, dispatch, append, current }
+    return { agent, child, history, dispatch: dispatchTurnEvent, append, current }
   }
 
   it('keeps native child tool output and completion when a settled parent page arrives', async () => {

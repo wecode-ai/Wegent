@@ -33,7 +33,10 @@ describe('mobile user-input delivery matches PC cloud-device routing', () => {
       api: api as unknown as RuntimeApi,
       currentAddress,
       readMessages: () => messages,
-      dispatch,
+      captureReceipt: address => action => {
+        dispatch(address, action)
+        return true
+      },
       isRunning: () => running,
       modelSelection: { modelName: 'gpt-6', modelType: 'public', options: {} },
       onTurnStarted,

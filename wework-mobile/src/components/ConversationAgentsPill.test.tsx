@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TurnFileChangesSummary } from '../../../packages/chat-core/src/runtime'
 import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
 import { chatReducer } from '@/domain/chatReducer'
-import { mobileSubagentSummary } from '@/domain/mobileSubagents'
+import { collectMobileSubagents, mobileSubagentSummary } from '@/domain/mobileSubagents'
 import type { ChatMessage, RuntimeTaskAddress } from '@/types/runtime'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import { FilePreviewProvider } from './files/FilePreviewProvider'
@@ -169,6 +169,85 @@ describe('conversation subagent entry and isolated child view', () => {
     await press('subagent-panel-back')
     expect(renderer.root.findAllByProps({ testID: 'subagent-overview' })).toHaveLength(0)
     expect(api.getSubagentTranscript).not.toHaveBeenCalled()
+  })
+
+  it.each([8, 128, 512])('updates one preview in an open overview of %i agents', async count => {
+    const agents = Array.from({ length: count }, (_, i) =>
+      agent(String(i), i === count - 1 ? 'done' : 'streaming')
+    )
+    const tools = Array.from({ length: count }, (_, i) => ({
+      id: `tool-${i}`,
+      type: 'tool',
+      toolName: 'bash',
+      status: 'done',
+      createdAt: 1,
+    }))
+    const earlier = { ...agents[0]!.children[0]!, id: 'earlier', content: 'Previous' }
+    currentMessages = messages(
+      { ...agents[0]!, children: [earlier, ...tools, ...agents[0]!.children] },
+      ...agents.slice(1)
+    )
+    await render()
+    await press('conversation-agents')
+    const initial = collectMobileSubagents(currentMessages)
+    const children = initial[0]!.children!
+    let oldTools = 0
+    children.forEach((block, index) => {
+      if (block.type === 'tool')
+        Object.defineProperty(children, index, {
+          get() {
+            oldTools++
+            return block
+          },
+        })
+    })
+    const reads = new Set<string>()
+    for (const other of initial.slice(1)) {
+      const id = other.agentThreadId!
+      Object.defineProperty(other, 'agentThreadId', {
+        get() {
+          reads.add(id)
+          return id
+        },
+      })
+    }
+    for (const [change, expected] of [
+      [{ content_delta: '!' }, 'Live child output!'],
+      [{ content: ' ' }, 'Previous'],
+      [{ content_delta: 'New' }, 'New'],
+      [{ content: '' }, 'Previous'],
+    ] as const) {
+      updateBlock('text-0', change)
+      await act(() => renderer.update(tree()))
+      expect(find('subagent-open-0').findByProps({ children: expected })).toBeTruthy()
+      expect(reads.size).toBe(0)
+      expect(oldTools).toBe(0)
+    }
+    updateBlock('block-0', { status: 'done', output: 'Ready' })
+    await act(() => renderer.update(tree()))
+    expect(find('subagent-open-0').findByProps({ children: 'Ready' })).toBeTruthy()
+    expect(reads.size).toBe(0)
+    expect(oldTools).toBe(0)
+    expect(find('conversation-agents').props.accessibilityLabel).toBe(
+      `查看 ${count} 个智能体，${count - 2} 个进行中`
+    )
+    const rows = find('subagent-children-group').findAll(node =>
+      node.props.testID?.startsWith('subagent-open-')
+    )
+    expect(rows.map(row => row.props.testID)).toEqual(
+      [...agents.slice(1, -1), agents[0]!, agents.at(-1)!].map(
+        item => 'subagent-open-' + item.agentThreadId
+      )
+    )
+    expect(initial[0]?.status).toBe('streaming')
+    expect(children).toHaveLength(count + 2)
+    expect(children.at(-1)).toMatchObject({ content: 'Live child output' })
+    await press('subagent-open-0')
+    expect(api.getSubagentTranscript).toHaveBeenCalledExactlyOnceWith(
+      address,
+      '0',
+      expect.any(AbortSignal)
+    )
   })
 
   it('keeps the iOS detail mounted during dismissal but stops loading its history immediately', async () => {

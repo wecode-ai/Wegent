@@ -5,13 +5,13 @@ import {
   requestUserInputResponseText,
 } from '../../../packages/chat-core/src/runtime-user-input'
 
-import type { ChatAction } from '@/domain/chatReducer'
+import type { CaptureReceipt } from '@/domain/followUpQueue'
 import {
   isAsyncRequestUserInputPayload,
   pendingMobileUserInput,
   requestUserInputPayloadKey,
 } from '@/domain/requestUserInput'
-import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
+import { runtimeTranscriptKey } from '@/domain/runtimeTaskLifecycle'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type {
   ChatMessage,
@@ -25,7 +25,7 @@ interface MobileUserInputOptions {
   api: RuntimeApi
   currentAddress: RefObject<RuntimeTaskAddress | null>
   readMessages: (address: RuntimeTaskAddress) => ChatMessage[]
-  dispatch: (address: RuntimeTaskAddress, action: ChatAction) => void
+  captureReceipt: CaptureReceipt
   isRunning: (address: RuntimeTaskAddress) => boolean
   modelSelection: ModelSelectionConfig | null
   onTurnStarted: (address: RuntimeTaskAddress) => void
@@ -41,7 +41,7 @@ export function useMobileUserInput(options: MobileUserInputOptions) {
       api,
       currentAddress,
       readMessages,
-      dispatch,
+      captureReceipt,
       isRunning,
       modelSelection,
       onTurnStarted,
@@ -51,8 +51,9 @@ export function useMobileUserInput(options: MobileUserInputOptions) {
     if (!address || !key) throw new Error('问题缺少有效的会话标识，请刷新会话')
     const payload = pendingMobileUserInput(readMessages(address)).get(key)
     if (!payload) throw new Error('此问题已处理或不再等待回答')
-    const operationKey = `${runtimeTaskKey(address)}:${key}`
+    const operationKey = `${runtimeTranscriptKey(address)}:${key}`
     if (inFlight.current.has(operationKey)) return false
+    const applyReceipt = captureReceipt(address)
     inFlight.current.add(operationKey)
     try {
       if (isAsyncRequestUserInputPayload(payload)) {
@@ -66,21 +67,22 @@ export function useMobileUserInput(options: MobileUserInputOptions) {
           const id = Crypto.randomUUID()
           const result = await api.sendMessage(address, message, id, modelSelection)
           if (!result.accepted) throw new Error(result.error || '回答未被执行器接受')
-          dispatch(address, { type: 'user-input-response', response })
-          dispatch(address, {
+          if (!applyReceipt({ type: 'user-input-response', response })) return true
+          applyReceipt({
             type: 'optimistic-user',
             id,
             content: message,
             createdAt: Date.now(),
           })
-          dispatch(address, { type: 'user-delivered', id })
+          applyReceipt({ type: 'user-delivered', id })
           onTurnStarted(address)
+          return true
         }
       } else {
         const result = await api.respondToUserInput(address, response)
         if (!result.accepted) throw new Error(result.error || '回答未被执行器接受')
       }
-      dispatch(address, { type: 'user-input-response', response })
+      applyReceipt({ type: 'user-input-response', response })
       return true
     } finally {
       inFlight.current.delete(operationKey)
@@ -89,11 +91,12 @@ export function useMobileUserInput(options: MobileUserInputOptions) {
 
   const skip = useCallback(
     async (payload: RequestUserInputPayload): Promise<boolean> => {
-      const { api, currentAddress, readMessages, dispatch } = optionsRef.current
+      const { api, currentAddress, readMessages, captureReceipt } = optionsRef.current
       const address = currentAddress.current
       const key = requestUserInputPayloadKey(payload)
       if (!address || !key) throw new Error('问题缺少有效的会话标识，请刷新会话')
-      const current = pendingMobileUserInput(readMessages(address)).get(key)
+      const pending = pendingMobileUserInput(readMessages(address))
+      const current = pending.get(key)
       if (!current) throw new Error('此问题已处理或不再等待回答')
       if ((current.interactionKind ?? current.interaction_kind) === 'mcp_form') {
         return respond({
@@ -103,15 +106,16 @@ export function useMobileUserInput(options: MobileUserInputOptions) {
           answers: {},
         })
       }
-      const operationKey = `${runtimeTaskKey(address)}:${key}`
+      const operationKey = `${runtimeTranscriptKey(address)}:${key}`
       if (inFlight.current.has(operationKey)) return false
+      const applyReceipt = captureReceipt(address)
       inFlight.current.add(operationKey)
-      const pendingKeys = [...pendingMobileUserInput(readMessages(address)).keys()]
+      const pendingKeys = [...pending.keys()]
       try {
         const result = await api.cancelTask(address)
         if (!result.accepted) throw new Error(result.error || '跳过问题失败')
         for (const pendingKey of pendingKeys)
-          dispatch(address, { type: 'user-input-cancelled', key: pendingKey })
+          applyReceipt({ type: 'user-input-cancelled', key: pendingKey })
         return true
       } finally {
         inFlight.current.delete(operationKey)
