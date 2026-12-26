@@ -170,7 +170,10 @@ classify_workbench_path() {
       select_target "cloud:plugin-periodic-reconcile"
       return
       ;;
-    wework/e2e/desktop/modules/personal-issue-access.mjs | \
+    wework/e2e/desktop/modules/collaboration-space-tools.mjs | \
+      wework/e2e/desktop/modules/collaboration-batch-tools.mjs | \
+      wework/e2e/desktop/modules/collaboration-issue-assignments.mjs | \
+      wework/e2e/desktop/modules/personal-issue-access.mjs | \
       wework/e2e/desktop/scenarios/collaboration-issue-mcp-comments.scenario.mjs)
       select_target "core:collaboration-issue-mcp-comments"
       return

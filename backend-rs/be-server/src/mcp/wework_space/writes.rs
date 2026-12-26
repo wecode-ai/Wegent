@@ -81,9 +81,10 @@ pub(super) async fn execute(
     }
     match name {
         "create_board_item" => {
-            if !args["item"].is_object() {
-                return Err("item is required");
-            }
+            wegent_protocol::issue_creation::check_creation_envelope(args)?;
+            wegent_protocol::issue_creation::creation_assignee(
+                args["item"].as_object().ok_or("item is required")?,
+            )?;
             let ctx = brz_http_server::Context::current();
             let http = state.attachment_http.with_context(&ctx);
             match Box::pin(create_board_item(
