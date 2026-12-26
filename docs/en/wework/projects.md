@@ -46,7 +46,7 @@ The **Collaboration** tab counts open issues assigned to you under **Needs my ac
 
 Open **Collaboration** on the desktop. Selecting **My work** or one of its issue lists automatically expands **Needs my action**, **Created by me** and **Participating** in the sidebar. On other pages, use the arrow beside **My work** to expand or collapse these lists.
 
-**Projects** lists local and cloud projects. Select **Templates** in the header to find reusable configurations. From an open project, select **Projects** next to its name to return to the list. Open **Agents** to find or manage an agent, delegate work or view **Execution devices**.
+**Projects** lists local and cloud projects. Select **Browse workflows** in the header to preview and reuse team roles. From an open project, select **Projects** next to its name to return to the list. Open **Agents** to find or manage an agent, delegate work or view **Execution devices**.
 
 Open **… → Pin project** on a project row to move it to **Favorite projects** near the top of the sidebar. Choose **Unpin project** in the same menu to return it to its original group. You can pin local and cloud projects. Pins are saved for the current account on this device.
 
@@ -202,18 +202,26 @@ See [Develop Wework with Wework](./self-iteration.md) for an example of product,
 
 <a id="collaboration-template-models"></a>
 
-When creating a cloud project from a template that routes new issues, select one available device and confirm or change the agent model. Wework preselects a unique default model when available. Once the group’s agents have execution environments and models, the rule starts enabled. The project lead can start work on new issues without manual reassignment.
+When creating a cloud project from a template that assigns new issues, select an available device and confirm or change the agent model. Wework preselects a unique default model when available. Rules marked as enabled take effect once the team’s agents have execution environments and models. Matching new issues then go directly to the designated lead.
 
-In **Confirm collaboration setup**, choose **Apply template** directly or expand **Runtime (optional)** to select an environment and models. Agents of the same runtime share the selected model, without changing device defaults. Incomplete options are requested when execution starts. Template automation remains disabled until its execution policies are configured; enable it in project settings afterwards. Failed catalog loads can be refreshed without losing names or member choices.
+When applying a template to an existing project or group, choose **Apply template** directly or expand **Runtime (optional)** to select an environment and models. Agents of the same runtime share the selected model without changing device defaults. You can supply missing options when work starts. If the runtime is incomplete, the rule stays off. Once configured, enable it under **Project settings → Automatic processing**. If the list fails to load, refresh it without losing the names or members you selected.
 
 <a id="template-controls"></a>
 
-To delete an imported personal template, open **Collaboration → Projects → Templates → My templates → Delete template** on its card, check its name and confirm. Cancel leaves it unchanged. Only your own personal templates have this action. Built-in and other users’ templates cannot be deleted. Unsynced drafts can be deleted offline. Synced templates require a cloud connection and are removed from your account and this device. Existing projects and agents are unaffected. On failure, the template remains available and you can retry in the dialog.
+To put AI in charge of a recurring handoff, start with one example from your team. Once tests pass, who prepares the release checklist, and who signs off?
+
+1. Open **Collaboration → Projects → Browse workflows**. Find **Product lifecycle** and select **View template**. Check which new issues go to whom, then review the assigned role, deliverables and acceptance criteria at each stage. **Release and delivery** calls for human confirmation before release. The separate **Requires approval before running** label appears only for agents configured to require approval.
+2. Choose **Create a new project**, review roles and create the project in the form. To keep working in your team’s project, choose **Apply to an existing project** and search by name or key. Only active projects where you are an Owner or Maintainer appear.
+3. For an existing project, verify its name, group and local or cloud location, then check the roles. The project keeps its existing lead and assignments. Agents with the same name stay separate. If the template includes a board, applying it adds that board and makes it the default. Select **Apply template** to confirm.
+4. If the template assigns new issues and the existing project supports **Automatic processing**, that page opens after you apply it. Check whether the rule is enabled, what triggers it and which agent receives the work. Local projects with GitHub, GitLab or DingTalk AI Table boards save the rule as a disabled draft.
+
+To delete an imported personal template, open **Collaboration → Projects → Browse workflows → My templates → Delete template** on its card, check its name and confirm. Cancel leaves it unchanged. Only your own personal templates have this action. Built-in and other users’ templates cannot be deleted. Unsynced drafts can be deleted offline. Synced templates require a cloud connection and are removed from your account and this device. Existing projects and agents are unaffected. On failure, the template remains available and you can retry in the dialog.
 
 | Action                            | UI steps and result                                                                                                                                                             |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Find templates | Collaboration → Projects → Templates → Discover, Available or My templates. Search, refresh or use More |
-| Use                               | Open details → Use this template → choose the creation/application target and review configuration                                                                              |
+| Find templates | Collaboration → Projects → Browse workflows → Discover, Available or My templates. Search, refresh or use More |
+| Use a template you haven’t downloaded | View template → Download for a new project or Download for an existing project. Confirm the project and roles after the download |
+| Choose a template while creating a project | Discover → View template → Use template. Review roles and return to the project form |
 | Import YAML                       | Import → .yaml/.yml (up to 1 MiB) → preview → save to My templates; resolve validation errors                                                                                   |
 | Save/export project configuration | Project settings → Configuration sharing (requires template-store support) → import, save to My templates or export configuration YAML                                          |
 | Save or export roles | Agents → All projects → Choose a project → Project agents → Edit roles → Configuration sharing. Review the file for sensitive information before sharing |
@@ -233,13 +241,18 @@ Expand **Sub-issues** on the parent. When some items are complete, select **Inco
 
 ### Personal collaboration home
 
-On the desktop, **Collaboration → My work** opens with the composer collapsed. If you have a project, select the pencil button **Record an issue or create a task** in the header. **Collapse the composer** hides it and retains your draft and attachments on this page.
+On the desktop, open **Collaboration → My work**. When **Needs my action** finishes loading with no issues and the composer is closed, you can start here.
+
+- **Track your own work**. Select **New issue**, keep **No project** and yourself as the assignee, enter a title and click **Create Issue**. The issue is private by default. You can also [delegate it to a teammate or agent](#independent-issues).
+- **Set up a team workflow with AI**. Select **Browse workflows** to review responsibilities and acceptance criteria before [creating a project or applying a template to an existing project](#template-controls).
+
+If you can create issues in a project, select **Project work** in the header (the pencil icon when space is limited) and choose **Record an issue** or **Create task**. The composer starts collapsed. **Collapse the composer** retains your draft and attachments on this page. If you have no writable projects, the pencil in the header opens **New issue** directly.
 
 In a wide desktop window, drag the edge between the left Collaboration navigation and the content area to resize the navigation. Switching to Tasks uses the same width. Tab to the divider, use the Left and Right Arrow keys to resize, or use Home and End to reach the current minimum and maximum. Narrower windows reserve space for the content and restore the preferred width when space becomes available. Select **Collapse sidebar** beside the Collaboration heading or drag the divider toward the left edge to hide the navigation. Select **Expand sidebar** in the content area to restore it, or use the configured sidebar shortcut (Command+B by default on macOS) to toggle it.
 
 In a narrow window, select **Collaboration navigation** above the page to reveal **My work**, **Projects**, **Agents** and your collaboration groups. Selecting a destination closes it. Select the entry again or press Escape to return to the content. The navigation temporarily occupies the content area while drafts remain intact. The top workspace strip reveals its current tab after switching or resizing. Arrow keys, Home and End move tab focus. Enter or Space activates it.
 
-If you have no projects yet, select **Start work** in the header to see the first-use guide. You can also select **New issue** in the sidebar to create an independent issue without a project. To create a project, go to **Collaboration groups → Personal group → … → New project**.
+If the list already has issues, use **New issue** in the sidebar or **Projects → Browse workflows**. To start with an empty project, choose **Collaboration groups → Personal group → … → New project**.
 
 **Collaboration project** selects where the Issue is saved; **Code workspace (optional)** in **Create task** selects the code directory used for execution. These selections are independent. Work that does not need a repository can run without a code directory. The recording area stays compact; mode switches retain drafts and attachments.
 
@@ -685,6 +698,8 @@ Reference stages have a **Stage description** and an **Executor**. Selecting **B
 
 Use the back button at the top left of the invitation page to return to the previous page. With the search box empty, you can also press Esc. Project dialogs for assigning roles and configuring automatic rules keep Tab / Shift+Tab inside the active dialog. Escape closes the topmost layer and focus returns to its trigger. Deleting an automatic rule requires confirmation. Canceling preserves it. Users without project management access can inspect rules through a read-only editor.
 
+For projects that support automatic processing, Owners and Maintainers can open the rules directly from **Collaboration → Projects → Automatic processing** on the project row.
+
 Under **Project settings → Automatic processing**, choose **Agent** and select the agent responsible for the issue. For an agent with collaborators, choose **Run alone** to assign only that agent or **Run with collaborators** to let the lead coordinate the work. Each agent uses its own run settings. In the processing-target list, use arrow keys or Home / End to move focus and Enter to confirm. Escape closes the list and returns focus to its trigger. When the server rejects a Cron expression, the editor preserves the draft, opens advanced settings and focuses the invalid field. Correct the expression and save again.
 
 With **Issue created**, enter a **Tag** to process only issues that already carry that tag at creation. Save and enable the rule to activate it. Leave the field blank on a new rule to match all new issues. Use **Tag added** to handle tags applied later.
@@ -703,7 +718,7 @@ Opening a template under **Configuration sharing → Choose template** shows its
 
 The dialog closes after saving. Check the sync status under **Save as collaboration template**. Local copies remain available offline. If synchronization fails, select **Retry sync** without saving a second copy.
 
-Saving keeps the template private. To share it, open **Collaboration → Projects → Templates → My templates**, view your synced template, and select **Publish to marketplace**. Review the content before choosing **Publish template**.
+Saving keeps the template private. To share it, open **Collaboration → Projects → Browse workflows → My templates**, view your synced template, and select **Publish to marketplace**. Review the content before choosing **Publish template**.
 
 Use **Project settings → Run settings → Project setup** to add repositories and setup commands. Projects can use a blank working directory without a repository. Selecting a repository or entering its Git URL fills in its name and directory. Expand **Advanced options** to customize the name, directory or branch. Setup steps are optional.
 
@@ -889,9 +904,9 @@ Select **Needs my action**, **Created by me** or **Participating** under **Colla
 
 On **My work**, selecting an issue opens a tab on the right. Saving a new or shared independent issue opens a detail drawer. In the three personal issue views, the drawer stays expanded when you switch issues. A linked task opens a second drawer. Close it to return to the issue, or select the project heading in the list to open its board.
 
-Connect a cloud account and choose **Collaboration → New issue**.
+Connect a cloud account and choose **Collaboration → New issue**. To track it yourself, enter a title, keep **No project** and yourself as the assignee, then select **Create Issue**.
 
-1. Enter the issue title at the top. Describe the background and expected outcome below. Keep **No project** for an independent issue or choose a project.
+1. Enter the title. Add context or the expected outcome if needed. Keep **No project** or choose a project.
 2. Select the assignee at the top and search **People** or **Agents**. Select the lead agent and review the assistants and their roles below it. Select **Add collaborators** to invite others.
 3. Open **More settings** to set status, priority and due date. For an independent issue assigned to an agent, the form shows device and model settings by default. Project issues follow the project’s run settings. Adding a device immediately updates project access, which persists even if you cancel the issue. See [Collaboration device settings](./devices.md#collaboration-device-defaults).
 4. Add, preview or remove attachments as needed. Check the audience in the footer and select **Create Issue** or **Delegate**. You can start a task from the saved issue. **Save draft** keeps the issue and attachments in this session only. Choose run settings again when you resume the draft.

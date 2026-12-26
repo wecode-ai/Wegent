@@ -259,6 +259,3 @@ class NamespaceEntityResolver(IExternalEntityResolver):
             .all()
         )
         return list(set(r.resource_id for r in results))
-
-
-namespace_entity_resolver = NamespaceEntityResolver()

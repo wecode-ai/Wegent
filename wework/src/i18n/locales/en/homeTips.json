@@ -85,7 +85,7 @@
     {
       "id": "pencil",
       "module": "collab",
-      "text": "Once you have a project, click the pencil next to My work to record a new issue without opening the project board."
+      "text": "If you can create project issues, select Project work in the My work header to record an issue or create a task. In the compact header, look for the pencil icon."
     },
     {
       "id": "trial",
@@ -165,7 +165,7 @@
     {
       "id": "template",
       "module": "collab",
-      "text": "In Projects → Templates, preview the roles and choose Use template. Your new project can reuse those roles and responsibilities."
+      "text": "Choose Projects → Browse workflows → View template to see each step’s owner, output and review criteria. You can reuse the roles in a project."
     },
     {
       "id": "calendarAsk",
@@ -445,7 +445,7 @@
     {
       "id": "standaloneIssue",
       "module": "collab",
-      "text": "Sign in to your cloud account and choose New issue. Leave the project blank to create a standalone issue you can track in My work."
+      "text": "Sign in and choose Collaboration → New issue. Leave the project blank and assign it to yourself to track a private issue in My work."
     },
     {
       "id": "guide",
@@ -790,7 +790,7 @@
     {
       "id": "agentExample",
       "module": "collab",
-      "text": "Choose Delegate once → Use example in the agent’s details. Its first quick phrase fills in the request for you to edit before submitting."
+      "text": "Choose Delegate once → Use example in the agent’s details. Its first quick phrase fills in the issue title for you to edit before submitting."
     },
     {
       "id": "retry",

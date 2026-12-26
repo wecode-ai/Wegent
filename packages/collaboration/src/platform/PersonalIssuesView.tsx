@@ -217,13 +217,9 @@ export function PersonalIssuesView({
               const input = region?.querySelector<HTMLElement>(
                 '[data-testid="personal-home-task-content"], [data-testid="collaboration-home-issue-content"]'
               )
-              const create = region?.querySelector<HTMLButtonElement>(
-                '[data-testid="collaboration-first-issue-create"]'
-              )
-              const target = input ?? create
-              target?.focus()
+              input?.focus()
             }}
-            firstUse={!projects.length && !independent?.api}
+            actions={home.actions}
             hideOnMobile={detailOpen}
             scrollOnMobile
             setAssignedOnly={setHomeAssignedOnly}

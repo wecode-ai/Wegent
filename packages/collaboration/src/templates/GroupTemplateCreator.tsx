@@ -3,6 +3,7 @@ import { Button as ControlButton } from '../markdown/Button'
 // SPDX-License-Identifier: Apache-2.0
 
 import { useMemo, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import type { CollaborationLocale } from '../i18n'
 import type { ProjectCreateCollaborationGroupDraft } from '../project-create/types'
@@ -45,7 +46,7 @@ export function GroupTemplateCreator({
 }) {
   const store = useCollaborationTemplateStore()
   const m = templateMessages[locale]
-  const [choosing, setChoosing] = useState(false)
+  const [container, setContainer] = useState<HTMLElement | null>(null)
   const [selected, setSelected] = useState<CollaborationTemplate | null>(null)
   const requiresDevice = selected?.spec.resources.collaboration.agents?.some(
     agent => agent.runtime === 'acp'
@@ -82,6 +83,10 @@ export function GroupTemplateCreator({
     [resource, modelHost]
   )
   if (!store) return null
+  const close = () => {
+    setContainer(null)
+    setSelected(null)
+  }
   return (
     <>
       <ControlButton
@@ -90,49 +95,55 @@ export function GroupTemplateCreator({
         className="collaboration-template-choice"
         data-testid="group-template-create"
         disabled={disabled}
-        onClick={() => setChoosing(true)}
+        onClick={event => {
+          // Keep the template dialog in the same workbench, outside the owning form.
+          const trigger = event.currentTarget
+          setContainer((trigger.form ?? trigger).parentElement)
+        }}
       >
         {m.createFromTemplate}
       </ControlButton>
-      {choosing && (
-        <TemplateDialog title={m.title} closeLabel={m.close} onClose={() => setChoosing(false)}>
-          <CollaborationTemplatePage
-            store={store}
-            locale={locale}
-            onUse={record => {
-              setSelected(record.document)
-              setChoosing(false)
-            }}
-          />
-        </TemplateDialog>
-      )}
-      {selected && (
-        <TemplateBindingsDialog
-          document={selected}
-          locale={locale}
-          candidates={candidates}
-          currentUserId={currentUserId}
-          existingNames={existingNames}
-          onClose={() => setSelected(null)}
-          onApply={onApply}
-          modelConfiguration={
-            modelConfiguration && host
-              ? { ...modelConfiguration, host, ...(resource ? { environmentId } : {}) }
-              : undefined
-          }
-          renderConfiguration={
-            resource
-              ? disabled => (
-                  <TemplateProjectEnvironment
-                    resource={resource}
-                    locale={locale}
-                    disabled={disabled}
-                  />
-                )
-              : undefined
-          }
-        />
-      )}
+      {container &&
+        createPortal(
+          selected ? (
+            <TemplateBindingsDialog
+              document={selected}
+              locale={locale}
+              candidates={candidates}
+              currentUserId={currentUserId}
+              existingNames={existingNames}
+              onClose={close}
+              onApply={onApply}
+              modelConfiguration={
+                modelConfiguration && host
+                  ? { ...modelConfiguration, host, ...(resource ? { environmentId } : {}) }
+                  : undefined
+              }
+              renderConfiguration={
+                resource
+                  ? disabled => (
+                      <TemplateProjectEnvironment
+                        resource={resource}
+                        locale={locale}
+                        disabled={disabled}
+                      />
+                    )
+                  : undefined
+              }
+            />
+          ) : (
+            <TemplateDialog title={m.title} closeLabel={m.close} onClose={close}>
+              <CollaborationTemplatePage
+                embedded
+              allowPublication
+                store={store}
+                locale={locale}
+                onUse={record => setSelected(record.document)}
+              />
+            </TemplateDialog>
+          ),
+          container
+        )}
     </>
   )
 }

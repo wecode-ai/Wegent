@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useContext, useId, useMemo, useRef, useState } from 'react'
+import { memo, useContext, useId, useMemo, useRef, useState } from 'react'
 import { Button as ControlButton } from '../markdown/Button'
 import { useEscapeKey } from '../markdown/useEscapeKey'
 import { useDOMEvent, useFocusRequest } from '../dom-events'
@@ -45,7 +45,7 @@ function projectPinKey(project: CollaborationProject) {
   return `${project.project_store}:${project.id}`
 }
 
-export function CollaborationPlatformNavigation({
+export const CollaborationPlatformNavigation = memo(function CollaborationPlatformNavigation({
   domain,
   locale,
   mobileNavigationOpen,
@@ -609,7 +609,7 @@ export function CollaborationPlatformNavigation({
       </div>
     </aside>
   )
-}
+})
 
 function ProjectNavigationRow({
   project,

@@ -9,7 +9,11 @@ import type {
   CollaborationGroup,
   CollaborationPlatformResources,
 } from '../types'
-import type { CollaborationTemplate } from '../templates/types'
+import {
+  templateIdentity,
+  type CollaborationTemplate,
+  type TemplateRecord,
+} from '../templates/types'
 import type { CollaborationPlatformHostAdapter, CollaborationDomain } from './types'
 import type { PlatformMessages } from './platformMessages'
 import type { useCollaborationPlatformController } from './useCollaborationPlatformController'
@@ -20,6 +24,7 @@ export interface PlatformCreationInput extends Controller {
   messages: PlatformMessages
   ownsPageRequests: boolean
   defaultProjectWorkspaceId?: string
+  defaultProject?: CollaborationProject
   onReady?(): void
 }
 interface CreationSnapshot {
@@ -27,7 +32,7 @@ interface CreationSnapshot {
   projectDialogOpen: boolean
   projectDialogOpener: HTMLElement | null
   standaloneProjectLocation: CollaborationDomain
-  projectTemplate: CollaborationTemplate | null
+  projectTemplate: { key: string; document: CollaborationTemplate } | null
   projectWorkspaceId: string | null
   projectWorkspaceMembers: CollaborationWorkspaceMember[]
   projectWorkspaceAgents: CollaborationOwnedAgent[]
@@ -151,8 +156,9 @@ export function createPlatformCreationState(
       host.capabilities.projectLocation === 'cloud'
     const location = cloudOnly ? 'cloud' : (workspace?.location ?? 'cloud')
     if (location === 'cloud' && host.cloudAccess?.authenticated === false) {
+      const key = snapshot.projectTemplate?.key
       publish({ projectTemplate: null })
-      host.cloudAccess.requestLogin()
+      host.cloudAccess.requestLogin(key)
       return
     }
     const target =
@@ -238,13 +244,7 @@ export function createPlatformCreationState(
         error: state.error,
       }
       if (readyChanged && (ownsPageRequests || (!state.loading && !state.error))) onReady?.()
-      const projectIds = new Set(state.workspaces.map(item => item.id))
-      const projects = state.projects.filter(
-        item =>
-          host.capabilities.projectNavigation === 'projects' ||
-          Boolean(item.workspace_id && projectIds.has(item.workspace_id))
-      )
-      const defaultProject = projects[0]
+      const { defaultProject } = next
       if (selectedDraft !== host.issueHomeDraft || selectedDefault !== defaultProject) {
         selectedDraft = host.issueHomeDraft
         selectedDefault = defaultProject
@@ -254,7 +254,7 @@ export function createPlatformCreationState(
       const request = host.projectTemplateRequest
       if (request && !state.loading && !state.error && handledTemplate !== request.key) {
         handledTemplate = request.key
-        publish({ projectTemplate: request.document })
+        publish({ projectTemplate: { key: request.key, document: request.document } })
         startProjectCreation(null, true)
         request.onHandled()
       }
@@ -298,8 +298,8 @@ export function createPlatformCreationState(
     startProjectCreation,
     startStandaloneProjectCreation,
     openWorkspaceProjectCreator,
-    useTemplate(document: CollaborationTemplate) {
-      publish({ projectTemplate: document })
+    useTemplate(record: TemplateRecord) {
+      publish({ projectTemplate: { key: templateIdentity(record), document: record.document } })
       startProjectCreation()
     },
     openWorkspaceDialog() {
