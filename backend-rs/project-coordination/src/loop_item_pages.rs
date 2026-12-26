@@ -49,6 +49,8 @@ use crate::http_compat::FastApiError;
 use crate::{ExternalIssueReads, ProjectState};
 
 mod execution;
+mod manager_status;
+pub use manager_status::GitLabManagerStatus;
 mod page_cache;
 pub mod projection;
 mod provider;

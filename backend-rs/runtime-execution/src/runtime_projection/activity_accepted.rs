@@ -116,6 +116,7 @@ pub async fn open_accepted_activity<T: MysqlTransaction>(
         ),
     ]);
     for field in [
+        "dispatch_protocol_version",
         "dispatch_role",
         "workflow_task_title",
         "workflow_stage_id",

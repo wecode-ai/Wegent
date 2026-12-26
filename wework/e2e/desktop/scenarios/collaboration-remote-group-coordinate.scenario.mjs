@@ -85,7 +85,9 @@ const MEMBER_PROGRESS = '准备好了待复核的执行证据。'
 const INITIAL_MANAGER_OUTPUT = '第一轮两个任务已交给 Executor 并发执行，等待全部结果。'
 const MANAGER_ROOT_COMMENT = '负责人已收到两份交付，正在核对一致性。'
 const MANAGER_REQUEST_CONTEXT = 'You are the manager for one project Issue.'
-const GROUP_RULES = `${MARKER} 协作规则：每轮任务必须独立可验收，全部返回后由负责人评估并显式提交待确认。`
+// Repeating these UTF-8 rules in the queued origin, request origin and
+// generated prompt used to overflow TEXT. The manager must see the last line.
+const GROUP_RULES = `${MARKER} ${'核对流程。'.repeat(1600)}协作规则：每轮任务必须独立可验收，全部返回后由负责人评估并显式提交待确认。`
 const MANAGER_DECISION = '确认保持存量用户现状，限定本仓并新增隐私项。'
 const CALLS = {
   rootComment: `${MARKER}-root-comment`,
@@ -1202,6 +1204,11 @@ export async function createDesktopScenario({
       })
       const memberLink = scoped(`[data-testid="cloud-task-activity-open-task-${memberMessageId}"]`)
       await control.command('scrollIntoView', scoped(`[data-testid="${memberCard}"]`))
+      assert.doesNotMatch(
+        await control.command('getText', scoped(`[data-testid="${memberCard}"]`)),
+        /开始处理/,
+        '成员任务卡应保留回复和任务入口，不重复显示启动文案'
+      )
       await control.command('clickWhenEnabled', memberLink, { timeoutMs: uiTimeoutMs })
       const memberPanel = scoped('[data-testid="work-item-task-chat-panel"]')
       await control.command('waitFor', `${memberPanel} [data-testid="message-assistant"]`, {

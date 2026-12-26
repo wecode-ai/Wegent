@@ -25,7 +25,11 @@ pub(crate) async fn finish(
 ) -> MysqlResult<()> {
     let now = Utc::now().naive_utc();
     if (status == "completed" || message.content.is_empty()) && !detail.is_empty() {
-        message.content = detail.to_owned();
+        message.content = wegent_runtime_execution::runtime_projection::activity_summary(
+            &message.metadata.0,
+            detail,
+        )
+        .into_owned();
     }
     message.status = status.to_owned();
     if status != "failed" {

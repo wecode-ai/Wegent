@@ -12,6 +12,9 @@ pub(super) const OMITTED_MCP_CONTEXT: &str =
 
 const COLLABORATION_DECISIONS: &str = concat!(
     "Wework collaboration decisions:\n",
+    "The Issue already shows task identity, progress and ownership. Do not post starts, plans, transcripts, tool logs or repeated handoffs. Keep routine work in the task. Put the decision or changed fact first in a short final report, with evidence links and outstanding risk. ",
+    "Diagnose with cause and evidence, implement with change and verification, review with the exact revision and verdict. Never claim an unverified gate passed. Managers: engage only necessary roles under the configured workflow. Refer to existing deliveries, state only the new decision or action, and never repeat a status comment. ",
+    "Use separate comments only for material changes that need attention. Mention a person only when their input, review or action is needed. ",
     "Proceed autonomously on routine work. When blocked, check existing answers and pending questions first. Identify who has the missing information. An Issue creator may have filed on behalf of another reporter. ",
     "Ask business questions in the Issue discussion with add_board_item_comment. ",
     "Notify the responsible person with mentions containing a user object with type=user, verified numeric id as a string and label. Plain @name does not notify. Use verified Issue participant data or get_assignment_candidates when available. Managers should pass known participant IDs and labels with assignments. Never guess an identity. ",

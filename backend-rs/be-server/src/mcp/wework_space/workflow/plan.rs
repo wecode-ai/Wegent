@@ -165,6 +165,7 @@ impl Round<'_> {
         tx: &mut Tx,
         agent: &store::Node,
         command: &Value,
+        index: usize,
     ) -> Result<Value, Error> {
         let mut activity = json!({
             "assignee_type":"agent","assignment_id":command["assignment_id"],"task_title":command["title"],
@@ -180,18 +181,13 @@ impl Round<'_> {
             .ok_or_else(|| invalid("Missing assignment ID"))?;
         let run = hash(format!("{}:{assignment}", self.message_id));
         let scope = format!("assignment:{run}");
-        let instruction = format!(
-            "任务标题：{}\n\n执行要求：{}",
-            command["title"].as_str().unwrap_or_default(),
-            command["instructions"].as_str().unwrap_or_default()
-        );
         let mut context = json!({
             "dispatch_kind":"collaboration_group","collaboration_dispatch_execution_id":self.manager.execution,
             "dispatch_role":"member","runner_selection":null,"dispatch_task_id":self.issue.id,
             "manager_agent_id":self.manager.agent,"dispatch_protocol_version":2,
             "assignment_key":self.issue.metadata.0["collaboration_group_assignment_key"],
             "collaboration_group_id":self.manager.group["id"],"dispatch_id":self.manager.dispatch,
-            "coordination_round_id":self.round,"assignment_id":assignment,"run_id":run,
+            "coordination_round_id":self.round,"assignment_id":assignment,"run_id":run,"assignment_index":index,
             "workflow_stage_id":command["workflow_stage_id"],"workflow_task_title":command["title"],"model":command["model_id"]
         });
         if self.manager.human() {
@@ -204,7 +200,7 @@ impl Round<'_> {
             agent,
             self.actor.into(),
             context,
-            &instruction,
+            "",
             assignments::Selection::GroupMember {
                 leader: &self.manager.intent,
                 automatic: !self.manager.human(),
@@ -423,7 +419,7 @@ pub(super) async fn submit(
     for (command, recipient) in commands.iter().zip(assignees) {
         match recipient {
             Assignee::Agent(agent) => {
-                let entry = Box::pin(batch.agent(tx, &agent, command)).await?;
+                let entry = Box::pin(batch.agent(tx, &agent, command, activity.len())).await?;
                 if batch.server_dispatch {
                     agents.push(entry.clone())
                 }

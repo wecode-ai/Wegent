@@ -735,7 +735,7 @@ fn cloud_manager_payload_reuses_the_existing_session_with_a_separate_turn() {
         .as_str()
         .is_some_and(|prompt| prompt.contains("Issue: 根 Issue 标题")
             && prompt.contains("项目协作规则：每轮独立验收。")
-            && prompt.contains("\"result\": \"done\"")));
+            && prompt.contains("\"result\":\"done\"")));
     assert_eq!(payload["runtime"], "codex");
     assert_eq!(payload["workspacePath"], "/tmp/project");
     assert_eq!(

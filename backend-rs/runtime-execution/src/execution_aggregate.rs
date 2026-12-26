@@ -248,6 +248,7 @@ pub async fn accept_observation<T: MysqlTransaction>(
     row: &ExecutionRow,
     seq: i64,
     now: NaiveDateTime,
+    first_output: Option<&str>,
 ) -> MysqlResult<u64> {
     let next_status = if row.status_or_empty() == "cancel_requested" {
         "cancel_requested"
@@ -261,7 +262,7 @@ pub async fn accept_observation<T: MysqlTransaction>(
             "UPDATE loop_item_executions SET status=?, observed_state='running', \
              sync_state='in_sync', error_message='', termination_reason='', observed_at=?, \
              started_at=?, heartbeat_at=?, lease_expires_at=?, last_event_seq=?, \
-             version=version+1, updated_at=? \
+             execution_payload=COALESCE(?,execution_payload), version=version+1, updated_at=? \
              WHERE id=? AND version=? AND status IN \
              ('running', 'claimed', 'cancel_requested') AND last_event_seq < ?",
             (
@@ -271,6 +272,7 @@ pub async fn accept_observation<T: MysqlTransaction>(
                 now,
                 lease_expires_at,
                 seq,
+                first_output,
                 now,
                 row.id,
                 row.version.unwrap_or(0),

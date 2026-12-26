@@ -6,8 +6,7 @@
 
 use super::{
     RuntimeIdentity, activity, error_text, event_data, event_seq, execution_lookup, final_text,
-    is_collaboration_member, non_binding_runtime_event, record_member_result, reload_execution,
-    terminal_status,
+    is_collaboration_member, non_binding_runtime_event, reload_execution, terminal_status,
 };
 use crate::ProjectionActivities;
 use crate::execution_aggregate::{
@@ -19,6 +18,100 @@ use brz_mysql::{MysqlResult, MysqlTransaction};
 use chrono::Utc;
 use serde_json::{Value, json};
 
+pub(crate) async fn record_member_result(
+    tx: &mut impl MysqlTransaction,
+    row: &ExecutionRow,
+    result: &str,
+) -> MysqlResult<()> {
+    wegent_project_coordination::project_store::save_member_result(
+        tx,
+        row.cloud_project_id.as_deref().unwrap_or_default(),
+        row.loop_item_id.as_deref().unwrap_or_default(),
+        row.id,
+        result,
+    )
+    .await
+}
+
+fn first_runtime_output(
+    intent: &mut Value,
+    id: i64,
+    event: &str,
+    data: Option<&serde_json::Map<String, Value>>,
+) -> Option<MysqlResult<String>> {
+    use wegent_project_coordination::project_execution::progress;
+    if progress::has_output(&intent["origin_context"], id)
+        || !matches!(
+            intent["origin_context"]["dispatch_role"].as_str(),
+            Some("member" | "manager")
+        )
+    {
+        return None;
+    }
+    let data = data?;
+    let text = |key: &str| {
+        data.get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    let meaningful = match event {
+        "response.output_text.delta" | "response.refusal.delta" => text("delta"),
+        "response.output_text.done" => text("text") || text("value") || text("output_text"),
+        "response.block.created" => {
+            let block = data.get("block")?;
+            match block["type"].as_str() {
+                Some("tool") => {
+                    block["id"].as_str().is_some_and(|id| !id.is_empty())
+                        && block["tool_name"].as_str().is_some_and(|name| {
+                            !matches!(name, "" | "runtime_reconnecting" | "context_compaction")
+                        })
+                }
+                Some("text") => {
+                    block["process_kind"] == "assistant_message"
+                        && block["content"]
+                            .as_str()
+                            .is_some_and(|s| !s.trim().is_empty())
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    };
+    if !meaningful {
+        return None;
+    }
+    intent["origin_context"]["runtime_output_execution_id"] = json!(id);
+    Some(wegent_project_coordination::project_execution::dispatch::encode(intent))
+}
+
+#[test]
+fn output_evidence_is_once_per_attempt_and_never_derived_from_liveness() {
+    let mut intent = json!({"origin_context":{"dispatch_role":"member"}});
+    for (event, data) in [
+        ("response.created", json!({})),
+        ("response.output_text.delta", json!({"delta":"  "})),
+        (
+            "response.block.created",
+            json!({"block":{"type":"text","process_kind":"status","content":"starting"}}),
+        ),
+    ] {
+        assert!(first_runtime_output(&mut intent, 7, event, data.as_object()).is_none());
+    }
+    for name in ["runtime_reconnecting", "context_compaction"] {
+        let status = json!({"block":{"type":"tool","id":"status","tool_name":name}});
+        assert!(
+            first_runtime_output(&mut intent, 7, "response.block.created", status.as_object())
+                .is_none()
+        );
+    }
+    let output = json!({"delta":"verified"});
+    let event = "response.output_text.delta";
+    assert!(first_runtime_output(&mut intent, 7, event, output.as_object()).is_some());
+    assert!(first_runtime_output(&mut intent, 7, event, output.as_object()).is_none());
+    assert!(first_runtime_output(&mut intent, 8, event, output.as_object()).is_some());
+    assert_eq!(intent["origin_context"]["runtime_output_execution_id"], 8);
+}
+
 /// `handle_runtime_event`: the execution aggregate's acceptance rules and
 /// transitions. Returns the elected row when the event was accepted.
 pub async fn handle_runtime_event<T: MysqlTransaction>(
@@ -27,6 +120,17 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
     row: &ExecutionRow,
     identity: &RuntimeIdentity<'_>,
     messages: &mut Vec<Message>,
+) -> MysqlResult<Option<ExecutionRow>> {
+    accept_runtime_event(transaction, activities, row, identity, messages, None).await
+}
+
+pub(super) async fn accept_runtime_event<T: MysqlTransaction>(
+    transaction: &mut T,
+    activities: &impl ProjectionActivities<T>,
+    row: &ExecutionRow,
+    identity: &RuntimeIdentity<'_>,
+    messages: &mut Vec<Message>,
+    decoded: Option<Value>,
 ) -> MysqlResult<Option<ExecutionRow>> {
     // `handle_runtime_event`'s first rule (`service.py:3243-3248`): thread
     // metadata, Goal and lifecycle notifications can retain the previous
@@ -118,7 +222,18 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
             )
         }
         None => {
-            let origin = activity::execution_origin_context(row);
+            let mut intent = decoded.unwrap_or_else(|| super::execution_intent(row));
+            let first_output =
+                if wegent_project_coordination::project_execution::progress::can_record_output(
+                    &intent,
+                    row.execution_payload.as_ref().map_or(0, String::len),
+                ) {
+                    first_runtime_output(&mut intent, row.id, identity.event_name, data)
+                        .transpose()?
+                } else {
+                    None
+                };
+            let origin = &intent["origin_context"];
             let answer = origin
                 .get("human_request_id")
                 .and_then(Value::as_str)
@@ -139,7 +254,11 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
             } else {
                 None
             };
-            let updated = accept_observation(transaction, row, sequence, now).await?;
+            // Same guarded update as the event sequence. No public message,
+            // extra transaction, or copy of the tool arguments is required.
+            let updated =
+                accept_observation(transaction, row, sequence, now, first_output.as_deref())
+                    .await?;
             if updated != 1 {
                 return Ok(None);
             }
@@ -148,19 +267,28 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
             let first_start = (row.observed_state.as_deref() != Some("running")
                 || row.last_event_seq.unwrap_or_default() == 0)
                 .then(|| row.observed_start(now));
-            set_automation_run_status(
-                transaction,
-                row.automation_run_id.as_deref(),
-                "running",
-                first_start,
-            )
-            .await?;
-            let turn_id = identity
-                .payload
-                .get("subtaskId")
-                .or_else(|| identity.payload.get("subtask_id"))
-                .and_then(Value::as_str);
-            bind_activity_runtime_turn(transaction, row, turn_id).await?;
+            let streaming = super::activity_preview::is_dispatch(origin)
+                && matches!(
+                    identity.event_name,
+                    "response.output_text.delta" | "response.refusal.delta"
+                );
+            if !streaming || first_start.is_some() {
+                set_automation_run_status(
+                    transaction,
+                    row.automation_run_id.as_deref(),
+                    "running",
+                    first_start,
+                )
+                .await?;
+            }
+            if !streaming || first_start.is_some() || first_output.is_some() {
+                let turn_id = identity
+                    .payload
+                    .get("subtaskId")
+                    .or_else(|| identity.payload.get("subtask_id"))
+                    .and_then(Value::as_str);
+                bind_activity_runtime_turn(transaction, row, turn_id).await?;
+            }
             if let Some((request, message)) = answer
                 && let Some(issue) = locked_issue.filter(|issue| {
                     Some(issue.cloud_project_id.as_str()) == row.cloud_project_id.as_deref()
@@ -174,6 +302,10 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
                 )
                 .await?;
             }
+            let mut accepted = row.clone();
+            if first_output.is_some() {
+                accepted.execution_payload = first_output;
+            }
             return Ok(Some(ExecutionRow {
                 status: Some(if row.status_or_empty() == "cancel_requested" {
                     "cancel_requested".to_owned()
@@ -183,7 +315,7 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
                 version: row.version.map(|version| version + 1),
                 last_event_seq: seq,
                 started_at: Some(row.observed_start(now)),
-                ..row.clone()
+                ..accepted
             }));
         }
     };
@@ -242,7 +374,7 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
         row.restore_manager_question(transaction).await?;
     }
     if status == "completed" && is_collaboration_member(row) {
-        record_member_result(transaction, row.id, note.as_deref().unwrap_or_default()).await?;
+        record_member_result(transaction, row, note.as_deref().unwrap_or_default()).await?;
     }
     let run_status = match status {
         "completed" => "succeeded",

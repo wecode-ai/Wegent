@@ -20,7 +20,7 @@ export interface IssueActivityThreadModel<T> {
 export function groupIssueTimelineThreads(
   messages: ProjectChatMessage[],
 ): IssueActivityThreadModel<ProjectChatMessage>[] {
-  const publishedResults = new Map<string, Set<string>>();
+  const publishedResults = new Set<string>();
   const startsByActivity = new Map<string, ProjectChatMessage>();
   const byId = new Map(messages.map((message) => [message.messageId, message]));
   for (const message of messages) {
@@ -43,11 +43,16 @@ export function groupIssueTimelineThreads(
           address.taskId !== activity.runtimeAddress?.taskId))
     )
       continue;
-    if (message.metadata.collaboration_turn_start === true)
+    if (message.metadata.collaboration_turn_start === true) {
       startsByActivity.set(activityId, message);
-    const results = publishedResults.get(activityId) ?? new Set<string>();
-    results.add(message.content);
-    publishedResults.set(activityId, results);
+      continue;
+    }
+    if (
+      message.metadata.collaboration_turn_output === true ||
+      message.content === (publicExecutionReplyText(activity) ?? activity.content)
+    ) {
+      publishedResults.add(activityId);
+    }
   }
   const movedActivities = new Map<string, string>();
   const startExecutions = new Map<string, ProjectChatMessage>();
@@ -80,6 +85,9 @@ export function groupIssueTimelineThreads(
             : (sourceTraceState ?? message.traceState);
         return {
           ...message,
+          // Preserve the discussion anchor and its reply target. Only the
+          // linked execution can supply a run state or a task navigation ID.
+          content: "",
           traceRef: execution.traceRef,
           traceState,
           runtimeAddress:
@@ -89,6 +97,8 @@ export function groupIssueTimelineThreads(
           status: execution.status,
           metadata: {
             ...message.metadata,
+            execution_id: execution.metadata.execution_id,
+            dispatch_role: execution.metadata.dispatch_role,
             activity_type: execution.metadata.activity_type,
             run_status: execution.metadata.run_status,
             workflow_task_title: execution.metadata.workflow_task_title,
@@ -97,12 +107,20 @@ export function groupIssueTimelineThreads(
       }
       const root = movedActivities.get(message.rootMessageId ?? "");
       const parent = movedActivities.get(message.replyToMessageId ?? "");
+      // A successful comment write says nothing about the corresponding task.
+      // The execution and the anchor can arrive on different pages or sockets.
+      if (message.sender.type === 'agent' && message.metadata.collaboration_turn_start === true) {
+        return {
+          ...message,
+          content: '',
+          status: 'pending' as const,
+          metadata: { ...message.metadata, run_status: 'unknown' },
+          rootMessageId: root ?? message.rootMessageId,
+          replyToMessageId: parent ?? message.replyToMessageId,
+        }
+      }
       const publicReply = publicExecutionReplyText(message);
-      const mirrored =
-        startsByActivity.has(message.messageId) ||
-        publishedResults
-          .get(message.messageId)
-          ?.has(publicReply ?? message.content);
+      const mirrored = publishedResults.has(message.messageId);
       if (!root && !parent && !mirrored) return message;
       return {
         ...message,

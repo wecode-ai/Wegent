@@ -140,8 +140,9 @@ async fn submit(
     } else {
         None
     };
-    let (result, effects) = run(
+    let (result, effects) = run_with_options(
         &state.mysql,
+        store::automation_write_options(),
         async move |tx| {
             let actor = flexible_user_in_transaction(tx, principal)
                 .await

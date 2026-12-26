@@ -29,6 +29,7 @@ export function executionRuntimeAddress(
 export function messageRuntimeExecutionTarget(
   message: ProjectChatMessage,
   execution?: CollaborationExecution,
+  persistedStatus: string | null | undefined = execution?.display_state,
 ): RuntimeExecutionTarget | null {
   const address =
     message.runtimeAddress?.deviceId && message.runtimeAddress.taskId
@@ -53,7 +54,7 @@ export function messageRuntimeExecutionTarget(
         ? message.metadata.model
         : null,
     runStatus: reconcileExecutionStatus(
-      execution?.display_state,
+      persistedStatus,
       resolveMessageRunStatus(undefined, message),
     ),
   };
