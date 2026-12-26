@@ -6768,6 +6768,7 @@ describe('runtime project response identities', () => {
     const result = await services.runtimeWorkApi!.listRuntimeWork()
     expect(result.projects).toHaveLength(2)
     expect(result.projects[0].project.id).not.toBe(result.projects[1].project.id)
+    expect(result.projects[0].deviceWorkspaces[0].deviceName).toBeNull()
     expect(result.projects.map(item => item.project.stateDeviceId)).toEqual([
       'local-device',
       'local-device',
@@ -6808,6 +6809,7 @@ describe('runtime project response identities', () => {
     expect(result.projects[0].project.stateDeviceId).toBe('viewer')
     expect(result.projects[0].deviceWorkspaces[0]).toMatchObject({
       deviceId: 'remote-device',
+      deviceName: null,
       remoteHostId: 'remote-device',
       available: false,
     })

@@ -6,6 +6,7 @@ import {
   isLocalWorkbenchDeviceAlias,
 } from '@/lib/workbench-device'
 import type { DeviceInfo, ProjectWithTasks, RuntimeProjectWork } from '@/types/api'
+import type { RegisteredDeviceNames } from '@/types/devices'
 
 export interface SidebarProject {
   project: ProjectWithTasks
@@ -44,6 +45,7 @@ export function getSidebarDeviceIndex(devices: DeviceInfo[]): DeviceIndex {
 
 export interface SidebarProjectGroup {
   deviceId: string
+  cachedName?: string
   local: boolean
   items: SidebarProject[]
   after: SidebarProject | null
@@ -74,6 +76,16 @@ export function groupSidebarProjects(items: SidebarProject[], resolve: DeviceInd
     if (!device && !group.local && work && getRuntimeProjectLocalOwnerIdentity(work, owner)) {
       group.local = true
     }
+    const workspace = work?.deviceWorkspaces[0]
+    const name = workspace?.deviceName?.trim()
+    if (
+      !group.cachedName &&
+      name &&
+      name !== workspace?.deviceId &&
+      name !== workspace?.remoteHostId
+    ) {
+      group.cachedName = name
+    }
     group.items.push(item)
     // Dropping after the last visible item should stop before the next device's project.
     group.after = items[index + 1] ?? null
@@ -90,20 +102,20 @@ export function groupSidebarProjects(items: SidebarProject[], resolve: DeviceInd
 export function labelSidebarProjectGroups(
   groups: SidebarProjectGroup[],
   devices: DeviceInfo[],
-  local: string,
-  other: string
+  registeredDeviceNames: RegisteredDeviceNames | undefined,
+  labelsByKind: { local: string; other: string; unknown: string }
 ) {
   const resolve = getSidebarDeviceIndex(devices)
   const counts = new Map<string, number>()
-  const labels = groups.map(({ deviceId, items, local: isLocal }) => {
+  const labels = groups.map(({ deviceId, cachedName, local: isLocal }) => {
     const location = resolve(deviceId)
     const device = location && devices[location.position]
+    const registered = registeredDeviceNames?.get(deviceId)
     const name = isLocal
-      ? local
+      ? labelsByKind.local
       : device?.name?.trim() ||
-        items[0]?.runtimeProjectWork?.deviceWorkspaces[0]?.deviceName?.trim() ||
-        deviceId ||
-        other
+        (registered === undefined ? cachedName : registered) ||
+        (deviceId ? labelsByKind.unknown : labelsByKind.other)
     const ordinal = (counts.get(name) ?? 0) + 1
     counts.set(name, ordinal)
     return { name, ordinal }

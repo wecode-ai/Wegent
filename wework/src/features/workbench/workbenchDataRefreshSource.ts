@@ -15,6 +15,7 @@ import type {
   RuntimeTaskSummary,
   RuntimeWorkListResponse,
 } from '@/types/api'
+import { readRegisteredDeviceNames } from '@/lib/workbench-device'
 import { isRemoteTaskDevice } from '@/lib/device-capabilities'
 import { normalizeRuntimeWorkspacePath } from '@/lib/runtime-project'
 import type {
@@ -773,6 +774,7 @@ export function createWorkbenchDataRefreshSource(
             type: 'devices_refreshed',
             authoritative: true,
             devices,
+            registeredDeviceNames: readRegisteredDeviceNames(loadedDevices.value),
             standaloneDeviceId: resolveCurrentStandaloneDeviceId(devices),
           })
           const currentWork = readState().runtimeWork
@@ -1234,6 +1236,7 @@ export function createWorkbenchDataRefreshSource(
       type: 'devices_refreshed',
       authoritative: true,
       devices,
+      registeredDeviceNames: readRegisteredDeviceNames(result.value),
       standaloneDeviceId: resolveCurrentStandaloneDeviceId(devices),
     })
     if (

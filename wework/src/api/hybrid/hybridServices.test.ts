@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { renderHook } from '@testing-library/react'
 import * as runtimeMode from '@/lib/runtime-mode'
+import { readRegisteredDeviceNames } from '@/lib/workbench-device'
 import { DISCONNECTED_STATE } from '@/features/cloud-connection/CloudConnectionContext'
 import { useResolvedWorkbenchServices } from '@/features/workbench/useWorkbenchServiceGraph'
 import { createHybridWorkbenchServices } from './hybridServices'
@@ -199,6 +200,45 @@ test('keeps an unresolved task off the relay and rediscovers the local device wh
     runtimeWorkApi!.sendRuntimeMessage({ address: task, message: 'retry' })
   ).rejects.toThrow('executor-not-found')
   expect(remoteRequest).not.toHaveBeenCalled()
+})
+
+test('keeps distinct registration names without granting access through a shared alias', async () => {
+  status.mockResolvedValue({ running: true, ready: true, deviceId: 'desktop' })
+  const peer = {
+    id: 2,
+    device_type: 'app',
+    device_id: 'peer',
+    app_device_id: 'shared',
+    execution_target_id: 'peer-route',
+    name: 'Studio',
+    status: 'online',
+    runtime_features: { remoteTaskAccess: { version: 1, enabled: false } },
+  }
+  const other = {
+    ...peer,
+    id: 3,
+    device_id: 'other',
+    execution_target_id: 'other-route',
+    name: 'Laptop',
+  }
+  vi.stubGlobal('fetch', async () => Response.json({ items: [peer, other] }))
+  const { cloudBackgroundApi, runtimeWorkApi } = createServices()
+  const devices = await cloudBackgroundApi!.listDevices!()
+  const names = readRegisteredDeviceNames(devices)
+  expect(names.get('shared')).toBeNull()
+  expect(names.get('peer-route')).toBe('Studio')
+  expect(names.get('other-route')).toBe('Laptop')
+  expect(devices.some(device => device.device_type === 'app')).toBe(false)
+  const address = { ...task, deviceId: 'peer-route' }
+  await expect(
+    runtimeWorkApi!.sendRuntimeMessage({ address, message: 'resume' })
+  ).rejects.toMatchObject({
+    code: 'remote_control_disabled',
+  })
+  peer.name = 'Renamed'
+  const refreshed = await cloudBackgroundApi!.listDevices!()
+  expect(readRegisteredDeviceNames(refreshed).get('peer-route')).toBe('Renamed')
+  expect(names.get('peer-route')).toBe('Studio')
 })
 
 test('rejects a side chat before the remote App HTTP transport can discard the source', async () => {
