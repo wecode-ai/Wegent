@@ -358,7 +358,8 @@ pub(super) async fn call(
         if let Some(items) = arguments.get_mut("items").and_then(Value::as_array_mut) {
             if name == "batch_create_board_items" {
                 for entry in items.iter_mut() {
-                    super::normalize_creation_arguments(entry)?;
+                    let local = entry["space"]["project_store"] == "local";
+                    super::normalize_creation_arguments(entry, local)?;
                 }
             }
             let ids = items

@@ -1316,7 +1316,7 @@ async fn call_individual_tool(
         && (matches!(name, "create_space" | "send_notification")
             || (requested_project_id.is_some() && !is_locally_routed));
     if name == "create_board_item" {
-        if let Err(message) = normalize_creation_arguments(&mut arguments) {
+        if let Err(message) = normalize_creation_arguments(&mut arguments, !should_use_backend) {
             return text_result(message.into(), true);
         }
     }
@@ -4041,14 +4041,18 @@ fn validate_space_update(arguments: &mut Value) -> Result<(), String> {
     batch::validate(&definition["inputSchema"], arguments)
 }
 
-fn normalize_creation_arguments(arguments: &mut Value) -> Result<(), &'static str> {
+fn normalize_creation_arguments(arguments: &mut Value, local: bool) -> Result<(), &'static str> {
     wegent_protocol::issue_creation::check_creation_envelope(arguments)?;
     let item = if arguments.get("item").is_some() {
         &mut arguments["item"]
     } else {
         arguments
     };
-    wegent_protocol::issue_creation::normalize_creation_assignee(item)
+    if local {
+        wegent_protocol::issue_creation::normalize_local_creation_assignee(item)
+    } else {
+        wegent_protocol::issue_creation::normalize_creation_assignee(item)
+    }
 }
 
 fn parse_local_issue_creation(value: &Value) -> Result<super::TaskCreate, super::TaskRuntimeError> {

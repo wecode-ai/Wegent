@@ -34,15 +34,47 @@ pub fn check_creation_envelope(args: &Value) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum Board {
+    Local,
+    Backend,
+}
+
+impl Board {
+    fn accepts_user(self, id: i64) -> bool {
+        match self {
+            // The offline owner has no backend identity.
+            Self::Local => id >= 0,
+            Self::Backend => (1..=i64::from(i32::MAX)).contains(&id),
+        }
+    }
+
+    fn user_error(self) -> &'static str {
+        match self {
+            Self::Local => "Local user assignee ID must be a nonnegative integer",
+            Self::Backend => "Backend user assignee ID must be a positive 32-bit integer",
+        }
+    }
+}
+
 /// Validate before a batch preview without changing the request used by receipts.
 pub fn creation_assignee(
     item: &Map<String, Value>,
 ) -> Result<Option<(&'static str, Value)>, &'static str> {
+    parse_assignee(item, Board::Backend)
+}
+
+fn parse_assignee(
+    item: &Map<String, Value>,
+    board: Board,
+) -> Result<Option<(&'static str, Value)>, &'static str> {
     for (key, value) in item {
         match key.as_str() {
             "assignee_type" | "assignee_id" | "assignment_pending" => (),
-            "assignee_user_id" if !value.is_null() && !value.as_i64().is_some_and(|id| id > 0) => {
-                return Err("assignee_user_id must be a positive integer")
+            "assignee_user_id"
+                if !value.is_null() && !value.as_i64().is_some_and(|id| board.accepts_user(id)) =>
+            {
+                return Err(board.user_error())
             }
             "notify_assignee" if value.is_boolean() => (),
             "notify_assignee" => return Err("notify_assignee must be a boolean"),
@@ -85,8 +117,8 @@ pub fn creation_assignee(
             let user = id
                 .parse::<i64>()
                 .ok()
-                .filter(|n| *n > 0)
-                .ok_or("User assignee_id must be a positive integer string")?;
+                .filter(|n| board.accepts_user(*n))
+                .ok_or(board.user_error())?;
             Ok(Some(("assignee_user_id", user.into())))
         }
         Some("agent") => Ok(Some(("assignee_agent_id", id.into()))),
@@ -101,8 +133,16 @@ fn valid_id(id: &str) -> bool {
 
 /// Route explicit targets through the provider's existing permission and notification flow.
 pub fn normalize_creation_assignee(item: &mut Value) -> Result<(), &'static str> {
+    normalize(item, Board::Backend)
+}
+
+pub fn normalize_local_creation_assignee(item: &mut Value) -> Result<(), &'static str> {
+    normalize(item, Board::Local)
+}
+
+fn normalize(item: &mut Value, board: Board) -> Result<(), &'static str> {
     let fields = item.as_object_mut().ok_or("item must be an object")?;
-    if let Some((key, value)) = creation_assignee(fields)? {
+    if let Some((key, value)) = parse_assignee(fields, board)? {
         fields.remove("assignee_type");
         fields.remove("assignee_id");
         fields.insert(key.into(), value);
@@ -125,6 +165,23 @@ mod tests {
             let mut item = json!({"assignee_type":kind,"assignee_id":id});
             normalize_creation_assignee(&mut item).unwrap();
             assert_eq!(item, expected);
+        }
+    }
+
+    #[test]
+    fn offline_owner_is_not_a_backend_recipient() {
+        for item in [
+            json!({"assignee_user_id":0}),
+            json!({"assignee_type":"user","assignee_id":"0"}),
+        ] {
+            assert!(creation_assignee(item.as_object().unwrap()).is_err());
+            assert!(normalize_creation_assignee(&mut item.clone()).is_err());
+        }
+        for mut item in [
+            json!({"assignee_user_id":-1}),
+            json!({"assignee_type":"user","assignee_id":"-1"}),
+        ] {
+            assert!(normalize_local_creation_assignee(&mut item).is_err());
         }
     }
 
