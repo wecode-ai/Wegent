@@ -97,30 +97,20 @@ export function hydrateRuntimeTranscript(
   // on the preceding page, or its send receipt may still be in flight.
   const offset = splitReplyOffset(snapshot)
   const first = snapshot[offset]
-  const prior = firstOverlap < 0 ? undefined : previous[firstOverlap + offset]
   const splitOpening =
     !options.changedThread &&
     (transcript.beforeCursor || transcript.hasMoreBefore) &&
     first?.role === 'assistant' &&
+    !first.sessionOffset &&
+    // A native client ID can also identify an intentionally suppressed prompt.
     !first.runtimeClientUserMessageId
-  const splitReply =
-    splitOpening &&
-    prior?.role === 'assistant' &&
-    prior.id === first.id &&
-    sameMessageTurn(prior, first) &&
-    prior.runtimeClientUserMessageId
-      ? prior
-      : undefined
+  let confirmedClient: ChatMessage['runtimeClientUserMessageId']
+  const prompts = new Map<string, ChatMessage>()
   const keep = (message: ChatMessage, index: number) => {
     const turn = activeTurn(message)
     return (
       unboundLocalPrompt(message) ||
       snapshotIds.has(message.id) ||
-      (splitReply &&
-        message.role === 'user' &&
-        !message.runtimeGuidance &&
-        message.id === splitReply.runtimeClientUserMessageId &&
-        sameMessageTurn(message, splitReply)) ||
       // A running page can publish the question before its already observed reply.
       (transcript.running === true &&
         message.role === 'assistant' &&
@@ -137,6 +127,13 @@ export function hydrateRuntimeTranscript(
   }
   const retained: ChatMessage[] = []
   previous.forEach((message, index) => {
+    // A steer creates a new reply row, but only the first response may
+    // identify its opening user. Carry proof across views of this turn only.
+    if (splitOpening && sameMessageTurn(message, first)) {
+      if (message.role === 'assistant') confirmedClient ??= message.runtimeClientUserMessageId
+      if (message.role === 'user' && !message.runtimeGuidance && !snapshotIds.has(message.id))
+        prompts.set(message.id, message)
+    }
     if (!keep(message, index)) return
     const slots = updates?.targets.get(message)
     if (slots)
@@ -159,7 +156,9 @@ export function hydrateRuntimeTranscript(
       type: 'merge-latest',
       messages: incoming,
       superseded,
-      splitReply,
+      splitReply: confirmedClient
+        ? { offset, client: confirmedClient, prompt: prompts.get(confirmedClient) }
+        : undefined,
       beforeLive: firstOverlap < 0 && (!loaded || recovering),
       commandExits: turns ? commandExits : undefined,
       running: transcript.running,
@@ -216,7 +215,7 @@ export function hydrateRuntimeTranscript(
         continue
       // A completed page supersedes the text, but the event can still be the
       // first proof of which local prompt opened this turn.
-      if (splitOpening && subtaskId && subtaskId === first.subtaskId && !first.sessionOffset)
+      if (splitOpening && !confirmedClient && subtaskId && subtaskId === first.subtaskId)
         openingClient ??= identity.clientUserMessageId
       const turnStatus = subtaskId ? statusByTurn.get(subtaskId) : undefined
       const settled = turnStatus === 'completed' || turnStatus === 'failed'

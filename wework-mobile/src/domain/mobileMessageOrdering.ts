@@ -445,6 +445,12 @@ function sameNativeSession(a: ChatMessage, b: ChatMessage) {
   )
 }
 
+export interface SplitReply {
+  offset: number
+  client: string
+  prompt?: ChatMessage
+}
+
 export function mergeLatestMessages(
   state: ChatMessage[],
   snapshot: ChatMessage[],
@@ -457,7 +463,7 @@ export function mergeLatestMessages(
   }: {
     running?: boolean
     recovery?: ReadonlyMap<ChatMessage, InterruptedRow>
-    splitReply?: ChatMessage
+    splitReply?: SplitReply
     commandExits?: CommandExits
     beforeLive?: boolean
   }
@@ -474,8 +480,6 @@ export function mergeLatestMessages(
       return recoverProcessingBlocks(next, live, 'retained')
     next = recoverProcessingBlocks(live, next, 'latest', commandExits)
     if (!live) return next
-    if (live === splitReply)
-      next = { ...next, runtimeClientUserMessageId: live.runtimeClientUserMessageId }
     if (active) {
       // Across a gap only positioned text beyond a matching page can survive.
       // hydrateRuntimeTranscript then replays events received during the read.
@@ -485,6 +489,13 @@ export function mergeLatestMessages(
     }
     return next
   })
+  if (splitReply) {
+    const { offset, client, prompt } = splitReply
+    const reply = canonical[offset]!
+    if (!reply.runtimeClientUserMessageId)
+      canonical[offset] = { ...reply, runtimeClientUserMessageId: client }
+    if (prompt) canonical.unshift(prompt)
+  }
   if (beforeLive) return canonical.length ? canonical.concat(state) : state
   const canonicalIds = new Set(canonical.map(message => message.id))
   const ordered = insertSnapshotEntries(state, canonical, canonicalIds, merged)

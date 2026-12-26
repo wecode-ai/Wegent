@@ -2134,7 +2134,13 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     }
   })
 
-  it.each(['after refresh', 'before receipt', 'older page'] as const)(
+  it.each([
+    'after refresh',
+    'before receipt',
+    'older page',
+    'before guidance',
+    'late receipt after guidance',
+  ] as const)(
     'keeps a blocking question actionable when the opening prompt is identified by %s',
     async timing => {
       const accept = await sendBeforeReconnect(timing === 'after refresh' ? 'queued' : 'late')
@@ -2159,6 +2165,31 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
             },
           },
         })
+      const beforeGuide = timing === 'before guidance' || timing === 'late receipt after guidance'
+      if (beforeGuide) {
+        await act(identify)
+        await streamText('Before')
+        await act(() =>
+          state.dispatchMessages({
+            type: 'stream',
+            event: {
+              name: 'response.guidance.applied',
+              payload: {
+                ...first,
+                subtaskId: 'turn',
+                clientUserMessageId: 'ask',
+                data: {
+                  clientGuidanceId: 'guide',
+                  guidanceId: 'g',
+                  message: 'Continue',
+                  appliedAtMs: 1,
+                },
+              },
+            },
+          })
+        )
+        if (timing === 'before guidance') await accept?.()
+      }
       const tail = projectMobileRuntimeTranscript({
         ...page('', 'older'),
         threadId: 'root',
@@ -2199,7 +2230,11 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
           if (i === 0 && timing === 'before receipt') identify()
           await read
         })
-        if (i === 0) await accept?.()
+        if (i === 0 && timing !== 'before guidance') await accept?.()
+        if (beforeGuide) {
+          expect(state.messages.map(row => row.content)).toEqual(['Question', 'Continue', ''])
+          expect(state.messages.at(-1)?.runtimeClientUserMessageId).toBe('ask')
+        }
         expect(pendingMobileUserInput(state.readMessages(first)).size).toBe(1)
       }
       if (!guided) await act(identify)

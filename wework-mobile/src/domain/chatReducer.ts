@@ -64,6 +64,7 @@ import {
   updateStreamAssistant as updateAssistant,
   type CommandExits,
   type InterruptedRow,
+  type SplitReply,
   type StreamIdentity,
 } from './mobileMessageOrdering'
 import {
@@ -98,7 +99,7 @@ export type ChatAction =
       type: 'merge-latest'
       messages: RuntimeTranscriptMessage[]
       superseded?: ReadonlySet<string>
-      splitReply?: ChatMessage
+      splitReply?: SplitReply
       commandExits?: CommandExits
       beforeLive?: boolean
       running?: boolean
