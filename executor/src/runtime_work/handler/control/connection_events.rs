@@ -1148,6 +1148,20 @@ impl RuntimeWorkRpcHandler {
             }
         }
         if record["pending_wakeup"] == true {
+            // Retain a captured local CI event while the subscribing turn is
+            // busy. Its completion notifies the dispatcher after releasing it.
+            if !cancelling
+                && record["status"] == "pending"
+                && record["ci_binding"].is_string()
+                && record["cloud_subscription"].is_null()
+                && record["waiting_goal"].is_null()
+                && self.is_busy_for_message_sequence(task)
+            {
+                if !*project_observations && !self.ci_observation_current(task, id, &record) {
+                    *project_observations = true;
+                }
+                return Ok(());
+            }
             record["pending_wakeup"] = json!(false);
             self.save_event_subscription(id, &record)?;
         }
@@ -1358,9 +1372,10 @@ impl RuntimeWorkRpcHandler {
                             Ok(())
                         },
                     )?;
+                    *project = true;
+                } else if !*project && !self.ci_observation_current(&task, id, &previous) {
+                    *project = true;
                 }
-                // Reconcile even an unchanged journal after interrupted projection.
-                *project = true;
                 return Ok(());
             }
             self.save_event_subscription(id, &record)?;

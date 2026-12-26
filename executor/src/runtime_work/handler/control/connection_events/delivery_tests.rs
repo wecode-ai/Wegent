@@ -800,7 +800,20 @@ url = git@git.example:other/repo.git
             .lock()
             .unwrap()
             .has_queued_task("caller"));
+        use futures_util::FutureExt;
+        // Consume the capture notification, as a busy dispatcher would.
+        let wakeup = || {
+            handler
+                .connection_observation_wakeup
+                .notified()
+                .now_or_never()
+        };
+        let _ = wakeup();
         assert!(handler.finish_local_task("caller", turn, Some(thread.into()), "done"));
+        assert!(
+            wakeup().is_some(),
+            "yielding to CI must wake the dispatcher"
+        );
         let waiting = handler.store.get_task("caller").unwrap();
         assert_eq!(
             waiting.runtime_handle["standInResult"]["status"],
@@ -841,14 +854,21 @@ url = git@git.example:other/repo.git
         subscribed["subscription"]["observation_id"]
     );
 
-    handler
-        .poll_conversation_connection_events(true)
-        .await
-        .unwrap();
-    handler
-        .poll_conversation_connection_events(true)
-        .await
-        .unwrap();
+    if delegated {
+        // A pending event must start the next turn without a maintenance pass.
+        Box::pin(handler.dispatch_conversation_connection_events(false, false))
+            .await
+            .unwrap();
+    } else {
+        handler
+            .poll_conversation_connection_events(true)
+            .await
+            .unwrap();
+        handler
+            .poll_conversation_connection_events(true)
+            .await
+            .unwrap();
+    }
     let requests_path = root.path().join("requests.jsonl");
     let starts = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -1192,7 +1212,9 @@ async fn verify_point_cancellations(
         assert_eq!(arm(key).await.unwrap()["subscription"]["status"], "armed");
     }
     handler.record_stand_in_completion_outbox("caller", "done");
-    handler.prepare_connection_event_store();
+    Box::pin(handler.dispatch_conversation_connection_events(true, false))
+        .await
+        .unwrap();
     assert!(pending());
     events
         .execute_batch("DROP TABLE records_task_ci_waits;")
@@ -1256,6 +1278,25 @@ async fn verify_point_cancellations(
             assert!(!pending());
             assert!(!event_store::needs_preparation(&path).unwrap());
         }
+        // An unchanged maintenance pass must not invalidate the point index.
+        let slots = || {
+            handler
+                .store
+                .read_loaded_task("caller", |link| {
+                    link.task_list_connection_events
+                        .slots
+                        .get()
+                        .cloned()
+                        .flatten()
+                })
+                .unwrap()
+                .unwrap()
+        };
+        let before = slots();
+        Box::pin(handler.dispatch_conversation_connection_events(true, false))
+            .await
+            .unwrap();
+        assert!(std::sync::Arc::ptr_eq(&before, &slots()));
         remaining.retain(|other| other != key);
         let current = visible(&handler.store);
         assert_eq!(current.0, remaining);

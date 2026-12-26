@@ -98,13 +98,14 @@ pub(crate) struct ExecutionBackend {
 }
 
 pub(crate) const CONNECTION_EVENT_SUBSCRIPTIONS: &str = "connectionEventSubscriptions";
+type SubscriptionSlots = Arc<std::collections::HashMap<String, usize>>;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TaskListEventHistory {
     shared: OnceLock<Arc<Mutex<Weak<Value>>>>,
     projected: Option<Arc<Value>>,
     // Only shared across point removals. Every ordinary task mutation resets this index.
-    pub(super) slots: Option<Arc<std::collections::HashMap<String, usize>>>,
+    pub(super) slots: OnceLock<Option<SubscriptionSlots>>,
 }
 
 impl TaskListEventHistory {

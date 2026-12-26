@@ -8,6 +8,22 @@ pub(super) enum TaskProjection {
 }
 
 impl RuntimeWorkRpcHandler {
+    // A journal write may have survived an interrupted task write. Verify just
+    // this wait against the live projection before scheduling a full repair.
+    pub(super) fn ci_observation_current(&self, task: &str, id: &str, record: &Value) -> bool {
+        let (Some(binding), Some(key)) = (
+            record["ci_binding"].as_str(),
+            record["subscription_key"].as_str(),
+        ) else {
+            return false;
+        };
+        let visible = public_subscription(record);
+        self.store.read_loaded_task(task, |link| {
+            link.runtime_handle["delegatedCiWait"][binding][id] == true
+                && link.projected_ci_subscription(key) == Some(&visible)
+        }) == Some(true)
+    }
+
     pub(super) fn cancellation_projection(
         &self,
         id: &str,

@@ -23,18 +23,28 @@ fn subscription_slots(
     task: &RuntimeTaskLink,
     items: &[Value],
 ) -> Option<Arc<HashMap<String, usize>>> {
-    if let Some(slots) = &task.task_list_connection_events.slots {
-        return Some(Arc::clone(slots));
-    }
-    let mut slots = HashMap::with_capacity(items.len());
-    for (index, item) in items.iter().enumerate() {
-        if let Some(key) = item["subscription_key"].as_str() {
-            if slots.insert(key.to_owned(), index).is_some() {
-                return None;
+    task.task_list_connection_events
+        .slots
+        .get_or_init(|| {
+            let mut slots = HashMap::with_capacity(items.len());
+            for (index, item) in items.iter().enumerate() {
+                if let Some(key) = item["subscription_key"].as_str() {
+                    if slots.insert(key.to_owned(), index).is_some() {
+                        return None;
+                    }
+                }
             }
-        }
+            Some(Arc::new(slots))
+        })
+        .clone()
+}
+
+impl RuntimeTaskLink {
+    pub(in crate::runtime_work) fn projected_ci_subscription(&self, key: &str) -> Option<&Value> {
+        let items = self.runtime_handle[CONNECTION_EVENT_SUBSCRIPTIONS].as_array()?;
+        let slots = subscription_slots(self, items)?;
+        items.get(*slots.get(key)?)
     }
-    Some(Arc::new(slots))
 }
 
 pub(super) fn active_wait(item: &Value) -> bool {
@@ -102,7 +112,7 @@ fn apply_removal(
         .expect("checked waits")
         .remove(id);
     task.runtime_handle[CONNECTION_EVENT_SUBSCRIPTIONS][slots[key]] = Value::Null;
-    task.task_list_connection_events.slots = Some(Arc::clone(slots));
+    task.task_list_connection_events.slots = Some(Arc::clone(slots)).into();
     task.snapshot_revision = Some(revision);
     if let Some(state) = task.execution_state.as_mut() {
         state.revision = super::super::events::next_runtime_event_sequence().to_string();

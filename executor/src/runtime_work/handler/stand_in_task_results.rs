@@ -110,11 +110,12 @@ pub(super) struct StandInCompletion {
     issue_recipient: Option<(i64, Option<String>)>,
     new_result: bool,
     remote_result: bool,
+    waiting_ci: bool,
 }
 
 impl StandInCompletion {
     pub(super) fn requires_notification(&self) -> bool {
-        self.new_result || self.issue_recipient.is_some()
+        self.new_result || self.issue_recipient.is_some() || self.waiting_ci
     }
 
     pub(super) fn role_receipt(&self) -> Option<String> {
@@ -166,6 +167,7 @@ impl StandInCompletion {
                     return completion;
                 }
                 let seq = ci::wait_seq(link);
+                completion.waiting_ci = true;
                 // Reusing a delivery creates no new turn to recover the outcome from.
                 link.runtime_handle["standInResult"] = json!({
                     "status":"waiting_ci", "generation":generation, "ciOutcome":outcome, "ciWaits":waits, "ciWaitsSeq":seq
@@ -356,6 +358,9 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn notify_stand_in_completion(&self, id: &str, completion: StandInCompletion) {
+        if completion.waiting_ci {
+            self.connection_observation_wakeup.notify_one();
+        }
         if let (Some((user, child_task_id)), Some(receipt)) =
             (completion.issue_recipient, completion.role_receipt)
         {

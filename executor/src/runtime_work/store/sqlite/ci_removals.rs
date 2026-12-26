@@ -336,7 +336,11 @@ fn peers_apply_only_new_ci_removals_and_reload_after_other_writes() {
                 .unwrap();
             (
                 items.as_ptr(),
-                task.task_list_connection_events.slots.clone(),
+                task.task_list_connection_events
+                    .slots
+                    .get()
+                    .cloned()
+                    .flatten(),
             )
         })
         .unwrap()
