@@ -58,9 +58,9 @@ fn build_capabilities() -> Vec<Value> {
     let id = || json!({"conversation_id":text()});
     let settings = || {
         json!({
-            "scope":{"type":"string","enum":["desktop","runtime","worktree","project","smart_app","plugin"],"default":"desktop"},
-            "offset":{"type":"integer","minimum":0,"description":"For smart_app and plugin lists, continue with settings.nextOffset until null."},
-            "target":{"type":"string","minLength":1,"maxLength":256,"description":"For project, use a local project_id from list_projects. For smart_app or plugin, omit on read to list IDs."}
+            "scope":{"type":"string","enum":["desktop","runtime","worktree","project","task_sidebar","project_sidebar","hook","keyboard","smart_app","plugin"],"default":"desktop"},
+            "offset":{"type":"integer","minimum":0,"description":"For smart_app, hook and plugin lists, continue with settings.nextOffset until null."},
+            "target":{"type":"string","minLength":1,"maxLength":256,"description":"For task_sidebar use a local conversation_id. For project or project_sidebar use a project_id from list_projects. For smart_app, hook or plugin, omit on read to list IDs."}
         })
     };
     let mut change = settings();
@@ -102,8 +102,8 @@ fn build_capabilities() -> Vec<Value> {
         operation("delete_automation", "Delete a saved schedule.", json!({"automation_id":text()}), &["automation_id"], false),
         operation("run_automation", "Start a saved schedule immediately and return its actual run state.", json!({"automation_id":text()}), &["automation_id"], false),
         operation("list_automation_runs", "Read schedule run history.", json!({"automation_id":text()}), &[], true),
-        operation("get_workbench_settings", "Discover this device's effective settings and writable fields. Choose desktop for preferences, runtime for concurrency, worktree for Git workspaces, project for a local code project’s AI defaults, smart_app for installed apps or plugin for DSH plugins.", settings(), &[], true),
-        operation("update_workbench_settings", "Directly persist requested changes. Read the same scope first. Supply a non-empty patch and a target for project, smart_app or plugin. Worktree cleanup can prune archived worktrees. Verify the returned settings.", change, &["patch"], false),
+        operation("get_workbench_settings", "Discover this device's effective settings and writable fields. Choose desktop for preferences, runtime for concurrency, worktree for Git workspaces, project for a local code project’s AI defaults, task_sidebar or project_sidebar for pinning, keyboard for shortcut overrides, hook for installed lifecycle hooks, smart_app for installed apps or plugin for DSH plugins.", settings(), &[], true),
+        operation("update_workbench_settings", "Directly persist requested changes. Read the same scope first. Supply a non-empty patch and a target for project, task_sidebar, project_sidebar, hook, smart_app or plugin. Enabling hooks allows their installed commands to run. Worktree cleanup can prune archived worktrees. Verify the returned settings.", change, &["patch"], false),
         operation("get_runtime_settings", "Read user-visible Runtime settings.", json!({}), &[], true),
         operation("get_runtime_capacity", "Read Runtime execution capacity and queues.", json!({}), &[], true),
         operation("list_models", "Read the owning device's safe model catalog.", json!({}), &[], true),

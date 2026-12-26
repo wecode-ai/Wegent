@@ -9,6 +9,8 @@ export function createWorkbenchControlSettings({ uiTimeoutMs, findValue }) {
   // The owner asks the current task to change two settings without leaving chat.
   // Verify both independent stores and restore them in the same conversation.
   let originalDesktop
+  let originalKey
+  const shortcuts = () => requestExecutor(localControl, 'runtime.keybindings.get', {}, uiTimeoutMs)
   let originalRuntime
   const desktopSettings = async () =>
     JSON.parse(await localControl.command('getAppPreferences', 'body'))
@@ -45,6 +47,36 @@ export function createWorkbenchControlSettings({ uiTimeoutMs, findValue }) {
     )
   }
   const steps = [
+    [
+      'get_workbench_settings',
+      () => ({ scope: 'keyboard' }),
+      value => {
+        const current = findValue(value, item => item.schema?.openSettings?.defaultKey)
+        originalKey = current.settings.openSettings
+        assert.ok(originalKey === null || typeof originalKey === 'string')
+      },
+    ],
+    [
+      'update_workbench_settings',
+      () => ({ scope: 'keyboard', patch: { openSettings: 'Control+Alt+Shift+K' } }),
+      async () => {
+        const { keybindings } = await shortcuts()
+        assert.equal(
+          keybindings.find(item => item.command === 'openSettings')?.key,
+          'Control+Alt+Shift+K'
+        )
+      },
+    ],
+    [
+      'update_workbench_settings',
+      () => ({ scope: 'keyboard', patch: { openSettings: originalKey } }),
+      value => assert.ok(findValue(value, item => item.settings?.openSettings === originalKey)),
+    ],
+    ...[true, false].map(pinned => [
+      'update_workbench_settings',
+      () => ({ scope: 'project_sidebar', target: project.projectKey, patch: { pinned } }),
+      value => assert.ok(findValue(value, item => item.settings?.pinned === pinned)),
+    ]),
     [
       'get_workbench_settings',
       () => ({}),

@@ -1,3 +1,5 @@
+import { platformKeybindings, type KeybindingOverride } from '../shared/workbench-keybindings.js'
+import { normalizeKeybinding } from '../shared/workbench-shortcut-keys.js'
 import { isAbsolute } from 'node:path'
 import type { SmartAppManager, SmartAppInstallation } from './smart-app-manager.js'
 import type { DesktopRuntime } from '../runtime/desktop-runtime.js'
@@ -105,6 +107,7 @@ export async function workbenchSettings(
   services?: SettingsServices
 ) {
   const scope = args.scope ?? 'desktop'
+  if (scope === 'keyboard') return keyboardSettings(args, services)
   if (scope !== 'desktop' && scope !== 'smart_app' && scope !== 'plugin')
     throw new InvalidSettings()
   const fields = scope === 'desktop' ? schema : resources[scope].schema
@@ -163,9 +166,13 @@ export async function publishPreferences(
 }
 
 interface SettingsServices {
+  notifyKeybindings: () => void
   verify: () => Promise<void>
   apps: Pick<SmartAppManager, 'readSettings' | 'update'> | null
-  plugins: Pick<DesktopRuntime, 'pluginSettingsPage' | 'setCoreDshPluginEnabled'> | null
+  plugins: Pick<
+    DesktopRuntime,
+    'requestExecutor' | 'pluginSettingsPage' | 'setCoreDshPluginEnabled'
+  > | null
 }
 
 function appSettings(app: SmartAppInstallation) {
@@ -235,4 +242,54 @@ const resources: Record<'smart_app' | 'plugin', Resource> = {
       return target ? selectResource(items, target) : { items, nextOffset: page.nextOffset }
     },
   },
+}
+
+async function keyboardSettings(args: Preferences, services?: SettingsServices) {
+  const runtime = services?.plugins
+  if (!runtime || !services) throw new Error('Desktop runtime unavailable')
+  if (args.target !== undefined || args.offset !== undefined) throw new InvalidSettings()
+  const defaults = platformKeybindings(process.platform === 'win32')
+  const schema = Object.fromEntries(
+    defaults.map(({ command, defaultKey }) => [
+      command,
+      { type: 'shortcut', defaultKey, nullable: true },
+    ])
+  )
+  type Bindings = { keybindings: KeybindingOverride[]; changed?: boolean }
+  let saved: Bindings
+  const patch = args.patch
+  if (patch !== undefined) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch) || !Object.keys(patch).length)
+      throw new InvalidSettings()
+    const overrides: Preferences = {}
+    for (const [command, raw] of Object.entries(patch)) {
+      if (
+        !Object.hasOwn(schema, command) ||
+        (raw !== null && (typeof raw !== 'string' || raw.length > 100))
+      )
+        throw new InvalidSettings()
+      const key = raw === null ? null : normalizeKeybinding(raw)
+      if (
+        key !== null &&
+        (!key ||
+          /^(Command|Control|Alt|Shift)$/.test(key) ||
+          key.split('+').length !== raw.split('+').length)
+      )
+        throw new InvalidSettings()
+      overrides[command] = key === normalizeKeybinding(schema[command].defaultKey) ? null : { key }
+    }
+    await services.verify()
+    saved = await runtime.requestExecutor<Bindings>('runtime.keybindings.update', {
+      overrides,
+    })
+    if (saved.changed) services.notifyKeybindings()
+  } else saved = await runtime.requestExecutor<Bindings>('runtime.keybindings.get')
+  const settings: Preferences = Object.fromEntries(
+    defaults.map(item => [item.command, item.defaultKey])
+  )
+  for (const item of saved.keybindings) {
+    if (Object.hasOwn(schema, item.command) && (item.key === null || typeof item.key === 'string'))
+      settings[item.command] = item.key
+  }
+  return { schema, settings }
 }

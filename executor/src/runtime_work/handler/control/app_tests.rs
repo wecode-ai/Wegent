@@ -158,7 +158,7 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
             assert_eq!(limits["settings"],handler.get_runtime_settings().await.unwrap());
             let project=handler.upsert_local_project(json!({
                 "projectKey":"settings-test","name":"Test","roots":[root.path()],
-                "aiSettings":{"instructions":"initial","modelSelection":{"modelName":"model"},"plugins":[{"id":"preserved"}]}
+                "aiSettings":{"instructions":"initial","modelSelection":{"modelName":"model","options":{"api_key":"private-secret","effort":"high"}},"plugins":[{"id":"preserved"}]}
             })).await.unwrap();
             let target=&project["projectKey"];
             let changed=tool(&runtime,&context,"update_workbench_settings",json!({
@@ -167,10 +167,21 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
             let read=tool(&runtime,&context,"get_workbench_settings",json!({"scope":"project","target":target})).await;
             assert_eq!(read["settings"]["instructions"],"revised");
             assert_eq!(read["settings"]["modelSelection"]["modelName"],"model");
+            assert_eq!(read["settings"]["modelSelection"]["options"],json!({"effort":"high"}));
             assert_eq!(changed,read);
             let index=CodexGlobalProjectIndex::load();
             let saved=index.project_for_key("settings-test").unwrap();
             assert_eq!(saved.ai_settings.as_ref().unwrap()["plugins"][0]["id"],"preserved");
+            for (scope,id) in [("task_sidebar",&current["conversation_id"]),("project_sidebar",target)] {
+                for pinned in [true,false]{
+                    let write=tool(&runtime,&context,"update_workbench_settings",json!({"scope":scope,"target":id,"patch":{"pinned":pinned}})).await;
+                    let saved=tool(&runtime,&context,"get_workbench_settings",json!({"scope":scope,"target":id})).await;
+                    assert_eq!(saved["settings"]["pinned"],pinned);
+                    assert_eq!(write,saved);
+                }
+            }
+            let hooks=tool(&runtime,&context,"get_workbench_settings",json!({"scope":"hook"})).await;
+            assert!(hooks["settings"]["items"].is_array());
             let supervisor = tool(
                 &runtime,
                 &context,
