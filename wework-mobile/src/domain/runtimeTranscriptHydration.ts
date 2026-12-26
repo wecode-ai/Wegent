@@ -3,7 +3,6 @@ import {
   eventBase,
   eventResult,
   idField,
-  optionalFiniteNumberField,
   recordField,
   stringField,
 } from '../../../packages/chat-core/src/response-api-decoder'
@@ -13,7 +12,7 @@ import {
   isTerminalBlockStatus,
 } from './mobileProcessingBlocks'
 import { chatReducer, type ChatAction } from './chatReducer'
-import { appendTextDelta, streamTextLength } from './mobileMessageFields'
+import { appendTextDelta, streamTextLength, textDeltaTarget } from './mobileMessageFields'
 import { nativeSubagentTarget } from './mobileMessageOrdering'
 import type { ChatMessage, RuntimeTranscriptResponse } from '@/types/runtime'
 
@@ -175,30 +174,19 @@ function positionBufferedTextDelta(
 ): ChatAction | undefined {
   const { name, payload } = action.event
   const data = eventResult(payload)
-  const itemId = idField(data, 'itemId') ?? idField(data, 'item_id')
-  const key = textKey(subtaskId, itemId ?? `text-${subtaskId}`)
+  const { itemId, offset } = textDeltaTarget(payload, data, subtaskId)
+  const key = textKey(subtaskId, itemId)
   const observed = observedText.get(key)
-  const position = optionalFiniteNumberField(data, 'item_offset_chars')
-  const itemOffset =
-    itemId && position !== undefined && Number.isSafeInteger(position) && position >= 0
-      ? position
-      : undefined
-  const offset =
-    itemOffset ??
-    optionalFiniteNumberField(data, 'block_offset') ??
-    optionalFiniteNumberField(payload, 'offset') ??
-    optionalFiniteNumberField(data, 'offset')
   const delta = stringField(data, 'delta') ?? ''
   if (observed !== undefined || offset === 0)
     observedText.set(key, appendTextDelta(observed ?? { content: '' }, delta, offset))
-  if (itemOffset === undefined && (offset !== undefined || !snapshotText.has(key))) return action
-  const blockOffset = itemOffset ?? (observed && streamTextLength(observed))
-  if (blockOffset === undefined) return undefined
+  if (offset !== undefined || !snapshotText.has(key)) return action
+  if (!observed) return undefined
   return {
     type: 'stream',
     event: {
       name,
-      payload: { ...payload, data: { ...data, block_offset: blockOffset } },
+      payload: { ...payload, data: { ...data, block_offset: streamTextLength(observed) } },
     },
   }
 }

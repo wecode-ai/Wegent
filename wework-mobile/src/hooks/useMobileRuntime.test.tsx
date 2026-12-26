@@ -1114,11 +1114,13 @@ describe('creating a conversation on the only computer', () => {
       const pending = deferred<ReturnType<typeof page>>()
       mocks.transcript.mockReturnValueOnce(pending.promise)
       await act(() => reconnect())
-      await act(() =>
-        send('response.output_text.delta', { item_id: id, delta: '!', item_offset_chars: offset })
-      )
+      const delta = { item_id: id, delta: '!', item_offset_chars: offset }
+      await act(() => send('response.output_text.delta', delta))
       await act(async () => pending.resolve(page(String(id), included ? prefix + '!' : prefix)))
       expect(state.messages.map(row => row.content)).toEqual([prefix + '!'])
+      // The same event can cross the snapshot boundary and arrive again live.
+      await act(() => send('response.output_text.delta', delta))
+      expect(state.messages[0]?.content).toBe(prefix + '!')
       await act(() => send('response.output_text.delta', { item_id: id, delta: '?' }))
       expect(projectAssistantTimeline(state.messages[0]!).segments.at(-1)).toMatchObject({
         kind: 'content',
@@ -1141,6 +1143,11 @@ describe('creating a conversation on the only computer', () => {
     await act(async () => unchanged.resolve(page('8', '新🙂!!?恢复!')))
     await act(() => send('response.output_text.delta', { item_id: 8, delta: '尾' }))
     expect(state.messages.map(row => row.content)).toEqual(['新🙂!!?恢复!🙂尾'])
+    const tail = { item_id: 8, delta: '尾', item_offset_chars: 9 }
+    await act(() => send('response.output_text.delta', tail))
+    expect(state.messages[0]?.content).toBe('新🙂!!?恢复!🙂尾')
+    await act(() => send('response.output_text.delta', { ...tail, item_offset_chars: 10 }))
+    expect(state.messages[0]?.content).toBe('新🙂!!?恢复!🙂尾尾')
   })
 
   it('catches up after an App history request that started before the socket connected', async () => {

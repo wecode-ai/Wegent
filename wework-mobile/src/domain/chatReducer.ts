@@ -17,6 +17,7 @@ import {
 import { applyGuidanceEvent, projectMobileGuidance } from './mobileGuidance'
 import {
   appendTextDelta,
+  textDeltaTarget,
   parseRecord,
   record,
   stringValue,
@@ -323,15 +324,9 @@ function applyRuntimeEvent(
   if (event.name === 'response.output_text.delta' || event.name === 'response.refusal.delta') {
     const content = stringValue(data.delta)
     if (!content) return state
-    const itemId = idValue(data.itemId) ?? idValue(data.item_id) ?? `text-${identity.subtaskId}`
+    const { itemId, offset } = textDeltaTarget(event.payload, data, identity.subtaskId)
     return updateAssistant(state, identity, message =>
-      appendTextItem(
-        message,
-        itemId,
-        content,
-        finiteNumber(data.block_offset) ?? eventOffset(event.payload),
-        'delta'
-      )
+      appendTextItem(message, itemId, content, offset, 'delta')
     )
   }
 
@@ -492,6 +487,7 @@ function appendTextItem(
     mode === 'snapshot'
       ? { ...previous, content: incoming }
       : appendTextDelta(previous, incoming, offset)
+  if (next === previous) return message
   return {
     ...clearError(message),
     ...withDisplayItems(upsertDisplayItem(items, next)),

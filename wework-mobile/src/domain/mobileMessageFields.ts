@@ -34,6 +34,24 @@ export function finiteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
+// A native character position is scoped to its item. Never apply it to a
+// synthesized ID or mix it with the response-wide offset.
+export function textDeltaTarget(
+  payload: Record<string, unknown>,
+  data: Record<string, unknown>,
+  subtaskId: string
+) {
+  const id = idValue(data.itemId) ?? idValue(data.item_id)
+  const position = finiteNumber(data.item_offset_chars)
+  const offset =
+    id && position !== undefined && Number.isSafeInteger(position) && position >= 0
+      ? position
+      : (finiteNumber(data.block_offset) ??
+        finiteNumber(payload.offset) ??
+        finiteNumber(data.offset))
+  return { itemId: id ?? `text-${subtaskId}`, offset }
+}
+
 type TextSnapshot = { content: string }
 type PairIndex = BTree<number, number>
 const textIndexes = new WeakMap<TextSnapshot, PairIndex>()

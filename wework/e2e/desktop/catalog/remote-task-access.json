@@ -35,6 +35,7 @@
     "wework-mobile/src/domain/chatReducer*",
     "wework-mobile/src/services/runtimeApi*",
     "wework-mobile/src/services/mobileRemoteFiles.ts",
+    "wework-mobile/src/services/mobileSubagentTranscript.ts",
     "executor/crates/workspace/src/workspace_files.rs",
     "executor/src/runtime_work/handler/runtime_rpc.rs",
     "executor/src/runtime_work/store.rs",
