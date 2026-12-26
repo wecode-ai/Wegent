@@ -89,8 +89,8 @@ export function attachLaterChildren(
       const children: ProcessingBlock[] = []
       for (const source of [history, latest]) {
         for (const link of source?.links.get(owner) ?? []) {
-          // The native turn merge handles children split inside the same turn.
-          if (link.turnId !== turn.id && !superseded.has(link.turnId)) children.push(link.block)
+          // Include local links before later ones. Nesting de-duplicates by block ID.
+          if (!superseded.has(link.turnId)) children.push(link.block)
         }
       }
       if (!children.length) return

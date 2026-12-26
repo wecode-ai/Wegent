@@ -134,7 +134,12 @@ type VisibleText = (turnId: string, itemId: string) => boolean
 
 // A latest read replaces its own range. Only a verified prefix outside that
 // range can be retained, never withdrawn items or an older copy of the tail.
-function restorePrefix(first: Turn, known: Turn | undefined, visible: VisibleText) {
+function restorePrefix(
+  first: Turn,
+  known: Turn | undefined,
+  visible: VisibleText,
+  prefixChildren: Turn['items']
+) {
   // A live reply can share the tail's row ID before any part of this turn
   // has been paged in. Only a native read can validate the previous cursor.
   if (!known || !sameTurn(first, known)) return null
@@ -150,13 +155,16 @@ function restorePrefix(first: Turn, known: Turn | undefined, visible: VisibleTex
   if (boundary < 0) return null
   if (!boundary) return first
   // A live retry can remove text from an otherwise overlapping native page.
-  const prefix = known.items.slice(0, boundary).filter(item => {
-    if (item.type === 'user_message') return true
-    if (item.type === 'assistant_text') return visible(turnId, item.id)
-    return (
-      item.block.parentToolUseId || item.block.type !== 'text' || visible(turnId, item.block.id)
-    )
-  })
+  const prefix: Turn['items'] = []
+  for (let index = 0; index < boundary; index++) {
+    const item = known.items[index]!
+    if (item.type === 'assistant_text' && !visible(turnId, item.id)) continue
+    if (item.type === 'block') {
+      if (item.block.parentToolUseId) prefixChildren.push(item)
+      else if (item.block.type === 'text' && !visible(turnId, item.block.id)) continue
+    }
+    prefix.push(item)
+  }
   if (!prefix.length) return first
   return {
     ...first,
@@ -180,18 +188,23 @@ export function latestTranscriptPage(
   let latest = native?.byId ?? new Map<string | null, Turn>()
   let first = native?.first
   let olderChildren = previous?.olderChildren
+  let verifiedOverlap = false
   let gap: 'new-turn' | 'missing-items' | undefined
   if (native && first?.id && previous && (page.beforeCursor || page.hasMoreBefore)) {
     const known = previous.latest.get(first.id)
-    const joined = restorePrefix(first, known, visible)
+    const prefixChildren: Turn['items'] = []
+    const joined = restorePrefix(first, known, visible, prefixChildren)
     if (!joined) gap = known ? 'missing-items' : 'new-turn'
     else {
+      verifiedOverlap = true
       olderChildren = advanceChildHistory(previous, first.id, latest)
       if (joined !== first) {
         first = joined
         latest = new Map(latest).set(joined.id, joined)
         const turns = [joined, ...native.turns.slice(1)]
-        latestChildren = pendingChildren(turns)
+        // The incoming page is already indexed. Add only retained child links.
+        if (prefixChildren.length)
+          latestChildren = pendingChildren([{ ...joined, items: prefixChildren }], latestChildren)
         page = { ...page, messages: mobileRows(page, turns) }
       }
     }
@@ -203,7 +216,7 @@ export function latestTranscriptPage(
     latestChildren,
     olderChildren,
   }
-  return { page, first, gap, edges }
+  return { page, first, gap, edges, verifiedOverlap }
 }
 
 // An older page can end inside the first loaded turn. Join native items before
@@ -214,34 +227,37 @@ export function olderTranscriptPage(
   superseded: ReadonlySet<string>,
   live?: ChatMessage[]
 ) {
-  const native = pageTurns.get(page.messages)
-  const turns = attachLaterChildren(
-    native?.turns ?? [],
-    previous?.olderChildren,
-    previous?.latestChildren,
-    superseded
-  )
+  const turns = pageTurns.get(page.messages)?.turns ?? []
   const last = turns.at(-1)
   const current = previous?.oldest
+  const split = last?.id && current && sameTurn(last, current) && !superseded.has(last.id)
+  // Both fragments of a split turn must be replaced by the next complete
+  // read, even if its prefix arrived on an older page.
+  const inLatest = split && sameTurn(previous?.latest.get(last.id), last)
   const edges: TranscriptEdges = {
     ...previous,
     oldest: turns[0] ?? current,
     latest: previous?.latest ?? new Map(),
-    olderChildren: pendingChildren(turns, previous?.olderChildren),
+    olderChildren: pendingChildren(inLatest ? turns.slice(0, -1) : turns, previous?.olderChildren),
+    latestChildren: inLatest
+      ? pendingChildren([last], previous?.latestChildren)
+      : previous?.latestChildren,
   }
-  const messages = native && turns !== native.turns ? mobileRows(page, turns) : page.messages
-  if (!last?.id || !current || !sameTurn(last, current) || superseded.has(last.id))
-    return { edges, messages }
+  // Keep native edges flat. Only the view gets children from later turns.
+  const project = (source: Turn[]) =>
+    attachLaterChildren(source, edges.olderChildren, edges.latestChildren, superseded)
+  const view = project(turns)
+  const messages = view !== turns ? mobileRows(page, view) : page.messages
+  if (!split) return { edges, messages }
   const directly =
     live && edges.oldest === last && !superseded.size
       ? prependPositionedBlocks(last, current, messages, live)
       : undefined
   const joined = directly?.joined ?? mergeRuntimeConversationTurn(current, last)
   if (edges.oldest === last) edges.oldest = joined
-  if (sameTurn(edges.latest.get(last.id), last))
-    edges.latest = new Map(edges.latest).set(last.id, joined)
+  if (inLatest) edges.latest = new Map(edges.latest).set(last.id, joined)
   if (directly) return { edges, next: directly.next }
-  const { rows, boundary } = projectedPrefix(page, current, joined)
+  const { rows, boundary } = projectedPrefix(page, current, project([joined])[0]!)
   return {
     edges,
     messages: [...messages.filter(row => row.turnId !== last.id), ...rows],

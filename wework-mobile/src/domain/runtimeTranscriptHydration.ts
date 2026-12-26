@@ -77,8 +77,31 @@ export function hydrateRuntimeTranscript(
   const incoming = excludeSupersededMessages(latest.page.messages, superseded)
   const snapshot = chatReducer([], { type: 'replace', messages: incoming })
   const snapshotIds = new Set(snapshot.map(message => message.id))
-  // Disjoint pages cannot validate cached history or its pagination cursor.
-  const firstOverlap = previous.findIndex(message => snapshotIds.has(message.id))
+  let firstOverlap = previous.findIndex(message => snapshotIds.has(message.id))
+  // A child-only page has no visible row. A verified native overlap still
+  // covers the old tail, but not the earlier parent that owns those children.
+  if (
+    firstOverlap < 0 &&
+    edges &&
+    latest.verifiedOverlap &&
+    latest.first?.id &&
+    latest.edges.latestChildren?.links.size &&
+    !superseded.has(latest.first.id)
+  ) {
+    const replaced = new Set<string | null>()
+    for (const id of edges.latest.keys()) {
+      if (id === latest.first.id || replaced.size) replaced.add(id)
+    }
+    firstOverlap = previous.findIndex(message => {
+      const id = message.subtaskId
+      return (
+        !!id &&
+        replaced.has(id) &&
+        (message.sessionOffset ?? 0) === (edges.latest.get(id)?.sessionOffset ?? 0)
+      )
+    })
+    if (firstOverlap < 0) firstOverlap = previous.length
+  }
   const disjoint = firstOverlap < 0 || latest.gap !== undefined
   const resetPagination = loaded && disjoint
   const disjointRecovery = recovering && disjoint
