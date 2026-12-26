@@ -9,7 +9,7 @@ import type {
   WorkbenchProcessingBlock,
   WorkbenchToolBlock as ToolBlock,
 } from './workbench-message-reducer'
-import { copyHistory, createHistorySelection } from './runtime-history-pages'
+import { createHistoryProjection, createHistorySelection } from './runtime-history-pages'
 
 type ProcessingBlock = WorkbenchProcessingBlock<TurnFileChangesSummary>
 
@@ -196,6 +196,8 @@ const answeredBlocks = new WeakMap<
   ToolBlock,
   { replies: RuntimeQuestionReply[]; block: ToolBlock }
 >()
+const answeredMessages = new WeakMap<WorkbenchMessage, WorkbenchMessage>()
+const applyAnswers = createHistoryProjection<WorkbenchMessage>()
 
 /** Index only explicit replies. Plain messages never acquire an answer by proximity. */
 export function projectAsyncQuestionReplies<A, F>(
@@ -224,7 +226,7 @@ export function projectAsyncQuestionReplies<A, F>(
     }
   })
   if (!byQuestion.size) return { messages, replies }
-  let resolved = messages
+  const resolved = new Map<number, WorkbenchMessage<A, F>>()
   visitAsyncQuestionMessages(messages, (message, index) => {
     if (message.role !== 'assistant' || !message.blocks) return
     let blocks = message.blocks
@@ -282,12 +284,16 @@ export function projectAsyncQuestionReplies<A, F>(
       answeredBlocks.set(block, { replies: matched, block: answered })
       blocks[blockIndex] = answered
     })
-    if (blocks !== message.blocks) {
-      if (resolved === messages) resolved = copyHistory(messages)
-      resolved[index] = { ...message, blocks }
-    }
+    if (blocks === message.blocks) return
+    const previous = answeredMessages.get(message) as WorkbenchMessage<A, F> | undefined
+    const answered =
+      previous && blocks.every((block, i) => block === previous.blocks?.[i])
+        ? previous
+        : { ...message, blocks }
+    answeredMessages.set(message, answered)
+    resolved.set(index, answered)
   })
-  return { messages: resolved, replies }
+  return { messages: applyAnswers(messages, resolved), replies }
 }
 
 export function resolveAsyncRequestUserInputAnswers<A, F>(messages: WorkbenchMessage<A, F>[]) {

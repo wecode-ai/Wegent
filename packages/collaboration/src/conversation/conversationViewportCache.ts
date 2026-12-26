@@ -2,12 +2,50 @@ import type { VirtualItem } from '@tanstack/react-virtual'
 
 const MAX_CONVERSATION_CACHE_ENTRIES = 50
 const scrollSnapshotsByConversation = new Map<string, ConversationScrollSnapshot>()
-const virtualMeasurementsByConversation = new Map<string, VirtualItem[]>()
-const virtualLayoutsByConversation = new Map<string, VirtualMeasurementLayout>()
+interface MeasurementSnapshot {
+  items: VirtualItem[]
+  layout?: VirtualMeasurementLayout
+  validated?: { layout: VirtualMeasurementLayout; items: VirtualItem[] }
+}
+const virtualMeasurementsByConversation = new Map<string, MeasurementSnapshot>()
+
+type Signatures = Pick<ReadonlyMap<string, string>, 'get'>
 
 export interface VirtualMeasurementLayout {
   key: string
-  messages: ReadonlyMap<string, string>
+  messages: Signatures
+  append?: { base: Signatures; rows: ReadonlyArray<{ id: string }> }
+  tail?: ReadonlyMap<string, string>
+}
+
+export function measurementSignature(layout: VirtualMeasurementLayout, id: string) {
+  return layout.tail?.get(id) ?? layout.messages.get(id)
+}
+
+// Recheck only rows that changed in the live tail or joined the immutable
+// prefix. A replaced snapshot always requires a full validation.
+function sameMeasurements(
+  saved: VirtualMeasurementLayout,
+  before: VirtualMeasurementLayout,
+  after: VirtualMeasurementLayout
+) {
+  function unchanged(id: string) {
+    const original = measurementSignature(saved, id)
+    return (
+      original === undefined ||
+      (measurementSignature(before, id) === original) ===
+        (measurementSignature(after, id) === original)
+    )
+  }
+  if (before.messages !== after.messages) {
+    if (after.append?.base !== before.messages) return false
+    for (const { id } of after.append.rows) if (!unchanged(id)) return false
+  }
+  if (before.tail === after.tail) return true
+  if (before.tail) for (const id of before.tail.keys()) if (!unchanged(id)) return false
+  if (after.tail)
+    for (const id of after.tail.keys()) if (!before.tail?.has(id) && !unchanged(id)) return false
+  return true
 }
 
 export interface ConversationViewportAnchor {
@@ -42,17 +80,23 @@ export function getConversationVirtualMeasurements(
   key: string,
   layout?: VirtualMeasurementLayout
 ): VirtualItem[] | undefined {
-  const measurements = touchEntry(virtualMeasurementsByConversation, key)
-  if (!layout) return measurements
-  const previous = virtualLayoutsByConversation.get(key)
-  if (!previous || previous.key !== layout.key) return undefined
+  const snapshot = touchEntry(virtualMeasurementsByConversation, key)
+  if (!snapshot || !layout) return snapshot?.items
+  const saved = snapshot.layout
+  if (!saved || saved.key !== layout.key) return undefined
+  const cached = snapshot.validated
+  if (cached && sameMeasurements(saved, cached.layout, layout)) {
+    cached.layout = layout
+    return cached.items
+  }
   // Never restore expansion/edit/search geometry as the default collapsed row.
-  return measurements?.filter(
-    item =>
-      typeof item.key === 'string' &&
-      layout.messages.has(item.key) &&
-      previous.messages.get(item.key) === layout.messages.get(item.key)
-  )
+  const items = snapshot.items.filter(item => {
+    if (typeof item.key !== 'string') return false
+    const signature = measurementSignature(layout, item.key)
+    return signature !== undefined && signature === measurementSignature(saved, item.key)
+  })
+  snapshot.validated = { layout, items }
+  return items
 }
 
 export function cacheConversationVirtualMeasurements(
@@ -60,20 +104,13 @@ export function cacheConversationVirtualMeasurements(
   measurements: VirtualItem[],
   layout?: VirtualMeasurementLayout
 ) {
-  virtualMeasurementsByConversation.delete(key)
-  virtualLayoutsByConversation.delete(key)
-  if (measurements.length > 0) {
-    if (layout) virtualLayoutsByConversation.set(key, layout)
-    cacheBoundedEntry(virtualMeasurementsByConversation, key, measurements, evictedKey =>
-      virtualLayoutsByConversation.delete(evictedKey)
-    )
-  }
+  if (!measurements.length) virtualMeasurementsByConversation.delete(key)
+  else cacheBoundedEntry(virtualMeasurementsByConversation, key, { items: measurements, layout })
 }
 
 export function evictConversationViewport(key: string) {
   scrollSnapshotsByConversation.delete(key)
   virtualMeasurementsByConversation.delete(key)
-  virtualLayoutsByConversation.delete(key)
 }
 
 export function migrateConversationViewport(previousKey: string, nextKey: string) {
@@ -86,7 +123,7 @@ export function migrateConversationViewport(previousKey: string, nextKey: string
     cacheConversationVirtualMeasurements(
       nextKey,
       measurements,
-      virtualLayoutsByConversation.get(previousKey)
+      virtualMeasurementsByConversation.get(previousKey)?.layout
     )
   }
   evictConversationViewport(previousKey)
@@ -95,7 +132,6 @@ export function migrateConversationViewport(previousKey: string, nextKey: string
 export function clearConversationViewportCache() {
   scrollSnapshotsByConversation.clear()
   virtualMeasurementsByConversation.clear()
-  virtualLayoutsByConversation.clear()
 }
 
 export function getConversationViewportCacheStats() {
@@ -113,18 +149,12 @@ function touchEntry<T>(entries: Map<string, T>, key: string): T | undefined {
   return value
 }
 
-function cacheBoundedEntry<T>(
-  entries: Map<string, T>,
-  key: string,
-  value: T,
-  onEvict?: (key: string) => void
-) {
+function cacheBoundedEntry<T>(entries: Map<string, T>, key: string, value: T) {
   entries.delete(key)
   entries.set(key, value)
   while (entries.size > MAX_CONVERSATION_CACHE_ENTRIES) {
     const oldestKey = entries.keys().next().value
     if (oldestKey === undefined) return
-    onEvict?.(oldestKey)
     entries.delete(oldestKey)
   }
 }
