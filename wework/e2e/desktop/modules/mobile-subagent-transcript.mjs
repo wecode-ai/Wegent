@@ -176,7 +176,7 @@ export function createMobileSubagentTranscript() {
       const modelSelection = {
         modelName: model.model_id,
         modelType: 'runtime',
-        options: { runnerModelProvider: model.provider },
+        options: { runnerModelProvider: model.provider, collaborationMode: 'default' },
       }
       const taskId = randomUUID()
       const created = await fetchJson(
