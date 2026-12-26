@@ -147,7 +147,8 @@ fn ci_refresh_server(
                     link.runtime_handle["origin"]["humanAssignmentId"] = json!("replacement");
                 }).unwrap();
             }
-            let allowed = session != "Bearer hidden";
+            let allowed = session != "Bearer hidden"
+                && (session != "Bearer revoked-on-fetch" || checks.lock().unwrap().1 == 0);
             async move { axum::Json(json!({"loop_item_id":"issue","loop_item":{"can_view_detail":allowed}})) }
         }))
         .route("/wework/connections/v1/rpc", axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
@@ -378,7 +379,9 @@ async fn verify_ci_refresh(case: RefreshCase) {
     }
     for (session, checks, collections) in [
         ("hidden", 1, 0),
-        ("current", 1, 1),
+        // The provider completes between the two permission checks.
+        ("revoked-on-fetch", 2, 1),
+        ("current", 2, 1),
         ("reassigned", 0, 0),
         ("changed", 1, 0),
     ] {

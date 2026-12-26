@@ -862,9 +862,10 @@ impl RuntimeWorkRpcHandler {
         task_id: &str,
     ) -> Result<(), AppIpcError> {
         // Event delivery never inherits the owner's permission to continue a conversation.
-        self.verify_saved_issue_role(task_id, IssueRoleCheck::Delegation)
+        let proof = self
+            .verify_saved_issue_role(task_id, IssueRoleCheck::Delegation)
             .await?;
-        Ok(())
+        self.saved_issue_role_launch_still_current(task_id, Some(proof.attempt), &proof)
     }
 
     async fn verify_saved_issue_role(

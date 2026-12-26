@@ -4,6 +4,7 @@ use super::*;
 impl RuntimeWorkRpcHandler {
     pub(super) async fn arm_event_subscription(
         &self,
+        context: &ControlContext,
         link: &RuntimeTaskLink,
         records: &serde_json::Map<String, Value>,
         args: &Value,
@@ -164,6 +165,9 @@ impl RuntimeWorkRpcHandler {
                 && record["waiting_goal"] == json!(waiting_goal)
                 && (!wants_goal_wait || record["wait_for_event"] == true)
             {
+                if ci_binding.is_some() {
+                    Box::pin(self.authorize_ci_task(context, link)).await?;
+                }
                 return Ok(public_subscription(record));
             }
             superseded.push(old_id.as_str());
@@ -200,7 +204,8 @@ impl RuntimeWorkRpcHandler {
             "waiting_goal":waiting_goal});
         if let Some(binding) = ci_binding {
             record["ci_binding"] = binding;
-            self.check_current_ci_binding(link)?;
+            // Discovery and activation may outlive the Issue assignment.
+            Box::pin(self.authorize_ci_task(context, link)).await?;
         }
         if !timer && scope.is_none() && self.cloud_connection_observations.load(Ordering::Acquire) {
             let owner = Self::local_connection_user(&self.require_runtime_connection()?)?;

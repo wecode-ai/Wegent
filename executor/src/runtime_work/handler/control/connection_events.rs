@@ -652,7 +652,12 @@ impl RuntimeWorkRpcHandler {
         };
         let ci_link = if ci_only {
             let link = identity().ok_or_else(ci::denied)?;
-            if !listing {
+            if !listing
+                && !matches!(
+                    operation,
+                    "subscribe_connection_events" | "cancel_connection_event_subscription"
+                )
+            {
                 if let Some(result) =
                     Box::pin(self.ci_operation(context, &link, operation, &args)).await?
                 {
@@ -693,13 +698,17 @@ impl RuntimeWorkRpcHandler {
                 return timer::resources(&args);
             }
             let input = json!({"kind":args["kind"],"query":args["query"],"cursor":args["cursor"]});
-            return call_scoped(
+            let resources = call_scoped(
                 "listResources",
                 args["provider_id"].as_str(),
                 input,
                 Some(&scope),
             )
-            .await;
+            .await?;
+            if let Some(link) = &ci_link {
+                Box::pin(self.authorize_ci_task(context, link)).await?;
+            }
+            return Ok(resources);
         }
         let link = ci_link
             .or_else(identity)
@@ -715,11 +724,16 @@ impl RuntimeWorkRpcHandler {
                 )
                 .await;
         }
-        let mut timers_only = false;
         if !ci_only {
             self.authorize_connection_event_target(context, &link)
                 .await?;
-        } else if listing {
+        }
+        let gate = self.task_send_gate(&format!("connection-events:{task}"));
+        let _guard = gate.lock().await;
+        // Assignment and delegation can change without changing the native
+        // session while another operation holds the gate.
+        let mut timers_only = false;
+        if ci_only && listing {
             if ci::allows_issue_timer(&link) {
                 timers_only = !Box::pin(self.authorize_issue_event_listing(context, &link)).await?;
                 if timers_only {
@@ -728,9 +742,13 @@ impl RuntimeWorkRpcHandler {
             } else {
                 Box::pin(self.authorize_ci_task(context, &link)).await?;
             }
+        } else if ci_only {
+            if let Some(result) =
+                Box::pin(self.ci_operation(context, &link, operation, &args)).await?
+            {
+                return Ok(result);
+            }
         }
-        let gate = self.task_send_gate(&format!("connection-events:{task}"));
-        let _guard = gate.lock().await;
         if ci_only {
             if operation == "cancel_connection_event_subscription"
                 || timers_only
@@ -835,7 +853,8 @@ impl RuntimeWorkRpcHandler {
             Ok(state["operations"].as_object().unwrap().clone())
         })?;
         let subscription =
-            Box::pin(self.arm_event_subscription(&link, &records, &args, key, filter)).await?;
+            Box::pin(self.arm_event_subscription(context, &link, &records, &args, key, filter))
+                .await?;
         // An idempotent arm can find a journal row committed just before a
         // failed task write. Never acknowledge it with a missing wait.
         if ci_only
@@ -1109,6 +1128,28 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    fn defer_busy_ci_wakeup(
+        &self,
+        task: &str,
+        id: &str,
+        record: &Value,
+        project_observations: &mut bool,
+    ) -> bool {
+        if record["pending_wakeup"] != true
+            || record["status"] != "pending"
+            || !record["ci_binding"].is_string()
+            || !record["cloud_subscription"].is_null()
+            || !record["waiting_goal"].is_null()
+            || !self.is_busy_for_message_sequence(task)
+        {
+            return false;
+        }
+        if !*project_observations && !self.ci_observation_current(task, id, record) {
+            *project_observations = true;
+        }
+        true
+    }
+
     async fn poll_subscription(
         &self,
         id: &str,
@@ -1147,6 +1188,15 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         }
         let task = snapshot["task_id"].as_str().unwrap_or_default();
+        // Deferring does not consume the event. Avoid reopening the journal
+        // for every busy wait. Any repair reads the latest projection once.
+        if !settling
+            && !cleanup
+            && !cancelling
+            && self.defer_busy_ci_wakeup(task, id, &snapshot, project_observations)
+        {
+            return Ok(());
+        }
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
         let _guard = gate.lock().await;
         // A model may cancel or replace a subscription while collection was scheduled.
@@ -1223,18 +1273,8 @@ impl RuntimeWorkRpcHandler {
             }
         }
         if record["pending_wakeup"] == true {
-            // Retain a captured local CI event while the subscribing turn is
-            // busy. Its completion notifies the dispatcher after releasing it.
-            if !cancelling
-                && record["status"] == "pending"
-                && record["ci_binding"].is_string()
-                && record["cloud_subscription"].is_null()
-                && record["waiting_goal"].is_null()
-                && self.is_busy_for_message_sequence(task)
-            {
-                if !*project_observations && !self.ci_observation_current(task, id, &record) {
-                    *project_observations = true;
-                }
+            // The event may have arrived or the turn started while acquiring the gate.
+            if !cancelling && self.defer_busy_ci_wakeup(task, id, &record, project_observations) {
                 return Ok(());
             }
             record["pending_wakeup"] = json!(false);
@@ -1360,6 +1400,9 @@ impl RuntimeWorkRpcHandler {
         );
         let context = self.event_context(&request, &link)?;
         if record["status"] == "preparing" {
+            if record["ci_binding"].is_string() {
+                Box::pin(self.authorize_ci_task(&context, &link)).await?;
+            }
             self.prepare_event_subscription(id, &mut record).await?;
             if record["status"] == "cancelled" {
                 return Ok(());

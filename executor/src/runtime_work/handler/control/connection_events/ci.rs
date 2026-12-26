@@ -476,7 +476,14 @@ impl RuntimeWorkRpcHandler {
                 .await?;
             // A mention alone does not authorize an ongoing assignment wait.
             roles::validate_coordination_assignment(link, &issue)?;
-        } else if origin["roleDelegation"].is_object() {
+        }
+        // Reject a reassigned Issue before accessing its conversation. For
+        // a delegated role, validate the saved grant after the cloud RPC.
+        Box::pin(self.authorize_connection_event_target(context, link)).await?;
+        if origin["type"] == "issue_dispatch" {
+            return self.check_current_ci_binding(link);
+        }
+        if origin["roleDelegation"].is_object() {
             let store = self
                 .issue_store_pool
                 .open(&self.task_store_path)
@@ -540,9 +547,6 @@ impl RuntimeWorkRpcHandler {
                 return Err(denied());
             }
         }
-        // The assignment can remain active after access to the bound
-        // conversation has been revoked. Recheck both before resuming.
-        Box::pin(self.authorize_connection_event_target(context, link)).await?;
         self.check_current_ci_binding(link)
     }
 

@@ -500,6 +500,8 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value, cancel_during_res
         )
     };
     let failed_at = (chrono::Utc::now() - chrono::Duration::minutes(2)).to_rfc3339();
+    let validated = std::sync::Arc::new(tokio::sync::Notify::new());
+    let validation_signal = validated.clone();
     let app = axum::Router::new()
         .route(
             "/api/users/me",
@@ -535,6 +537,7 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value, cancel_during_res
             axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
                 let sha = observed_sha.clone();
                 let failed_at = failed_at.clone();
+                let signal = validation_signal.clone();
                 async move {
                     let input = &body["input"];
                     let result = match body["method"].as_str().unwrap() {
@@ -546,7 +549,10 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value, cancel_during_res
                         json!({"items":[{"providerId":provider,"profile":json!([instance,"7"]).to_string(),
                             "kind":"repository","id":"42","name":repo,"transport":"cli","monitoredObjects":query["monitoredObjects"]}]})
                     }
-                        "validate" => input.clone(),
+                        "validate" => {
+                            signal.notify_waiters();
+                            input.clone()
+                        }
                         "initializeObservation" => json!({"checkpoint":{},"source":input}),
                         "collectObservation" => {
                             assert_eq!(input["source"]["observeCurrentStatus"], true);
@@ -953,6 +959,18 @@ url = git@git.example:other/repo.git
             .unwrap()
             .iter()
             .all(|item| item["status"] == "pending"));
+        // A heartbeat can defer both durable wakeups without waiting behind
+        // another operation or opening the event journal per subscription.
+        let gate = handler.task_send_gate("connection-events:caller");
+        let guard = gate.lock().await;
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            Box::pin(handler.dispatch_subscription_operations(false, false)),
+        )
+        .await
+        .expect("Busy CI waits must not queue behind the task gate")
+        .unwrap();
+        drop(guard);
         assert!(!handler
             .turn_scheduler
             .lock()
@@ -1149,6 +1167,7 @@ url = git@git.example:other/repo.git
             &handler,
             &control,
             request.clone(),
+            &validated,
         ))
         .await;
     }
@@ -1589,11 +1608,12 @@ async fn verify_reassigned_issue_listing(
     handler: &RuntimeWorkRpcHandler,
     control: &ControlContext,
     mut request: Value,
+    validated: &tokio::sync::Notify,
 ) {
     request["git_wait"] = json!("checks");
     request["subscription_key"] = json!("active-checks");
     let armed = handler
-        .control_operation(control, "subscribe_connection_events", request)
+        .control_operation(control, "subscribe_connection_events", request.clone())
         .await
         .unwrap();
     assert_eq!(armed["subscription"]["status"], "armed");
@@ -1622,8 +1642,22 @@ async fn verify_reassigned_issue_listing(
     let project = origin["cloudProjectId"].as_str().unwrap();
     let id = origin["loopItemId"].as_str().unwrap();
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    // Pause activation after provider validation and start a listing behind
+    // the same task gate. Neither can use the original assignment afterwards.
+    request["subscription_key"] = json!("during-reassignment");
+    let activation = handler.connection_observation_activations.write().await;
+    let mut subscribing =
+        Box::pin(handler.control_operation(control, "subscribe_connection_events", request));
+    tokio::select! {
+        result = &mut subscribing => panic!("Subscribe finished before activation: {result:?}"),
+        signal = tokio::time::timeout(Duration::from_secs(5), validated.notified()) => {
+            signal.expect("Subscription did not reach provider validation");
+        },
+    }
+    let mut queued_list = Box::pin(list());
+    assert!(futures_util::poll!(queued_list.as_mut()).is_pending());
     // Reassigning back to the same person must not revive the old assignment.
-    for assignee in [8, 7] {
+    let reassign = |assignee: i64| {
         let version = store.get_task(project, id).unwrap().version;
         store
             .update_task(
@@ -1633,7 +1667,23 @@ async fn verify_reassigned_issue_listing(
                     .unwrap(),
             )
             .unwrap();
-        let after = list().await.unwrap();
+    };
+    reassign(8);
+    drop(activation);
+    assert_eq!(subscribing.await.unwrap_err().code, "permission_denied");
+    let id = handler.subscription_id("caller", "during-reassignment");
+    event_store::read(
+        &handler.event_subscription_path(),
+        event_store::Scope::Row("operations", &id),
+        |state| {
+            assert!(state["operations"].get(&id).is_none());
+            Ok(())
+        },
+    )
+    .unwrap();
+    let after_move = queued_list.await.unwrap();
+    reassign(7);
+    for after in [after_move, list().await.unwrap()] {
         assert_eq!(after["items"].as_array().unwrap().len(), 1, "{after}");
         assert_eq!(after["items"][0]["subscription_key"], "reminder");
     }

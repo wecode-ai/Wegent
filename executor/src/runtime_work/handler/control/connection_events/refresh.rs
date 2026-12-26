@@ -13,17 +13,14 @@ impl RuntimeWorkRpcHandler {
             .read_task(task, RuntimeTaskLink::event_identity_snapshot)
             .ok_or_else(|| invalid("Conversation not found"))?;
         let ci_only = context.ci_only();
-        if ci_only {
-            self.authorize_ci_task(&context, &link).await?;
-        } else {
+        if !ci_only {
             self.authorize_connection_event_target(&context, &link)
                 .await?;
         }
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
         let _guard = gate.lock().await;
         if ci_only {
-            // The assignment may change while cloud access or the task gate is pending.
-            self.check_current_ci_binding(&link)?;
+            Box::pin(self.authorize_ci_task(&context, &link)).await?;
         }
         let id = self.subscription_id(task, &key);
         let mut record = event_store::read(
@@ -56,10 +53,19 @@ impl RuntimeWorkRpcHandler {
             if record["cloud_subscription"].is_object() {
                 self.submit_cloud_observation_refresh(&mut record).await?;
             }
+            self.save_event_subscription(&id, &record)?;
+            if ci_only {
+                Box::pin(self.authorize_ci_task(&context, &link)).await?;
+            }
         } else {
             let observation = self
                 .read_event_observation(&record, &format!("manual:{}", uuid::Uuid::new_v4()), true)
                 .await?;
+            // Recheck access after collection, then use the latest journal
+            // row so a concurrent event is not lost during the permission RPC.
+            if ci_only {
+                Box::pin(self.authorize_ci_task(&context, &link)).await?;
+            }
             record = event_store::read(
                 &self.event_subscription_path(),
                 event_store::Scope::Row("operations", &id),
@@ -72,11 +78,8 @@ impl RuntimeWorkRpcHandler {
                 record["retry_pending"] = observation["retry_pending"].clone();
             }
             record["refresh_pending"] = json!(false);
+            self.save_event_subscription(&id, &record)?;
         }
-        if ci_only {
-            self.check_current_ci_binding(&link)?;
-        }
-        self.save_event_subscription(&id, &record)?;
         Ok(json!({"subscription":public_subscription(&record)}))
     }
 
