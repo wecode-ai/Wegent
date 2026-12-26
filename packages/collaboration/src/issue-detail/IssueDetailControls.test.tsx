@@ -11,8 +11,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SearchableSelect, type SearchableSelectOption } from '../controls/SearchableSelect'
 import { createCollaborationTranslator } from '../i18n'
 import { CollaborationTheme } from '../theme'
-import type { CollaborationIssue, SharedIssueAssignmentHistoryEntry } from '../types'
+import type {
+  CollaborationIssue,
+  CollaborationProject,
+  SharedIssueAssignmentHistoryEntry,
+} from '../types'
 import type { IssueAssigneeTarget } from './IssueDetailDraft'
+import { IssueRelationPicker } from './IssueRelationPicker'
 import {
   isValidIssueAssignmentShortcut,
   issueAssignmentOptions,
@@ -79,9 +84,19 @@ describe('Issue assignment suggestions', () => {
   })
 
   it('allows a historical Team return only through a selectable project binding', () => {
-    const past = { ...baseIssue, assignment_history: [{ ...history(1)[0], to_type: 'team' as const, to_id: '91' }] }
+    const past = {
+      ...baseIssue,
+      assignment_history: [{ ...history(1)[0], to_type: 'team' as const, to_id: '91' }],
+    }
     const teams = new Map([['91', { id: 'historical' }]])
-    const [shortcut] = issueAssignmentShortcuts(past, candidates, 'Member 1', false, translate, teams)
+    const [shortcut] = issueAssignmentShortcuts(
+      past,
+      candidates,
+      'Member 1',
+      false,
+      translate,
+      teams
+    )
     expect(shortcut.target).toBe('team:91')
     expect(isValidIssueAssignmentShortcut(past, shortcut)).toBe(true)
     expect(issueAssignmentShortcuts(past, [], 'Member 1', false, translate, teams)).toEqual([])
@@ -253,6 +268,67 @@ describe('SearchableSelect', () => {
   function portalByTestId(testId: string) {
     return document.body.querySelector<HTMLElement>(`[data-testid="${testId}"]`)
   }
+
+  it('recovers failed project reads and prevents choosing restricted sub-issues', async () => {
+    const project = {
+      id: 'A',
+      name: 'Alpha',
+      project_store: 'backend',
+      task_provider: 'local',
+    } as CollaborationProject
+    const other = { ...project, id: 'B', name: 'Beta' }
+    const child = {
+      id: 'B-1',
+      cloud_project_id: 'B',
+      title: 'Child',
+      can_edit: true,
+    } as CollaborationIssue
+    const onSelect = vi.fn()
+    const issues = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue([
+        child,
+        { ...child, id: 'hidden', can_view_detail: false },
+        { ...child, id: 'readonly', can_edit: false },
+      ])
+    const projects = vi.fn(async () => [
+      project,
+      other,
+      { ...other, id: 'local', project_store: 'local' as const },
+      { ...other, id: 'personal', metadata: { system_kind: 'default_work_items' } },
+      { ...other, id: 'external', task_provider: 'github' },
+    ])
+    await act(async () =>
+      root.render(
+        <CollaborationTheme mode="light">
+          <IssueRelationPicker
+            testId="link"
+            project={project}
+            directory={{ projects, issues }}
+            current={{ id: 'A-1' } as CollaborationIssue}
+            candidates={[]}
+            onSelect={onSelect}
+            translate={createCollaborationTranslator('en')}
+          />
+        </CollaborationTheme>
+      )
+    )
+    expect(projects).not.toHaveBeenCalled()
+    await click(portalByTestId('link')!)
+    expect(portalByTestId('issue-link-project-local')).toBeNull()
+    expect(portalByTestId('issue-link-project-personal')).toBeNull()
+    expect(portalByTestId('issue-link-project-external')).toBeNull()
+    await change(portalByTestId('link-search') as HTMLInputElement, 'Beta')
+    await click(portalByTestId('issue-link-project-B')!)
+    expect(portalByTestId('link-menu')?.textContent).toContain('Couldn’t load')
+    await click(portalByTestId('link-retry')!)
+    expect(portalByTestId('issue-link-child-hidden')).toBeNull()
+    await click(portalByTestId('issue-link-child-readonly')!)
+    expect(onSelect).not.toHaveBeenCalled()
+    await click(portalByTestId('issue-link-child-B-1')!)
+    expect(onSelect).toHaveBeenCalledWith({ ...child, project_name: 'Beta' })
+  })
 
   it('renders the selected label once while keeping its accessible description', async () => {
     await renderSelect()

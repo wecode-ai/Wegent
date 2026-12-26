@@ -18,6 +18,12 @@ use wegent_project_coordination::{
     loop_node_storage::{LoopNodeSchema, MYSQL_UNSET_DATETIME_SQL, json_literal},
 };
 
+pub(super) enum Caller {
+    Session,
+    Board,
+    Project,
+}
+
 #[brz_http_server::patch("/api/v1/loop-items/:item_id")]
 async fn patch_item(
     #[inject(state)] state: &Arc<AppState>,
@@ -26,18 +32,18 @@ async fn patch_item(
     #[auth] principal: TransactionFlexibleUser,
     body: Value,
 ) -> Result<Value, FastApiError> {
-    let (user, session) = match principal {
+    let (user, caller) = match principal {
         TransactionFlexibleUser::Session(name) => (
             FlexibleUser(
                 wegent_identity::auth::active_user_by_name(&state.mysql, &name)
                     .await
                     .map_err(session_auth_error)?,
             ),
-            true,
+            Caller::Session,
         ),
-        TransactionFlexibleUser::Resolved(row) => (FlexibleUser(row), false),
+        TransactionFlexibleUser::Resolved(row) => (FlexibleUser(row), Caller::Project),
     };
-    patch_body(state, http, item_id, user, session, body).await
+    patch_body(state, http, item_id, user, caller, body).await
 }
 fn serialize(value: impl serde::Serialize) -> Result<Value, FastApiError> {
     serde_json::to_value(value).map_err(|_| FastApiError::internal())
@@ -47,7 +53,7 @@ pub(super) async fn patch_body(
     http: brz_http::RequestHttp<'_>,
     item_id: &str,
     user: FlexibleUser,
-    session: bool,
+    caller: Caller,
     body: Value,
 ) -> Result<Value, FastApiError> {
     // `LoopItemUpdate` (`Field(ge=1)`) is validated before the handler runs,
@@ -93,10 +99,18 @@ pub(super) async fn patch_body(
             .map_err(assignment_write_error)?
             .ok_or_else(HttpError::todo_not_found)?;
         if initial.entity.cloud_project_id.is_empty() {
-            if !session {
+            if !matches!(caller, Caller::Session) {
                 return Err(HttpError::todo_not_found().into_fastapi());
             }
             return Box::pin(personal::edit(state, item_id, &user.0, version, &body)).await;
+        }
+        if matches!(caller, Caller::Project) {
+            hierarchy::require_scope(
+                &mut &state.mysql,
+                &initial.entity.cloud_project_id,
+                body["parent_id"].as_str(),
+            )
+            .await?;
         }
         if !external::labels::matches(&body) && direct_assignment(body.clone()).is_err() {
             return Box::pin(assignment::combined(
@@ -449,7 +463,16 @@ pub(super) async fn write_locked(
             .unwrap_or_else(|| schema.unset(name, MYSQL_UNSET_DATETIME_SQL).to_string())
     };
     let mut updates = Vec::new();
-    let extra = fields::apply(tx, &mut item, actor.id, &access, &edit.fields, &mut updates).await?;
+    let extra = fields::apply(
+        tx,
+        &mut item,
+        actor.id,
+        &access,
+        &edit.fields,
+        Some(schema),
+        &mut updates,
+    )
+    .await?;
     if let Some(text) = &edit.description {
         updates.push(format!("description={}", quote_sql_literal(text)));
     }

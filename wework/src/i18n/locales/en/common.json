@@ -8173,7 +8173,7 @@
   "localProjectMigration": {
     "busy": "Project discussions are still updating. Retry when the current work finishes.",
     "title": "Move project to cloud",
-    "description": "Move “{{name}}” to cloud account {{account}}, including Issues, comments, attachments and board settings. Private task conversations and personal credentials remain on this device. The source project is retained until migration and verification finish.",
+    "description": "Move “{{name}}” to cloud account {{account}} with its issues, comments, attachments and board settings. Links to parents or children in other projects won’t transfer. Private task conversations and personal credentials stay on this device. The local project will be archived after verification.",
     "confirm": "Move project",
     "reading": "Reading project content…",
     "uploading": "Moving Issues, comments and attachments…",

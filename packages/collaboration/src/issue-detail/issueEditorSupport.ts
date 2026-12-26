@@ -216,20 +216,6 @@ export function readTodoDraft(key: string): TodoDraft | null {
     return null
   }
 }
-export function descendantIds(items: CloudLoopItem[], itemId: string): Set<string> {
-  const result = new Set<string>()
-  const pending = [itemId]
-  while (pending.length > 0) {
-    const current = pending.pop()!
-    for (const item of items) {
-      if (item.parent_id === current && !result.has(item.id)) {
-        result.add(item.id)
-        pending.push(item.id)
-      }
-    }
-  }
-  return result
-}
 export function todoDueDateFromSource(dueAt: string | null): string {
   return dueAt?.slice(0, 10) ?? ''
 }

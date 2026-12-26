@@ -2892,6 +2892,12 @@ async fn handle_task_runtime_request(
             .map_err(task_runtime_error),
         "todos.list" => {
             let project_id = required_task_string(&params, "project_id")?;
+            if params["hierarchy"] == true {
+                return runtime
+                    .stand_in_store()
+                    .hierarchy_candidates(project_id)
+                    .map_err(task_runtime_error);
+            }
             let tasks = runtime
                 .list_tasks(project_id)
                 .await
@@ -2902,6 +2908,14 @@ async fn handle_task_runtime_request(
                 .collect::<Result<Vec<_>, _>>()
                 .map(Value::Array)
         }
+        "todos.get" if params["project_only"] == true && params.get("project_id").is_none() => {
+            let task_id = required_task_string(&params, "task_id")?;
+            let project_id = runtime
+                .stand_in_store()
+                .task_project_id(task_id)
+                .map_err(task_runtime_error)?;
+            Ok(json!({ "cloud_project_id": project_id }))
+        }
         "todos.get" => {
             let project_id = required_task_string(&params, "project_id")?;
             let task_id = required_task_string(&params, "task_id")?;
@@ -2910,6 +2924,12 @@ async fn handle_task_runtime_request(
                 .await
                 .map_err(task_runtime_error)?;
             let mut value = serialize_todo(&task)?;
+            if params["include_related_issues"] == true {
+                value["related_issues"] = runtime
+                    .stand_in_store()
+                    .related_issues(project_id, task_id)
+                    .map_err(task_runtime_error)?;
+            }
             if let Some(agent) = params.get("comment_agent_id").and_then(Value::as_str) {
                 value["comment_model"] = runtime
                     .comment_model(&task, agent)

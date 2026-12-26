@@ -503,6 +503,7 @@ export function useCloudTodoWorkspaceBoard(base: CloudTodoWorkspaceBase) {
     tags: availableTags,
     translate: boardTranslate,
   })
+  const nativeProjectBoard = !isExternalGitBoard && !isAITableProject && !isMyTasksBoard
   const standardBoardController = useStandardCloudBoardController({
     baseBoardStatusGrouping,
     currentUserId: taskOwnerUserId,
@@ -518,7 +519,8 @@ export function useCloudTodoWorkspaceBoard(base: CloudTodoWorkspaceBase) {
     extensions: standardBoardExtensions,
     focusStorageKey: focusExecutionColumnsKey,
     items: boardItems,
-    supportsOrder: !isExternalGitBoard && !isAITableProject && !isMyTasksBoard,
+    hierarchyComplete: nativeProjectBoard,
+    supportsOrder: nativeProjectBoard,
     onCurrentParentIdChange: setBoardParentId,
     onMove: async (item, column, beforeItemId, mutation) => {
       return performStandardBoardMove(item, column, beforeItemId, mutation)
@@ -548,8 +550,7 @@ export function useCloudTodoWorkspaceBoard(base: CloudTodoWorkspaceBase) {
   const resetProjectViewState = workspaceSource.resetProjectView
   const parentIssueBoard = useParentIssueBoard({
     scope: `${user.id}:${selectedProjectKey}:${savedViews.view?.id ?? 'default'}`,
-    enabled:
-      Boolean(selectedProject) && !isMyTasksBoard && !isAITableProject && !isExternalGitBoard,
+    enabled: Boolean(selectedProject) && nativeProjectBoard,
     items: boardItems,
     columns: boardColumns,
     currentParentId: boardParentId,
@@ -558,14 +559,15 @@ export function useCloudTodoWorkspaceBoard(base: CloudTodoWorkspaceBase) {
     translate: boardTranslate,
   })
   const boardLayerCount = standardBoardController.layerCount
-  const rootBoardItems = boardItems.filter(item => item.parent_id === null)
+  const { isRootItem } = standardBoardController
+  const rootBoardItems = useMemo(() => boardItems.filter(isRootItem), [boardItems, isRootItem])
   const firstRootBoardItem = rootBoardItems[0] ?? null
   const quickStartStorageKey = selectedProjectKey
     ? `wework-board-quick-start:v1:${user.id}:${selectedProjectKey}`
     : null
   const quickStartDetailOpened = Boolean(
     selectedItem &&
-    selectedItem.parent_id === null &&
+    isRootItem(selectedItem) &&
     selectedProject &&
     String(selectedItem.cloud_project_id) === String(selectedProject.id) &&
     selectedItem.project_store === selectedProject.project_store

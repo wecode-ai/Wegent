@@ -981,6 +981,10 @@
       "text": "Choose Plugins → Create → Add MCP server to give Codex access to your tools on this device."
     },
     {
+      "id": "linkProjectIssue",
+      "text": "Choose “Link existing sub-issue” in issue details, select another project, then search by title or ID."
+    },
+    {
       "id": "codeWorkspaceAssistants",
       "text": "In a code workspace conversation you started, ask “List my personal assistants on this device” to see which ones are enabled."
     }

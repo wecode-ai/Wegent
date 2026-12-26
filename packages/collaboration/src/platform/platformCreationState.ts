@@ -275,6 +275,7 @@ export function createPlatformCreationState(
         ...api,
         projects: {
           ...api.projects,
+          listForIssueHierarchy: () => api.projects.list(),
           list: async () => {
             await Promise.resolve()
             if (!observers.size) throw new Error('Project navigation scope is no longer active')

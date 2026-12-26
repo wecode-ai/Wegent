@@ -67,7 +67,6 @@ export interface IssueDetailDraftInitial<TWorkflow = unknown> extends Partial<
 export interface IssueDetailDraftOptions<TWorkflow = unknown> {
   source: IssueDetailDraftSource<TWorkflow> | null
   storage?: { key: string; milestoneId: string | null }
-  allowedParentIds?: readonly string[]
   initial: IssueDetailDraftInitial<TWorkflow>
   normalizeDescription?: (description: string) => string
   startDateFromSource?: (startAt: string | null) => string
@@ -324,13 +323,6 @@ function createIssueDraftState<TWorkflow>(
         if (draft.description === incoming.description) descriptionBase = undefined
         baseline = next.source
       }
-      if (
-        !next.source &&
-        draft.parentId &&
-        next.allowedParentIds?.length &&
-        !next.allowedParentIds.includes(draft.parentId)
-      )
-        draft = { ...draft, parentId: '' }
       listeners.add(listener)
       persist()
       publish()
@@ -376,7 +368,6 @@ export function useIssueDetailDraft<TWorkflow = unknown>(
   const {
     source,
     storage,
-    allowedParentIds,
     initial,
     pendingFields,
     normalizeDescription,
@@ -389,7 +380,6 @@ export function useIssueDetailDraft<TWorkflow = unknown>(
         {
           source,
           storage,
-          allowedParentIds,
           initial,
           pendingFields,
           normalizeDescription,
@@ -402,7 +392,6 @@ export function useIssueDetailDraft<TWorkflow = unknown>(
       state,
       source,
       storage,
-      allowedParentIds,
       initial,
       pendingFields,
       normalizeDescription,

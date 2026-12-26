@@ -1,3 +1,4 @@
+import { ChildIssueStatus } from './ChildIssueStatus'
 import { IssueWorkbenchPanel } from '../project-workbench/IssueWorkbenchPanel'
 import { useContext } from 'react'
 import { IssueDescriptionLoadContext, IssueDescriptionLoadNotice } from './IssueDescriptionLoad'
@@ -38,7 +39,6 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
   const descriptionLoad = useContext(IssueDescriptionLoadContext)
   const {
     props,
-    allItems,
     editorPort,
     extensions,
     t,
@@ -53,7 +53,6 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     item,
     isAITableEdit,
     project,
-    statusOptions,
     fieldSaves,
     editingContent,
     title,
@@ -562,6 +561,11 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
           </p>
         ) : null}
         {workspacePanel && saveErrorNotice}
+        {model.notice && (
+          <p role="status" className="truncate py-1 text-sm text-text-secondary">
+            {model.notice}
+          </p>
+        )}
         {workspacePanel ? (
           <IssueDetailWorkSummary model={model} coordination={coordinationPanel} />
         ) : null}
@@ -581,6 +585,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
             onBeginEdit={() => beginContentEditing('description')}
             onAddAttachments={files => void addAttachments(files)}
             onAddChild={editProps?.onAddChild}
+            linkChild={model.linkChild}
           >
             {descriptionSectionBody}
           </IssueDetailDescriptionSection>
@@ -609,19 +614,21 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
         {draftForm?.afterDescription}
         {!workspacePanel && item && props.onOpenRelatedIssue ? (
           <IssueHierarchySummary
-            item={item}
-            allItems={[
-              ...allItems,
-              ...childItems.filter(child => !allItems.some(current => current.id === child.id)),
-            ]}
+            parentItem={parentItem}
+            project={project}
+            childItems={childItems}
+            childProgress={model.childProgress}
+            linkChild={model.linkChild}
+            unlinkChild={model.unlinkChild}
             onOpen={props.onOpenRelatedIssue}
             onAddChild={editable ? editProps?.onAddChild : undefined}
             translate={t}
           />
         ) : !workspacePanel && item && parentItem && props.onOpenChildTask ? (
           <IssueHierarchySummary
-            item={item}
-            allItems={[parentItem]}
+            parentItem={parentItem}
+            childItems={[]}
+            childProgress={model.childProgress}
             onOpen={props.onOpenChildTask}
             translate={t}
           />
@@ -735,7 +742,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
 
         {item && (
           <>
-            {!twoColumn && showChildren ? (
+            {!twoColumn && showChildren && !props.onOpenRelatedIssue ? (
               <section className="mt-7" data-testid="cloud-todo-children">
                 <div className="mb-3 flex items-center gap-2 text-sm font-medium text-text-secondary">
                   <h3 className="text-sm font-medium text-text-secondary">
@@ -790,7 +797,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                         </span>
                         <span className="min-w-0 flex-1 truncate">{child.title}</span>
                         <span className="shrink-0 text-xs text-text-secondary">
-                          {statusOptions.find(option => option.id === child.status)?.name}
+                          <ChildIssueStatus child={child} project={project} translate={t} />
                         </span>
                       </div>
                     ))}
