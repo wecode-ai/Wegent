@@ -291,14 +291,14 @@ pub(in crate::runtime_work::handler) fn bound(record: &Value, link: &RuntimeTask
 }
 
 // refresh_stand_in_confirmation can tighten confirmation on a continuation.
-// No other origin change, including relaxing confirmation, belongs to this wait.
-fn matches_ci_origin(request: &ExecutionRequest, saved: &Value) -> bool {
-    let Some(actual) = request.extra.get("origin") else {
-        return false;
-    };
+// No other field change, including relaxing confirmation, belongs to this wait.
+fn matches_tightened_confirmation(actual: Option<&Value>, saved: Option<&Value>) -> bool {
     if actual == saved {
         return true;
     }
+    let (Some(actual), Some(saved)) = (actual, saved) else {
+        return false;
+    };
     if actual["askBeforeAct"] != true
         || !matches!(saved.get("askBeforeAct"), None | Some(Value::Bool(false)))
         || !saved.is_object()
@@ -308,6 +308,17 @@ fn matches_ci_origin(request: &ExecutionRequest, saved: &Value) -> bool {
     let mut stricter = saved.clone();
     stricter["askBeforeAct"] = json!(true);
     actual == &stricter
+}
+
+fn matches_ci_origin(request: &ExecutionRequest, saved: &Value) -> bool {
+    matches_tightened_confirmation(request.extra.get("origin"), Some(saved))
+}
+
+fn matches_ci_delegation(request: &ExecutionRequest, saved: &Value) -> bool {
+    matches_tightened_confirmation(
+        request.extra.get("standInDelegation"),
+        saved.get("standInDelegation"),
+    )
 }
 
 impl RuntimeWorkRpcHandler {
@@ -357,8 +368,7 @@ impl RuntimeWorkRpcHandler {
             || context.device_id != self.device_id
             || !roles::owned_role_task(link, user, &self.device_id)
             || !matches_ci_origin(&context.request, &saved["origin"])
-            || context.request.extra.get("standInDelegation")
-                != saved["executionRequest"].get("standInDelegation")
+            || !matches_ci_delegation(&context.request, &saved["executionRequest"])
             || binding(link).is_none()
         {
             return Err(denied());
@@ -404,8 +414,7 @@ impl RuntimeWorkRpcHandler {
             .read_task(task, RuntimeTaskLink::shell_execution_snapshot)
             .ok_or_else(denied)?;
         if !matches_ci_origin(request, &link.runtime_handle["origin"])
-            || request.extra.get("standInDelegation")
-                != link.runtime_handle["executionRequest"].get("standInDelegation")
+            || !matches_ci_delegation(request, &link.runtime_handle["executionRequest"])
         {
             return Err(denied());
         }

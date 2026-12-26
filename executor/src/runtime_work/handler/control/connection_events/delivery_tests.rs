@@ -1948,3 +1948,83 @@ fn reassigned_stand_in_issue_allows_scoped_timer_while_blocking_ci_waits() {
             server.abort();
         });
 }
+
+#[test]
+fn tightened_source_task_confirmation_preserves_ci_identity_and_blocks_relaxation() {
+    let _lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::home(root.path().to_str().unwrap());
+    let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+    let mut link = seed(&handler, "source-worker");
+    link.thread_id = Some("c0dd0000-0000-4000-8000-000000000099".into());
+    let origin = json!({
+        "type": "stand_in_task",
+        "initiatedBy": "stand_in",
+        "standInId": "@primary",
+        "userId": 7,
+        "deviceId": "control-test-device",
+        "sourceTaskId": "source-parent",
+        "askBeforeAct": false
+    });
+    let delegation = json!({
+        "userId": 7,
+        "sourceTaskId": "source-parent",
+        "sourceMessageId": "msg-1",
+        "askBeforeAct": false
+    });
+    link.runtime_handle = json!({
+        "runtime": "codex",
+        "origin": origin,
+        "executionRequest": {
+            "user_id": 7,
+            "standInDelegation": delegation,
+            "bot": [{"shell_type": "Codex"}]
+        }
+    });
+    handler.store.upsert_task(link.clone());
+
+    let mut tightened = runtime_event_request_from_link(&link);
+    crate::runtime_work::api_context::inject_current_session(
+        &mut tightened,
+        "control-test-device",
+        "source-worker",
+    );
+    tightened.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(true);
+    tightened.extra.get_mut("standInDelegation").unwrap()["askBeforeAct"] = json!(true);
+    let context = ControlContext::for_connection_events(&tightened).unwrap();
+    handler.check_ci_identity(&context, &link).unwrap();
+
+    // Altering any other standInDelegation field remains denied.
+    let mut forged = tightened.clone();
+    forged.extra.get_mut("standInDelegation").unwrap()["sourceMessageId"] = json!("msg-2");
+    let forged_ctx = ControlContext::for_connection_events(&forged).unwrap();
+    assert_eq!(
+        handler
+            .check_ci_identity(&forged_ctx, &link)
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+
+    // Relaxing askBeforeAct from true to false remains denied.
+    let mut strict_link = link.clone();
+    strict_link.runtime_handle["origin"]["askBeforeAct"] = json!(true);
+    strict_link.runtime_handle["executionRequest"]["standInDelegation"]["askBeforeAct"] =
+        json!(true);
+    handler.store.upsert_task(strict_link.clone());
+    let mut relaxed = runtime_event_request_from_link(&strict_link);
+    crate::runtime_work::api_context::inject_current_session(
+        &mut relaxed,
+        "control-test-device",
+        "source-worker",
+    );
+    relaxed.extra.get_mut("standInDelegation").unwrap()["askBeforeAct"] = json!(false);
+    let relaxed_ctx = ControlContext::for_connection_events(&relaxed).unwrap();
+    assert_eq!(
+        handler
+            .check_ci_identity(&relaxed_ctx, &strict_link)
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+}

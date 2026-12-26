@@ -759,10 +759,12 @@ impl RuntimeWorkRpcHandler {
         }
         if operation == "list_connection_event_subscriptions" {
             let binding = ci::binding(&link);
-            let scope = if ci::allows_issue_timer(&link) {
-                event_store::Scope::Task(task)
-            } else {
-                event_store::Scope::TaskBinding(task, binding.as_ref().and_then(Value::as_str))
+            let scope = match (
+                ci::allows_issue_timer(&link),
+                binding.as_ref().and_then(Value::as_str),
+            ) {
+                (true, Some(scope)) => event_store::Scope::TaskBindingWithTimers(task, scope),
+                (_, scope) => event_store::Scope::TaskBinding(task, scope),
             };
             return event_store::read(&self.event_subscription_path(), scope, |state| {
                 Ok(json!({"items":state["operations"]
@@ -831,9 +833,8 @@ impl RuntimeWorkRpcHandler {
         let records = event_store::read(&self.event_subscription_path(), scope, |state| {
             Ok(state["operations"].as_object().unwrap().clone())
         })?;
-        let subscription = self
-            .arm_event_subscription(&link, &records, &args, key, filter)
-            .await?;
+        let subscription =
+            Box::pin(self.arm_event_subscription(&link, &records, &args, key, filter)).await?;
         // An idempotent arm can find a journal row committed just before a
         // failed task write. Never acknowledge it with a missing wait.
         if context.ci_only()
@@ -1015,7 +1016,8 @@ impl RuntimeWorkRpcHandler {
             let mut workers = stream::iter(by_task.into_values())
                 .map(|records| async move {
                     for (id, snapshot) in records {
-                        if let Err(error) = self.poll_conversation_subscription(&id, snapshot).await
+                        if let Err(error) =
+                            Box::pin(self.poll_conversation_subscription(&id, snapshot)).await
                         {
                             log_executor_event(
                                 "Conversation event processing deferred",
@@ -1179,7 +1181,7 @@ impl RuntimeWorkRpcHandler {
         record: Value,
         cloud: bool,
     ) -> Result<(), AppIpcError> {
-        if let Err(error) = self.collect_conversation_subscription(id, record).await {
+        if let Err(error) = Box::pin(self.collect_conversation_subscription(id, record)).await {
             let mut record = event_store::read(
                 &self.event_subscription_path(),
                 event_store::Scope::Row("operations", id),
@@ -1417,15 +1419,15 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         }
         let message = record["continuation"].as_str().unwrap().to_owned();
-        let result = match self
-            .control_continue_from_event(
-                &context,
-                link,
-                json!({"conversation_id":workbench_control::conversation_id(&self.device_id,&task),
+        let result = match Box::pin(self.control_continue_from_event(
+            &context,
+            link,
+            json!({"conversation_id":workbench_control::conversation_id(&self.device_id,&task),
             "request_key":request_key,"message":message,"queue_if_busy":true,"resource_event_keys":record["resource_event_keys"],
             "user_message_presentation":event_user_message_presentation(&record)}),
-            )
-            .await {
+        ))
+        .await
+        {
                 Ok(result) => result,
                 // Payload compilation stopped before the control journal accepted a command.
                 Err(error) if ci_wait && error.code == "model_configuration_required" => {

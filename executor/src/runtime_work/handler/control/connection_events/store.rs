@@ -56,6 +56,7 @@ pub(super) enum Scope<'a> {
     Row(&'a str, &'a str),
     Task(&'a str),
     TaskBinding(&'a str, Option<&'a str>),
+    TaskBindingWithTimers(&'a str, &'a str),
     MergeWaits(&'a str, &'a str),
     Replacement(&'a str, String),
     AwaitingEvent(&'a str),
@@ -304,6 +305,10 @@ fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError>
         Scope::Task(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1", vec![task]),
         Scope::TaskBinding(task, binding) => ("SELECT section,id,value FROM records INDEXED BY records_task_binding
             WHERE section='operations' AND task=?1 AND CASE WHEN json_valid(value) THEN json_extract(value,'$.ci_binding') END IS ?2", vec![task,binding]),
+        Scope::TaskBindingWithTimers(task, binding) => ("SELECT section,id,value FROM records INDEXED BY records_task_binding
+            WHERE section='operations' AND task=?1 AND CASE WHEN json_valid(value) THEN json_extract(value,'$.ci_binding') END IS ?2
+            UNION ALL SELECT section,id,value FROM records INDEXED BY records_task_binding
+            WHERE section='operations' AND task=?1 AND CASE WHEN json_valid(value) THEN json_extract(value,'$.ci_binding') END IS NULL", vec![task,binding]),
         Scope::MergeWaits(task, id) => ("SELECT section,id,value FROM records WHERE section='operations' AND id=?2
             UNION ALL SELECT section,id,value FROM records INDEXED BY records_task_active
             WHERE section='operations' AND task=?1 AND active=1 AND status IN ('preparing','armed','pending') AND id<>?2", vec![task,id]),
