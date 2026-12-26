@@ -165,9 +165,10 @@ impl StandInCompletion {
                 if previous["status"] == "waiting_ci" && previous["generation"] == generation {
                     return completion;
                 }
+                let seq = ci::wait_seq(link);
                 // Reusing a delivery creates no new turn to recover the outcome from.
                 link.runtime_handle["standInResult"] = json!({
-                    "status":"waiting_ci", "generation":generation, "ciOutcome":outcome, "ciWaits":waits
+                    "status":"waiting_ci", "generation":generation, "ciOutcome":outcome, "ciWaits":waits, "ciWaitsSeq":seq
                 });
                 return completion;
             }

@@ -123,6 +123,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "changeRequests",
     "delegatedCiRepositories",
     "delegatedCiWait",
+    "delegatedCiWaitSeq",
     "delegatedCiClosedCommand",
     SESSIONS_KEY,
     HISTORY_PRUNED_THROUGH,

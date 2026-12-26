@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createDelegatedGitlabCiStory } from './stand-in-delegated-gitlab-ci.mjs'
 import { createIssueRepositoryStory, siteCommand } from './stand-in-issue-repositories.mjs'
 import { collectCleanupErrors } from './cleanup.mjs'
 import { withCloudRuntimeRequest } from './cloud-runtime-request.mjs'
@@ -46,13 +47,19 @@ function assertRemoteResult(text, taskId, conclusion) {
 }
 
 /** Exercise both native Executors under the same Issue and owner conversation. */
-export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRoleId }) {
+export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRoleId, resultDir }) {
   const branches = [
     { key: 'local', roleId: localRoleId, coordinationRuns: 0 },
     { key: 'remote', roleId: remoteRoleId, coordinationRuns: 0 },
   ]
   const [local, remote] = branches
   const integration = createIssueRepositoryStory(local, testRoleId)
+  const gitlabCi = createDelegatedGitlabCiStory({
+    delegatedMr: DELEGATED_MR,
+    roleId: testRoleId,
+    resultDir,
+    siteRepositories: () => integration.siteRepositories(),
+  })
   const branchText = (text, branch) => `${text} (${branch.key})`
   const all = predicate => branches.every(predicate)
   const devPrompt = branch =>
@@ -63,6 +70,7 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
   let active = false
 
   return {
+    prepareApp: gitlabCi.prepareApp,
     prepareRepositories: integration.prepare,
     localSpecialists(device, workspace) {
       return [
@@ -153,6 +161,24 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
         latestUserText.includes('Wework delegated task result:') ||
         latestUserText.includes('A specialist task on another device has finished.')
 
+      if (stage === 'gitlab_ci') {
+        return gitlabCi.handleModel({
+          body,
+          userMessages,
+          latestUserText,
+          completedResult,
+          has,
+          result,
+          readOutput: id => readMcpToolOutput(body, id),
+          single,
+          ciTool,
+          say,
+          parent,
+          onReport: report => {
+            lastReport = report
+          },
+        })
+      }
       if (stage === 'integration' || stage === 'handoff') {
         return integration.handleModel({
           body,
@@ -869,6 +895,19 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
         issue,
         parent,
       })
+      await gitlabCi.verify({
+        executorHome,
+        sendOwner,
+        waitForReport,
+        until,
+        readBranches,
+        rpc,
+        comments,
+        issue,
+        parent,
+        resultDir,
+        uiTimeoutMs,
+      })
       const roleButton = `[data-testid="stand-in-overview-role-${roleId}"]`
       const roleBadge = `${roleButton} [data-testid="stand-in-role-unread-count"]`
       const assistantReply =
@@ -929,9 +968,10 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
       await control.command('click', '[data-testid="stand-in-details-open"]')
       active = false
     },
-    cleanup() {
+    async cleanup() {
       active = false
       integration.cleanup()
+      await gitlabCi.cleanup()
       for (const branch of branches) {
         branch.heldDev?.destroy()
         branch.heldDev = null
@@ -951,6 +991,7 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
           attempt: branch.attempt,
           coordinationRuns: branch.coordinationRuns,
         })),
+        gitlabCi: gitlabCi.diagnostics(),
         optionalResultReceived: skipFinished,
       }
     },

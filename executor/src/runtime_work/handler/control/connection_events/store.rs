@@ -40,7 +40,17 @@ const TASK_OPERATION_INDEXES: &str = "
         WHERE section='operations';
     CREATE INDEX IF NOT EXISTS records_task_projection
         ON records(section,task,status)
-        WHERE section='operations' AND metadata<>'null';";
+        WHERE section='operations' AND metadata<>'null';
+    CREATE INDEX IF NOT EXISTS records_task_ci_waits
+        ON records(
+            task,
+            CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.ci_binding') END,
+            CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata,'$.ci_wait_seq'),0) ELSE 0 END,
+            id
+        )
+        WHERE section='operations' AND active=1
+          AND status IN ('preparing','armed','pending')
+          AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.wait_for_event')=1 ELSE 0 END;";
 
 pub(super) enum Scope<'a> {
     Row(&'a str, &'a str),
@@ -239,6 +249,8 @@ fn save(
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         serde_json::to_string(&fields).map_err(storage)?
+    } else if section == "operations" && record["status"] == "cancelled" {
+        "null".into()
     } else if section == "operations" && record["status"] == "delivered" {
         let projection = crate::runtime_work::response::task_connection_subscriptions([record]);
         serde_json::to_string(&projection.first()).map_err(storage)?
@@ -246,6 +258,9 @@ fn save(
         let mut projection = public_subscription(record);
         if let Some(scope) = record.get("ci_binding") {
             projection["ci_binding"] = scope.clone();
+        }
+        if let Some(seq) = record.get("ci_wait_seq") {
+            projection["ci_wait_seq"] = seq.clone();
         }
         serde_json::to_string(&projection).map_err(storage)?
     } else {
@@ -477,52 +492,104 @@ pub(super) fn update<T>(
     Ok(result)
 }
 
-// A single live sibling observed by the turn rules out settlement immediately.
+// Return the highest committed ci_wait_seq among active CI waits in this binding.
+pub(super) fn max_active_ci_wait_seq(
+    transaction: &Transaction<'_>,
+    task: &str,
+    binding: &str,
+) -> Result<u64, AppIpcError> {
+    use rusqlite::OptionalExtension;
+    let mut statement = transaction
+        .prepare_cached(
+            "SELECT CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata,'$.ci_wait_seq'),0) ELSE 0 END
+            FROM records INDEXED BY records_task_ci_waits
+            WHERE section='operations' AND active=1 AND task=?1
+            AND status IN ('preparing','armed','pending')
+            AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.ci_binding') END=?2
+            AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.wait_for_event')=1 ELSE 0 END
+            ORDER BY CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata,'$.ci_wait_seq'),0) ELSE 0 END DESC, id DESC
+            LIMIT 1",
+        )
+        .map_err(storage)?;
+    let max_seq: Option<i64> = statement
+        .query_row(params![task, binding], |row| row.get(0))
+        .optional()
+        .map_err(storage)?;
+    Ok(max_seq.unwrap_or(0).max(0) as u64)
+}
+
+// Return the active sibling with the smallest ci_wait_seq. Because waits are
+// projected monotonically, an active sibling with seq > observed_seq proves no
+// earlier observed wait remains active without scanning late waits.
 pub(super) fn another_ci_wait(
     transaction: &Transaction<'_>,
     task: &str,
     id: &str,
     binding: &str,
-) -> Result<Option<String>, AppIpcError> {
+) -> Result<Option<(String, u64)>, AppIpcError> {
     use rusqlite::OptionalExtension;
-    transaction
-        .query_row(
-            "SELECT id FROM records WHERE section='operations' AND task=?1
-            AND status IN ('preparing','armed','pending') AND id<>?2
-            AND json_extract(metadata,'$.ci_binding')=?3
-            AND json_extract(metadata,'$.wait_for_event')=1 LIMIT 1",
-            params![task, id, binding],
-            |row| row.get(0),
+    let mut statement = transaction
+        .prepare_cached(
+            "SELECT id,
+                    CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata,'$.ci_wait_seq'),0) ELSE 0 END
+            FROM records INDEXED BY records_task_ci_waits
+            WHERE section='operations' AND active=1 AND task=?1
+            AND status IN ('preparing','armed','pending')
+            AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.ci_binding') END=?2
+            AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.wait_for_event')=1 ELSE 0 END
+            AND id<>?3
+            ORDER BY CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata,'$.ci_wait_seq'),0) ELSE 0 END ASC, id ASC
+            LIMIT 1",
         )
+        .map_err(storage)?;
+    statement
+        .query_row(params![task, binding, id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?.max(0) as u64,
+            ))
+        })
         .optional()
         .map_err(storage)
 }
 
-// Only inspect IDs observed by the completed turn. A later registration
-// must neither displace its last receipt nor settle the earlier result.
-pub(super) fn closes_observed_waits(
+// Check whether any active wait with ci_wait_seq <= max_seq remains outside `closing`.
+pub(super) fn has_active_observed_ci_wait(
     transaction: &Transaction<'_>,
-    observed: &Value,
+    task: &str,
+    binding: &str,
+    max_seq: u64,
     closing: &[&str],
 ) -> Result<bool, AppIpcError> {
-    let waits = observed.as_object().ok_or_else(ci::projection_error)?;
-    if waits.len() == 1 {
-        return Ok(true);
-    }
-    let closing: std::collections::BTreeSet<_> = closing.iter().copied().collect();
-    let remaining: Vec<_> = waits
-        .keys()
-        .filter(|id| !closing.contains(id.as_str()))
-        .collect();
-    transaction
-        .query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM json_each(?1) AS observed
-         CROSS JOIN records AS r WHERE r.section='operations' AND r.id=observed.value
-         AND r.status IN ('preparing','armed','pending'))",
-            [serde_json::to_string(&remaining).map_err(storage)?],
-            |row| row.get(0),
+    let limit = closing.len().saturating_add(1) as i64;
+    let closing_set = (closing.len() > 4).then(|| closing.iter().copied().collect::<HashSet<_>>());
+    let is_closing = |candidate: &str| {
+        closing_set.as_ref().map_or_else(
+            || closing.contains(&candidate),
+            |set| set.contains(candidate),
         )
-        .map_err(storage)
+    };
+    let mut statement = transaction
+        .prepare_cached(
+            "SELECT id FROM records INDEXED BY records_task_ci_waits
+             WHERE section='operations' AND active=1 AND task=?1
+               AND status IN ('preparing','armed','pending')
+               AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.ci_binding') END=?2
+               AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.wait_for_event')=1 ELSE 0 END
+               AND CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata,'$.ci_wait_seq'),0) ELSE 0 END<=?3
+             LIMIT ?4",
+        )
+        .map_err(storage)?;
+    let mut rows = statement
+        .query(params![task, binding, max_seq as i64, limit])
+        .map_err(storage)?;
+    while let Some(row) = rows.next().map_err(storage)? {
+        let candidate = row.get_ref(0).map_err(storage)?.as_str().map_err(storage)?;
+        if !is_closing(candidate) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) fn update_and_read(
@@ -585,9 +652,9 @@ fn has_task_operation_indexes(connection: &Connection) -> Result<bool, AppIpcErr
     connection
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='index'
-               AND name IN ('records_task_operation', 'records_task_projection', 'records_task_active','records_ci_settlement','records_task_binding')",
+               AND name IN ('records_task_operation', 'records_task_projection', 'records_task_active','records_ci_settlement','records_task_binding','records_task_ci_waits')",
             [],
-            |row| row.get::<_, i64>(0).map(|count| count == 5),
+            |row| row.get::<_, i64>(0).map(|count| count == 6),
         )
         .map_err(storage)
 }

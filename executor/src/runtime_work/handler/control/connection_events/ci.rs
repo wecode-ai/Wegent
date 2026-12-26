@@ -96,29 +96,127 @@ pub(in crate::runtime_work::handler) fn wait_ids(link: &RuntimeTaskLink) -> Opti
         .filter(|ids| ids.as_object().is_some_and(|map| !map.is_empty()))
 }
 
+pub(in crate::runtime_work::handler) fn wait_seq(link: &RuntimeTaskLink) -> Option<u64> {
+    let seqs = link.runtime_handle.get("delegatedCiWaitSeq")?;
+    let scope = binding(link)?;
+    seqs.get(scope.as_str()?)?.as_u64()
+}
+
 pub(in crate::runtime_work::handler) fn waiting(link: &RuntimeTaskLink) -> bool {
     wait_ids(link).is_some()
 }
 
-pub(super) fn observed_waits(
-    link: &RuntimeTaskLink,
+pub(super) fn observed_waits<'a>(
+    link: &'a RuntimeTaskLink,
     record: &Value,
     closing: &[&str],
-) -> Option<Value> {
+) -> Option<(&'a serde_json::Map<String, Value>, u64)> {
     if !bound(record, link) {
         return None;
     }
     let result = &link.runtime_handle["standInResult"];
-    let affected = |ids: &Value| closing.iter().any(|id| ids[*id] == true);
+    let affected = |ids: &serde_json::Map<String, Value>| {
+        closing
+            .iter()
+            .any(|id| ids.get(*id).is_some_and(|value| *value == true))
+    };
     if result["status"] == "waiting_ci"
-        && affected(&result["ciWaits"])
         && result["generation"]
             == crate::runtime_work::stand_in_result::completion_generation(&link.runtime_handle)
     {
-        return Some(result["ciWaits"].clone());
+        if let Some(ids) = result["ciWaits"].as_object().filter(|ids| affected(ids)) {
+            return Some((ids, result["ciWaitsSeq"].as_u64().unwrap_or(0)));
+        }
     }
     // Completion can still arrive before the terminal projection commits.
-    wait_ids(link).filter(|ids| affected(ids)).cloned()
+    let ids = wait_ids(link)
+        .and_then(Value::as_object)
+        .filter(|ids| affected(ids))?;
+    Some((ids, wait_seq(link).unwrap_or(0)))
+}
+
+impl RuntimeWorkRpcHandler {
+    pub(super) fn task_ci_wait_seq_floor(
+        &self,
+        task: &str,
+        binding: &str,
+    ) -> Result<u64, AppIpcError> {
+        self.store
+            .with_loaded_task(task, |link| {
+                let Some(link) = link else {
+                    return 0;
+                };
+                let projected = link.runtime_handle["delegatedCiWaitSeq"]
+                    .get(binding)
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let result = link.runtime_handle["standInResult"]["ciWaitsSeq"]
+                    .as_u64()
+                    .unwrap_or(0);
+                projected.max(result)
+            })
+            .ok_or_else(projection_error)
+    }
+
+    // Return `Some(ciWaits)` iff the minimum-sequence active sibling proves no
+    // wait from the observed prefix remains active. Never holds `store.index`
+    // across SQLite and clones `ciWaits` at most once on closure.
+    pub(super) fn closed_observed_ci_waits_for_sibling(
+        &self,
+        task: &str,
+        record: &Value,
+        closing: &[&str],
+        sibling_id: &str,
+        sibling_seq: u64,
+    ) -> Result<Option<Value>, AppIpcError> {
+        self.store
+            .with_loaded_task(task, |link| {
+                let link = link?;
+                let (waits, observed_seq) = observed_waits(link, record, closing)?;
+                if sibling_seq <= observed_seq
+                    || waits.get(sibling_id).is_some_and(|value| *value == true)
+                {
+                    return None;
+                }
+                Some(Value::Object(waits.clone()))
+            })
+            .ok_or_else(projection_error)
+    }
+
+    pub(super) fn replaced_observed_owner<'a>(
+        &self,
+        task: &str,
+        record: &Value,
+        superseded: &[&'a str],
+    ) -> Result<Option<(&'a str, u64)>, AppIpcError> {
+        self.store
+            .with_loaded_task(task, |link| {
+                let link = link?;
+                let (waits, observed_seq) = observed_waits(link, record, superseded)?;
+                let owner = superseded
+                    .iter()
+                    .rev()
+                    .find(|old_id| waits.get(**old_id).is_some_and(|value| *value == true))
+                    .copied()?;
+                Some((owner, observed_seq))
+            })
+            .ok_or_else(projection_error)
+    }
+
+    pub(super) fn snapshot_observed_ci_waits(
+        &self,
+        task: &str,
+        record: &Value,
+        closing: &[&str],
+    ) -> Result<Option<Value>, AppIpcError> {
+        self.store
+            .with_loaded_task(task, |link| {
+                let link = link?;
+                let (waits, _) = observed_waits(link, record, closing)?;
+                Some(Value::Object(waits.clone()))
+            })
+            .ok_or_else(projection_error)
+    }
 }
 
 pub(in crate::runtime_work::handler) fn owns_result(
@@ -446,6 +544,7 @@ impl RuntimeWorkRpcHandler {
             if !self.project_task_connection_subscriptions(&projection, projected) {
                 return Err(projection_error());
             }
+            drop(projection);
             // The journal may have committed before an earlier task write failed.
             let (receipt, status) = committed.unwrap_or_else(|| {
                 (

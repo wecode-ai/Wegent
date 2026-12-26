@@ -471,6 +471,7 @@ fn task_projection_releases_delivered_snapshots_without_deleting_receipts() {
              DROP INDEX records_task_binding;
              DROP INDEX records_task_projection;
              DROP INDEX records_task_active;
+             DROP INDEX records_task_ci_waits;
              WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<2000)
              INSERT INTO records
              SELECT section, 'receipt-' || n, value, task, source, status, expires, cloud,
@@ -1042,5 +1043,180 @@ fn goal_cancellation_cannot_be_overwritten_by_an_earlier_ci_projection() {
     assert_eq!(
         current.runtime_handle["connectionEventSubscriptions"],
         json!([])
+    );
+}
+
+#[test]
+fn sequential_ci_wait_cancellations_keep_observed_closure_indexed_and_settle_once() {
+    use crate::runtime_work::handler::{control::tests::EnvGuard, stand_in_outcome::Outcome};
+    let _env_lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::home(root.path().to_str().unwrap());
+    let database = root.path().join("runtime.sqlite");
+    let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+    handler.store =
+        RuntimeWorkStore::open_device(root.path().join("runtime/index.json"), &database, true);
+    let mut link = RuntimeTaskLink::new_pending(
+        "caller".into(),
+        root.path().to_string_lossy().into_owned(),
+        "Issue".into(),
+    );
+    link.runtime_handle = json!({
+        "origin":{"type":"stand_in_task","initiatedBy":"stand_in","deviceId":handler.device_id,
+            "sourceTaskId":"parent","standInId":"developer","userId":7,
+            "roleDelegation":{"ancestors":["parent"],"root":"caller"}},
+        "lastTurnId":"native-turn",
+        "executionRequest":{"runtime_command_id":"original","user_id":7,
+            "standInDelegation":{"userId":7,"sourceTaskId":"parent","attempt":0,
+                "roleDelegation":{"ancestors":["parent"],"root":"caller"}}}
+    });
+    let binding = ci::binding(&link).unwrap();
+    let mut wait = json!({
+        "task_id":"caller","device_id":handler.device_id,
+        "ci_binding":binding,"wait_for_event":true,"status":"pending"
+    });
+    handler.store.upsert_task(link);
+    let ids: Vec<String> = (0..12).map(|index| format!("wait-{index:02}")).collect();
+    for id in &ids {
+        handler.save_event_subscription(id, &wait).unwrap();
+    }
+    let sql = rusqlite::Connection::open(&database).unwrap();
+    sql.execute_batch(
+        "CREATE TRIGGER interrupt_late BEFORE UPDATE ON runtime_work_tasks
+         BEGIN SELECT RAISE(ABORT, 'late wait projection interrupted'); END;",
+    )
+    .unwrap();
+    // Seed non-CI waits and many armed late waits whose IDs both precede and
+    // interleave the observed waits, all committed after the observed prefix.
+    let late_ids: Vec<String> = (0..80)
+        .map(|index| {
+            if index % 2 == 0 {
+                format!("a-late-{index:03}")
+            } else {
+                format!("wait-{:02}-late-{index:03}", index % ids.len())
+            }
+        })
+        .collect();
+    let mut late_wait = wait.clone();
+    late_wait["status"] = json!("armed");
+    transact(&handler.event_subscription_path(), |state| {
+        for index in 0..100 {
+            state["operations"][format!("non-ci-{index:03}")] = json!({
+                "task_id":"caller","device_id":handler.device_id,
+                "status":"armed","wait_for_event":false
+            });
+        }
+        Ok(())
+    })
+    .unwrap();
+    for late_id in &late_ids {
+        assert_eq!(
+            handler
+                .save_event_subscription(late_id, &late_wait)
+                .unwrap_err()
+                .code,
+            "control_storage_failed"
+        );
+    }
+    sql.execute_batch("DROP TRIGGER interrupt_late").unwrap();
+    let turn = handler.start_local_task_execution(
+        "caller".into(),
+        tokio::sync::oneshot::channel().0,
+        tokio::sync::oneshot::channel().1,
+    );
+    assert!(handler.finish_local_shell_task("caller", turn, "done", Outcome::Risk));
+    let waiting = handler.store.get_task("caller").unwrap();
+    assert_eq!(
+        waiting.runtime_handle["standInResult"]["status"],
+        "waiting_ci"
+    );
+    assert_eq!(
+        waiting.runtime_handle["standInResult"]["ciWaits"]
+            .as_object()
+            .unwrap()
+            .len(),
+        ids.len()
+    );
+    let observed_seq = waiting.runtime_handle["standInResult"]["ciWaitsSeq"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(observed_seq, ids.len() as u64);
+    handler
+        .save_event_subscription(late_ids.last().unwrap(), &late_wait)
+        .unwrap();
+
+    // Verify covering index lookup returns the lowest-sequence active sibling
+    // in O(log(N+M)) without scanning non-CI or higher-sequence late waits.
+    {
+        let connection = open(&handler.event_subscription_path()).unwrap();
+        let mut query = connection
+            .prepare(
+                "SELECT id,
+                        CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata,'$.ci_wait_seq'),0) ELSE 0 END
+                 FROM records INDEXED BY records_task_ci_waits
+                 WHERE section='operations' AND active=1 AND task=?1
+                   AND status IN ('preparing','armed','pending')
+                   AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.ci_binding') END=?2
+                   AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.wait_for_event')=1 ELSE 0 END
+                   AND id<>?3
+                 ORDER BY CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata,'$.ci_wait_seq'),0) ELSE 0 END ASC, id ASC
+                 LIMIT 1",
+            )
+            .unwrap();
+        let (next_id, next_seq) = query
+            .query_row(
+                params!["caller", binding.as_str().unwrap(), "wait-00"],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64)),
+            )
+            .unwrap();
+        assert_eq!(next_id, "wait-01");
+        assert!(next_seq <= observed_seq);
+        assert_eq!(query.get_status(StatementStatus::FullscanStep), 0);
+        assert!(query.get_status(StatementStatus::VmStep) < 100);
+    }
+
+    wait["status"] = json!("cancelled");
+    for (index, id) in ids.iter().enumerate() {
+        handler.save_event_subscription(id, &wait).unwrap();
+        read(
+            &handler.event_subscription_path(),
+            Scope::Row("operations", id),
+            |state| {
+                let saved = &state["operations"][id];
+                let last = index + 1 == ids.len();
+                assert_eq!(saved["ci_settlement_pending"] == true, last);
+                if last {
+                    assert_eq!(saved["ci_settlement_owner"], json!(id));
+                    assert_eq!(
+                        saved["ci_settlement_waits"],
+                        waiting.runtime_handle["standInResult"]["ciWaits"]
+                    );
+                } else {
+                    assert!(saved.get("ci_settlement_waits").is_none());
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        handler.store.get_task("caller").unwrap().runtime_handle["standInResult"]["status"],
+        "waiting_ci"
+    );
+    for late_id in &late_ids {
+        handler.save_event_subscription(late_id, &wait).unwrap();
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime
+        .block_on(handler.dispatch_conversation_connection_events(true, false))
+        .unwrap();
+    let settled = handler.store.get_task("caller").unwrap();
+    assert!(!ci::waiting(&settled));
+    assert_eq!(
+        settled.runtime_handle["standInResult"]["status"],
+        "cancelled"
     );
 }

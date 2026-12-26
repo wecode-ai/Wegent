@@ -388,16 +388,19 @@ impl RuntimeWorkRpcHandler {
         } else {
             superseded
         };
-        let observed = if record["ci_binding"].is_string()
+        let active_ci = record["ci_binding"].is_string()
+            && persisted["wait_for_event"] == true
+            && matches!(
+                persisted["status"].as_str(),
+                Some("preparing" | "armed" | "pending")
+            );
+        let check_observed = record["ci_binding"].is_string()
             && (!superseded.is_empty() || ci::settlement_status(record).is_some())
-            && record["ci_settlement_pending"] != true
-        {
-            self.store
-                .read_task(task, |link| ci::observed_waits(link, record, closing))
-                .flatten()
-        } else {
-            None
-        };
+            && record["ci_settlement_pending"] != true;
+        if check_observed || active_ci {
+            // Refresh outside SQLite's writer lock so transaction checks stay in-memory.
+            self.store.read_task(task, |_| ());
+        }
         let mut receipt = None;
         let scope = if superseded.is_empty() {
             event_store::Scope::Row("operations", id)
@@ -411,7 +414,6 @@ impl RuntimeWorkRpcHandler {
             &self.event_subscription_path(),
             scope,
             |transaction, state| {
-                let mut replaced_owner = None;
                 for old_id in superseded {
                     let old = state["operations"]
                         .get_mut(*old_id)
@@ -425,26 +427,32 @@ impl RuntimeWorkRpcHandler {
                     {
                         return Err(ci::projection_error());
                     }
-                    if observed
-                        .as_ref()
-                        .is_some_and(|waits| waits[*old_id] == true)
-                    {
-                        if old["ci_binding"] != record["ci_binding"]
-                            || ci::settlement_status(old).is_some()
-                        {
-                            return Err(ci::projection_error());
-                        }
-                        replaced_owner = Some(*old_id);
-                    }
                     old["status"] = json!("cancelled");
                     mark_cloud_cancellation(old);
                 }
-                if let (Some(owner), Some(waits)) = (replaced_owner, &observed) {
-                    if event_store::closes_observed_waits(transaction, waits, closing)? {
-                        let old = &mut state["operations"][owner];
-                        old["ci_settlement_pending"] = json!(true);
-                        old["ci_settlement_owner"] = json!(owner);
-                        old["ci_settlement_waits"] = waits.clone();
+                if !superseded.is_empty() && check_observed {
+                    if let Some((owner, observed_seq)) =
+                        self.replaced_observed_owner(task, record, superseded)?
+                    {
+                        let binding = record["ci_binding"]
+                            .as_str()
+                            .ok_or_else(ci::projection_error)?;
+                        if !event_store::has_active_observed_ci_wait(
+                            transaction,
+                            task,
+                            binding,
+                            observed_seq,
+                            superseded,
+                        )? {
+                            if let Some(waits) =
+                                self.snapshot_observed_ci_waits(task, record, superseded)?
+                            {
+                                let old = &mut state["operations"][owner];
+                                old["ci_settlement_pending"] = json!(true);
+                                old["ci_settlement_owner"] = json!(owner);
+                                old["ci_settlement_waits"] = waits;
+                            }
+                        }
                     }
                 }
                 if state["operations"][id]["status"] == "cancelled"
@@ -459,6 +467,24 @@ impl RuntimeWorkRpcHandler {
                 {
                     // A shared collector may capture this consumer while its task is reading health.
                     persisted = state["operations"][id].clone();
+                }
+                if active_ci {
+                    let previous = &state["operations"][id];
+                    let binding = record["ci_binding"]
+                        .as_str()
+                        .ok_or_else(ci::projection_error)?;
+                    if matches!(
+                        previous["status"].as_str(),
+                        Some("preparing" | "armed" | "pending")
+                    ) {
+                        persisted["ci_wait_seq"] =
+                            json!(previous["ci_wait_seq"].as_u64().unwrap_or(0));
+                    } else {
+                        let active_max =
+                            event_store::max_active_ci_wait_seq(transaction, task, binding)?;
+                        let floor = self.task_ci_wait_seq_floor(task, binding)?;
+                        persisted["ci_wait_seq"] = json!(active_max.max(floor).saturating_add(1));
+                    }
                 }
                 if let Some(status) = ci::settlement_status(&persisted) {
                     // Only a transition or an unfinished receipt can settle a wait.
@@ -491,21 +517,20 @@ impl RuntimeWorkRpcHandler {
                         Some(stored.clone())
                     } else if prior_status != Some(status) {
                         let sibling = event_store::another_ci_wait(transaction, task, id, binding)?;
-                        Some(match (sibling, &observed) {
-                            (None, _) => json!(id),
-                            (Some(other), Some(waits))
-                                if waits[other.as_str()] != true
-                                    && event_store::closes_observed_waits(
-                                        transaction,
-                                        waits,
-                                        closing,
-                                    )? =>
-                            {
-                                persisted["ci_settlement_waits"] = waits.clone();
-                                json!(id)
+                        match sibling {
+                            None => Some(json!(id)),
+                            Some((other_id, other_seq)) if check_observed => {
+                                if let Some(waits) = self.closed_observed_ci_waits_for_sibling(
+                                    task, record, closing, &other_id, other_seq,
+                                )? {
+                                    persisted["ci_settlement_waits"] = waits;
+                                    Some(json!(id))
+                                } else {
+                                    Some(json!(false))
+                                }
                             }
-                            _ => json!(false),
-                        })
+                            Some(_) => Some(json!(false)),
+                        }
                     } else {
                         None
                     };
@@ -522,6 +547,7 @@ impl RuntimeWorkRpcHandler {
         )?;
         if let Some(task) = record["task_id"].as_str() {
             let persisted = self.project_task_connection_subscriptions(&projection, projected);
+            drop(projection);
             if record["ci_binding"].is_string() {
                 // A confirmed deletion has no local result to settle. Keep any
                 // cloud cancellation independent of this local acknowledgement.
@@ -563,7 +589,13 @@ impl RuntimeWorkRpcHandler {
             unreachable!("event subscription projection always contains operations");
         };
         let mut waits = serde_json::Map::new();
+        let mut wait_seqs = serde_json::Map::new();
         for (id, record) in &mut operations {
+            let seq = record
+                .as_object_mut()
+                .and_then(|fields| fields.remove("ci_wait_seq"))
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0);
             if let Some(Value::String(scope)) = record
                 .as_object_mut()
                 .and_then(|fields| fields.remove("ci_binding"))
@@ -576,6 +608,10 @@ impl RuntimeWorkRpcHandler {
                 {
                     // A native turn can finish while a journal write is in flight.
                     // Bind its result to the immutable subscriptions it actually saw.
+                    let entry = wait_seqs.entry(scope.clone()).or_insert_with(|| json!(0));
+                    if seq > entry.as_u64().unwrap_or(0) {
+                        *entry = json!(seq);
+                    }
                     waits.entry(scope).or_insert_with(|| json!({}))[id.as_str()] = json!(true);
                 }
             }
@@ -603,8 +639,10 @@ impl RuntimeWorkRpcHandler {
             }
             if !waits.is_empty() {
                 link.runtime_handle["delegatedCiWait"] = Value::Object(waits);
+                link.runtime_handle["delegatedCiWaitSeq"] = Value::Object(wait_seqs);
             } else if let Some(handle) = link.runtime_handle.as_object_mut() {
                 handle.remove("delegatedCiWait");
+                handle.remove("delegatedCiWaitSeq");
             }
             if link.runtime_handle["connectionEventSubscriptions"] != subscriptions {
                 link.runtime_handle["connectionEventSubscriptions"] = subscriptions;
