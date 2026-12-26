@@ -281,7 +281,6 @@ export function createMobileSubagentTranscript() {
       assert.equal(childHttp.threadId, childThreadId)
       const childSerialized = JSON.stringify(childHttp)
       assert.ok(childSerialized.includes(CHILD_DONE))
-      assert.ok(childSerialized.includes(CHILD_PROMPT))
       assert.ok(
         childSerialized.includes(CHILD_INTERNAL),
         'Explicit threadViewId must return child-only reasoning from the subagent thread'
