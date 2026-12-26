@@ -1,5 +1,5 @@
 import { useCallback, useState, useSyncExternalStore } from 'react'
-import { subscribeWorkbenchService } from '@/desktop/workbenchService'
+import { createWorkbenchControlOwner } from '@/desktop/workbenchControlOwner'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { WeworkSchemeInput } from '@/features/notifications/weworkSchemeService'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
@@ -7,80 +7,19 @@ import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 export type AppControlInput = Pick<WeworkSchemeInput, 'tabs' | 't' | 'connection'> & {
   services: WorkbenchServices
 }
-interface Removal {
-  id: string
-  linked: boolean
-  settle(approved: boolean): void
-}
-
 function createControl() {
-  let input: AppControlInput | undefined
-  let pending: Removal | null = null
-  let release: (() => void) | undefined
-  let notify: (() => void) | undefined
-  function confirm(id: string, linked: boolean) {
-    if (pending || !notify) throw new Error('Confirmation unavailable')
-    return new Promise<boolean>(resolve => {
-      const settle = (approved: boolean) => {
-        if (pending?.settle !== settle) return
-        clearTimeout(timer)
-        pending = null
-        notify?.()
-        resolve(approved)
-      }
-      const timer = setTimeout(() => settle(false), 45000)
-      pending = { id, linked, settle }
-      notify?.()
-    })
-  }
-  return {
-    snapshot: () => pending,
-    subscribe(next: AppControlInput, listener: () => void) {
-      input = next
-      notify = listener
-      if (!release) {
-        const stops = (['app_lifecycle', 'app_market'] as const).map(scope =>
-          subscribeWorkbenchService(scope, async (args, verify) => {
-            const owner = input
-            const { controlApp } = await import('./controlApp')
-            function current() {
-              if (
-                !owner ||
-                !input ||
-                owner.services !== input.services ||
-                owner.connection?.token !== input.connection?.token
-              )
-                throw new Error('Account changed')
-              return input
-            }
-            const result = await controlApp(
-              scope,
-              args,
-              current,
-              async () => {
-                await verify()
-                current()
-              },
-              confirm
-            )
-            current()
-            return result
-          })
-        )
-        release = () => stops.forEach(stop => stop?.())
-      }
-      return () => {
-        notify = undefined
-        input = undefined
-        queueMicrotask(() => {
-          if (input) return
-          pending?.settle(false)
-          release?.()
-          release = undefined
-        })
-      }
+  return createWorkbenchControlOwner<
+    AppControlInput,
+    { id: string; linked: boolean },
+    'app_lifecycle' | 'app_market'
+  >(
+    ['app_lifecycle', 'app_market'],
+    async (scope, args, current, verify, confirm) => {
+      const { controlApp } = await import('./controlApp')
+      return controlApp(scope, args, current, verify, (id, linked) => confirm({ id, linked }))
     },
-  }
+    (a, b) => a.services === b.services && a.connection?.token === b.connection?.token
+  )
 }
 
 // Retain the service across tab changes, but never across account owners.

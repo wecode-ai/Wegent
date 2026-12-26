@@ -111,7 +111,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         // App downloads and interactive removal confirmations outlive a preference read.
         let timeout = match args["scope"].as_str() {
-            Some("app_lifecycle" | "app_market") => 60,
+            Some("app_lifecycle" | "app_market" | "project_management") => 60,
             _ => 8,
         };
         let (_ticket, result) = self

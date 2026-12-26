@@ -745,6 +745,7 @@ impl RuntimeWorkRpcHandler {
                         &request.runtime_workspace_roots,
                         None,
                         None,
+                        None,
                     )
                     .map_err(|error| AppIpcError::new("codex_global_state_error", error))?;
                 }

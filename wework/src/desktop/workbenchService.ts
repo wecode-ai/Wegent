@@ -3,6 +3,7 @@ import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environm
 
 type Data = Record<string, unknown>
 export interface ServiceRequest {
+  tabPreferences?: Data
   target?: string
   offset?: number
   patch?: Data
@@ -11,7 +12,8 @@ export class InvalidServiceInput extends Error {}
 
 type Handler = (
   args: ServiceRequest,
-  verify: () => Promise<void>
+  verify: () => Promise<void>,
+  expiresAt: number
 ) => Promise<{ settings: Data; schema: Data }>
 
 // Deliver requests to the primary account service only, never to retained
@@ -20,10 +22,11 @@ export function subscribeWorkbenchService(scope: string, handler: Handler) {
   if (!isElectronRuntime() || getDesktopWindowLabel() !== 'main') return
   let active = true
   async function dispatch(id: string) {
-    const claimed = await invokeDesktopHost<{ args: ServiceRequest; claim: string } | null>(
-      'workbench.service',
-      { id, action: 'claim' }
-    )
+    const claimed = await invokeDesktopHost<{
+      args: ServiceRequest
+      claim: string
+      expiresAt: number
+    } | null>('workbench.service', { id, action: 'claim' })
     if (!claimed) return
     const { args, claim } = claimed
     const call = <T>(action: string, result?: unknown) =>
@@ -34,7 +37,7 @@ export function subscribeWorkbenchService(scope: string, handler: Handler) {
     }
     let result
     try {
-      if (active) result = await handler(args, verify)
+      if (active) result = await handler(args, verify, claimed.expiresAt)
     } catch (cause) {
       if (cause instanceof InvalidServiceInput) {
         console.warn('[Wework] Rejected service input', scope, cause.message)

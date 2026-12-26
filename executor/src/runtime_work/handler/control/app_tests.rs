@@ -161,6 +161,14 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
                 "aiSettings":{"instructions":"initial","modelSelection":{"modelName":"model","options":{"api_key":"private-secret","effort":"high"}},"plugins":[{"id":"preserved"}]}
             })).await.unwrap();
             let target=&project["projectKey"];
+            let mut edit=json!({
+                "projectKey":target,"name":"Test","roots":[root.path()],
+                "expectedProject":{"name":"Test","roots":["stale"]},
+                "defaultProjectSpace":null
+            });
+            assert!(handler.upsert_local_project(edit.clone()).await.unwrap_err().message.contains("Project changed"));
+            edit["expectedProject"]["roots"]=json!([root.path()]);
+            handler.upsert_local_project(edit).await.unwrap();
             let changed=tool(&runtime,&context,"update_workbench_settings",json!({
                 "scope":"project","target":target,"patch":{"instructions":"revised"}
             })).await;

@@ -129,7 +129,7 @@ fn legacy_duplicate_ids_keep_their_first_position_and_full_order_length() {
 fn root_index_matches_legacy_scope_specificity_and_sidebar_ties() {
     let payload = json!({
         "local-projects": {
-            "first": {"name": "First"},
+            "first": {"name": " First "},
             "last": {"name": "Last"},
             "nested": {"name": "Nested"}
         },
@@ -146,6 +146,9 @@ fn root_index_matches_legacy_scope_specificity_and_sidebar_ties() {
         "project-order": ["first", "mirror", "nested", "last", "remote-parent", "remote-child"]
     });
     let index = index_from_payload(payload.as_object().unwrap());
+    let first = index.project_for_key("first").unwrap();
+    assert_eq!(first.name, "First");
+    assert_eq!(first.roots, ["/code"]);
     for (path, project) in [
         ("/code", Some("last")),
         ("/code/./file", Some("last")),

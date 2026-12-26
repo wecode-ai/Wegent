@@ -5,6 +5,7 @@ import { InvalidSettings } from './workbench-settings.js'
 type Data = Record<string, unknown>
 interface Request {
   args: Data
+  expiresAt: number
   verify(): Promise<void>
   claim?: string
   finish(result?: Data, error?: Error): void
@@ -32,7 +33,12 @@ export function requestWorkbenchService(
       if (result) resolve(result)
       else reject(error ?? new Error('Workbench service unavailable'))
     }
-    const timeout = args.scope === 'app_market' || args.scope === 'app_lifecycle' ? 59000 : 7500
+    const timeout =
+      args.scope === 'project_management' ||
+      args.scope === 'app_market' ||
+      args.scope === 'app_lifecycle'
+        ? 59000
+        : 7500
     const timer = setTimeout(() => finish(), timeout)
     const claimTimer =
       timeout > 7500
@@ -40,7 +46,7 @@ export function requestWorkbenchService(
             if (!pending.get(id)?.claim) finish()
           }, 7500)
         : undefined
-    pending.set(id, { args, verify, finish })
+    pending.set(id, { args, verify, finish, expiresAt: Date.now() + timeout })
     try {
       publish(id)
     } catch {
@@ -76,5 +82,7 @@ export async function handleWorkbenchService(params: Data) {
     return null
   }
   if (!pending.has(id)) return null
-  return params.action === 'claim' ? { args: request.args, claim: request.claim } : true
+  return params.action === 'claim'
+    ? { args: request.args, claim: request.claim, expiresAt: request.expiresAt }
+    : true
 }
