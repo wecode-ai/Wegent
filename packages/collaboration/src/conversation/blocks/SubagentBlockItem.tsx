@@ -11,7 +11,23 @@ import {
 } from './subagentPresentation'
 import type { SubagentBlock } from './types'
 
+const layouts = {
+  inline: {
+    members: 'subagent-members',
+    groupId: 'subagent-activity-inline-group',
+    itemId: 'subagent-activity-chip',
+    statusId: 'subagent-activity-status',
+  },
+  overview: {
+    members: 'subagent-members flex-1',
+    groupId: 'subagent-overview-group',
+    itemId: 'subagent-overview-item',
+    statusId: 'subagent-overview-status',
+  },
+}
+
 interface SubagentActivityGroupProps {
+  variant?: keyof typeof layouts
   blocks: SubagentBlock[]
   onOpenSubagent?: OpenSubagent
 }
@@ -25,26 +41,32 @@ const outcomes = {
   working: null,
 }
 
-export function SubagentActivityGroup({ blocks, onOpenSubagent }: SubagentActivityGroupProps) {
+export function SubagentActivityGroup({
+  blocks,
+  onOpenSubagent,
+  variant = 'inline',
+}: SubagentActivityGroupProps) {
   const { t } = useConversationTranslation()
   if (!blocks.length) return null
 
+  const layout = layouts[variant]
   const active = blocks.some(block => getSubagentState(block) === 'working')
   return (
     <section
       className="subagent-team flex w-full min-w-0 items-center text-text-primary"
       style={{ '--team-center': (blocks.length - 1) / 2 } as CSSProperties}
       aria-label={t('subagent.activity')}
-      data-testid="subagent-activity-inline-group"
+      data-testid={layout.groupId}
     >
       <AgentFace state={active ? 'working' : 'idle'} className="size-8" />
-      <div className="subagent-members">
+      <div className={layout.members}>
         {blocks.map((block, index) => (
           <SubagentRow
             key={getProcessingAnchor(block)}
             activityId={getProcessingAnchor(block)}
             name={getSubagentName(block, t)}
             state={getSubagentState(block)}
+            layout={layout}
             index={index}
             onOpen={onOpenSubagent}
           />
@@ -58,12 +80,14 @@ const SubagentRow = memo(function SubagentRow({
   activityId,
   name,
   state,
+  layout,
   index,
   onOpen,
 }: {
   activityId: string
   name: string
   state: AgentState
+  layout: (typeof layouts)[keyof typeof layouts]
   index: number
   onOpen?: OpenSubagent
 }) {
@@ -74,11 +98,13 @@ const SubagentRow = memo(function SubagentRow({
     <>
       <AgentFace state={state} seed={activityId} className="size-6" />
       <span className="subagent-label min-w-0 flex-1" aria-live="polite" aria-atomic="true">
-        <span className="min-w-0 truncate">{name}</span>
+        <Tooltip label={name} onlyWhenTruncated="not-full">
+          <span className="min-w-0 truncate">{name}</span>
+        </Tooltip>
         <span
           className="flex shrink-0 items-center gap-1 text-xs text-text-secondary"
           id={statusId}
-          data-testid="subagent-activity-status"
+          data-testid={layout.statusId}
         >
           {outcomes[state]}
           {status}
@@ -122,16 +148,14 @@ const SubagentRow = memo(function SubagentRow({
           aria-label={t('subagent.open_agent', { name })}
           aria-describedby={statusId}
           onClick={() => onOpen(activityId)}
-          data-testid="subagent-activity-chip"
+          data-testid={layout.itemId}
         >
           {content}
         </ControlButton>
       ) : (
-        <Tooltip label={name} onlyWhenTruncated="not-full">
-          <span className={row} data-testid="subagent-activity-chip">
-            {content}
-          </span>
-        </Tooltip>
+        <span className={row} data-testid={layout.itemId}>
+          {content}
+        </span>
       )}
     </div>
   )

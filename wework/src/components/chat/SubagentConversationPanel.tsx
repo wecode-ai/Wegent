@@ -1,21 +1,16 @@
 import { useTranslation } from '@/hooks/useTranslation'
 import type { SubagentBlock, WorkbenchMessage } from '@/types/workbench'
 import type { WorkspaceFileOpenOptions } from '@/types/workspace-files'
-import { SubagentAvatar } from '@wegent/collaboration/conversation'
+import { SubagentActivityGroup, SubagentAvatar } from '@wegent/collaboration/conversation'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowLeft, Bot, ChevronRight } from 'lucide-react'
-import { useId, useMemo } from 'react'
+import { memo, useId, useMemo } from 'react'
 import { AssistantMarkdown } from './AssistantMarkdown'
 import { ToolBlocksDisplay } from './blocks/ToolBlocksDisplay'
-import {
-  WORKSPACE_ACTIVITY_ROW_CLASS,
-  WorkspaceActivityRowContent,
-} from './WorkspaceActivityRowContent'
+import { DesktopConversationTranslation } from './DesktopConversationTranslation'
 import {
   type OpenSubagent,
-  getProcessingAnchor,
   getSubagentName,
-  getSubagentPreview,
   getSubagentState,
   getSubagentStatus,
   groupSubagentsByState,
@@ -80,32 +75,29 @@ export function SubagentEnvironmentSummary({ blocks, onOpen }: SubagentEnvironme
   )
 }
 
-export function SubagentOverviewPanel({ blocks, onSelect }: SubagentOverviewPanelProps) {
+export const SubagentOverviewPanel = memo(function SubagentOverviewPanel({
+  blocks,
+  onSelect,
+}: SubagentOverviewPanelProps) {
   const { t } = useTranslation('chat')
-  const groups = useMemo(() => groupSubagentsByState(blocks), [blocks])
 
   return (
     <section
-      className="h-full min-h-0 w-full overflow-y-auto bg-background px-3 py-5"
+      className="subagent-viewport h-full min-h-0 w-full overflow-y-auto bg-background px-4 py-5"
       data-testid="subagent-overview-panel"
     >
-      <div className="mx-auto w-full max-w-3xl space-y-6">
-        {groups.map(([state, members]) => (
-          <SubagentOverviewSection
-            key={state}
-            title={t('subagent.group_count', {
-              status: t(`subagent.status_${state}`),
-              count: members.length,
-            })}
-            blocks={members}
-            emptyState={state === 'working' ? t('subagent.no_active') : undefined}
-            onSelect={onSelect}
-          />
-        ))}
+      <div className="mx-auto w-full max-w-lg">
+        {blocks.length ? (
+          <DesktopConversationTranslation>
+            <SubagentActivityGroup blocks={blocks} onOpenSubagent={onSelect} variant="overview" />
+          </DesktopConversationTranslation>
+        ) : (
+          <div className="text-center text-sm text-text-muted">{t('subagent.no_active')}</div>
+        )}
       </div>
     </section>
   )
-}
+})
 
 export function SubagentConversationPanel({
   block,
@@ -275,73 +267,5 @@ export function SubagentConversationPanel({
         </div>
       </div>
     </section>
-  )
-}
-
-function SubagentOverviewSection({
-  title,
-  blocks,
-  emptyState,
-  onSelect,
-}: {
-  title: string
-  blocks: SubagentBlock[]
-  emptyState?: string
-  onSelect: OpenSubagent
-}) {
-  if (blocks.length === 0 && !emptyState) return null
-
-  return (
-    <section>
-      <h2 className="mb-2 px-2 text-sm text-text-secondary">{title}</h2>
-      {blocks.length === 0 ? (
-        <div className="px-2 py-1 text-sm text-text-secondary">{emptyState}</div>
-      ) : (
-        <div className="flex flex-col gap-1">
-          {blocks.map(block => (
-            <SubagentOverviewItem
-              key={getProcessingAnchor(block)}
-              block={block}
-              onSelect={onSelect}
-            />
-          ))}
-        </div>
-      )}
-    </section>
-  )
-}
-
-function SubagentOverviewItem({
-  block,
-  onSelect,
-}: {
-  block: SubagentBlock
-  onSelect: OpenSubagent
-}) {
-  const { t } = useTranslation('chat')
-  const name = getSubagentName(block, t)
-  const preview = getSubagentPreview(block, t)
-  const distinctPreview = preview === name ? null : preview
-  const status = getSubagentStatus(block, t)
-  const statusId = useId()
-
-  return (
-    <ControlButton
-      variant="unstyled"
-      type="button"
-      className={WORKSPACE_ACTIVITY_ROW_CLASS}
-      onClick={() => onSelect(getProcessingAnchor(block))}
-      aria-label={t('subagent.open_agent', { name })}
-      aria-describedby={statusId}
-      data-testid="subagent-overview-item"
-    >
-      <WorkspaceActivityRowContent
-        icon={<SubagentAvatar block={block} className="mt-0.5 size-6" />}
-        title={name}
-        status={status}
-        statusId={statusId}
-        detail={distinctPreview}
-      />
-    </ControlButton>
   )
 }
