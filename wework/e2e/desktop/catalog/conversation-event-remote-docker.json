@@ -20,6 +20,9 @@
   "scenarioOnly": true,
   "ci": { "cloud": { "order": 43510, "shard": 4, "position": 8100 } },
   "paths": [
+    "executor/crates/automation/src/automations/**",
+    "executor/src/runtime_work/handler/coordination_rpc.rs",
+    "executor/src/runtime_work/handler/stand_in_arrangements.rs",
     "executor/src/runtime_work/connection_service.rs",
     "executor/src/runtime_work/codex_rollout_page.rs",
     "executor/src/local/backend/connection_service.rs",
