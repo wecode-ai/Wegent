@@ -1,4 +1,113 @@
+use std::collections::{HashMap, HashSet};
+
 use super::*;
+
+const CODE_MODE_EMPTY_OUTPUT_NOTICE: &str =
+    "Wework Code Mode notice: this exec completed without emitting any output.
+Nested tool results are returned only when you call text(...) or notify(...).
+If a nested tool call produced the result you need, call text(...) with it before the script ends.
+Do not repeat the command solely because its output is missing.";
+
+fn code_mode_output_missing(text: &str) -> bool {
+    if !text.starts_with("Script completed\n") {
+        return false;
+    }
+    let Some(header) = text.find("\nOutput:") else {
+        return false;
+    };
+    text[header + "\nOutput:".len()..].trim().is_empty()
+}
+
+// Code Mode preserves the cell result and notify() updates as separate outputs
+// for one call. The final result can be header-only after a notification, so
+// collect every exec invocation that emitted content before classifying
+// silence. Forked history may reuse a provider call ID, so track each
+// invocation occurrence instead of only the ID.
+fn code_mode_outputs_with_content(items: &[&Value]) -> HashSet<usize> {
+    let mut current_generation: HashMap<&str, usize> = HashMap::new();
+    let mut exec_generations = HashSet::new();
+    let mut output_generations: Vec<Option<usize>> = vec![None; items.len()];
+    let mut next_generation = 0usize;
+    for (index, item) in items.iter().enumerate() {
+        match item.get("type").and_then(Value::as_str) {
+            Some("function_call") | Some("custom_tool_call") => {
+                let Some(call_id) = item
+                    .get("call_id")
+                    .or_else(|| item.get("id"))
+                    .and_then(Value::as_str)
+                else {
+                    continue;
+                };
+                next_generation += 1;
+                current_generation.insert(call_id, next_generation);
+                if item.get("name").and_then(Value::as_str) == Some("exec") {
+                    exec_generations.insert(next_generation);
+                }
+            }
+            Some("function_call_output") | Some("custom_tool_call_output") => {
+                let Some(call_id) = item.get("call_id").and_then(Value::as_str) else {
+                    continue;
+                };
+                output_generations[index] = current_generation.get(call_id).copied();
+            }
+            _ => {}
+        }
+    }
+    if exec_generations.is_empty() {
+        return HashSet::new();
+    }
+    let mut content_generations = HashSet::new();
+    for (index, item) in items.iter().enumerate() {
+        let Some(generation) = output_generations[index] else {
+            continue;
+        };
+        if !exec_generations.contains(&generation) {
+            continue;
+        }
+        let Some(output) = item.get("output") else {
+            continue;
+        };
+        // String outputs are the common Code Mode case; avoid cloning them
+        // here because append_chat_tool_output splits the same value again.
+        let has_content = if let Some(text) = output.as_str() {
+            !text.is_empty() && !code_mode_output_missing(text)
+        } else {
+            let output = split_tool_output(output);
+            !output.images.is_empty()
+                || (!output.text.is_empty() && !code_mode_output_missing(&output.text))
+        };
+        if has_content {
+            content_generations.insert(generation);
+        }
+    }
+    output_generations
+        .iter()
+        .enumerate()
+        .filter_map(|(index, generation)| {
+            generation
+                .filter(|generation| content_generations.contains(generation))
+                .map(|_| index)
+        })
+        .collect()
+}
+
+fn add_code_mode_output_notice(
+    output: &mut ToolOutput,
+    tool_name: Option<&str>,
+    has_other_output: bool,
+) -> Option<usize> {
+    if has_other_output
+        || tool_name != Some("exec")
+        || !output.images.is_empty()
+        || !code_mode_output_missing(&output.text)
+    {
+        return None;
+    }
+    let output_bytes = output.text.len();
+    output.text.push_str("\n\n");
+    output.text.push_str(CODE_MODE_EMPTY_OUTPUT_NOTICE);
+    Some(output_bytes)
+}
 
 pub(super) fn append_input(
     input: &Value,
@@ -9,13 +118,16 @@ pub(super) fn append_input(
         Value::Array(values) => values.iter().collect(),
         other => vec![other],
     };
+    let outputs_with_content = code_mode_outputs_with_content(&items);
     let mut pending_calls = Vec::new();
     let mut pending_reasoning = String::new();
     let mut call_names = BTreeMap::new();
     let mut pending_tool_image_content = Vec::new();
     let mut last_assistant_index = None;
+    let mut empty_code_mode_outputs = 0usize;
+    let mut empty_code_mode_output_bytes = 0usize;
 
-    for item in items {
+    for (index, item) in items.into_iter().enumerate() {
         if is_unlinked_server_tool_search(item) {
             continue;
         }
@@ -73,12 +185,17 @@ pub(super) fn append_input(
                 {
                     last_assistant_index = Some(index);
                 }
-                append_chat_tool_output(
+                if let Some(bytes) = append_chat_tool_output(
                     item,
+                    index,
                     &call_names,
                     messages,
                     &mut pending_tool_image_content,
-                );
+                    &outputs_with_content,
+                ) {
+                    empty_code_mode_outputs += 1;
+                    empty_code_mode_output_bytes += bytes;
+                }
             }
             _ => {
                 if let Some(index) =
@@ -134,6 +251,15 @@ pub(super) fn append_input(
         last_assistant_index,
         &mut pending_reasoning,
     );
+    if empty_code_mode_outputs > 0 {
+        log_executor_event(
+            "local model proxy empty code mode output",
+            &[
+                ("empty_exec_outputs", empty_code_mode_outputs.to_string()),
+                ("output_bytes", empty_code_mode_output_bytes.to_string()),
+            ],
+        );
+    }
     Ok(())
 }
 
@@ -188,10 +314,12 @@ fn detached_responses_content(output: &Value) -> Vec<Value> {
 
 pub(super) fn append_chat_tool_output(
     item: &Value,
+    index: usize,
     call_names: &BTreeMap<String, String>,
     messages: &mut Vec<Value>,
     pending_tool_image_content: &mut Vec<Value>,
-) {
+    outputs_with_content: &HashSet<usize>,
+) -> Option<usize> {
     let call_id = item
         .get("call_id")
         .and_then(Value::as_str)
@@ -213,6 +341,11 @@ pub(super) fn append_chat_tool_output(
     if tool_name == Some("apply_patch") {
         output.text = friendly_apply_patch_output(&output.text);
     }
+    let empty_code_mode_output_bytes = add_code_mode_output_notice(
+        &mut output,
+        tool_name,
+        outputs_with_content.contains(&index),
+    );
     let has_images = !output.images.is_empty();
     if has_images {
         append_tool_image_content(pending_tool_image_content, tool_name, output.images);
@@ -221,6 +354,7 @@ pub(super) fn append_chat_tool_output(
         output.text = tool_image_output_notice().to_owned();
     }
     messages.push(json!({"role": "tool", "tool_call_id": call_id, "content": output.text}));
+    empty_code_mode_output_bytes
 }
 
 pub(crate) fn friendly_apply_patch_output(output: &str) -> String {

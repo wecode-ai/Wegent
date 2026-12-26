@@ -32,6 +32,14 @@ const TOOL_SEARCH_NAME: &str = "tool_search";
 pub(super) const BRIDGED_TOOL_SEARCH_NAME: &str = "search_deferred_tools";
 const TOOL_SEARCH_DESCRIPTION: &str = "Search deferred MCP and App tools by capability. Call this before concluding that a requested tool is unavailable.";
 const CUSTOM_TOOL_INPUT_DESCRIPTION: &str = "Raw string input for the original custom tool. Put only the tool input in this field, preserve every character exactly, and follow the original definition embedded in the function description. Do not add Markdown fences or explanatory text.";
+const CUSTOM_TOOL_INPUT_CONTRACT: &str = "Put only the custom tool's raw input in the function's `input` field. Do not add Markdown fences or explanatory text.";
+// Codex Code Mode only exposes nested tool results through text()/notify().
+// Without this contract, models routinely execute a command and then repeat it
+// because the command output never reached their context.
+const CODE_MODE_OUTPUT_CONTRACT: &str = r#"Critical Code Mode output contract:
+- Nested tool results are NOT returned to you automatically. Only text(...), notify(...), image(...), audio(...) and generatedImage(...) add content to the result you receive.
+- After any tools.exec_command, tools.apply_patch, tools.write_stdin, or other nested tool call whose result you need, call text(...) with textual or structured results before the script ends. Use image(...), audio(...) or generatedImage(...) only for image, audio or generated-image content.
+- A command can succeed while its output never reaches you if you omit text(...). If you do not print a nested result, you will receive only "Script completed" and no output; do not repeat the command solely because its output is missing."#;
 const APPLY_PATCH_OUTPUT_CONTRACT: &str = r#"Critical apply_patch input contract:
 - Set the function's `input` field to the patch text itself. JSON escaping is handled by the function-call protocol.
 - The first characters must be exactly `*** Begin Patch\n`; put the first file hunk immediately on the next line with no blank line.
@@ -55,6 +63,14 @@ Valid update example:
 -old line
 +new line
 *** End Patch"#;
+
+pub(super) fn custom_tool_input_contract(name: &str) -> &'static str {
+    match name {
+        "apply_patch" => APPLY_PATCH_OUTPUT_CONTRACT,
+        "exec" => CODE_MODE_OUTPUT_CONTRACT,
+        _ => CUSTOM_TOOL_INPUT_CONTRACT,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ToolKind {
