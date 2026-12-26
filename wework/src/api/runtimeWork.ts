@@ -197,10 +197,13 @@ export function createRuntimeWorkApi(client: HttpClient) {
       request: RuntimeTranscriptRequest,
       options?: Pick<HttpRequestOptions, 'signal'>
     ): Promise<RuntimeTranscriptResponse> {
-      return readRuntimeTranscript(runtimeRequestParams({ ...request }), query =>
+      return readRuntimeTranscript(
+        runtimeRequestParams({ ...request }),
+        (query, signal) =>
+          signal
+            ? client.post('/runtime-work/transcript', query, { signal })
+            : client.post('/runtime-work/transcript', query),
         options
-          ? client.post('/runtime-work/transcript', query, options)
-          : client.post('/runtime-work/transcript', query)
       )
     },
     searchRuntimeTranscript(
