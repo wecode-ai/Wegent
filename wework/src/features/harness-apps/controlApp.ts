@@ -134,7 +134,10 @@ function start(app: HarnessAppInstallation, launch: () => void) {
       reject(new Error('Launch pending'))
     }, 45000)
     try {
+      const previous = getHarnessAppTabState(app.id).launch
       launch()
+      if (previous?.status === 'failed' && getHarnessAppTabState(app.id).launch === previous)
+        previous.retry()
       observe()
     } catch (error) {
       finish()
@@ -203,8 +206,9 @@ async function manage(
   }
   const stopped = await source.stop(app, false, async () => {
     await verify()
-    if (action === 'uninstall') await harnessAppsApi.delete(target, false, app)
-    else await harnessAppsApi.stop(target)
+    if (action === 'uninstall') return harnessAppsApi.delete(target, false, app)
+    await harnessAppsApi.stop(target)
+    return undefined
   })
   if (!stopped) throw new Error('Could not stop app')
   if (action === 'stop') {

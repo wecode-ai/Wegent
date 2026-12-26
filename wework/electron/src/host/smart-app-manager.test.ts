@@ -448,9 +448,19 @@ describe('SmartAppManager', () => {
       },
     })
 
+    manager.storeProxyToken(created.id, 'primary')
+    manager.storeAdditionalProxyTokens(created.id, ['secondary'])
+    manager.storeContextToken(created.id, 'context')
+    manager.storeDecisionToken(created.id, 'decision')
     await expect(manager.delete(created.id, false, created)).rejects.toThrow('Installation changed')
     expect(await manager.list(created.id)).toMatchObject([{ id: created.id }])
-    await manager.delete(created.id, true, updated)
+    await expect(manager.delete(created.id, true, updated)).resolves.toEqual({
+      proxyToken: 'primary',
+      additionalProxyTokens: ['secondary'],
+      contextToken: 'context',
+      decisionToken: 'decision',
+    })
+    expect(manager.takeProxyToken(created.id)).toBeNull()
     await expect(
       readFile(join(created.packagePath, 'plugin-manifest.json'), 'utf8')
     ).resolves.toContain('"created-app"')

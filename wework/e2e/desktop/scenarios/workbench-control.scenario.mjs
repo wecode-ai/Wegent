@@ -1041,6 +1041,10 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         steps.length,
         modelResponseTimeoutMs
       )
+      // Closing an app selects its neighboring tab, which can be pending interactions.
+      await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]', {
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('waitFor', '[data-testid="message-assistant"]', {
         text: 'WEWORK_CONTROL_COMPLETE',
         timeoutMs: modelResponseTimeoutMs,

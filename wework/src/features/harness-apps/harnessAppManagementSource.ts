@@ -136,7 +136,7 @@ export function createHarnessAppManagementSource(initial: HarnessAppManagementIn
   const stop = async (
     installation: HarnessAppInstallation,
     refresh = true,
-    operation?: () => Promise<void>
+    operation?: () => Promise<import('@/api/local/harnessApps').HarnessAppRouteTokens | undefined>
   ): Promise<boolean> => {
     const owner = generation
     const request = input
@@ -149,14 +149,15 @@ export function createHarnessAppManagementSource(initial: HarnessAppManagementIn
     onError(null)
     try {
       await runHarnessAppRuntimeOperation(installation.id, async () => {
-        if (operation) await operation()
-        else await harnessAppsApi.stop(installation.id)
+        const retained = await operation?.()
+        if (!operation) await harnessAppsApi.stop(installation.id)
         updateHarnessAppTabState(installation.id, { installation: null, launch: null })
         closeAppTabs(installation.id)
         await releaseHarnessAppRoutes(
           installation.id,
           services.localHarnessModelApi,
-          services.localDecisionRouterApi
+          services.localDecisionRouterApi,
+          retained
         )
       })
       if (refresh) await onRefresh()

@@ -2,6 +2,13 @@ import { observeOperation } from '@/telemetry/observeOperation'
 import { trackBusinessEvent } from '@/telemetry/businessEvents'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 
+export interface HarnessAppRouteTokens {
+  proxyToken?: string | null
+  additionalProxyTokens?: readonly string[]
+  contextToken?: string | null
+  decisionToken?: string | null
+}
+
 export interface HarnessAppManifest {
   name: string
   displayName: string
@@ -269,7 +276,7 @@ export const harnessAppsApi = {
   },
   delete(installationId: string, deleteData = false, expected?: HarnessAppInstallation) {
     return observeOperation('smart_app.uninstall', () =>
-      invokeDesktopHost<void>('smartApps.delete', {
+      invokeDesktopHost<HarnessAppRouteTokens | undefined>('smartApps.delete', {
         installationId,
         deleteData,
         ...(expected && {

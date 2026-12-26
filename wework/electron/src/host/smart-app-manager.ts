@@ -628,7 +628,7 @@ export class SmartAppManager {
     installationId: string,
     deleteData: boolean,
     expected?: { sha256: string; packagePath: string; source: string }
-  ): Promise<void> {
+  ) {
     return this.serial(async () => {
       const installations = await this.readRegistry()
       const installation = requiredInstallation(installations, installationId)
@@ -650,10 +650,14 @@ export class SmartAppManager {
           force: true,
         })
       }
-      this.proxyTokens.delete(installationId)
-      this.additionalProxyTokens.delete(installationId)
-      this.contextTokens.delete(installationId)
-      this.decisionTokens.delete(installationId)
+      // Hand the verified deletion's registrations to the caller before releasing the lock.
+      const retained = {
+        proxyToken: this.takeProxyToken(installationId),
+        additionalProxyTokens: this.takeAdditionalProxyTokens(installationId),
+        contextToken: this.takeContextToken(installationId),
+        decisionToken: this.takeDecisionToken(installationId),
+      }
+      if (expected) return retained
     })
   }
 
