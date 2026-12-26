@@ -12,19 +12,55 @@ const TASK_PROJECTION_SQL: &str = "SELECT section,id,metadata FROM records
       AND status IN ('preparing','armed','pending','resuming_goal','needs_attention','error','delivered')
       AND metadata<>'null'";
 
+// A cancelled or delivered operation is relevant to a role stop only while
+// the journal is still waiting for the task write.
+const ACTIVE_TASK_WAITS_SQL: &str =
+    "SELECT section,id,value FROM records INDEXED BY records_task_active
+    WHERE section='operations' AND active=1 AND task=?1
+    AND status IN ('preparing','armed','pending')
+    UNION ALL
+    SELECT section,id,value FROM records INDEXED BY records_ci_settlement
+    WHERE section='operations' AND active=1 AND task=?1 AND expires IS NULL
+    AND status IN ('needs_attention','cancelled','delivered')
+    AND CASE WHEN json_valid(value) THEN json_extract(value,'$.ci_settlement_pending')=1 ELSE 0 END";
+
 // Keep receipts without public metadata outside the projection index.
 const TASK_OPERATION_INDEXES: &str = "
     CREATE INDEX IF NOT EXISTS records_task_operation
         ON records(section,task,status,json_extract(value,'$.operation_id'))
         WHERE section='operations';
+    CREATE INDEX IF NOT EXISTS records_task_active
+        ON records(task,status) WHERE section='operations' AND active=1;
+    CREATE INDEX IF NOT EXISTS records_ci_settlement
+        ON records(task) WHERE section='operations' AND active=1 AND expires IS NULL
+        AND status IN ('needs_attention','cancelled','delivered')
+        AND CASE WHEN json_valid(value) THEN json_extract(value,'$.ci_settlement_pending')=1 ELSE 0 END;
+    CREATE INDEX IF NOT EXISTS records_task_binding
+        ON records(task,CASE WHEN json_valid(value) THEN json_extract(value,'$.ci_binding') END)
+        WHERE section='operations';
     CREATE INDEX IF NOT EXISTS records_task_projection
         ON records(section,task,status)
-        WHERE section='operations' AND metadata<>'null';";
+        WHERE section='operations' AND metadata<>'null';
+    CREATE INDEX IF NOT EXISTS records_task_ci_waits
+        ON records(
+            task,
+            CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.ci_binding') END,
+            CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata,'$.ci_wait_seq'),0) ELSE 0 END,
+            id
+        )
+        WHERE section='operations' AND active=1
+          AND status IN ('preparing','armed','pending')
+          AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.wait_for_event')=1 ELSE 0 END;";
 
 pub(super) enum Scope<'a> {
     Row(&'a str, &'a str),
     Task(&'a str),
+    TaskBinding(&'a str, Option<&'a str>),
+    TaskBindingWithTimers(&'a str, &'a str),
+    MergeWaits(&'a str, &'a str),
+    Replacement(&'a str, String),
     AwaitingEvent(&'a str),
+    ActiveTaskWaits(&'a str),
     Waiting(&'a str),
     TaskProjection(&'a str),
     TaskEvents(&'a str),
@@ -48,8 +84,36 @@ fn storage(error: impl std::fmt::Display) -> AppIpcError {
     AppIpcError::new("control_storage_failed", error.to_string())
 }
 
+// Goal notifications are synchronous and do not take the async send gate.
+// Lock before reading the journal and through the task write. Fixed stripes
+// bound memory without holding the global SQLite writer over task I/O.
+pub(super) struct ProjectionGuard<'a> {
+    pub(super) task: &'a str,
+    _lock: MutexGuard<'static, ()>,
+}
+
+pub(super) fn lock_projection(task: &str) -> ProjectionGuard<'_> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    static LOCKS: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
+    let mut hash = DefaultHasher::new();
+    task.hash(&mut hash);
+    let lock = &LOCKS[hash.finish() as usize % LOCKS.len()];
+    ProjectionGuard {
+        task,
+        _lock: serialize(lock),
+    }
+}
+
+// These gates contain no data. Each holder reads the authoritative journal again.
+fn serialize(gate: &Mutex<()>) -> MutexGuard<'_, ()> {
+    gate.lock().unwrap_or_else(|error| {
+        gate.clear_poison();
+        error.into_inner()
+    })
+}
+
 fn lock_writer() -> MutexGuard<'static, ()> {
-    WRITER.lock().unwrap_or_else(|error| error.into_inner())
+    serialize(&WRITER)
 }
 
 fn open(path: &Path) -> Result<Connection, AppIpcError> {
@@ -149,7 +213,10 @@ fn save(
     let record = tombstone.as_ref().unwrap_or(record);
     let value = serde_json::to_string(record).map_err(storage)?;
     let consuming = match section {
-        "operations" => !matches!(record["status"].as_str(), Some("cancelled" | "delivered")),
+        "operations" => {
+            !matches!(record["status"].as_str(), Some("cancelled" | "delivered"))
+                && ci::settlement_status(record) != Some("failed")
+        }
         "observers" => record["status"] != "stopped",
         "inquiries" => inquiries::is_collecting(record),
         _ => false,
@@ -159,12 +226,15 @@ fn save(
             record["status"].as_str(),
             Some("preparing" | "armed" | "pending" | "resuming_goal")
         );
+    let recover_ci = section == "operations"
+        && (record["ci_settlement_pending"] == true || ci::queue_cleanup_pending(record));
     let active = match section {
         "operations" => {
             matches!(
                 record["status"].as_str(),
                 Some("preparing" | "armed" | "pending" | "resuming_goal")
-            ) || record["cloud_cancel_pending"] == true
+            ) || recover_ci
+                || record["cloud_cancel_pending"] == true
                 || record["cloud_refresh_pending"] == true
         }
         "observers" => record["status"] != "stopped",
@@ -180,11 +250,20 @@ fn save(
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         serde_json::to_string(&fields).map_err(storage)?
+    } else if section == "operations" && record["status"] == "cancelled" {
+        "null".into()
     } else if section == "operations" && record["status"] == "delivered" {
         let projection = crate::runtime_work::response::task_connection_subscriptions([record]);
         serde_json::to_string(&projection.first()).map_err(storage)?
     } else if section == "operations" {
-        serde_json::to_string(&public_subscription(record)).map_err(storage)?
+        let mut projection = public_subscription(record);
+        if let Some(scope) = record.get("ci_binding") {
+            projection["ci_binding"] = scope.clone();
+        }
+        if let Some(seq) = record.get("ci_wait_seq") {
+            projection["ci_wait_seq"] = seq.clone();
+        }
+        serde_json::to_string(&projection).map_err(storage)?
     } else {
         "{}".into()
     };
@@ -197,7 +276,9 @@ fn save(
                 .flatten()
         });
     // Only armed timers can be excluded from dispatch until their deadline.
-    let expires = if section == "operations"
+    let expires = if recover_ci {
+        None
+    } else if section == "operations"
         && record["status"] == "armed"
         && record["source"]["providerId"] == timer::ID
     {
@@ -222,7 +303,19 @@ fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError>
     let (sql, args): (&str, Vec<&dyn rusqlite::ToSql>) = match &scope {
         Scope::Row(section, id) => ("SELECT section,id,value FROM records WHERE section=?1 AND id=?2", vec![section,id]),
         Scope::Task(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1", vec![task]),
+        Scope::TaskBinding(task, binding) => ("SELECT section,id,value FROM records INDEXED BY records_task_binding
+            WHERE section='operations' AND task=?1 AND CASE WHEN json_valid(value) THEN json_extract(value,'$.ci_binding') END IS ?2", vec![task,binding]),
+        Scope::TaskBindingWithTimers(task, binding) => ("SELECT section,id,value FROM records INDEXED BY records_task_binding
+            WHERE section='operations' AND task=?1 AND CASE WHEN json_valid(value) THEN json_extract(value,'$.ci_binding') END IS ?2
+            UNION ALL SELECT section,id,value FROM records INDEXED BY records_task_binding
+            WHERE section='operations' AND task=?1 AND CASE WHEN json_valid(value) THEN json_extract(value,'$.ci_binding') END IS NULL", vec![task,binding]),
+        Scope::MergeWaits(task, id) => ("SELECT section,id,value FROM records WHERE section='operations' AND id=?2
+            UNION ALL SELECT section,id,value FROM records INDEXED BY records_task_active
+            WHERE section='operations' AND task=?1 AND active=1 AND status IN ('preparing','armed','pending') AND id<>?2", vec![task,id]),
+        Scope::Replacement(id, old) => ("SELECT section,id,value FROM records WHERE section='operations'
+            AND id IN (SELECT value FROM json_each(?2) UNION ALL SELECT ?1)", vec![id,old]),
         Scope::AwaitingEvent(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 AND status IN ('preparing','armed')", vec![task]),
+        Scope::ActiveTaskWaits(task) => (ACTIVE_TASK_WAITS_SQL, vec![task]),
         Scope::TaskProjection(task) => (TASK_PROJECTION_SQL, vec![task]),
         Scope::Waiting(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 AND waiting=1", vec![task]),
         Scope::TaskEvents(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 UNION ALL SELECT section,id,value FROM records WHERE section='observations' AND id IN (SELECT source FROM records WHERE section='operations' AND task=?1)", vec![task]),
@@ -263,6 +356,19 @@ fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError>
         state[&section][&id] = serde_json::from_str(&value).map_err(storage)?;
     }
     Ok(state)
+}
+
+// Cloud cancellations stay active until acknowledged. They are not settlement work.
+const PENDING_CI_SQL: &str =
+    "SELECT EXISTS(SELECT 1 FROM records INDEXED BY records_ci_settlement
+     WHERE section='operations' AND active=1 AND task=?1 AND expires IS NULL
+       AND status IN ('needs_attention','cancelled','delivered')
+       AND CASE WHEN json_valid(value) THEN json_extract(value,'$.ci_settlement_pending')=1 ELSE 0 END)";
+
+pub(super) fn has_pending_ci_settlement(path: &Path, task: &str) -> Result<bool, AppIpcError> {
+    open(path)?
+        .query_row(PENDING_CI_SQL, [task], |row| row.get(0))
+        .map_err(storage)
 }
 
 pub(super) fn read<T>(
@@ -391,10 +497,110 @@ pub(super) fn update<T>(
     Ok(result)
 }
 
+// Return the highest committed ci_wait_seq among active CI waits in this binding.
+pub(super) fn max_active_ci_wait_seq(
+    transaction: &Transaction<'_>,
+    task: &str,
+    binding: &str,
+) -> Result<u64, AppIpcError> {
+    use rusqlite::OptionalExtension;
+    let mut statement = transaction
+        .prepare_cached(
+            "SELECT CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata,'$.ci_wait_seq'),0) ELSE 0 END
+            FROM records INDEXED BY records_task_ci_waits
+            WHERE section='operations' AND active=1 AND task=?1
+            AND status IN ('preparing','armed','pending')
+            AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.ci_binding') END=?2
+            AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.wait_for_event')=1 ELSE 0 END
+            ORDER BY CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata,'$.ci_wait_seq'),0) ELSE 0 END DESC, id DESC
+            LIMIT 1",
+        )
+        .map_err(storage)?;
+    let max_seq: Option<i64> = statement
+        .query_row(params![task, binding], |row| row.get(0))
+        .optional()
+        .map_err(storage)?;
+    Ok(max_seq.unwrap_or(0).max(0) as u64)
+}
+
+// Return the active sibling with the smallest ci_wait_seq. Because waits are
+// projected monotonically, an active sibling with seq > observed_seq proves no
+// earlier observed wait remains active without scanning late waits.
+pub(super) fn another_ci_wait(
+    transaction: &Transaction<'_>,
+    task: &str,
+    id: &str,
+    binding: &str,
+) -> Result<Option<(String, u64)>, AppIpcError> {
+    use rusqlite::OptionalExtension;
+    let mut statement = transaction
+        .prepare_cached(
+            "SELECT id,
+                    CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata,'$.ci_wait_seq'),0) ELSE 0 END
+            FROM records INDEXED BY records_task_ci_waits
+            WHERE section='operations' AND active=1 AND task=?1
+            AND status IN ('preparing','armed','pending')
+            AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.ci_binding') END=?2
+            AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.wait_for_event')=1 ELSE 0 END
+            AND id<>?3
+            ORDER BY CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata,'$.ci_wait_seq'),0) ELSE 0 END ASC, id ASC
+            LIMIT 1",
+        )
+        .map_err(storage)?;
+    statement
+        .query_row(params![task, binding, id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?.max(0) as u64,
+            ))
+        })
+        .optional()
+        .map_err(storage)
+}
+
+// Check whether any active wait with ci_wait_seq <= max_seq remains outside `closing`.
+pub(super) fn has_active_observed_ci_wait(
+    transaction: &Transaction<'_>,
+    task: &str,
+    binding: &str,
+    max_seq: u64,
+    closing: &[&str],
+) -> Result<bool, AppIpcError> {
+    let limit = closing.len().saturating_add(1) as i64;
+    let closing_set = (closing.len() > 4).then(|| closing.iter().copied().collect::<HashSet<_>>());
+    let is_closing = |candidate: &str| {
+        closing_set.as_ref().map_or_else(
+            || closing.contains(&candidate),
+            |set| set.contains(candidate),
+        )
+    };
+    let mut statement = transaction
+        .prepare_cached(
+            "SELECT id FROM records INDEXED BY records_task_ci_waits
+             WHERE section='operations' AND active=1 AND task=?1
+               AND status IN ('preparing','armed','pending')
+               AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.ci_binding') END=?2
+               AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.wait_for_event')=1 ELSE 0 END
+               AND CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata,'$.ci_wait_seq'),0) ELSE 0 END<=?3
+             LIMIT ?4",
+        )
+        .map_err(storage)?;
+    let mut rows = statement
+        .query(params![task, binding, max_seq as i64, limit])
+        .map_err(storage)?;
+    while let Some(row) = rows.next().map_err(storage)? {
+        let candidate = row.get_ref(0).map_err(storage)?.as_str().map_err(storage)?;
+        if !is_closing(candidate) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn update_and_read(
     path: &Path,
     scope: Scope<'_>,
-    update: impl FnOnce(&mut Value) -> Result<(), AppIpcError>,
+    update: impl FnOnce(&Transaction<'_>, &mut Value) -> Result<(), AppIpcError>,
     projection: Scope<'_>,
 ) -> Result<Value, AppIpcError> {
     let _writer = lock_writer();
@@ -402,7 +608,7 @@ pub(super) fn update_and_read(
     let transaction = connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(storage)?;
-    edit(&transaction, scope, update)?;
+    edit(&transaction, scope, |state| update(&transaction, state))?;
     let projected = load(&transaction, projection)?;
     transaction.commit().map_err(storage)?;
     Ok(projected)
@@ -451,9 +657,9 @@ fn has_task_operation_indexes(connection: &Connection) -> Result<bool, AppIpcErr
     connection
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='index'
-               AND name IN ('records_task_operation', 'records_task_projection')",
+               AND name IN ('records_task_operation', 'records_task_projection', 'records_task_active','records_ci_settlement','records_task_binding','records_task_ci_waits')",
             [],
-            |row| row.get::<_, i64>(0).map(|count| count == 2),
+            |row| row.get::<_, i64>(0).map(|count| count == 6),
         )
         .map_err(storage)
 }
@@ -478,6 +684,48 @@ pub(in crate::runtime_work::handler) fn prepare_existing(path: &Path) -> Result<
     }
     let _writer = lock_writer();
     ensure_task_operation_indexes_locked(&mut open(path)?)
+}
+
+impl RuntimeWorkRpcHandler {
+    pub(in crate::runtime_work::handler) fn cancelled_ci_inputs(
+        &self,
+        turns: &[SpawnTurnRequest],
+    ) -> Result<HashSet<usize>, AppIpcError> {
+        let mut blocked = HashSet::new();
+        let mut inputs = turns
+            .iter()
+            .enumerate()
+            .filter(|(_, turn)| ci::is_ci_input(&turn.request))
+            .peekable();
+        if inputs.peek().is_none() {
+            return Ok(blocked);
+        }
+        let connection = open(&self.event_subscription_path())?;
+        let mut cancelled = connection
+            .prepare(
+                "SELECT EXISTS(SELECT 1 FROM records INDEXED BY records_task_operation
+             WHERE section='operations' AND task=?1 AND status='cancelled'
+               AND json_extract(value,'$.operation_id')=?2)",
+            )
+            .map_err(storage)?;
+        for (index, turn) in inputs {
+            let operation = turn
+                .request
+                .extra
+                .get("runtime_command_id")
+                .and_then(Value::as_str)
+                .ok_or_else(ci::projection_error)?;
+            if cancelled
+                .query_row(params![turn.local_task_id, operation], |row| {
+                    row.get::<_, bool>(0)
+                })
+                .map_err(storage)?
+            {
+                blocked.insert(index);
+            }
+        }
+        Ok(blocked)
+    }
 }
 
 fn query_resuming_goal_operations(

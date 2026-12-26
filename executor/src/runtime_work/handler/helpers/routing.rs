@@ -746,6 +746,17 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
     if !runtime_handle.is_object() {
         *runtime_handle = json!({});
     }
+    // A queued CI command may start after its subscription has already closed.
+    // Keep only its command identity, never replay the event keys.
+    if control::connection_events::ci::is_ci_input(request) {
+        if let Some(command) = request
+            .extra
+            .get("runtime_command_id")
+            .and_then(Value::as_str)
+        {
+            runtime_handle["delegatedCiClosedCommand"] = json!(command);
+        }
+    }
     stand_in_role_delegation::retain_issue_coordination_grant(runtime_handle, request);
     if let Some(runtime_handle) = runtime_handle.as_object_mut() {
         runtime_handle.insert(

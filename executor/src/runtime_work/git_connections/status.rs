@@ -171,7 +171,7 @@ async fn read_merge_request(
     let path = input["repository"]
         .as_str()
         .filter(|path| {
-            path.len() <= 512
+            path.len() <= MAX_REPOSITORY_BYTES
                 && path.contains('/')
                 && path.split('/').all(|part| {
                     !matches!(part, "" | "." | "..")

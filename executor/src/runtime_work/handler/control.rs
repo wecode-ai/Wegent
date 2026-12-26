@@ -977,17 +977,23 @@ fn authorize_cloud_context_response(context: &Value) -> Result<(), AppIpcError> 
     Ok(())
 }
 
-fn canonical_pr(raw: &str) -> Result<String, AppIpcError> {
-    let invalid = || {
-        AppIpcError::new(
-            "bad_request",
-            "Expected an HTTPS pull request or merge request URL",
-        )
-    };
-    let mut url = url::Url::parse(raw).map_err(|_| invalid())?;
+fn invalid_change_request() -> AppIpcError {
+    AppIpcError::new(
+        "bad_request",
+        "Expected an HTTPS pull request or merge request URL",
+    )
+}
+
+fn change_request_url(raw: &str) -> Result<url::Url, AppIpcError> {
+    let url = url::Url::parse(raw).map_err(|_| invalid_change_request())?;
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
-        return Err(invalid());
+        return Err(invalid_change_request());
     }
+    Ok(url)
+}
+
+fn canonical_pr(raw: &str) -> Result<String, AppIpcError> {
+    let mut url = change_request_url(raw)?;
     let parts: Vec<_> = url
         .path()
         .trim_end_matches('/')
@@ -998,20 +1004,12 @@ fn canonical_pr(raw: &str) -> Result<String, AppIpcError> {
         || (parts.len() >= 5
             && parts[parts.len() - 3] == "-"
             && parts[parts.len() - 2] == "merge_requests");
-    if !valid
-        || parts
-            .last()
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(0)
-            == 0
-    {
-        return Err(invalid());
-    }
     let number = parts
         .last()
-        .unwrap()
-        .parse::<u64>()
-        .map_err(|_| invalid())?;
+        .filter(|_| valid)
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .ok_or_else(invalid_change_request)?;
     let path = if parts.len() == 4 && parts[2] == "pull" {
         format!(
             "{}/{}/pull/{number}",

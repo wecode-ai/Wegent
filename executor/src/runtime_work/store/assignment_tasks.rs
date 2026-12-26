@@ -276,7 +276,9 @@ impl RuntimeWorkIndex {
 }
 
 fn receipt_task(task: &RuntimeTaskLink) -> RuntimeTaskLink {
-    task.with_runtime_handle(serde_json::json!({
+    let (status, running) =
+        crate::runtime_work::handler::assignment_runtime_states::receipt_runtime(task);
+    let mut projected = task.with_runtime_handle(serde_json::json!({
         "origin": task.runtime_handle["origin"],
         "standInPublicTurn": task.runtime_handle["standInPublicTurn"],
         "standInResult": {
@@ -288,7 +290,10 @@ fn receipt_task(task: &RuntimeTaskLink) -> RuntimeTaskLink {
         "assignmentReceiptState": task.runtime_handle["assignmentReceiptState"],
         "assignmentReceiptObservation": task.runtime_handle["assignmentReceiptObservation"],
         "assignmentPublicResultRevision": task.runtime_handle["assignmentPublicResultRevision"],
-    }))
+    }));
+    status.clone_into(&mut projected.status);
+    projected.running = running;
+    projected
 }
 
 impl RuntimeWorkStore {

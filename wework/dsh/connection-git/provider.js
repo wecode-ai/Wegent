@@ -199,7 +199,12 @@ export function createProvider(platform) {
           const row = response.data
           const name = required(row, platform === 'github' ? 'full_name' : 'path_with_namespace')
           if (
-            name !== query.repository ||
+            (name !== query.repository &&
+              !(
+                platform === 'github' &&
+                /^[\w.-]+\/[\w.-]+$/.test(query.repository) &&
+                name.toLowerCase() === query.repository.toLowerCase()
+              )) ||
             !['number', 'string'].includes(typeof row.id) ||
             !String(row.id)
           )

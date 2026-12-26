@@ -30,8 +30,14 @@ export function createPlanningAssessment(onCreate) {
     if (!acted && !requestContainsToolOutput(body, read))
       return standInToolCall(body, read, 'read_intake', {})
     const output = readMcpToolOutput(body, acted ? action : read)
-    // Saving a profile revokes the previous batch, including outstanding tool calls.
-    if (!onCreate && output === 'Coordinator batch or tool is no longer available') {
+    // A profile save can revoke the batch at MCP entry or while ignore_events is queued.
+    if (
+      !onCreate &&
+      (output === 'Coordinator batch or tool is no longer available' ||
+        (acted &&
+          (output === 'invalid task data: Coordinator batch is no longer current' ||
+            output === 'invalid task data: Coordinator configuration changed')))
+    ) {
       round++
       return [assistantMessage('批次已失效，停止处理。')]
     }

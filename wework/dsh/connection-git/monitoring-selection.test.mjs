@@ -32,7 +32,10 @@ function fixture(platform) {
         if (input.operation === 'identity')
           return { profile, login: 'alice', instance: `https://${platform}.com` }
         assert.equal(input.profile, profile)
-        assert.equal(input.repository, 'org/repo')
+        assert.equal(
+          input.repository,
+          input.operation === 'repository' ? 'org/repo' : state.repository
+        )
         if (input.operation === 'change_request_status' && state.statusError)
           throw state.statusError
         let data
@@ -237,6 +240,14 @@ for (const platform of ['github', 'gitlab']) {
       const reordered = await f.discover([pr(1), issue(2)])
       assert.equal(reordered.collectionKey, source.collectionKey)
       assert.equal(reordered.configurationSummary, source.configurationSummary)
+      f.state.repository = 'Org/Repo'
+      if (platform === 'github') {
+        const canonical = await f.discover([pr(1)])
+        assert.equal(canonical.name, 'Org/Repo')
+        assert.equal(f.calls.at(-1).repository, 'Org/Repo')
+      } else {
+        await assert.rejects(f.discover([pr(1)]), /Repository discovery identity changed/)
+      }
       f.state.repository = 'foreign/repo'
       await assert.rejects(f.discover([pr(1)]), /Repository discovery identity changed/)
       f.state.repository = 'org/repo'

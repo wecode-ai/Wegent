@@ -169,14 +169,14 @@ pub(super) fn prepare(request: &mut ExecutionRequest) -> Result<(), String> {
 }
 
 // Finishing the assigned work and clearing the owner's queue are separate facts.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum OwnerDecision {
     Clear,
     Required,
     Unverified,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) enum Outcome {
     Resolved(OwnerDecision),
     Requested,

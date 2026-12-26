@@ -1141,6 +1141,12 @@ impl RuntimeWorkRpcHandler {
         ) {
             runtime_handle.insert("origin".to_owned(), origin.clone());
         }
+        if !super::project_preparation::request_needs_preparation(&request) {
+            use super::control::connection_events::ci;
+            if let Some(keys) = ci::workspace_repositories(&request).await? {
+                link.runtime_handle[ci::REPOSITORIES] = keys;
+            }
+        }
         if super::super::conversation_sessions::is_identity_conversation(&link)
             && link.runtime_handle["origin"]["type"] == "issue_dispatch"
             && side_source.is_none()
@@ -2078,7 +2084,11 @@ impl RuntimeWorkRpcHandler {
         if let Some(receipt) = self.consume_cancelled_pending_send(&local_task_id, &payload) {
             return Ok(MessageDispatch::Completed(receipt));
         }
-        self.bind_stand_in_owner_command(&mut payload, activity);
+        // A bound Issue can receive both owner messages and native events.
+        // Keep the event's operation ID for Goal admission and cancellation.
+        if !from_event {
+            self.bind_stand_in_owner_command(&mut payload, activity);
+        }
         normalize_user_message_presentation(&mut payload)?;
         let settles_async_questions =
             super::async_questions::payload_settles_pending_async_questions(
@@ -2377,9 +2387,21 @@ impl RuntimeWorkRpcHandler {
             }
         }
         apply_runtime_payload_metadata(&mut request, &payload);
-        self.resolve_local_model_reference(&mut request, &local_task_id)?;
         if let Some(receipt) = self.prepare_resource_event_request(&local_task_id, &mut request)? {
             return Ok(MessageDispatch::Completed(receipt));
+        }
+        if let Err(error) = self.resolve_local_model_reference(&mut request, &local_task_id) {
+            // No native command has been admitted at this point. Report a definite
+            // rejection for a missing CI model, preserving uncertain transport errors.
+            if from_event
+                && super::control::connection_events::ci::is_ci_input(&request)
+                && error.code == "RUNNER_MODEL_UNAVAILABLE"
+            {
+                return Ok(MessageDispatch::Completed(json!({
+                    "accepted":false,"taskId":local_task_id,"code":error.code,"error":error.message
+                })));
+            }
+            return Err(error);
         }
         if let Some(link) = existing_link.as_ref() {
             super::mcp_apps::append_model_context(&mut request, link);

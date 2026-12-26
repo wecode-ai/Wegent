@@ -54,7 +54,9 @@ fn merge_snapshot(
     if matches!(
         record["status"].as_str(),
         Some("cancelled" | "delivered" | "resuming_goal")
-    ) {
+    ) || ci::settlement_status(record) == Some("failed")
+    {
+        // A cloud cleanup acknowledgement must preserve the local rejection.
         return Ok(next);
     }
     if subscription["status"] == "cancelled" {
@@ -403,7 +405,7 @@ impl RuntimeWorkRpcHandler {
             .map_err(|error| rejected("admission", error))?;
         self.save_event_subscription(&id, &record)?;
         if record["status"] == "cancelled" {
-            self.remove_queued_event_continuation(&record).await?;
+            self.remove_queued_event_continuation(&id, &record).await?;
         }
         if record["status"] == "cancelled" && snapshot["subscription"]["status"] != "cancelled" {
             self.finish_cloud_connection_cancellation(&id, &mut record)
@@ -423,7 +425,8 @@ impl RuntimeWorkRpcHandler {
         if !signal["deliveryId"].is_null()
             && matches!(record["status"].as_str(), Some("pending" | "resuming_goal"))
         {
-            self.collect_conversation_subscription(&id, record).await?;
+            self.collect_or_cancel_subscription(&id, record, true)
+                .await?;
         }
         let record = event_store::read(
             &self.event_subscription_path(),

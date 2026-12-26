@@ -1,4 +1,5 @@
 //! Deliver private source and delegated-work updates through the existing durable queue.
+use super::control::connection_events::ci;
 use super::stand_in_outcome::{self, Outcome, OwnerDecision};
 use super::*;
 
@@ -157,6 +158,20 @@ impl StandInCompletion {
                     }
                 }
             }
+            // Yielding to a CI wait ends the native turn, not the assignment.
+            // Keep child acknowledgements above, but do not send a final result.
+            if let ("done", Some(waits)) = (status, ci::wait_ids(link)) {
+                let previous = &link.runtime_handle["standInResult"];
+                if previous["status"] == "waiting_ci" && previous["generation"] == generation {
+                    return completion;
+                }
+                let seq = ci::wait_seq(link);
+                // Reusing a delivery creates no new turn to recover the outcome from.
+                link.runtime_handle["standInResult"] = json!({
+                    "status":"waiting_ci", "generation":generation, "ciOutcome":outcome, "ciWaits":waits, "ciWaitsSeq":seq
+                });
+                return completion;
+            }
             let recorded = &link.runtime_handle["standInResult"];
             // Archive/cancel reconciliation can confirm the same terminal
             // execution again. Its observation time is not a new result.
@@ -171,6 +186,17 @@ impl StandInCompletion {
                 && stand_in_outcome::has_pending_question(&link.runtime_handle)
             {
                 Outcome::Resolved(OwnerDecision::Required)
+            } else if automatic
+                && matches!(outcome, Outcome::Event(_))
+                && link.runtime_handle["origin"]["type"] == "issue_dispatch"
+                && ((request["runtime_command_id"].is_string()
+                    && request["runtime_command_id"]
+                        == link.runtime_handle["delegatedCiClosedCommand"])
+                    || (recorded["status"] == "waiting_ci" && recorded["generation"] == generation))
+            {
+                // Neither a delivery nor an earlier declaration proves another
+                // active wait. Live CI subscriptions returned above.
+                Outcome::Unknown
             } else {
                 outcome
             };
@@ -219,6 +245,68 @@ impl StandInCompletion {
 }
 
 impl RuntimeWorkRpcHandler {
+    // Acknowledge applied and superseded receipts. A live matching wait that
+    // cannot yet settle must remain in the journal for recovery.
+    pub(super) fn settle_delegated_ci_wait(
+        &self,
+        id: &str,
+        record: &Value,
+        status: &str,
+    ) -> Result<bool, AppIpcError> {
+        let mut completion = StandInCompletion::default();
+        let mut acknowledge = false;
+        let mut invalid_outcome = false;
+        let updated = self.store.settle_task(
+            id,
+            |link| {
+                invalid_outcome = false;
+                // A role stop has no journal receipt to replay. A stale prior
+                // result must not prevent stopping the active native turn.
+                acknowledge = !ci::owns_result(record, link)
+                    || (record["ci_settlement_pending"] != true
+                        && link.runtime_handle["standInResult"]["generation"]
+                            != completion_generation(&link.runtime_handle));
+                completion = StandInCompletion::default();
+                // First delivery must not settle the earlier turn that armed the wait.
+                let first_delivery =
+                    record["status"] == "delivered" && !record["reused_operation_id"].is_string();
+                if !acknowledge
+                    && !ci::waiting(link)
+                    && ci::pending_result(record, link, first_delivery)
+                {
+                    let outcome = if status == "done" {
+                        let stored = &link.runtime_handle["standInResult"]["ciOutcome"];
+                        let Ok(outcome) = <Outcome as serde::Deserialize>::deserialize(stored)
+                        else {
+                            invalid_outcome = true;
+                            return (false, None);
+                        };
+                        outcome
+                    } else {
+                        Outcome::Unknown
+                    };
+                    // The original turn already acknowledged any child results.
+                    completion = StandInCompletion::record(link, status, false, outcome);
+                    acknowledge = link.runtime_handle["standInResult"]["status"] == status;
+                    if status == "failed" && acknowledge {
+                        link.runtime_handle["standInResult"]["ciDeliveryRejected"] = json!(true);
+                        link.runtime_handle["standInResult"]["errorCode"] =
+                            record["error_code"].clone();
+                    }
+                }
+                (false, None)
+            },
+            || (),
+        );
+        updated
+            .filter(|_| !invalid_outcome)
+            .ok_or_else(super::control::connection_events::ci::projection_error)?;
+        if completion.requires_notification() {
+            self.notify_stand_in_completion(id, completion);
+        }
+        Ok(acknowledge)
+    }
+
     pub(super) fn record_stand_in_completion_outbox(&self, id: &str, status: &str) {
         self.record_stand_in_completion(id, status, None);
     }

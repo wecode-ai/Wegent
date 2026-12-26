@@ -142,7 +142,9 @@ fn already_failed_pr_status_starts_one_turn_in_the_original_conversation() {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(verify_preexisting_pr_failure_delivery(Value::Null));
+        .block_on(Box::pin(verify_preexisting_pr_failure_delivery(
+            Value::Null,
+        )));
 }
 
 #[test]
@@ -158,7 +160,154 @@ fn personal_issue_conversation_receives_pr_status_in_its_existing_session() {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(verify_preexisting_pr_failure_delivery(origin));
+        .block_on(Box::pin(verify_preexisting_pr_failure_delivery(origin)));
+}
+
+#[test]
+fn assignment_wait_survives_a_comment_but_not_reassignment() {
+    let mut link = RuntimeTaskLink {
+        runtime_handle: json!({"origin":{
+            "type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,
+            "userId":0,"deviceId":"desktop","runtimeTaskId":"task","standInId":"developer",
+            "projectStore":"local","cloudProjectId":"project","loopItemId":"issue",
+            "trigger":"assignment","humanAssignmentId":"initial"
+        }}),
+        ..Default::default()
+    };
+    let record = json!({"ci_binding":ci::binding(&link).unwrap()});
+    link.runtime_handle["origin"]["trigger"] = json!("mention");
+    link.runtime_handle["origin"]["triggerCommentId"] = json!("comment");
+    link.runtime_handle["origin"]["coordinationAssignmentId"] = json!("initial");
+    assert!(ci::same_scope(&record, &link));
+    link.runtime_handle["origin"]["coordinationAssignmentId"] = json!("replacement");
+    assert!(!ci::same_scope(&record, &link));
+}
+
+#[test]
+fn delegated_ci_delivers_once_in_the_original_session_without_personal_control() {
+    verify_delegated_ci(None);
+}
+
+const GITLAB_MR: &str = "https://git.example/group/sub/repo/-/merge_requests/1";
+const GITHUB_PR: &str = "https://github.com/org/repo/pull/1";
+
+#[tokio::test]
+async fn delegated_ci_scope_is_explicit_and_cannot_expand_to_the_workspace() {
+    for url in [
+        "http://github.com/org/repo/pull/1",
+        "https://user@github.com/org/repo/pull/1",
+        "https://git.example/org/repo/pull/1",
+        "https://github.com/org/repo/-/merge_requests/1",
+        "https://git.example/group/sub/repo/-/pipelines/1",
+        "https://github.com/org/repo/pull/0",
+        "https://github.com/org/repo/pull/9007199254740992",
+        "https://github.com/org//repo/pull/1",
+    ] {
+        assert!(ci::canonical_target(&json!(url)).is_err(), "{url}");
+    }
+    let project = |len| {
+        json!(format!(
+            "https://git.example/g/{}/-/merge_requests/1",
+            "r".repeat(len)
+        ))
+    };
+    assert!(ci::canonical_target(&project(510)).is_ok());
+    assert!(ci::canonical_target(&project(511)).is_err());
+    let target =
+        ci::canonical_target(&json!("https://github.com/Org/Repo/pull/1?tab=checks#ci")).unwrap();
+    assert_eq!(target, GITHUB_PR);
+    let mut link = RuntimeTaskLink {
+        runtime_handle: json!({"origin":{"type":"stand_in_task","roleDelegation":{}},
+        "executionRequest":{"message":GITHUB_PR}}),
+        ..Default::default()
+    };
+    let source = json!({"providerId":"@wegent/dsh-connection-git/github","kind":"repository",
+        "name":"org/repo","profile":"[\"https://github.com\",\"7\"]",
+        "monitoredObjects":[{"entityKind":"change_request","number":1}]});
+    assert!(ci::check_repository(&link, &source).is_err());
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join(".git/config");
+    std::fs::create_dir(config.parent().unwrap()).unwrap();
+    let mut execution = ExecutionRequest::default();
+    execution.extra.insert(
+        "origin".into(),
+        json!({"initiatedBy":"stand_in","type":"stand_in_task"}),
+    );
+    execution
+        .runtime_workspace_roots
+        .push(root.path().to_string_lossy().into_owned());
+    for (remote, host, platform, allowed) in [
+        ("git@github.com:org/repo.git", "github.com", "github", true),
+        (
+            "git@git.example:org/repo.git",
+            "git.example",
+            "gitlab",
+            false,
+        ),
+        (
+            "ssh://git@git.example:2222/org/repo.git",
+            "git.example",
+            "gitlab",
+            false,
+        ),
+        (
+            "https://git.example:8443/org/repo.git",
+            "git.example:8443",
+            "gitlab",
+            false,
+        ),
+    ] {
+        std::fs::write(&config, format!("[remote \"origin\"]\nurl = {remote}\n")).unwrap();
+        link.runtime_handle[ci::REPOSITORIES] = ci::workspace_repositories(&execution)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut discovered = source.clone();
+        discovered["providerId"] = json!(format!("@wegent/dsh-connection-git/{platform}"));
+        discovered["profile"] = json!(json!([format!("https://{host}"), "7"]).to_string());
+        assert!(ci::check_repository(&link, &discovered).is_ok());
+        if platform == "gitlab" {
+            let mut other = discovered.clone();
+            other["profile"] = json!(json!(["https://git.example:2222", "7"]).to_string());
+            assert!(ci::check_repository(&link, &other).is_err());
+        }
+        discovered["name"] = json!("Org/Repo");
+        assert_eq!(ci::check_repository(&link, &discovered).is_ok(), allowed);
+        discovered["name"] = json!("other/repo");
+        assert!(ci::check_repository(&link, &discovered).is_err());
+    }
+    link.runtime_handle["origin"]["roleDelegation"][ci::TARGET] = json!(target);
+    assert!(ci::check_repository(&link, &source).is_ok());
+    let wait = json!({"ci_binding":ci::binding(&link).unwrap()});
+    link.runtime_handle["changeRequests"] = json!([GITHUB_PR]);
+    link.runtime_handle["origin"]["roleDelegation"][ci::TARGET] = json!(GITLAB_MR);
+    assert!(!ci::same_scope(&wait, &link));
+    assert!(ci::check_repository(&link, &source).is_err());
+}
+
+#[test]
+fn gitlab_mr_without_workspace_delivers_only_the_delegated_target() {
+    verify_delegated_ci(Some(GITLAB_MR));
+}
+
+#[test]
+fn github_pr_without_workspace_delivers_only_the_delegated_target() {
+    verify_delegated_ci(Some(GITHUB_PR));
+}
+
+fn verify_delegated_ci(target: Option<&str>) {
+    let _lock = crate::test_env::lock();
+    let mut origin = json!({"type":"stand_in_task","initiatedBy":"stand_in","userId":0,
+        "deviceId":"control-test-device","sourceTaskId":"parent","standInId":"developer","askBeforeAct":true,
+        "roleDelegation":{"ancestors":["parent"],"root":"caller"}});
+    if let Some(url) = target {
+        origin["roleDelegation"][ci::TARGET] = json!(url);
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(Box::pin(verify_preexisting_pr_failure_delivery(origin)));
 }
 
 async fn verify_preexisting_pr_failure_delivery(origin: Value) {
@@ -169,12 +318,44 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
     let sha = "a".repeat(40);
     let observed_sha = sha.clone();
     let thread = "c0dd0000-0000-4000-8000-000000000001";
-    let topic = "https://github.com/org/repo/pull/1";
+    let delegated = origin["type"] == "stand_in_task";
+    let assigned = origin["type"] == "issue_dispatch" && origin["initiatedBy"] == "stand_in";
+    let scoped = origin["roleDelegation"].get(ci::TARGET).is_some();
+    let gitlab = delegated && origin["roleDelegation"][ci::TARGET] != GITHUB_PR;
+    let (topic, instance, repo, provider) = if gitlab {
+        (
+            GITLAB_MR,
+            "https://git.example",
+            "group/sub/repo",
+            "@wegent/dsh-connection-git/gitlab",
+        )
+    } else {
+        (
+            if scoped {
+                "https://github.com/Org/Repo/pull/1"
+            } else {
+                GITHUB_PR
+            },
+            "https://github.com",
+            if scoped { "Org/Repo" } else { "org/repo" },
+            "@wegent/dsh-connection-git/github",
+        )
+    };
     let failed_at = (chrono::Utc::now() - chrono::Duration::minutes(2)).to_rfc3339();
     let app = axum::Router::new()
         .route(
             "/api/users/me",
             axum::routing::get(|| async { axum::Json(json!({"id": 7})) }),
+        )
+        .route(
+            "/api/v1/personal-assistant",
+            axum::routing::get(|uri: axum::http::Uri| async move {
+                if uri.query().is_some() {
+                    axum::Json(json!({"roleId":"@primary","taskPermissions":null}))
+                } else {
+                    axum::Json(json!({"assistant":null}))
+                }
+            }),
         )
         .route(
             "/api/v1/personal-issues/issue-ind",
@@ -199,6 +380,14 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
                 async move {
                     let input = &body["input"];
                     let result = match body["method"].as_str().unwrap() {
+                    "listResources" if delegated || assigned => {
+                        let query: Value = serde_json::from_str(input["query"].as_str().unwrap()).unwrap();
+                        assert_eq!(query["repository"], repo);
+                        assert_eq!(query["instance"], instance);
+                        assert_eq!(query["monitoredObjects"],json!([{"entityKind":"change_request","number":1}]));
+                        json!({"items":[{"providerId":provider,"profile":json!([instance,"7"]).to_string(),
+                            "kind":"repository","id":"42","name":repo,"transport":"cli","monitoredObjects":query["monitoredObjects"]}]})
+                    }
                         "validate" => input.clone(),
                         "initializeObservation" => json!({"checkpoint":{},"source":input}),
                         "collectObservation" => {
@@ -206,11 +395,16 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
                             assert!(
                                 failed_at.as_str() < input["source"]["enabledAfter"].as_str().unwrap()
                             );
+                        let payload = if gitlab {
+                            json!({"sha":sha,"head_pipeline":{"status":"failed"},"conclusion":"failure"})
+                        } else {
+                            json!({"headRefOid":sha,"statusCheckRollup":{"state":"FAILURE"},"conclusion":"failure"})
+                        };
                             json!({"events":[{
                                 "id":"fresh-status-sample","eventType":"git.event","topicId":topic,
                                 "at":chrono::Utc::now().to_rfc3339(),
                                 "external":{"eventType":"tracked.status","headSha":sha,
-                                    "payload":{"headRefOid":sha,"statusCheckRollup":{"state":"FAILURE"},"conclusion":"failure"}}
+                                    "payload":payload}
                             }],"nextCheckpoint":{}})
                         }
                         method => panic!("Unexpected connection method: {method}"),
@@ -223,6 +417,11 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+    let database = root.path().join("runtime.sqlite");
+    if delegated && !scoped {
+        handler.store =
+            RuntimeWorkStore::open_device(root.path().join("runtime/index.json"), &database, true);
+    }
     install_native_history(&mut handler, root.path(), vec![], None);
     let mut resumed = json!({"thread":{"id":thread,"modelProvider":"~"}});
     if origin.is_object() {
@@ -234,7 +433,7 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
                 "wework-source-project"
             }
         });
-        resumed["approvalsReviewer"] = json!("auto_review");
+        resumed["approvalsReviewer"] = json!(if delegated { "user" } else { "auto_review" });
     }
     for (method, response) in [
         ("thread_goal_get", json!({"goal":null})),
@@ -266,7 +465,10 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
         }))
         .unwrap();
     let mut origin = origin;
-    if origin["initiatedBy"] == "stand_in" {
+    if assigned {
+        origin["deviceId"] = json!(handler.device_id);
+        origin["trigger"] = json!("assignment");
+        origin["askBeforeAct"] = json!(false);
         let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
         let mut settings = store.personal_stand_in(7, "control-test-device").unwrap();
         settings["primary"] = json!({
@@ -287,13 +489,15 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
         store
             .save_personal_stand_in(7, "control-test-device", settings)
             .unwrap();
+
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: format!("http://{address}"),
+            auth_token: "test-session".into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        });
         if origin["projectStore"] == "independent" {
-            *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
-                backend_url: format!("http://{address}"),
-                auth_token: "test-session".into(),
-                authenticated_user_id: Some(7),
-                ..Default::default()
-            });
+            origin["backendUrl"] = json!(format!("http://{address}"));
         } else if origin["projectStore"] == "local" {
             let project = store
                 .create_project(serde_json::from_value(json!({"name": "Local Review"})).unwrap())
@@ -307,6 +511,14 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
                 .unwrap();
             origin["cloudProjectId"] = json!(project.id);
             origin["loopItemId"] = json!(issue.id);
+            origin["humanAssignmentId"] = json!(format!(
+                "{}-{}",
+                issue.id,
+                issue.metadata["assignment_history"]
+                    .as_array()
+                    .unwrap()
+                    .len()
+            ));
         }
     }
     let mut link = seed(&handler, "caller");
@@ -314,6 +526,48 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
     link.workspace_path = root.path().to_string_lossy().into_owned();
     link.runtime_handle = json!({"runtime":"codex","executionRequest":{"user_id":7,
         "bot":[{"shell_type":"Codex"}],"model_config":{"model_id":"gpt-test","api_key":"synthetic-key"}}});
+    if delegated {
+        workbench_control::register(&handler.device_id, std::sync::Arc::new(handler.clone()));
+        let mut parent = seed(&handler, "parent");
+        parent.runtime_handle = json!({"origin":{"type":"stand_in_identity","userId":0,"deviceId":"control-test-device","standInId":"@primary"},
+            "executionRequest":{"user_id":0}});
+        handler.store.upsert_task(parent);
+        link.runtime_handle["executionRequest"]["user_id"] = json!(0);
+        link.runtime_handle["taskPermissions"] = json!({"permissionMode":"workspace-write"});
+        link.runtime_handle["executionRequest"]["standInDelegation"] = json!({"userId":0,"sourceTaskId":"parent","readSources":[],"attempt":0,
+                "roleDelegation":origin["roleDelegation"]});
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        let mut settings = store.personal_stand_in(0, &handler.device_id).unwrap();
+        settings["roles"] = json!([{"id":"developer","name":"Developer","enabled":true,
+            "prompt":"Check CI","executionDeviceId":handler.device_id,
+            "collaboration":{"enabled":false,"allProjects":true,"projects":[],"excludedProjects":[],"tags":[]}}]);
+        store
+            .save_personal_stand_in(0, &handler.device_id, settings)
+            .unwrap();
+        let intent = json!({"requestId":"initial","roleId":"developer","sourceDevice":handler.device_id,
+            "targetDevice":handler.device_id,"sourceTaskId":"parent","message":"Check CI",
+            "roleDelegation":origin["roleDelegation"]});
+        let reservation = store
+            .reserve_stand_in_role_request("caller", 0, "caller", &intent, 16)
+            .unwrap();
+        assert!(reservation.get("attempt").is_none());
+        store
+            .record_stand_in_role_task_address("caller", 0, 0, &handler.device_id)
+            .unwrap();
+    }
+    if delegated && !scoped {
+        fs::create_dir(root.path().join(".git")).unwrap();
+        fs::write(
+            root.path().join(".git/config"),
+            "[remote \"origin\"]
+url = git@git.example:group/sub/repo.git
+",
+        )
+        .unwrap();
+    }
+    if assigned {
+        link.runtime_handle["changeRequests"] = json!([GITHUB_PR]);
+    }
     link.runtime_handle["origin"] = origin;
     let mut execution = runtime_event_request_from_link(&link);
     crate::runtime_work::api_context::inject_current_session(
@@ -321,34 +575,250 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
         "control-test-device",
         "caller",
     );
+    if delegated {
+        link.runtime_handle[ci::REPOSITORIES] = ci::workspace_repositories(&execution)
+            .await
+            .unwrap()
+            .unwrap();
+        if scoped {
+            assert_eq!(link.runtime_handle[ci::REPOSITORIES], json!({}));
+            assert!(link.runtime_handle["changeRequests"].is_null());
+        } else {
+            fs::write(
+                root.path().join(".git/config"),
+                "[remote \"origin\"]
+url = git@git.example:other/repo.git
+",
+            )
+            .unwrap();
+        }
+        assert!(ControlContext::from_request(&execution).is_none());
+    }
     let control = ControlContext::for_connection_events(&execution)
         .expect("The existing conversation must have connection event control");
     handler.store.upsert_task(link);
+    if assigned {
+        use crate::runtime_work::handler::stand_in_task_permissions::issue_conversation_identity;
+        let identity = issue_conversation_identity(&execution.extra["origin"]);
+        handler
+            .store
+            .bind_issue_conversation(&identity, "caller")
+            .unwrap();
+        let mut stricter = execution.clone();
+        stricter.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(true);
+        let stricter = ControlContext::for_connection_events(&stricter).unwrap();
+        let saved = handler.store.get_task("caller").unwrap();
+        handler.check_ci_caller(&stricter, &saved).unwrap();
+        let mut changed = saved.clone();
+        changed.runtime_handle["origin"]["askBeforeAct"] = json!(true);
+        assert_eq!(
+            handler
+                .check_ci_caller(&control, &changed)
+                .unwrap_err()
+                .code,
+            "permission_denied"
+        );
+    }
+    if delegated || assigned {
+        assert!(control.ci_only());
+        let mut stale = execution.clone();
+        stale
+            .extra
+            .insert("origin".into(), json!({"type":"project_automation"}));
+        stale.extra.remove("standInDelegation");
+        let stale = ControlContext::for_connection_events(&stale).unwrap();
+        let denied = handler
+            .control_operation(
+                &stale,
+                "list_connection_event_providers",
+                json!({"provider_id":"wework/timer"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, "permission_denied");
+    }
 
     let goal = handler
         .get_task_goal(json!({"taskId":"caller"}))
         .await
         .unwrap();
     assert_eq!(goal["accepted"], true, "{goal}");
-    let request = json!({
+    let mut request = json!({
         "subscription_key":"failed-pr", "git_wait":"merge", "head_sha":sha, "wait_for_event":true,
         "source":{"providerId":"@wegent/dsh-connection-git/github","profile":"[\"https://github.com\",\"7\"]",
             "kind":"repository","id":"42","name":"org/repo","transport":"cli",
             "monitoredObjects":[{"entityKind":"change_request","number":1}]},
         "continuation":"Inspect the CI failure"
     });
-    let subscribed = handler
+    if delegated {
+        let discover = |number| {
+            json!({
+                "provider_id":provider, "kind":"repository",
+                "query":json!({"instance":instance,"repository":repo,
+                    "monitoredObjects":[{"entityKind":"change_request","number":number}]}).to_string()
+            })
+        };
+        let resource =
+            workbench_control::call(&control, "list_connection_event_resources", discover(1)).await;
+        assert_eq!(resource["isError"], false, "{resource}");
+        request["source"] = resource["structuredContent"]["items"][0].clone();
+        assert_eq!(request["source"]["providerId"], provider);
+        assert_eq!(request["source"]["name"], repo);
+        if scoped {
+            let denied =
+                workbench_control::call(&control, "list_connection_event_resources", discover(2))
+                    .await;
+            assert_eq!(denied["isError"], true, "{denied}");
+            let mut other = request.clone();
+            other["source"]["monitoredObjects"][0]["number"] = json!(2);
+            let denied =
+                workbench_control::call(&control, "subscribe_connection_events", other).await;
+            assert_eq!(denied["isError"], true, "{denied}");
+        }
+        for (name, args) in [
+            ("get_control_context", json!({})),
+            (
+                "invoke_capability",
+                json!({"name":"list_conversations","arguments":{}}),
+            ),
+            (
+                "list_connection_event_providers",
+                json!({"provider_id":"wework/timer"}),
+            ),
+            (
+                "list_connection_event_resources",
+                json!({"provider_id":"@wegent/dsh-connection-git/github","kind":"personal","query":"{}"}),
+            ),
+            (
+                "subscribe_connection_events",
+                json!({"source":request["source"],"subscription_key":"all","match":{},"continuation":"Inspect"}),
+            ),
+        ] {
+            assert_eq!(
+                workbench_control::call(&control, name, args).await["isError"],
+                true,
+                "{name}"
+            );
+        }
+        let mut foreign = request.clone();
+        foreign["source"]["name"] = json!("other/repo");
+        assert_eq!(
+            workbench_control::call(&control, "subscribe_connection_events", foreign).await
+                ["isError"],
+            true
+        );
+    }
+    let sql = (delegated && !scoped).then(|| rusqlite::Connection::open(&database).unwrap());
+    if let Some(sql) = &sql {
+        sql.execute_batch(
+            "CREATE TRIGGER interrupt_arm BEFORE UPDATE ON runtime_work_tasks
+             WHEN NEW.task_id='caller' AND json_type(CAST(NEW.metadata AS TEXT),'$.runtime_handle.delegatedCiWait')='object'
+             BEGIN SELECT RAISE(ABORT, 'arm interrupted'); END;"
+        ).unwrap();
+        let failed = handler
+            .control_operation(&control, "subscribe_connection_events", request.clone())
+            .await;
+        assert_eq!(failed.unwrap_err().code, "control_storage_failed");
+        sql.execute_batch("DROP TRIGGER interrupt_arm").unwrap();
+    }
+    let subscribed = if delegated {
+        let result =
+            workbench_control::call(&control, "subscribe_connection_events", request.clone()).await;
+        assert_eq!(result["isError"], false, "{result}");
+        result["structuredContent"].clone()
+    } else {
+        handler
+            .control_operation(&control, "subscribe_connection_events", request.clone())
+            .await
+            .unwrap()
+    };
+    assert_eq!(subscribed["subscription"]["status"], "armed");
+    assert!(subscribed.get("conflict_subscription").is_none());
+    if delegated {
+        assert!(ci::waiting(&handler.store.get_task("caller").unwrap()));
+    }
+    let replay = handler
         .control_operation(&control, "subscribe_connection_events", request.clone())
         .await
         .unwrap();
-    assert_eq!(subscribed["subscription"]["status"], "armed");
-    assert!(subscribed.get("conflict_subscription").is_none());
-    let observer_source = request["source"].clone();
-    let replay = handler
-        .control_operation(&control, "subscribe_connection_events", request)
-        .await
-        .unwrap();
     assert_eq!(replay, subscribed);
+    if delegated {
+        let mut checks = request.clone();
+        checks["git_wait"] = json!("checks");
+        checks["subscription_key"] = json!("checks-for-same-head");
+        if let Some(sql) = &sql {
+            sql.execute_batch(
+                "CREATE TRIGGER interrupt_sibling BEFORE UPDATE ON runtime_work_tasks
+                 WHEN NEW.task_id='caller' AND json_array_length(CAST(NEW.metadata AS TEXT),
+                    '$.runtime_handle.connectionEventSubscriptions')=2
+                 BEGIN SELECT RAISE(ABORT, 'sibling interrupted'); END;",
+            )
+            .unwrap();
+            let failed = handler
+                .control_operation(&control, "subscribe_connection_events", checks.clone())
+                .await;
+            assert_eq!(failed.unwrap_err().code, "control_storage_failed");
+            sql.execute_batch("DROP TRIGGER interrupt_sibling").unwrap();
+        }
+        let other = handler
+            .control_operation(&control, "subscribe_connection_events", checks)
+            .await
+            .unwrap();
+        assert_eq!(
+            other["subscription"]["observation_id"],
+            subscribed["subscription"]["observation_id"]
+        );
+        let (cancel, _cancellation) = tokio::sync::oneshot::channel();
+        let (_stop, stopped) = tokio::sync::oneshot::channel();
+        let turn = handler.start_local_task_execution("caller".into(), cancel, stopped);
+        handler
+            .poll_conversation_connection_events(true)
+            .await
+            .unwrap();
+        let pending = handler
+            .control_operation(&control, "list_connection_event_subscriptions", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(pending["items"].as_array().unwrap().len(), 2);
+        assert!(pending["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["status"] == "pending"));
+        assert!(!handler
+            .turn_scheduler
+            .lock()
+            .unwrap()
+            .has_queued_task("caller"));
+        assert!(handler.finish_local_task("caller", turn, Some(thread.into()), "done"));
+        let waiting = handler.store.get_task("caller").unwrap();
+        assert_eq!(
+            waiting.runtime_handle["standInResult"]["status"],
+            "waiting_ci"
+        );
+        assert!(handler.stand_in_result_delivery(&waiting).is_none());
+        let id = handler.subscription_id("caller", "checks-for-same-head");
+        assert_eq!(waiting.runtime_handle["standInResult"]["ciWaits"][id], true);
+        handler
+            .set_stand_in_task_permissions(json!({
+                "taskId":"caller","userId":0,
+                "taskPermissions":{"permissionMode":"read-only","commandApproval":"manual"}
+            }))
+            .await
+            .unwrap();
+    }
+    if let Some(sql) = &sql {
+        sql.execute_batch(
+            "CREATE TRIGGER interrupt_projection BEFORE UPDATE ON runtime_work_tasks
+             WHEN NEW.task_id='caller' AND
+                (SELECT count(*) FROM json_each(CAST(NEW.metadata AS TEXT),'$.runtime_handle.connectionEventSubscriptions')
+                 WHERE json_extract(value,'$.status')='pending') <
+                (SELECT count(*) FROM json_each(CAST(OLD.metadata AS TEXT),'$.runtime_handle.connectionEventSubscriptions')
+                 WHERE json_extract(value,'$.status')='pending')
+             BEGIN SELECT RAISE(ABORT, 'delivery projection interrupted'); END;"
+        ).unwrap();
+    }
+    let observer_source = request["source"].clone();
     let observed = handler
         .connection_observer_operation(
             "start",
@@ -369,17 +839,6 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
         .poll_conversation_connection_events(true)
         .await
         .unwrap();
-    let subscriptions = handler
-        .control_operation(&control, "list_connection_event_subscriptions", json!({}))
-        .await
-        .unwrap();
-    let items = subscriptions["items"].as_array().unwrap();
-    assert_eq!(items.len(), 1, "{subscriptions}");
-    assert_eq!(
-        items[0]["subscription_key"],
-        subscribed["subscription"]["subscription_key"]
-    );
-    assert_eq!(items[0]["status"], "delivered");
     let requests_path = root.path().join("requests.jsonl");
     let starts = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -399,12 +858,229 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
         }
     })
     .await
-    .expect("The failure observation must start and finish a native turn");
+    .unwrap_or_else(|_| {
+        let link = handler.store.get_task("caller").unwrap();
+        panic!(
+            "Expected a completed native turn for {} ({}) but got {}: {}",
+            link.runtime_handle["origin"]["type"],
+            link.runtime_handle["origin"]["projectStore"],
+            link.status,
+            link.runtime_handle["lastErrorCode"]
+        );
+    });
+    if let Some(sql) = &sql {
+        let interrupted = handler.store.get_task("caller").unwrap();
+        assert_eq!(
+            interrupted.runtime_handle["standInResult"]["status"],
+            "waiting_ci"
+        );
+        let pending = event_store::read(
+            &handler.event_subscription_path(),
+            event_store::Scope::ActiveOperations,
+            |state| {
+                Ok(state["operations"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .any(|record| {
+                        record["status"] == "delivered"
+                            && record["reused_operation_id"].is_null()
+                            && record["ci_settlement_pending"] == true
+                    }))
+            },
+        )
+        .unwrap();
+        assert!(
+            pending,
+            "The interrupted first delivery must stay in the maintenance queue"
+        );
+        sql.execute_batch("DROP TRIGGER interrupt_projection")
+            .unwrap();
+    }
+    if delegated {
+        handler
+            .dispatch_conversation_connection_events(true, false)
+            .await
+            .unwrap();
+        let operations = event_store::read(
+            &handler.event_subscription_path(),
+            event_store::Scope::Task("caller"),
+            |state| Ok(state["operations"].clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            operations
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|row| row["reused_operation_id"].is_string())
+                .count(),
+            1
+        );
+        assert!(!handler.is_busy_local_task("caller"));
+    }
+    let subscriptions = handler
+        .control_operation(&control, "list_connection_event_subscriptions", json!({}))
+        .await
+        .unwrap();
+    let items = subscriptions["items"].as_array().unwrap();
+    assert_eq!(
+        items.len(),
+        if delegated { 2 } else { 1 },
+        "{subscriptions}"
+    );
+    assert!(items
+        .iter()
+        .any(|item| item["subscription_key"] == subscribed["subscription"]["subscription_key"]));
+    assert!(
+        items.iter().all(|item| item["status"] == "delivered"),
+        "{subscriptions}"
+    );
     assert_eq!(starts.len(), 1);
     assert_eq!(starts[0]["params"]["threadId"], thread);
     let input = starts[0]["params"]["input"].to_string();
     assert!(input.contains("Inspect the CI failure"));
     assert!(input.contains("fresh-status-sample"));
+    if delegated {
+        let finished = handler.store.get_task("caller").unwrap();
+        assert!(finished.runtime_handle.get("delegatedCiWait").is_none());
+        assert_eq!(finished.runtime_handle["standInResult"]["status"], "done");
+        assert_eq!(starts[0]["params"]["permissions"], "wework-source-read");
+        assert_eq!(starts[0]["params"]["approvalsReviewer"], "user");
+
+        request["git_wait"] = json!("checks");
+        for key in ["first", "second"] {
+            request["subscription_key"] = json!(key);
+            let result = handler
+                .control_operation(&control, "subscribe_connection_events", request.clone())
+                .await
+                .unwrap();
+            assert_eq!(result["subscription"]["status"], "armed");
+        }
+        handler.record_stand_in_completion_outbox("caller", "done");
+        let interrupt_settlement = || {
+            if let Some(sql) = &sql {
+                sql.execute_batch(
+                    "CREATE TRIGGER interrupt_settlement BEFORE UPDATE ON runtime_work_tasks
+                     WHEN NEW.task_id = 'caller' AND json_extract(CAST(NEW.metadata AS TEXT), '$.runtime_handle.standInResult.status') = 'cancelled'
+                     BEGIN SELECT RAISE(ABORT, 'settlement interrupted'); END;"
+                ).unwrap();
+            }
+        };
+        let resume_settlement = || {
+            let interrupted = handler.store.get_task("caller").unwrap();
+            assert!(interrupted.runtime_handle.get("delegatedCiWait").is_none());
+            assert_eq!(
+                interrupted.runtime_handle["standInResult"]["status"],
+                "waiting_ci"
+            );
+            sql.as_ref()
+                .unwrap()
+                .execute_batch("DROP TRIGGER interrupt_settlement")
+                .unwrap();
+        };
+        interrupt_settlement();
+        let mut interrupted = false;
+        for (key, expected) in [
+            ("first", "waiting_ci"),
+            ("second", "cancelled"),
+            ("second", "cancelled"),
+        ] {
+            let result = Box::pin(handler.cancel_connection_subscription_from_ui(
+                json!({"taskId":"caller","subscriptionKey":key}),
+            ))
+            .await;
+            if sql.is_some() && key == "second" && !interrupted {
+                assert_eq!(result.unwrap_err().code, "control_storage_failed");
+                resume_settlement();
+                // Repeating a completed cancellation cannot settle the second wait.
+                Box::pin(handler.cancel_connection_subscription_from_ui(
+                    json!({"taskId":"caller","subscriptionKey":"first"}),
+                ))
+                .await
+                .unwrap();
+                assert_eq!(
+                    handler.store.get_task("caller").unwrap().runtime_handle["standInResult"]
+                        ["status"],
+                    "waiting_ci"
+                );
+                handler
+                    .dispatch_conversation_connection_events(true, false)
+                    .await
+                    .unwrap();
+                interrupted = true;
+            } else {
+                result.unwrap();
+            }
+            let current = handler.store.get_task("caller").unwrap();
+            assert_eq!(current.runtime_handle["standInResult"]["status"], expected);
+            assert_eq!(
+                crate::runtime_work::handler::stand_in_role_delegation::role_assignment_status(
+                    &current
+                ),
+                if expected == "waiting_ci" {
+                    "running"
+                } else {
+                    "cancelled"
+                }
+            );
+        }
+        request["subscription_key"] = json!("branch");
+        let active = handler
+            .control_operation(&control, "subscribe_connection_events", request)
+            .await
+            .unwrap();
+        assert_eq!(active["subscription"]["status"], "armed");
+        handler.record_stand_in_completion_outbox("caller", "done");
+        interrupt_settlement();
+        handler
+            .request_role_cancellation(
+                json!({"userId":0,"taskId":"parent","root":"caller","branchTaskId":"caller"}),
+            )
+            .await
+            .unwrap();
+        Box::pin(handler.flush_local_role_cancellations())
+            .await
+            .unwrap();
+        if sql.is_some() {
+            resume_settlement();
+            // Advance only the retry deadline in the isolated store. The failed
+            // cancellation must still be unconfirmed and scheduled for recovery.
+            let requests = rusqlite::Connection::open(handler.task_store_path.as_ref()).unwrap();
+            assert_eq!(
+                requests
+                    .execute(
+                        "UPDATE loop_items SET metadata=json_set(metadata,'$.retryAt',0)
+                 WHERE id='caller' AND resource_type='stand_in_role_request'
+                   AND json_extract(metadata,'$.resultStatus')='cancelling'
+                   AND json_extract(metadata,'$.resultReceipt') IS NULL
+                   AND json_extract(metadata,'$.retryAt')>0",
+                        []
+                    )
+                    .unwrap(),
+                1
+            );
+            Box::pin(handler.flush_local_role_cancellations())
+                .await
+                .unwrap();
+        }
+        let stopped = handler.store.get_task("caller").unwrap();
+        assert_eq!(
+            stopped.runtime_handle["standInResult"]["status"],
+            "cancelled"
+        );
+        assert!(stopped.runtime_handle.get("delegatedCiWait").is_none());
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        let result = store.stand_in_role_request("caller", 0).unwrap().unwrap();
+        assert_eq!(result["resultStatus"], "cancelled", "{result}");
+        let active = event_store::read(
+            &handler.event_subscription_path(),
+            event_store::Scope::ActiveOperations,
+            |state| Ok(state["operations"].clone()),
+        )
+        .unwrap();
+        assert_eq!(active, json!({}));
+    }
     handler
         .codex_app_server
         .request("test/stop", json!({}))
@@ -557,7 +1233,7 @@ fn restricted_issue_and_dispatch_conversations_watch_prs_without_personal_contro
             .build()
             .unwrap()
             .block_on(async {
-                verify_preexisting_pr_failure_delivery(origin.clone()).await;
+                Box::pin(verify_preexisting_pr_failure_delivery(origin.clone())).await;
 
                 // Confirm personal and configuration operations remain denied.
                 let root = tempfile::tempdir().unwrap();
@@ -755,4 +1431,600 @@ fn antigravity_acp_conversation_arms_pr_wait_and_enqueues_wakeup_in_original_ses
             assert_eq!(denied.code, "permission_denied");
             server.abort();
         });
+}
+
+#[test]
+fn reassigned_stand_in_issue_allows_scoped_timer_while_blocking_ci_waits() {
+    let _lock = crate::test_env::lock();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let _env = EnvGuard::home(root.path().to_str().unwrap());
+            let app = axum::Router::new()
+                .route(
+                    "/api/users/me",
+                    axum::routing::get(|| async { axum::Json(json!({"id": 7})) }),
+                )
+                .route(
+                    "/api/v1/runtime-tasks/cloud-context",
+                    axum::routing::get(|| async {
+                        (
+                            axum::http::StatusCode::FORBIDDEN,
+                            axum::Json(json!({"detail": "forbidden"})),
+                        )
+                    }),
+                );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+                backend_url: format!("http://{address}"),
+                auth_token: "test-session".into(),
+                authenticated_user_id: Some(7),
+                ..Default::default()
+            });
+            let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+            let mut settings = store.personal_stand_in(7, "control-test-device").unwrap();
+            settings["primary"] = json!({
+                "enabled": true,
+                "prompt": "Review",
+                "preferences": "",
+                "collaboration": {
+                    "enabled": true,
+                    "allProjects": true,
+                    "projects": [],
+                    "excludedProjects": [],
+                    "tags": [],
+                    "policy": {"automatic": true, "askBeforeAct": true}
+                }
+            });
+            store
+                .save_personal_stand_in(7, "control-test-device", settings)
+                .unwrap();
+            let project = store
+                .create_project(serde_json::from_value(json!({"name": "Local Review"})).unwrap())
+                .unwrap();
+            let issue = store
+                .create_task(
+                    &project.id,
+                    serde_json::from_value(json!({"title": "Reassigned", "assignee_user_id": 99}))
+                        .unwrap(),
+                )
+                .unwrap();
+            let origin = json!({
+                "type": "issue_dispatch",
+                "projectStore": "local",
+                "initiatedBy": "stand_in",
+                "standInId": "@primary",
+                "userId": 7,
+                "deviceId": "control-test-device",
+                "runtimeTaskId": "caller",
+                "publicConversation": true,
+                "trigger": "assignment",
+                "cloudProjectId": project.id,
+                "loopItemId": issue.id,
+                "humanAssignmentId": format!("{}-1", issue.id)
+            });
+            let mut link = seed(&handler, "caller");
+            link.thread_id = Some("c0dd0000-0000-4000-8000-000000000009".into());
+            link.runtime_handle = json!({
+                "runtime": "codex",
+                "origin": origin,
+                "changeRequests": [GITHUB_PR],
+                "executionRequest": {
+                    "user_id": 7,
+                    "bot": [{"shell_type": "Codex"}],
+                    "model_config": {"model_id": "gpt-test", "api_key": "synthetic-key"}
+                }
+            });
+            let mut execution = runtime_event_request_from_link(&link);
+            crate::runtime_work::api_context::inject_current_session(
+                &mut execution,
+                "control-test-device",
+                "caller",
+            );
+            let control = ControlContext::for_connection_events(&execution).unwrap();
+            assert!(control.ci_only());
+            handler.store.upsert_task(link);
+            let identity =
+                crate::runtime_work::handler::stand_in_task_permissions::issue_conversation_identity(
+                    &execution.extra["origin"],
+                );
+            handler
+                .store
+                .bind_issue_conversation(&identity, "caller")
+                .unwrap();
+
+            // Reassigned Issue still exposes wework/timer, but excludes Git CI providers.
+            let providers = handler
+                .control_operation(&control, "list_connection_event_providers", json!({}))
+                .await
+                .unwrap();
+            assert_eq!(
+                providers["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|item| item["id"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                vec![timer::ID]
+            );
+            let timer_provider = handler
+                .control_operation(
+                    &control,
+                    "list_connection_event_providers",
+                    json!({"provider_id": timer::ID}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(timer_provider["items"][0]["id"], timer::ID);
+
+            let ci_denied = handler
+                .control_operation(
+                    &control,
+                    "list_connection_event_resources",
+                    json!({
+                        "provider_id": "@wegent/dsh-connection-git/github",
+                        "kind": "repository",
+                        "query": json!({"instance":"https://github.com","repository":"org/repo","monitoredObjects":[{"entityKind":"change_request","number":1}]}).to_string()
+                    }),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(ci_denied.code, "permission_denied");
+            assert_eq!(ci_denied.message, "Issue is no longer assigned to you");
+
+            let resources = handler
+                .control_operation(
+                    &control,
+                    "list_connection_event_resources",
+                    json!({"provider_id": timer::ID, "kind": "delay", "query": "0.05"}),
+                )
+                .await
+                .unwrap();
+            let source = resources["items"][0].clone();
+            assert_eq!(source["providerId"], timer::ID);
+
+            // Arm two timers: verify listing, cancellation, and busy queueing without ci_binding.
+            let armed = handler
+                .control_operation(
+                    &control,
+                    "subscribe_connection_events",
+                    json!({
+                        "subscription_key": "timer-run",
+                        "source": source,
+                        "continuation": "Continue after timer"
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(armed["subscription"]["status"], "armed");
+            assert_eq!(armed["subscription"]["timeout_seconds"], 3);
+            let armed_cancel = handler
+                .control_operation(
+                    &control,
+                    "subscribe_connection_events",
+                    json!({
+                        "subscription_key": "timer-cancel",
+                        "source": source,
+                        "continuation": "Cancel me"
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(armed_cancel["subscription"]["status"], "armed");
+
+            let saved_task = handler.store.get_task("caller").unwrap();
+            assert!(!ci::waiting(&saved_task));
+
+            let listed = handler
+                .control_operation(&control, "list_connection_event_subscriptions", json!({}))
+                .await
+                .unwrap();
+            let listed_keys: Vec<_> = listed["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["subscription_key"].as_str().unwrap())
+                .collect();
+            assert!(listed_keys.contains(&"timer-run"));
+            assert!(listed_keys.contains(&"timer-cancel"));
+
+            let cancelled = handler
+                .control_operation(
+                    &control,
+                    "cancel_connection_event_subscription",
+                    json!({"subscription_key": "timer-cancel"}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(cancelled["subscription"]["status"], "cancelled");
+
+            // Expire the timer while the conversation is actively busy and verify delivery queues.
+            let id = handler.subscription_id("caller", "timer-run");
+            let mut record = event_store::read(
+                &handler.event_subscription_path(),
+                event_store::Scope::Row("operations", &id),
+                |state| Ok(state["operations"][&id].clone()),
+            )
+            .unwrap();
+            assert!(record.get("ci_binding").is_none());
+            record["source"]["enabledAfter"] = json!("2020-01-01T00:00:00Z");
+            handler.save_event_subscription(&id, &record).unwrap();
+
+            handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .active_task_ids
+                .insert("caller".into(), RuntimeTaskKind::Personal.into());
+            let snapshot = event_store::read(
+                &handler.event_subscription_path(),
+                event_store::Scope::Row("operations", &id),
+                |state| Ok(state["operations"][&id].clone()),
+            )
+            .unwrap();
+            handler
+                .poll_conversation_subscription(&id, snapshot)
+                .await
+                .unwrap();
+
+            let delivered = event_store::read(
+                &handler.event_subscription_path(),
+                event_store::Scope::Row("operations", &id),
+                |state| Ok(state["operations"][&id].clone()),
+            )
+            .unwrap();
+            assert_eq!(delivered["status"], "delivered");
+            let op_id = delivered["operation_id"].as_str().unwrap();
+            let current_task = handler.store.get_task("caller").unwrap();
+            handler
+                .validate_event_input_session("caller", Some(op_id), &current_task)
+                .unwrap();
+
+            let queued = handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .queued_turns
+                .snapshot();
+            assert_eq!(queued.len(), 1);
+            assert_eq!(queued[0].request.extra["runtime_command_id"], json!(op_id));
+            assert_eq!(
+                queued[0].request.extra.get(ci::TIMER_EVENT_MARKER),
+                Some(&json!(true))
+            );
+            assert!(!ci::is_ci_input(&queued[0].request));
+
+            // Forging TIMER_EVENT_MARKER via payload metadata is stripped, and stand_in_task
+            // can never bypass ci::is_ci_input even if the marker were set directly.
+            let mut forged = execution.clone();
+            forged
+                .extra
+                .insert(ci::TIMER_EVENT_MARKER.into(), json!(true));
+            apply_runtime_payload_metadata(
+                &mut forged,
+                &json!({"resourceEventKeys": ["a".repeat(64)]}),
+            );
+            assert!(forged.extra.get(ci::TIMER_EVENT_MARKER).is_none());
+            assert!(ci::is_ci_input(&forged));
+
+            let mut stand_in_task = ExecutionRequest::default();
+            stand_in_task.extra.insert(
+                "origin".into(),
+                json!({"type": "stand_in_task", "sourceTaskId": "parent"}),
+            );
+            stand_in_task
+                .extra
+                .insert("resource_event_keys".into(), json!(["a".repeat(64)]));
+            stand_in_task
+                .extra
+                .insert(ci::TIMER_EVENT_MARKER.into(), json!(true));
+            assert!(ci::is_ci_input(&stand_in_task));
+
+            // Independent-Issue comment conversations (publicConversation: false) also
+            // retain scoped wework/timer while denying GitHub/GitLab CI waits.
+            let private_issue_origin = json!({
+                "type": "issue_dispatch",
+                "projectStore": "independent",
+                "initiatedBy": "stand_in",
+                "standInId": "@primary",
+                "userId": 7,
+                "deviceId": "control-test-device",
+                "runtimeTaskId": "private-issue",
+                "publicConversation": false,
+                "trigger": "comment",
+                "loopItemId": "issue-private-comment"
+            });
+            let mut private_link = seed(&handler, "private-issue");
+            private_link.runtime_handle = json!({
+                "runtime": "codex",
+                "origin": private_issue_origin,
+                "executionRequest": {
+                    "user_id": 7,
+                    "bot": [{"shell_type": "Codex"}],
+                    "model_config": {"model_id": "gpt-test", "api_key": "synthetic-key"}
+                }
+            });
+            let mut private_exec = runtime_event_request_from_link(&private_link);
+            crate::runtime_work::api_context::inject_current_session(
+                &mut private_exec,
+                "control-test-device",
+                "private-issue",
+            );
+            let private_control = ControlContext::for_connection_events(&private_exec).unwrap();
+            assert!(private_control.ci_only());
+            handler.store.upsert_task(private_link);
+            let private_timer = handler
+                .control_operation(
+                    &private_control,
+                    "list_connection_event_resources",
+                    json!({"provider_id": timer::ID, "kind": "delay", "query": "0.05"}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(private_timer["items"][0]["providerId"], timer::ID);
+            let private_ci_denied = handler
+                .control_operation(
+                    &private_control,
+                    "list_connection_event_resources",
+                    json!({
+                        "provider_id": "@wegent/dsh-connection-git/github",
+                        "kind": "repository",
+                        "query": json!({"instance":"https://github.com","repository":"org/repo","monitoredObjects":[{"entityKind":"change_request","number":1}]}).to_string()
+                    }),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(private_ci_denied.code, "permission_denied");
+
+            // A failed or cancelled prior turn on a stand-in Issue conversation must not
+            // trap a wework/timer in an error loop or block UI cancellation of timers/CI waits.
+            for prior_status in ["failed", "cancelled"] {
+                let timer_key = format!("timer-after-{prior_status}");
+                let ci_key = format!("ci-after-{prior_status}");
+                handler.store.update_task("caller", |link| {
+                    link.status = prior_status.into();
+                });
+                let armed_after = handler
+                    .control_operation(
+                        &control,
+                        "subscribe_connection_events",
+                        json!({
+                            "subscription_key": timer_key,
+                            "source": source,
+                            "continuation": "Timer after prior turn failure"
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(armed_after["subscription"]["status"], "armed");
+                let ui_cancelled_timer = handler
+                    .cancel_connection_subscription_from_ui(json!({
+                        "taskId": "caller",
+                        "subscriptionKey": timer_key
+                    }))
+                    .await
+                    .unwrap();
+                assert_eq!(ui_cancelled_timer["subscription"]["status"], "cancelled");
+
+                let ci_id = handler.subscription_id("caller", &ci_key);
+                let saved_link = handler.store.get_task("caller").unwrap();
+                handler
+                    .save_event_subscription(
+                        &ci_id,
+                        &json!({
+                            "subscription_key": ci_key,
+                            "task_id": "caller",
+                            "device_id": "control-test-device",
+                            "ci_binding": ci::binding(&saved_link).unwrap(),
+                            "session": session::binding(&saved_link).unwrap(),
+                            "source": {"providerId": "@wegent/dsh-connection-git/github", "name": "org/repo"},
+                            "status": "armed",
+                            "wait_for_event": true,
+                            "continuation": "Check CI"
+                        }),
+                    )
+                    .unwrap();
+                let ui_cancelled_ci = handler
+                    .cancel_connection_subscription_from_ui(json!({
+                        "taskId": "caller",
+                        "subscriptionKey": ci_key
+                    }))
+                    .await
+                    .unwrap();
+                assert_eq!(ui_cancelled_ci["subscription"]["status"], "cancelled");
+
+                let deliver_key = format!("timer-deliver-{prior_status}");
+                handler
+                    .control_operation(
+                        &control,
+                        "subscribe_connection_events",
+                        json!({
+                            "subscription_key": deliver_key,
+                            "source": source,
+                            "continuation": "Deliver after failed turn"
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                let deliver_id = handler.subscription_id("caller", &deliver_key);
+                let mut deliver_rec = event_store::read(
+                    &handler.event_subscription_path(),
+                    event_store::Scope::Row("operations", &deliver_id),
+                    |state| Ok(state["operations"][&deliver_id].clone()),
+                )
+                .unwrap();
+                deliver_rec["source"]["enabledAfter"] = json!("2020-01-01T00:00:00Z");
+                handler
+                    .save_event_subscription(&deliver_id, &deliver_rec)
+                    .unwrap();
+                let deliver_snap = event_store::read(
+                    &handler.event_subscription_path(),
+                    event_store::Scope::Row("operations", &deliver_id),
+                    |state| Ok(state["operations"][&deliver_id].clone()),
+                )
+                .unwrap();
+                handler
+                    .poll_conversation_subscription(&deliver_id, deliver_snap)
+                    .await
+                    .unwrap();
+                let delivered_after = event_store::read(
+                    &handler.event_subscription_path(),
+                    event_store::Scope::Row("operations", &deliver_id),
+                    |state| Ok(state["operations"][&deliver_id].clone()),
+                )
+                .unwrap();
+                assert_eq!(delivered_after["status"], "delivered");
+            }
+
+            // A cloud-project stand-in Issue CI wait cannot be cancelled when Backend
+            // cloud-context denies access; the armed subscription must remain preserved.
+            let cloud_origin = json!({
+                "type": "issue_dispatch",
+                "projectStore": "cloud",
+                "initiatedBy": "stand_in",
+                "standInId": "@primary",
+                "userId": 7,
+                "deviceId": "control-test-device",
+                "runtimeTaskId": "cloud-issue",
+                "publicConversation": true,
+                "trigger": "assignment",
+                "cloudProjectId": "cloud-project-1",
+                "loopItemId": "cloud-issue-1",
+                "humanAssignmentId": "cloud-assign-1"
+            });
+            let mut cloud_link = seed(&handler, "cloud-issue");
+            cloud_link.thread_id = Some("c0dd0000-0000-4000-8000-000000000010".into());
+            cloud_link.runtime_handle = json!({
+                "runtime": "codex",
+                "cloudProjectId": "cloud-project-1",
+                "origin": cloud_origin,
+                "executionRequest": {
+                    "user_id": 7,
+                    "backend_url": format!("http://{address}"),
+                    "bot": [{"shell_type": "Codex"}],
+                    "model_config": {"model_id": "gpt-test", "api_key": "synthetic-key"}
+                }
+            });
+            handler.store.upsert_task(cloud_link.clone());
+            let cloud_ci_id = handler.subscription_id("cloud-issue", "cloud-ci");
+            handler
+                .save_event_subscription(
+                    &cloud_ci_id,
+                    &json!({
+                        "subscription_key": "cloud-ci",
+                        "task_id": "cloud-issue",
+                        "device_id": "control-test-device",
+                        "ci_binding": ci::binding(&cloud_link).unwrap(),
+                        "session": session::binding(&cloud_link).unwrap(),
+                        "source": {"providerId": "@wegent/dsh-connection-git/github", "name": "org/repo"},
+                        "status": "armed",
+                        "wait_for_event": true,
+                        "continuation": "Check CI"
+                    }),
+                )
+                .unwrap();
+            let cloud_cancel_denied = handler
+                .cancel_connection_subscription_from_ui(json!({
+                    "taskId": "cloud-issue",
+                    "subscriptionKey": "cloud-ci"
+                }))
+                .await
+                .unwrap_err();
+            assert_eq!(cloud_cancel_denied.code, "permission_denied");
+            let preserved = event_store::read(
+                &handler.event_subscription_path(),
+                event_store::Scope::Row("operations", &cloud_ci_id),
+                |state| Ok(state["operations"][&cloud_ci_id].clone()),
+            )
+            .unwrap();
+            assert_eq!(preserved["status"], "armed");
+            server.abort();
+        });
+}
+
+#[test]
+fn tightened_source_task_confirmation_preserves_ci_identity_and_blocks_relaxation() {
+    let _lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::home(root.path().to_str().unwrap());
+    let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+    let mut link = seed(&handler, "source-worker");
+    link.thread_id = Some("c0dd0000-0000-4000-8000-000000000099".into());
+    let origin = json!({
+        "type": "stand_in_task",
+        "initiatedBy": "stand_in",
+        "standInId": "@primary",
+        "userId": 7,
+        "deviceId": "control-test-device",
+        "sourceTaskId": "source-parent",
+        "askBeforeAct": false
+    });
+    let delegation = json!({
+        "userId": 7,
+        "sourceTaskId": "source-parent",
+        "sourceMessageId": "msg-1",
+        "askBeforeAct": false
+    });
+    link.runtime_handle = json!({
+        "runtime": "codex",
+        "origin": origin,
+        "executionRequest": {
+            "user_id": 7,
+            "standInDelegation": delegation,
+            "bot": [{"shell_type": "Codex"}]
+        }
+    });
+    handler.store.upsert_task(link.clone());
+
+    let mut tightened = runtime_event_request_from_link(&link);
+    crate::runtime_work::api_context::inject_current_session(
+        &mut tightened,
+        "control-test-device",
+        "source-worker",
+    );
+    tightened.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(true);
+    tightened.extra.get_mut("standInDelegation").unwrap()["askBeforeAct"] = json!(true);
+    let context = ControlContext::for_connection_events(&tightened).unwrap();
+    handler.check_ci_identity(&context, &link).unwrap();
+
+    // Altering any other standInDelegation field remains denied.
+    let mut forged = tightened.clone();
+    forged.extra.get_mut("standInDelegation").unwrap()["sourceMessageId"] = json!("msg-2");
+    let forged_ctx = ControlContext::for_connection_events(&forged).unwrap();
+    assert_eq!(
+        handler
+            .check_ci_identity(&forged_ctx, &link)
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+
+    // Relaxing askBeforeAct from true to false remains denied.
+    let mut strict_link = link.clone();
+    strict_link.runtime_handle["origin"]["askBeforeAct"] = json!(true);
+    strict_link.runtime_handle["executionRequest"]["standInDelegation"]["askBeforeAct"] =
+        json!(true);
+    handler.store.upsert_task(strict_link.clone());
+    let mut relaxed = runtime_event_request_from_link(&strict_link);
+    crate::runtime_work::api_context::inject_current_session(
+        &mut relaxed,
+        "control-test-device",
+        "source-worker",
+    );
+    relaxed.extra.get_mut("standInDelegation").unwrap()["askBeforeAct"] = json!(false);
+    let relaxed_ctx = ControlContext::for_connection_events(&relaxed).unwrap();
+    assert_eq!(
+        handler
+            .check_ci_identity(&relaxed_ctx, &strict_link)
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
 }

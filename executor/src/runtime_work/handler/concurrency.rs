@@ -484,7 +484,7 @@ impl QueuedTurns {
         }
     }
 
-    fn remove_by_seq(&mut self, seq: i64) -> Option<SpawnTurnRequest> {
+    pub(super) fn remove_by_seq(&mut self, seq: i64) -> Option<SpawnTurnRequest> {
         self.order.remove_by_seq(seq)?;
         let turn = self.turns.remove(&seq)?;
         self.unindex_turn(seq, &turn);
@@ -939,6 +939,7 @@ impl RuntimeTurnScheduler {
         let restored_remote_delegation = self.is_restored_remote_delegation(turn);
         if !restored_remote_delegation
             && !super::turns::StandInPermissionSource::has_account_scope(&turn.request)
+            && !super::turns::ci_requires_control_account(&turn.request)
         {
             return false;
         }
