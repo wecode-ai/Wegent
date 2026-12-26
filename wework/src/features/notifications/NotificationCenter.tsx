@@ -300,7 +300,7 @@ function ConnectedNotificationCenter({
       feed.subscribe(listener, { api, runtimeApi, paused: Boolean(anchor) }),
     [feed, api, runtimeApi, anchor]
   )
-  const { preferences, inboxes, error, busy } = useSyncExternalStore(
+  const { preferences, inboxes, error, busy, savingPreference } = useSyncExternalStore(
     subscribeFeed,
     feed.getSnapshot
   )
@@ -695,6 +695,7 @@ function ConnectedNotificationCenter({
                 preferences={preferences}
                 isDisabled={(preferenceCategory, channel) =>
                   busy ||
+                  savingPreference ||
                   (preferenceCategory === 'tasks' || preferenceCategory === 'stand_in'
                     ? channel === 'im' && !runtimeApi
                     : !api)

@@ -1,10 +1,28 @@
 import { defaultQuickPhrases, type QuickPhraseEntry } from './appPreferences'
-import type { ServiceRequest } from './workbenchService'
+import {
+  normalizeQuickPhraseStep,
+  type QuickPhraseStep,
+} from '@wegent/chat-core/composer-quick-phrases'
+import { InvalidServiceInput, type ServiceRequest } from './workbenchService'
 
 const schema = {
   title: { type: 'string' },
   content: { type: 'string' },
   mode: { enum: ['normal', 'goal', 'plan'] },
+  steps: {
+    type: 'array',
+    minItems: 1,
+    description:
+      'Ordered group steps with content and mode. Preserve each attached step via its original zero-based sourceIndex.',
+    items: {
+      type: 'object',
+      properties: {
+        content: { type: 'string' },
+        mode: { enum: ['normal', 'goal', 'plan'] },
+        sourceIndex: { type: 'integer', minimum: 0 },
+      },
+    },
+  },
   remove: { enum: [true], description: 'Use alone to delete an existing phrase.' },
 }
 function visible(phrase: QuickPhraseEntry) {
@@ -12,15 +30,54 @@ function visible(phrase: QuickPhraseEntry) {
     return {
       id: phrase.id,
       title: phrase.title,
-      steps: phrase.steps.map(({ mode, content }) => ({ mode, content })),
+      steps: phrase.steps.map(({ mode, content, attachmentPaths }, sourceIndex) => ({
+        mode,
+        content,
+        ...(attachmentPaths?.length && { sourceIndex }),
+      })),
     }
   const { id, title, content, mode } = phrase
   return { id, title, content, mode }
 }
 function text(value: unknown) {
   if (typeof value !== 'string' || !value.trim() || value.length > 16384)
-    throw new Error('Invalid phrase text')
+    throw new InvalidServiceInput('Invalid phrase text')
   return value.trim()
+}
+function groupSteps(
+  input: unknown,
+  previous: QuickPhraseStep[] = []
+): [QuickPhraseStep, ...QuickPhraseStep[]] {
+  if (!Array.isArray(input) || !input.length) throw new InvalidServiceInput('Empty group')
+  const attached = new Map(
+    previous.flatMap((step, i) =>
+      step.attachmentPaths?.length ? [[i, step.attachmentPaths] as const] : []
+    )
+  )
+  let remaining = 16384
+  const steps = input.map(item => {
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      Object.keys(item).some(key => !['content', 'mode', 'sourceIndex'].includes(key))
+    )
+      throw new InvalidServiceInput('Invalid step fields')
+    const attachmentPaths = attached.get(item.sourceIndex)
+    if (Object.hasOwn(item, 'sourceIndex') && !attached.delete(item.sourceIndex))
+      throw new InvalidServiceInput('Unknown attached step')
+    const content = attachmentPaths && item.content === '' ? '' : text(item.content)
+    remaining -= content.length
+    if (remaining < 0) throw new InvalidServiceInput('Group text too long')
+    const step = normalizeQuickPhraseStep({
+      content,
+      mode: item.mode,
+      attachmentPaths,
+    })
+    if (!step) throw new InvalidServiceInput('Invalid step')
+    return step
+  })
+  if (attached.size) throw new InvalidServiceInput('Missing attached step')
+  return steps as [QuickPhraseStep, ...QuickPhraseStep[]]
 }
 function change(
   old: QuickPhraseEntry | undefined,
@@ -29,17 +86,23 @@ function change(
 ): QuickPhraseEntry | null {
   const fields = Object.keys(patch)
   if (old && patch.remove === true && fields.length === 1) return null
-  if (!fields.length || fields.some(key => !['title', 'content', 'mode'].includes(key)))
-    throw new Error('Invalid phrase field')
+  if (!fields.length || fields.some(key => !['title', 'content', 'mode', 'steps'].includes(key)))
+    throw new InvalidServiceInput('Invalid phrase field')
   const title = text(Object.hasOwn(patch, 'title') ? patch.title : old?.title)
+  if (Object.hasOwn(patch, 'steps')) {
+    if ((old && !old.steps) || fields.some(key => key !== 'title' && key !== 'steps'))
+      throw new InvalidServiceInput('Mixed phrase types')
+    return { ...old, id, title, steps: groupSteps(patch.steps, old?.steps) }
+  }
   if (old?.steps) {
     if (fields.length !== 1 || fields[0] !== 'title')
-      throw new Error('Cannot flatten a phrase group')
+      throw new InvalidServiceInput('Cannot flatten a phrase group')
     return { ...old, title }
   }
   const content = old && !Object.hasOwn(patch, 'content') ? old.content : text(patch.content)
   const mode = Object.hasOwn(patch, 'mode') ? patch.mode : (old?.mode ?? 'normal')
-  if (mode !== 'normal' && mode !== 'plan' && mode !== 'goal') throw new Error('Invalid mode')
+  if (mode !== 'normal' && mode !== 'plan' && mode !== 'goal')
+    throw new InvalidServiceInput('Invalid mode')
   return { ...old, id, title, mode, content }
 }
 
@@ -65,7 +128,7 @@ export function quickPhraseService(
       settings: { items, nextOffset: offset + 25 < named.length ? offset + 25 : null },
     }
   }
-  if (!target || target.startsWith('stash-')) throw new Error('Invalid phrase ID')
+  if (!target || target.startsWith('stash-')) throw new InvalidServiceInput('Invalid phrase ID')
   const current = byId.get(target)
   if (!patch)
     return { schema, settings: current ? visible(current) : { id: target, exists: false } }

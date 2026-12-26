@@ -7,6 +7,8 @@ export interface ServiceRequest {
   offset?: number
   patch?: Data
 }
+export class InvalidServiceInput extends Error {}
+
 type Handler = (
   args: ServiceRequest,
   verify: () => Promise<void>
@@ -33,9 +35,16 @@ export function subscribeWorkbenchService(scope: string, handler: Handler) {
     let result
     try {
       if (active) result = await handler(args, verify)
-    } finally {
-      await call('complete', active ? result : undefined)
+    } catch (cause) {
+      if (cause instanceof InvalidServiceInput) {
+        console.warn('[Wework] Rejected service input', scope, cause.message)
+        await call('invalid')
+        return
+      }
+      await call('complete')
+      throw cause
     }
+    await call('complete', active ? result : undefined)
   }
   const unsubscribe = subscribeDesktopHostEvents(event => {
     if (event.type !== 'workbench.service' || event.payload.scope !== scope) return

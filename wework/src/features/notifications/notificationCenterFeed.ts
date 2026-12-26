@@ -1,4 +1,8 @@
-import { subscribeWorkbenchService, type ServiceRequest } from '@/desktop/workbenchService'
+import {
+  InvalidServiceInput,
+  subscribeWorkbenchService,
+  type ServiceRequest,
+} from '@/desktop/workbenchService'
 import type {
   createNotificationsApi,
   WeworkNotificationCategory,
@@ -19,6 +23,7 @@ interface Snapshot {
   preferences: WeworkNotificationPreferences
   inboxes: Record<WeworkNotificationCategory, WeworkInbox | null>
   error: string | null
+  savingPreference: boolean
   busy: boolean
 }
 type Change<T> = T | ((current: T) => T)
@@ -35,6 +40,7 @@ export function createNotificationCenterFeed(accountKey: string) {
     preferences: readCachedNotificationPreferences(accountKey),
     inboxes: { collaboration: null, general: null },
     error: null,
+    savingPreference: false,
     busy: false,
   }
   let api: Input['api'] = null
@@ -47,6 +53,7 @@ export function createNotificationCenterFeed(accountKey: string) {
   const listeners = new Set<() => void>()
   const requestId = { current: 0 }
   let pendingRefresh: { id: number; promise: Promise<void> } | undefined
+  let writeRevision = 0
   const preferenceRequestId = { current: 0 }
   function publish(patch: Partial<Snapshot>) {
     snapshot = { ...snapshot, ...patch }
@@ -186,10 +193,11 @@ export function createNotificationCenterFeed(accountKey: string) {
   }
   function commit(next: WeworkNotificationPreferences, revision: number) {
     if (!listeners.size) return
-    if (revision !== preferenceRequestId.current) {
-      void refreshPreferences()
-      return
+    if (revision !== writeRevision) {
+      throw new Error('Notification write superseded')
     }
+    // Invalidate reads started before the server acknowledged the write.
+    preferenceRequestId.current += 1
     setPreferences(next)
     cacheNotificationPreferences(accountKey, next)
   }
@@ -198,7 +206,22 @@ export function createNotificationCenterFeed(accountKey: string) {
     channel: WeworkNotificationChannel,
     enabled: boolean
   ) {
-    const revision = ++preferenceRequestId.current
+    if (snapshot.savingPreference) throw new Error('Notification settings busy')
+    const revision = ++writeRevision
+    preferenceRequestId.current += 1
+    publish({ savingPreference: true })
+    try {
+      await savePreference(preferenceCategory, channel, enabled, revision)
+    } finally {
+      if (revision === writeRevision) publish({ savingPreference: false })
+    }
+  }
+  async function savePreference(
+    preferenceCategory: WeworkNotificationPreferenceCategory,
+    channel: WeworkNotificationChannel,
+    enabled: boolean,
+    revision: number
+  ) {
     const { preferences } = snapshot
     if (preferenceCategory === 'tasks' && channel === 'im') {
       if (!runtimeApi) throw new Error('Task IM requires a connected account')
@@ -267,16 +290,10 @@ export function createNotificationCenterFeed(accountKey: string) {
       const entry = channels.get(key)
       const enabled = patch[key]
       if (!entry || Object.keys(patch).length !== 1 || typeof enabled !== 'boolean')
-        throw new Error('Invalid notification channel')
+        throw new InvalidServiceInput('Invalid notification channel')
       await verify()
       if (snapshot.busy || !listeners.size) throw new Error('Notification settings unavailable')
-      setBusy(true)
-      try {
-        invalidateRequests()
-        await updatePreference(...entry, enabled)
-      } finally {
-        setBusy(false)
-      }
+      await updatePreference(...entry, enabled)
     }
     const schema: Record<string, unknown> = {}
     const settings: Record<string, unknown> = {}
@@ -311,6 +328,8 @@ export function createNotificationCenterFeed(accountKey: string) {
       runtimeApi = next.runtimeApi
       paused = next.paused
       if (!started || apiChanged) {
+        writeRevision += 1
+        if (snapshot.savingPreference) publish({ savingPreference: false })
         preferenceRequestId.current += 1
         clearTimeout(preferenceTimer)
         if (!started) {
@@ -335,6 +354,7 @@ export function createNotificationCenterFeed(accountKey: string) {
         queueMicrotask(() => {
           if (listeners.size || observation !== revision) return
           invalidateRequests()
+          writeRevision += 1
           preferenceRequestId.current += 1
           clearTimeout(preferenceTimer)
           clearInterval(pollTimer)

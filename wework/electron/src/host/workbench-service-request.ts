@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
 
+import { InvalidSettings } from './workbench-settings.js'
+
 type Data = Record<string, unknown>
 interface Request {
   args: Data
   verify(): Promise<void>
   claim?: string
-  finish(result?: Data): void
+  finish(result?: Data, error?: Error): void
 }
 const pending = new Map<string, Request>()
 
@@ -23,11 +25,11 @@ export function requestWorkbenchService(
     throw new Error('Workbench services busy')
   const id = randomUUID()
   return new Promise<Data>((resolve, reject) => {
-    const finish = (result?: Data) => {
+    const finish = (result?: Data, error?: Error) => {
       clearTimeout(timer)
       pending.delete(id)
       if (result) resolve(result)
-      else reject(new Error('Workbench service unavailable'))
+      else reject(error ?? new Error('Workbench service unavailable'))
     }
     const timer = setTimeout(() => finish(), 7500)
     pending.set(id, { args, verify, finish })
@@ -47,6 +49,10 @@ export async function handleWorkbenchService(params: Data) {
     if (request.claim) return null
     request.claim = randomUUID()
   } else if (!request.claim || request.claim !== params.claim) return null
+  if (params.action === 'invalid') {
+    request.finish(undefined, new InvalidSettings())
+    return true
+  }
   if (params.action === 'complete') {
     const result = params.result
     request.finish(

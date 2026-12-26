@@ -44,3 +44,18 @@ test('secondary preference stores do not change the collection capability', asyn
   expect(setCollectionEnabled).not.toHaveBeenCalled()
   unsubscribe()
 })
+
+test('reordering steps preserves private attachments without permitting path injection', async () => {
+  const { quickPhraseService } = await import('@/desktop/quickPhraseService')
+  const target = 'release'
+  const step = { mode: 'plan' as const, content: 'Plan' }
+  const saved = [
+    { id: target, title: 'Release', steps: [{ ...step, attachmentPaths: ['private'] }] },
+  ] satisfies typeof defaultAppPreferences.quickPhrases
+  const apply = (steps: unknown[]) => quickPhraseService({ target, patch: { steps } }, saved)
+  const result = apply([step, { ...step, sourceIndex: 0 }])
+  expect(JSON.stringify(result.settings)).not.toContain('private')
+  expect(result.edit?.next?.steps?.[1]?.attachmentPaths).toEqual(['private'])
+  expect(() => apply([step])).toThrow()
+  expect(() => apply([{ ...step, sourceIndex: 0, attachmentPaths: ['other'] }])).toThrow()
+})

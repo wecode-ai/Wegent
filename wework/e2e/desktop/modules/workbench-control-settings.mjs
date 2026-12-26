@@ -47,6 +47,9 @@ export function createWorkbenchControlSettings({ uiTimeoutMs, findValue, request
     )
   }
   const phrase = { scope: 'quick_phrase', target: 'owner-service-e2e' }
+  const group = { ...phrase, target: 'owner-group-e2e' }
+  const plan = { mode: 'plan', content: 'Plan the release' }
+  const run = { mode: 'normal', content: 'Run checks' }
   const preferences = () => request('/api/v1/wework-notifications/preferences')
   let originalNotifications
   const steps = [
@@ -74,6 +77,29 @@ export function createWorkbenchControlSettings({ uiTimeoutMs, findValue, request
       () => ({ ...phrase, patch: { remove: true } }),
       async () =>
         assert.ok(!(await desktopSettings()).quickPhrases.some(item => item.id === phrase.target)),
+    ],
+    ...[
+      [plan, run],
+      [run, plan],
+    ].map(steps => [
+      'update_workbench_settings',
+      () => ({ ...group, patch: { title: 'Release workflow', steps } }),
+      async value => {
+        assert.deepEqual(
+          findValue(value, item => item.settings?.id === group.target).settings.steps,
+          steps
+        )
+        assert.deepEqual(
+          (await desktopSettings()).quickPhrases.find(item => item.id === group.target).steps,
+          steps
+        )
+      },
+    ]),
+    [
+      'update_workbench_settings',
+      () => ({ ...group, patch: { remove: true } }),
+      async () =>
+        assert.ok(!(await desktopSettings()).quickPhrases.some(item => item.id === group.target)),
     ],
     [
       'get_workbench_settings',
