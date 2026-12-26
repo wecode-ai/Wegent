@@ -44,10 +44,10 @@ import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
 import { watchRequestIdleTime, type RequestTimeout } from './httpIdleTimeout'
 import {
   readMobileRuntimeTranscript,
-  TRANSCRIPT_ACK_TIMEOUT_MS,
   TRANSCRIPT_PAGE_SIZE,
   TRANSCRIPT_TIMEOUT_MS,
 } from './mobileTranscriptTransfer'
+import { readMobileSubagentTranscript } from './mobileSubagentTranscript'
 import { recordMobileDiagnostic } from './mobileDiagnostics'
 import {
   MobileRequestNotSentError,
@@ -1119,7 +1119,7 @@ export class RuntimeApi {
     options: { beforeCursor?: string } = {}
   ): Promise<RuntimeTranscriptResponse> {
     if (this.runtime?.isAppDevice?.(address.deviceId)) {
-      const response = await this.readBackendTranscript({
+      const response = await this.readTranscriptPackets({
         ...address,
         limit: TRANSCRIPT_PAGE_SIZE,
         ...options,
@@ -1140,80 +1140,63 @@ export class RuntimeApi {
     threadId: string,
     signal?: AbortSignal
   ): Promise<RuntimeTranscriptResponse> {
-    if (!threadId.trim()) throw new Error('A thread view requires an explicit thread identity')
-    throwIfAborted(signal)
-    const params = { ...address, threadId, includeFullContent: true }
-    const local = this.local?.runtime
-    let response: CoreTranscript & { taskId: string }
-    if (local?.ownsDevice(address.deviceId)) {
-      const assertCurrent = local.createRequestGuard(address.deviceId, signal)
-      response = await readMobileRuntimeTranscript(
-        params,
-        query => {
-          assertCurrent()
-          return local.request('runtime.tasks.transcript', query, undefined, signal)
-        },
-        assertCurrent
-      )
-      assertCurrent()
-    } else {
-      response = await this.readBackendTranscript(params, signal, 'thread')
-    }
-    throwIfAborted(signal)
-    if (response.threadId !== threadId)
-      throw new Error('Runtime returned a different thread for the requested view')
-    return projectMobileRuntimeTranscript(response)
+    return readMobileSubagentTranscript(
+      address,
+      threadId,
+      {
+        device: this.runtime,
+        local: this.local?.runtime,
+        read: (params, request, guard) =>
+          this.readTranscriptPackets(params, signal, request, guard),
+        post: query => this.postTranscriptPacket(query, signal),
+      },
+      signal
+    )
   }
 
-  private async readBackendTranscript(
-    params: Record<string, unknown> & RuntimeTaskAddress,
+  private postTranscriptPacket(query: Record<string, unknown>, signal?: AbortSignal) {
+    return this.request(
+      TRANSCRIPT_ENDPOINT,
+      { method: 'POST', body: JSON.stringify(query), signal },
+      { ms: TRANSCRIPT_TIMEOUT_MS, message: '读取会话记录超时' }
+    )
+  }
+
+  private async readTranscriptPackets(
+    params: Record<string, unknown>,
     signal?: AbortSignal,
-    view: 'task' | 'thread' = 'task'
+    request: (query: Record<string, unknown>) => Promise<unknown> = query =>
+      this.postTranscriptPacket(query, signal),
+    localGuard?: () => void
   ): Promise<CoreTranscript & { taskId: string }> {
     const generation = this.backendGeneration
-    const assertCurrent = () => {
-      throwIfAborted(signal)
-      this.assertBackendGeneration(generation)
-    }
+    const assertCurrent =
+      localGuard ??
+      (() => {
+        throwIfAborted(signal)
+        this.assertBackendGeneration(generation)
+      })
     try {
       const response = await readMobileRuntimeTranscript<CoreTranscript & { taskId: string }>(
         params,
         query => {
           assertCurrent()
-          // Task pages can resolve to the parent. Personal thread views need the explicit
-          // thread ID on every device RPC. Project bindings remain server-resolved.
-          if (view === 'thread' && params.projectSession == null && this.runtime) {
-            return this.runtime.request(
-              'runtime.tasks.transcript',
-              query,
-              params.deviceId,
-              TRANSCRIPT_ACK_TIMEOUT_MS,
-              { signal, relayTimeoutSeconds: TRANSCRIPT_TIMEOUT_MS / 1000 }
-            )
-          }
-          const payload =
-            view === 'thread' && params.projectSession == null
-              ? { ...query, threadViewId: params.threadId }
-              : query
-          return this.request(
-            TRANSCRIPT_ENDPOINT,
-            {
-              method: 'POST',
-              body: JSON.stringify(payload),
-              signal,
-            },
-            { ms: TRANSCRIPT_TIMEOUT_MS, message: '读取会话记录超时' }
-          )
+          return request(query)
         },
         assertCurrent
       )
       assertCurrent()
       return response
     } catch (error) {
-      recordMobileDiagnostic('[MobileTranscript] Backend read failed', {
-        status: error instanceof RuntimeApiError ? error.status : undefined,
-        errorType: error instanceof Error ? error.name : typeof error,
-      })
+      recordMobileDiagnostic(
+        localGuard
+          ? '[MobileTranscript] Local read failed'
+          : '[MobileTranscript] Backend read failed',
+        {
+          status: error instanceof RuntimeApiError ? error.status : undefined,
+          errorType: error instanceof Error ? error.name : typeof error,
+        }
+      )
       throw error
     }
   }

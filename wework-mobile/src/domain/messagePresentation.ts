@@ -3,7 +3,7 @@ import {
   isCancelledAssistantMessage,
   projectRuntimeAssistantDisplay,
 } from '../../../packages/chat-core/src/runtime-turn-projection'
-import { finalizeBlocks } from './mobileProcessingBlocks'
+import { finalizeBlocks, isActiveStatus } from './mobileProcessingBlocks'
 import { presentationKey, processingSummary, rootProcessingBlocks } from './mobileSubagents'
 import { displayOrder } from './mobileDisplayItems'
 import {
@@ -162,7 +162,7 @@ function timelineBlocks(message: ChatMessage, thinking: boolean) {
   const root = rootProcessingBlocks(message.blocks)!
   if (!root.length) return emptyBlocks
   const cancelled = isCancelledAssistantMessage(message)
-  const key = thinking ? root : presentationKey(message.blocks, 'parent')
+  const key = presentationKey(message.blocks, thinking ? 'thinking' : 'parent')
   const cached = visibleTimelines.get(key)
   const content =
     cached?.texts.size === 0 ? '' : getAssistantContentPresentation(message).content.trim()
@@ -174,14 +174,22 @@ function timelineBlocks(message: ChatMessage, thinking: boolean) {
     return cached.blocks
   const source = cancelled ? finalizeBlocks(root, 'done')! : root
   const texts = cached?.texts ?? new Set<string>()
-  const blocks = source.filter(block => {
-    if (block.type === 'thinking') return thinking && !!block.content.trim()
-    if (block.type !== 'text') return true
-    const text = block.content.trim()
-    if (!text) return false
-    texts.add(text)
-    return text !== content
-  })
+  const blocks: ChatProcessingBlock[] = []
+  for (const block of source) {
+    if (block.type === 'thinking' && (!thinking || !block.content.trim())) continue
+    if (block.type === 'text') {
+      const text = block.content.trim()
+      if (!text) continue
+      texts.add(text)
+      if (text === content) continue
+    }
+    // Live output belongs to the immutable transcript. The timeline presents
+    // the command input and status, so never cache a partial output here.
+    if (block.type === 'tool' && isActiveStatus(block.status) && block.toolOutput !== undefined) {
+      const { toolOutput: _output, ...visible } = block
+      blocks.push(visible)
+    } else blocks.push(block)
+  }
   visibleTimelines.set(key, {
     cancelled,
     texts,

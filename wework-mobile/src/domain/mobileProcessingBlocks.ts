@@ -1,5 +1,6 @@
 import { normalizeTurnFileChanges } from '../../../packages/chat-core/src/turn-file-changes'
 import { normalizeProcessingBlock } from '../../../packages/chat-core/src/runtime-transcript-blocks'
+import { mergeRuntimeConversationItem } from '../../../packages/chat-core/src/runtime-turn-merge'
 import { settleWorkbenchProcessingBlock } from '../../../packages/chat-core/src/workbench-message-reducer'
 import {
   finiteNumber,
@@ -24,6 +25,26 @@ export function sameNativeSubagent(prior: ChatSubagentBlock, block: ChatSubagent
     prior.subtaskId === block.subtaskId &&
     (!prior.agentId || !block.agentId || prior.agentId === block.agentId)
   )
+}
+
+// The executor can omit previously streamed output from a command snapshot.
+export function mergeToolSnapshot(
+  previous: ChatProcessingBlock | undefined,
+  block: ChatProcessingBlock
+) {
+  if (
+    previous?.type !== 'tool' ||
+    block.type !== 'tool' ||
+    previous.toolName !== block.toolName ||
+    previous.parentToolUseId !== block.parentToolUseId ||
+    previous.toolOutput == null
+  )
+    return block
+  return mergeRuntimeConversationItem(
+    { type: 'block', id: previous.id, block: previous },
+    { type: 'block', id: block.id, block },
+    false
+  ).block as typeof block
 }
 
 export function finalizeBlocks(

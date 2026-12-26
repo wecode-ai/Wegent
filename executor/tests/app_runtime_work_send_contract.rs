@@ -19,7 +19,7 @@ use wegent_executor::{
     agents::{
         run_codex_app_server_turn_with_cancel, CodexAppServerClient, CodexAppServerTurnOptions,
     },
-    local::app_ipc::RuntimeWorkHandler,
+    local::app_ipc::{LocalEndpointRole, RuntimeWorkHandler},
     protocol::ExecutionRequest,
     runner::ExecutionOutcome,
     runtime_work::RuntimeWorkRpcHandler,
@@ -572,44 +572,47 @@ async fn runtime_tasks_send_accepts_address_content_source_and_attachments() {
         "local_preview_url": attachment_path
     });
     let sent = handler
-        .handle_app_runtime_rpc(json!({
-            "method": "runtime.tasks.send",
-            "payload": {
-                "address": {
-                    "deviceId": "device-1",
-                    "workspacePath": "/tmp/project",
-                    "taskId": "local-task-1"
-                },
-                "content": "continue from content",
-                "clientUserMessageId": "runtime-local-pane-1",
-                "collaborationMode": "default",
-                "executionRequest": execution_request_with_model_config(
-                    "continue from content",
-                    "/tmp/project",
-                    json!({
-                        "model": "openai",
-                        "model_id": "gpt-4.1",
-                        "api_format": "responses",
-                        "protocol": "openai-responses",
-                        "base_url": "https://second-model.example.com/v1",
-                        "api_key": "second-key",
-                        "reasoning": {
-                            "effort": "extra_high",
-                            "summary": "concise"
-                        },
-                        "service_tier": "fast"
-                    })
-                ),
-                "source": source,
-                "attachments": [attachment],
-                "additionalContext": {
-                    "wework.terminal.current": {
-                        "kind": "application",
-                        "value": "terminal output"
+        .handle_app_runtime_rpc(
+            json!({
+                "method": "runtime.tasks.send",
+                "payload": {
+                    "address": {
+                        "deviceId": "device-1",
+                        "workspacePath": "/tmp/project",
+                        "taskId": "local-task-1"
+                    },
+                    "content": "continue from content",
+                    "clientUserMessageId": "runtime-local-pane-1",
+                    "collaborationMode": "default",
+                    "executionRequest": execution_request_with_model_config(
+                        "continue from content",
+                        "/tmp/project",
+                        json!({
+                            "model": "openai",
+                            "model_id": "gpt-4.1",
+                            "api_format": "responses",
+                            "protocol": "openai-responses",
+                            "base_url": "https://second-model.example.com/v1",
+                            "api_key": "second-key",
+                            "reasoning": {
+                                "effort": "extra_high",
+                                "summary": "concise"
+                            },
+                            "service_tier": "fast"
+                        })
+                    ),
+                    "source": source,
+                    "attachments": [attachment],
+                    "additionalContext": {
+                        "wework.terminal.current": {
+                            "kind": "application",
+                            "value": "terminal output"
+                        }
                     }
                 }
-            }
-        }))
+            }),
+            LocalEndpointRole::Client,
+        )
         .await
         .expect("send should be accepted");
 
@@ -3194,7 +3197,7 @@ async fn runtime_tasks_send_includes_local_text_attachment_content() {
                 "executionRequest": codex_execution_request("我贴的是啥", "/tmp/project", "gpt-4.1"),
                 "attachments": [attachment]
             }
-        }))
+        }), LocalEndpointRole::Client)
         .await
         .expect("send should be accepted");
 
@@ -3831,7 +3834,7 @@ async fn runtime_tasks_guidance_steers_running_codex_turn() {
     assert!(remote_error.message.contains("notes.txt"));
 
     let guided = handler
-        .handle_app_runtime_rpc(guidance)
+        .handle_app_runtime_rpc(guidance, LocalEndpointRole::Client)
         .await
         .expect("guidance should return a contract response");
 

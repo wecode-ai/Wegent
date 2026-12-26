@@ -1102,6 +1102,45 @@ describe('creating a conversation on the only computer', () => {
       )
       expect(state.messages[0]?.blocks?.[0]).toMatchObject({ content: '🙂新计划完成' })
     }
+
+    // The same delta can be a repeat of the last character or already in the
+    // page. Read it both ways on the original item and on replacement items.
+    for (const [id, prefix, offset, included] of [
+      ['final', 'Correct!🙂!', 10, false],
+      ['final', 'Correct!🙂!!?界!', 14, true],
+      [7, '新🙂!', 3, true],
+      [8, '新🙂!', 3, false],
+    ] as const) {
+      const pending = deferred<ReturnType<typeof page>>()
+      mocks.transcript.mockReturnValueOnce(pending.promise)
+      await act(() => reconnect())
+      await act(() =>
+        send('response.output_text.delta', { item_id: id, delta: '!', item_offset_chars: offset })
+      )
+      await act(async () => pending.resolve(page(String(id), included ? prefix + '!' : prefix)))
+      expect(state.messages.map(row => row.content)).toEqual([prefix + '!'])
+      await act(() => send('response.output_text.delta', { item_id: id, delta: '?' }))
+      expect(projectAssistantTimeline(state.messages[0]!).segments.at(-1)).toMatchObject({
+        kind: 'content',
+        content: prefix + '!?',
+      })
+    }
+
+    // A legacy event without a position cannot overwrite the recovered prefix.
+    const pending = deferred<ReturnType<typeof page>>()
+    mocks.transcript.mockReturnValueOnce(pending.promise)
+    await act(() => reconnect())
+    await act(() => send('response.output_text.delta', { item_id: 8, delta: '!' }))
+    await act(async () => pending.resolve(page('8', '新🙂!!?恢复!')))
+    expect(state.messages.map(row => row.content)).toEqual(['新🙂!!?恢复!'])
+
+    const unchanged = deferred<ReturnType<typeof page>>()
+    mocks.transcript.mockReturnValueOnce(unchanged.promise)
+    await act(() => reconnect())
+    await act(() => send('response.output_text.delta', { item_id: 8, delta: '🙂' }))
+    await act(async () => unchanged.resolve(page('8', '新🙂!!?恢复!')))
+    await act(() => send('response.output_text.delta', { item_id: 8, delta: '尾' }))
+    expect(state.messages.map(row => row.content)).toEqual(['新🙂!!?恢复!🙂尾'])
   })
 
   it('catches up after an App history request that started before the socket connected', async () => {

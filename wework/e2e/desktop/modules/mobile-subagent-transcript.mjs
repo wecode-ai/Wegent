@@ -127,19 +127,31 @@ async function createProjectScopeFixture({ cloud, route, address, parentThreadId
   }
 }
 
-async function verifyPersonalChildRpc({ rpc, address, childThreadId, peer }) {
-  // Mobile's personal thread view sends threadId directly to the selected device.
-  const params = { ...address, threadId: childThreadId, includeFullContent: true }
+async function verifyPersonalChildRpc({ mobile, rpc, address, childThreadId, peer, post }) {
   let initialQuery
-  const child = await readRuntimeTranscript(params, async query => {
-    // Replay the first request for both denials, never a follow-up transfer chunk.
-    initialQuery ??= query
-    const result = await rpc('runtime.tasks.transcript', query, query.deviceId)
-    assert.equal(result.ok, true, JSON.stringify(result.error))
-    const packet = decode(result.result)
-    assert.equal(packet.transcriptProtocolVersion, 2, 'Expected a versioned device transcript')
-    return packet
+  const child = await mobile.readMobileSubagentTranscript(address, childThreadId, {
+    read: (params, request) => readRuntimeTranscript(params, request, { readAhead: false }),
+    post,
+    device: {
+      async request(method, query, deviceId, ackTimeoutMs, { relayTimeoutSeconds }) {
+        assert.equal(method, 'runtime.tasks.transcript')
+        assert.equal(deviceId, address.deviceId)
+        assert.equal(query.deviceId, deviceId)
+        assert.equal(query.threadId, childThreadId)
+        assert.equal(query.includeFullContent, true)
+        assert.equal(query.transcriptProtocolVersion, 2)
+        assert.ok(ackTimeoutMs > relayTimeoutSeconds * 1000)
+        // Replay the first request for both denials, never a follow-up transfer chunk.
+        initialQuery ??= query
+        const result = await rpc(method, query, deviceId, relayTimeoutSeconds)
+        assert.equal(result.ok, true, JSON.stringify(result.error))
+        const packet = decode(result.result)
+        assert.equal(packet.transcriptProtocolVersion, 2, 'Expected a versioned device transcript')
+        return packet
+      },
+    },
   })
+  assert.ok(initialQuery, 'The personal child must use the selected device RPC')
   assert.equal(child.taskId, address.taskId)
   assert.equal(child.threadId, childThreadId)
   assert.equal(child.fullContent, true)
@@ -158,6 +170,18 @@ async function verifyPersonalChildRpc({ rpc, address, childThreadId, peer }) {
   const serialized = JSON.stringify(child)
   assert.ok(!serialized.includes(PARENT_PROMPT), 'The child device RPC leaked the parent prompt')
   assert.ok(!serialized.includes(PARENT_DONE), 'The child device RPC leaked the parent completion')
+
+  const rows = mobile.chatReducer([], { type: 'replace', messages: child.messages })
+  assert.ok(
+    rows.some(row =>
+      row.blocks?.some(block => block.type === 'thinking' && block.content.includes(CHILD_INTERNAL))
+    ),
+    'The mobile child timeline lost the selected agent reasoning'
+  )
+  assert.ok(
+    rows.some(row => row.role === 'assistant' && row.content.includes(CHILD_DONE)),
+    'The mobile child timeline lost the selected agent completion'
+  )
 
   const peerId = peer.execution_target_id
   const denied = await rpc(
@@ -210,7 +234,7 @@ export function createMobileSubagentTranscript() {
       return true
     },
 
-    async verify({ cloud, rpc, route, peer, models, timeoutMs }) {
+    async verify({ cloud, mobile, rpc, route, peer, models, timeoutMs }) {
       const model = models.find(
         item => item.runtime === 'codex' && item.model_id === DEFAULT_MODEL_ID
       )
@@ -282,26 +306,29 @@ export function createMobileSubagentTranscript() {
         !JSON.stringify(parentRpc).includes(CHILD_INTERNAL),
         'The parent device RPC leaked child-only reasoning'
       )
-      const childRpcQuery = await verifyPersonalChildRpc({ rpc, address, childThreadId, peer })
-
-      const readHttpTranscript = (params, token = cloud.authToken) =>
-        readRuntimeTranscript(params, async query => {
-          const response = await fetchJson(
-            `${cloud.backendUrl}/api/runtime-work/transcript`,
-            token,
-            {
-              method: 'POST',
-              body: JSON.stringify(query),
-              signal: AbortSignal.timeout(timeoutMs),
-            }
-          )
-          assert.equal(
-            response.ok,
-            true,
-            `HTTP transcript read failed (${response.status}): ${JSON.stringify(response.body)}`
-          )
-          return response.body
+      const readHttpPacket = async (query, token = cloud.authToken) => {
+        const response = await fetchJson(`${cloud.backendUrl}/api/runtime-work/transcript`, token, {
+          method: 'POST',
+          body: JSON.stringify(query),
+          signal: AbortSignal.timeout(timeoutMs),
         })
+        assert.equal(
+          response.ok,
+          true,
+          `HTTP transcript read failed (${response.status}): ${JSON.stringify(response.body)}`
+        )
+        return response.body
+      }
+      const childRpcQuery = await verifyPersonalChildRpc({
+        mobile,
+        rpc,
+        address: { ...address, threadId: parentThreadId },
+        childThreadId,
+        peer,
+        post: readHttpPacket,
+      })
+      const readHttpTranscript = (params, token = cloud.authToken) =>
+        readRuntimeTranscript(params, query => readHttpPacket(query, token))
 
       // Without threadViewId, even a stale threadId in the request body must stay on the parent thread.
       const parentHttp = await readHttpTranscript({

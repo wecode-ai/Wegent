@@ -588,7 +588,7 @@ impl RuntimeWorkRpcHandler {
                     request.remove(RESTORED_TURN_MARKER);
                 }
             }
-            if !app_ipc {
+            if app_role.is_none() {
                 strip_untrusted_remote_attachment_paths(&mut payload);
             }
             if method == "runtime.tasks.project_snapshot" {

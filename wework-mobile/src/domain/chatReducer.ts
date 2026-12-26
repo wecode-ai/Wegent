@@ -30,7 +30,6 @@ import type {
   ChatFileChangesSummary,
   ChatMessage,
   ChatProcessingBlock,
-  ChatSubagentBlock,
   RuntimeTranscriptMessage,
   RequestUserInputResponse,
 } from '@/types/runtime'
@@ -62,6 +61,7 @@ import {
   finalizeBlocks,
   isActiveStatus,
   isTerminalBlockStatus,
+  mergeToolSnapshot,
   normalizeBlock,
   normalizeBlocks,
   normalizeBlockStatus,
@@ -519,7 +519,7 @@ function completeAssistantOutput(
         (existingItem?.type === 'assistant_text' && message.status === 'completed')
       )
         continue
-      blocksById.set(block.id, block)
+      blocksById.set(block.id, mergeToolSnapshot(previous, block))
       const item = { id: block.id, type: 'block' as const }
       itemsById.set(block.id, item)
       if (!existingItem) newItems.push(item)
@@ -583,7 +583,7 @@ function createBlock(
       (existing.contentOriginalChars ?? 0) > codePointLength(incoming.content))
   )
     return message
-  const blocks = mergeBlock(message.blocks ?? [], incoming)
+  const blocks = mergeBlock(message.blocks ?? [], mergeToolSnapshot(existing, incoming))
   const item = { id: incoming.id, type: 'block' as const }
   const lastTextIndex = items.findLastIndex(entry => entry.type === 'assistant_text')
   const insertBeforeReply =
@@ -700,8 +700,7 @@ function updateBlock(message: ChatMessage, blockId: string, updates: BlockUpdate
   if (updates.status && isTerminalBlockStatus(current.status) && isActiveStatus(updates.status))
     return message
   function withUpdates(block: ChatProcessingBlock): ChatProcessingBlock {
-    if (block.type === 'subagent')
-      return mergeProcessingBlockUpdate(block, updates) as ChatSubagentBlock
+    if (block.type === 'subagent') return mergeProcessingBlockUpdate(block, updates) as typeof block
     const status = updates.status ?? block.status
     const timing = {
       ...(updates.parentToolUseId !== undefined && { parentToolUseId: updates.parentToolUseId }),
@@ -715,17 +714,14 @@ function updateBlock(message: ChatMessage, blockId: string, updates: BlockUpdate
       }),
     }
     if (block.type === 'tool') {
-      return {
-        ...block,
+      return mergeProcessingBlockUpdate(block, {
         ...timing,
         status,
         ...(updates.toolInput && { toolInput: updates.toolInput }),
         ...(updates.toolOutput !== undefined && { toolOutput: updates.toolOutput }),
-        ...(updates.toolOutputDelta !== undefined && {
-          toolOutput: `${block.toolOutput ?? ''}${updates.toolOutputDelta}`,
-        }),
+        toolOutputDelta: updates.toolOutputDelta,
         ...(updates.renderPayload !== undefined && { renderPayload: updates.renderPayload }),
-      }
+      }) as typeof block
     }
     if (block.type === 'file_changes') {
       return {

@@ -213,13 +213,14 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         socket.once('connect_error', reject)
         socket.connect()
       })
-      const rpc = (method, params = {}, device = route) =>
+      const rpc = (method, params = {}, device = route, relayTimeoutSeconds) =>
         socket.timeout(workbenchReadyTimeoutMs).emitWithAck('runtime:request', {
           type: 'request',
           id: `remote-access-${Date.now()}`,
           method,
           params,
           device_id: device,
+          ...(relayTimeoutSeconds !== undefined && { timeout_seconds: relayTimeoutSeconds }),
         })
       const predictionId = `reply-prediction-${randomUUID()}`
       const predict = () =>
@@ -588,6 +589,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
 
       const subagent = await mobileSubagent.verify({
         cloud,
+        mobile: files,
         rpc,
         route,
         peer,

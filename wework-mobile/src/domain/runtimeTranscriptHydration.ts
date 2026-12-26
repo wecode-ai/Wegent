@@ -95,6 +95,13 @@ export function hydrateRuntimeTranscript(
   }
   const observedText = indexAssistantText(previous)
   const snapshotText = indexAssistantText(snapshot)
+  if (options.recovering) {
+    // Legacy events have no position. Only an unchanged item proves that
+    // the pre-disconnect cursor still identifies its next character.
+    for (const [key, item] of snapshotText) {
+      if (observedText.get(key)?.content !== item.content) observedText.delete(key)
+    }
+  }
   for (const action of buffered) {
     if (action.type === 'stream') {
       const { name, payload } = action.event
@@ -168,24 +175,30 @@ function positionBufferedTextDelta(
 ): ChatAction | undefined {
   const { name, payload } = action.event
   const data = eventResult(payload)
-  const itemId = idField(data, 'itemId') ?? idField(data, 'item_id') ?? `text-${subtaskId}`
-  const key = textKey(subtaskId, itemId)
+  const itemId = idField(data, 'itemId') ?? idField(data, 'item_id')
+  const key = textKey(subtaskId, itemId ?? `text-${subtaskId}`)
   const observed = observedText.get(key)
+  const position = optionalFiniteNumberField(data, 'item_offset_chars')
+  const itemOffset =
+    itemId && position !== undefined && Number.isSafeInteger(position) && position >= 0
+      ? position
+      : undefined
   const offset =
+    itemOffset ??
     optionalFiniteNumberField(data, 'block_offset') ??
     optionalFiniteNumberField(payload, 'offset') ??
     optionalFiniteNumberField(data, 'offset')
   const delta = stringField(data, 'delta') ?? ''
   if (observed !== undefined || offset === 0)
     observedText.set(key, appendTextDelta(observed ?? { content: '' }, delta, offset))
-  if (offset !== undefined || !snapshotText.has(key)) return action
-  // Only the pre-read stream can place an append relative to already persisted text.
-  if (observed === undefined) return undefined
+  if (itemOffset === undefined && (offset !== undefined || !snapshotText.has(key))) return action
+  const blockOffset = itemOffset ?? (observed && streamTextLength(observed))
+  if (blockOffset === undefined) return undefined
   return {
     type: 'stream',
     event: {
       name,
-      payload: { ...payload, data: { ...data, block_offset: streamTextLength(observed) } },
+      payload: { ...payload, data: { ...data, block_offset: blockOffset } },
     },
   }
 }

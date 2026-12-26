@@ -108,10 +108,13 @@ export function blockPosition(blocks: ChatProcessingBlock[], id: string) {
   return layout(blocks).positions.get(id)
 }
 
-// Tools change only on a new layout. The parent also shows narrative
-// edits, but never the contents of reasoning or a child transcript.
-export function presentationKey(blocks: ChatProcessingBlock[], view: 'tools' | 'parent') {
+// The parent hides reasoning. Neither timeline renders raw command output.
+export function presentationKey(
+  blocks: ChatProcessingBlock[],
+  view: 'tools' | 'parent' | 'thinking'
+) {
   const index = layout(blocks)
+  if (view === 'thinking') return index
   return view === 'tools' ? index.positions : index.parentContent
 }
 
@@ -135,20 +138,35 @@ export function replaceBlockContents(
   const prior = source[index]!
   if (prior.parentToolUseId !== block.parentToolUseId) return next
   if (block.type === 'tool') {
-    // Only an already projected child tool is invisible to the parent.
-    // Coordination tools and pending question transitions still need projection.
     if (
-      !block.parentToolUseId ||
       prior.type !== 'tool' ||
       prior.id !== block.id ||
       prior.toolName !== block.toolName ||
       isRequestUserInputBlock(prior) ||
-      isRequestUserInputBlock(block) ||
-      !projectAgents(source).children.has(block.id)
+      isRequestUserInputBlock(block)
     )
       return next
-    retainLayout(source, next, index)
-    retainChildProjection(source, next, block.id, block)
+    const projection = block.parentToolUseId ? projectAgents(source) : projections.get(source)
+    if (projection?.children.has(block.id)) {
+      retainLayout(source, next, index)
+      retainChildProjection(source, next, block.id, block)
+      return next
+    }
+    // Spawn and wait outputs affect child identity and status. Ask the shared
+    // projector whether this tool passes through unchanged before reusing it.
+    if (
+      block.parentToolUseId ||
+      !isActiveStatus(block.status) ||
+      prior.status !== block.status ||
+      prior.toolInput !== block.toolInput ||
+      prior.renderPayload !== block.renderPayload ||
+      prior.completedAt !== block.completedAt ||
+      prior.durationMs !== block.durationMs ||
+      projectWorkbenchSubagentActivity([prior])[0] !== prior
+    )
+      return next
+    retainLayout(source, next, index, true)
+    if (projection) projections.set(next, projection)
     return next
   }
   if (block.type === 'subagent') {
@@ -252,18 +270,20 @@ export function rootProcessingBlocks(blocks: ChatProcessingBlock[] | undefined) 
 function retainLayout(
   previous: ChatProcessingBlock[],
   next: ChatProcessingBlock[],
-  changed: number
+  changed: number,
+  outputOnly = false
 ) {
   const index = layout(previous)
   const block = next[changed]!
   const delta = Number(keepsTimelineOpen(block)) - Number(keepsTimelineOpen(previous[changed]!))
   const parentChanged =
+    !outputOnly &&
     block.type !== 'thinking' &&
     block.type !== 'subagent' &&
     (!index.visible || index.visible.has(block.id))
   layouts.set(
     next,
-    delta || parentChanged
+    delta || parentChanged || block.type === 'thinking'
       ? {
           ...index,
           parentContent: parentChanged ? {} : index.parentContent,

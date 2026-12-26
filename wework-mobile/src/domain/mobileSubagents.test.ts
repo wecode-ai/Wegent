@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import { chatReducer } from './chatReducer'
-import { projectAssistantTimeline } from './messagePresentation'
+import {
+  buildMessageDisplaySegments,
+  projectAssistantTimeline,
+  toolCommand,
+} from './messagePresentation'
 import {
   collectMobileSubagents,
   mobileSubagentActive,
   mobileSubagentSummary,
+  rootProcessingBlocks,
 } from './mobileSubagents'
+import { createPreviewOverlay } from './transcriptRows'
 import { projectMobileRuntimeTranscript } from './runtimeTranscript'
 import { hydrateRuntimeTranscript } from './runtimeTranscriptHydration'
 
@@ -27,6 +33,61 @@ const history = (blocks: Record<string, unknown>[]) =>
   })
 
 describe('Mobile subagent PC projection parity', () => {
+  it('keeps the main command layout stable while output streams and regroups it on exit', () => {
+    const command = {
+      id: 'job',
+      type: 'tool',
+      tool_name: 'bash',
+      tool_input: { command: 'echo 你好' },
+      status: 'streaming',
+    }
+    const preview = createPreviewOverlay(history([rawAgent]))
+    let state: ReturnType<typeof chatReducer> = []
+    const dispatch = (name: string, data: Record<string, unknown>) => {
+      state = chatReducer(state, {
+        type: 'stream',
+        event: { name, payload: { subtaskId: 'turn', data } },
+      })
+    }
+    const timeline = () => projectAssistantTimeline(preview.rows(state).at(-1)!)
+    dispatch('response.output_text.delta', { item_id: 'intro', delta: '开始检查' })
+    dispatch('response.block.created', { block: { ...command, id: 'before', status: 'done' } })
+    dispatch('response.block.created', { block: rawAgent })
+    dispatch('response.block.created', { block: command })
+    const agents = collectMobileSubagents(state)
+    const initial = timeline()
+    expect(initial.segments[0]).toMatchObject({ kind: 'content', content: '开始检查' })
+    const running = buildMessageDisplaySegments(initial.blocks, '')[0]!.rows
+    expect(running.map(row => row.type)).toEqual(['tool-group', 'tool'])
+    expect(running[1]?.type === 'tool' && toolCommand(running[1].block)).toBe('echo 你好')
+    for (const chunk of ['你好', '🙂']) {
+      dispatch('response.block.updated', {
+        block_id: command.id,
+        updates: { status: 'streaming', tool_output_delta: chunk },
+      })
+      expect(timeline().segments[1]).toBe(initial.segments[1])
+      expect(collectMobileSubagents(state)).toBe(agents)
+    }
+    expect(rootProcessingBlocks(state[0]!.blocks)?.at(-1)).toHaveProperty('toolOutput', '你好🙂')
+    const done = { ...command, status: 'done' }
+    dispatch('response.block.updated', {
+      block_id: command.id,
+      block: done,
+      updates: { status: 'done' },
+    })
+    expect(state[0]?.blocks?.at(-1)).toMatchObject({ status: 'done', toolOutput: '你好🙂' })
+    dispatch('response.completed', { blocks: [done] })
+    expect(buildMessageDisplaySegments(timeline().blocks, '')[0]!.rows).toMatchObject([
+      {
+        type: 'tool-group',
+        label: '已运行 2 条命令',
+        blocks: [{ id: 'before' }, { id: 'job', toolOutput: '你好🙂' }],
+      },
+    ])
+    expect(initial.blocks.at(-1)?.status).toBe('streaming')
+    expect(mobileSubagentSummary(state).active).toBe(1)
+  })
+
   it('leaves child tools running and retains output omitted from the final command event', () => {
     let state: ReturnType<typeof chatReducer> = []
     const dispatch = (name: string, data: Record<string, unknown>) => {
