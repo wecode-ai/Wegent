@@ -1,4 +1,4 @@
-//! Server-visible assistant roster and one-transaction Issue fan-out.
+//! Owner-only assistant settings and one-transaction Issue fan-out.
 
 use brz_http_server::StatusCode;
 use brz_mysql::Mysql;
@@ -7,9 +7,11 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::cloud_projects::members::has_permission;
-use crate::cloud_projects::{project_access, role_for_priority};
+use crate::cloud_projects::role_for_priority;
 use crate::http_compat::FastApiError;
+use wegent_project_coordination::cloud_projects::{AccessSession, project_access_details};
 
+mod batch;
 mod dispatch;
 mod roster;
 
@@ -51,19 +53,6 @@ pub(super) fn wegent_agent_id(endpoint_ref: &str) -> Option<&str> {
     (parts.next().is_none() && !agent.is_empty() && !role.is_empty()).then_some(agent)
 }
 
-pub(super) fn capability_match(
-    entry: &ProjectAssistantRosterEntry,
-    goal: &str,
-    description: &str,
-) -> usize {
-    let text = format!("{goal} {description}").to_lowercase();
-    entry
-        .capability_tags
-        .iter()
-        .filter(|tag| text.contains(&tag.to_lowercase()))
-        .count()
-}
-
 pub(super) fn effective_autonomy_policy(
     entry: &ProjectAssistantRosterEntry,
     risk_level: &str,
@@ -102,19 +91,15 @@ pub(super) async fn authorize_project<M: Mysql>(
     required: &str,
 ) -> Result<crate::cloud_projects::ProjectAccessRow, FastApiError> {
     let number = crate::cloud_projects::parse_project_id(project_id)?;
-    let access = project_access(mysql, number, user_id)
+    let access = project_access_details(mysql, number, user_id, AccessSession::Request)
         .await
         .map_err(roster_read_error)?
         .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Cloud project not found"))?;
-    let role = role_for_priority(access.1).ok_or_else(invalid_permission_role)?;
+    let role = role_for_priority(access.priority).ok_or_else(invalid_permission_role)?;
     if !has_permission(role, required) {
         return Err(FastApiError::forbidden("Insufficient permission"));
     }
-    Ok(crate::cloud_projects::ProjectAccessRow {
-        project: access.0,
-        priority: access.1,
-        workspace_id: None,
-    })
+    Ok(access)
 }
 
 pub(super) fn text(metadata: &Value, key: &str) -> String {
@@ -189,11 +174,16 @@ pub(super) fn dispatch_write_error(error: brz_mysql::MysqlError) -> FastApiError
         );
     }
     if let brz_mysql::MysqlError::InvalidQuery { reason } = &error
+        && reason == "invalid dispatch recipient"
+    {
+        return FastApiError::forbidden("Dispatch requires an active project developer");
+    }
+    if let brz_mysql::MysqlError::InvalidQuery { reason } = &error
         && reason.contains("assistant roster changed")
     {
         return FastApiError::detail(
             StatusCode::CONFLICT,
-            "Assistant roster changed; review and confirm the assignment again",
+            "Assistant assignment is not in the authorized roster",
         );
     }
     tracing::error!(%error, "assistant dispatch transaction failed");
@@ -203,7 +193,6 @@ pub(super) fn dispatch_write_error(error: brz_mysql::MysqlError) -> FastApiError
 #[cfg(test)]
 mod tests {
     use super::dispatch::dispatch_from_metadata;
-    use super::roster::default_autonomy_policy;
     use super::*;
 
     #[test]
@@ -239,27 +228,6 @@ mod tests {
         assert_eq!(wegent_agent_id("wegent_agent:agent-1"), None);
         assert_eq!(wegent_agent_id("wegent_agent:7:agent-1"), None);
         assert_eq!(wegent_agent_id("local_wework:7:review"), None);
-    }
-
-    #[test]
-    fn coordinator_selection_matches_declared_capabilities() {
-        let entry = ProjectAssistantRosterEntry {
-            id: "roster".into(),
-            project_id: "project".into(),
-            user_id: 7,
-            user_name: "jiangyang7".into(),
-            role_id: "review".into(),
-            endpoint_ref: "local_wework:7:review".into(),
-            endpoint_kind: "local_wework".into(),
-            display_name: "Reviewer".into(),
-            enabled: true,
-            capability_tags: vec!["review".into(), "security".into()],
-            autonomy_policy: default_autonomy_policy(),
-            availability: "online".into(),
-            version: 1,
-        };
-        assert_eq!(capability_match(&entry, "Review security", ""), 2);
-        assert_eq!(capability_match(&entry, "Implement UI", ""), 0);
     }
 
     #[test]

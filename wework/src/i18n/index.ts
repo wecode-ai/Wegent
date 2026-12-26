@@ -1,8 +1,12 @@
+import enInitiative from './locales/en/initiative.json'
+import zhInitiative from './locales/zh-CN/initiative.json'
 import enModelConnections from './locales/en/modelConnections.json'
 import zhModelConnections from './locales/zh-CN/modelConnections.json'
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import LanguageDetector from 'i18next-browser-languagedetector'
+import enHomeTips from './locales/en/homeTips.json'
+import zhHomeTips from './locales/zh-CN/homeTips.json'
 import enCommon from './locales/en/common.json'
 import zhCommon from './locales/zh-CN/common.json'
 import enChat from './locales/en/chat.json'
@@ -13,8 +17,6 @@ import enSites from './locales/en/sites.json'
 import zhSites from './locales/zh-CN/sites.json'
 import enHooks from './locales/en/hooks.json'
 import zhHooks from './locales/zh-CN/hooks.json'
-import enCollaborationExp from './locales/en/collaborationExp.json'
-import zhCollaborationExp from './locales/zh-CN/collaborationExp.json'
 import { extensionI18nResources } from '@extensions/i18n'
 import { personalIssueMessages } from '@wegent/collaboration/platform'
 
@@ -28,6 +30,8 @@ i18n
   .init({
     resources: {
       en: {
+        homeTips: enHomeTips,
+        initiative: enInitiative,
         chat: enChat,
         common: {
           ...enCommon,
@@ -38,10 +42,11 @@ i18n
         sites: enSites,
         hooks: enHooks,
         modelConnections: enModelConnections,
-        collaborationExp: enCollaborationExp,
         ...(extensionI18nResources.en ?? {}),
       },
       'zh-CN': {
+        homeTips: zhHomeTips,
+        initiative: zhInitiative,
         chat: zhChat,
         common: {
           ...zhCommon,
@@ -52,7 +57,6 @@ i18n
         sites: zhSites,
         hooks: zhHooks,
         modelConnections: zhModelConnections,
-        collaborationExp: zhCollaborationExp,
         ...(extensionI18nResources['zh-CN'] ?? {}),
       },
     },
@@ -62,12 +66,13 @@ i18n
     defaultNS: 'common',
     ns: [
       'common',
+      'homeTips',
       'chat',
       'localRuntime',
       'sites',
       'hooks',
       'modelConnections',
-      'collaborationExp',
+      'initiative',
       ...extensionNamespaces,
     ],
     interpolation: { escapeValue: false },

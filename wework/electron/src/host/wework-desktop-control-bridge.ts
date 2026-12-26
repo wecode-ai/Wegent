@@ -4,6 +4,7 @@ import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import type { WebContents } from 'electron'
 import { PythonRuntimeDownloadTimeoutError } from '../runtime/python-runtime-downloads.js'
+import type { FeedbackChannel } from './feedback-channel.js'
 import { dispatchDiagnosticsMcp } from './diagnostics-mcp.js'
 import { captureWebContentsDataUrl } from './web-contents-capture.js'
 import type { VerificationDevtools } from './verification-devtools.js'
@@ -59,6 +60,7 @@ export interface WeworkDesktopControlBridgeOptions {
     allowSystemFallback: boolean,
     prepare: boolean
   ) => Promise<unknown>
+  feedback?: FeedbackChannel
   diagnostics?: (input: Record<string, unknown>) => Promise<unknown>
   devtools?: VerificationDevtools
 }
@@ -74,6 +76,8 @@ export class WeworkDesktopControlBridge {
   private runtimePath: string | null = null
   private diagnosticsPath: string | null = null
   private pythonEnvironment: NodeJS.ProcessEnv = {}
+  private stopFeedbackWatch?: () => void
+  private feedbackWrite = Promise.resolve()
   private lifecycleGeneration = 0
 
   constructor(private readonly options: WeworkDesktopControlBridgeOptions) {}
@@ -124,12 +128,13 @@ export class WeworkDesktopControlBridge {
       throw error
     }
     const diagnosticsPath = this.diagnosticsRecordPath()
-    if (diagnosticsPath && diagnosticsToken) {
-      await writeRuntimeRecord(diagnosticsPath, {
-        instanceId: this.options.instanceId,
-        url: `http://127.0.0.1:${address.port}/diagnostics`,
-        token: diagnosticsToken,
-      }).catch(() => {
+    const diagnostics = diagnosticsToken && {
+      instanceId: this.options.instanceId,
+      url: `http://127.0.0.1:${address.port}/diagnostics`,
+      token: diagnosticsToken,
+    }
+    if (diagnosticsPath && diagnostics) {
+      await writeRuntimeRecord(diagnosticsPath, diagnostics).catch(() => {
         console.warn('[desktop-control] Could not publish the local diagnostics endpoint')
       })
     }
@@ -144,6 +149,32 @@ export class WeworkDesktopControlBridge {
     this.server = server
     this.runtimePath = runtimePath
     this.diagnosticsPath = diagnosticsPath
+    if (diagnosticsPath && diagnostics && this.options.feedback) {
+      let published: boolean | null = null
+      let desired: boolean | null = null
+      let writing = false
+      this.stopFeedbackWatch = this.options.feedback.watchAvailability(includesDiagnostics => {
+        desired = includesDiagnostics
+        if (writing || published === desired) return
+        writing = true
+        this.feedbackWrite = (async () => {
+          try {
+            while (published !== desired && generation === this.lifecycleGeneration) {
+              const feedbackIncludesDiagnostics = desired
+              await writeRuntimeRecord(diagnosticsPath, {
+                ...diagnostics,
+                feedbackIncludesDiagnostics,
+              })
+              published = feedbackIncludesDiagnostics
+            }
+          } catch {
+            console.warn('[desktop-control] Could not update feedback availability')
+          } finally {
+            writing = false
+          }
+        })()
+      })
+    }
     this.pythonEnvironment = pythonToken
       ? {
           WEWORK_PYTHON_RUNTIME_URL: `http://127.0.0.1:${address.port}/runtime/python/ensure`,
@@ -166,6 +197,8 @@ export class WeworkDesktopControlBridge {
 
   async stop(): Promise<void> {
     this.lifecycleGeneration += 1
+    this.stopFeedbackWatch?.()
+    this.stopFeedbackWatch = undefined
     this.options.devtools?.close()
     const server = this.server
     const runtimePath = this.runtimePath
@@ -176,6 +209,7 @@ export class WeworkDesktopControlBridge {
     this.pythonEnvironment = {}
     // Pending runtime downloads must not keep application shutdown waiting on HTTP clients.
     server?.closeAllConnections()
+    await this.feedbackWrite
     await Promise.allSettled([
       runtimePath ? rm(runtimePath, { force: true }) : Promise.resolve(),
       diagnosticsPath ? rm(diagnosticsPath, { force: true }) : Promise.resolve(),

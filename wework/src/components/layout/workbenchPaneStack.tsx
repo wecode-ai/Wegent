@@ -5,6 +5,10 @@ import {
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 
 import { WorkbenchSplitActionsPortal } from '@/components/topnav/TitlebarActionsPortal'
+import {
+  usePortalTargetRef,
+  useWorkspaceTabPortalTargetId,
+} from '@/components/topnav/workspaceTabPortalOwnership'
 import { TitlebarTooltip } from '@/components/topnav/TitlebarTooltip'
 import { useRuntimeTaskLifecycle } from '@/features/workbench/runtimeTaskLifecycle'
 import { truncateRuntimeTaskTitle } from '@/features/workbench/workbenchRuntimeHelpers'
@@ -666,6 +670,10 @@ function WorkbenchPaneView({
 }) {
   const identity = pane.paneKey ? resolvePane(pane.paneKey) : null
   const host = pane.paneKey ? getPaneHost(pane.paneKey) : null
+  const headerActionsPortalId = useWorkspaceTabPortalTargetId(
+    `workbench-pane-header-actions-${pane.id}`
+  )
+  const headerActionsPortalRef = usePortalTargetRef(headerActionsPortalId)
   // Portal content bubbles through a different React tree from the pane header.
   useDOMEvent(host, 'pointerdown', () => onFocus(pane.id), {
     capture: true,
@@ -707,7 +715,8 @@ function WorkbenchPaneView({
             onFocus={onFocus}
           />
           <div
-            id={`workbench-pane-header-actions-${pane.id}`}
+            ref={headerActionsPortalRef}
+            id={headerActionsPortalId}
             data-testid={`workbench-pane-header-actions-${pane.id}`}
             className={cn(
               styles.paneHeaderActions,

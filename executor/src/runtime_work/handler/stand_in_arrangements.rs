@@ -11,14 +11,14 @@ pub(super) enum ArrangementScope<'a> {
 
 const SCOPED_SNAPSHOT_PREFIX: &str = "scoped:";
 
-fn active(run: &AutomationRun) -> bool {
+pub(super) fn active(run: &AutomationRun) -> bool {
     matches!(
         run.status,
         AutomationRunStatus::Pending | AutomationRunStatus::Running
     )
 }
 
-fn memory_review(automation: &Automation) -> bool {
+pub(super) fn memory_review(automation: &Automation) -> bool {
     automation.task_request["standInOwner"]["roleId"] == "@primary"
         && automation.task_request["standInCalendar"]["template"]
             == crate::runtime_work::automations::MEMORY_REVIEW_TEMPLATE
@@ -26,7 +26,7 @@ fn memory_review(automation: &Automation) -> bool {
 
 #[cfg(test)]
 #[path = "stand_in_arrangements_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 const ARRANGEMENT_RUN_COMMAND_PREFIX: &str = "arrangement-run:";
 
@@ -167,6 +167,18 @@ impl RuntimeWorkRpcHandler {
                 .collect(),
         };
         for run in runs {
+            let owner = run
+                .coordination
+                .as_ref()
+                .map(|binding| binding.user_id)
+                .or_else(|| {
+                    self.automation_store
+                        .get(&run.automation_id)
+                        .and_then(|a| a.task_request["standInOwner"]["userId"].as_i64())
+                });
+            if owner != Some(user) {
+                continue;
+            }
             if run.trigger != "manual"
                 && self
                     .automation_store
@@ -178,18 +190,6 @@ impl RuntimeWorkRpcHandler {
                 if run.status == AutomationRunStatus::Running {
                     self.reconcile_arrangement(&run).await?;
                 }
-                continue;
-            }
-            let owner = run
-                .coordination
-                .as_ref()
-                .map(|binding| binding.user_id)
-                .or_else(|| {
-                    self.automation_store
-                        .get(&run.automation_id)
-                        .and_then(|a| a.task_request["standInOwner"]["userId"].as_i64())
-                });
-            if owner != Some(user) {
                 continue;
             }
             let Some(binding) = &run.coordination else {
@@ -341,17 +341,97 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    // The personal worker only receives arrangement snapshots for memory reviews.
+    // Settle scheduled intake on the host without exposing additional actions.
+    pub(super) async fn reconcile_personal_calendar(&self, owner: i64) -> Result<(), AppIpcError> {
+        let calendar = self.automation_store.for_assistant_calendar(owner);
+        let Some(run) = calendar
+            .next_running_calendar()
+            .map_err(arrangement_error)?
+        else {
+            return Ok(());
+        };
+        // Native recovery can read turn history. Never hold the intake gate across it.
+        let receipt = match self.arrangement_receipt(&run).await {
+            Ok(receipt)
+                if matches!(
+                    receipt["state"].as_str(),
+                    Some("settled" | "failed" | "cancelled")
+                ) =>
+            {
+                receipt
+            }
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                log_executor_event(
+                    "Calendar receipt reconciliation deferred",
+                    &[("run_id", run.id), ("code", error.code)],
+                );
+                return Ok(());
+            }
+        };
+        let gate = self.task_send_gate(&format!("stand-in-processing:{owner}"));
+        let Ok(_guard) = gate.try_lock() else {
+            return Ok(());
+        };
+        self.verify_local_stand_in_owner(owner)?;
+        let Some(current) = self.automation_store.get_run(&run.id) else {
+            return Ok(());
+        };
+        if current.status == AutomationRunStatus::Running
+            && current.updated_at == run.updated_at
+            && receipt["commandId"] == command_id(&current)
+            && current.coordination.as_ref().is_some_and(|binding| {
+                binding.user_id == owner && receipt["taskId"] == binding.task_id
+            })
+        {
+            self.apply_arrangement_receipt(&current, Ok(receipt))?;
+        }
+        Ok(())
+    }
+
     /// Query the original accepted command before re-reading mutable configuration.
-    async fn reconcile_arrangement(&self, run: &AutomationRun) -> Result<bool, AppIpcError> {
+    async fn arrangement_receipt(&self, run: &AutomationRun) -> Result<Value, AppIpcError> {
         let binding = run
             .coordination
             .as_ref()
             .ok_or_else(|| arrangement_error("Missing arrangement binding"))?;
-        let receipt = match self.command_receipt(json!({"taskId":binding.task_id,"commandId":command_id(run),"userId":binding.user_id})).await {
+        self.command_receipt(
+            json!({"taskId":binding.task_id,"commandId":command_id(run),"userId":binding.user_id}),
+        )
+        .await
+    }
+
+    async fn reconcile_arrangement(&self, run: &AutomationRun) -> Result<bool, AppIpcError> {
+        self.apply_arrangement_receipt(run, self.arrangement_receipt(run).await)
+    }
+
+    fn apply_arrangement_receipt(
+        &self,
+        run: &AutomationRun,
+        receipt: Result<Value, AppIpcError>,
+    ) -> Result<bool, AppIpcError> {
+        let binding = run
+            .coordination
+            .as_ref()
+            .ok_or_else(|| arrangement_error("Missing arrangement binding"))?;
+        let receipt = match receipt {
             Ok(receipt) => receipt,
-            Err(error) if error.code == "not_found" && run.status == AutomationRunStatus::Pending => return Ok(false),
+            Err(error)
+                if error.code == "not_found" && run.status == AutomationRunStatus::Pending =>
+            {
+                return Ok(false)
+            }
             Err(error) if error.code == "not_found" => {
-                self.settle_arrangement(run, AutomationRunStatus::NeedsAttention, Some(binding.task_id.clone()), Some("Execution cannot be confirmed; inspect the original work before retrying".into()))?;
+                self.settle_arrangement(
+                    run,
+                    AutomationRunStatus::NeedsAttention,
+                    Some(binding.task_id.clone()),
+                    Some(
+                        "Execution cannot be confirmed; inspect the original work before retrying"
+                            .into(),
+                    ),
+                )?;
                 return Ok(true);
             }
             Err(error) => return Err(error),
@@ -578,16 +658,18 @@ impl RuntimeWorkRpcHandler {
                     account: Some(account),
                     source: None,
                 };
-                self.create_task_with_initial_permissions(
+                Box::pin(self.create_task_with_initial_permissions(
                     payload,
                     super::tasks::TaskStartInput::Other,
                     Some(grant),
                     None,
-                )
+                ))
                 .await
             }
-            ConversationMode::Independent => self.create_task(payload).await,
-            ConversationMode::ContinueThread => self.send_message_from_event(payload).await,
+            ConversationMode::Independent => Box::pin(self.create_task(payload)).await,
+            ConversationMode::ContinueThread => {
+                Box::pin(self.send_message_from_event(payload)).await
+            }
         }
     }
 }

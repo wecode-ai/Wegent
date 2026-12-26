@@ -198,7 +198,8 @@
     "settings": "设置",
     "docs": "文档",
     "feedback": "问题反馈",
-    "admin": "系统管理"
+    "admin": "系统管理",
+    "developerCenter": "开发者中心"
   },
   "collaboration_sidebar": {
     "back_to_workbench": "返回工作台",
@@ -851,12 +852,21 @@
       "description": "此外部应用仅能确认你的 Wegent 身份，不能访问项目、任务、模型、设备或其他 Wegent 业务数据。",
       "application": "应用",
       "account": "账号",
-      "permission": "权限",
+      "permission": "申请权限",
+      "read_profile": "读取你的用户 ID 和用户名",
+      "read_profile_email": "读取你的用户 ID、用户名和邮箱",
+      "invoke_models": "以你的身份调用模型，消耗你的模型额度",
+      "unknown_permission": "未识别的权限（{{scope}}）",
       "redirect_uri": "返回地址",
-      "boundary": "授权后仅开放 id、用户名和邮箱。外部应用中的角色与权限仍由外部应用自行管理。",
+      "boundary": "你在该应用中的角色和权限由该应用管理。",
       "switch_account": "切换账号",
       "deny": "拒绝",
-      "approve": "授权"
+      "approve": "授权",
+      "model_title": "允许 {{client}} 使用你的模型额度？",
+      "model_description": "该应用通过 Wegent 调用模型，无法获取你的模型密钥。",
+      "developer": "开发者",
+      "purpose": "申请用途",
+      "model_boundary": "即使你离开应用，它仍可在授权后 30 天内继续调用模型。你可以在「设置 → 第三方应用授权」随时撤销。"
     }
   },
   "branches": {

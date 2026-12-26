@@ -51,7 +51,7 @@ pub(super) async fn access(
                 "SELECT name COLLATE utf8mb4_unicode_ci AS item_key,
                     metadata->'$.value' AS payload, CAST(version AS SIGNED) AS revision
              FROM loop_items FORCE INDEX(idx_loop_items_project_path)
-             WHERE cloud_project_id IS NULL AND resource_type='wb_data'
+             WHERE cloud_project_id <=> DEFAULT(cloud_project_id) AND resource_type='wb_data'
                AND path>CONCAT(?,HEX(?)) AND path<CONCAT(?,'Z') ORDER BY path LIMIT ?",
                 (scope, cursor, scope, (limit + 1) as i64),
             )

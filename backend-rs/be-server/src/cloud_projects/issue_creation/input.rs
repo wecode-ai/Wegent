@@ -11,6 +11,9 @@ use crate::http_compat::FastApiError;
 #[derive(Debug, Deserialize)]
 pub(super) struct Input {
     pub(super) title: String,
+    /// Set only by the authenticated coordinator, never by board submissions.
+    #[serde(skip)]
+    pub(super) planned: bool,
     #[serde(default)]
     pub(super) description: String,
     pub(super) request_id: Option<String>,
@@ -73,7 +76,9 @@ fn yes() -> bool {
 }
 
 impl Input {
-    pub(super) fn decode(body: Value) -> Result<Self, FastApiError> {
+    pub(super) fn decode(mut body: Value) -> Result<Self, FastApiError> {
+        wegent_protocol::issue_creation::normalize_creation_assignee(&mut body)
+            .map_err(|message| validation(&["assignee"], message))?;
         let mut input: Self =
             serde_json::from_value(body).map_err(|error| validation(&[], &error.to_string()))?;
         if !(1..=255).contains(&input.title.chars().count()) {
@@ -110,20 +115,6 @@ impl Input {
                 &["assignee_team_id"],
                 "Input should be greater than or equal to 1",
             ));
-        }
-        if [
-            input.assignment_pending,
-            input.assignee_user_id.is_some(),
-            input.assignee_agent_id.is_some(),
-            input.assignee_team_id.is_some(),
-            input.assignee_group_id.is_some(),
-        ]
-        .into_iter()
-        .filter(|selected| *selected)
-        .count()
-            > 1
-        {
-            return Err(validation(&[], "Only one assignee may be selected"));
         }
         if input.assignment_pending && input.personal_task {
             return Err(validation(
@@ -167,7 +158,8 @@ impl Input {
     }
 
     pub(super) fn is_local_human_assignment(&self) -> bool {
-        self.assignee_agent_id.is_none()
+        !self.planned
+            && self.assignee_agent_id.is_none()
             && self.assignee_team_id.is_none()
             && self.assignee_group_id.is_none()
     }
@@ -309,14 +301,39 @@ mod tests {
         let input = Input::decode(json!({
             "title": "Child issue",
             "parent_id": "BOARD-1",
-            "status": "pending",
-            "assignee": {"type": "user", "id": "99"}
+            "status": "pending"
         }))
         .unwrap();
         assert!(input.is_local_human_assignment());
         assert_eq!(input.assignee_user_id, None);
         assert!(input.notify_assignee);
         assert_eq!(input.priority.as_str(), "none");
+    }
+
+    #[test]
+    fn creation_accepts_explicit_assignees_and_rejects_unsupported_selectors() {
+        for (id, notify) in [(7, true), (8, true), (8, false)] {
+            let input = Input::decode(json!({
+                "title":"Assigned", "assignee_type":"user", "assignee_id":id.to_string(),
+                "notify_assignee":notify
+            }))
+            .unwrap();
+            assert_eq!(input.assignee_user_id, Some(id));
+            assert_eq!(input.notify_assignee, notify);
+            assert!(input.has_creation_target(None));
+        }
+        for mut item in [
+            json!({"assignee":{"type":"user","id":"99"}}),
+            json!({"assignee_type":"user","assignee_id":"2147483648"}),
+            json!({"assignee_type":"agent","assignee_id":"a","assignment_pending":true}),
+            json!({"assignee_type":"user","assignee_id":"7","assignee_user_id":8}),
+        ] {
+            item["title"] = json!("Invalid");
+            assert_eq!(
+                Input::decode(item).unwrap_err().status(),
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+        }
     }
 
     #[test]

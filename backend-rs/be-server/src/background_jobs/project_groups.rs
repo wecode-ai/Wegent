@@ -344,7 +344,7 @@ pub(crate) async fn record_coordination_on(
         "{:x}",
         <sha2::Sha256 as sha2::Digest>::digest(format!("message\0{id}"))
     );
-    tx.execute("INSERT INTO project_chat_messages(message_id,runtime_activity_key,message_type,status,content,metadata) VALUES(?,?,'coordination','active','',?) ON DUPLICATE KEY UPDATE id=id",
+    tx.execute("INSERT INTO project_chat_messages(project_id,sender_type,sender_id,sender_name,message_id,runtime_activity_key,message_type,status,content,metadata) VALUES('','','','',?,?,'coordination','active','',?) ON DUPLICATE KEY UPDATE id=id",
         (id,activity_key,brz_mysql::Json(json!({"group":assignment.group,"round":1,"protocol":2,"issue_id":issue.id,"project_id":project.id,"assignment_key":issue.metadata.0["collaboration_group_assignment_key"]})))
     ).await?;
     Ok(())
@@ -360,6 +360,9 @@ pub(super) async fn assign(
 ) -> Result<()> {
     let actor = rule.created_by_user_id;
     let issue = issues::load(&state.project_issues(), project, &run.task_id, actor).await?;
+    // Check creation ownership against the original snapshot, before the
+    // prepared assignment installs its own group and history.
+    let changed = assignments::changed_since_creation(run, &issue);
     let assignment = prepare_assignment(
         state,
         project,
@@ -370,6 +373,32 @@ pub(super) async fn assign(
         AdmissionPolicy::Independent,
     )
     .await?;
+    dispatch_prepared(state, project, rule, run, id, assignment, changed).await
+}
+
+pub(crate) async fn dispatch_prepared(
+    state: &AppState,
+    project: &Node,
+    rule: &Node,
+    run: &Node,
+    id: &str,
+    assignment: GroupAssignment,
+    changed: bool,
+) -> Result<()> {
+    let actor = assignment.actor;
+    if !assignments::sync_external_assignment(
+        state,
+        project,
+        run,
+        &assignment.issue,
+        "group",
+        id,
+        changed,
+    )
+    .await?
+    {
+        return Ok(());
+    }
     let GroupAssignment {
         issue,
         group,
@@ -412,7 +441,7 @@ pub(super) async fn assign(
     Ok(())
 }
 
-const MANAGER_INSTRUCTIONS: &str = "You are the manager for one project Issue.\nUse the project-space management tools to coordinate the assigned collaborators.\nAssign one concurrent batch of concrete tasks at a time. Each task must identify\nits assignee and, when configured, its workflow stage. Do not execute member work\nyourself. After every batch finishes, evaluate the evidence and either assign the\nnext batch or explicitly update the Issue status. When updating the Issue status,\nuse the optional comment field of update_issue_status if collaborators need an\nexplanation. Do not publish the same decision again with a separate comment tool;\nthe Executor already records manager and member runs in the Issue activity.";
+const MANAGER_INSTRUCTIONS: &str = "You are the manager for one project Issue.\nUse the project-space management tools to coordinate the assigned collaborators.\nAssign one concurrent batch of concrete tasks at a time. Each task must identify\nits assignee and, when configured, its workflow stage. Do not execute member work\nyourself. After every batch finishes, evaluate the evidence and either assign the\nnext batch or explicitly update the Issue status. If progress depends on a human answer and the tool supports it, ask once with add_board_item_comment, a structured user mention and wait_for_reply=true. Leave the round open until the answer arrives. When updating the Issue status,\nuse the optional comment field of update_issue_status if collaborators need an\nexplanation. Do not publish the same decision again with a separate comment tool;\nthe Executor already records manager and member runs in the Issue activity.";
 fn manager_message(project: &Node, issue: &Node, group: &Value) -> Result<String> {
     let rules = json!({"group":{"id":group["id"],"name":group["name"],"description":group["description"],"coordination_mode":group["coordination_mode"]},"group_instructions":group["instructions"],"leader":group["leader"],"members":group["members"],"group_stages":group["stages"],"project_workflow":project.metadata.0.get("workflow_definition").filter(|value|value.is_object()).cloned().unwrap_or(json!({}))});
     Ok(format!(

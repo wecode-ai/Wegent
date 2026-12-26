@@ -9,12 +9,7 @@ import type {
 } from '@/features/workbench/workbenchContextTypes'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
-import type {
-  DeviceInfo,
-  RuntimeIMNotificationSettingsResponse,
-  RuntimeTaskAddress,
-  RuntimeTaskPinRequest,
-} from '@/types/api'
+import type { DeviceInfo, RuntimeTaskAddress, RuntimeTaskPinRequest } from '@/types/api'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ChevronRight } from 'lucide-react'
 import { memo, useCallback, useId, useMemo, useRef, useSyncExternalStore } from 'react'
@@ -414,7 +409,6 @@ export interface SidebarDelegatedTaskGroupProps {
   currentRuntimeTask?: RuntimeTaskAddress | null
   splitGroupMemberships: Readonly<Record<string, WorkbenchSplitGroupMembership>>
   unreadTaskKeys: ReadonlySet<string>
-  imNotificationSettings?: RuntimeIMNotificationSettingsResponse | null
   showDeviceMarker: boolean
   stateDeviceId?: string | null
   parentIndentClassName: string
@@ -429,10 +423,6 @@ export interface SidebarDelegatedTaskGroupProps {
     address: RuntimeTaskAddress,
     options?: ArchiveRuntimeTaskOptions
   ) => Promise<ArchiveRuntimeTaskResult | void> | ArchiveRuntimeTaskResult | void
-  onToggleRuntimeTaskNotification?: (
-    address: RuntimeTaskAddress,
-    subscribed: boolean
-  ) => Promise<void> | void
 }
 
 export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup({
@@ -447,7 +437,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
   currentRuntimeTask,
   splitGroupMemberships,
   unreadTaskKeys,
-  imNotificationSettings,
   showDeviceMarker,
   stateDeviceId,
   parentIndentClassName,
@@ -459,7 +448,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
   onSetRuntimeTaskPinned,
   onRenameRuntimeTask,
   onArchiveRuntimeTask,
-  onToggleRuntimeTaskNotification,
 }: SidebarDelegatedTaskGroupProps) {
   const { t } = useTranslation('common')
   const { parent, children } = group
@@ -579,7 +567,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
         marked={parent.task.pinned}
         indentClassName={effectiveParentIndent}
         statusInIndent={statusInIndent}
-        imNotificationSettings={imNotificationSettings}
         showDeviceMarker={showDeviceMarker}
         stateDeviceId={stateDeviceId ?? parent.workspace.deviceId}
         leadingAccessory={leadingChevron}
@@ -592,7 +579,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
         onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
         onRenameRuntimeTask={onRenameRuntimeTask}
         onArchiveRuntimeTask={onArchiveRuntimeTask}
-        onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
       />
       {shouldMountOrphans ? (
         <div
@@ -627,7 +613,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
                   marked={child.task.pinned}
                   indentClassName={parentFallbackIndentClassName ?? parentIndentClassName}
                   statusInIndent={statusInIndent}
-                  imNotificationSettings={imNotificationSettings}
                   showDeviceMarker={showDeviceMarker}
                   stateDeviceId={stateDeviceId ?? child.workspace.deviceId}
                   onOpenRuntimeTask={onOpenRuntimeTask}
@@ -635,7 +620,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
                   onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
                   onRenameRuntimeTask={onRenameRuntimeTask}
                   onArchiveRuntimeTask={onArchiveRuntimeTask}
-                  onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                 />
               </div>
             )
@@ -682,7 +666,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
                       indentClassName="pl-2"
                       delegatedChild
                       delegatedParentTaskId={parent.task.taskId}
-                      imNotificationSettings={imNotificationSettings}
                       showDeviceMarker={showDeviceMarker}
                       stateDeviceId={stateDeviceId ?? child.workspace.deviceId}
                       onAfterOpen={() => onActivateChild(group.key)}
@@ -691,7 +674,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
                       onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
                       onRenameRuntimeTask={onRenameRuntimeTask}
                       onArchiveRuntimeTask={onArchiveRuntimeTask}
-                      onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                     />
                   </div>
                 )
@@ -729,7 +711,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
                 indentClassName="pl-2"
                 delegatedChild
                 delegatedParentTaskId={parent.task.taskId}
-                imNotificationSettings={imNotificationSettings}
                 showDeviceMarker={showDeviceMarker}
                 stateDeviceId={stateDeviceId ?? child.workspace.deviceId}
                 onOpenRuntimeTask={onOpenRuntimeTask}
@@ -737,7 +718,6 @@ export const SidebarDelegatedTaskGroup = memo(function SidebarDelegatedTaskGroup
                 onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
                 onRenameRuntimeTask={onRenameRuntimeTask}
                 onArchiveRuntimeTask={onArchiveRuntimeTask}
-                onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
               />
             )
           })}

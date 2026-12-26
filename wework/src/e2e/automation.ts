@@ -16,6 +16,7 @@ import { createElementFrameSampler } from './element-frame-metrics'
 import { readElementVisibility, readSelectionVisibility } from './element-visibility'
 import { startScrollStabilitySampler, type ScrollStabilitySample } from './scroll-stability-sampler'
 import { removeToken, setToken } from '@/api/auth'
+import { createHttpClient } from '@/api/http'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
 import { resolveRuntimeProviderExtension, type LocalPluginImportPreview } from '@/providers'
 import {
@@ -2532,6 +2533,17 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         throw error
       }
       throw new Error('DSH accepted the oversized archive probe')
+    }
+    case 'emitFeedbackDiagnosticFixture': {
+      const probeClient = createHttpClient({
+        baseUrl: '/wework/api',
+        redirectOnUnauthorized: false,
+      })
+      await probeClient
+        .get('/e2e-feedback-diagnostics-probe?access_token=e2e-query-secret-999')
+        .catch(() => null)
+      console.error('E2E_CONTROLLED_RUNTIME_ERROR_MARKER token=e2e-console-secret-888')
+      return 'ok'
     }
     case 'runDshHttpFailureProbe': {
       const probe = command.value

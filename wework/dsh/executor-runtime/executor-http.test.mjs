@@ -3,7 +3,10 @@ import { EventEmitter, once } from 'node:events'
 import { createServer, request as httpRequest } from 'node:http'
 import { Readable } from 'node:stream'
 import test from 'node:test'
+import { gzipSync } from 'node:zlib'
 import { createRequestSecurity } from '../electron-host/request-security.js'
+import { createWeworkDesktopService } from '../electron-host/desktop-service.js'
+import { ElectronHostError } from '../electron-host/electron-host-client.js'
 import { apply, handleExecutorEvents, handleExecutorRpc } from './index.js'
 import { ExecutorRuntimeClient, ExecutorRuntimeError } from './executor-runtime-client.js'
 
@@ -390,6 +393,76 @@ test('preserves one request id across browser, DSH, and executor RPC', async () 
   assert.deepEqual(JSON.parse(response.body), { ok: true, result: { items: [] } })
 })
 
+test('desktop input uses the private Owner service after sync admission and never resends a rejection', async () => {
+  const transport = new EventEmitter()
+  transport.start = async () => {}
+  transport.send = ({ id, method }) => {
+    const result =
+      method === 'executor.protocol.describe'
+        ? {
+            protocol_version: 1,
+            device_id: 'local',
+            capabilities: [],
+            renderer_methods: ['runtime.tasks.*'],
+          }
+        : { clientMethod: method }
+    transport.emit('message', { type: 'response', id, ok: true, result })
+  }
+  const client = new ExecutorRuntimeClient({ transport })
+  await client.start()
+  const requests = []
+  const { service } = createWeworkDesktopService({
+    async invoke(capability, input) {
+      if (capability === 'weworkSync.createPersonalTask') {
+        throw new ElectronHostError('invalid_sync_admission', 'Not enrolled')
+      }
+      assert.equal(capability, 'runtime.submitTaskInput')
+      requests.push(input.method)
+      if (input.method === 'runtime.tasks.send') {
+        throw new ElectronHostError('permission_denied', 'Rejected', {
+          details: { taskId: 'project-task' },
+        })
+      }
+      const result = { ownerMethod: input.method, params: input.params }
+      return input.method === 'runtime.tasks.rollback'
+        ? {
+            __runtimeRpcEncoding: 'gzip+base64+json',
+            payload: gzipSync(JSON.stringify(result)).toString('base64'),
+          }
+        : result
+    },
+  })
+  const rpc = async (method, params = {}) => {
+    const response = responseFixture()
+    await handleExecutorRpc(executorRpcRequest({ method, params }), response, client, service)
+    return JSON.parse(response.body)
+  }
+  const params = { taskId: 'project-task', executionRequest: { runtime_project_key: 'repo' } }
+  for (const method of [
+    'runtime.tasks.create',
+    'runtime.tasks.rollback',
+    'runtime.tasks.interrupt_and_send',
+  ]) {
+    assert.deepEqual(await rpc(method, params), {
+      ok: true,
+      result: { ownerMethod: method, params },
+    })
+  }
+  assert.deepEqual((await rpc('runtime.tasks.send', { ...params, projectId: 7 })).error, {
+    code: 'permission_denied',
+    message: 'Rejected',
+    retryable: false,
+    details: { taskId: 'project-task' },
+  })
+  assert.deepEqual((await rpc('runtime.tasks.list')).result, { clientMethod: 'runtime.tasks.list' })
+  assert.deepEqual(requests, [
+    'runtime.tasks.create',
+    'runtime.tasks.rollback',
+    'runtime.tasks.interrupt_and_send',
+    'runtime.tasks.send',
+  ])
+})
+
 test('HTTP disconnect cancels only its history request and removes abort listeners', async () => {
   const request = executorRpcRequest({
     id: 'closed-read',
@@ -658,6 +731,18 @@ test('batches only complete events from the same executor read when requested', 
     .filter(frame => frame.startsWith('data: '))
     .map(frame => JSON.parse(frame.slice('data: '.length)))
   assert.deepEqual(messages, [events.slice(0, 2), events[2]])
+})
+
+test('preserves UTF-8 and flushes a final event without a trailing newline', async () => {
+  const response = responseFixture()
+  const data = JSON.stringify(executorEvent(1, 'task.updated', { title: '标题' }))
+  const bytes = Buffer.from(data)
+  const split = bytes.indexOf('标') + 1
+  const chunks = [bytes.subarray(0, split), bytes.subarray(split)]
+  await handleExecutorEvents(executorEventRequest('?batch=1'), response, options =>
+    eventStreamFixture(options, { chunks })
+  )
+  assert.equal(response.body, `: connected\n\ndata: ${data}\n\n`)
 })
 
 test('starts a fresh browser event stream without replaying executor backlog', async () => {

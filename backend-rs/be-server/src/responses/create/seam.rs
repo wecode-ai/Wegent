@@ -77,6 +77,7 @@ pub fn web_search_enabled() -> bool {
 
 /// The create flow's post-resolution dispatch inputs.
 pub struct DispatchInput<'a> {
+    pub marketplace_execution: bool,
     /// `openapi_responses.py:755` / `:1122-1123`'s `created_at`, captured
     /// after the session setup and reused by every response branch.
     pub created_at: i64,
@@ -112,8 +113,6 @@ pub struct DispatchInput<'a> {
     pub pipeline_confirm: bool,
     /// The caller's model string (echoed in the response).
     pub model_string: &'a str,
-    /// The Task row's `project_id` (`_merge_project_workspace`).
-    pub task_project_id: i64,
     /// The assistant subtask row's executor identity.
     pub executor_name: &'a str,
     pub executor_namespace: &'a str,
@@ -184,6 +183,7 @@ pub async fn dispatch_create(
         state,
         &BuildExecutionRequestInput {
             user_id: input.user_id,
+            task_owner_user_id: input.user_id,
             user_name: input.user_name,
             user_git_info: input.user_git_info,
             user_preferences: input.user_preferences,
@@ -209,7 +209,7 @@ pub async fn dispatch_create(
             request_id: input.request_id,
             message_id: input.message_id,
             is_group_chat: input.is_group_chat,
-            task_project_id: input.task_project_id,
+            task_project_id: input.setup.workspace_project_id,
             executor_name: input.executor_name,
             executor_namespace: input.executor_namespace,
             executor_deleted: input.setup.assistant_executor_deleted,
@@ -219,6 +219,7 @@ pub async fn dispatch_create(
         },
         input.preload_skills,
         input.generation,
+        input.marketplace_execution,
     )
     .await
     {
@@ -279,6 +280,19 @@ pub async fn dispatch_create(
             return Err(error);
         }
     }
+    // Workspace labels can outlive deleted projects. Echo only the task column.
+    let response = ResponseObject::in_progress(
+        input.setup.task_id,
+        created_at,
+        input.model_string,
+        input.previous_response_id.clone(),
+        input.setup.raw_project_id,
+    );
+    let bridge_input = |response| super::streaming_bridge::BridgeInput {
+        response,
+        request_id: input.request_id,
+        target_url: target.url.as_deref(),
+    };
     if matches!(branch, CreateBranch::CallbackStream | CreateBranch::Queued) {
         // `openapi_responses.py:1323-1379`: an executor target still streams
         // when the caller asked for it — subscribe to the callback channel,
@@ -299,13 +313,7 @@ pub async fn dispatch_create(
             let events = super::streaming_bridge::stream_callback(
                 state,
                 &request,
-                &super::streaming_bridge::BridgeInput {
-                    model_string: input.model_string,
-                    previous_response_id: input.previous_response_id.clone(),
-                    request_id: input.request_id,
-                    created_at,
-                    target_url: target.url.as_deref(),
-                },
+                bridge_input(response),
                 input.device_id.as_deref(),
             )?;
             return Ok(sse_stream_response(events));
@@ -339,14 +347,7 @@ pub async fn dispatch_create(
             "",
         )
         .await?;
-        let object = ResponseObject::queued(
-            input.setup.task_id,
-            created_at,
-            input.model_string,
-            output,
-            input.previous_response_id.clone(),
-        );
-        return json_response(&object);
+        return json_response(&response.queued(output));
     }
 
     // SSE target (chat-shell): stream the transformed upstream events to the
@@ -368,17 +369,7 @@ pub async fn dispatch_create(
                     }
                 })?;
         }
-        let events = super::streaming_bridge::stream(
-            state,
-            &request,
-            &super::streaming_bridge::BridgeInput {
-                model_string: input.model_string,
-                previous_response_id: input.previous_response_id.clone(),
-                request_id: input.request_id,
-                created_at,
-                target_url: target.url.as_deref(),
-            },
-        )?;
+        let events = super::streaming_bridge::stream(state, &request, bridge_input(response))?;
         return Ok(sse_stream_response(events));
     }
 
@@ -399,21 +390,7 @@ pub async fn dispatch_create(
             "",
         )
         .await?;
-        let (pending_user_input, pending_user_input_payload) =
-            super::response_object::extract_pending_user_input_state();
-        let object = ResponseObject {
-            id: format!("resp_{}", input.setup.task_id),
-            object: "response",
-            created_at,
-            status: "in_progress",
-            error: None,
-            model: input.model_string.to_string(),
-            output,
-            pending_user_input: pending_user_input.then_some(true),
-            pending_user_input_payload,
-            previous_response_id: input.previous_response_id.clone(),
-        };
-        return json_response(&object);
+        return json_response(&ResponseObject { output, ..response });
     }
 
     // SSE sync: consume the chat-shell stream, persist its terminal state, and
@@ -454,19 +431,11 @@ pub async fn dispatch_create(
     )
     .await?;
 
-    let object = ResponseObject {
-        id: format!("resp_{}", input.setup.task_id),
-        object: "response",
-        created_at,
+    json_response(&ResponseObject {
         status: "completed",
-        error: None,
-        model: input.model_string.to_string(),
         output,
-        pending_user_input: None,
-        pending_user_input_payload: None,
-        previous_response_id: input.previous_response_id.clone(),
-    };
-    json_response(&object)
+        ..response
+    })
 }
 
 /// `_query_subtasks` (`openapi_responses.py:900-909`) plus
@@ -519,7 +488,7 @@ async fn current_assistant_output(
 /// (`openapi_responses.py:788-853`): `str(e)` for its `ValueError` and generic
 /// branches, and `_exception_message(e)` for `HTTPException`, which is the
 /// error's `detail` (`:257-261`). The same value is what the client receives.
-fn build_failure_message(error: &FastApiError) -> &str {
+pub(super) fn build_failure_message(error: &FastApiError) -> &str {
     error.detail_message().unwrap_or("Internal Server Error")
 }
 
@@ -527,7 +496,7 @@ fn build_failure_message(error: &FastApiError) -> &str {
 /// terminal result, then persist the FAILED subtask/task state and clean the
 /// streaming state up. The callback pipeline runs the same collect + persist
 /// work (`internal_callback/pipeline.rs`), so reuse those helpers.
-async fn persist_build_failure(
+pub(super) async fn persist_build_failure(
     state: &AppState,
     task_id: i64,
     subtask_id: i64,
@@ -767,6 +736,7 @@ pub(crate) async fn dispatch_chat_turn(
     request_id: &str,
     created_task: Option<crate::internal_callback::emitter::CreatedTask>,
     device_id: Option<&str>,
+    owner_user_id: i64,
 ) -> Result<(), FastApiError> {
     // Subscription dispatch verified its assistant before entering this seam.
     let device_id = device_id.filter(|id| !id.is_empty());
@@ -778,7 +748,7 @@ pub(crate) async fn dispatch_chat_turn(
                 FastApiError::internal()
             })?;
     }
-    let resolved_device = resolve_device_route_id(state, request, device_id).await?;
+    let resolved_device = resolve_device_route_id(state, request, device_id, owner_user_id).await?;
     let shell = routing::shell_type(request);
     let target = chat_target(request, &shell, resolved_device.as_deref());
     if target.mode == routing::CommunicationMode::HttpCallback {
@@ -796,7 +766,7 @@ pub(crate) async fn dispatch_chat_turn(
             tracing::error!(task_id = request.task_id, "device dispatch has no route");
             return Err(FastApiError::internal());
         };
-        return dispatch_device_turn(state, request, created_task, route).await;
+        return dispatch_device_turn(state, request, created_task, route, owner_user_id).await;
     }
     mark_subtask_running(state, request).await?;
     if target.mode == routing::CommunicationMode::Polling {

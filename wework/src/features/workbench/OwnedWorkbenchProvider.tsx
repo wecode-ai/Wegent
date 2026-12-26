@@ -1,7 +1,6 @@
 import { useProgramAccount } from '@/features/todo/programAccount'
 import { recoverPrograms } from '@/features/todo/programRecovery'
 import { useHarnessAppLaunchInput } from '@/features/harness-apps/useHarnessAppLaunchInput'
-import { workbenchWorkspaceFileApi } from './workbenchWorkspaceFileApi'
 import { NotificationTaskRegistryContext } from '@/features/notifications/NotificationTaskSourceContext'
 import { WorkbenchContextProviders } from './WorkbenchContextProviders'
 import {
@@ -872,10 +871,7 @@ export function OwnedWorkbenchProvider({
   // The shared inventory owns membership, enablement, metadata and authorization.
   // Project scope is a view projection and never mutates that shared snapshot.
 
-  const workspaceFileApi = useMemo(
-    () => workbenchWorkspaceFileApi(executorClient),
-    [executorClient]
-  )
+  const workspaceFileApi = executorClient.files
   const paneState = useWorkbenchPaneState(state)
   const supportsModelProviderSwitch = Boolean(
     state.currentRuntimeTask &&

@@ -1,0 +1,301 @@
+.subagent-team {
+  container: subagent-team / inline-size;
+  --row-size: max(32px, 2em);
+}
+
+.subagent-members {
+  min-width: min(18rem, 100% - 2rem);
+}
+
+.subagent-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: 1rem;
+}
+
+@media (min-width: 768px) {
+  .subagent-team[data-layout='inline'] {
+    --row-size: max(28px, 1.75em);
+  }
+}
+
+@media (max-width: 767px) {
+  .subagent-team {
+    --row-size: max(44px, 2em);
+  }
+}
+
+.subagent-row {
+  /* Spread the handoffs across at most 1.2s, even for a large team. */
+  --lag: calc(var(--member) * min(180ms, 1.2s / max(1, 2 * var(--team-center))));
+  height: var(--row-size);
+}
+
+@container subagent-team (width < 21rem) {
+  .subagent-members {
+    --row-size: max(44px, 3em);
+  }
+
+  .subagent-label {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+.subagent-route {
+  --reach: clamp(40px, 16cqi, 72px);
+  --rise: calc((var(--team-center) - var(--member)) * var(--row-size));
+  position: relative;
+  flex: none;
+  width: var(--reach);
+  height: 0;
+  pointer-events: none;
+}
+
+.subagent-viewport {
+  container: subagent-viewport / scroll-state;
+}
+
+/* Keep the origin in view and bound each handoff to its own row on tall graphs. */
+@container subagent-viewport scroll-state(scrollable: y) {
+  .subagent-team > .subagent-face {
+    position: sticky;
+    align-self: flex-start;
+    top: calc(50% - 1rem);
+  }
+
+  .subagent-team > .subagent-face::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 100%;
+    width: 1rem;
+    border-top: 1px solid currentColor;
+    opacity: 0.5;
+  }
+
+  .subagent-members {
+    position: relative;
+    padding-left: 1rem;
+  }
+
+  .subagent-members::before {
+    content: '';
+    position: absolute;
+    left: 1rem;
+    inset-block: calc(var(--row-size) / 2 + 0.75rem);
+    border-left: 1px solid currentColor;
+    opacity: 0.5;
+  }
+
+  .subagent-route {
+    --reach: clamp(24px, 9cqi, 40px);
+    --rise: calc(sign(var(--team-center) - var(--member)) * 0.75rem);
+  }
+}
+
+.subagent-wire {
+  position: absolute;
+  width: 100%;
+  height: max(1px, abs(var(--rise)));
+  overflow: visible;
+  opacity: 0.5;
+  transform-origin: top;
+  transform: scaleY(sign(var(--rise) + 1px));
+}
+
+.subagent-delivery {
+  display: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* A linear horizontal step and a smooth vertical step trace the wire's cubic. */
+  .subagent-delivery,
+  .subagent-parcel {
+    display: block;
+    transition: transform 600ms cubic-bezier(0.333, 0, 0.667, 1);
+  }
+
+  .subagent-delivery {
+    position: absolute;
+    z-index: 1;
+    top: -7px;
+    right: -7px;
+    opacity: 0;
+    transform: translateX(calc(-1 * var(--reach)));
+    transition:
+      transform 600ms linear,
+      opacity 600ms cubic-bezier(0.9, 0, 1, 0.35);
+  }
+
+  .subagent-parcel {
+    transform: translateY(var(--rise));
+  }
+
+  .subagent-row[data-state='working'] .subagent-delivery {
+    opacity: 1;
+    transform: none;
+    transition-delay: var(--lag);
+  }
+
+  .subagent-row[data-state='working'] .subagent-parcel {
+    transform: none;
+    transition-delay: var(--lag);
+    animation: subagent-handoff 600ms var(--lag) both;
+  }
+
+  @starting-style {
+    .subagent-row[data-state='working'] .subagent-delivery {
+      transform: translateX(calc(-1 * var(--reach)));
+    }
+    .subagent-row[data-state='working'] .subagent-parcel {
+      transform: translateY(var(--rise));
+    }
+  }
+
+  .subagent-row[data-state='done'] .subagent-delivery {
+    color: rgb(var(--color-success));
+  }
+
+  .subagent-row:is([data-state='interrupted'], [data-state='failed']) .subagent-delivery {
+    display: none;
+  }
+
+  .subagent-row[data-state='working'] .subagent-route::after {
+    content: '';
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: currentColor;
+    animation: subagent-signal 5s linear infinite;
+  }
+
+  .subagent-face[data-state='working'] .subagent-eyes {
+    animation: subagent-focus 5s ease-in-out infinite;
+  }
+
+  .subagent-face:not([data-avatar-seed]) .subagent-eyes {
+    animation-direction: reverse;
+  }
+
+  .subagent-face[data-state='working'][data-avatar-seed] {
+    animation: subagent-nod 360ms ease-in-out calc(450ms + var(--lag, 0ms));
+  }
+}
+
+@keyframes subagent-handoff {
+  0%,
+  8%,
+  100% {
+    opacity: 0;
+  }
+  23%,
+  77% {
+    opacity: 1;
+  }
+}
+
+@keyframes subagent-signal {
+  0%,
+  36% {
+    opacity: 0;
+    transform: translate(calc(-1 * var(--reach)), var(--rise));
+  }
+  40% {
+    opacity: 0.75;
+    transform: translate(calc(-0.75 * var(--reach)), calc(0.844 * var(--rise)));
+  }
+  48% {
+    opacity: 0.75;
+    transform: translate(calc(-0.25 * var(--reach)), calc(0.156 * var(--rise)));
+  }
+  52%,
+  100% {
+    opacity: 0;
+    transform: none;
+  }
+}
+
+@keyframes subagent-focus {
+  0%,
+  36%,
+  100% {
+    transform: none;
+  }
+  10%,
+  22% {
+    transform: translate(-6%, 3%);
+  }
+  51%,
+  66% {
+    transform: translateX(6%);
+  }
+  74%,
+  80% {
+    transform: none;
+  }
+  77% {
+    transform: scaleY(0.12);
+  }
+}
+
+@keyframes subagent-nod {
+  40% {
+    transform: translateY(1px) rotate(-5deg);
+  }
+  70% {
+    transform: translateY(-1px);
+  }
+}
+
+.subagent-summary-faces {
+  display: flex;
+  --lag: 0ms;
+  height: 1.5rem;
+}
+
+.subagent-summary-faces .subagent-route {
+  --reach: 1.75rem;
+  --rise: 0px;
+  margin-right: 0.25rem;
+}
+
+.subagent-status-line {
+  container: subagent-status / inline-size;
+}
+
+.subagent-status-line .processing-toggle {
+  min-height: 1.75rem;
+}
+
+@container subagent-status (width < 30rem) {
+  .subagent-summary-faces {
+    display: none;
+  }
+}
+
+.subagent-error-count {
+  display: none;
+}
+
+@container subagent-status (width < 24rem) {
+  .subagent-progress-prefix {
+    display: none;
+  }
+
+  .subagent-error-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .subagent-error-count {
+    display: inline;
+  }
+}

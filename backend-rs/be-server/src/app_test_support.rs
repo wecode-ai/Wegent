@@ -5,9 +5,19 @@
 //! Public application defaults with explicit, isolated test dependencies.
 use crate::{config, state::AppState};
 use std::sync::Arc;
+use std::time::Duration;
 
 #[path = "../tests/support/engineio_poll_client.rs"]
 pub(crate) mod engineio_poll_client;
+
+/// Real authentication requests can include cold signing-key setup or Redis
+/// lease work before the server sends the first response byte.
+pub(crate) fn auth_http_client_builder() -> brz_http::ClientBuilder {
+    brz_http::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .read_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
+}
 
 /// Exercise a prospective route cutover without changing the shipped table.
 pub(crate) fn cutover_route_table(rules: &[(&str, &[&str])]) -> crate::RouteTable {
@@ -117,3 +127,17 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
 }
 
 pub(crate) use wegent_backend_test_support::PROJECT_CHAT_MESSAGES_DDL;
+
+pub(crate) const WEWORK_NOTIFICATIONS_DDL: &str = "CREATE TABLE wework_notifications (
+    id VARCHAR(36) PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    actor_user_id BIGINT NOT NULL,
+    kind VARCHAR(64) NOT NULL,
+    title VARCHAR(256) NOT NULL,
+    body TEXT NOT NULL,
+    url VARCHAR(2048) NOT NULL,
+    payload JSON NOT NULL,
+    created_at DATETIME(6) NOT NULL,
+    is_read BOOLEAN NOT NULL,
+    read_status_changed_at DATETIME(6) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";

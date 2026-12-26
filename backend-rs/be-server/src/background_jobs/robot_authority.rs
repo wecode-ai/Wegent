@@ -82,7 +82,9 @@ pub(crate) async fn authorized_for_claim_on(
     project_reads: Option<&authority::ProjectReads>,
     claimant: ClaimingDevice<'_>,
 ) -> Result<bool> {
-    check_authority(app, query, row, locked_issue, project_reads, Some(claimant)).await
+    check_authority(app, query, row, locked_issue, project_reads, Some(claimant))
+        .await
+        .map(|context| context.is_some())
 }
 
 /// Validate the current local Issue and revocable grants using the caller's
@@ -93,6 +95,18 @@ pub(crate) async fn authorized_on(
     row: &Execution,
     locked_issue: Option<&Node>,
 ) -> Result<bool> {
+    authorized_context_on(app, query, row, locked_issue)
+        .await
+        .map(|context| context.is_some())
+}
+
+/// Keep the context validated by the same writer transaction for consumers of the grant.
+pub(crate) async fn authorized_context_on(
+    app: &AppState,
+    query: &mut impl MysqlExecutor,
+    row: &Execution,
+    locked_issue: Option<&Node>,
+) -> Result<Option<serde_json::Value>> {
     check_authority(app, query, row, locked_issue, None, None).await
 }
 
@@ -103,11 +117,11 @@ async fn check_authority(
     locked_issue: Option<&Node>,
     project_reads: Option<&authority::ProjectReads>,
     claimant: Option<ClaimingDevice<'_>>,
-) -> Result<bool> {
+) -> Result<Option<serde_json::Value>> {
     match require_on(app, query, row, locked_issue, project_reads, claimant).await {
-        Ok(()) => Ok(true),
+        Ok(context) => Ok(Some(context)),
         Err(error) if infrastructure(&error) => Err(error),
-        Err(_) => Ok(false),
+        Err(_) => Ok(None),
     }
 }
 
@@ -134,7 +148,7 @@ async fn require_on(
     locked_issue: Option<&Node>,
     project_reads: Option<&authority::ProjectReads>,
     claimant: Option<ClaimingDevice<'_>>,
-) -> Result<()> {
+) -> Result<serde_json::Value> {
     let access = authority::execution_access_with_reads_on(
         query,
         &row.cloud_project_id,
@@ -182,7 +196,7 @@ async fn require_on(
         &context,
     )
     .await?;
-    group_on(app, query, row, access.workspace_id).await?;
+    group_on(app, query, row, access.workspace_id, &context).await?;
     agent_use_on(
         app,
         query,
@@ -199,7 +213,7 @@ async fn require_on(
     };
     let check_bound = row.execution_environment != "wegent" && !bound.is_empty();
     if !check_bound && claimant.is_none() {
-        return Ok(());
+        return Ok(context);
     }
 
     let selection = row.selection();
@@ -226,7 +240,7 @@ async fn require_on(
         {
             bail!("Device authorization revoked");
         }
-        return Ok(());
+        return Ok(context);
     } else {
         authority::execution_environment_ids_with_reads_on(
             query,
@@ -249,7 +263,7 @@ async fn require_on(
     if let Some(claimant) = claimant {
         require_device(row, &environments, claimant.owner_id, claimant.record)?;
     }
-    Ok(())
+    Ok(context)
 }
 
 fn require_device(
@@ -341,8 +355,8 @@ async fn group_on(
     query: &mut impl MysqlExecutor,
     row: &Execution,
     workspace: i64,
+    context: &serde_json::Value,
 ) -> Result<()> {
-    let context = row.context();
     let root;
     let snapshot = if context["dispatch_protocol_version"] == 2
         && context["dispatch_role"] == "member"
@@ -418,7 +432,34 @@ pub(crate) async fn verify_revocation_sweep(mysql: &brz_mysql::MysqlService) -> 
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].status, "cancelled");
     assert_eq!(rows[1].status, "cancel_requested");
-    assert!(ids.contains(&rows[1].id));
+    let id = rows[1].id;
+    assert!(ids.contains(&id));
+    use wegent_project_coordination::loop_item_executions::refresh_cancellations;
+    let current = mysql
+        .with_transaction(async |tx| refresh_cancellations(tx, &[id, rows[0].id]).await)
+        .await?;
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].id, id);
+    assert!(!sweep(&app).await?.contains(&id));
+    mysql.execute(
+        "UPDATE loop_item_executions SET cancel_requested_at=UTC_TIMESTAMP()-INTERVAL 2 HOUR,
+         next_dispatch_at=UTC_TIMESTAMP(), observed_state='running', observed_at=UTC_TIMESTAMP() WHERE id=?",
+        (id,),
+    ).await?;
+    assert!(sweep(&app).await?.contains(&id));
+    mysql
+        .with_transaction(async |tx| {
+            let current = refresh_cancellations(tx, &[id]).await?;
+            assert_eq!(current.len(), 1);
+            assert!(refresh_cancellations(tx, &[id]).await?.is_empty());
+            Ok(())
+        })
+        .await?;
+    let (delay,): (i64,) = mysql.fetch_one(
+        "SELECT TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(),next_dispatch_at) FROM loop_item_executions
+         WHERE id=? AND status='cancel_requested'", (id,),
+    ).await?;
+    assert!((3500..=3600).contains(&delay));
     for row in rows {
         assert!(super::model::revoked_cancellation(
             &row.status,

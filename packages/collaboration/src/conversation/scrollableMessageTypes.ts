@@ -8,7 +8,6 @@ import type {
 } from '@wegent/chat-core/runtime'
 import type {
   RuntimeConversationTurn,
-  SubagentBlock,
   WorkbenchMessage,
 } from '@wegent/chat-core/runtime-conversation'
 import type { MarkdownFileOpenOptions as WorkspaceFileOpenOptions } from '../markdown/MarkdownServices'
@@ -106,7 +105,7 @@ export interface ScrollableMessageAreaProps extends Pick<
   onRequestUserInputSubmit?: (response: RequestUserInputResponse) => void
   onRequestUserInputIgnore?: (payload: RequestUserInputPayload) => void
   onOpenAssistantPlan?: (request: AssistantPlanOpenRequest) => void
-  onOpenSubagent?: (block: SubagentBlock) => void
+  onOpenSubagent?: MessageListProps['onOpenSubagent']
   onEditLastUserMessage?: (
     message: WorkbenchMessage,
     content: string

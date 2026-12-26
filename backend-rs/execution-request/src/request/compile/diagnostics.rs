@@ -34,7 +34,7 @@ pub(super) fn compilation_model_error(
                 subtask_id = input.assistant_subtask_id,
                 request_id = input.request_id,
                 step,
-                reason = "invalid_model_binding",
+                reason = INVALID_MODEL_BINDING,
                 "execution request model lookup failed"
             );
             model_resolution_error(error)

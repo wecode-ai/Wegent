@@ -38,7 +38,15 @@ impl CalendarTimeline {
 }
 
 #[derive(Clone, Default)]
+struct RunningCalendars {
+    ids: BTreeSet<String>,
+    cursor: Option<String>,
+}
+
+#[derive(Clone, Default)]
 pub(super) struct CalendarIndex {
+    running_by_calendar: BTreeSet<(String, String)>,
+    running: BTreeMap<i64, RunningCalendars>,
     entries: CalendarTimeline,
     active_by_calendar: BTreeMap<String, OrderedIds>,
     // Onboarding and recovery clone the state but never modify run membership.
@@ -69,8 +77,27 @@ impl CalendarIndex {
     // Completed runs awaiting evaluation are retained beyond the calendar history limit.
     // Track active reviews separately so remote discovery never walks that backlog.
     pub(super) fn update_active_run(&mut self, run: &AutomationRun) {
-        if run.coordination.is_none() {
+        // Even older runs without a binding must block overlapping dispatch.
+        let key = (run.automation_id.clone(), run.id.clone());
+        if run.status == AutomationRunStatus::Running {
+            self.running_by_calendar.insert(key);
+        } else {
+            self.running_by_calendar.remove(&key);
+        }
+        let Some(binding) = &run.coordination else {
             return;
+        };
+        if run.status == AutomationRunStatus::Running && run.trigger != "manual" {
+            self.running
+                .entry(binding.user_id)
+                .or_default()
+                .ids
+                .insert(run.id.clone());
+        } else if let Some(running) = self.running.get_mut(&binding.user_id) {
+            running.ids.remove(&run.id);
+            if running.ids.is_empty() {
+                self.running.remove(&binding.user_id);
+            }
         }
         if matches!(
             run.status,
@@ -188,6 +215,63 @@ impl AutomationStore {
             .get(automation_id)
             .filter(|item| self.permits(item))
             .cloned()
+    }
+
+    pub fn calendar_running(&self, id: &str) -> Result<bool, String> {
+        Ok(self
+            .lock_state()?
+            .calendar_index
+            .running_by_calendar
+            .range((id.to_owned(), String::new())..)
+            .next()
+            .is_some_and(|(calendar, _)| calendar == id))
+    }
+
+    /// Rotate a single receipt per poll. A long-running command cannot starve
+    /// another calendar, and neither history nor pending occurrences are scanned.
+    pub fn next_running_calendar(&self) -> Result<Option<AutomationRun>, String> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let ScheduleScope::Calendar(owner) = self.scope else {
+            return Err("Calendar owner required".into());
+        };
+        let mut state = self.lock_state()?;
+        let Some(running) = state.calendar_index.running.get_mut(&owner) else {
+            return Ok(None);
+        };
+        let Some(key) = running
+            .cursor
+            .as_ref()
+            .and_then(|last| {
+                running
+                    .ids
+                    .range::<String, _>((Excluded(last), Unbounded))
+                    .next()
+            })
+            .or_else(|| running.ids.first())
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        running.cursor = Some(key.clone());
+        Ok(state
+            .run(&key)
+            .filter(|run| {
+                run.trigger != "manual"
+                    && run.status == AutomationRunStatus::Running
+                    && run
+                        .coordination
+                        .as_ref()
+                        .is_some_and(|binding| binding.user_id == owner)
+                    && state
+                        .automations
+                        .get(&run.automation_id)
+                        .is_some_and(|item| {
+                            self.permits(item)
+                                && item.task_request["standInCalendar"]["template"]
+                                    != MEMORY_REVIEW_TEMPLATE
+                        })
+            })
+            .cloned())
     }
 
     pub fn memory_review_due(&self, owner: i64) -> Result<bool, String> {

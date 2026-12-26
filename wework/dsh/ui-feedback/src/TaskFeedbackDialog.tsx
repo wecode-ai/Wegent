@@ -11,8 +11,17 @@ import { getComposerDiagnosticsSnapshot } from '@/components/chat/composer/compo
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import { track } from '@/telemetry/client'
+import {
+  getNetworkDiagnosticsSnapshot,
+  getRuntimeErrorDiagnosticsSnapshot,
+} from '@/lib/feedbackDiagnostics'
+import type {
+  FeedbackRemoteDevice,
+  FeedbackRemoteRuntimeProvider,
+} from '@/components/layout/activePaneDiagnostics'
 import { Checkbox } from '@wegent/collaboration/controls/Checkbox'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
+import { SelectField } from '@wegent/collaboration/controls/SelectField'
 import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { getConversationDiagnosticsSnapshot } from '@wegent/collaboration/conversation/conversationDiagnostics'
@@ -21,6 +30,7 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   Check,
   ChevronRight,
+  Cloud,
   Eye,
   FileArchive,
   FileText,
@@ -65,6 +75,9 @@ interface FeedbackAttachment {
 interface TaskFeedbackDialogProps {
   open: boolean
   hasActiveTask: boolean
+  activeDeviceId?: string | null
+  remoteDevices?: FeedbackRemoteDevice[]
+  tailRemoteDeviceLogs?: FeedbackRemoteRuntimeProvider['tailDeviceLogs']
   getTaskContext: () => Promise<Record<string, unknown>>
   conversationReference?: string
   onClose: () => void
@@ -106,6 +119,9 @@ const MAX_ATTACHMENT_TOTAL_BYTES = 100 * 1024 * 1024
 export function TaskFeedbackDialog({
   open,
   hasActiveTask,
+  activeDeviceId,
+  remoteDevices,
+  tailRemoteDeviceLogs,
   getTaskContext,
   conversationReference,
   onClose,
@@ -114,6 +130,9 @@ export function TaskFeedbackDialog({
   return (
     <TaskFeedbackDialogContent
       hasActiveTask={hasActiveTask}
+      activeDeviceId={activeDeviceId}
+      remoteDevices={remoteDevices}
+      tailRemoteDeviceLogs={tailRemoteDeviceLogs}
       getTaskContext={getTaskContext}
       conversationReference={conversationReference}
       onClose={onClose}
@@ -121,14 +140,41 @@ export function TaskFeedbackDialog({
   )
 }
 
+const LOCAL_ONLY_REMOTE_DEVICE = '__local_only__'
+const REMOTE_LOG_TAIL_MAX_BYTES = 512 * 1024
+const REMOTE_LOG_TAIL_TIMEOUT_MS = 6000
+const MAX_REMOTE_METADATA_CHARS = 256
+const MAX_REMOTE_WARNING_CHARS = 1024
+
+function truncateFeedbackMeta(value: string | null | undefined, maxChars: number): string | null {
+  if (value == null) return null
+  return value.length > maxChars ? `${value.slice(0, Math.max(0, maxChars - 1))}…` : value
+}
+
+function matchRemoteDevice(
+  remoteDevices: FeedbackRemoteDevice[],
+  candidateId: string | null | undefined
+): FeedbackRemoteDevice | undefined {
+  if (!candidateId) return undefined
+  return remoteDevices.find(
+    device => device.deviceId === candidateId || device.aliases?.includes(candidateId)
+  )
+}
+
 function TaskFeedbackDialogContent({
   hasActiveTask,
+  activeDeviceId = null,
+  remoteDevices = [],
+  tailRemoteDeviceLogs,
   getTaskContext,
   conversationReference,
   onClose,
 }: Omit<TaskFeedbackDialogProps, 'open'>) {
   const { t, i18n } = useTranslation('common')
   const [selection, setSelection] = useState<FeedbackSelection>(defaultSelection)
+  const [selectedRemoteDeviceId, setSelectedRemoteDeviceId] = useState<string>(
+    () => matchRemoteDevice(remoteDevices, activeDeviceId)?.deviceId ?? LOCAL_ONLY_REMOTE_DEVICE
+  )
   const [note, setNote] = useState('')
   const [attachments, setAttachments] = useState<File[]>([])
   const [pendingAction, setPendingAction] = useState<'preview' | 'export' | 'submit' | null>(null)
@@ -239,8 +285,79 @@ function TaskFeedbackDialogContent({
     setPendingAction('preview')
     setError(null)
     try {
-      const [taskContext, preparedAttachments] = await Promise.all([
+      // A checked category whose content turns out to be missing is skipped
+      // by the backend instead of failing the whole export.
+      const fetchRemoteLogs = async () => {
+        if (
+          !selection.runtimeLogs ||
+          selectedRemoteDeviceId === LOCAL_ONLY_REMOTE_DEVICE ||
+          !tailRemoteDeviceLogs
+        ) {
+          return []
+        }
+        const selectedDevice = matchRemoteDevice(remoteDevices, selectedRemoteDeviceId)
+        const targetDeviceId = selectedDevice?.deviceId ?? selectedRemoteDeviceId
+        const deadlineAt = Date.now() + REMOTE_LOG_TAIL_TIMEOUT_MS
+        let timeoutHandle: ReturnType<typeof setTimeout> | null = null
+        try {
+          const remainingTimeoutMs = Math.max(1000, deadlineAt - Date.now())
+          const remoteResult = await Promise.race([
+            tailRemoteDeviceLogs(targetDeviceId, {
+              maxBytes: REMOTE_LOG_TAIL_MAX_BYTES,
+              timeoutMs: remainingTimeoutMs,
+            }),
+            new Promise<never>((_resolve, reject) => {
+              timeoutHandle = setTimeout(
+                () => reject(new Error('Timed out waiting for remote device logs')),
+                remainingTimeoutMs
+              )
+            }),
+          ])
+          return [
+            {
+              deviceId:
+                truncateFeedbackMeta(
+                  remoteResult.deviceId || targetDeviceId,
+                  MAX_REMOTE_METADATA_CHARS
+                ) ?? targetDeviceId,
+              deviceName: truncateFeedbackMeta(selectedDevice?.name, MAX_REMOTE_METADATA_CHARS),
+              executorVersion: truncateFeedbackMeta(
+                remoteResult.executorVersion ?? selectedDevice?.executorVersion,
+                MAX_REMOTE_METADATA_CHARS
+              ),
+              os: truncateFeedbackMeta(remoteResult.os, MAX_REMOTE_METADATA_CHARS),
+              arch: truncateFeedbackMeta(remoteResult.arch, MAX_REMOTE_METADATA_CHARS),
+              logs: remoteResult.logs,
+              warning: null,
+            },
+          ]
+        } catch (remoteError) {
+          const rawWarning =
+            remoteError instanceof Error
+              ? remoteError.message
+              : String(remoteError || 'Remote device logs unavailable')
+          return [
+            {
+              deviceId:
+                truncateFeedbackMeta(targetDeviceId, MAX_REMOTE_METADATA_CHARS) ?? targetDeviceId,
+              deviceName: truncateFeedbackMeta(selectedDevice?.name, MAX_REMOTE_METADATA_CHARS),
+              executorVersion: truncateFeedbackMeta(
+                selectedDevice?.executorVersion,
+                MAX_REMOTE_METADATA_CHARS
+              ),
+              os: null,
+              arch: null,
+              logs: [],
+              warning: truncateFeedbackMeta(rawWarning, MAX_REMOTE_WARNING_CHARS),
+            },
+          ]
+        } finally {
+          if (timeoutHandle !== null) clearTimeout(timeoutHandle)
+        }
+      }
+      const [taskContext, remoteDeviceLogs, preparedAttachments] = await Promise.all([
         selection.taskInfo ? getTaskContext().catch(() => null) : null,
+        fetchRemoteLogs(),
         Promise.all(
           attachments.map(async attachment => {
             try {
@@ -265,6 +382,11 @@ function TaskFeedbackDialogContent({
           conversationDiagnostics: selection.runtimeLogs
             ? getConversationDiagnosticsSnapshot()
             : null,
+          networkDiagnostics: selection.runtimeLogs ? getNetworkDiagnosticsSnapshot() : null,
+          runtimeErrorDiagnostics: selection.runtimeLogs
+            ? getRuntimeErrorDiagnosticsSnapshot()
+            : null,
+          ...(remoteDeviceLogs.length > 0 ? { remoteDeviceLogs } : {}),
           attachments: preparedAttachments,
         },
       })
@@ -754,6 +876,32 @@ function TaskFeedbackDialogContent({
                     <p className="mt-2 pl-7 text-xs text-text-secondary">
                       {group.options.map(option => option.label).join(' · ')}
                     </p>
+                    {!group.sensitive && selection.runtimeLogs && remoteDevices.length > 0 ? (
+                      <div className="mt-2.5 pl-7">
+                        <SelectField
+                          value={selectedRemoteDeviceId}
+                          onChange={setSelectedRemoteDeviceId}
+                          testId="task-feedback-remote-device-select"
+                          accessibleLabel={t('workbench.feedback_remote_device_label')}
+                          density="compact"
+                          className="w-full"
+                          options={[
+                            {
+                              value: LOCAL_ONLY_REMOTE_DEVICE,
+                              label: t('workbench.feedback_remote_device_local_only'),
+                              icon: (
+                                <Monitor className="h-3.5 w-3.5 shrink-0 text-text-secondary" />
+                              ),
+                            },
+                            ...remoteDevices.map(device => ({
+                              value: device.deviceId,
+                              label: device.name,
+                              icon: <Cloud className="h-3.5 w-3.5 shrink-0 text-text-secondary" />,
+                            })),
+                          ]}
+                        />
+                      </div>
+                    ) : null}
                   </div>
                 )
               })}

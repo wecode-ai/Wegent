@@ -266,6 +266,7 @@ pub(super) async fn build(
         state,
         &BuildExecutionRequestInput {
             user_id: owner,
+            task_owner_user_id: owner,
             user_name: &user.user_name,
             user_git_info: &git,
             user_preferences: Some(&user.preferences),

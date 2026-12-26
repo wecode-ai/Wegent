@@ -131,6 +131,7 @@ export interface CollaborationTemplateRemote {
   ): Promise<TemplateRecord>
   delete(id: number, revision: string): Promise<void>
   install(id: number): Promise<void>
+  getPublication(record: TemplateRecord, signal: AbortSignal): Promise<'available' | 'published'>
   publish(id: number, version: string): Promise<void>
 }
 

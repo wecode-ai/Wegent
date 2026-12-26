@@ -1,5 +1,6 @@
 import type { Attachment, RuntimeTaskAddress } from '@/types/api'
-import type { TodoViewState } from './todoTypes'
+
+type TodoViewState = 'inbox' | 'backlog' | 'started' | 'review' | 'completed'
 
 export type TodoPrincipalType = 'unassigned' | 'human' | 'ai'
 

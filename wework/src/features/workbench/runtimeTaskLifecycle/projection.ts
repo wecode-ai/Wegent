@@ -14,6 +14,20 @@ export function emptyRuntimeTaskSummary(address: RuntimeTaskAddress): RuntimeTas
   }
 }
 
+export function runtimeStartupFailure(task?: RuntimeTaskSummary | null) {
+  const failure = task?.runtimeHandle?.startupFailure
+  if (!failure || typeof failure !== 'object' || !('clientUserMessageId' in failure)) return null
+  if (typeof failure.clientUserMessageId !== 'string' || !failure.clientUserMessageId) return null
+  return {
+    clientUserMessageId: failure.clientUserMessageId,
+    code: 'code' in failure ? failure.code : null,
+  }
+}
+
+export function isStartupFailureFor(task: RuntimeTaskSummary | null, messageId?: string): boolean {
+  return !!messageId && runtimeStartupFailure(task)?.clientUserMessageId === messageId
+}
+
 export function summarizeRuntimeTaskExecution(task: RuntimeTaskSummary | null) {
   if (!task) return null
   return {
@@ -312,6 +326,7 @@ export function mergeRuntimeTaskSnapshotMetadata(
     'modelSelection',
     'model_selection',
     'quotaWait',
+    'startupFailure',
     'taskPermissions',
   ]) {
     if (Object.hasOwn(candidate.runtimeHandle ?? {}, field)) {

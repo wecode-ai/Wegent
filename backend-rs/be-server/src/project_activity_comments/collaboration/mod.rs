@@ -2,8 +2,13 @@
 
 //! Native collaboration public replies. Persist the reply and its Issue effects atomically.
 mod author;
-pub(crate) use author::manager_session;
+pub(crate) use author::{manager_session, next_manager};
 mod authority;
+mod manager_reply;
+pub(crate) use manager_reply::{manager_resume_id, manager_round_turn};
+mod member_reply;
+mod reply;
+pub(crate) use reply::{MANAGER_TURN_LIMIT, ReplyRoute};
 mod publication;
 
 use super::{
@@ -26,7 +31,7 @@ use serde_json::Value;
 use wegent_identity::flexible_auth::DeferredFlexibleUser;
 use wegent_project_coordination::{
     cloud_projects::parse_project_id, loop_item_executions::CommentExecution,
-    loop_tasks::loop_columns::CLOUD_CONTEXT_COLUMNS,
+    loop_tasks::loop_columns::CLOUD_CONTEXT_COLUMNS, project_execution::progress::member_output,
 };
 
 #[derive(Deserialize, PartialEq)]
@@ -38,6 +43,8 @@ enum Phase {
 
 #[derive(Deserialize)]
 struct Identity {
+    #[serde(default)]
+    wait_for_reply: bool,
     device_id: String,
     task_id: String,
     dispatch_id: String,
@@ -63,7 +70,15 @@ impl Identity {
                 who.execution_trigger_comment_id.as_ref(),
                 64,
             ),
-            ("turn_id", who.turn_id.as_ref(), 64),
+            (
+                "turn_id",
+                who.turn_id.as_ref(),
+                if who.wait_for_reply {
+                    MANAGER_TURN_LIMIT
+                } else {
+                    64
+                },
+            ),
         ] {
             if let Some(id) = id {
                 bounded(id, 1, limit, &format!("collaboration.{field}"))?
@@ -119,6 +134,7 @@ pub(super) async fn publish(
     project_id: &str,
     item_id: &str,
     principal: DeferredFlexibleUser,
+    header: Option<&str>,
     input: &ActivityCommentCreate,
 ) -> Result<Value, FastApiError> {
     let who = Identity::decode(input.collaboration.as_ref().ok_or_else(internal_detail)?)?;
@@ -129,7 +145,7 @@ pub(super) async fn publish(
     };
     let (saved, notifications) =
         super::write::persist!(&state.mysql, principal, async |tx, user| {
-            write_on(tx, (state, http), &scope, user, input, &who).await
+            write_on(tx, (state, http), &scope, user, input, (&who, header)).await
         })
         .await?;
     crate::issue_notification::deliver(state, notifications);
@@ -142,7 +158,7 @@ async fn write_on(
     scope: &CommentScope<'_>,
     user: &wegent_identity::auth::UserRow,
     input: &ActivityCommentCreate,
-    who: &Identity,
+    (who, header): (&Identity, Option<&str>),
 ) -> Result<(Saved, Vec<Notification>), WriteError> {
     let state = provider.0;
     let project = scope.project_id;
@@ -182,12 +198,12 @@ async fn write_on(
         .cloned()
         .unwrap_or_default();
     let runs = CommentExecution::for_issue(tx, project, item_id).await?;
-    let dispatch = authority::dispatch(
+    let (dispatch, answer) = authority::dispatch(
         state,
         tx,
         &runs,
-        who,
-        user.id,
+        (who, header),
+        user,
         item.metadata.as_ref().map(|m| &m.0).unwrap_or(&Value::Null),
     )
     .await?;
@@ -213,15 +229,48 @@ async fn write_on(
             .as_deref()
             .or(input.reply_to_comment_id.as_deref()),
     };
-    let key = publication.key(&who.message_id);
     let mirror = publication.mirror(tx, &runs).await?;
+    let mut reply_meta = publication.metadata(mirror);
+    let question = if who.wait_for_reply {
+        reply_meta["wait_for_reply"] = Value::Bool(true);
+        if author.member().is_none()
+            && author.id == dispatch.execution.agent_id
+            && dispatch.origin()["manager_agent_id"] == author.id
+            && who.phase.is_none()
+        {
+            reply_meta["manager_dispatch_execution_id"] = dispatch.execution.id.into();
+            Some(dispatch)
+        } else {
+            Some(
+                author
+                    .execution
+                    .filter(|r| member_output(&reply_meta, &input.body) == Some(r.execution.id))
+                    .ok_or_else(|| {
+                        invalid("A blocking question requires an active collaboration turn")
+                    })?,
+            )
+        }
+    } else {
+        None
+    };
+    let key = match question {
+        Some(run) if run.is_dispatch() => publication.key(&format!(
+            "manager-question:{}:{}",
+            who.turn_id.as_deref().unwrap_or_default(),
+            who.message_id
+        )),
+        Some(member) => publication.key(&format!(
+            "question:{}:{}",
+            member.execution.id, who.message_id
+        )),
+        None => publication.key(&who.message_id),
+    };
     let reply = publication.reply(tx).await?;
     if let Some(id) = publication.previous(tx, &key, &reply).await? {
         return Ok((Saved::Existing { id }, Vec::new()));
     }
     let message_id = crate::wework_auth_tokens::uuid4_hex()?;
     mentions::validate_agents(tx, project, item_id, user.id, mentions, access.external).await??;
-    let reply_meta = publication.metadata(mirror);
     publication.close_guidance(tx, &reply).await?;
     automation_journal::enqueue_on(tx, project, item_id, &message_id, true).await?;
     let external = access.external.then_some(super::external::ExternalIssue {
@@ -238,6 +287,11 @@ async fn write_on(
         &author.name,
         &input.body,
         mentions,
+        if question.is_some() {
+            mentions::Audience::Blocking
+        } else {
+            mentions::Audience::Discussion
+        },
         reply.preview.as_deref(),
         &message_id,
         Some(&issue),
@@ -245,16 +299,56 @@ async fn write_on(
         external.as_ref(),
     )
     .await??;
+    if let Some(source) = question {
+        reply::authorize_recipients(tx, dispatch, source, &pending.recipients).await?;
+    }
     advance_content_revision(&mut metadata);
     protect_runner_binding(tx, item_id, &mut metadata).await?;
     update_item(tx, &item, item_id, &metadata, false, None, None).await?;
-    pending.advance(tx).await?;
+    pending.advance(tx, item_id).await?;
     let saved = tx
         .execute(
             publication.insert(&message_id, &key, &reply, &reply_meta),
             (),
         )
         .await?;
+    if let Some(source) = question {
+        // The outbox may still be publishing the start card. A question can
+        // anchor its own discussion in the same transaction as the assignment.
+        let thread = if reply.root_id.is_empty() {
+            &message_id
+        } else {
+            &reply.root_id
+        };
+        let question_id = saved.last_insert_id as i64;
+        reply::ask(
+            tx,
+            source,
+            (who, answer),
+            thread,
+            &message_id,
+            question_id,
+            &pending,
+        )
+        .await?;
+    }
+    // Only the authenticated member activity can attest to progress. Keep public
+    // replies unbound so Runtime deltas cannot overwrite the conversation.
+    if !author
+        .execution
+        .is_some_and(|r| r.origin()["public_output_execution_id"] == r.execution.id)
+        && let Some(execution) = member_output(&reply_meta, &input.body)
+    {
+        tx.execute(
+            "UPDATE loop_item_executions SET execution_payload=JSON_SET(execution_payload, \
+             '$.origin_context.public_output_execution_id', id), version=version+1 \
+             WHERE id=? AND loop_item_id=? AND cloud_project_id=? AND runtime_task_id=? \
+             AND status IN ('claimed','running') AND NOT \
+             (JSON_EXTRACT(execution_payload,'$.origin_context.public_output_execution_id') <=> id)",
+            (execution, item_id, project, who.task_id.as_str()),
+        )
+        .await?;
+    }
     let notices = pending.flush(tx).await?;
     Ok((
         Saved::Inserted {

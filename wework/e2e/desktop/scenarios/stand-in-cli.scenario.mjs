@@ -38,6 +38,8 @@ export function createDesktopScenario(options) {
   const recovery = createDirectRecoveryVerification(options)
   const ownerTask = createSourceOwnerTaskStory(options)
   return {
+    // This checkpoint uses the local model protocol with real connected work.
+    requiresCloudModels: false,
     async prepareApp(context) {
       await story.prepareApp(context, dingtalk)
       await recovery.prepareApp(context)

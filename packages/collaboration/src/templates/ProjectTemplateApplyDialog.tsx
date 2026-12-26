@@ -99,6 +99,7 @@ export function ProjectTemplateApplyDialog({
       document={document}
       locale={locale}
       issueRuleDraftOnly={isLocalExternalBoard(context.project)}
+      hasProjectLeader={!!context.project.leader_agent_id}
       candidates={context.candidates}
       currentUserId={currentUserId}
       existingNames={context.names}

@@ -78,7 +78,7 @@ pub(crate) async fn pull(
 }
 
 /// `on_runtime_tasks_pull`'s session and payload normalization.
-fn pull_command<'a>(
+pub(super) fn pull_command<'a>(
     snapshot: &'a SessionSnapshot,
     data: &'a Value,
 ) -> Result<PullCommand<'a>, Value> {
@@ -729,3 +729,44 @@ mod tests {
 mod mysql_tests;
 #[cfg(test)]
 pub(crate) use mysql_tests::verify_candidate_selection;
+
+/// Recompile only the scoped manager callback and model settings for the same active dispatch.
+pub(crate) async fn resume_profiles(
+    app: &AppState,
+    id: i64,
+    owner: i64,
+    device: &str,
+) -> anyhow::Result<Value> {
+    let row:claim::QueueExecutionRow=app.mysql.fetch_one(format!("SELECT {} FROM loop_item_executions WHERE id=? AND executor_owner_user_id=? AND runtime_device_id=? AND status IN ('claimed','running')",claim::QUEUE_EXECUTION_COLUMNS),(id,owner,device)).await?;
+    anyhow::ensure!(
+        !row.execution_device_id.is_empty()
+            && crate::background_jobs::robot::authority::authorized(app, &row.execution()).await?,
+        "Inactive execution"
+    );
+    let mut prepared =
+        claim::redelivery_preparation(&row).ok_or_else(|| anyhow::anyhow!("Unbound execution"))?;
+    let command = PullCommand {
+        owner_user_id: owner,
+        runtime_device_id: device,
+        execution_target_id: &row.execution_device_id,
+        runtime_instance_id: "",
+        environment: if row.execution_environment == "cloud" {
+            "cloud"
+        } else {
+            "local"
+        },
+        runner_catalog: None,
+        dispatch_protocol_version: 2,
+    };
+    let payload =
+        super::device_pull_payload::compile_request(app, &command, &row, &mut prepared).await?;
+    let manager = &payload["managerRuntimeRequest"];
+    let request = &manager["executionRequest"];
+    anyhow::ensure!(
+        request["auth_token"].is_string() && request["user_id"] == owner,
+        "Manager profile unavailable"
+    );
+    Ok(
+        json!({"manager_callback_token":request["auth_token"],"manager_model_config":request["model_config"],"manager_model_selection":manager["modelSelection"],"member_runtime_profiles":payload["memberRuntimeProfiles"]}),
+    )
+}

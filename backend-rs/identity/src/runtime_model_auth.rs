@@ -64,6 +64,7 @@ pub enum TransactionRuntimeModelUser {
     /// A model-inference token bound to one Model Kind and optionally one live resource grant.
     Inference(String, i64, Option<InferenceGrant>),
     PersonalKeyHash(String),
+    Delegated(String),
 }
 
 impl brz_http_server::Authenticator<TransactionRuntimeModelUser> for AppAuthenticator {
@@ -77,6 +78,11 @@ impl brz_http_server::Authenticator<TransactionRuntimeModelUser> for AppAuthenti
         let token = crate::auth::bearer_credential(authorization)
             .ok_or(AuthFailure::NotAuthenticated)
             .map_err(crate::auth::session_auth_failure)?;
+        if token.starts_with(crate::model_delegation::ACCESS_PREFIX) {
+            return Ok(TransactionRuntimeModelUser::Delegated(hex_sha256(
+                token.as_bytes(),
+            )));
+        }
         if token.starts_with("wg-") {
             return Ok(TransactionRuntimeModelUser::PersonalKeyHash(hex_sha256(
                 token.as_bytes(),
@@ -97,7 +103,8 @@ impl brz_http_server::Authenticator<TransactionRuntimeModelUser> for AppAuthenti
         match principal {
             TransactionRuntimeModelUser::Session(user_name)
             | TransactionRuntimeModelUser::Inference(user_name, ..) => Some(user_name),
-            TransactionRuntimeModelUser::PersonalKeyHash(_) => None,
+            TransactionRuntimeModelUser::PersonalKeyHash(_)
+            | TransactionRuntimeModelUser::Delegated(_) => None,
         }
     }
 
@@ -266,6 +273,11 @@ async fn active_user_by_id<M: brz_mysql::Mysql>(
     crate::auth::select_active_user(user)
 }
 
+pub struct DelegatedUsage {
+    pub client: i32,
+    pub grant: i64,
+}
+
 /// Complete a [`TransactionRuntimeModelUser`] on the handler's request
 /// transaction.
 ///
@@ -275,7 +287,7 @@ async fn active_user_by_id<M: brz_mysql::Mysql>(
 pub async fn runtime_model_user_in_transaction<T>(
     transaction: &mut T,
     principal: TransactionRuntimeModelUser,
-) -> Result<(UserRow, Option<i64>), FastApiError>
+) -> Result<(UserRow, Option<i64>, Option<DelegatedUsage>), FastApiError>
 where
     T: brz_mysql::MysqlTransaction,
 {
@@ -285,13 +297,36 @@ where
                 .await
                 .map_err(crate::auth::session_auth_error)?,
             None,
+            None,
         )),
         TransactionRuntimeModelUser::Inference(user_name, model_kind_id, _) => Ok((
             crate::auth::session_user_in_transaction(transaction, &user_name)
                 .await
                 .map_err(crate::auth::session_auth_error)?,
             Some(model_kind_id),
+            None,
         )),
+        TransactionRuntimeModelUser::Delegated(hash) => {
+            use brz_mysql::FromMysqlRow;
+            let user: brz_mysql::MysqlRow = transaction
+                .fetch_optional(crate::model_delegation::access_query(), (hash,))
+                .await
+                .map_err(|_| FastApiError::unhandled())?
+                .ok_or_else(|| FastApiError::unauthorized("Invalid or expired model grant"))?;
+            let usage = DelegatedUsage {
+                client: user
+                    .get_required("usage_client")
+                    .map_err(|_| FastApiError::unhandled())?,
+                grant: user
+                    .get_required("usage_grant")
+                    .map_err(|_| FastApiError::unhandled())?,
+            };
+            Ok((
+                UserRow::from_mysql_row(user).map_err(|_| FastApiError::unhandled())?,
+                None,
+                Some(usage),
+            ))
+        }
         TransactionRuntimeModelUser::PersonalKeyHash(key_hash) => {
             let user = verify_personal_api_key_on(transaction, &key_hash)
                 .await
@@ -300,7 +335,7 @@ where
                     FastApiError::unhandled()
                 })?
                 .ok_or_else(|| FastApiError::unauthorized("Invalid or expired API key"))?;
-            Ok((user, None))
+            Ok((user, None, None))
         }
     }
 }

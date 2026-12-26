@@ -210,16 +210,38 @@ const PANEL_TOGGLE_COMMANDS = new Set([
   TOGGLE_SIDE_PANEL_COMMAND,
 ])
 
+const BROWSER_PANEL_OWNED_COMMANDS = new Set([
+  GO_BACK_COMMAND,
+  GO_FORWARD_COMMAND,
+  INCREASE_FONT_SIZE_COMMAND,
+  DECREASE_FONT_SIZE_COMMAND,
+  RESET_FONT_SIZE_COMMAND,
+])
+
 export function isWorkbenchToggleCommand(command: string): boolean {
   return PANEL_TOGGLE_COMMANDS.has(command) || command === TOGGLE_MODEL_SELECTOR_COMMAND
 }
 
 export function shouldIgnoreWorkbenchShortcut(event: KeyboardEvent, command?: string): boolean {
   if (event.isComposing) return true
-  if (!isEditableShortcutTarget(event.target)) return false
+  const target = event.target
+  if (
+    command &&
+    BROWSER_PANEL_OWNED_COMMANDS.has(command) &&
+    target instanceof HTMLElement &&
+    (target.closest('[data-testid="workspace-browser-panel"][data-browser-page-active="true"]') ||
+      (target.closest('[data-testid="workspace-browser-find-bar"]') &&
+        Boolean(
+          document.querySelector(
+            '[data-testid="workspace-browser-panel"][data-browser-page-active="true"]:not(.hidden)'
+          )
+        )))
+  ) {
+    return true
+  }
+  if (!isEditableShortcutTarget(target)) return false
   // Conversation autofocus must not disable workbench commands. Keep typing
   // and Option-only text input in the editor, including custom bare-key bindings.
-  const target = event.target
   if ((!event.metaKey && !event.ctrlKey) || !(target instanceof HTMLElement)) return true
   if (target.closest('[data-testid="chat-message-input"]')) return false
   if (

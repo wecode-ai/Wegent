@@ -17,6 +17,9 @@
         {
           "id": "email",
           "displayName": "邮箱",
+          "channel": "email",
+          "activationMode": "ordered",
+          "resourceSelection": "list",
           "uses": [],
           "collectionModes": [
             "poll"

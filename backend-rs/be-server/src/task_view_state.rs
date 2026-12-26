@@ -44,6 +44,7 @@ fn can_stop_embedded_chat(standalone: Option<&str>, chat_shell_mode: &str) -> bo
 
 pub(crate) fn build(app: &AppState) -> TaskViewsState {
     TaskViewsState {
+        publish_invitation: invitation_publisher(app),
         mysql: app.mysql.clone(),
         redis: app.redis.clone(),
         entity_resolvers: app.entity_resolvers.clone(),
@@ -66,6 +67,25 @@ pub(crate) fn mutations(app: &AppState) -> wegent_task_mutations::TaskMutationsS
         executor_manager: app.executor_manager.clone(),
         user_reader: Arc::clone(&app.user_reader),
     }
+}
+
+fn invitation_publisher(app: &AppState) -> wegent_task_views::InvitePublisher {
+    use crate::socketio::runtime::{CHAT_NAMESPACE, deliver_local_emit};
+    use wegent_device_lifecycle::device_lifecycle::publish_room_event;
+    let redis = app.socketio_redis.clone().or_else(|| app.redis.clone());
+    Arc::new(move |recipient, payload| {
+        let redis = redis.clone();
+        Box::pin(async move {
+            const EVENT: &str = "task:invited";
+            for room in [
+                format!("user:{recipient}"),
+                format!("wework:user:{recipient}"),
+            ] {
+                deliver_local_emit(CHAT_NAMESPACE, EVENT, &room, None, &payload).await;
+                publish_room_event(redis.as_ref(), EVENT, &payload, CHAT_NAMESPACE, &room).await;
+            }
+        })
+    })
 }
 
 #[cfg(test)]

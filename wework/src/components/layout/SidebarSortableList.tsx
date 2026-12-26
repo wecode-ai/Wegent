@@ -21,6 +21,7 @@ interface SidebarSortableListProps<T> {
   onMove(item: T, beforeItem: T | null): Promise<void>
   className?: string
   testId: string
+  handleTestIdPrefix?: string
   accessibleLabel: string
 }
 
@@ -51,6 +52,7 @@ export function SidebarSortableList<T>({
   onMove,
   className,
   testId,
+  handleTestIdPrefix = testId,
   accessibleLabel,
 }: SidebarSortableListProps<T>) {
   const sourceIds = useMemo(() => items.map(getId), [getId, items])
@@ -130,7 +132,10 @@ export function SidebarSortableList<T>({
                 className="rounded-lg has-[>[data-slot=sortable-handle]:focus-visible]:outline has-[>[data-slot=sortable-handle]:focus-visible]:outline-2 has-[>[data-slot=sortable-handle]:focus-visible]:-outline-offset-2 has-[>[data-slot=sortable-handle]:focus-visible]:outline-focus"
               >
                 {reorderable && (
-                  <SidebarReorderHandle label={label} testId={`${testId}-handle-${id}`} />
+                  <SidebarReorderHandle
+                    label={label}
+                    testId={`${handleTestIdPrefix}-handle-${id}`}
+                  />
                 )}
                 <SortableDragArea className="touch-none">{renderItem(item)}</SortableDragArea>
               </SortableItem>

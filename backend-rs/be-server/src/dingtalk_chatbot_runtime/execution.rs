@@ -54,12 +54,19 @@ pub(super) async fn require_executor_shell(
 
 pub(super) struct Prepared {
     request: ExecutionRequest,
+    task_owner_user_id: i64,
     web_message: Option<Value>,
     device_id: Option<String>,
 }
 
-pub(super) async fn build(state: &AppState, mysql: &MysqlService, plan: &Plan) -> Result<Prepared> {
+/// Reject permanent model configuration failures while keeping read failures retryable.
+pub(super) async fn build(
+    state: &AppState,
+    mysql: &MysqlService,
+    plan: &Plan,
+) -> Result<Option<Prepared>> {
     let user_id = plan.user_id;
+    let task_owner_user_id = plan.owner_user_id.unwrap_or(user_id);
     let user = crate::user_reader::user_entity_by_id(mysql, user_id)
         .await?
         .filter(|user| user.is_active)
@@ -68,12 +75,13 @@ pub(super) async fn build(state: &AppState, mysql: &MysqlService, plan: &Plan) -
         .await?
         .context("DingTalk executor team unavailable")?;
     let bot = require_executor_shell(state, mysql, user_id, plan.bot_ids.first().copied()).await?;
-    let mut turn = load_turn(state, mysql, plan).await?;
+    let mut turn = load_turn(state, mysql, plan, task_owner_user_id).await?;
     apply_device(&mut turn.task_json, plan.device_id.as_deref());
     let (bot_role, team_member_prompt) =
         team_member_context(&team.json.0, &turn.task_json, &bot.name, &bot.namespace);
     let input = BuildExecutionRequestInput {
         user_id,
+        task_owner_user_id,
         user_name: &user.user_name,
         user_git_info: &user.git_info,
         user_preferences: Some(&user.preferences),
@@ -106,7 +114,7 @@ pub(super) async fn build(state: &AppState, mysql: &MysqlService, plan: &Plan) -
         subtask_bot_resolved: true,
         attachment_ids: &plan.attachment_ids,
     };
-    let mut request = crate::responses::create::request::build_chat_execution_request(
+    let mut request = match crate::responses::create::request::build_chat_execution_request(
         state,
         &input,
         false,
@@ -116,7 +124,18 @@ pub(super) async fn build(state: &AppState, mysql: &MysqlService, plan: &Plan) -
         None,
     )
     .await
-    .map_err(|error| anyhow!("DingTalk executor request failed: {error:?}"))?;
+    {
+        Ok(request) => request,
+        Err(error)
+            if matches!(
+                error.detail_reason(),
+                Some(resolution::MODEL_NOT_FOUND | resolution::INVALID_MODEL_BINDING)
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(anyhow!("DingTalk executor request failed: {error:?}")),
+    };
     let web_message = turn.created_at.map(|created_at| {
         json!({
             "subtask_id": plan.user_subtask_id,
@@ -144,11 +163,12 @@ pub(super) async fn build(state: &AppState, mysql: &MysqlService, plan: &Plan) -
             }
         }
     }
-    Ok(Prepared {
+    Ok(Some(Prepared {
         request,
+        task_owner_user_id,
         web_message,
         device_id: plan.device_id.clone(),
-    })
+    }))
 }
 
 /// Device turns carry the original images inline. The durable plan stores only
@@ -217,9 +237,13 @@ struct Turn {
     executor_namespace: String,
 }
 
-async fn load_turn(state: &AppState, mysql: &MysqlService, plan: &Plan) -> Result<Turn> {
+async fn load_turn(
+    state: &AppState,
+    mysql: &MysqlService,
+    plan: &Plan,
+    owner_id: i64,
+) -> Result<Turn> {
     let mut sql = mysql;
-    let owner_id = plan.owner_user_id.unwrap_or(plan.user_id);
     let owner = owner_id.try_into()?;
     let task = state
         .task_store
@@ -306,6 +330,7 @@ pub(super) async fn submit(
 ) -> Result<()> {
     let Prepared {
         mut request,
+        task_owner_user_id,
         web_message,
         device_id,
     } = prepared;
@@ -326,11 +351,18 @@ pub(super) async fn submit(
     });
     if target.mode != CommunicationMode::HttpCallback {
         let request_id = request.request_id.clone();
-        seam::dispatch_chat_turn(state, &mut request, &request_id, None, device_id.as_deref())
-            .await
-            .map_err(|error| anyhow!("DingTalk turn dispatch failed: {error:?}"))?;
+        seam::dispatch_chat_turn(
+            state,
+            &mut request,
+            &request_id,
+            None,
+            device_id.as_deref(),
+            task_owner_user_id,
+        )
+        .await
+        .map_err(|error| anyhow!("DingTalk turn dispatch failed: {error:?}"))?;
         if let Some(device) = device_id.as_deref() {
-            broadcast_slots(state, request.user_id, device).await;
+            broadcast_slots(state, task_owner_user_id, device).await;
         }
         return Ok(());
     }

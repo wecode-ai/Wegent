@@ -4,6 +4,11 @@ use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};
 use chrono::NaiveDateTime;
 use serde_json::{Value, json};
 
+pub mod manager_reply;
+pub mod progress;
+
+pub const STALL_NOTE: &str = "AI 执行超过 20 分钟未产生任何输出，已自动停止（疑似卡死）";
+
 pub const COLUMNS: &str = "id,COALESCE(loop_item_id,'') AS loop_item_id,COALESCE(cloud_project_id,'') AS cloud_project_id,COALESCE(executor_owner_user_id,0) AS executor_owner_user_id,COALESCE(assigner_user_id,0) AS assigner_user_id,COALESCE(agent_id,'') AS agent_id,COALESCE(team_id,0) AS team_id,COALESCE(automation_run_id,'') AS automation_run_id,COALESCE(execution_environment,'') AS execution_environment,COALESCE(execution_device_id,'') AS execution_device_id,COALESCE(runtime_device_id,'') AS runtime_device_id,COALESCE(runtime_task_id,'') AS runtime_task_id,COALESCE(status,'') AS status,observed_state,COALESCE(approval_status,'') AS approval_status,COALESCE(execution_payload,'') AS execution_payload,COALESCE(error_message,'') AS error_message,COALESCE(execution_note,'') AS execution_note,COALESCE(version,0) AS version,lease_expires_at,start_requested_at,started_at,completed_at";
 
 #[derive(Clone, Debug, FromMysqlRow)]
@@ -121,7 +126,15 @@ impl Execution {
     }
 
     pub fn conversation_id(&self) -> String {
-        if self.selection()["executor_kind"] == "collaboration_group_dispatch" {
+        self.conversation_id_for(&self.intent())
+    }
+
+    fn conversation_id_for(&self, intent: &Value) -> String {
+        let selection = intent
+            .get("runtime_selection")
+            .filter(|v| v.is_object())
+            .unwrap_or(intent);
+        if selection["executor_kind"] == "collaboration_group_dispatch" {
             format!("{}-manager-initial", self.runtime_task_id)
         } else {
             self.runtime_task_id.clone()
@@ -199,7 +212,7 @@ impl Cancellation {
                 vec![DateTime(now), DateTime(now)],
             ),
             Self::RequestStop => (
-                "status='cancel_requested', cancel_requested_at=?, sync_state='pending',",
+                "status='cancel_requested', cancel_requested_at=?, sync_state='pending', next_dispatch_at=UTC_TIMESTAMP(6),",
                 vec![DateTime(now)],
             ),
             Self::RevokeStop => ("", vec![]),

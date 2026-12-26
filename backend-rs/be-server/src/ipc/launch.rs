@@ -118,6 +118,7 @@ async fn prepare_turn(
         team_member_context(&team.json.0, &turn.task_json, &bot.name, &bot.namespace);
     let input = request::BuildExecutionRequestInput {
         user_id: turn.user_id,
+        task_owner_user_id: turn.user_id,
         user_name: &user.user_name,
         user_git_info: &user.git_info,
         user_preferences: Some(&user.preferences),
@@ -420,6 +421,8 @@ async fn knowledge_session(
         continuation: None,
         pipeline: team.json.0["spec"]["collaborationModel"] == "pipeline",
         history_window: None,
+        deferred_history_limit: None,
+        form_lock: None,
         team_id: team.id,
         bot_ids: &bots.bot_ids,
         create_assistant: true,

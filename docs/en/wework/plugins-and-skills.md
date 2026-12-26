@@ -16,6 +16,21 @@ You can also ask “Where are proxy settings?”, “How do I open a terminal?�
 
 ## Use plugins
 
+<a id="device-management"></a>
+
+### Manage plugins and sign-in by device
+
+Open **Left sidebar → Plugins → Manage plugins → Manage by device**. You can also select a device in **Cloud work** and click **Plugins & sign-in** in its details. Check the name, type, status and device ID at the top. Switching devices here leaves the execution devices for tasks and assistants unchanged.
+
+- **Plugins** shows installations reported by the device, their sources and versions when available. On this computer and supported cloud or remote devices, click **Enable plugin** or **Disable plugin** to apply the change and reload the list. Manage account-wide settings in the main plugin manager. Another computer’s live list is read-only. Use **Plugins → Manage plugins** on that computer to change individual plugins.
+- When connected to the cloud, expand **Account plugin sync** to compare target versions with reports from the selected device. For missing reports, version mismatches or failures, click **Sync to device** and confirm the target. Sync applies versions, enabled states and removals for all account-managed plugins. Refresh the reports to check the result. Sign in to apps separately.
+- **App sign-in** lists apps registered with the device runtime. For connections offered only by a plugin, manage authorization in its details. Expand an app to check its account, sign in, check dependencies or verify again. Native Git device-code sign-in applies to the target device. Managed authorization may need plugins on this computer. Account authorization and dependency changes can affect other devices using that account. For local-only actions, open **Plugins → plugin details → App authorization** on the computer named in the prompt. The mailbox list only confirms configuration.
+- **Skills** shows available skills, sources and paths. Refresh reloads only the current list.
+
+App sign-in requires a connection service on the selected device, even when that device is online and can list plugins. If the service stays unavailable, check that it is running. For self-hosted remote devices, install the complete Executor distribution with the connection runtime.
+
+Another computer must allow [remote access to local tasks](./devices.md). If a device goes offline or loses access, reconnect it and refresh, or select another device. Edit local MCP servers and plugin configuration on the computer that owns them.
+
 ### Local installation and synchronization to other devices
 
 On versions that support local execution, when the capability is enabled for your account, keep your account signed in, the network available and the local runtime running. You can install, remove, update and refresh/repair plugins even while this device is not connected to the cloud. Other cloud devices synchronize independently in the background; their offline state or sync failures do not delay local completion. Older versions retain their original connection requirements.
@@ -89,9 +104,9 @@ Switching services retains each service's unsaved draft. **Discard current chang
 
 When a JSON service's request or response mapping contains private fields, its saved values are not displayed and changing other settings retains them. To rebuild a group, select **Replace request mapping** or **Replace response mapping**, then complete every setting in that group. Selecting replacement reveals a default template; saving replaces the original group. The two groups can be replaced independently. Switching services retains replacement choices and drafts, while discarding current changes restores the saved configuration. Each **Test search** uses the current query and clears the previous results; failed or timed-out tests leave no links from an earlier query.
 
-The agent prefers a native web search tool actually available in the current task, using the plugin when none is available. An explicit choice of the plugin or a configured provider takes precedence. Installation, enablement and automatic Skill activation are not explicit choices. Model brands do not establish tool availability, and the native path does not inspect plugin configuration. This is an agent tool-selection rule, not host-enforced routing.
+When native search is available in a Wework Codex task, the runtime hides the bundled search plugin and its configuration tool for that turn. Native search needs no plugin setup. To use a specific service, select **Web search** in the composer and name the service. An explicit plugin skill reference or a project binding also keeps the plugin available. Each turn uses the current model capabilities and selection. If native search is disabled or its availability is unknown, enabled plugins remain available.
 
-`get_search_configuration` checks local settings only; `web_search` returns titles, links, snippets and optional service-supplied content and publication dates. The configured result count is both the default and per-call ceiling (at most 100); calls can request fewer results, without automatic pagination. Select the plugin in the conversation picker or explicitly ask to use the Web search plugin. Snippets do not establish that a full page was read, and retrieval time is not publication time. Failures, timeouts, cancellation and unknown outcomes do not trigger automatic resubmission or switching services. Keep private company endpoints and authentication in external local configuration; the public bundle contains neither.
+`get_search_configuration` checks local settings only; `web_search` returns titles, links, snippets and optional service-supplied content and publication dates. The configured result count is both the default and per-call ceiling (at most 100); calls can request fewer results, without automatic pagination. Snippets do not establish that a full page was read, and retrieval time is not publication time. Failures, timeouts, cancellation and unknown outcomes do not trigger automatic resubmission or switching services. Keep private company endpoints and authentication in external local configuration; the public bundle contains neither.
 
 ## Conversation picker and app authorization
 
@@ -147,6 +162,7 @@ In the Wework desktop app, open **Plugins → Manage plugins** to switch between
 
 - **Codex plugins** provide Skills, MCP servers, applications, and commands to AI. They are installed through Codex or Wegent plugin marketplaces and are used in tasks and conversations.
 - **Wework plugins** are DSH bundles that directly extend the local Wework desktop runtime. A Wework plugin is the outer delivery unit and may carry an official-format Codex plugin; only those nested Codex capabilities appear in conversations and the task plugin picker.
+- **MCP** lets you add and manage [custom MCP servers](#custom-mcp) for Codex on this device.
 - **Marketplace sources** lists Git and local-folder marketplaces added by the user and counts their installations on this device.
 
 In **Codex plugins**, select a plugin name to open the same detail page used by the marketplace, including capabilities, app authorizations, and available actions. Plugins you created also show sharing and new-version submission prompts on that page, depending on ownership and version state. An installed plugin with a newer published release shows the current and target versions. Choose **Update** in its row and confirm to sync the release to this device.
@@ -156,6 +172,26 @@ From **Wework plugins**, choose **Install plugin** and enter an npm package, Git
 Wework validates the resulting DSH profile after each install, update, enable, disable, or uninstall operation. If validation fails, it restores the previous dependencies and configuration so the runtime is not left unbootable. Installation and updates keep the current runtime active without applying incomplete changes. After successful changes, continue managing plugins and choose **Restart plugin runtime** once when ready. Enabled and disabled states persist across Wework restarts.
 
 Starting a plugin development instance also requires confirmation of the linked absolute source directory. Cancellation preserves the current development instance and starts no process. Once allowed, the development session executes that source and its subsequent HMR changes.
+
+<a id="custom-mcp"></a>
+
+## Add and manage custom MCP servers
+
+In Wework desktop, open **Left sidebar → Plugins → Create → Add MCP server** to go directly to the MCP form in plugin management. You can also choose **Add MCP server** under **Plugins → Manage plugins → MCP**.
+
+1. Enter a unique name such as `docs-search`. Avoid reserved system names.
+2. Choose a transport.
+   - **STDIO** starts a local program. Enter the executable name or path in **Command** and add each argument on its own row, in order. Optionally specify a working directory, set environment variables or pass through existing variables by name.
+   - **Streamable HTTP** connects to an HTTP or HTTPS URL. For Bearer authentication, enter the name of the environment variable holding the token, such as `MCP_TOKEN`. Set header values directly or read them from environment variables. Header names are case-insensitive. Bearer authentication already sets `Authorization`.
+3. Use only trusted programs and endpoints. **Save** stores the settings on this device and enables a new server by default. Values entered directly go into the local configuration file. Use environment variables for secrets. A successful save confirms the configuration was written. Connecting still depends on the local environment and server availability.
+
+Saving returns you to the MCP list. Start a new Codex chat to use enabled servers. If **Save** is unavailable, check for missing required fields and duplicate variable or header names, or confirm that you have changed a setting.
+
+Under **Plugins → Manage plugins → MCP**, use the switch to enable or disable a server. Edit the connection and save to keep the original name and enabled state. Choose remove and confirm to delete its local configuration. Servers bundled with plugins remain managed through their plugins.
+
+The editor hides saved environment variable and header values. When keeping the same transport, leave a value untouched to retain it, enter a new value to replace it, or delete the row to remove it. Before changing the program or server URL, check which values you want to share with the new destination.
+
+**Switching transports and saving removes the previous transport's settings.** Switching from STDIO to Streamable HTTP removes the command, arguments, working directory, and environment settings. Switching to STDIO removes the URL, headers, and bearer token environment variable name.
 
 ## Check a Git marketplace for updates
 

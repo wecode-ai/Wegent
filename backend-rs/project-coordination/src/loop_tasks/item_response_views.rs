@@ -6,6 +6,76 @@
 
 use super::*;
 
+pub(in crate::loop_tasks) fn coordination_header(
+    root: &Value,
+    dispatch: &str,
+    can_coordinate: bool,
+) -> Value {
+    let group = &root["group"];
+    json!({
+        "dispatchId":dispatch, "roundId":root["round"].as_i64().unwrap_or(1).to_string(),
+        "leader":group["leader"], "members":group["members"], "stages":group["stages"],
+        "canCoordinate":can_coordinate
+    })
+}
+
+// Project only public comment references and the verified recipients. The
+// coordination root also holds execution and delivery data private to the run.
+pub(super) fn pending_reply(root: &Value) -> Option<Value> {
+    let pending = root.get("pending_reply")?;
+    let question_id = pending["question_id"].as_u64().filter(|id| *id > 0)?;
+    // A follow-up still belongs to the original dispatch execution. Compare
+    // the monotonic comment boundary, not the continuation's execution ID.
+    if root["group"]["leader"]["kind"] != "agent"
+        || root["manager_reply_comment_id"]
+            .as_u64()
+            .is_some_and(|id| id >= question_id)
+    {
+        return None;
+    }
+    question_view(pending)
+}
+
+fn question_view(pending: &Value) -> Option<Value> {
+    let thread = pending["thread"].as_str().filter(|id| !id.is_empty())?;
+    let question = pending["message_id"].as_str().filter(|id| !id.is_empty())?;
+    let since = pending["waiting_since"].as_str()?;
+    chrono::DateTime::parse_from_rfc3339(since).ok()?;
+    let recipients = pending["recipients"]
+        .as_array()?
+        .iter()
+        .map(|id| {
+            let id = id.as_u64().filter(|id| *id > 0)?;
+            let name = pending["recipient_names"].get(id.to_string())?.as_str()?;
+            Some(json!({"id":id,"name":name}))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!recipients.is_empty()).then(|| {
+        json!({
+            "threadId":thread, "questionId":question, "recipients":recipients, "waitingSince":since
+        })
+    })
+}
+
+pub(in crate::loop_tasks) fn project_questions(
+    view: &mut Value,
+    root: &Value,
+    members: &[Value],
+) -> bool {
+    let manager = pending_reply(root);
+    let replies = members.iter().filter_map(question_view).collect::<Vec<_>>();
+    if manager.is_none() && replies.is_empty() {
+        return false;
+    }
+    if let Some(reply) = manager {
+        view["pendingReply"] = reply;
+    }
+    if !replies.is_empty() {
+        view["pendingMemberReplies"] = Value::Array(replies);
+    }
+    true
+}
+
 /// `normalize_tags`: trim, dedupe, and cap a metadata tag list.
 pub(super) fn normalize_tags(value: Option<&Value>) -> Vec<String> {
     let Some(Value::Array(items)) = value else {

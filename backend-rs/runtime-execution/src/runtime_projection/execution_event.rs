@@ -208,6 +208,14 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
             AUTHORIZATION_REVOKED,
             observed,
         )
+    } else if let Some(stall) = row.stall_note(status) {
+        (
+            status,
+            stall.to_owned(),
+            Some(stall.to_owned()),
+            "stall_timeout",
+            observed_state,
+        )
     } else {
         (status, error, note, reason, observed_state)
     };
@@ -229,6 +237,9 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
     .await?;
     if updated != 1 {
         return Ok(None);
+    }
+    if matches!(status, "failed" | "cancelled") {
+        row.restore_manager_question(transaction).await?;
     }
     if status == "completed" && is_collaboration_member(row) {
         record_member_result(transaction, row.id, note.as_deref().unwrap_or_default()).await?;

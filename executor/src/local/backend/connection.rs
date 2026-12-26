@@ -272,6 +272,7 @@ where
         let admitted = worker.admitted_clock();
         *task = Some(tokio::spawn(reconcile_registered_plugins(
             config,
+            self.capability_sync_handler.clone(),
             request,
             worker,
             Arc::clone(&self.plugin_reconcile_pending_registration),
@@ -443,6 +444,7 @@ where
 
 async fn reconcile_registered_plugins(
     config: Arc<LocalBackendConfig>,
+    handler: Option<Arc<dyn CapabilitySyncRpcHandler>>,
     mut request: (RegisteredDevice, PluginReconcileTrigger),
     mut worker: Worker,
     pending_registration: Arc<Mutex<Option<RegisteredDevice>>>,
@@ -450,8 +452,18 @@ async fn reconcile_registered_plugins(
     worker.start();
     loop {
         let sequence = worker.sequence(request.1);
+        let applied = match (request.1, handler.clone()) {
+            (PluginReconcileTrigger::Periodic, Some(handler)) => {
+                let device_id = request.0.route_id.clone();
+                tokio::task::spawn_blocking(move || handler.healthy_plugin_revision(&device_id))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            _ => None,
+        };
         if let Err(error) =
-            reconcile_device_plugins(&config, &request.0, request.1, &sequence).await
+            reconcile_device_plugins(&config, &request.0, request.1, &sequence, applied).await
         {
             write_executor_error_line(&format_executor_log(
                 "plugin reconcile fallback failed",

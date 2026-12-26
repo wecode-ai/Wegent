@@ -14,7 +14,10 @@ pub(crate) use automation::{BoardComment, board_comment, stage_board_comment, va
 mod automation_journal;
 mod collaboration;
 mod delete;
-pub(crate) use collaboration::manager_session;
+pub(crate) use collaboration::{
+    MANAGER_TURN_LIMIT, ReplyRoute, manager_resume_id, manager_round_turn, manager_session,
+    next_manager,
+};
 mod external;
 mod mentions;
 mod push;
@@ -36,7 +39,7 @@ use wegent_project_coordination::cloud_projects::members;
 use wegent_project_coordination::cloud_projects::{cloud_project_not_found, parse_project_id};
 use wegent_project_coordination::project_chat_message::{message_view, shared_message_payload};
 
-use self::push::publish_created_message;
+pub(crate) use self::push::publish_created_message;
 pub(crate) use self::repository::protect_runner_binding;
 use self::repository::{
     BareMessageRow, ExistingReply, active_task_bindings, advance_content_revision,
@@ -268,13 +271,22 @@ async fn add_activity_comment(
     project_id: &str,
     item_id: &str,
     #[auth] current_user: DeferredFlexibleUser,
+    #[header("authorization")] header: Option<&str>,
     body: Value,
 ) -> Result<Value, FastApiError> {
     let mut input = decode_body(body)?;
     input.validate()?;
     if input.collaboration.is_some() {
-        return collaboration::publish(state, &http, project_id, item_id, current_user, &input)
-            .await;
+        return collaboration::publish(
+            state,
+            &http,
+            project_id,
+            item_id,
+            current_user,
+            header,
+            &input,
+        )
+        .await;
     }
     let Some(identity) = input.stand_in.as_ref() else {
         return automation::publish(state, &http, project_id, item_id, current_user, &input).await;

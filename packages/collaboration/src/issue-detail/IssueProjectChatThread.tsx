@@ -53,6 +53,8 @@ export function IssueProjectChatThread({
   executions,
   onOpenExecution,
   requireNativeHistoryGrant = false,
+  viewerUserId,
+  cancelExternalTask,
   onStopExecution,
   stoppingMessageId,
   onOpenAttachment,
@@ -81,6 +83,8 @@ export function IssueProjectChatThread({
   onOpenAttachment?(id: string, filename: string): void
   onOpenExecution?(target: RuntimeExecutionTarget): void
   requireNativeHistoryGrant?: boolean
+  viewerUserId?: string | number | null
+  cancelExternalTask?(message: ProjectChatMessage): Promise<void>
   onStopExecution?(messageId: string, address: RuntimeTaskAddress): Promise<void>
   stoppingMessageId?: string | null
 }) {
@@ -89,7 +93,11 @@ export function IssueProjectChatThread({
   const mentionCandidates = useIssueMentionCandidates(members ?? [], agents ?? [], translate)
   const mentionTargets = useMemo(() => {
     const seen = new Set<string>()
-    const targets: Array<{ type: 'user' | 'agent'; id: string; label: string }> = []
+    const targets: Array<{
+      type: 'user' | 'agent'
+      id: string
+      label: string
+    }> = []
     for (const member of members ?? []) {
       const label = member.user_name?.trim()
       if (!label || seen.has(label)) continue
@@ -113,7 +121,9 @@ export function IssueProjectChatThread({
     const target = canReadNativeHistory ? messageRuntimeExecutionTarget(message, execution) : null
     const displayedMessage =
       target?.activityMessage ??
-      (!canReadNativeHistory && message.runtimeAddress ? { ...message, runtimeAddress: null } : message)
+      (!canReadNativeHistory && message.runtimeAddress
+        ? { ...message, runtimeAddress: null }
+        : message)
     const singleExecution = singleExecutionForMessage?.(target?.activityMessage ?? message) ?? false
     const dispatchRole =
       message.metadata.dispatch_role === 'manager' &&
@@ -157,6 +167,8 @@ export function IssueProjectChatThread({
               ? () => onOpenExecution({ ...target, singleExecution })
               : undefined
           }
+          viewerUserId={viewerUserId}
+          cancelExternalTask={cancelExternalTask}
           onStopExecution={
             target && onStopExecution
               ? () => void onStopExecution(message.messageId, target.address)

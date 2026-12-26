@@ -21,6 +21,7 @@ fn unavailable_local_runner_model() -> AppIpcError {
 pub(super) struct LocalRunnerModels {
     models: Vec<Value>,
     by_id: BTreeMap<(String, String), (usize, uuid::Uuid)>,
+    default_interface: Option<usize>,
     acp_by_id: BTreeMap<String, usize>,
 }
 
@@ -38,12 +39,25 @@ impl LocalRunnerModels {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn default_local_interface(&self) -> Result<Value, AppIpcError> {
+        let registry = self
+            .local_runner_models
+            .lock()
+            .expect("local runner models lock");
+        let position = registry
+            .default_interface
+            .ok_or_else(unavailable_local_runner_model)?;
+        let model = &registry.models[position];
+        Ok(json!({"runtime":"codex","model_id":model["model_id"],"provider":model["provider"]}))
+    }
+
     pub(super) fn replace_local_runner_models(&self, payload: Value) -> Result<Value, AppIpcError> {
         let models = payload["models"]
             .as_array()
             .ok_or_else(|| AppIpcError::new("bad_request", "Local runner models are required"))?;
         let mut by_id = BTreeMap::new();
         let mut acp_by_id = BTreeMap::new();
+        let mut defaults = Vec::new();
         for (position, model) in models.iter().enumerate() {
             let id = model["model_id"].as_str().unwrap_or_default();
             let provider = model["provider"].as_str().unwrap_or_default();
@@ -53,12 +67,17 @@ impl RuntimeWorkRpcHandler {
                 || !model["modelConfig"].is_object()
                 || model["modelConfig"]["model_provider"] != provider
                 || match model["runtime"].as_str() {
-                    Some("codex") => by_id
-                        .insert(
-                            (id.to_owned(), provider.to_owned()),
-                            (position, uuid::Uuid::nil()),
-                        )
-                        .is_some(),
+                    Some("codex") => {
+                        if model["is_default"] == true && defaults.len() < 2 {
+                            defaults.push(position);
+                        }
+                        by_id
+                            .insert(
+                                (id.to_owned(), provider.to_owned()),
+                                (position, uuid::Uuid::nil()),
+                            )
+                            .is_some()
+                    }
                     Some("acp") => {
                         model["modelConfig"]["upstream_api_format"] != "openai-chat-completions"
                             || acp_by_id.insert(id.to_owned(), position).is_some()
@@ -99,9 +118,16 @@ impl RuntimeWorkRpcHandler {
                 })
                 .map_or_else(uuid::Uuid::new_v4, |(_, generation)| *generation);
         }
+        // Index a unique default when models change, never choose by catalog order.
+        let default_interface = match defaults.as_slice() {
+            [position] => Some(*position),
+            [] if by_id.len() == 1 => by_id.values().next().map(|(position, _)| *position),
+            _ => None,
+        };
         *registry = LocalRunnerModels {
             models,
             by_id,
+            default_interface,
             acp_by_id,
         };
         Ok(json!({"updated":true}))

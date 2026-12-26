@@ -135,8 +135,9 @@ async fn stage_removals(tx: &mut MysqlTransactionService, rows: &[Recipient]) ->
     users.dedup();
     missing_devices(tx, rows, &users, &ids).await?;
     let (filter, args) = id_in_clause("user_id", &users);
+    let advance = crate::plugins_installed::periodic_policy::ADVANCE_DESIRED;
     let changed = tx.execute(format!(
-        "UPDATE kinds SET json=JSON_SET(json,'$.spec.revision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED),0)+1),updated_at=NOW() \
+        "UPDATE kinds SET json=JSON_SET(json,{advance},'$.spec.revision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED),0)+1),updated_at=NOW() \
          WHERE kind='PluginSyncState' AND namespace='plugin-sync' AND name='account' AND is_active=true AND {filter}"),args).await?;
     // Each installed account must invalidate its desired-state snapshot exactly once.
     if changed.rows_affected != users.len() as u64 {

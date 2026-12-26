@@ -528,6 +528,7 @@ function dispatchReceipt(input: unknown): DirectHumanAssignmentReceipt | null {
     ownerUserId: row.ownerUserId,
     state,
     reasonCode: nullableString(row.reasonCode),
+    failureCode: nullableString(row.failureCode),
     runtimeTaskId: nullableString(row.runtimeTaskId),
     deliveryId: nullableString(row.deliveryId),
     publicMessageId: nullableString(row.publicMessageId),

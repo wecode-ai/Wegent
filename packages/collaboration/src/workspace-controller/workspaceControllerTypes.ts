@@ -97,7 +97,7 @@ export interface CollaborationWorkspaceControllerCommands {
   ): Promise<WorkspaceBoardSnapshot | null>
   loadMoreExternalColumn(status: string): Promise<void>
   getIssue(issueId: string): Promise<CollaborationIssue | null>
-  loadSelectedIssue(issueId: string): Promise<CollaborationIssue | null>
+  loadSelectedIssue(issueId: string, projectId?: string): Promise<CollaborationIssue | null>
   markIssueRead(issue: CollaborationIssue): Promise<CollaborationIssue | null>
   confirmIssueRead(issue: CollaborationIssue): CollaborationIssue
   clearProject(): void
@@ -218,7 +218,7 @@ export type CollaborationWorkspaceControllerAction =
       position?: ProjectBoardPosition
     }
   | { type: 'issue-read'; issue: CollaborationIssue }
-  | { type: 'remove-issue'; issueId: string }
+  | { type: 'remove-issue'; issueId: string; projectId?: string }
   | { type: 'replace-comments'; comments: CollaborationComment[] }
   | {
       type: 'replace-assignments'

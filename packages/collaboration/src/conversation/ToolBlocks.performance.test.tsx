@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { SubagentOverviewProvider } from './blocks/SubagentSummary'
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,6 +10,7 @@ import * as presentation from './assistantMessagePresentation'
 import * as diagnostics from './conversationDiagnostics'
 import * as references from './codexReferences'
 import { ToolBlocksDisplay } from './blocks/ToolBlocksDisplay'
+import { getMessageLayoutSignature } from './messagePretextLayout'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import * as activity from './blocks/ProcessingActivity'
 import * as labels from './blocks/toolBlockLabels'
@@ -67,6 +69,81 @@ function tool(status: ToolBlock['status'] = 'done'): ToolBlock {
     ...(status === 'done' ? { completedAt: Date.now() } : {}),
   }
 }
+
+it('invalidates replaced blocks without walking hidden tool results to measure a row', () => {
+  const output = {
+    get contents() {
+      throw new Error('read hidden payload')
+    },
+  }
+  const block = { ...tool(), toolOutput: output }
+  const message: WorkbenchMessage = {
+    id: 'reply',
+    role: 'assistant',
+    status: 'done',
+    content: '',
+    createdAt: new Date().toISOString(),
+    blocks: [block],
+  }
+  const signature = getMessageLayoutSignature(message)
+  expect(getMessageLayoutSignature({ ...message, blocks: [block] })).toBe(signature)
+  const ordinary = { ...message, blocks: [tool()] }
+  expect(getMessageLayoutSignature(structuredClone(ordinary))).toBe(
+    getMessageLayoutSignature(ordinary)
+  )
+  const withText = (text: string) =>
+    getMessageLayoutSignature({ ...message, blocks: [{ ...block, toolOutput: text }] })
+  expect(withText('line')).not.toBe(withText('a\nbc'))
+  const long = 'x'.repeat(4096)
+  expect(withText(long + 'line')).not.toBe(withText(long + 'a\nbc'))
+})
+
+it('keeps a parallel assignment focused and selectable as the runtime assigns its thread', () => {
+  const images = { identity: () => '', load: vi.fn(), download: vi.fn() }
+  const open = vi.fn()
+  const spawn: ToolBlock = {
+    id: 'spawn-1',
+    subtaskId: 1,
+    type: 'tool',
+    toolName: 'spawnAgent',
+    toolInput: { prompt: 'Review changes' },
+    status: 'streaming',
+    createdAt: Date.now(),
+  }
+  const update = (blocks: ToolBlock[]) => {
+    const message: WorkbenchMessage = {
+      id: 'reply',
+      role: 'assistant',
+      status: 'streaming',
+      content: '',
+      createdAt: new Date().toISOString(),
+      blocks,
+      runtimeDisplayItems: blocks.map(({ id }) => ({ id, type: 'block' })),
+    }
+    render(
+      <AssistantMessage
+        message={message}
+        imageServices={images}
+        devices={[]}
+        onOpenSubagent={open}
+      />
+    )
+  }
+
+  update([spawn])
+  const first = container.querySelector<HTMLButtonElement>(
+    '[data-testid="subagent-activity-chip"]'
+  )!
+  first.focus()
+  act(() => first.click())
+  update([
+    { ...spawn, status: 'done', toolOutput: { agentId: 'thread-1' } },
+    { ...spawn, id: 'spawn-2' },
+  ])
+  expect(document.activeElement).toBe(first)
+  act(() => first.click())
+  expect(open.mock.calls).toEqual([['spawn-1'], ['spawn-1']])
+})
 
 describe('processing clock render isolation', () => {
   it('keeps tool presentation stable while separate reasoning updates remain visible', () => {
@@ -426,4 +503,65 @@ describe('processing clock render isolation', () => {
     render(null)
     expect(vi.getTimerCount()).toBe(0)
   })
+})
+
+it('keeps parallel agents compact and settles independently of the streaming parent', () => {
+  const open = vi.fn()
+  const update = (count: number, finished: number, visible = false, failed = false) => {
+    const blocks = Array.from({ length: count }, (_, index) => ({
+      type: 'subagent' as const,
+      id: 'agent-' + index,
+      subtaskId: 1,
+      createdAt: Date.now(),
+      status:
+        index === 1 && failed
+          ? ('error' as const)
+          : index < finished
+            ? ('done' as const)
+            : ('streaming' as const),
+    }))
+    render(
+      <SubagentOverviewProvider visible={visible} open={open}>
+        <AssistantMessage
+          message={{
+            id: 'reply',
+            role: 'assistant',
+            status: 'streaming',
+            content: '',
+            createdAt: new Date().toISOString(),
+            blocks,
+            runtimeDisplayItems: blocks.map(({ id }) => ({ id, type: 'block' })),
+          }}
+          imageServices={{ identity: () => '', load: vi.fn(), download: vi.fn() }}
+          devices={[]}
+          onOpenSubagent={vi.fn()}
+        />
+      </SubagentOverviewProvider>
+    )
+  }
+  const summary = () =>
+    container.querySelector<HTMLButtonElement>('[data-testid="subagent-summary"]')
+  const chips = () => container.querySelectorAll('[data-testid="subagent-activity-chip"]')
+  update(3, 1)
+  expect(chips()).toHaveLength(3)
+  update(3, 1, true)
+  expect(chips()).toHaveLength(0)
+  expect(summary()?.textContent).toContain('1/3')
+  update(3, 3)
+  expect(summary()?.textContent).toContain('3 subagents completed')
+  update(4, 2, false, true)
+  expect(chips()).toHaveLength(0)
+  expect(summary()?.textContent).toContain('1 failed')
+  act(() => summary()?.click())
+  expect(open).toHaveBeenCalledWith('agent-1')
+  update(40, 28)
+  expect(summary()?.textContent).toContain('28/40')
+  expect(summary()?.querySelectorAll('[data-avatar-seed]')).toHaveLength(3)
+  update(22, 20)
+  expect(summary()?.textContent).toContain('2 running')
+  expect(summary()?.querySelectorAll('[data-avatar-seed]')).toHaveLength(2)
+  expect(chips()).toHaveLength(0)
+  update(40, 40)
+  expect(summary()?.textContent).toContain('40 subagents completed')
+  expect(summary()?.querySelector('[data-avatar-seed]')).toBeNull()
 })

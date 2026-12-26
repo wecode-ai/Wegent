@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { projectBoardParentRows, type ParentBoardItem } from './parentBoardGrouping'
+import { indexBoardHierarchy, projectBoardParentRows, type ParentBoardItem } from './parentBoardGrouping'
 import { matchesStandardCloudBoardColumn } from './useStandardCloudBoardController'
 import type { ProjectBoardColumn } from './ProjectBoardBody'
 
@@ -53,6 +53,15 @@ function group(source = items, currentParentId: string | null = null, query = ''
 }
 
 describe('parent board grouping', () => {
+  it('shows a child at the project root while retaining its actual sibling group', () => {
+    const child = item('foreign-child', 'other-project-parent', ['develop'])
+    const hierarchy = indexBoardHierarchy([items[0], items[1], child])
+    expect(hierarchy.layer(null)).toEqual([items[0], child])
+    expect(hierarchy.direct('other-project-parent')).toEqual([child])
+    expect(hierarchy.layer(null, row => row.id !== 'parent')).toEqual([items[1], child])
+    expect(child.parent_id).toBe('other-project-parent')
+  })
+
   it('shows parallel direct children once in progress counts despite multi-tag copies', () => {
     const rows = group()
     expect(rows).toHaveLength(2)

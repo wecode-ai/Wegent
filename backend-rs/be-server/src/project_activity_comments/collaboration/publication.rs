@@ -17,7 +17,7 @@ use wegent_project_coordination::loop_item_executions::CommentExecution;
 pub(super) struct Publication<'a> {
     pub dispatch: &'a CommentExecution,
     pub identity: &'a Identity,
-    pub author: &'a Author,
+    pub author: &'a Author<'a>,
     pub scope: &'a str,
     pub body: &'a str,
     pub mentions: &'a [Value],
@@ -186,7 +186,8 @@ impl Publication<'_> {
             )?;
             return Ok(Some(row.id));
         }
-        if self.author.member().is_some() {
+        // A question has its own retry key and can never mirror a status decision.
+        if self.identity.wait_for_reply || self.author.member().is_some() {
             return Ok(None);
         }
         let filter = format!(
@@ -309,7 +310,7 @@ impl Publication<'_> {
 
 fn metadata(
     identity: &Identity,
-    author: &Author,
+    author: &Author<'_>,
     mentions: &[Value],
     mirror: Option<String>,
 ) -> Value {
@@ -365,6 +366,7 @@ mod tests {
             id: "agent".into(),
             name: "Display".into(),
             activity: None,
+            execution: None,
         };
         let manager = metadata(&identity, &author, &[], None);
         assert_eq!(manager["manager_runtime_task_id"], "session");

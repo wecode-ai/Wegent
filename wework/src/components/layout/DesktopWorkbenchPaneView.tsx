@@ -1,3 +1,5 @@
+import { useStableEvent } from '@/features/workbench/useStableEvent'
+import { SubagentOverviewProvider } from '@wegent/collaboration/conversation'
 import { createDesktopWorkbenchPaneChrome } from './desktopWorkbenchPaneChrome'
 import { DesktopWorkbenchConversationView } from './DesktopWorkbenchConversationView'
 import { AttachmentPreviewContext } from '@/components/chat/AttachmentPreviewContext'
@@ -7,7 +9,7 @@ import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { requestWindowClose } from '@/desktop/runtimeTaskCloseGuard'
 import { WEWORK_CLOSE_WORKSPACE_EVENT } from '@/lib/keybindings'
 import { getDesktopWindowLabel } from '@/lib/runtime-environment'
-import { memo, useCallback, useRef, type CSSProperties, type Ref } from 'react'
+import { memo, useCallback, useState, useRef, type CSSProperties, type Ref } from 'react'
 import { RIGHT_PANEL_VAR_TRANSITION_CLASS } from './desktopWorkbenchMainHelpers'
 import {
   SubagentConversationPanel,
@@ -32,9 +34,16 @@ import { WorkItemContextPanel } from '@/features/todo/WorkItemContextPanel'
 import { TaskBoardAssociationDialog } from '@/features/todo/TaskBoardAssociationDialog'
 import { LocalRuntimeNotice } from '@/features/local-runtime/LocalRuntimeNotice'
 import {
+  TITLEBAR_ACTIONS_PORTAL_ID,
+  TITLEBAR_RIGHT_PANEL_PORTAL_ID,
+  WORKBENCH_SPLIT_ACTIONS_PORTAL_ID,
   WorkbenchMainHeaderPortal,
   WorkbenchPaneHeaderActionsPortal,
 } from '@/components/topnav/TitlebarActionsPortal'
+import {
+  usePortalTargetRef,
+  useWorkspaceTabPortalTargetId,
+} from '@/components/topnav/workspaceTabPortalOwnership'
 import { DesktopTopBar } from './DesktopTopBar'
 import { TaskForkDialog } from './TaskForkDialog'
 import { TransientNotice } from '@/components/common/TransientNotice'
@@ -99,7 +108,23 @@ export function DesktopWorkbenchPaneView({
     rightWorkspaceAction: import('react').ReactNode
   ) => import('react').ReactNode
 }) {
-  const model = { ...baseModel, ...createDesktopWorkbenchPaneChrome(baseModel) }
+  const splitActionsPortalId = useWorkspaceTabPortalTargetId(WORKBENCH_SPLIT_ACTIONS_PORTAL_ID)
+  const rightPanelPortalId = useWorkspaceTabPortalTargetId(TITLEBAR_RIGHT_PANEL_PORTAL_ID)
+  const titlebarActionsPortalId = useWorkspaceTabPortalTargetId(TITLEBAR_ACTIONS_PORTAL_ID)
+  const splitActionsPortalRef = usePortalTargetRef(splitActionsPortalId)
+  const rightPanelPortalRef = usePortalTargetRef(rightPanelPortalId)
+  const titlebarActionsPortalRef = usePortalTargetRef(titlebarActionsPortalId)
+  const model = {
+    ...baseModel,
+    ...createDesktopWorkbenchPaneChrome(baseModel, {
+      splitActionsPortalId,
+      splitActionsPortalRef,
+      rightPanelPortalId,
+      rightPanelPortalRef,
+      titlebarActionsPortalId,
+      titlebarActionsPortalRef,
+    }),
+  }
   const assistantSurface = renderAssistantContent !== undefined
   const imageEditSubmission = useImageEditSubmission({
     enabled: model.paneVisible && !model.issueExecutionReadOnly && !model.composerDisabled,
@@ -196,7 +221,7 @@ export function DesktopWorkbenchPaneView({
     reviewState,
     browserStates,
     setRightPanelExpanded,
-    setSelectedSubagentConversationId,
+    setSelectedSubagentActivityId,
     setTemporaryChatAddresses,
     setFileWorkspaceDirty,
     subagentConversations,
@@ -257,6 +282,7 @@ export function DesktopWorkbenchPaneView({
     hasMainBackground,
     backgroundTerminals,
     openSubagentConversation,
+    openSubagentOverview,
     rightWorkspaceExtensionScope,
     updateBrowserState,
     reloadSmartAppDevelopmentPreview,
@@ -264,6 +290,11 @@ export function DesktopWorkbenchPaneView({
     addSmartAppDevelopmentPlugin,
     selectRightPanelTab,
     closeRightPanelTab,
+    closedBrowserTabs,
+    reopenClosedBrowserTab,
+    togglePinBrowserTab,
+    closeOtherBrowserTabs,
+    closeBrowserTabsToRight,
     selectReviewView,
     selectFilesView,
     selectFileWorkspaceTarget,
@@ -287,6 +318,12 @@ export function DesktopWorkbenchPaneView({
     desktopMainHeaderContent,
     paneHeaderActions,
   } = model
+  const subagentsVisible = rightPanelOpen && effectiveRightPanelView === 'subagents'
+  const [subagentFocus, setSubagentFocus] = useState<{ activityId: string }>()
+  const openOverviewAt = useStableEvent((activityId: string) => {
+    setSubagentFocus({ activityId })
+    openSubagentOverview()
+  })
   const referencedIssue = model.referencedCloudIssue
   const bottomPanelRef = useRef<BottomWorkspacePanelHandle>(null)
 
@@ -405,7 +442,9 @@ export function DesktopWorkbenchPaneView({
             )
           ) : (
             <CloudIssueLinkContext.Provider value={model.openCloudIssue}>
-              <DesktopWorkbenchConversationView model={model} />
+              <SubagentOverviewProvider visible={subagentsVisible} open={openOverviewAt}>
+                <DesktopWorkbenchConversationView model={model} />
+              </SubagentOverviewProvider>
             </CloudIssueLinkContext.Provider>
           )}
         </div>
@@ -538,7 +577,7 @@ export function DesktopWorkbenchPaneView({
                   selectedSubagentBlock ? (
                     <SubagentConversationPanel
                       block={selectedSubagentBlock}
-                      onBack={() => setSelectedSubagentConversationId(null)}
+                      onBack={() => setSelectedSubagentActivityId(null)}
                       onOpenSubagent={openSubagentConversation}
                       onOpenWorkspaceFile={openWorkspaceFileFromMessage}
                       transcriptMessages={selectedSubagentTranscript?.messages}
@@ -548,6 +587,7 @@ export function DesktopWorkbenchPaneView({
                   ) : (
                     <SubagentOverviewPanel
                       blocks={subagentConversations}
+                      focusRequest={subagentFocus}
                       onSelect={openSubagentConversation}
                     />
                   )
@@ -596,6 +636,7 @@ export function DesktopWorkbenchPaneView({
                 browserAnnotationCommand={paneSession.browserAnnotationCommand}
                 reviewViewOptions={reviewViewOptions}
                 canOpenReview={Boolean(loadEnvironmentDiff && workspaceTarget)}
+                onAttachBrowserImage={paneSession.handleFileSelect}
                 onAddCodeComment={paneSession.addCodeComment}
                 onReplaceBrowserCodeComments={paneSession.replaceBrowserCodeComments}
                 onRemoveBrowserCodeComments={paneSession.removeBrowserCodeComments}
@@ -610,6 +651,11 @@ export function DesktopWorkbenchPaneView({
                 onSelectPlan={selectPlanView}
                 onSelectTab={selectRightPanelTab}
                 onCloseTab={closeRightPanelTab}
+                canReopenClosedBrowserTab={closedBrowserTabs.length > 0}
+                onReopenClosedBrowserTab={reopenClosedBrowserTab}
+                onTogglePinBrowserTab={togglePinBrowserTab}
+                onCloseOtherBrowserTabs={closeOtherBrowserTabs}
+                onCloseBrowserTabsToRight={closeBrowserTabsToRight}
                 onHarnessSessionExit={onLocalHarnessSessionExit}
                 onRefreshReview={reviewState.reloadDiff ? refreshReview : undefined}
                 onOpenWorkspaceFile={openWorkspaceFileFromMessage}

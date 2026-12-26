@@ -69,12 +69,29 @@ pub(super) async fn linked(
         }
     }
     if !row.runtime_device_id.is_empty() && !row.runtime_task_id.is_empty() {
-        let messages:Vec<Message>=tx.fetch_all(format!("SELECT * FROM project_chat_messages WHERE runtime_device_id=? AND runtime_task_id=? AND sender_type='agent' AND {LIVE} ORDER BY id DESC"),(row.runtime_device_id.as_str(),row.conversation_id())).await?;
-        if let Some(message) = messages
-            .into_iter()
-            .find(|message| message.metadata.0["kind"] != "task_ai_subagent")
-        {
-            return Ok(Some(message));
+        let conversation = row.conversation_id();
+        if conversation != row.runtime_task_id {
+            if let Some(activity) =
+                wegent_project_coordination::project_chat_message::manager_activity_on(
+                    tx,
+                    &row.cloud_project_id,
+                    &row.loop_item_id,
+                    row.id,
+                    &row.runtime_device_id,
+                    &conversation,
+                )
+                .await?
+            {
+                return Ok(Some(activity));
+            }
+        } else {
+            let messages:Vec<Message>=tx.fetch_all(format!("SELECT * FROM project_chat_messages WHERE runtime_device_id=? AND runtime_task_id=? AND sender_type='agent' AND {LIVE} ORDER BY id DESC"),(row.runtime_device_id.as_str(),conversation)).await?;
+            if let Some(message) = messages
+                .into_iter()
+                .find(|message| message.metadata.0["kind"] != "task_ai_subagent")
+            {
+                return Ok(Some(message));
+            }
         }
     }
     let managed: Option<Message> = tx.fetch_optional(
@@ -145,7 +162,13 @@ pub(crate) async fn terminal_on(
     let revoked = super::model::revoked_cancellation(status, &row.execution_note)
         || super::model::revoked_cancellation(status, note);
     let detail = if revoked { "" } else { detail };
-    if !revoked && row.context()["dispatch_role"] == "member" {
+    let origin = row.context();
+    if matches!(status, "failed" | "cancelled")
+        && let Some(answer) = wegent_project_coordination::project_execution::manager_reply::ManagerAnswer::from_origin(row.id, &origin)
+    {
+        answer.restore(tx).await?;
+    }
+    if !revoked && origin["dispatch_role"] == "member" {
         tx.execute("UPDATE loop_item_executions SET execution_payload=JSON_SET(execution_payload,'$.assignment_result',?), error_message=IF(?='failed',?,error_message) WHERE id=?", (detail, status, detail, row.id)).await?;
     }
     let mut output = Vec::new();
@@ -277,7 +300,7 @@ pub(crate) async fn publish(state: &AppState, effects: Effects) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn notify_on(
+pub(crate) async fn notify_on(
     tx: &mut impl MysqlTransaction,
     app: &AppState,
     row: &Execution,
@@ -335,7 +358,7 @@ pub(super) async fn notify_on(
     Ok(notice)
 }
 
-fn projection_owner() -> String {
+pub(crate) fn projection_owner() -> String {
     fn field(parent: &str, key: &str) -> String {
         let path = format!(
             r#"JSON_EXTRACT(JSON_EXTRACT(CASE WHEN (json_valid(loop_item_executions.execution_payload) = 1) THEN loop_item_executions.execution_payload ELSE '{{}}' END, '$.\"{parent}\"'), '$.\"{key}\"')"#
@@ -367,7 +390,7 @@ pub(super) fn terminal_runs() -> String {
     )
 }
 
-pub(super) async fn repair_terminal(state: &AppState, runs: Vec<(String,)>) -> Result<usize> {
+pub(crate) async fn repair_terminal(state: &AppState, runs: Vec<(String,)>) -> Result<usize> {
     use wegent_project_coordination::loop_item_executions::{
         ExecutionRow, queue_targets::execution_columns,
     };
@@ -498,6 +521,7 @@ pub(super) mod tests {
                 Ok(first)
             })
             .await?;
+        verify_manager_activity(mysql, row.clone()).await?;
         row.execution_payload =
             json!({"origin_context":{"comment_trigger_message_id":"managed-followup"}}).to_string();
         mysql
@@ -514,6 +538,46 @@ pub(super) mod tests {
             continuation.message_id, message.message_id,
             "An existing reply must not acquire a second activity node"
         );
+        Ok(())
+    }
+
+    async fn verify_manager_activity(
+        mysql: &brz_mysql::MysqlService,
+        mut row: Execution,
+    ) -> anyhow::Result<()> {
+        use wegent_project_coordination::project_chat_message::{
+            manager_activity_on, message_activity_key, runtime_activity_key,
+        };
+        row.id = 9903;
+        row.execution_environment = "local".into();
+        row.runtime_device_id = "device".into();
+        row.runtime_task_id = "manager-dispatch".into();
+        row.execution_payload =
+            json!({"runtime_selection":{"executor_kind":"collaboration_group_dispatch"}})
+                .to_string();
+        let conversation = row.conversation_id();
+        let original = runtime_activity_key(&row.runtime_device_id, &conversation, "").unwrap();
+        mysql.with_transaction(async |tx| {
+            for (id, key, status, metadata) in [
+                ("initial", original, "streaming", json!({"execution_id":row.id})),
+                ("round", message_activity_key("round"), "completed", json!({"activity_type":"manager_assignment"})),
+            ] {
+                tx.execute(
+                    "INSERT INTO project_chat_messages(message_id,project_id,task_id,content,metadata,status,\
+                     sender_type,runtime_device_id,runtime_task_id,runtime_activity_key) VALUES(?,?,?,'',?,?,'agent',?,?,?)",
+                    (id, row.cloud_project_id.as_str(), row.loop_item_id.as_str(), Json(metadata),
+                     status, row.runtime_device_id.as_str(), conversation.as_str(), key),
+                ).await?;
+            }
+            let root = manager_activity_on(
+                tx, &row.cloud_project_id, &row.loop_item_id, row.id, &row.runtime_device_id, &conversation,
+            ).await?.unwrap();
+            assert_eq!(root.message_id, "initial");
+            assert_eq!(linked(tx, &row).await?.unwrap().id, root.id);
+            row.id += 1;
+            assert!(linked(tx, &row).await?.is_none());
+            Ok(())
+        }).await?;
         Ok(())
     }
 }

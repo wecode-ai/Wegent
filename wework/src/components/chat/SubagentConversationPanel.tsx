@@ -1,26 +1,25 @@
 import { useTranslation } from '@/hooks/useTranslation'
 import type { SubagentBlock, WorkbenchMessage } from '@/types/workbench'
 import type { WorkspaceFileOpenOptions } from '@/types/workspace-files'
+import { SubagentActivityGroup, SubagentAvatar } from '@wegent/collaboration/conversation'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowLeft, Bot, ChevronRight } from 'lucide-react'
-import { useMemo } from 'react'
+import { memo, useId, useMemo } from 'react'
 import { AssistantMarkdown } from './AssistantMarkdown'
-import { SubagentAvatar } from './blocks/SubagentBlockItem'
 import { ToolBlocksDisplay } from './blocks/ToolBlocksDisplay'
+import { DesktopConversationTranslation } from './DesktopConversationTranslation'
 import {
-  WORKSPACE_ACTIVITY_ROW_CLASS,
-  WorkspaceActivityRowContent,
-} from './WorkspaceActivityRowContent'
-import {
+  type OpenSubagent,
   getSubagentName,
-  getSubagentPreview,
+  getSubagentState,
   getSubagentStatus,
+  groupSubagentsByState,
 } from './blocks/subagentPresentation'
 
 interface SubagentConversationPanelProps {
   block: SubagentBlock
   onBack: () => void
-  onOpenSubagent: (block: SubagentBlock) => void
+  onOpenSubagent: OpenSubagent
   onOpenWorkspaceFile?: (path: string, options?: WorkspaceFileOpenOptions) => void
   transcriptMessages?: WorkbenchMessage[]
   transcriptLoading?: boolean
@@ -28,8 +27,9 @@ interface SubagentConversationPanelProps {
 }
 
 interface SubagentOverviewPanelProps {
+  focusRequest?: { activityId: string }
   blocks: SubagentBlock[]
-  onSelect: (block: SubagentBlock) => void
+  onSelect: OpenSubagent
 }
 
 interface SubagentEnvironmentSummaryProps {
@@ -39,15 +39,8 @@ interface SubagentEnvironmentSummaryProps {
 
 export function SubagentEnvironmentSummary({ blocks, onOpen }: SubagentEnvironmentSummaryProps) {
   const { t } = useTranslation('chat')
-  const activeCount = blocks.filter(isActiveSubagent).length
-  const doneCount = blocks.length - activeCount
-  const summary =
-    activeCount > 0 && doneCount > 0
-      ? t('subagent.summary_mixed', { active: activeCount, done: doneCount })
-      : activeCount > 0
-        ? t('subagent.summary_active', { count: activeCount })
-        : t('subagent.summary_done', { count: doneCount })
-
+  const summaryId = useId()
+  const groups = useMemo(() => groupSubagentsByState(blocks), [blocks])
   if (blocks.length === 0) return null
 
   return (
@@ -57,51 +50,61 @@ export function SubagentEnvironmentSummary({ blocks, onOpen }: SubagentEnvironme
         variant="unstyled"
         type="button"
         data-testid="open-subagents-panel-button"
-        className="flex h-9 w-full items-center gap-2 rounded-md text-left text-sm text-text-secondary hover:bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2"
+        className="flex min-h-9 w-full items-center gap-2 rounded-md text-left text-sm text-text-secondary hover:bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2"
         aria-label={t('subagent.open_panel', { count: blocks.length })}
+        aria-describedby={summaryId}
         onClick={onOpen}
       >
-        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary wework:bg-violet-500/10 wework:text-violet-400">
+        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-muted text-text-primary">
           <Bot className="h-4 w-4" aria-hidden="true" />
         </span>
-        <span className="min-w-0 flex-1 truncate">{summary}</span>
+        <span id={summaryId} className="flex min-w-0 flex-1 flex-wrap gap-x-3 py-1">
+          {groups
+            .filter(([, members]) => members.length)
+            .map(([state, members]) => (
+              <span key={state}>
+                {t('subagent.summary_count', {
+                  count: members.length,
+                  status: t(`subagent.status_${state}`),
+                })}
+              </span>
+            ))}
+        </span>
         <ChevronRight className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
       </ControlButton>
     </section>
   )
 }
 
-export function SubagentOverviewPanel({ blocks, onSelect }: SubagentOverviewPanelProps) {
+export const SubagentOverviewPanel = memo(function SubagentOverviewPanel({
+  blocks,
+  focusRequest,
+  onSelect,
+}: SubagentOverviewPanelProps) {
   const { t } = useTranslation('chat')
-  const activeBlocks = blocks.filter(isActiveSubagent)
-  const doneBlocks = blocks.filter(block => !isActiveSubagent(block))
 
   return (
     <section
-      className="h-full min-h-0 w-full overflow-y-auto bg-background px-3 py-5"
+      className="subagent-viewport h-full min-h-0 w-full overflow-y-auto bg-background px-4 py-5"
       data-testid="subagent-overview-panel"
     >
-      <div className="mx-auto w-full max-w-3xl">
-        <SubagentOverviewSection
-          title={t('subagent.active_count', { count: activeBlocks.length })}
-          blocks={activeBlocks}
-          emptyState={t('subagent.no_active')}
-          onSelect={onSelect}
-        />
-        <SubagentOverviewSection
-          title={t('subagent.done_count', { count: doneBlocks.length })}
-          blocks={doneBlocks}
-          className="mt-6"
-          onSelect={onSelect}
-        />
+      <div className="mx-auto w-full max-w-lg">
+        {blocks.length ? (
+          <DesktopConversationTranslation>
+            <SubagentActivityGroup
+              focusRequest={focusRequest}
+              blocks={blocks}
+              onOpenSubagent={onSelect}
+              variant="overview"
+            />
+          </DesktopConversationTranslation>
+        ) : (
+          <div className="text-center text-sm text-text-muted">{t('subagent.no_active')}</div>
+        )}
       </div>
     </section>
   )
-}
-
-function isActiveSubagent(block: SubagentBlock): boolean {
-  return block.status !== 'done' && block.status !== 'error'
-}
+})
 
 export function SubagentConversationPanel({
   block,
@@ -126,7 +129,7 @@ export function SubagentConversationPanel({
   )
   const fallbackOutput =
     block.output?.trim() && !childText.includes(block.output.trim()) ? block.output : ''
-  const isRunning = block.status !== 'done' && block.status !== 'error'
+  const isRunning = getSubagentState(block) === 'working'
   const assistantTranscriptMessages = useMemo(
     () =>
       transcriptMessages.filter(
@@ -156,8 +159,11 @@ export function SubagentConversationPanel({
         >
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
         </ControlButton>
-        <SubagentAvatar block={block} label={name} className="h-6 w-6" />
+        <SubagentAvatar block={block} />
         <span className="min-w-0 flex-1 truncate text-sm font-medium">{name}</span>
+        <span role="status" className="shrink-0 text-xs text-text-secondary">
+          {getSubagentStatus(block, t)}
+        </span>
       </header>
 
       <div
@@ -236,7 +242,7 @@ export function SubagentConversationPanel({
 
           {transcriptLoading && !shouldUseLoadedTranscript && children.length === 0 ? (
             <div
-              className="py-8 text-center text-sm text-text-muted"
+              className="py-8 text-center text-sm text-text-secondary"
               data-testid="subagent-conversation-loading"
             >
               {t('subagent.loading_history')}
@@ -259,7 +265,7 @@ export function SubagentConversationPanel({
           !fallbackOutput &&
           !block.summary?.trim() ? (
             <div
-              className="py-8 text-center text-sm text-text-muted"
+              className="py-8 text-center text-sm text-text-secondary"
               data-testid="subagent-conversation-empty"
             >
               {isRunning ? t('subagent.waiting_for_output') : t('subagent.no_output')}
@@ -268,67 +274,5 @@ export function SubagentConversationPanel({
         </div>
       </div>
     </section>
-  )
-}
-
-function SubagentOverviewSection({
-  title,
-  blocks,
-  emptyState,
-  className,
-  onSelect,
-}: {
-  title: string
-  blocks: SubagentBlock[]
-  emptyState?: string
-  className?: string
-  onSelect: (block: SubagentBlock) => void
-}) {
-  if (blocks.length === 0 && !emptyState) return null
-
-  return (
-    <section className={className}>
-      <h2 className="mb-2 px-2 text-sm text-text-muted">{title}</h2>
-      {blocks.length === 0 ? (
-        <div className="px-2 py-1 text-sm text-text-muted">{emptyState}</div>
-      ) : (
-        <div className="flex flex-col gap-1">
-          {blocks.map(block => (
-            <SubagentOverviewItem key={block.id} block={block} onSelect={onSelect} />
-          ))}
-        </div>
-      )}
-    </section>
-  )
-}
-
-function SubagentOverviewItem({
-  block,
-  onSelect,
-}: {
-  block: SubagentBlock
-  onSelect: (block: SubagentBlock) => void
-}) {
-  const { t } = useTranslation('chat')
-  const name = getSubagentName(block, t)
-  const preview = getSubagentPreview(block, t)
-  const distinctPreview = preview === name ? null : preview
-
-  return (
-    <ControlButton
-      variant="unstyled"
-      type="button"
-      className={WORKSPACE_ACTIVITY_ROW_CLASS}
-      onClick={() => onSelect(block)}
-      aria-label={t('subagent.open_agent', { name })}
-      data-testid="subagent-overview-item"
-    >
-      <WorkspaceActivityRowContent
-        icon={<SubagentAvatar block={block} label={name} className="mt-0.5 h-6 w-6" />}
-        title={name}
-        status={getSubagentStatus(block, t)}
-        detail={distinctPreview}
-      />
-    </ControlButton>
   )
 }

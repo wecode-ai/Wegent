@@ -170,7 +170,10 @@ classify_workbench_path() {
       select_target "cloud:plugin-periodic-reconcile"
       return
       ;;
-    wework/e2e/desktop/modules/personal-issue-access.mjs | \
+    wework/e2e/desktop/modules/collaboration-space-tools.mjs | \
+      wework/e2e/desktop/modules/collaboration-batch-tools.mjs | \
+      wework/e2e/desktop/modules/collaboration-issue-assignments.mjs | \
+      wework/e2e/desktop/modules/personal-issue-access.mjs | \
       wework/e2e/desktop/scenarios/collaboration-issue-mcp-comments.scenario.mjs)
       select_target "core:collaboration-issue-mcp-comments"
       return
@@ -361,7 +364,10 @@ classify_workbench_path() {
     wework/electron/src/host/embedded-browser-manager* | \
       wework/electron/src/host/download-target-policy* | \
       wework/e2e/desktop/modules/native-download-dialogs.mjs | \
+      wework/e2e/desktop/scenarios/browser-annotation-regression.mjs | \
+      wework/e2e/desktop/scenarios/browser-document-exports.mjs | \
       wework/e2e/desktop/scenarios/browser-download-policy-regression.mjs | \
+      wework/e2e/desktop/scenarios/browser-profile-boundaries.mjs | \
       wework/e2e/desktop/scenarios/embedded-browser-agent.scenario.mjs)
       select_target "core:embedded-browser"
       return

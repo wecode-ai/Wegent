@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { access, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as poll } from 'node:timers/promises'
 import { DatabaseSync } from 'node:sqlite'
+import { withLegacyRuntime, OLD_SKILL_SAMPLE } from '../modules/stand-in-runtime-upgrade.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
@@ -38,6 +39,7 @@ import {
   storyUntil,
   STORY_CHAT as CHAT,
 } from '../modules/stand-in-source-story-evidence.mjs'
+import { UNREAD_REQUEST, verifyAssistantUnread } from '../modules/stand-in-unread.mjs'
 import { verifyStandInUtf8AttachmentPreview } from '../modules/stand-in-attachment-preview.mjs'
 
 const USER = 9001
@@ -58,7 +60,6 @@ const AFTER_RESTORE = 'STAND_IN_RESTORED_OLD_CONVERSATION'
 const AFTER_RESTORE_RESULT = '已在恢复的旧对话中继续工作。'
 const AFTER_DELETE = 'STAND_IN_FRESH_CONVERSATION_AFTER_DELETE'
 const AFTER_DELETE_RESULT = '已在删除后的独立对话中开始工作。'
-const OLD_SKILL_SAMPLE = 'Fixture documentation revision before upgrade.'
 const SEGMENT_SEED = 'STAND_IN_SEGMENT_SEED'
 const SEGMENT_CONTINUE = 'STAND_IN_SEGMENT_CONTINUE'
 const SEGMENT_AFTER_CLEANUP = 'STAND_IN_SEGMENT_AFTER_CLEANUP'
@@ -74,9 +75,40 @@ const SEGMENT_PRESSURE_REPLY = '容量回收后继续原对话'
 const ROLE_SEGMENT_SEED = 'STAND_IN_ROLE_SEGMENT_SEED'
 const ROLE_SEGMENT_FOLLOWUP = 'STAND_IN_ROLE_SEGMENT_FOLLOWUP'
 const ROLE_SEGMENT_REPLY = '专用助理继续原对话'
-const SKILL_REVISION_FILE = '.wework-runtime-skill-sha256'
 const RETENTION_TRANSCRIPT_ID = 'stand-in-retention-checkpoint'
 const RETENTION_ENCRYPTION_KEY = Buffer.alloc(32, 17).toString('base64')
+
+// A virtualized row can mount before find has scrolled its highlighted range into view.
+async function waitForAssistantMatch(control, scroller, text, query, timeoutMs) {
+  let previousTop
+  await storyUntil(
+    async () => {
+      const [viewport] = JSON.parse(await control.command('getElementMetrics', scroller))
+      const { ranges } = JSON.parse(
+        await control.command(
+          'getConversationSearchHighlightMetrics',
+          CHAT + ' [data-testid="assistant-message-content"]',
+          { text }
+        )
+      )
+      return { viewport, ranges }
+    },
+    ({ viewport, ranges }) => {
+      const hit = ranges.find(
+        range =>
+          range.text === query &&
+          range.height > 0 &&
+          range.top >= viewport.top &&
+          range.bottom <= viewport.bottom
+      )
+      const settled = hit && hit.top === previousTop
+      previousTop = hit?.top
+      return settled
+    },
+    timeoutMs,
+    'The selected assistant search hit must be highlighted and stationary in the viewport'
+  )
+}
 
 async function exportRetentionSnapshot(rpc, taskId, nativeThreadId, sequence) {
   const exported = await rpc('runtime.tasks.transcript.export', {
@@ -161,6 +193,7 @@ function isAutomaticHistoryRecall(item) {
 }
 
 export function createDesktopScenario({
+  electronUserDataDirectory,
   executorHome,
   codexSqliteHome,
   resultDir,
@@ -180,6 +213,7 @@ export function createDesktopScenario({
   let heldPhase = 'question'
   let releaseHeldResponse
   let skillUpgradePhase = null
+  let appBinary
   let installedSkillRevision
   let retentionThread
   let retentionTask
@@ -245,43 +279,6 @@ export function createDesktopScenario({
     return result.marketplace.path
   }
 
-  async function installLegacyRuntimeFixture(control, marketplace) {
-    const source = join(marketplace, 'plugins', 'wework-runtime')
-    installedSkillRevision = (await readFile(join(source, SKILL_REVISION_FILE), 'utf8')).trim()
-    assert.match(installedSkillRevision, /^[a-f0-9]{64}$/)
-    const fixture = join(executorHome, 'runtime-skill-upgrade-fixture')
-    const oldPlugin = join(fixture, 'plugins', 'wework-runtime')
-    const manifest = join(fixture, '.agents', 'plugins', 'marketplace.json')
-    await cp(source, oldPlugin, { recursive: true })
-    await mkdir(join(fixture, '.agents', 'plugins'), { recursive: true })
-    await cp(join(marketplace, '.agents', 'plugins', 'marketplace.json'), manifest)
-    await rm(join(oldPlugin, SKILL_REVISION_FILE))
-    const browserSkill = join(oldPlugin, 'skills', 'browser', 'SKILL.md')
-    await writeFile(browserSkill, `${await readFile(browserSkill, 'utf8')}\n${OLD_SKILL_SAMPLE}\n`)
-    // A completed conversation can still have an independent native reply
-    // prediction running. The idle-only synchronization defers without writing.
-    const result = await storyUntil(
-      () =>
-        requestExecutor(
-          control,
-          'runtime.codex.plugin.sync_bundled',
-          { pluginName: 'wework-runtime', marketplacePath: manifest },
-          uiTimeoutMs
-        ),
-      value => {
-        if (value.status === 'deferred') {
-          assert.equal(value.updated, false)
-          return false
-        }
-        assert.equal(value.status, 'ready')
-        return true
-      },
-      uiTimeoutMs,
-      'The legacy runtime fixture was not synchronized after native turns settled'
-    )
-    assert.deepEqual(result, { status: 'ready', updated: true })
-  }
-
   async function readRuntimeSkillInConversation(control, editor, phase, threadId) {
     const prompt = `STAND_IN_RUNTIME_SKILL_${phase}`
     skillUpgradePhase = { phase, prompt, callId: `runtime-skill-${phase}` }
@@ -305,7 +302,8 @@ export function createDesktopScenario({
   return {
     // Sessions use the default Executor Codex model and the real account backend.
     requiresCloudModels: false,
-    async prepareApp({ appEnvironment } = {}) {
+    async prepareApp({ appEnvironment, appBinary: binary } = {}) {
+      appBinary = binary
       if (downloadsPath && appEnvironment) {
         await mkdir(downloadsPath, { recursive: true })
         appEnvironment.WEWORK_E2E_DOWNLOADS_DIR = downloadsPath
@@ -348,7 +346,9 @@ export function createDesktopScenario({
         ?.at(-1)
       let events
       let responsePhase = null
-      if (input.includes(SCOPED_REQUEST)) {
+      if (input.includes(UNREAD_REQUEST)) {
+        events = [assistantMessage('已完成本轮核对')]
+      } else if (input.includes(SCOPED_REQUEST)) {
         events = [assistantMessage('仅协作会话可见')]
       } else if (segmentPrompt === ROLE_SEGMENT_FOLLOWUP) {
         events = [assistantMessage(ROLE_SEGMENT_REPLY)]
@@ -439,8 +439,15 @@ export function createDesktopScenario({
         }
       } else if (skillUpgradePhase && input.includes(skillUpgradePhase.prompt)) {
         const { phase, prompt, callId } = skillUpgradePhase
-        const output = toolOutputText(body, callId)
-        if (output !== null) {
+        // Give each document its own tool output budget. Truncation can hide
+        // both a missing upgrade and the legacy marker at the end of a skill.
+        const policyId = callId + '-policy'
+        const policy = toolOutputText(body, policyId)
+        const browser = toolOutputText(body, callId)
+        if (browser !== null) {
+          assert.ok(policy, 'The native turn must load the runtime policy')
+          const output = [policy, browser].join('\n')
+          assert.doesNotMatch(output, /Warning: truncated output/)
           if (phase === 'before') {
             assert.ok(output.includes(OLD_SKILL_SAMPLE), 'The real tool must load the legacy skill')
           } else {
@@ -475,9 +482,12 @@ export function createDesktopScenario({
             policyRef,
             'The native assistant turn must reference the current runtime policy'
           )
-          const paths = [JSON.parse(policyRef), browserPath]
-          const command = `cat ${paths.map(path => `'${path.replaceAll("'", "'\\''")}'`).join(' ')}`
-          events = selectedToolCall(callId, selectShellToolCommand(body, command, workspacePath))
+          const path = policy === null ? JSON.parse(policyRef) : browserPath
+          const command = `cat '${path.replaceAll("'", "'\\''")}'`
+          events = selectedToolCall(
+            policy === null ? policyId : callId,
+            selectShellToolCommand(body, command, workspacePath)
+          )
         }
       } else if (input.includes(AFTER_DELETE)) {
         assert.ok(!input.includes(FIRST), 'Original history must not enter the next conversation')
@@ -650,6 +660,12 @@ export function createDesktopScenario({
         await control.command('getElementCount', '[data-testid="personal-stand-in-unread-count"]'),
         '0',
         'The notification belongs to the separate conversation, not the empty direct chat'
+      )
+      await verifyAssistantUnread(
+        control,
+        (method, params) => requestExecutor(control, method, params, uiTimeoutMs),
+        options,
+        modelResponseTimeoutMs
       )
       await control.command('fill', editor, { value: FIRST })
       try {
@@ -895,8 +911,10 @@ export function createDesktopScenario({
       })
       assert.equal(resultDelivered, true)
       assert.equal((await settled(control)).threadId, current.threadId)
-      await installLegacyRuntimeFixture(control, marketplace)
-      await readRuntimeSkillInConversation(control, editor, 'before', current.threadId)
+      installedSkillRevision = await withLegacyRuntime(
+        { appBinary, electronUserDataDirectory, marketplace, control, uiTimeoutMs },
+        () => readRuntimeSkillInConversation(control, editor, 'before', current.threadId)
+      )
       await restartDesktopApp()
       await bundledRuntime(control)
       await openStoryPrimary(control)
@@ -932,25 +950,12 @@ export function createDesktopScenario({
         'The older history action must be reachable at the top'
       )
       await control.command('fill', findInput, { value: '独立工作' })
-      await storyUntil(
-        async () =>
-          JSON.parse(
-            await control.command(
-              'getConversationSearchHighlightMetrics',
-              CHAT + ' [data-testid="assistant-message-content"]',
-              { text: '独立工作的结果已回到同一个助理入口。' }
-            )
-          ),
-        metrics =>
-          metrics.ranges.some(
-            range =>
-              range.text === '独立工作' &&
-              range.height > 0 &&
-              range.top >= opened.top &&
-              range.bottom <= opened.bottom
-          ),
-        uiTimeoutMs,
-        'The first search hit must highlight the visible reply without stepping'
+      await waitForAssistantMatch(
+        control,
+        scroller,
+        '独立工作的结果已回到同一个助理入口。',
+        '独立工作',
+        uiTimeoutMs
       )
       assert.match(
         (await control.command('getText', '[data-testid="conversation-find-count"]')).trim(),
@@ -1411,6 +1416,13 @@ export function createDesktopScenario({
         visible: true,
         timeoutMs: uiTimeoutMs,
       })
+      await waitForAssistantMatch(
+        control,
+        scrollArea,
+        SEGMENT_DECISION,
+        SEGMENT_SEARCH_TERM,
+        uiTimeoutMs
+      )
       await control.command('nativePress', findInput, { key: 'Escape' })
       await control.command('waitFor', findBar, { visible: false, timeoutMs: uiTimeoutMs })
 

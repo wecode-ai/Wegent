@@ -39,7 +39,6 @@ import {
   createStandardCloudBoardColumns,
   isBaseBoardStatusGroupingEnabled,
   isExecutionBoardColumn,
-  savedBoardColumns,
   useBaseBoardStatusMigration,
   useBoardTagFilter,
   useParentIssueBoard,
@@ -363,15 +362,14 @@ export function ProjectBoardAdapter({
     view: savedViews.view,
     viewScope: `${project.id}:${savedViews.view?.id ?? 'default'}`,
     defaultColumnSorts: savedViews.view?.sorts,
-    createColumns: groupBy =>
-      savedViews.view
-        ? savedBoardColumns(savedViews.view, statuses, createColumns('status'))
-        : createColumns(groupBy),
+    createColumns,
+    statuses,
     defaultGroupBy: project.board_config?.group_by ?? 'status',
     extensions,
     focusStorageKey: `collaboration-board-focus:${project.id}`,
     items: visibleIssues,
     hierarchyItems: allIssues,
+    hierarchyComplete: supportsOrder,
     onCurrentParentIdChange,
     supportsOrder,
     onMove: async (issue, _column, _beforeItemId, mutation) => {
@@ -417,9 +415,7 @@ export function ProjectBoardAdapter({
     translate,
   })
 
-  const layerCount = controller.filteredItems.filter(
-    issue => issue.parent_id === controller.currentParentId
-  ).length
+  const { layerCount } = controller
   return (
     <div data-testid={collaborationTestIds.board} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <ProjectBoardBody<CollaborationIssue>

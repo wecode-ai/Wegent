@@ -25,6 +25,10 @@ export const DEFAULT_RUNTIME_TRANSCRIPT_PAGE_SIZE = 5
 
 export const MAX_CACHED_RUNTIME_PANE_GOALS = 3
 
+export function createQueuedMessageId(): string {
+  return `queued-runtime-pane-${crypto.randomUUID()}`
+}
+
 export function resolvePaneInputScopeKey(
   currentRuntimeTask: RuntimeTaskAddress | null,
   paneScopeKey?: string,

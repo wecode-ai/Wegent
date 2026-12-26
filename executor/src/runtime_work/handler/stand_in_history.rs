@@ -3,7 +3,7 @@ use super::*;
 use crate::task_runtime::mcp::StandInMcpIdentity;
 use crate::task_runtime::personal_stand_in::{connection_memory_scope, stand_in_connection};
 use crate::task_runtime::stand_in_projection::{
-    project_visible_work, source_bindings_visible, VisibleWork,
+    project_visible_work, source_bindings_visible, VisibleWork, SOURCE_IDENTITY_FIELDS,
 };
 use std::collections::BTreeSet;
 
@@ -617,13 +617,11 @@ impl RuntimeWorkRpcHandler {
             || (!requested.is_null()
                 && (!requested.is_object()
                     || requested.get("scope").is_some()
-                    || ["providerId", "profile", "kind", "id", "transport"]
-                        .iter()
-                        .any(|key| {
-                            requested
-                                .get(*key)
-                                .is_some_and(|value| value != &source[*key])
-                        })))
+                    || SOURCE_IDENTITY_FIELDS.iter().any(|key| {
+                        requested
+                            .get(*key)
+                            .is_some_and(|value| value != &source[*key])
+                    })))
         {
             return Err(denied());
         }

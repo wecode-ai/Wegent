@@ -30,6 +30,37 @@ function task(path: string, optimistic = true): RuntimeTaskSummary {
 }
 
 describe('optimistic sidebar task identity', () => {
+  test('keeps the first compatible workspace order when worktree metadata is partial', () => {
+    const first = task(worktree, false)
+    const second = { ...first, taskId: 'second' }
+    const pending = { ...task(worktree), taskId: 'pending' }
+    const target = { ...workspace(worktree), projectId: 0, worktreeId: 'a', tasks: [second, first] }
+    const chats = [
+      { ...target, projectId: 7 },
+      { ...target, projectId: null, tasks: [first, pending, second] },
+      target,
+      { ...target, worktreeId: 'b', tasks: [{ ...pending, taskId: 'other' }] },
+      { ...target, worktreeId: 'b', projectId: null, tasks: [{ ...pending, taskId: 'later' }] },
+    ]
+    const refreshed = workbenchReducer(
+      { ...initialWorkbenchState, runtimeWork: { projects: [], chats, totalTasks: 9 } },
+      {
+        type: 'runtime_work_refreshed',
+        runtimeWork: {
+          projects: [],
+          chats: [{ ...target, workspaceKind: undefined }],
+          totalTasks: 2,
+        },
+      }
+    )
+
+    expect(refreshed.runtimeWork?.chats.map(row => row.tasks.map(item => item.taskId))).toEqual([
+      ['task-1', 'pending', 'second'],
+      ['other'],
+    ])
+    expect(refreshed.runtimeWork?.totalTasks).toBe(4)
+  })
+
   test.each([true, false])(
     'keeps one task when the create response changes workspace (project: %s)',
     inProject => {

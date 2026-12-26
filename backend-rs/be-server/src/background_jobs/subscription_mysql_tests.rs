@@ -175,7 +175,12 @@ async fn verify(mysql: &MysqlService) -> Result<()> {
     let stats = statistics(mysql, "wiki").await?;
     assert_eq!(stats["status"]["executionCount"], 1);
     assert_eq!(stats["status"]["lastExecutionStatus"], "COMPLETED_SILENT");
-    assert!(stats["status"]["successCount"].is_null());
+    // Persisted CRDs normalize absent public counters to zero. The internal
+    // counters remain absent because a silent check is neither success nor failure.
+    assert_eq!(stats["status"]["successCount"], 0);
+    assert_eq!(stats["status"]["failureCount"], 0);
+    assert!(stats["_internal"]["success_count"].is_null());
+    assert!(stats["_internal"]["failure_count"].is_null());
     Ok(())
 }
 async fn statistics(mysql: &MysqlService, name: &str) -> Result<Value> {

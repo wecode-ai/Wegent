@@ -3,12 +3,56 @@ import { useConversationFind } from '@/components/chat/useConversationFind'
 import { DshContributionSlotSurface } from '@/features/dsh-runtime/DshContributionSlotSurface'
 import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { useTranslation } from '@/hooks/useTranslation'
+import homeTips from '@/i18n/locales/en/homeTips.json'
 import { focusComposerAtEnd, WORKBENCH_NEW_CHAT_FOCUS_EVENT } from '@/lib/workbenchComposerFocus'
 import { focusEditorTarget, useDOMEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { useCallback, useMemo, useRef, type ReactNode } from 'react'
+import { ChevronRight, Lightbulb } from 'lucide-react'
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 
 const EMPTY_CONVERSATION = { messages: [] }
+
+const TIP_COUNT = homeTips.items.length
+
+function dailyTipIndex() {
+  const today = new Date()
+  const day = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) / 86_400_000
+  return day % TIP_COUNT
+}
+
+function HomeTip() {
+  const { t } = useTranslation(['common', 'homeTips'])
+  const [index, setIndex] = useState(dailyTipIndex)
+  const nextLabel = t('workbench.next_home_tip')
+
+  return (
+    <div className="mb-2 flex items-center gap-2 pl-3 pr-1 text-sm text-text-secondary [container-type:inline-size]">
+      <div className="flex min-w-0 flex-1 items-start gap-2">
+        <Lightbulb aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+        <span aria-live="polite" aria-atomic="true" className="min-w-0 text-pretty break-words">
+          <span className="mr-1 font-medium text-text-primary">
+            {t(`homeTips:modules.${homeTips.items[index].module}`)}
+          </span>{' '}
+          {t(`homeTips:items.${index}.text`)}
+        </span>
+      </div>
+      <div className="flex min-h-[2lh] items-center self-end">
+        <ControlButton
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="gap-1 px-2 text-text-secondary hover:text-text-primary max-md:min-w-11"
+          aria-label={nextLabel}
+          data-testid="home-next-tip"
+          onClick={() => setIndex(current => (current + 1) % TIP_COUNT)}
+        >
+          <span className="[@container(max-width:28rem)]:hidden">{nextLabel}</span>
+          <ChevronRight aria-hidden="true" />
+        </ControlButton>
+      </div>
+    </div>
+  )
+}
 
 interface DesktopEmptyTaskLauncherProps {
   projectName?: string | null
@@ -124,6 +168,7 @@ export function DesktopEmptyTaskLauncher({
             : 'mx-auto w-[min(46rem,calc(100%_-_2rem))] min-w-0 shrink-0'
         }
       >
+        {!compact && <HomeTip />}
         {connectorAuthCard}
         {composer}
       </div>

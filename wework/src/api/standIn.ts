@@ -1,3 +1,5 @@
+import { createProfileObserver } from './assistantChatDirectory'
+import type { InitiativePolicy } from '@wegent/collaboration/automation'
 import type { StandInShareApi } from './personalStandIn'
 import {
   enableStandInConnectionDependencies,
@@ -49,6 +51,10 @@ export interface ConnectionProviderDescriptor {
   id: string
   packageName?: string
   displayName: string
+  channel?: 'email' | 'message' | 'git'
+  activationMode?: 'ordered' | 'time'
+  resourceSelection?: 'search' | 'list'
+  actions?: Array<{ id: string; resourceKinds: string[] }>
   resourceKinds: string[]
   allResourceLabel?: string
   allResourceKinds?: string[]
@@ -145,6 +151,7 @@ export interface StandInSourceError {
 }
 
 export interface StandInProcessingStatus {
+  planning?: Record<string, { lastReviewAt?: string; nextReviewAt?: string }>
   awaitingUser?: boolean
   taskId?: string
   pendingCount: number
@@ -420,6 +427,7 @@ export interface ProjectCoordinatorTarget {
 }
 
 export interface ProjectCoordinationBinding {
+  initiative?: InitiativePolicy
   enabled: boolean
   userId: number
   deviceId: string
@@ -430,6 +438,7 @@ export interface ProjectCoordinationBinding {
 }
 
 export interface ProjectCoordinationUpdate {
+  initiative?: InitiativePolicy
   enabled: boolean
   expectedGeneration: string | null
   takeover?: boolean
@@ -441,6 +450,16 @@ export interface ProjectCoordinationState {
   canStop: boolean
 }
 export interface ProjectCoordinationProcessing {
+  lastReviewAt?: string | null
+  nextReviewAt?: string | null
+  lastReview?: {
+    kind: 'idle' | 'schedule_review' | 'propose_issue' | 'request_acceptance' | 'create_issue'
+    reason: string
+    title?: string
+    description?: string
+    acceptance?: string
+    issueId?: string
+  } | null
   contextId: string
   lastCheckAt: string | null
   nextCheckAt: string | null
@@ -532,6 +551,7 @@ export interface StandInEmailAccountPage {
 }
 
 export interface StandInExecutorApi {
+  subscribeProfileReads?: ReturnType<typeof createProfileObserver>['subscribe']
   sharing: StandInShareApi
   deviceIdentity(deviceId: string): Promise<{ deviceId: string; backendDeviceId: string }>
   gitConnection(deviceId: string, input: Record<string, unknown>): Promise<Record<string, unknown>>
@@ -904,6 +924,7 @@ export function createStandInExecutorApi(
     ) => Promise<unknown>
   }
 ): StandInExecutorApi {
+  const profiles = createProfileObserver()
   const personalReads = new Map<string, Promise<PersonalStandInSettings>>()
   const request: Request = async (method, payload, deviceId) => {
     const changesProfile = [
@@ -945,6 +966,7 @@ export function createStandInExecutorApi(
     }
   }
   return {
+    subscribeProfileReads: profiles.subscribe,
     taskCommands: createRuntimeTaskCommandsApi(request),
     setTaskPermissions: (userId, deviceId, taskId, taskPermissions) =>
       request('runtime.tasks.permissions.set', { userId, taskId, taskPermissions }, deviceId),
@@ -1304,7 +1326,11 @@ export function createStandInExecutorApi(
       const clear = () => {
         if (personalReads.get(key) === result) personalReads.delete(key)
       }
-      void result.then(clear, clear)
+      void result.then(settings => {
+        if (personalReads.get(key) !== result) return
+        clear()
+        profiles.receive(settings)
+      }, clear)
       return result
     },
     binding: (deviceId, operation = 'get', version, target) =>
