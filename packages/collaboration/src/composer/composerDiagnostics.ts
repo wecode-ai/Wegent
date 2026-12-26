@@ -43,6 +43,7 @@ const SAFE_DETAIL_KEYS = new Set([
 ]);
 
 export type ComposerDiagnosticEventName =
+  | "browser-search"
   | "before-input"
   | "composition-end"
   | "composition-start"
