@@ -48,6 +48,10 @@ export function createDesktopScenario({
       )
     }
     const gate = Promise.withResolvers()
+    gate.match = body => {
+      const text = latestModelInputText(body)
+      return text.includes(issue.id) && !text.includes('Wework delegated task result:')
+    }
     heldResponse = gate
     let assignmentId
     try {
@@ -56,6 +60,7 @@ export function createDesktopScenario({
         () => rpc('runtime.tasks.get', { taskId }),
         ({ task }) =>
           gate.started &&
+          task?.running === true &&
           task?.runtimeHandle.origin.assignmentId === first.human_task_binding.assignmentId,
         'The first redelivery did not reach the model on the existing task'
       )
@@ -295,7 +300,7 @@ export function createDesktopScenario({
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
-      if (heldResponse) {
+      if (heldResponse && (!heldResponse.match || heldResponse.match(body))) {
         heldResponse.started = true
         await heldResponse.promise
       }
