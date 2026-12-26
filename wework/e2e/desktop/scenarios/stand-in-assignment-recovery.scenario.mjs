@@ -48,6 +48,7 @@ export function createDesktopScenario({
         'PATCH'
       )
     }
+    assert.ok(threadId)
     const gate = { ...Promise.withResolvers(), threadId, started: false }
     heldResponse = gate
     let assignmentId
