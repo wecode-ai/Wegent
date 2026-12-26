@@ -4,8 +4,9 @@ import { decodeString } from 'micromark-util-decode-string'
 import { normalizeUri } from 'micromark-util-sanitize-uri'
 
 // GFM autolink literals are disabled for iOS 16.
+// A backslash before a closing double quote belongs to the surrounding text.
 const URL_REGEX =
-  /(?:https?:\/\/|www\.)[^\s"<>\[\]()\u3000-\u303F\u3400-\u4DBF\u4E00-\u9FFF\uFF00-\uFFEF]*[^\s"<>\[\]()\u3000-\u303F\u3400-\u4DBF\u4E00-\u9FFF\uFF00-\uFFEF.,;:!?')\]}>]/gi
+  /(?:https?:\/\/|www\.)[^\s"<>\[\]()\u3000-\u303F\u3400-\u4DBF\u4E00-\u9FFF\uFF00-\uFFEF]*(?:[^\s"<>\[\]()\u3000-\u303F\u3400-\u4DBF\u4E00-\u9FFF\uFF00-\uFFEF.,;:!?')\]}>\\]|\\(?!"))/gi
 const URL_PREFIX_REGEX = new RegExp(`^${URL_REGEX.source}`, 'i')
 const TRAILING_REFERENCE = /&(?:#(?:\d{1,7}|x[\da-f]{1,6})|[\da-z]{1,31});$/i
 const LINE_ENDING = /(\r\n?|\n)/

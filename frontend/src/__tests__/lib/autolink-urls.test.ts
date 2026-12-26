@@ -169,6 +169,25 @@ describe('rehypeAutolinkUrls', () => {
     expect(container.textContent).toBe(`${prefix.replace(/\r\n/g, '\n')}${url}\n`)
   })
 
+  it('keeps an escaped JSON closing quote outside the URL in raw HTML', () => {
+    const url = 'https://example.com/image'
+    const source = JSON.stringify(JSON.stringify({ image: url, prompt: 'Draw a cloud' }))
+    const { container } = renderMarkdown(`<div>${source}</div>`)
+
+    expect(screen.getByRole('link', { name: url })).toHaveAttribute('href', url)
+    expect(container.textContent).toBe(source)
+  })
+
+  it('keeps literal backslashes elsewhere in a raw HTML URL', () => {
+    const url = 'https://example.com/a\\b\\'
+    renderMarkdown(`<div>${url} after the link</div>`)
+
+    expect(screen.getByRole('link', { name: url })).toHaveAttribute(
+      'href',
+      'https://example.com/a%5Cb%5C'
+    )
+  })
+
   it.each(['（说明）', '说明'])('stops a bare URL before %s', suffix => {
     const url = 'https://example.com/path'
     const { container } = renderMarkdown(`见 ${url}${suffix}`)
