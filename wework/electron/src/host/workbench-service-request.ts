@@ -27,11 +27,19 @@ export function requestWorkbenchService(
   return new Promise<Data>((resolve, reject) => {
     const finish = (result?: Data, error?: Error) => {
       clearTimeout(timer)
+      clearTimeout(claimTimer)
       pending.delete(id)
       if (result) resolve(result)
       else reject(error ?? new Error('Workbench service unavailable'))
     }
-    const timer = setTimeout(() => finish(), 7500)
+    const timeout = args.scope === 'app_market' || args.scope === 'app_lifecycle' ? 59000 : 7500
+    const timer = setTimeout(() => finish(), timeout)
+    const claimTimer =
+      timeout > 7500
+        ? setTimeout(() => {
+            if (!pending.get(id)?.claim) finish()
+          }, 7500)
+        : undefined
     pending.set(id, { args, verify, finish })
     try {
       publish(id)

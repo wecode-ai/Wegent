@@ -1,3 +1,4 @@
+import { SmartAppControl } from '@/features/harness-apps/SmartAppControl'
 import { createWorkspaceTabSurfaceBinding } from '@/features/workspace-tabs/workspaceTabSurfaceBinding'
 import { isPopoutWindowRuntime } from './appWindowIdentity'
 
@@ -638,6 +639,17 @@ export function AppRoutes({
     : cloudConnection.webUrl
   return (
     <ReplyPredictionCoordinator services={services} store={lifecycleStore}>
+      {experimentalFeatures.enabled &&
+        isElectronRuntime() &&
+        getDesktopWindowLabel() === 'main' && (
+          <SmartAppControl
+            key={ownershipKey}
+            services={services}
+            connection={cloudConnection}
+            tabs={workspaceTabs}
+            t={t}
+          />
+        )}
       {mountedWorkspaceTabs.map(tab =>
         tab.contentRoute.startsWith(INTERACTIONS_PATH) ? (
           <Activity key={tab.id} mode={tab.id === workspaceTabs.activeTabId ? 'visible' : 'hidden'}>

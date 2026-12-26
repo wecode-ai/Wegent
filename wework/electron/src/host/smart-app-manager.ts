@@ -189,9 +189,12 @@ export class SmartAppManager {
       })
   }
 
-  async list(): Promise<SmartAppInstallation[]> {
+  async list(installationId?: string): Promise<SmartAppInstallation[]> {
     return this.serial(async () => {
-      const installations = await this.readRegistry()
+      const registry = await this.readRegistry()
+      const installations = installationId
+        ? registry.filter(item => item.id === installationId)
+        : registry
       const running = this.options.runtimeHost()?.runningTabIds() ?? new Set()
       let changed = false
       for (const installation of installations) {
@@ -215,7 +218,7 @@ export class SmartAppManager {
           changed = true
         }
       }
-      if (changed) await this.writeRegistry(installations)
+      if (changed) await this.writeRegistry(registry)
       return installations
     })
   }
@@ -435,6 +438,7 @@ export class SmartAppManager {
   async install(input: {
     archivePath: string
     expectedSha256: string
+    createOnly?: boolean
     modelKey?: string | null
     smartAppId?: number | null
     releaseId?: number | null
@@ -462,6 +466,9 @@ export class SmartAppManager {
       if (running) {
         throw new Error('Stop the Smart app before installing a new version')
       }
+      const installations = await this.readRegistry()
+      const previous = installations.find(item => item.id === id)
+      if (input.createOnly && previous) throw new Error('App is already installed')
       const target = join(this.root(), 'packages', safeName(id), preview.manifest.version)
       const staging = join(this.root(), `.install-${process.pid}-${Date.now()}`)
       try {
@@ -472,8 +479,6 @@ export class SmartAppManager {
       } finally {
         await rm(staging, { recursive: true, force: true })
       }
-      const installations = await this.readRegistry()
-      const previous = installations.find(item => item.id === id)
       const installation: SmartAppInstallation = {
         id,
         manifest: preview.manifest,
@@ -619,12 +624,22 @@ export class SmartAppManager {
     })
   }
 
-  async delete(installationId: string, deleteData: boolean): Promise<void> {
-    await this.stop(installationId)
+  async delete(
+    installationId: string,
+    deleteData: boolean,
+    expected?: { sha256: string; packagePath: string; source: string }
+  ) {
     return this.serial(async () => {
       const installations = await this.readRegistry()
       const installation = requiredInstallation(installations, installationId)
-      await this.writeRegistry(installations.filter(item => item.id !== installationId))
+      if (
+        expected &&
+        (installation.sha256 !== expected.sha256 ||
+          installation.packagePath !== expected.packagePath ||
+          installation.source !== expected.source)
+      )
+        throw new Error('Installation changed during confirmation')
+      await this.options.runtimeHost()?.close(tabId(installationId))
       if (installation.source !== 'linked') {
         await rm(dirname(installation.packagePath), { recursive: true, force: true })
       }
@@ -634,10 +649,16 @@ export class SmartAppManager {
           force: true,
         })
       }
-      this.proxyTokens.delete(installationId)
-      this.additionalProxyTokens.delete(installationId)
-      this.contextTokens.delete(installationId)
-      this.decisionTokens.delete(installationId)
+      // Keep the installation addressable until all retryable filesystem removals succeed.
+      await this.writeRegistry(installations.filter(item => item.id !== installationId))
+      // Hand the verified deletion's registrations to the caller before releasing the lock.
+      const retained = {
+        proxyToken: this.takeProxyToken(installationId),
+        additionalProxyTokens: this.takeAdditionalProxyTokens(installationId),
+        contextToken: this.takeContextToken(installationId),
+        decisionToken: this.takeDecisionToken(installationId),
+      }
+      if (expected) return retained
     })
   }
 

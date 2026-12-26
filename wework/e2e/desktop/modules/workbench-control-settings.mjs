@@ -1,3 +1,5 @@
+import { createHarnessPackage } from './harness-app-fixture.mjs'
+import { CLOUD_PUBLIC_MODEL_NAME } from './shared.mjs'
 import assert from 'node:assert/strict'
 import { mkdtemp } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -5,6 +7,18 @@ import { requestExecutor } from './executor-rpc.mjs'
 import { invokeLocalHost } from './runtime-request.mjs'
 
 export function createWorkbenchControlSettings({ uiTimeoutMs, findValue, request }) {
+  const lifecycle = { scope: 'app_lifecycle', target: 'dsh-control-lifecycle' }
+  let archivePath
+  let originalExperimental
+  let modelKey
+  const experimental = enabled =>
+    localControl.command('setAppPreferences', 'body', {
+      value: JSON.stringify({ experimentalFeaturesEnabled: enabled }),
+    })
+  const installed = async () =>
+    (await invokeLocalHost(localControl, 'smartApps.list', {}, { timeoutMs: uiTimeoutMs })).find(
+      item => item.id === lifecycle.target
+    )
   let localControl
   // The owner asks the current task to change two settings without leaving chat.
   // Verify both independent stores and restore them in the same conversation.
@@ -20,6 +34,9 @@ export function createWorkbenchControlSettings({ uiTimeoutMs, findValue, request
   let project
   async function prepare(control, resultDir) {
     localControl = control
+    originalExperimental = (await desktopSettings()).experimentalFeaturesEnabled
+    archivePath = await createHarnessPackage(resultDir, lifecycle.target, '0.2.0-rc.2')
+    if (!originalExperimental) await experimental(true)
     const root = await mkdtemp(join(resultDir, 'control-settings-'))
     project = await requestExecutor(
       control,
@@ -286,6 +303,72 @@ export function createWorkbenchControlSettings({ uiTimeoutMs, findValue, request
         )
       },
     ],
+    [
+      'get_workbench_settings',
+      () => ({ scope: lifecycle.scope }),
+      value => {
+        const options = findValue(value, item => Array.isArray(item.settings?.models)).settings
+          .models
+        modelKey = options.find(option =>
+          option.key.endsWith(':' + encodeURIComponent(CLOUD_PUBLIC_MODEL_NAME))
+        )?.key
+        assert.ok(modelKey, 'Expected the seeded public model in the Smart app model catalog')
+      },
+    ],
+    [
+      'update_workbench_settings',
+      () => ({ ...lifecycle, patch: { action: 'install', archivePath } }),
+      async value => {
+        assert.ok(
+          findValue(
+            value,
+            item => item.settings?.id === lifecycle.target && item.settings.source === 'managed'
+          )
+        )
+        assert.equal((await installed()).state, 'installed')
+      },
+    ],
+    [
+      'update_workbench_settings',
+      () => ({ scope: 'smart_app', target: lifecycle.target, patch: { modelKey } }),
+      async () => assert.equal((await installed()).modelKey, modelKey),
+    ],
+    ...[
+      ['start', 'running'],
+      ['stop', 'installed'],
+    ].map(([action, state]) => [
+      'update_workbench_settings',
+      () => ({ ...lifecycle, patch: { action } }),
+      async value => {
+        assert.ok(findValue(value, item => item.settings?.state === state))
+        assert.equal((await installed()).state, state)
+      },
+    ]),
   ]
-  return { prepare, steps }
+  const removalStage = steps.length
+  for (const approve of [false, true]) {
+    steps.push([
+      'update_workbench_settings',
+      () => ({ ...lifecycle, patch: { action: 'uninstall' } }),
+      async value => {
+        if (!approve) {
+          assert.ok(findValue(value, item => item.settings?.cancelled === true))
+          assert.equal((await installed()).state, 'installed')
+        } else {
+          assert.ok(findValue(value, item => item.settings?.installed === false))
+          assert.equal(await installed(), undefined)
+          if (!originalExperimental) await experimental(false)
+        }
+      },
+    ])
+  }
+  async function respondToRemoval(approve) {
+    const button = approve
+      ? 'smart-app-control-remove-confirm'
+      : 'smart-app-control-remove-confirm-cancel-button'
+    const selector = '[data-testid="' + button + '"]'
+    await localControl.command('waitFor', selector, { enabled: true, timeoutMs: uiTimeoutMs })
+    await localControl.command('click', selector)
+  }
+  return { prepare, steps, removalStage, respondToRemoval }
 }

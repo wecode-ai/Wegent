@@ -109,13 +109,18 @@ impl RuntimeWorkRpcHandler {
         &self,
         args: Value,
     ) -> Result<Value, AppIpcError> {
+        // App downloads and interactive removal confirmations outlive a preference read.
+        let timeout = match args["scope"].as_str() {
+            Some("app_lifecycle" | "app_market") => 60,
+            _ => 8,
+        };
         let (_ticket, result) = self
             .event_tx
             .as_ref()
             .and_then(desktop_owner)
             .ok_or_else(unavailable)?
             .start_settings(args)?;
-        tokio::time::timeout(Duration::from_secs(8), result)
+        tokio::time::timeout(Duration::from_secs(timeout), result)
             .await
             .map_err(|_| unavailable())?
             .map_err(|_| unavailable())?

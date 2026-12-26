@@ -1025,12 +1025,26 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
       )
       sourceId = `conv_${Buffer.from(JSON.stringify([task.deviceId, task.taskId])).toString('base64url')}`
       await send(CONTROLLER)
+      // The task requests removal. Only the owner can decide in the confirmation dialog.
+      for (const [index, approve] of [false, true].entries()) {
+        await waitForScenarioProgress(
+          progress,
+          () => ({ step: stage, error: failure }),
+          settings.removalStage + index,
+          modelResponseTimeoutMs
+        )
+        await settings.respondToRemoval(approve)
+      }
       await waitForScenarioProgress(
         progress,
         () => ({ step: stage, error: failure }),
         steps.length,
         modelResponseTimeoutMs
       )
+      // Closing an app selects its neighboring tab, which can be pending interactions.
+      await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]', {
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('waitFor', '[data-testid="message-assistant"]', {
         text: 'WEWORK_CONTROL_COMPLETE',
         timeoutMs: modelResponseTimeoutMs,
