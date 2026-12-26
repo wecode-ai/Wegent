@@ -47,7 +47,12 @@ import {
   TRANSCRIPT_TIMEOUT_MS,
 } from './mobileTranscriptTransfer'
 import { recordMobileDiagnostic } from './mobileDiagnostics'
-import { MobileTransportError, mobileAbortError, throwIfAborted } from './mobileAbort'
+import {
+  MobileRequestNotSentError,
+  MobileTransportError,
+  mobileAbortError,
+  throwIfAborted,
+} from './mobileAbort'
 import type { RuntimeStream } from './runtimeStream'
 import type { LocalRuntimeApi } from './localRuntimeApi'
 import { isPhoneLocalDeviceId } from './localRuntime'
@@ -193,7 +198,7 @@ export class RuntimeApi {
   }
 
   private requireBackend(): RuntimeSessionConfig {
-    if (!this.config) throw new Error('请先登录 Wegent 以使用云端功能')
+    if (!this.config) throw new MobileRequestNotSentError('请先登录 Wegent 以使用云端功能')
     return this.config
   }
 
@@ -1235,7 +1240,7 @@ export class RuntimeApi {
       isPhoneLocalDeviceId(payload?.address?.deviceId) ||
       path.startsWith('/devices/mobile-local')
     )
-      throw new Error('当前账号的本机执行环境尚未就绪')
+      throw new MobileRequestNotSentError('当前账号的本机执行环境尚未就绪')
     const generation = this.backendGeneration
     const controller = new AbortController()
     const abort = () => controller.abort()

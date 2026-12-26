@@ -27,6 +27,7 @@ import { localRuntimeFileReference } from '@/domain/localRuntimeFiles'
 import type { RuntimeSessionConfig } from './backendConfig'
 import { runtimeModelConfig } from './runtimeModelConfig'
 import type { LocalRuntime } from './localRuntime'
+import { MobileRequestNotSentError } from './mobileAbort'
 import type { PhoneLocalModelStore } from './phoneLocalModels'
 
 /** The PC's trusted local IPC path, using the phone's workspace and Codex home. */
@@ -120,24 +121,31 @@ export class LocalRuntimeApi {
     options: RuntimeSendOptions = {}
   ): Promise<RuntimeSendResponse> {
     const { queueIfBusy = false, initialGoal } = options
-    this.assertDevice(address.deviceId)
-    const context = this.modelContext(selection.modelType)
-    await this.models?.sync(this.runtime, selection.modelName, queueIfBusy)
-    this.assertModelContext(context)
-    const executionRequest = this.executionRequest(
-      {
-        taskId: address.taskId,
-        workspacePath: address.workspacePath,
-        title: address.taskId,
-        message,
-        clientUserMessageId,
-        selection,
-        attachments: this.resolveAttachments(address.deviceId, options),
-        newSession: false,
-        workspaceSource: 'local_path',
-      },
-      context
-    )
+    let executionRequest: Record<string, unknown>
+    try {
+      this.assertDevice(address.deviceId)
+      const context = this.modelContext(selection.modelType)
+      await this.models?.sync(this.runtime, selection.modelName, queueIfBusy)
+      this.assertModelContext(context)
+      executionRequest = this.executionRequest(
+        {
+          taskId: address.taskId,
+          workspacePath: address.workspacePath,
+          title: address.taskId,
+          message,
+          clientUserMessageId,
+          selection,
+          attachments: this.resolveAttachments(address.deviceId, options),
+          newSession: false,
+          workspaceSource: 'local_path',
+        },
+        context
+      )
+    } catch (cause) {
+      throw new MobileRequestNotSentError(cause instanceof Error ? cause.message : String(cause), {
+        cause,
+      })
+    }
     return this.runtime.requestUserWork(
       address.taskId,
       'Wework 正在执行',

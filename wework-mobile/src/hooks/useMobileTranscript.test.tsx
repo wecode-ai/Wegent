@@ -9,6 +9,7 @@ import { MobileTransportError } from '@/services/mobileAbort'
 import { liveMessages, messageOrder } from '@/domain/transcriptRows'
 import { pendingMobileUserInput } from '@/domain/requestUserInput'
 import { projectAssistantTimeline } from '@/domain/messagePresentation'
+import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
 import { MobileRuntimeCache } from '@/services/runtimeCache'
 import { RuntimeSessionCache } from '@/services/runtimeSessionCache'
 import { RuntimeStream } from '@/services/runtimeStream'
@@ -993,6 +994,81 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     })
     expect(getTranscript).toHaveBeenLastCalledWith(first, { beforeCursor: 'new-gap' })
     expect(state.messages.map(message => message.content)).toEqual(['middle page', 'newest page'])
+  })
+
+  it('recovers a disjoint running page without carrying the interrupted reply into its tail', async () => {
+    const history = (ids: string, active?: string, beforeCursor?: string) =>
+      projectMobileRuntimeTranscript({
+        taskId: first.taskId,
+        workspacePath: '/work',
+        runtime: 'codex',
+        running: true,
+        beforeCursor,
+        hasMoreBefore: Boolean(beforeCursor),
+        messages: [],
+        turns: Array.from(ids, id => ({
+          id,
+          status: id === active ? 'inProgress' : 'completed',
+          items: [
+            {
+              id: `text-${id}`,
+              type: 'assistant_text',
+              content: id === active ? id : `${id}.`,
+            },
+          ],
+        })),
+      })
+    getTranscript.mockResolvedValueOnce(history('A', 'A'))
+    await load()
+    expect(state.messages[0]).toMatchObject({ content: 'A', status: 'streaming' })
+    await act(() => {
+      state.stageUserMessage({
+        type: 'optimistic-user',
+        id: 'draft',
+        content: 'Next',
+        createdAt: 1,
+      })
+    })
+    for (const [older, latest, active, previousCursor] of [
+      ['A', 'BCDEF', 'F', undefined],
+      ['BCDEF', 'GHIJK', 'K', 'before-BCDEF'],
+    ] as const) {
+      const cursor = `before-${latest}`
+      getTranscript
+        .mockResolvedValueOnce(history(older, older.at(-1), previousCursor))
+        .mockResolvedValueOnce(history(latest, active, cursor))
+      await act(async () => {
+        const interrupted = state.reloadTranscript(first)
+        const read = state.reloadTranscript(first, 'reconnect')
+        state.dispatchMessages({
+          type: 'stream',
+          event: {
+            name: 'response.output_text.delta',
+            payload: {
+              subtaskId: active,
+              data: { itemId: `text-${active}`, delta: '!', offset: 1 },
+            },
+          },
+        })
+        expect(await interrupted).toBeNull()
+        await read
+      })
+      const recovered = state.messages
+      expect(state.beforeCursor).toBe(cursor)
+      getTranscript.mockResolvedValueOnce(history(older, undefined, previousCursor))
+      await act(() => state.loadMoreMessagesBefore())
+      expect(getTranscript).toHaveBeenLastCalledWith(first, { beforeCursor: cursor })
+      expect(state.beforeCursor).toBe(previousCursor ?? null)
+      const tail = [...Array.from(latest.slice(0, -1), id => `${id}.`), `${active}!`, 'Next']
+      expect(recovered.map(row => row.content)).toEqual(tail)
+      expect(state.messages.map(row => row.content)).toEqual([
+        ...Array.from(older, id => `${id}.`),
+        ...tail,
+      ])
+      expect(state.messages[older.length - 1]?.status).toBe('completed')
+      expect(state.messages.at(-2)?.status).toBe('streaming')
+      expect(state.messages.at(-1)).toMatchObject({ id: 'draft', pendingDelivery: true })
+    }
   })
 
   it('refreshes only the latest page on reopen and repairs stale assistant views', async () => {

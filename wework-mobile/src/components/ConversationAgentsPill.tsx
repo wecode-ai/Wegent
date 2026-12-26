@@ -440,7 +440,12 @@ const SubagentConversation = memo(function SubagentConversation({
             subtaskId: block.subtaskId,
             role: 'assistant',
             content: '',
-            blocks: block.children?.map(child => ({ ...child })),
+            blocks: block.children?.map(child => ({
+              ...child,
+              // The selected child is the root of this timeline.
+              parentToolUseId:
+                child.parentToolUseId === block.id ? undefined : child.parentToolUseId,
+            })),
             status: running ? 'streaming' : 'completed',
             createdAt: block.createdAt,
           },

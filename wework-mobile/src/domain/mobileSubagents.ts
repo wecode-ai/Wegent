@@ -1,10 +1,12 @@
 import BTree from 'sorted-btree'
 import {
+  mergeProcessingBlockUpdate,
   nestWorkbenchProcessingBlocks,
   projectWorkbenchSubagentActivity,
   type WorkbenchProcessingBlock,
 } from '../../../packages/chat-core/src/workbench-message-reducer'
 import type { ChatMessage, ChatProcessingBlock, ChatSubagentBlock } from '@/types/runtime'
+import { isActiveStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
 import { ItemRows } from './transcriptRows'
 
 export function mobileSubagentId(block: ChatSubagentBlock): string {
@@ -24,6 +26,7 @@ interface Projection {
   childIds: ReadonlySet<string>
 }
 const projections = new WeakMap<ChatProcessingBlock[], Projection>()
+const roots = new WeakMap<ChatProcessingBlock[], ChatProcessingBlock[]>()
 const emptyProjection: Projection = { childIds: new Set() }
 
 // A child can be nested by the executor even without a parentToolUseId on
@@ -43,12 +46,12 @@ export function retainParentNarrative(
   if (projection && !projection.childIds.has(block.id)) projections.set(next, projection)
 }
 
-function projectAgents(message: ChatMessage) {
-  if (!message.blocks?.length) return
-  const cached = projections.get(message.blocks)
-  if (cached) return cached.agents
+function projectAgents(source: ChatProcessingBlock[] | undefined): Projection {
+  if (!source?.length) return emptyProjection
+  const cached = projections.get(source)
+  if (cached) return cached
   let hasNested = false
-  const blocks = message.blocks.flatMap<WorkbenchProcessingBlock<unknown>>(block => {
+  const blocks = source.flatMap<WorkbenchProcessingBlock<unknown>>(block => {
     if (block.type === 'thinking' || block.type === 'text' || block.type === 'plan')
       return [{ ...block, type: block.type }]
     if (block.type === 'subagent' && block.children?.length) hasNested = true
@@ -62,8 +65,8 @@ function projectAgents(message: ChatMessage) {
     hasNested ? nestWorkbenchProcessingBlocks(blocks) : blocks
   )
   if (!projected.some(block => block.type === 'subagent')) {
-    projections.set(message.blocks, emptyProjection)
-    return
+    projections.set(source, emptyProjection)
+    return emptyProjection
   }
   const agents: Agents = new Map()
   const childIds = new Set<string>()
@@ -84,8 +87,79 @@ function projectAgents(message: ChatMessage) {
       : nestWorkbenchProcessingBlocks(projected)
   )
   const projection = agents.size ? { agents, childIds } : emptyProjection
-  projections.set(message.blocks, projection)
-  return projection.agents
+  projections.set(source, projection)
+  return projection
+}
+
+export function childBlockIds(blocks: ChatProcessingBlock[] | undefined) {
+  return projectAgents(blocks).childIds
+}
+
+// Runtime pages are already nested. A live child may still have a flat copy
+// for future deltas. Consume it only in its agent's own timeline.
+export function rootProcessingBlocks(blocks: ChatProcessingBlock[] | undefined) {
+  if (!blocks?.length) return blocks
+  const cached = roots.get(blocks)
+  if (cached) return cached
+  const children = childBlockIds(blocks)
+  // As in the desktop turn projection, an unloaded parent is not evidence
+  // that the child belongs to the main assistant.
+  let visible = blocks
+  if (children.size || blocks.some(block => block.parentToolUseId)) {
+    const otherParents = new Set(
+      blocks.filter(block => block.type !== 'subagent').map(block => block.id)
+    )
+    visible = blocks.filter(
+      block =>
+        !children.has(block.id) &&
+        (!block.parentToolUseId || otherParents.has(block.parentToolUseId))
+    )
+  }
+  roots.set(blocks, visible)
+  return visible
+}
+
+// The shared page projection nests children under the agent. Updates can
+// contain only a child ID, without repeating the parent or the full block.
+export function updateNestedChild(
+  message: ChatMessage,
+  id: string,
+  updates: Parameters<typeof mergeProcessingBlockUpdate>[1]
+) {
+  if (!message.blocks || !childBlockIds(message.blocks).has(id)) return message
+  function updateAgent(agent: ChatSubagentBlock): ChatSubagentBlock {
+    const children = agent.children
+    if (!children) return agent
+    for (const [i, child] of children.entries()) {
+      if (
+        child.id === id &&
+        updates.status &&
+        isTerminalBlockStatus(child.status) &&
+        isActiveStatus(updates.status)
+      )
+        return agent
+      const next =
+        child.id === id
+          ? mergeProcessingBlockUpdate(child, updates)
+          : child.type === 'subagent'
+            ? updateAgent(child)
+            : child
+      if (next === child) continue
+      const changed = children.slice()
+      changed[i] = next
+      return { ...agent, children: changed }
+    }
+    return agent
+  }
+  for (const [index, block] of message.blocks.entries()) {
+    if (block.type !== 'subagent') continue
+    const updated = updateAgent(block)
+    if (updated === block) continue
+    const blocks = message.blocks.slice()
+    blocks[index] = updated
+    return { ...message, blocks }
+  }
+  return message
 }
 
 function updateRow(summary: AgentIndex, index: number, agents?: Agents) {
@@ -108,7 +182,7 @@ export function retainSubagentRows(previous: ChatMessage[], next: ChatMessage[],
   const summary = agentRows.get(previous)
   if (!summary) return
   const sameBlocks = previous[index]!.blocks === next[index]!.blocks
-  const agents = sameBlocks ? undefined : projectAgents(next[index]!)
+  const agents = sameBlocks ? undefined : projectAgents(next[index]!.blocks).agents
   if (sameBlocks || agents === summary.rows.get(index)) {
     agentRows.set(next, summary)
     return
@@ -127,7 +201,7 @@ export function mobileSubagentSummary(messages: ChatMessage[]) {
   if (cached) return cached
   const summary: AgentIndex = { rows: new BTree(), owners: new ItemRows(), active: 0 }
   for (const [index, message] of messages.entries()) {
-    const agents = projectAgents(message)
+    const agents = projectAgents(message.blocks).agents
     if (agents) updateRow(summary, index, agents)
   }
   agentRows.set(messages, summary)

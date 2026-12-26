@@ -2,7 +2,7 @@ import { beginMobileDiagnostic, recordMobileDiagnostic } from '@/services/mobile
 import type { DeviceInfo } from '@/types/runtime'
 import { withLocalRuntimeFileReferences } from '@/domain/localRuntimeFiles'
 import { unwrapLocalRuntimeResponse } from './runtimeRpcResult'
-import { mobileAbortError, throwIfAborted } from './mobileAbort'
+import { MobileRequestNotSentError, mobileAbortError, throwIfAborted } from './mobileAbort'
 
 export interface LocalRuntimeStatus {
   supported: boolean
@@ -257,7 +257,7 @@ export class LocalRuntime {
     userWork?: { taskId: string; title: string }
   ): Promise<T> {
     if (this.current.accountScope !== this.accountScope || this.current.state !== 'running')
-      throw new Error(this.current.error || '请先在设置中启动本机执行环境')
+      throw new MobileRequestNotSentError(this.current.error || '请先在设置中启动本机执行环境')
     const generation = this.current.generation
     const deviceId = this.current.deviceId!
     const result = await this.requireNative().requestAsync({

@@ -4,6 +4,7 @@ import {
   projectRuntimeAssistantDisplay,
 } from '../../../packages/chat-core/src/runtime-turn-projection'
 import { finalizeBlocks } from './mobileProcessingBlocks'
+import { rootProcessingBlocks } from './mobileSubagents'
 import {
   getToolActivityKind as getDesktopToolActivityKind,
   isWebSearchToolName,
@@ -145,9 +146,8 @@ export function buildMessageDisplayRows(
 
 export function projectAssistantTimeline(message: ChatMessage, showThinkingBlocks = false) {
   const { content } = getAssistantContentPresentation(message)
-  const source = isCancelledAssistantMessage(message)
-    ? finalizeBlocks(message.blocks, 'done')
-    : message.blocks
+  const root = rootProcessingBlocks(message.blocks)
+  const source = isCancelledAssistantMessage(message) ? finalizeBlocks(root, 'done') : root
   const blocks = (source ?? []).filter(
     block =>
       (block.type !== 'thinking' || (showThinkingBlocks && Boolean(block.content.trim()))) &&
@@ -218,7 +218,7 @@ export function processingSegmentTitle(rows: MessageDisplayRow[]): string {
 export function generatedImagesFromBlocks(
   blocks: ChatProcessingBlock[] | undefined
 ): GeneratedImageArtifact[] {
-  return getGeneratedImages(blocks ?? [], 'Generated image')
+  return getGeneratedImages(rootProcessingBlocks(blocks) ?? [], 'Generated image')
 }
 
 // Shell jobs may be grouped as searches or file reads. Keep the original input.

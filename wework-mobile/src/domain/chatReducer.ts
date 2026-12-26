@@ -1,8 +1,9 @@
 import { userMessageIndices } from './editableGuidance'
-import { retainParentNarrative } from './mobileSubagents'
+import { retainParentNarrative, rootProcessingBlocks, updateNestedChild } from './mobileSubagents'
 import { changedStreamIndex, retainMessageOrder } from './transcriptRows'
 import { applyGuidanceEvent, projectMobileGuidance } from './mobileGuidance'
 import {
+  appendTextDelta,
   parseRecord,
   record,
   stringValue,
@@ -334,8 +335,14 @@ function applyRuntimeEvent(
     const block = normalizeBlock(identity.subtaskId, data.block, 0)
     const replacesItemId = idValue(data.replacesItemId)
     return block
-      ? updateAssistant(state, { ...identity, itemId: replacesItemId ?? block.id }, message =>
-          createBlock(message, block, replacesItemId)
+      ? updateAssistant(
+          state,
+          {
+            ...identity,
+            itemId: replacesItemId ?? block.id,
+            parentToolUseId: block.parentToolUseId,
+          },
+          message => createBlock(message, block, replacesItemId)
         )
       : state
   }
@@ -418,10 +425,7 @@ function appendReasoning(message: ChatMessage, chunk: string, offset?: number): 
   const blocks = [...(message.blocks ?? [])]
   const last = blocks.at(-1)
   if (last?.type === 'thinking' && last.status === 'streaming') {
-    blocks[blocks.length - 1] = {
-      ...last,
-      content: appendDelta(last.content, chunk, offset),
-    }
+    blocks[blocks.length - 1] = appendTextDelta(last, chunk, offset)
     retainParentNarrative(message.blocks, blocks, last)
   } else {
     blocks.push({
@@ -454,18 +458,29 @@ function appendTextItem(
   const block = representedAsBlock
     ? message.blocks?.find(block => block.id === itemId && block.type === 'text')
     : undefined
-  if (block?.type === 'text')
-    return updateBlock(message, itemId, {
-      content: mode === 'snapshot' ? incoming : appendDelta(block.content, incoming, offset),
-      ...(mode === 'snapshot' && { status: 'done' }),
-    })
+  if (block?.type === 'text') {
+    if (mode === 'snapshot')
+      return updateBlock(message, itemId, { content: incoming, status: 'done' })
+    const next = appendTextDelta(block, incoming, offset)
+    if (next === block) return message
+    next.contentOriginalChars = undefined
+    const blocks = message.blocks!.map(item => (item === block ? next : item))
+    retainParentNarrative(message.blocks, blocks, block)
+    return { ...clearError(message), blocks, streamingThinkingContent: undefined }
+  }
   const items = displayItems(message)
   const existing = items.find(item => item.id === itemId && item.type === 'assistant_text')
-  const previous = existing?.type === 'assistant_text' ? existing.content : ''
-  const content = mode === 'snapshot' ? incoming : appendDelta(previous, incoming, offset)
+  const previous =
+    existing?.type === 'assistant_text'
+      ? existing
+      : { id: itemId, type: 'assistant_text' as const, content: '' }
+  const next =
+    mode === 'snapshot'
+      ? { ...previous, content: incoming }
+      : appendTextDelta(previous, incoming, offset)
   return {
     ...clearError(message),
-    ...withDisplayItems(upsertDisplayItem(items, { id: itemId, type: 'assistant_text', content })),
+    ...withDisplayItems(upsertDisplayItem(items, next)),
     streamingThinkingContent: undefined,
     status: message.status === 'completed' ? message.status : 'streaming',
   }
@@ -592,7 +607,8 @@ function createBlock(
     ...clearError(message),
     ...withDisplayItems(ordered),
     blocks,
-    ...(incoming.type === 'file_changes' && { fileChanges: incoming.fileChanges }),
+    ...(incoming.type === 'file_changes' &&
+      rootProcessingBlocks(blocks)?.includes(incoming) && { fileChanges: incoming.fileChanges }),
     status:
       isActiveStatus(incoming.status) && message.status !== 'completed'
         ? 'streaming'
@@ -615,10 +631,18 @@ function applyResponseBlockUpdate(
   const blockId = idValue(data.blockId) ?? idValue(data.block_id) ?? inline?.id
   if (!blockId) return state
   const updates = blockUpdates(record(data.updates))
-  return updateAssistant(state, identity, message => {
-    const withBlock = inline ? createBlock(message, inline) : message
-    return updateBlock(withBlock, blockId, updates)
-  })
+  return updateAssistant(
+    state,
+    {
+      ...identity,
+      itemId: blockId,
+      parentToolUseId: inline?.parentToolUseId ?? updates.parentToolUseId,
+    },
+    message => {
+      const withBlock = inline ? createBlock(message, inline) : message
+      return updateBlock(withBlock, blockId, updates)
+    }
+  )
 }
 
 function blockUpdates(updates: Record<string, unknown>): BlockUpdates {
@@ -661,7 +685,7 @@ function blockUpdates(updates: Record<string, unknown>): BlockUpdates {
 
 function updateBlock(message: ChatMessage, blockId: string, updates: BlockUpdates): ChatMessage {
   const current = message.blocks?.find(block => block.id === blockId)
-  if (!current) return message
+  if (!current) return updateNestedChild(message, blockId, updates)
   if (updates.status && isTerminalBlockStatus(current.status) && isActiveStatus(updates.status))
     return message
   const blocks = (message.blocks ?? []).map(block => {
@@ -897,7 +921,8 @@ function callIdFromData(data: Record<string, unknown>): string | undefined {
   return idValue(data.call_id) ?? idValue(data.callId) ?? idValue(data.item_id)
 }
 
-function latestThinking(blocks: ChatProcessingBlock[] | undefined): string | undefined {
+function latestThinking(source: ChatProcessingBlock[] | undefined): string | undefined {
+  const blocks = rootProcessingBlocks(source)
   if (!blocks) return undefined
   for (let index = blocks.length - 1; index >= 0; index -= 1) {
     const block = blocks[index]
@@ -918,7 +943,8 @@ function mergeBlock(
 function fileChangesFromBlocks(
   blocks: ChatProcessingBlock[] | undefined
 ): ChatFileChangesSummary | undefined {
-  const summaries = (blocks ?? []).flatMap(block =>
+  if (!blocks?.some(block => block.type === 'file_changes')) return undefined
+  const summaries = (rootProcessingBlocks(blocks) ?? []).flatMap(block =>
     block.type === 'file_changes' ? [block.fileChanges] : []
   )
   if (!summaries.length) return undefined
@@ -929,18 +955,6 @@ function fileChangesFromBlocks(
 function clearError(message: ChatMessage): ChatMessage {
   const { error: _error, errorType: _errorType, ...clear } = message
   return clear
-}
-
-export function appendDelta(current: string, delta: string, offset?: number): string {
-  if (!delta) return current
-  if (offset === undefined || offset < 0) return `${current}${delta}`
-  const currentPoints = Array.from(current)
-  const deltaPoints = Array.from(delta)
-  if (offset < currentPoints.length) {
-    if (currentPoints.slice(offset, offset + deltaPoints.length).join('') === delta) return current
-    return `${currentPoints.slice(0, offset).join('')}${delta}`
-  }
-  return `${current}${delta}`
 }
 
 function codePointLength(value: string): number {

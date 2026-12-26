@@ -18,6 +18,9 @@ import { useMobileRuntime } from './useMobileRuntime'
 import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
 import { projectAssistantTimeline } from '@/domain/messagePresentation'
 import type { RuntimeSessionConfig } from '@/services/backendConfig'
+import { LocalRuntime, type NativeLocalRuntime } from '@/services/localRuntime'
+import { LocalRuntimeApi } from '@/services/localRuntimeApi'
+import { MobileRuntimeCache } from '@/services/runtimeCache'
 import { takeMobileTaskOutcome } from '@/telemetry/taskOutcome'
 import type { Attachment, DeviceInfo, RuntimeWorkListResponse } from '@/types/runtime'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -1675,6 +1678,125 @@ describe('creating a conversation on the only computer', () => {
     })
     expect(mocks.sendMessage).toHaveBeenCalledOnce()
     expect(state.messages.filter(row => row.role === 'user').map(row => row.id)).toEqual(['retry'])
+  })
+
+  it('retries a read-only phone message once without keeping an unsent copy', async () => {
+    const scope = 'a'.repeat(64)
+    const deviceId = `mobile-local:phone:${scope}`
+    const requestAsync = vi.fn<NativeLocalRuntime['requestAsync']>().mockResolvedValue({
+      type: 'response',
+      ok: true,
+      result: { accepted: true },
+    })
+    const runtime = new LocalRuntime(
+      {
+        getStatusAsync: async () => ({
+          supported: true,
+          state: 'running',
+          accountScope: scope,
+          deviceId,
+          generation: 1,
+          background: 'notRequested',
+        }),
+        requestAsync,
+        addListener: () => ({ remove: vi.fn() }),
+        listProfilesAsync: vi.fn(),
+        startAsync: vi.fn(),
+        stopAsync: vi.fn(),
+        importFileAsync: vi.fn(),
+        finishImports: vi.fn(),
+        getEventsAsync: vi.fn(),
+      },
+      scope
+    )
+    const { RuntimeApi } =
+      await vi.importActual<typeof import('@/services/runtimeApi')>('@/services/runtimeApi')
+    const local = new LocalRuntimeApi(runtime, config, () => config.accessToken, {
+      id: 0,
+      user_name: 'local',
+    })
+    const api = new RuntimeApi(config, undefined, undefined, undefined, local)
+    mocks.sendMessage.mockImplementation(api.sendMessage.bind(api))
+    const work = workFor(deviceId)
+    work.chats[0].tasks[0].modelSelection = {
+      modelName: 'local-model',
+      modelType: 'runtime',
+      options: { runnerModelProvider: 'openai' },
+    }
+    mocks.listWork.mockResolvedValue(work)
+    function PhoneHarness() {
+      state = useMobileRuntime(config, 7, { runtime })
+      return null
+    }
+    const previous = MobileRuntimeCache.local
+    MobileRuntimeCache.local = () => new MobileRuntimeCache(null, 0)
+    try {
+      await runtime.initialize()
+      await act(async () => {
+        renderer = create(<PhoneHarness />)
+      })
+      const item = state.conversations.find(row => row.address.deviceId === deviceId)!
+      await act(() => state.openConversation(item))
+      for (const [index, id] of ['retry', 'unknown'].entries()) {
+        mocks.randomUUID.mockReturnValueOnce(`unsent-${id}`).mockReturnValueOnce(id)
+        await act(async () => state.selectPermissionMode('read-only'))
+        expect(state.permissionMode).toBe('read-only')
+        await act(async () => {
+          expect(await state.send('Question')).toBe(false)
+        })
+        expect(state.error).toContain('完整访问')
+        expect(requestAsync).toHaveBeenCalledTimes(index)
+        expect(state.running).toBe(false)
+        expect(state.messages.filter(row => row.role === 'user')).toHaveLength(index)
+        await act(async () => state.selectPermissionMode('full-access'))
+        expect(state.permissionMode).toBe('full-access')
+        if (id === 'unknown') requestAsync.mockRejectedValueOnce(new Error('Disconnected'))
+        await act(async () => {
+          expect(await state.send('Question')).toBe(id === 'retry')
+        })
+        expect(requestAsync).toHaveBeenCalledTimes(index + 1)
+        expect(requestAsync).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            method: 'runtime.tasks.send',
+            params: expect.objectContaining({ clientUserMessageId: id, message: 'Question' }),
+          })
+        )
+        if (id === 'retry')
+          await act(() =>
+            mocks.lifecycleSubscribe.mock.lastCall![0](item.address, {
+              name: 'response.completed',
+              payload: {},
+            })
+          )
+      }
+      expect(state.messages.filter(row => row.role === 'user')).toEqual([
+        expect.objectContaining({ id: 'retry', pendingDelivery: false }),
+        expect.objectContaining({ id: 'unknown', pendingDelivery: true }),
+      ])
+    } finally {
+      MobileRuntimeCache.local = previous
+      runtime.dispose()
+    }
+  })
+
+  it('drops messages rejected by the attachment and session guards before HTTP dispatch', async () => {
+    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+    await mount()
+    await act(() => state.openConversation(state.conversations[0]!))
+    const { RuntimeApi } =
+      await vi.importActual<typeof import('@/services/runtimeApi')>('@/services/runtimeApi')
+    const api = new RuntimeApi(null)
+    mocks.sendMessage.mockImplementation(api.sendMessage.bind(api))
+    for (const [attachmentIds, error] of [
+      [[-1], '本机附件'],
+      [[], '请先登录'],
+    ] as const) {
+      await act(async () => {
+        expect(await state.send('Question', { attachmentIds: [...attachmentIds] })).toBe(false)
+      })
+      expect(state.error).toContain(error)
+      expect(state.messages.some(row => row.role === 'user')).toBe(false)
+    }
   })
 
   it.each([true, false])(

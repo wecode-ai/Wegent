@@ -11,6 +11,7 @@ import {
 } from './localRuntime'
 import { uploadAttachmentBatch } from './attachmentUploadBatch'
 import { LocalRuntimeApi } from './localRuntimeApi'
+import { MobileRequestNotSentError } from './mobileAbort'
 import { RuntimeApi } from './runtimeApi'
 import { RuntimeStream } from './runtimeStream'
 import { LocalCodexLogin } from './localCodexLogin'
@@ -316,9 +317,11 @@ describe('phone-local runtime ownership and lifecycle', () => {
     async status => {
       const { runtime, native } = fixture(status)
       await runtime.initialize()
-      await expect(
-        runtime.requestUserWork('task', 'Work', 'runtime.tasks.send', { taskId: 'task' })
-      ).rejects.toThrow('启动')
+      const request = runtime.requestUserWork('task', 'Work', 'runtime.tasks.send', {
+        taskId: 'task',
+      })
+      await expect(request).rejects.toThrow('启动')
+      await expect(request).rejects.toBeInstanceOf(MobileRequestNotSentError)
       expect(native.requestAsync).not.toHaveBeenCalled()
     }
   )
@@ -336,6 +339,7 @@ describe('phone-local runtime ownership and lifecycle', () => {
       emit('onRuntimeStatus', { ...runtime.status, ...status })
       response.resolve({ type: 'response', ok: true, id: 'work', result: { accepted: true } })
       await expect(request).rejects.toThrow('执行环境已变化')
+      await expect(request).rejects.not.toBeInstanceOf(MobileRequestNotSentError)
     }
   )
 

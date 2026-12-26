@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { chatReducer } from './chatReducer'
+import { projectAssistantTimeline } from './messagePresentation'
 import { collectMobileSubagents, mobileSubagentActive } from './mobileSubagents'
+import { projectMobileRuntimeTranscript } from './runtimeTranscript'
+import { hydrateRuntimeTranscript } from './runtimeTranscriptHydration'
 
 const rawAgent = {
   id: 'agent-block',
@@ -10,7 +13,7 @@ const rawAgent = {
   description: 'Inspect events',
   status: 'streaming',
   createdAt: 1,
-}
+} as const
 const history = (blocks: Record<string, unknown>[]) =>
   chatReducer([], {
     type: 'replace',
@@ -20,6 +23,88 @@ const history = (blocks: Record<string, unknown>[]) =>
   })
 
 describe('Mobile subagent PC projection parity', () => {
+  it('keeps child output under the original agent across guidance and reconnect', () => {
+    let state: ReturnType<typeof chatReducer> = []
+    const dispatch = (name: string, data: Record<string, unknown>) => {
+      state = chatReducer(state, {
+        type: 'stream',
+        event: { name, payload: { subtaskId: 'turn', data } },
+      })
+    }
+    const child = {
+      id: 'agent-block:reply',
+      type: 'text',
+      parent_tool_use_id: rawAgent.id,
+      content: 'Read',
+      status: 'streaming',
+    } as const
+    const append = (content_delta: string) =>
+      dispatch('response.block.updated', {
+        block_id: child.id,
+        updates: { content_delta, status: 'streaming' },
+      })
+    const visible = () => ({
+      child: collectMobileSubagents(state)[0]?.children,
+      main: state
+        .flatMap(row => projectAssistantTimeline(row).blocks)
+        .filter(block => block.id === child.id),
+    })
+    dispatch('response.block.created', { block: rawAgent })
+    dispatch('response.guidance.applied', { client_guidance_id: 'guide', message: 'Continue' })
+    dispatch('response.block.created', { block: child })
+    append(' files')
+    const live = visible()
+    const page = projectMobileRuntimeTranscript({
+      taskId: 'task',
+      workspacePath: '/project',
+      runtime: 'codex',
+      running: true,
+      messages: [],
+      runtimeTurns: [],
+      turns: [
+        {
+          id: 'turn',
+          status: 'inProgress',
+          items: [
+            { id: rawAgent.id, type: 'block', block: rawAgent },
+            {
+              id: 'guide',
+              type: 'user_message',
+              message: {
+                id: 'guide',
+                role: 'user',
+                content: 'Continue',
+                runtimeGuidance: true,
+              },
+            },
+            { id: child.id, type: 'block', block: { ...child, content: 'Read files' } },
+          ],
+        },
+      ],
+    })
+    state = hydrateRuntimeTranscript(state, page, [], true, { recovering: true }).messages
+    append(' now')
+    const resumed = visible()
+    expect([live, resumed]).toMatchObject([
+      { child: [{ id: child.id, content: 'Read files' }], main: [] },
+      { child: [{ id: child.id, content: 'Read files now' }], main: [] },
+    ])
+    dispatch('response.block.updated', {
+      block_id: child.id,
+      updates: { content: 'Finished', status: 'done' },
+    })
+    append(' stale')
+    expect(visible()).toMatchObject({ child: [{ content: 'Finished', status: 'done' }], main: [] })
+
+    // Before the parent arrives, the child must not flash in the main reply.
+    state = []
+    dispatch('response.block.created', { block: child })
+    expect(visible().main).toEqual([])
+    append(' files')
+    dispatch('response.block.created', { block: rawAgent })
+    expect(visible()).toMatchObject({ child: [{ content: 'Read files' }], main: [] })
+  })
+
   it('preserves native subagent identity, live child ownership, output updates and parent completion independence', () => {
     let state = history([
       rawAgent,

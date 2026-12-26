@@ -34,6 +34,7 @@ import type { SharedValue } from 'react-native-reanimated'
 import { hasAppendedUserMessage } from '@/domain/messageListScroll'
 import { liveMessages, messageOrder } from '@/domain/transcriptRows'
 import { buildThinkingPreview } from '@/domain/messagePresentation'
+import { rootProcessingBlocks } from '@/domain/mobileSubagents'
 import { uploadedImagePreview } from '@/domain/mobileUploadPreview'
 import { mobileFileKey } from '@/domain/mobileFiles'
 import { isAttachmentFallbackMessage } from '@/domain/runtimeUserMessage'
@@ -466,7 +467,7 @@ const Message = memo(
 function extractCopyableAssistantText(message: ChatMessage): string {
   const direct = message.content.trim()
   if (direct) return direct
-  const textParts = (message.blocks ?? []).flatMap(block =>
+  const textParts = (rootProcessingBlocks(message.blocks) ?? []).flatMap(block =>
     block.type === 'text' && block.content.trim().length > 0 ? [block.content.trim()] : []
   )
   return textParts.join('\n\n')

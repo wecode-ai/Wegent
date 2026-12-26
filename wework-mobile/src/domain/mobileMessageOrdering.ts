@@ -4,7 +4,7 @@ import { activeMessage, applyActivityDelta } from './messageActivity'
 import { UserMessageIndex, userMessageIndices } from './editableGuidance'
 import { retainPendingMobileUserInput } from './requestUserInput'
 import { indexMessages, ItemRows, replaceStreamRow } from './transcriptRows'
-import { retainSubagentRows } from './mobileSubagents'
+import { childBlockIds, retainSubagentRows } from './mobileSubagents'
 import { runtimeAssistantViewId } from '../../../packages/chat-core/src/runtime-turn-projection'
 import {
   createResponseApiStreamState,
@@ -93,6 +93,7 @@ function itemIds(message: ChatMessage) {
   const ids = new Set<string>()
   for (const item of message.runtimeDisplayItems ?? []) ids.add(item.id)
   for (const block of message.blocks ?? []) ids.add(block.id)
+  for (const id of childBlockIds(message.blocks)) ids.add(id)
   return ids
 }
 
@@ -301,6 +302,7 @@ export interface StreamIdentity {
   subtaskId: string
   clientUserMessageId?: string
   itemId?: string
+  parentToolUseId?: string
 }
 
 export function updateStreamAssistant(
@@ -314,10 +316,14 @@ export function updateStreamAssistant(
   const boundary = turn?.lastUser ?? -1
   const latest = assistants?.at(-1) ?? -1
   const current = latest > boundary ? latest : -1
-  const owner =
+  const owners =
     identity.itemId && turn && (turn.assistants.length > 1 || latest < boundary)
-      ? earlierItems(state, turn, current).first(identity.itemId)
+      ? earlierItems(state, turn, current)
       : undefined
+  // A new child may arrive after guidance has split its parent's turn.
+  const owner =
+    owners?.first(identity.itemId!) ??
+    (identity.parentToolUseId ? owners?.first(identity.parentToolUseId) : undefined)
   const index = owner ?? current
   if (index < 0) {
     const afterUser = (assistants?.[0] ?? Infinity) < boundary
@@ -356,9 +362,13 @@ function replaceAssistant(
   const positionsForState = streamPositions(state)
   const turn = earlier ? positionsForState.turns.get(message.subtaskId!) : undefined
   const next = replaceStreamRow(state, index, message)
-  const updated = turn?.earlierItems
-    ? updateOwners(turn.earlierItems, index, previous, message)
-    : undefined
+  // Deltas to an existing block cannot change which IDs this row owns.
+  const updated =
+    turn?.earlierItems &&
+    (previous.runtimeDisplayItems !== message.runtimeDisplayItems ||
+      previous.blocks?.length !== message.blocks?.length)
+      ? updateOwners(turn.earlierItems, index, previous, message)
+      : undefined
   positions.set(
     next,
     updated && turn

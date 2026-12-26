@@ -55,6 +55,7 @@ const agent = (id: string, status = 'streaming') => ({
   children: [
     {
       id: `text-${id}`,
+      parentToolUseId: `block-${id}`,
       type: 'text',
       content: 'Live child output',
       status: 'streaming',

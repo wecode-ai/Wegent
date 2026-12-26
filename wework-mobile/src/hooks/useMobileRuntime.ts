@@ -32,6 +32,7 @@ import {
   runtimeWorkForDevices,
 } from '@/domain/work'
 import type { RuntimeSessionConfig } from '@/services/backendConfig'
+import { MobileRequestNotSentError } from '@/services/mobileAbort'
 import type { RuntimeCacheSnapshot } from '@/services/runtimeCache'
 import { useMobileRuntimeSession, type MobileLocalRuntimeOptions } from './useMobileRuntimeSession'
 import { useMobileProjectCreation } from './useMobileProjectCreation'
@@ -731,7 +732,7 @@ export function useMobileRuntime(
       const draftIsCurrent = () =>
         selectionRevisionRef.current === selection && !currentAddressRef.current
       let pendingCreation = !currentAddressRef.current
-      let sendInvoked = false
+      let sendReceipt: ReturnType<typeof api.sendMessage> | undefined
       let provisionalAddress: RuntimeTaskAddress | null = null
       let subscription: ReturnType<typeof subscribe> | undefined
       const replacedDraft = () =>
@@ -763,14 +764,14 @@ export function useMobileRuntime(
           publishTaskLifecycle()
           subscription = subscribe(address)
           await subscription.ready
-          sendInvoked = true
-          const response = await api.sendMessage(address, message, userMessageId, modelSelection, {
+          sendReceipt = api.sendMessage(address, message, userMessageId, modelSelection, {
             attachmentIds: options?.attachmentIds,
             ...(isPhoneLocalDeviceId(address.deviceId)
               ? { localAttachments: options?.attachments }
               : {}),
             initialGoal,
           })
+          const response = await sendReceipt
           if (response.accepted === false) delivery.reject()
           if (!response.accepted) throw new Error(response.error || '发送未被执行器接受')
           if (delivery.retained())
@@ -880,9 +881,9 @@ export function useMobileRuntime(
         void reloadWork(resolvedAddress.deviceId).catch(readFailureRecorded)
         return true
       } catch (cause) {
-        // Before dispatch the row is definitely unsent. After dispatch a
-        // transport error alone cannot tell us if the executor accepted it.
-        if (!sendInvoked) delivery?.reject()
+        // A synchronous throw or a preparation failure means no dispatch. A lost
+        // transport receipt alone cannot tell us if the executor accepted it.
+        if (!sendReceipt || cause instanceof MobileRequestNotSentError) delivery?.reject()
         if (pendingCreation && replacedDraft()) return false
         if (!sendTransition && selectionRevisionRef.current !== selection) return false
         if (sendTransition && lifecycle.sendRejected(sendTransition)) {

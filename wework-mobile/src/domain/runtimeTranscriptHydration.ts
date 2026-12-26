@@ -8,7 +8,8 @@ import {
   stringField,
 } from '../../../packages/chat-core/src/response-api-decoder'
 import { normalizeBlockStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
-import { appendDelta, chatReducer, type ChatAction } from './chatReducer'
+import { chatReducer, type ChatAction } from './chatReducer'
+import { appendTextDelta, streamTextLength } from './mobileMessageFields'
 import type { ChatMessage, RuntimeTranscriptResponse } from '@/types/runtime'
 
 export function hydrateRuntimeTranscript(
@@ -26,6 +27,7 @@ export function hydrateRuntimeTranscript(
   // Disjoint pages cannot validate cached history or its pagination cursor.
   const firstOverlap = previous.findIndex(message => snapshotIds.has(message.id))
   const resetPagination = loaded && firstOverlap < 0
+  const disjointRecovery = options.recovering && firstOverlap < 0
   const snapshotTurns = new Set<string>()
   const unanswered = new Set<string>()
   for (const message of snapshot) {
@@ -49,18 +51,25 @@ export function hydrateRuntimeTranscript(
         message.status !== 'failed' &&
         message.subtaskId &&
         (unanswered.has(message.subtaskId) ||
-          (message.status === 'streaming' && !snapshotTurns.has(message.subtaskId)))) ||
+          (!disjointRecovery &&
+            message.status === 'streaming' &&
+            !snapshotTurns.has(message.subtaskId)))) ||
       (!completeHistory &&
         (!message.subtaskId || !snapshotTurns.has(message.subtaskId)) &&
+        !disjointRecovery &&
         !resetPagination &&
         (!idle || index < firstOverlap))
   )
-  let messages = chatReducer(retained, {
-    type: 'merge-latest',
-    messages: incoming,
-    running: transcript.running,
-    recovering: options.recovering,
-  })
+  // After a gap only an unbound send or a reply to a visible question can trail
+  // a disjoint page. New stream events are replayed below.
+  let messages = disjointRecovery
+    ? chatReducer(retained, { type: 'prepend', messages: incoming })
+    : chatReducer(retained, {
+        type: 'merge-latest',
+        messages: incoming,
+        running: transcript.running,
+        recovering: options.recovering,
+      })
   const statusByTurn = new Map<string, ChatMessage['status']>()
   const runningCommands = new Map<string, Set<string>>()
   for (const message of snapshot) {
@@ -137,8 +146,8 @@ function isTextDelta(name: string): boolean {
 function positionBufferedTextDelta(
   action: Extract<ChatAction, { type: 'stream' }>,
   subtaskId: string,
-  observedText: Map<string, string>,
-  snapshotText: ReadonlyMap<string, string>
+  observedText: Map<string, { content: string }>,
+  snapshotText: ReadonlyMap<string, { content: string }>
 ): ChatAction | undefined {
   const { name, payload } = action.event
   const data = eventResult(payload)
@@ -151,7 +160,7 @@ function positionBufferedTextDelta(
     optionalFiniteNumberField(data, 'offset')
   const delta = stringField(data, 'delta') ?? ''
   if (observed !== undefined || offset === 0)
-    observedText.set(key, appendDelta(observed ?? '', delta, offset))
+    observedText.set(key, appendTextDelta(observed ?? { content: '' }, delta, offset))
   if (offset !== undefined || !snapshotText.has(key)) return action
   // Only the pre-read stream can place an append relative to already persisted text.
   if (observed === undefined) return undefined
@@ -159,7 +168,7 @@ function positionBufferedTextDelta(
     type: 'stream',
     event: {
       name,
-      payload: { ...payload, data: { ...data, block_offset: Array.from(observed).length } },
+      payload: { ...payload, data: { ...data, block_offset: streamTextLength(observed) } },
     },
   }
 }
@@ -168,16 +177,15 @@ function textKey(turnId: string, itemId: string): string {
   return JSON.stringify([turnId, itemId])
 }
 
-function indexAssistantText(messages: ChatMessage[]): Map<string, string> {
-  const index = new Map<string, string>()
+function indexAssistantText(messages: ChatMessage[]) {
+  const index = new Map<string, { content: string }>()
   for (const message of messages) {
     if (message.role !== 'assistant' || !message.subtaskId) continue
     for (const block of message.blocks ?? []) {
-      if (block.type === 'text') index.set(textKey(message.subtaskId, block.id), block.content)
+      if (block.type === 'text') index.set(textKey(message.subtaskId, block.id), block)
     }
     for (const item of message.runtimeDisplayItems ?? []) {
-      if (item.type === 'assistant_text')
-        index.set(textKey(message.subtaskId, item.id), item.content)
+      if (item.type === 'assistant_text') index.set(textKey(message.subtaskId, item.id), item)
     }
   }
   return index

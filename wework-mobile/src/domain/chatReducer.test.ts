@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { appendDelta, chatReducer, type RuntimeStreamEvent } from './chatReducer'
+import { chatReducer, type RuntimeStreamEvent } from './chatReducer'
 import { projectAssistantTimeline, processingDurationLabel } from './messagePresentation'
 import { projectMobileRuntimeTranscript } from './runtimeTranscript'
 import { hydrateRuntimeTranscript } from './runtimeTranscriptHydration'
@@ -1012,7 +1012,18 @@ describe('chatReducer', () => {
   })
 
   it('does not duplicate replayed unicode deltas at the same code-point offset', () => {
-    expect(appendDelta('你🙂', '🙂', 1)).toBe('你🙂')
-    expect(appendDelta('你🙂', '！', 2)).toBe('你🙂！')
+    let state: ChatMessage[] = []
+    const append = (delta: string, offset: number) => {
+      state = stream(state, {
+        name: 'response.output_text.delta',
+        payload: { subtaskId: 'turn', data: { item_id: 'reply', delta, offset } },
+      })
+      return state[0]!.content
+    }
+    expect(append('你🙂', 0)).toBe('你🙂')
+    expect(append('🙂', 1)).toBe('你🙂')
+    expect(append('！', 2)).toBe('你🙂！')
+    expect(append('改🙂', 1)).toBe('你改🙂')
+    expect(append('。', 3)).toBe('你改🙂。')
   })
 })
