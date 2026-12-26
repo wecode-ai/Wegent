@@ -134,14 +134,28 @@ function fillInterrupted<T extends TextSnapshot>(
   return next
 }
 
+function unfinishedRange(item: TextSnapshot) {
+  const state = interrupted.get(item)
+  return state && state.tail?.count !== state.end - state.start ? state : undefined
+}
+
+export function hasTextGap(item: TextSnapshot) {
+  return unfinishedRange(item) !== undefined
+}
+
 // A second read can close only part of a gap. Keep native positions beyond
 // the page only if all overlapping text still belongs to the same revision.
 export function recoverInterruptedText<T extends TextSnapshot>(
   previous: TextSnapshot,
   page: T
 ): T | undefined {
-  const state = interrupted.get(previous)
-  if (!state || state.tail?.count === state.end - state.start) return undefined
+  const state = unfinishedRange(previous)
+  if (!state) return undefined
+  if (state.prefix.startsWith(page.content)) {
+    const restored = { ...page, content: previous.content }
+    interrupted.set(restored, state)
+    return restored
+  }
   if (!page.content.startsWith(state.prefix)) return page
   const points = Array.from(page.content.slice(state.prefix.length))
   if (points.length >= state.end - state.start) return page

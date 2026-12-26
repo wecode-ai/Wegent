@@ -3,6 +3,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatMessage, ChatProcessingBlock } from '@/types/runtime'
 import { chatReducer } from '@/domain/chatReducer'
+import { createPreviewOverlay } from '@/domain/transcriptRows'
 import { ProcessingTimeline } from './ProcessingTimeline'
 import { FilePreviewContext, type MobileFilePreviewActions } from './files/FilePreviewContext'
 import { ConversationFollowingContext } from './useConversationReading'
@@ -265,6 +266,89 @@ describe('ProcessingTimeline streaming ownership', () => {
       else renderer = create(element)
     })
   }
+
+  it.each([8, 128, 512])(
+    'updates a live processing note without rereading %i tools',
+    async count => {
+      const preview = createPreviewOverlay(
+        chatReducer([], {
+          type: 'replace',
+          messages: [{ id: 'draft', role: 'user', content: 'Ask' }],
+        })
+      )
+      const blocks = [
+        ...Array.from({ length: count }, (_, index) => ({
+          id: `tool-${index}`,
+          type: 'tool',
+          tool_name: 'exec_command',
+          status: 'done',
+        })),
+        { id: 'note', type: 'text', content: 'Inspect', status: 'streaming' },
+      ]
+      let state = chatReducer([], {
+        type: 'replace',
+        messages: [
+          {
+            id: 'reply',
+            role: 'assistant',
+            subtaskId: 'turn',
+            content: 'Starting',
+            blocks,
+            runtimeItems: [
+              { type: 'assistant_text', id: 'intro', content: 'Starting' },
+              ...blocks.map(block => ({ type: 'block' as const, id: block.id })),
+            ],
+          },
+        ],
+      })
+      const dispatch = (name: string, data: Record<string, unknown>) => {
+        state = chatReducer(state, {
+          type: 'stream',
+          event: { name, payload: { subtaskId: 'turn', data } },
+        })
+      }
+      const current = () => preview.rows(state).at(-1)!
+      const markdown = () =>
+        renderer!.root.findAllByType('Markdown' as never).map(node => node.props.children)
+      dispatch('response.in_progress', {})
+      const first = current()
+      await update(first)
+      await act(() => nodes('processing-segment-toggle')[0]!.props.onPress())
+      const viewport = nodes('processing-segment-scroll')[0]
+      expect(viewport).toBeDefined()
+      let reads = 0
+      for (const block of first.blocks!) {
+        if (block.type !== 'tool') continue
+        Object.defineProperty(block, 'type', {
+          get() {
+            reads++
+            return 'tool'
+          },
+        })
+      }
+      let intro = 'Starting'
+      for (const [content_delta, text] of [
+        [' files', 'Inspect files'],
+        [' now', 'Inspect files now'],
+      ]) {
+        dispatch('response.block.updated', { block_id: 'note', updates: { content_delta } })
+        await update(current())
+        expect(markdown()).toEqual([intro, text])
+        expect(reads).toBe(0)
+        dispatch('response.output_text.delta', { item_id: 'intro', delta: '!' })
+        intro += '!'
+        await update(current())
+        expect(markdown()).toEqual([intro, text])
+        expect(nodes('processing-segment-scroll')[0] === viewport).toBe(true)
+        expect(reads).toBe(0)
+      }
+      expect(first.blocks!.at(-1)).toHaveProperty('content', 'Inspect')
+      await update(first)
+      expect(markdown()).toEqual(['Starting', 'Inspect'])
+      await update(current())
+      expect(markdown()).toEqual(['Starting!!', 'Inspect files now'])
+    }
+  )
 
   it('does not mistake streaming commentary between tools for a completed turn', async () => {
     const first = tool('first', 'done')

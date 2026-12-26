@@ -1,5 +1,7 @@
 import { submittedAttachment, uploadedImagePreview } from './mobileUploadPreview'
 import { describe, expect, it } from 'vitest'
+import { projectRuntimeAssistantDisplay } from '../../../packages/chat-core/src/runtime-turn-projection'
+import { PLUGIN_WORKSPACE_RESULT_MARKER } from '../../../packages/chat-core/src/plugin-workspace-result'
 import { chatReducer, type ChatAction, type RuntimeStreamEvent } from './chatReducer'
 import { projectAssistantTimeline } from './messagePresentation'
 import { projectMobileRuntimeTranscript } from './runtimeTranscript'
@@ -151,6 +153,148 @@ describe('live user and assistant order', () => {
         { kind: 'content', content: 'Live reply!' },
       ])
     }
+  })
+
+  it.each([8, 128, 512])('does not reread prose interleaved with %i tools on a delta', count => {
+    const items = Array.from({ length: count }, (_, i) => {
+      const block = { id: `tool-${i}`, type: 'tool', tool_name: 'bash', status: 'done' } as const
+      return [
+        { id: `note-${i}`, type: 'assistant_text' as const, content: `Note ${i}` },
+        { id: block.id, type: 'block' as const, block },
+      ]
+    }).flat()
+    const page = projectMobileRuntimeTranscript({
+      taskId: 'task',
+      workspacePath: '/work',
+      runtime: 'codex',
+      messages: [],
+      running: true,
+      turns: [
+        {
+          id: 'turn',
+          status: 'inProgress',
+          items: [
+            ...items,
+            {
+              id: 'progress',
+              type: 'block',
+              block: { id: 'progress', type: 'text', content: 'Read', status: 'streaming' },
+            },
+            { id: 'reply', type: 'assistant_text', content: 'Hi' },
+          ],
+        },
+      ],
+    })
+    const initial = hydrateRuntimeTranscript([], page, [], false).messages
+    const first = projectAssistantTimeline(initial[0])
+    expect(first.segments).toHaveLength(2 * count + 1)
+    let reads = 0
+    const kind = first.segments[0].kind
+    Object.defineProperty(first.segments[0], 'kind', {
+      get() {
+        reads++
+        return kind
+      },
+    })
+    for (const item of initial[0].runtimeDisplayItems!) {
+      if (item.type !== 'assistant_text' || item.id === 'reply') continue
+      const content = item.content
+      Object.defineProperty(item, 'content', {
+        get() {
+          reads++
+          return content
+        },
+      })
+    }
+    let state = initial
+    const progress = (delta: string) => {
+      state = stream(state, {
+        name: 'response.block.updated',
+        payload: {
+          subtaskId: 'turn',
+          data: { blockId: 'progress', updates: { content_delta: delta } },
+        },
+      })
+    }
+    for (const delta of ['🙂', '!']) {
+      progress(delta)
+      const updated = projectAssistantTimeline(state[0])
+      expect(updated.blocks.at(-1)).toHaveProperty('content', delta === '!' ? 'Read🙂!' : 'Read🙂')
+      state = stream(state, {
+        name: 'response.output_text.delta',
+        payload: { subtaskId: 'turn', data: { itemId: 'reply', delta } },
+      })
+      const timeline = projectAssistantTimeline(state[0])
+      expect(timeline.segments[0]).toBe(first.segments[0])
+      expect(timeline.segments.at(-2)).toBe(updated.segments.at(-2))
+      expect(timeline.segments.at(-1)).toMatchObject({ content: delta === '!' ? 'Hi🙂!' : 'Hi🙂' })
+      expect(projectAssistantTimeline(initial[0]).segments).toBe(first.segments)
+      expect(projectAssistantTimeline(state[0]).segments).toBe(timeline.segments)
+      expect(reads).toBe(0)
+    }
+    expect(state[0].content).toBe(initial[0].content + '🙂!')
+    expect(first.blocks.at(-1)).toHaveProperty('content', 'Read')
+    expect(first.segments.at(-1)).toMatchObject({ content: 'Hi' })
+    progress('?')
+    state = stream(state, {
+      name: 'response.output_text.done',
+      payload: { subtaskId: 'turn', data: { itemId: 'reply', text: 'Corrected' } },
+    })
+    const batched = projectAssistantTimeline(state[0])
+    expect(batched.segments.at(-2)).toMatchObject({
+      blocks: [{ id: `tool-${count - 1}` }, { id: 'progress', content: 'Read🙂!?' }],
+    })
+    expect(batched.segments.at(-1)).toMatchObject({ content: 'Corrected' })
+    expect(reads).toBe(0)
+  })
+
+  it('keeps PC prose boundaries across batched corrections, CRLF and marker lines', () => {
+    const marker =
+      PLUGIN_WORKSPACE_RESULT_MARKER +
+      JSON.stringify({
+        schemaVersion: 1,
+        taskId: 'task',
+        relativePath: 'plugin',
+        name: 'sample',
+        displayName: 'Sample',
+        description: '',
+        version: '1',
+        listingType: 'plugin',
+        logo: '',
+        sha256: '0'.repeat(64),
+        status: 'ready',
+      })
+    let state: ReturnType<typeof chatReducer> = []
+    const send = (name: string, data: Record<string, unknown>) => {
+      state = stream(state, { name, payload: { subtaskId: 'turn', data } })
+    }
+    const set = (itemId: string, text: string) =>
+      send('response.output_text.done', { itemId, text })
+    set('first', 'First')
+    set('second', 'Second')
+    send('response.block.created', {
+      block: { id: 'tool', type: 'tool', tool_name: 'bash', status: 'done' },
+    })
+    set('result', 'Result')
+    const original = projectAssistantTimeline(state[0])
+    for (const first of ['Edited', 'Space  ', 'CR\r', `Before\r\n${marker}`, marker, 'Again']) {
+      set('first', first)
+      set('second', `${marker}\r\nNext`)
+      set('result', 'Done \t')
+      const current = projectAssistantTimeline(state[0])
+      expect(current).toEqual(projectRuntimeAssistantDisplay(state[0], current.blocks))
+    }
+    expect(original.segments[0]).toMatchObject({ content: 'First\n\nSecond' })
+    const current = projectAssistantTimeline(state[0])
+    expect(current.segments[0]).toMatchObject({ content: 'Again\n\nNext' })
+    const indexed = projectRuntimeAssistantDisplay(state[0], current.blocks, true)
+    expect(indexed.finalRegion.sources[1]).toEqual({
+      itemId: 'second',
+      start: 7,
+      end: 11,
+      sourceStart: marker.length + 2,
+      sourceEnd: marker.length + 6,
+    })
   })
 
   it('updates tool visibility and status across changes to surrounding prose', () => {

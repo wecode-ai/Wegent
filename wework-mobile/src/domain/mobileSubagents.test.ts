@@ -98,6 +98,66 @@ describe('Mobile subagent PC projection parity', () => {
     )
   })
 
+  it('keeps batched parent notes independent of reasoning and hides only exact reply copies', () => {
+    let state = history([
+      rawAgent,
+      { id: 'command', type: 'tool', tool_name: 'bash', status: 'done' },
+      { id: 'reason', type: 'thinking', content: 'Reason', status: 'streaming' },
+      { id: 'note', type: 'text', content: 'Ready', status: 'streaming' },
+      { id: 'plan', type: 'plan', content: 'Check', status: 'streaming' },
+      { id: 'copy', type: 'text', content: 'Ready', status: 'streaming' },
+    ])
+    const dispatch = (name: string, data: Record<string, unknown>) => {
+      state = chatReducer(state, {
+        type: 'stream',
+        event: { name, payload: { subtaskId: 'parent-turn', data } },
+      })
+    }
+    const edit = (block_id: string, updates: Record<string, unknown>) =>
+      dispatch('response.block.updated', { block_id, updates })
+    const groups = (thinking = false) =>
+      buildMessageDisplaySegments(
+        projectAssistantTimeline(state[0]!, thinking).blocks,
+        '',
+        thinking
+      )
+    const notes = (thinking = false) =>
+      groups(thinking)[1]!.rows.flatMap(row =>
+        row.type === 'narrative' ? [row.block.content] : []
+      )
+    dispatch('response.in_progress', {})
+    const initial = groups()
+    edit('note', { content_delta: ' to' })
+    edit('plan', { content_delta: ' files' })
+    edit('note', { content_delta: ' go' })
+    for (const thinking of [true, false, true, false]) {
+      expect(notes(thinking)).toEqual([
+        ...(thinking ? ['Reason'] : []),
+        'Ready to go',
+        'Check files',
+        'Ready',
+      ])
+    }
+    expect(groups()[0]).toBe(initial[0])
+    expect(initial[1]!.rows).toMatchObject([
+      { block: { content: 'Ready' } },
+      { block: { content: 'Check' } },
+      { block: { content: 'Ready' } },
+    ])
+    dispatch('response.output_text.delta', { item_id: 'reply', delta: 'Ready' })
+    expect(notes()).toEqual(['Ready to go', 'Check files'])
+    edit('copy', { content: '   ' })
+    expect(notes()).toEqual(['Ready to go', 'Check files'])
+    edit('copy', { content: 'Done' })
+    expect(notes()).toEqual(['Ready to go', 'Check files', 'Done'])
+    dispatch('response.completed', {})
+    expect(groups()[1]!.rows).toMatchObject([
+      { block: { status: 'done' } },
+      { block: { status: 'done' } },
+      { block: { status: 'done' } },
+    ])
+  })
+
   it('keeps the main command layout stable while output streams and regroups it on exit', () => {
     const command = {
       id: 'job',

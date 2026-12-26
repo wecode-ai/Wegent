@@ -8,8 +8,17 @@ import {
 } from '../../../packages/chat-core/src/response-api-decoder'
 import { normalizeBlockStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
 import { chatReducer, type ChatAction } from './chatReducer'
-import { appendTextDelta, streamTextLength, textDeltaTarget } from './mobileMessageFields'
-import { acceptsNativeBlockEvent, nativeSubagentTarget } from './mobileMessageOrdering'
+import {
+  appendTextDelta,
+  hasTextGap,
+  streamTextLength,
+  textDeltaTarget,
+} from './mobileMessageFields'
+import {
+  acceptsNativeBlockEvent,
+  nativeSubagentTarget,
+  type InterruptedRow,
+} from './mobileMessageOrdering'
 import type { ChatMessage, RuntimeTranscriptResponse } from '@/types/runtime'
 
 export function hydrateRuntimeTranscript(
@@ -60,6 +69,10 @@ export function hydrateRuntimeTranscript(
         !resetPagination &&
         (!idle || index < firstOverlap))
   )
+  // Collect only incomplete items during the existing replay-index pass.
+  // A recovery with no holes can use the device page directly.
+  const recovery = options.recovering ? new Map<ChatMessage, InterruptedRow>() : undefined
+  const observedText = indexAssistantText(previous, recovery)
   // Local sends can already have receipts before the first successful page.
   // A disjoint initial or recovery page precedes these live rows.
   let messages =
@@ -69,7 +82,7 @@ export function hydrateRuntimeTranscript(
           type: 'merge-latest',
           messages: incoming,
           running: transcript.running,
-          recovering: options.recovering,
+          recovery,
         })
   const statusByTurn = new Map<string, ChatMessage['status']>()
   const runningCommands = new Map<string, Set<string>>()
@@ -88,7 +101,6 @@ export function hydrateRuntimeTranscript(
       runningCommands.set(message.subtaskId, commands)
     }
   }
-  const observedText = indexAssistantText(previous)
   const snapshotText = indexAssistantText(snapshot)
   if (options.recovering) {
     // Legacy events have no position. Only an unchanged item proves that
@@ -191,16 +203,30 @@ function textKey(turnId: string, itemId: string): string {
   return JSON.stringify([turnId, itemId])
 }
 
-function indexAssistantText(messages: ChatMessage[]) {
+function indexAssistantText(messages: ChatMessage[], recovery?: Map<ChatMessage, InterruptedRow>) {
   const index = new Map<string, { content: string }>()
   for (const message of messages) {
     if (message.role !== 'assistant' || !message.subtaskId) continue
+    let gaps: InterruptedRow | undefined
     for (const block of message.blocks ?? []) {
-      if (block.type === 'text') index.set(textKey(message.subtaskId, block.id), block)
+      if (block.type !== 'text') continue
+      index.set(textKey(message.subtaskId, block.id), block)
+      if (recovery && !block.parentToolUseId && hasTextGap(block)) {
+        gaps ??= { positions: new Map(), blocks: new Map() }
+        gaps.blocks.set(block.id, block)
+      }
     }
-    for (const item of message.runtimeDisplayItems ?? []) {
-      if (item.type === 'assistant_text') index.set(textKey(message.subtaskId, item.id), item)
+    const items = message.runtimeDisplayItems ?? []
+    for (let position = 0; position < items.length; position++) {
+      const item = items[position]!
+      if (item.type !== 'assistant_text') continue
+      index.set(textKey(message.subtaskId, item.id), item)
+      if (recovery && hasTextGap(item)) {
+        gaps ??= { positions: new Map(), blocks: new Map() }
+        gaps.positions.set(item.id, position)
+      }
     }
+    if (gaps) recovery?.set(message, gaps)
   }
   return index
 }

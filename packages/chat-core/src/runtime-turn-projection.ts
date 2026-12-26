@@ -513,15 +513,33 @@ type RuntimeDisplaySegment<Block> =
       blocks: Block[];
     };
 
-type DisplayStep<Block> =
-  | { kind: 'text'; index: number; visible: boolean }
-  | Extract<RuntimeDisplaySegment<Block>, { kind: 'processing' }>
+interface ProseSpan {
+  segment: number
+  first: number
+  last: number
+}
 
-/** Shared only across immutable item versions with identical IDs, types and positions. */
+export interface RuntimeDisplayTimeline<Block> {
+  segments: RuntimeDisplaySegment<Block>[]
+  spans: Map<number, ProseSpan>
+  narratives: Map<string, { segment: number; index: number }[]>
+  processingAfterText: boolean
+}
+
+/** Each pair of immutable text and processing snapshots owns its rendered segments. */
 export interface RuntimeDisplayOrder<Block> {
   textIndices: number[]
   lastBlockIndex: number
-  timeline?: { blocks: Block[]; steps: DisplayStep<Block>[] }
+  prose?: { raw: string; display: string; ordered: string }
+  timelines: WeakMap<Block[], RuntimeDisplayTimeline<Block>>
+}
+
+export function runtimeProsePart(raw: string) {
+  // Include the separator when normalizing so a trailing CR joins its LF
+  // and a plugin marker at the boundary consumes only its own line.
+  const prefix = stripPluginWorkspaceResultMarkers(raw + '\n\n', { preserveTrailingWhitespace: true })
+  const display = prefix.trimEnd()
+  return { raw, prefix, display, ordered: display }
 }
 
 function getOrderedRuntimeDisplaySegments<
@@ -533,6 +551,8 @@ function getOrderedRuntimeDisplaySegments<
   order?: RuntimeDisplayOrder<Block>
 ): RuntimeDisplaySegment<Block>[] {
   if (!items?.length) return []
+  const cached = order?.timelines.get(displayBlocks)
+  if (cached) return cached.segments
 
   const segments: RuntimeDisplaySegment<Block>[] = []
   function appendText(item: Extract<RuntimeAssistantDisplayItem, { type: 'assistant_text' }>) {
@@ -569,22 +589,11 @@ function getOrderedRuntimeDisplaySegments<
     return true
   }
 
-  // A text delta leaves processing groups intact unless prose appears or
-  // disappears between them. Search always builds its own source offsets.
-  if (order?.timeline?.blocks === displayBlocks) {
-    const valid = order.timeline.steps.every((step) => {
-      if (step.kind === 'processing') {
-        segments.push(step)
-        return true
-      }
-      const item = items[step.index]
-      return item?.type === 'assistant_text' && appendText(item) === step.visible
-    })
-    if (valid) return segments
-    segments.length = 0
-  }
-
-  const steps: DisplayStep<Block>[] | undefined = order ? [] : undefined
+  // Adjacent text items can share a region, including across hidden tools.
+  const spans = order && new Map<number, ProseSpan>()
+  const narratives = order && new Map<string, { segment: number; index: number }[]>()
+  let span: ProseSpan | undefined
+  let processingAfterText = false
   const blocksById = new Map(displayBlocks.map((block) => [block.id, block]))
   const subagentsByAnchorId = new Map(
     displayBlocks.flatMap((block) =>
@@ -596,8 +605,12 @@ function getOrderedRuntimeDisplaySegments<
   const renderedAnchoredSubagentIds = new Set<string>()
   items.forEach((item, index) => {
     if (item.type === 'assistant_text') {
-      const visible = appendText(item)
-      steps?.push({ kind: 'text', index, visible })
+      if (appendText(item) && spans) {
+        const segment = segments.length - 1
+        if (span?.segment !== segment) span = { segment, first: index, last: index }
+        else span.last = index
+        spans.set(index, span)
+      }
       return
     }
 
@@ -608,16 +621,21 @@ function getOrderedRuntimeDisplaySegments<
       renderedAnchoredSubagentIds.add(block.id)
     }
     const previous = segments.at(-1)
-    if (previous?.kind === 'processing') {
-      previous.blocks.push(block)
-    } else {
-      const segment = { id: item.id, kind: 'processing' as const, blocks: [block] }
-      segments.push(segment)
-      steps?.push(segment)
+    const group = previous?.kind === 'processing' ? previous.blocks : []
+    if (!group.length) {
+      segments.push({ id: item.id, kind: 'processing', blocks: group })
+      if (span) processingAfterText = true
     }
+    if (narratives && (block.type === 'text' || block.type === 'plan')) {
+      const locations = narratives.get(block.id) ?? []
+      locations.push({ segment: segments.length - 1, index: group.length })
+      narratives.set(block.id, locations)
+    }
+    group.push(block)
   })
 
-  if (order && steps) order.timeline = { blocks: displayBlocks, steps }
+  if (order && spans && narratives)
+    order.timelines.set(displayBlocks, { segments, spans, narratives, processingAfterText })
   return segments
 }
 
@@ -663,7 +681,10 @@ export function shouldHideFailedAssistantContent(message: RuntimeAssistantConten
 }
 
 /** Applies the same prose visibility rules to rendering and search projection. */
-export function getAssistantContentPresentation(message: RuntimeAssistantContent): {
+export function getAssistantContentPresentation(
+  message: RuntimeAssistantContent,
+  prose?: RuntimeDisplayOrder<unknown>['prose']
+): {
   content: string;
   hidden: boolean;
 } {
@@ -672,7 +693,11 @@ export function getAssistantContentPresentation(message: RuntimeAssistantContent
     (isCancelledAssistantMessage(message) &&
       isCancelledPlaceholderContent(message.content));
   return {
-    content: hidden ? "" : stripPluginWorkspaceResultMarkers(message.content),
+    content: hidden
+      ? ''
+      : prose?.raw === message.content
+        ? prose.display
+        : stripPluginWorkspaceResultMarkers(message.content),
     hidden,
   };
 }
@@ -692,8 +717,10 @@ export function projectRuntimeAssistantDisplay<
   includeSearchSources = false,
   order?: RuntimeDisplayOrder<Block>
 ) {
-  const presentation = getAssistantContentPresentation(message)
-  const hasContent = Boolean(presentation.content.trim())
+  const prose =
+    !includeSearchSources && order?.prose?.raw === message.content ? order.prose : undefined
+  const presentation = getAssistantContentPresentation(message, prose)
+  const hasContent = Boolean(presentation.content)
   const items = message.runtimeDisplayItems
   const firstTextIndex = order
     ? (order.textIndices[0] ?? -1)
@@ -715,22 +742,17 @@ export function projectRuntimeAssistantDisplay<
           includeSearchSources ? undefined : order
         )
       : []
-  const contentSegments = ordered.filter(
-    (segment) => segment.kind === "content",
-  );
-  const orderedContent = contentSegments
-    .map((segment) => segment.content)
-    .join("\n\n");
-  const firstProseIndex = ordered.findIndex(
-    (segment) => segment.kind === "content",
-  );
+  const contentSegments = prose ? [] : ordered.filter(segment => segment.kind === 'content')
+  const firstProseIndex = prose ? -1 : ordered.findIndex(segment => segment.kind === 'content')
+  // Per-item trimming only removes whitespace from the joined presentation.
+  // An equal length means no separator or whitespace was lost between items.
   const interleaved =
     hasContent &&
-    orderedContent === presentation.content &&
-    ordered.some(
-      (segment, index) =>
-        index > firstProseIndex && segment.kind === "processing",
-    );
+    (prose
+      ? !!order?.timelines.get(blocks)?.processingAfterText &&
+        prose.ordered.length === presentation.content.length
+      : contentSegments.map(segment => segment.content).join('\n\n') === presentation.content &&
+        ordered.some((segment, index) => index > firstProseIndex && segment.kind === 'processing'))
   const finalRegion: AssistantProseRegion = {
     id: firstItem?.id ?? message.id,
     content: presentation.content,

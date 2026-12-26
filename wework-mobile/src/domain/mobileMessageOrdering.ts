@@ -169,10 +169,15 @@ export function uniqueMessages(messages: ChatMessage[], newer?: ChatMessage[]): 
   return indexed.size ? [...indexed.values()].concat(tail) : tail
 }
 
-function preserveLiveProgress(live: ChatMessage, next: ChatMessage, recovering = false) {
+export interface InterruptedRow {
+  positions: Map<string, number>
+  blocks: Map<string, ChatProcessingBlock>
+}
+
+function preserveLiveProgress(live: ChatMessage, next: ChatMessage, recovery?: InterruptedRow) {
   const current = live.runtimeDisplayItems ?? []
   const items = next.runtimeDisplayItems ?? []
-  const positions = new Map(current.map((item, index) => [item.id, index]))
+  const positions = recovery?.positions ?? new Map(current.map((item, index) => [item.id, index]))
   let shared = -1
   let recoveredText = false
   const snapshot = items.map(item => {
@@ -185,9 +190,9 @@ function preserveLiveProgress(live: ChatMessage, next: ChatMessage, recovering =
       if (restored !== item) recoveredText = true
       return restored
     }
-    return !recovering && prior.content.startsWith(item.content) ? prior : item
+    return !recovery && prior.content.startsWith(item.content) ? prior : item
   })
-  const existing = new Map(live.blocks?.map(block => [block.id, block]))
+  const existing = recovery?.blocks ?? new Map(live.blocks?.map(block => [block.id, block]))
   const agents = new Set<string>()
   let recoveredBlock = false
   const blocks = (next.blocks ?? []).map(block => {
@@ -209,14 +214,14 @@ function preserveLiveProgress(live: ChatMessage, next: ChatMessage, recovering =
         return restored
       }
     }
-    if (recovering) return block
+    if (recovery) return block
     return local?.type === block.type &&
       isTerminalBlockStatus(local.status) &&
       isActiveStatus(block.status)
       ? local
       : block
   })
-  if (recovering) {
+  if (recovery) {
     if (recoveredText) next = { ...next, ...withDisplayItems(snapshot) }
     return recoveredBlock ? { ...next, blocks } : next
   }
@@ -286,7 +291,7 @@ export function withUploadPreviews(local: Pick<ChatMessage, 'attachments'>, user
 export function mergeLatestMessages(
   state: ChatMessage[],
   snapshot: ChatMessage[],
-  { running, recovering }: { running?: boolean; recovering?: boolean }
+  { running, recovery }: { running?: boolean; recovery?: ReadonlyMap<ChatMessage, InterruptedRow> }
 ): ChatMessage[] {
   const merged = indexMessages(state)
   const canonical = uniqueMessages(snapshot).map(next => {
@@ -305,7 +310,9 @@ export function mergeLatestMessages(
       if (live.status === 'completed' || live.status === 'failed') return live
       // Across a gap only positioned text beyond a matching page can survive.
       // hydrateRuntimeTranscript then replays events received during the read.
-      if (live.status === 'streaming') return preserveLiveProgress(live, next, recovering)
+      const interrupted = recovery?.get(live)
+      if (live.status === 'streaming' && (!recovery || interrupted))
+        return preserveLiveProgress(live, next, interrupted)
     }
     return next
   })

@@ -31,12 +31,7 @@ import {
 } from '@/domain/messagePresentation'
 import { showErrorAlert } from '@/services/errorAlerts'
 import { mobileTokens } from '@/mobileTokens'
-import type {
-  ChatFileChangesBlock,
-  ChatMessage,
-  ChatProcessingBlock,
-  ChatToolBlock,
-} from '@/types/runtime'
+import type { ChatFileChangesBlock, ChatMessage, ChatToolBlock } from '@/types/runtime'
 import { AssistantMarkdown } from './AssistantMarkdown'
 import { ErrorNotice } from './errors/ErrorNotice'
 import { isRequestUserInputBlock, requestUserInputPayloadKey } from '@/domain/requestUserInput'
@@ -67,26 +62,18 @@ export function ProcessingTimeline({
     [message, showThinkingBlocks]
   )
   const images = useMemo(() => generatedImagesFromBlocks(message.blocks), [message.blocks])
-  const groupsByBlocks = useMemo(
-    () => new WeakMap<ChatProcessingBlock[], MessageDisplaySegment[]>(),
-    [showThinkingBlocks]
-  )
-  const processing = useMemo(
-    () =>
-      segments.map(segment => {
-        if (segment.kind !== 'processing') return []
-        const cached = groupsByBlocks.get(segment.blocks)
-        if (cached) return cached
-        const groups = buildMessageDisplaySegments(segment.blocks, '', showThinkingBlocks)
-        groupsByBlocks.set(segment.blocks, groups)
-        return groups
-      }),
-    [segments, showThinkingBlocks, groupsByBlocks]
-  )
   const rows = useMemo(
     () =>
-      streaming ? [] : processing.flatMap(segments => segments.flatMap(segment => segment.rows)),
-    [processing, streaming]
+      streaming
+        ? []
+        : segments.flatMap(segment =>
+            segment.kind === 'processing'
+              ? buildMessageDisplaySegments(segment.blocks, '', showThinkingBlocks).flatMap(
+                  group => group.rows
+                )
+              : []
+          ),
+    [segments, showThinkingBlocks, streaming]
   )
   const [expanded, setExpanded] = useState(false)
   const collapsed = useAutomaticCollapse(
@@ -149,7 +136,7 @@ export function ProcessingTimeline({
             </AssistantMarkdown>
           )
         }
-        const groups = processing[index]
+        const groups = buildMessageDisplaySegments(segment.blocks, '', showThinkingBlocks)
         if (!groups.length) return null
         return (
           <View
@@ -468,7 +455,7 @@ function GeneratedImageGallery({ images }: { images: GeneratedImageArtifact[] })
   )
 }
 
-function ProcessingRow({ row }: { row: MessageDisplayRow }) {
+const ProcessingRow = memo(function ProcessingRow({ row }: { row: MessageDisplayRow }) {
   if (row.type === 'tool-group') {
     return <ToolActivityGroup row={row} />
   }
@@ -488,7 +475,7 @@ function ProcessingRow({ row }: { row: MessageDisplayRow }) {
       {block.content}
     </AssistantMarkdown>
   )
-}
+})
 
 function ToolActivityGroup({ row }: { row: Extract<MessageDisplayRow, { type: 'tool-group' }> }) {
   const theme = useTheme()

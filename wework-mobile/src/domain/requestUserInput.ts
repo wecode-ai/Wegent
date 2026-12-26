@@ -149,21 +149,21 @@ export function preserveMobileUserInput(
   previous: ChatMessage[],
   snapshot: ChatMessage[]
 ): ChatMessage[] {
-  const previousBlocks = new Map(
-    previous
-      .flatMap(message => message.blocks ?? [])
-      .filter((block): block is ChatToolBlock => block.type === 'tool')
-      .map(block => [block.id, block])
-  )
+  let previousBlocks: Map<string, ChatToolBlock> | undefined
   return updateUserInputBlocks(snapshot, block => {
+    if (!isRequestUserInputBlock(block)) return block
+    // Ordinary command output cannot restore an answer. Build the lookup
+    // only when the new page contains a question, preserving the last owner.
+    if (!previousBlocks) {
+      previousBlocks = new Map()
+      for (const message of previous) {
+        for (const prior of message.blocks ?? []) {
+          if (prior.type === 'tool') previousBlocks.set(prior.id, prior)
+        }
+      }
+    }
     const local = previousBlocks.get(block.id)
-    if (
-      !local ||
-      local === block ||
-      !isRequestUserInputBlock(local) ||
-      !isRequestUserInputBlock(block)
-    )
-      return block
+    if (!local || local === block || !isRequestUserInputBlock(local)) return block
     if (
       requestUserInputPayloadKey(local.renderPayload) !==
       requestUserInputPayloadKey(block.renderPayload)

@@ -1,11 +1,18 @@
+import BTree from 'sorted-btree'
 import {
   getAssistantContentPresentation,
   isCancelledAssistantMessage,
   projectRuntimeAssistantDisplay,
 } from '../../../packages/chat-core/src/runtime-turn-projection'
 import { finalizeBlocks, isActiveStatus } from './mobileProcessingBlocks'
-import { presentationKey, processingSummary, rootProcessingBlocks } from './mobileSubagents'
-import { displayOrder } from './mobileDisplayItems'
+import {
+  presentationKey,
+  processingSummary,
+  rootProcessingBlocks,
+  takeParentEdits,
+} from './mobileSubagents'
+import { createIndexedEditor } from './transcriptRows'
+import { displayOrder, retainProcessingEdits } from './mobileDisplayItems'
 import {
   getToolActivityKind as getDesktopToolActivityKind,
   isWebSearchToolName,
@@ -69,7 +76,11 @@ const HIDDEN_TOOLS = new Set(['write_stdin', 'functions.write_stdin'])
 export function buildMessageDisplayRows(
   blocks: ChatProcessingBlock[] | undefined,
   finalContent: string,
-  options: { groupCompletedTools?: boolean; showThinkingBlocks?: boolean } = {}
+  options: {
+    groupCompletedTools?: boolean
+    showThinkingBlocks?: boolean
+    onNarrative?: (blockIndex: number, rowIndex: number) => void
+  } = {}
 ): MessageDisplayRow[] {
   const source = blocks ?? []
   const groupCompletedTools = options.groupCompletedTools ?? true
@@ -101,7 +112,7 @@ export function buildMessageDisplayRows(
     consecutiveFileChanges = []
   }
 
-  for (const block of source) {
+  for (const [index, block] of source.entries()) {
     if (block.type === 'subagent') continue
     if (block.type === 'thinking' && !options.showThinkingBlocks) continue
     if (block.type === 'tool' && isHiddenTool(block)) continue
@@ -137,7 +148,10 @@ export function buildMessageDisplayRows(
     flushCompletedTools()
     flushFileChanges()
     if (block.type === 'text' && block.content.trim() === finalContent.trim()) continue
-    if (block.content.trim()) rows.push({ type: 'narrative', id: block.id, block })
+    if (block.content.trim()) {
+      options.onNarrative?.(index, rows.length)
+      rows.push({ type: 'narrative', id: block.id, block })
+    }
   }
 
   flushCompletedTools()
@@ -146,15 +160,44 @@ export function buildMessageDisplayRows(
 }
 
 const emptyBlocks: ChatProcessingBlock[] = []
-const visibleTimelines = new WeakMap<
-  object,
-  {
-    cancelled: boolean
-    texts: Set<string>
-    duplicate?: string
-    blocks: ChatProcessingBlock[]
+interface VisibleTimeline {
+  cancelled: boolean
+  texts: BTree<string, number>
+  duplicate?: string
+  blocks: ChatProcessingBlock[]
+  positions: Map<string, number>
+}
+const visibleTimelines = new WeakMap<object, VisibleTimeline>()
+const editBlock = createIndexedEditor<ChatProcessingBlock>()
+
+// Empty prose or an exact copy of the final reply can change segment boundaries.
+// Otherwise only the edited narrative rows and their owning segments change.
+function editTimeline(
+  previous: VisibleTimeline,
+  edits: ChatNarrativeBlock[],
+  content: string,
+  items: ChatMessage['runtimeDisplayItems']
+) {
+  const texts = previous.texts.clone()
+  let blocks = previous.blocks
+  for (const block of edits) {
+    const index = previous.positions.get(block.id)
+    const text = block.content.trim()
+    if (index === undefined || !text || (block.type === 'text' && text === content)) return
+    const before = blocks[index]!
+    if (before.type !== block.type || !before.content.trim()) return
+    if (block.type === 'text') {
+      const old = before.content.trim()
+      const count = texts.get(old)!
+      if (count === 1) texts.delete(old)
+      else texts.set(old, count - 1)
+      texts.set(text, (texts.get(text) ?? 0) + 1)
+    }
+    blocks = editProcessingBlock(blocks, index, block)
   }
->()
+  retainProcessingEdits(previous.blocks, blocks, edits, editProcessingBlock, items)
+  return { ...previous, blocks, texts }
+}
 
 // Prose affects tool visibility only when it exactly repeats a text block.
 function timelineBlocks(message: ChatMessage, thinking: boolean) {
@@ -163,26 +206,42 @@ function timelineBlocks(message: ChatMessage, thinking: boolean) {
   if (!root.length) return emptyBlocks
   const cancelled = isCancelledAssistantMessage(message)
   const key = presentationKey(message.blocks, thinking ? 'thinking' : 'parent')
-  const cached = visibleTimelines.get(key)
+  const edits = !thinking && takeParentEdits(key)
+  const cached = visibleTimelines.get(edits ? edits.base : key)
   const content =
-    cached?.texts.size === 0 ? '' : getAssistantContentPresentation(message).content.trim()
+    !edits && cached?.texts.size === 0
+      ? ''
+      : getAssistantContentPresentation(
+          message,
+          message.runtimeDisplayItems && displayOrder(message.runtimeDisplayItems).prose
+        ).content.trim()
   if (
     cached &&
     cached.cancelled === cancelled &&
     (cached.texts.has(content) ? content : undefined) === cached.duplicate
-  )
-    return cached.blocks
+  ) {
+    if (!edits) return cached.blocks
+    const updated =
+      !cancelled &&
+      editTimeline(cached, [...edits.blocks.values()], content, message.runtimeDisplayItems)
+    if (updated) {
+      visibleTimelines.set(key, updated)
+      return updated.blocks
+    }
+  }
   const source = cancelled ? finalizeBlocks(root, 'done')! : root
-  const texts = cached?.texts ?? new Set<string>()
+  const texts = new BTree<string, number>()
+  const positions = new Map<string, number>()
   const blocks: ChatProcessingBlock[] = []
   for (const block of source) {
     if (block.type === 'thinking' && (!thinking || !block.content.trim())) continue
     if (block.type === 'text') {
       const text = block.content.trim()
       if (!text) continue
-      texts.add(text)
+      texts.set(text, (texts.get(text) ?? 0) + 1)
       if (text === content) continue
     }
+    if (block.type === 'text' || block.type === 'plan') positions.set(block.id, blocks.length)
     // Live output belongs to the immutable transcript. The timeline presents
     // the command input and status, so never cache a partial output here.
     if (block.type === 'tool' && isActiveStatus(block.status) && block.toolOutput !== undefined) {
@@ -195,18 +254,43 @@ function timelineBlocks(message: ChatMessage, thinking: boolean) {
     texts,
     duplicate: texts.has(content) ? content : undefined,
     blocks,
+    positions,
   })
   return blocks
 }
 
 export function projectAssistantTimeline(message: ChatMessage, showThinkingBlocks = false) {
-  const order = message.runtimeDisplayItems && displayOrder(message.runtimeDisplayItems)
-  return projectRuntimeAssistantDisplay(
-    message,
-    timelineBlocks(message, showThinkingBlocks),
-    false,
-    order
-  )
+  const blocks = timelineBlocks(message, showThinkingBlocks)
+  const order = message.runtimeDisplayItems && displayOrder(message.runtimeDisplayItems, blocks)
+  return projectRuntimeAssistantDisplay(message, blocks, false, order)
+}
+
+interface GroupLayout {
+  showThinkingBlocks: boolean
+  groups: MessageDisplaySegment[]
+  positions: Map<number, { group: number; index: number }>
+}
+const groupLayouts = new WeakMap<ChatProcessingBlock[], GroupLayout>()
+const editGroup = createIndexedEditor<MessageDisplaySegment>()
+const editRow = createIndexedEditor<MessageDisplayRow>()
+
+function editProcessingBlock(
+  blocks: ChatProcessingBlock[],
+  index: number,
+  block: ChatNarrativeBlock
+) {
+  const next = editBlock(blocks, index, block)
+  const layout = groupLayouts.get(blocks)
+  const location = layout?.positions.get(index)
+  if (layout && location) {
+    const group = layout.groups[location.group]!
+    const rows = editRow(group.rows, location.index, { type: 'narrative', id: block.id, block })
+    groupLayouts.set(next, {
+      ...layout,
+      groups: editGroup(layout.groups, location.group, { ...group, rows }),
+    })
+  }
+  return next
 }
 
 export function buildMessageDisplaySegments(
@@ -215,6 +299,8 @@ export function buildMessageDisplaySegments(
   showThinkingBlocks = false
 ): MessageDisplaySegment[] {
   const source = blocks ?? []
+  const cached = groupLayouts.get(source)
+  if (!finalContent && cached?.showThinkingBlocks === showThinkingBlocks) return cached.groups
   const segments: Array<{ kind: MessageDisplaySegment['kind']; blocks: ChatProcessingBlock[] }> = []
 
   for (const block of source) {
@@ -224,16 +310,23 @@ export function buildMessageDisplaySegments(
     else segments.push({ kind, blocks: [block] })
   }
 
-  return segments.flatMap(segment => {
+  const groups: MessageDisplaySegment[] = []
+  const positions = new Map<number, { group: number; index: number }>()
+  let start = 0
+  for (const segment of segments) {
     const rows = buildMessageDisplayRows(segment.blocks, finalContent, {
       groupCompletedTools: segment.kind === 'tool',
       showThinkingBlocks,
+      onNarrative: (offset, index) =>
+        positions.set(start + offset, { group: groups.length, index }),
     })
-    return rows.length
-      ? // Match PC segment ownership: completion changes rows, not the source segment.
-        [{ id: `${segment.kind}:${segment.blocks[0]!.id}`, kind: segment.kind, rows }]
-      : []
-  })
+    start += segment.blocks.length
+    // Completion changes the rows, never their source segment's identity.
+    if (rows.length)
+      groups.push({ id: `${segment.kind}:${segment.blocks[0]!.id}`, kind: segment.kind, rows })
+  }
+  if (!finalContent) groupLayouts.set(source, { showThinkingBlocks, groups, positions })
+  return groups
 }
 
 export function processingActivityStats(rows: MessageDisplayRow[]): ProcessingActivityStats {

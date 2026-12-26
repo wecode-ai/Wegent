@@ -58,6 +58,7 @@ import {
   nativeSubagentBlock,
   uniqueMessages,
   updateStreamAssistant as updateAssistant,
+  type InterruptedRow,
   type StreamIdentity,
 } from './mobileMessageOrdering'
 import { mergeProcessingBlockUpdate } from '../../../packages/chat-core/src/workbench-message-reducer'
@@ -86,7 +87,7 @@ export type ChatAction =
       type: 'merge-latest'
       messages: RuntimeTranscriptMessage[]
       running?: boolean
-      recovering?: boolean
+      recovery?: ReadonlyMap<ChatMessage, InterruptedRow>
     }
   | ({ type: 'optimistic-user' } & Pick<
       ChatMessage,

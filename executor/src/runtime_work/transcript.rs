@@ -549,6 +549,7 @@ impl<'a> TurnTranscriptProjector<'a> {
         collect_assistant_message(
             item,
             self.created_at,
+            self.assistant_status,
             self.fold_commentary,
             self.assistant_status == "streaming"
                 || self

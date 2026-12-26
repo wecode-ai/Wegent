@@ -1122,6 +1122,10 @@ describe('creating a conversation on the only computer', () => {
     await receive(11, '!')
     await act(async () => nextPage.resolve(page('final', 'Correct!🙂')))
     expect(state.messages[0]?.content).toBe('Correct!🙂!!结')
+    // The next reconnect may still return an earlier prefix.
+    mocks.transcript.mockResolvedValueOnce(page('final', 'Corr'))
+    await act(() => reconnect())
+    expect(state.messages[0]?.content).toBe('Correct!🙂!!结')
     await receive(9, '!')
     await receive(12, '？结')
     expect(projectAssistantTimeline(state.messages[0]!).segments.at(-1)).toMatchObject({

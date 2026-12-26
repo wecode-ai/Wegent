@@ -5,7 +5,12 @@ import {
   projectWorkbenchSubagentActivity,
   type WorkbenchProcessingBlock,
 } from '../../../packages/chat-core/src/workbench-message-reducer'
-import type { ChatMessage, ChatProcessingBlock, ChatSubagentBlock } from '@/types/runtime'
+import type {
+  ChatMessage,
+  ChatNarrativeBlock,
+  ChatProcessingBlock,
+  ChatSubagentBlock,
+} from '@/types/runtime'
 import { isActiveStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
 import type { ProcessingBlock } from '../../../packages/chat-core/src/runtime-conversation'
 import { isRequestUserInputBlock } from '../../../packages/chat-core/src/runtime-user-input'
@@ -50,6 +55,31 @@ interface BlockLayout {
   visible?: Map<string, number>
 }
 const layouts = new WeakMap<ChatProcessingBlock[], BlockLayout>()
+
+// Several stream events can arrive before React renders. Keep just the latest
+// edit per block and the last projected key, never a chain of older frames.
+interface ParentEdits {
+  base: object
+  blocks: BTree<string, ChatNarrativeBlock>
+}
+const parentEdits = new WeakMap<object, ParentEdits>()
+
+export function takeParentEdits(key: object) {
+  const edits = parentEdits.get(key)
+  parentEdits.delete(key)
+  return edits
+}
+
+function nextParentContent(previous: object, block: ChatProcessingBlock) {
+  const key = {}
+  if (block.type === 'text' || block.type === 'plan') {
+    const pending = parentEdits.get(previous)
+    const blocks = pending?.blocks.clone() ?? new BTree<string, ChatNarrativeBlock>()
+    blocks.set(block.id, block)
+    parentEdits.set(key, { base: pending?.base ?? previous, blocks })
+  }
+  return key
+}
 
 function keepsTimelineOpen(block: ChatProcessingBlock | ProcessingBlock) {
   return !isTerminalBlockStatus(block.status) || (block.type === 'plan' && !!block.content.trim())
@@ -311,7 +341,9 @@ function retainLayout(
     delta || parentChanged || block.type === 'thinking'
       ? {
           ...index,
-          parentContent: parentChanged ? {} : index.parentContent,
+          parentContent: parentChanged
+            ? nextParentContent(index.parentContent, block)
+            : index.parentContent,
           collapseBlockers: index.collapseBlockers + delta,
         }
       : index
