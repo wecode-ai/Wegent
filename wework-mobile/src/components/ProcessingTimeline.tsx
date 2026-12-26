@@ -1,6 +1,6 @@
 import * as Clipboard from 'expo-clipboard'
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { memo, useMemo, useRef, useState, type ComponentProps } from 'react'
+import { memo, useCallback, useMemo, useRef, useState, type ComponentProps } from 'react'
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -23,12 +23,14 @@ import {
   processingSegmentTitle,
   projectAssistantTimeline,
   shouldCollapseCompletedProcessing,
+  timelineAnchors,
   toolCommand,
   type GeneratedImageArtifact,
   type MessageDisplayRow,
   type MessageDisplaySegment,
   type ToolActivityKind,
 } from '@/domain/messagePresentation'
+import { renderItems } from './TimelineItems'
 import { showErrorAlert } from '@/services/errorAlerts'
 import { mobileTokens } from '@/mobileTokens'
 import type { ChatFileChangesBlock, ChatMessage, ChatToolBlock } from '@/types/runtime'
@@ -47,7 +49,9 @@ export function ProcessingTimeline({
   message,
   showThinkingBlocks = false,
   onOutputCopied,
-  ...userInput
+  pendingInputKeys,
+  onRequestUserInputSubmit,
+  onRequestUserInputSkip,
 }: {
   message: ChatMessage
   showThinkingBlocks?: boolean
@@ -62,6 +66,7 @@ export function ProcessingTimeline({
     [message, showThinkingBlocks]
   )
   const images = useMemo(() => generatedImagesFromBlocks(message.blocks), [message.blocks])
+  const position = timelineAnchors(message)
   const rows = useMemo(
     () =>
       streaming
@@ -112,6 +117,100 @@ export function ProcessingTimeline({
         )
       : null
 
+  const renderGroup = useCallback(
+    (group: MessageDisplaySegment, live: boolean) => (
+      <ProcessingSegment
+        key={group.id}
+        segment={group}
+        live={live}
+        position={position}
+        pendingInputKeys={pendingInputKeys}
+        onRequestUserInputSubmit={onRequestUserInputSubmit}
+        onRequestUserInputSkip={onRequestUserInputSkip}
+      />
+    ),
+    [pendingInputKeys, onRequestUserInputSubmit, onRequestUserInputSkip, position]
+  )
+  const messageId = message.id
+  const { onSurface, onSurfaceVariant } = theme.colors
+  const renderSegment = useCallback(
+    (segment: (typeof segments)[number], last: boolean) => {
+      if (segment.kind === 'content') {
+        return (
+          <AssistantMarkdown
+            key={interleaved ? segment.id : 'content:' + messageId}
+            streaming={streaming}
+            onOutputCopied={onOutputCopied}
+          >
+            {segment.content}
+          </AssistantMarkdown>
+        )
+      }
+      const groups = buildMessageDisplaySegments(segment.blocks, '', showThinkingBlocks)
+      if (!groups.length) return null
+      const origin = position?.(segment.id) ?? 0
+      return (
+        <View
+          key={segment.id}
+          style={collapsed ? styles.completedTimeline : styles.timeline}
+          testID={`${collapsed ? 'completed-processing' : 'processing-timeline'}-${messageId}`}
+        >
+          {collapsed ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded }}
+              onPress={() => setExpanded(current => !current)}
+              style={[styles.completedHeader, { backgroundColor: tokens.compactTagBg }]}
+              testID={`completed-processing-toggle-${messageId}`}
+            >
+              <Ionicons
+                color={hasFailure ? tokens.danger : tokens.additions}
+                name={hasFailure ? 'alert-circle-outline' : 'checkmark-circle-outline'}
+                size={16}
+              />
+              <Text style={[styles.completedLabel, { color: onSurface }]} variant="bodyMedium">
+                {duration}
+              </Text>
+              <Ionicons
+                color={onSurfaceVariant}
+                name={expanded ? 'chevron-down' : 'chevron-forward'}
+                size={15}
+              />
+            </Pressable>
+          ) : null}
+          <View
+            accessibilityElementsHidden={hidden}
+            importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
+            style={[styles.segments, collapsed && styles.completedContent, hidden && styles.hidden]}
+            testID={collapsed ? `completed-processing-content-${messageId}` : undefined}
+          >
+            {renderItems(groups, renderGroup, {
+              live: streaming && last,
+              position: group => (position?.(group.anchor) ?? origin) - origin,
+            })}
+          </View>
+        </View>
+      )
+    },
+    [
+      interleaved,
+      messageId,
+      streaming,
+      onOutputCopied,
+      showThinkingBlocks,
+      collapsed,
+      expanded,
+      tokens,
+      hasFailure,
+      onSurface,
+      duration,
+      onSurfaceVariant,
+      hidden,
+      renderGroup,
+      position,
+    ]
+  )
+
   return (
     <>
       {cancelled && message.stoppedNotice !== false ? (
@@ -124,87 +223,31 @@ export function ProcessingTimeline({
           {duration}
         </Text>
       ) : null}
-      {segments.map((segment, index) => {
-        if (segment.kind === 'content') {
-          return (
-            <AssistantMarkdown
-              key={interleaved ? segment.id : 'content:' + message.id}
-              streaming={streaming}
-              onOutputCopied={onOutputCopied}
-            >
-              {segment.content}
-            </AssistantMarkdown>
-          )
-        }
-        const groups = buildMessageDisplaySegments(segment.blocks, '', showThinkingBlocks)
-        if (!groups.length) return null
-        return (
-          <View
-            key={segment.id}
-            style={collapsed ? styles.completedTimeline : styles.timeline}
-            testID={`${collapsed ? 'completed-processing' : 'processing-timeline'}-${message.id}`}
-          >
-            {collapsed ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityState={{ expanded }}
-                onPress={() => setExpanded(current => !current)}
-                style={[styles.completedHeader, { backgroundColor: tokens.compactTagBg }]}
-                testID={`completed-processing-toggle-${message.id}`}
-              >
-                <Ionicons
-                  color={hasFailure ? tokens.danger : tokens.additions}
-                  name={hasFailure ? 'alert-circle-outline' : 'checkmark-circle-outline'}
-                  size={16}
-                />
-                <Text
-                  style={[styles.completedLabel, { color: theme.colors.onSurface }]}
-                  variant="bodyMedium"
-                >
-                  {duration}
-                </Text>
-                <Ionicons
-                  color={theme.colors.onSurfaceVariant}
-                  name={expanded ? 'chevron-down' : 'chevron-forward'}
-                  size={15}
-                />
-              </Pressable>
-            ) : null}
-            <View
-              accessibilityElementsHidden={hidden}
-              importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
-              style={[
-                styles.segments,
-                collapsed && styles.completedContent,
-                hidden && styles.hidden,
-              ]}
-              testID={collapsed ? `completed-processing-content-${message.id}` : undefined}
-            >
-              {groups.map((group, groupIndex) => (
-                <ProcessingSegment
-                  key={group.id}
-                  segment={group}
-                  live={
-                    streaming && index === segments.length - 1 && groupIndex === groups.length - 1
-                  }
-                  {...userInput}
-                />
-              ))}
-            </View>
-          </View>
-        )
+      {renderItems(segments, renderSegment, {
+        position: interleaved ? segment => position?.(segment.id) : undefined,
+        keyOf: segment =>
+          segment.kind === 'content' && !interleaved ? 'content:' + messageId : segment.id,
       })}
       {images.length ? <GeneratedImageGallery images={images} /> : null}
     </>
   )
 }
 
+function renderRow(row: MessageDisplayRow) {
+  return <ProcessingRow key={row.id} row={row} />
+}
+
 const ProcessingSegment = memo(
   function ProcessingSegment({
     segment,
     live,
+    position,
     ...userInput
-  }: { segment: MessageDisplaySegment; live: boolean } & UserInputPresentation) {
+  }: {
+    segment: MessageDisplaySegment
+    live: boolean
+    position: ReturnType<typeof timelineAnchors>
+  } & UserInputPresentation) {
     if (segment.kind === 'tool') {
       const groups: MessageDisplayRow[][] = []
       for (const row of segment.rows) {
@@ -243,11 +286,12 @@ const ProcessingSegment = memo(
         </>
       )
     }
+    const origin = position?.(segment.anchor) ?? 0
     return (
       <View style={styles.narrativeSegment}>
-        {segment.rows.map(row => (
-          <ProcessingRow key={row.id} row={row} />
-        ))}
+        {renderItems(segment.rows, renderRow, {
+          position: row => (position?.(row.id) ?? origin) - origin,
+        })}
       </View>
     )
   },
@@ -259,7 +303,8 @@ const ProcessingSegment = memo(
     previous.onRequestUserInputSubmit === next.onRequestUserInputSubmit &&
     previous.onRequestUserInputSkip === next.onRequestUserInputSkip &&
     (previous.segment === next.segment ||
-      (previous.segment.id === next.segment.id &&
+      (previous.segment.kind === 'tool' &&
+        previous.segment.id === next.segment.id &&
         previous.segment.rows.length === next.segment.rows.length &&
         previous.segment.rows.every((row, index) =>
           sameDisplayRow(row, next.segment.rows[index]!)

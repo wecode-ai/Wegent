@@ -71,8 +71,8 @@ import type {
 
 const EMPTY_WORK: RuntimeWorkListResponse = { projects: [], chats: [], totalTasks: 0 }
 const DEVICE_UNAVAILABLE = '设备已不可用，请刷新设备列表'
-type SubscriptionOwner = { revoked?: 'remote' | 'cache' }
-// Read owners retain failures and expose their own retry through the avatar.
+type SubscriptionOwner = { revoked?: 'remote' | 'cache'; provisional?: boolean }
+// Failed reads retain their own retry, shared by the conversation and the sidebar.
 const readFailureRecorded = () => {}
 export function useMobileRuntime(
   config: RuntimeSessionConfig | null,
@@ -198,9 +198,11 @@ export function useMobileRuntime(
       const older = page === 'older'
       const phoneOwned = local?.ownsDevice(address.deviceId) ?? false
       const title =
-        flattenConversations(workRef.current).find(
-          item => runtimeTranscriptKey(item.address) === key
-        )?.title ?? '历史消息'
+        page === 'revoked'
+          ? '历史消息'
+          : (flattenConversations(workRef.current).find(
+              item => runtimeTranscriptKey(item.address) === key
+            )?.title ?? '历史消息')
       reportFailure({
         id: `transcript${older ? '-older' : ''}:${key}`,
         label: `${phoneOwned ? '本机' : '云设备'}会话 · ${title}${older ? ' · 更早消息' : ''}`,
@@ -276,14 +278,31 @@ export function useMobileRuntime(
     forget: forgetTranscript,
   } = useMobileTranscript(api, currentAddressRef, reportTranscriptFailure, observeTranscript, cache)
 
+  const historyFailure = useMemo(() => {
+    if (historyLoaded || messages.length || !currentAddress || !failures.length) return
+    const id = `transcript:${runtimeTranscriptKey(currentAddress)}`
+    const failure = failures.find(item => item.id === id)
+    if (failure)
+      return {
+        error: failure.error,
+        retrying: failure.retrying,
+        retry: () => retryFailure(failure),
+      }
+  }, [currentAddress, failures, historyLoaded, messages.length, retryFailure])
+
   useLayoutEffect(
     () =>
       stream.subscribeAccessRevoked?.(id => {
-        const owner = activeSubscription.current
-        if (owner && currentAddressRef.current?.deviceId === id) owner.revoked ??= 'remote'
+        const address = currentAddressRef.current
+        const owner = address?.deviceId === id ? activeSubscription.current : null
+        const retryable = owner && !owner.revoked && !owner.provisional
+        if (owner) owner.revoked ??= 'remote'
         revokeDevices(new Set([id]))
+        // Clearing the parent also unmounts the denied child read. A pending
+        // create has no page to reload and keeps its own draft recovery.
+        if (retryable && address) reportTranscriptFailure(DEVICE_UNAVAILABLE, address, 'revoked')
       }),
-    [stream, revokeDevices]
+    [stream, revokeDevices, reportTranscriptFailure]
   )
 
   const userInput = useMobileUserInput({
@@ -390,8 +409,7 @@ export function useMobileRuntime(
   )
 
   const subscribe = useCallback(
-    (address: RuntimeTaskAddress, waitForConnection = true) => {
-      const owner: SubscriptionOwner = {}
+    (address: RuntimeTaskAddress, waitForConnection = true, owner: SubscriptionOwner = {}) => {
       activeSubscription.current = owner
       const replaced = () => activeSubscription.current !== owner
       const accessRevoked = () => !replaced() && owner.revoked === 'remote'
@@ -832,7 +850,8 @@ export function useMobileRuntime(
         clearMobileTaskOutcome(provisionalAddress)
         sendTransition = lifecycle.sendRequested(provisionalAddress)
         publishTaskLifecycle()
-        subscription = subscribe(provisionalAddress)
+        const draftOwner = { provisional: true }
+        subscription = subscribe(provisionalAddress, true, draftOwner)
         await subscription.ready
         subscription.requireCurrent()
 
@@ -867,6 +886,7 @@ export function useMobileRuntime(
         })
         if (!response.accepted) throw new Error(response.error || '新会话未被执行器接受')
         pendingCreation = false
+        draftOwner.provisional = false
         // Never restore revoked history or overwrite a reopened conversation with the same IDs.
         if (atDraftAddress() && !subscription.current()) return true
         const resolvedAddress = {
@@ -1097,6 +1117,7 @@ export function useMobileRuntime(
     loading,
     conversationLoading: transcriptLoading,
     historyLoaded,
+    historyFailure,
     beforeCursor,
     loadingMoreMessagesBefore,
     refreshing,

@@ -74,24 +74,38 @@ function mainAgentState(messages: ChatMessage[], running?: boolean) {
   return { label: '已完成', active: false, failed: false }
 }
 
-export function ConversationAgentsPill({
+export function ConversationAgentsPill(props: ConversationAgentsPillProps) {
+  if (!props.address) return null
+  const summary = mobileSubagentSummary(liveMessages(props.messages))
+  if (!summary.owners.size) return null
+  // A cleared transcript must also retire the sheet and its selected child.
+  return (
+    <AgentMenu
+      key={JSON.stringify(props.address)}
+      {...props}
+      address={props.address}
+      summary={summary}
+    />
+  )
+}
+
+function AgentMenu({
   messages,
   address,
   api,
   running,
-}: ConversationAgentsPillProps) {
+  summary: { owners, active },
+}: ConversationAgentsPillProps & {
+  address: RuntimeTaskAddress
+  summary: ReturnType<typeof mobileSubagentSummary>
+}) {
   const theme = useTheme()
   const tokens = mobileTokens(theme.dark)
-  const live = liveMessages(messages)
-  const { owners, active } = mobileSubagentSummary(live)
-  const scope = JSON.stringify(address)
-  const [openedScope, setOpenedScope] = useState<string | null>(null)
-  const [presentedScope, setPresentedScope] = useState<string | null>(null)
+  const [open, setOpen] = useState(false)
+  const [presented, setPresented] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const open = openedScope === scope
-  if (!address || !owners.size) return null
   // iOS keeps the native sheet mounted until the closing animation finishes.
-  const mounted = open || presentedScope === scope
+  const mounted = open || presented
   const selected = mounted && selectedId !== null ? owners.latest(selectedId) : undefined
   const mainState = mainAgentState(mounted && !selected ? messages : [], running)
   return (
@@ -110,7 +124,7 @@ export function ConversationAgentsPill({
           testID="conversation-agents"
           onPress={() => {
             setSelectedId(null)
-            setOpenedScope(scope)
+            setOpen(true)
           }}
         >
           <Ionicons name="people-outline" size={14} color={theme.colors.onSurfaceVariant} />
@@ -125,10 +139,10 @@ export function ConversationAgentsPill({
         presentationStyle="pageSheet"
         animationType="slide"
         onShow={() => {
-          if (Platform.OS === 'ios') setPresentedScope(scope)
+          if (Platform.OS === 'ios') setPresented(true)
         }}
-        onDismiss={() => setPresentedScope(null)}
-        onRequestClose={() => setOpenedScope(null)}
+        onDismiss={() => setPresented(false)}
+        onRequestClose={() => setOpen(false)}
       >
         <SafeAreaProvider>
           <SafeAreaView
@@ -181,7 +195,7 @@ export function ConversationAgentsPill({
                     borderColor: tokens.cardBorder,
                   }}
                   style={styles.doneButton}
-                  onPress={() => setOpenedScope(null)}
+                  onPress={() => setOpen(false)}
                 >
                   <Text style={[styles.doneLabel, { color: theme.colors.onSurface }]}>完成</Text>
                 </LiquidGlassButton>
@@ -189,7 +203,7 @@ export function ConversationAgentsPill({
             </View>
             {selected ? (
               <SubagentConversation
-                key={`${scope}:${selectedId}`}
+                key={selectedId}
                 open={open}
                 block={selected}
                 address={address}
@@ -244,7 +258,10 @@ export function ConversationAgentsPill({
                   </View>
                 </View>
 
-                <AgentGroups agents={collectMobileSubagents(live)} onSelect={setSelectedId} />
+                <AgentGroups
+                  agents={collectMobileSubagents(liveMessages(messages))}
+                  onSelect={setSelectedId}
+                />
               </ScrollView>
             ) : null}
             {open && selected ? <SheetFilePreview /> : null}

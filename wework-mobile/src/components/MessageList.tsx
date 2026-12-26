@@ -1,6 +1,7 @@
 import { hasActiveMessage } from '@/domain/messageActivity'
 import { FollowUpEditor } from './FollowUpEditor'
 import type { MobileFollowUp } from '@/hooks/mobileFollowUp'
+import type { MobileRuntimeState } from '@/hooks/useMobileRuntime'
 import { useMessageMenu } from './useMessageMenu'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { KeyboardAwareLegendList, useKeyboardScrollToEnd } from '@legendapp/list/keyboard'
@@ -43,6 +44,7 @@ import { mobileTokens } from '@/mobileTokens'
 import type { Attachment, ChatMessage } from '@/types/runtime'
 import { OutputCopyContext } from '@/telemetry/outputCopyContext'
 import { ErrorNotice } from './errors/ErrorNotice'
+import { ConversationHistoryPlaceholder } from './ConversationHistoryPlaceholder'
 import { MessageContextMenu } from './MessageContextMenu'
 import { FileChangesSummary } from './FileChangesSummary'
 import { ProcessingTimeline } from './ProcessingTimeline'
@@ -62,6 +64,7 @@ interface MessageListProps extends RequestUserInputHandlers {
   messages: ChatMessage[]
   loading: boolean
   historyLoaded: boolean
+  historyFailure?: MobileRuntimeState['historyFailure']
   loadingMoreBefore: boolean
   running: boolean
   onLoadMoreBefore: () => Promise<void>
@@ -88,6 +91,7 @@ export function MessageList({
   messages,
   loading,
   historyLoaded,
+  historyFailure,
   loadingMoreBefore,
   running,
   onLoadMoreBefore,
@@ -98,7 +102,8 @@ export function MessageList({
   const live = liveMessages(messages)
   const order = messageOrder(messages)
   const listData = configuration ? configurationItems : order
-  const pendingInputKeys = new Set(pendingMobileUserInput(live).keys())
+  const pending = pendingMobileUserInput(live)
+  const pendingInputKeys = useMemo(() => new Set(pending.keys()), [pending])
   const previousRef = useRef({ dataKey, order, loading })
   const paginationRef = useRef({
     dataKey,
@@ -228,6 +233,7 @@ export function MessageList({
           messages,
           loading,
           historyLoaded,
+          historyFailure,
           pendingInputKeys,
           onRequestUserInputSubmit,
           onRequestUserInputSkip,
@@ -249,21 +255,17 @@ export function MessageList({
         }
         ListFooterComponent={
           <View>
-            {running && messages.at(-1)?.role !== 'assistant' ? (
+            {running && !historyFailure && messages.at(-1)?.role !== 'assistant' ? (
               <ThinkingIndicator preview="" />
             ) : null}
           </View>
         }
         ListEmptyComponent={
-          loading ? (
-            <ActivityIndicator style={styles.center} />
-          ) : historyLoaded && !beforeCursor ? (
-            <View style={styles.empty} testID="conversation-empty-history">
-              <Text style={styles.muted} variant="bodyLarge">
-                暂无消息
-              </Text>
-            </View>
-          ) : null
+          <ConversationHistoryPlaceholder
+            loading={loading}
+            empty={historyLoaded && !beforeCursor}
+            failure={historyFailure}
+          />
         }
         onStartReached={() => loadEarlier(false)}
         onReady={() => {
@@ -876,14 +878,6 @@ const styles = StyleSheet.create({
   messageSeparator: { height: 22 },
   olderMessagesLoader: { minHeight: 36, alignItems: 'center', justifyContent: 'center' },
   emptyContent: { flexGrow: 1 },
-  empty: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 40,
-    gap: 8,
-  },
-  muted: { opacity: 0.52, textAlign: 'center' },
   userRow: { alignItems: 'flex-end' },
   fileAttachmentPill: {
     maxWidth: '100%',

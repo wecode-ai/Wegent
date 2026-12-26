@@ -34,7 +34,7 @@ import {
   type ConversationSelector,
 } from '@/domain/conversationSelector'
 import { mobileTokens } from '@/mobileTokens'
-import type { NewConversationOptions } from '@/hooks/useMobileRuntime'
+import type { MobileRuntimeState, NewConversationOptions } from '@/hooks/useMobileRuntime'
 import {
   DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE,
   type RuntimeCommandApprovalMode,
@@ -104,6 +104,7 @@ interface ConversationScreenProps {
   entryRevision: number
   beforeCursor: string | null
   historyLoaded: boolean
+  historyFailure?: MobileRuntimeState['historyFailure']
   isNew: boolean
   loading: boolean
   loadingMoreMessagesBefore: boolean
@@ -471,6 +472,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
           beforeCursor={props.beforeCursor}
           loading={props.loading}
           historyLoaded={props.historyLoaded}
+          historyFailure={props.historyFailure}
           loadingMoreBefore={props.loadingMoreMessagesBefore}
           messages={props.messages}
           onRequestUserInputSubmit={props.onRequestUserInputSubmit}

@@ -6,6 +6,7 @@ import {
 } from '../../../packages/chat-core/src/runtime-turn-projection'
 import { finalizeBlocks, isActiveStatus } from './mobileProcessingBlocks'
 import {
+  blockPosition,
   presentationKey,
   processingSummary,
   rootProcessingBlocks,
@@ -59,6 +60,7 @@ export type MessageDisplayRow =
 
 export interface MessageDisplaySegment {
   id: string
+  anchor: string
   kind: 'tool' | 'narrative'
   rows: MessageDisplayRow[]
 }
@@ -265,6 +267,21 @@ export function projectAssistantTimeline(message: ChatMessage, showThinkingBlock
   return projectRuntimeAssistantDisplay(message, blocks, false, order)
 }
 
+// Hidden reasoning and duplicate reply text move visible rows but leave
+// their source positions intact. Keep the same lookup across content edits.
+const anchors = new WeakMap<object, (id: string) => number | undefined>()
+export function timelineAnchors({ blocks, runtimeDisplayItems }: ChatMessage) {
+  const positions = runtimeDisplayItems && displayOrder(runtimeDisplayItems).positions
+  const key = positions ?? (blocks && presentationKey(blocks, 'tools'))
+  if (!key) return
+  let lookup = anchors.get(key)
+  if (!lookup) {
+    lookup = positions ? id => positions.get(id)?.first : id => blockPosition(blocks!, id)?.index
+    anchors.set(key, lookup)
+  }
+  return lookup
+}
+
 interface GroupLayout {
   showThinkingBlocks: boolean
   groups: MessageDisplaySegment[]
@@ -322,8 +339,10 @@ export function buildMessageDisplaySegments(
     })
     start += segment.blocks.length
     // Completion changes the rows, never their source segment's identity.
-    if (rows.length)
-      groups.push({ id: `${segment.kind}:${segment.blocks[0]!.id}`, kind: segment.kind, rows })
+    if (rows.length) {
+      const anchor = segment.blocks[0]!.id
+      groups.push({ id: `${segment.kind}:${anchor}`, anchor, kind: segment.kind, rows })
+    }
   }
   if (!finalContent) groupLayouts.set(source, { showThinkingBlocks, groups, positions })
   return groups

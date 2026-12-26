@@ -2356,8 +2356,91 @@ describe('creating a conversation on the only computer', () => {
       stream.dispose()
       vi.unstubAllGlobals()
     }
-    return { stream, fetcher, dispose }
+    return { api, stream, fetcher, dispose }
   }
+
+  it('retries the parent page after the child RPC revokes desktop access', async () => {
+    const { api, stream, dispose } = await remoteConsentFixture()
+    const events: string[] = []
+    let code = 'unknown_thread'
+    Object.assign(stream, {
+      client: {
+        ensureConnected: vi.fn(),
+        dispose: vi.fn(),
+        socket: {
+          connected: true,
+          on: vi.fn(),
+          off: vi.fn(),
+          emit(
+            _: string,
+            request: { method: string; params: { threadId: string } },
+            ack: (reply: unknown) => void
+          ) {
+            events.push(request.method + ':' + request.params.threadId)
+            ack({ ok: false, error: { code, message: 'Private rejection' } })
+          },
+        },
+      },
+    })
+    try {
+      mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+      mocks.transcript.mockResolvedValue({
+        taskId: 'task',
+        running: false,
+        beforeCursor: 'older',
+        messages: [{ id: 'saved', role: 'user', content: 'Private history' }],
+      })
+      await mount()
+      const item = state.conversations[0]!
+      await act(() => state.openConversation(item))
+      const denied = () =>
+        act(async () => {
+          await expect(api.getSubagentTranscript(item.address, 'child')).rejects.toMatchObject({
+            code,
+          })
+        })
+      await denied()
+      expect(state.messages[0]?.content).toBe('Private history')
+      expect(state.failures).toHaveLength(0)
+      code = 'remote_control_disabled'
+      for (let cycle = 0; cycle < 2; cycle++) {
+        const [, late] = mocks.conversationSubscribe.mock.lastCall!
+        await denied()
+        expect(state.currentAddress).toEqual(item.address)
+        expect(state.messages).toEqual([])
+        expect(state.historyLoaded).toBe(false)
+        expect(state.beforeCursor).toBeNull()
+        expect(state.failures).toHaveLength(1)
+        const retry = state.historyFailure!
+        expect(retry.error).toBe('设备已不可用，请刷新设备列表')
+        await act(async () => {
+          await Promise.all([retry.retry(), retry.retry()])
+        })
+        expect(mocks.transcript).toHaveBeenCalledTimes(cycle + 2)
+        expect(mocks.transcript).toHaveBeenLastCalledWith(item.address)
+        expect(state.historyLoaded).toBe(true)
+        expect(state.failures).toHaveLength(0)
+        expect(state.historyFailure).toBeUndefined()
+        const [, current] = mocks.conversationSubscribe.mock.lastCall!
+        expect(current).not.toBe(late)
+        const delta = (value: string) => ({
+          name: 'response.output_text.delta',
+          payload: {
+            taskId: item.address.taskId,
+            subtaskId: 'turn',
+            data: { delta: value, offset: 0 },
+          },
+        })
+        await act(() => late(delta('stale')))
+        expect(state.messages.map(m => m.content)).toEqual(['Private history'])
+        await act(() => current(delta('active')))
+        expect(state.messages.at(-1)?.content).toBe('active')
+      }
+      expect(events).toEqual(Array(3).fill('runtime.tasks.transcript:child'))
+    } finally {
+      dispose()
+    }
+  })
 
   it('reports revoked access only for the original open conversation send', async () => {
     const { fetcher, dispose } = await remoteConsentFixture()
@@ -2441,6 +2524,7 @@ describe('creating a conversation on the only computer', () => {
         })
         expect(revoked).toHaveBeenLastCalledWith(new Set(['app-record-11']))
         expect(state.currentAddress).toBeNull()
+        expect(state.failures.some(failure => failure.id.startsWith('transcript:'))).toBe(false)
         const task = runtimeTaskKey(mocks.create.mock.lastCall![0])
         expect(state.taskRunningByKey.get(task)).toBe(false)
         expect(state.running).toBe(false)

@@ -404,6 +404,22 @@ describe('conversation subagent entry and isolated child view', () => {
     )
   })
 
+  it('leaves child details closed after the parent history is cleared and read again', async () => {
+    currentMessages = messages(agent('child', 'done'))
+    await render()
+    for (let cycle = 1; cycle <= 2; cycle++) {
+      await press('conversation-agents')
+      await press('subagent-open-child')
+      expect(api.getSubagentTranscript).toHaveBeenCalledTimes(cycle)
+      currentMessages = []
+      await act(() => renderer.update(tree()))
+      currentMessages = messages(agent('child', 'done'))
+      await act(() => renderer.update(tree()))
+      expect(renderer.root.findByType('Modal' as never).props.visible).toBe(false)
+      expect(api.getSubagentTranscript).toHaveBeenCalledTimes(cycle)
+    }
+  })
+
   it('cancels on complete address changes and ignores late results from the previous parent scope', async () => {
     currentMessages = messages(agent('child', 'done'))
     let finish!: (value: unknown) => void

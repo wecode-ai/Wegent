@@ -129,6 +129,7 @@ export function AssistantConversationScreen(props: Props) {
         beforeCursor={activeTask ? runtime.beforeCursor : null}
         loading={deviceAvailable && Boolean(item && (!activeTask || runtime.conversationLoading))}
         historyLoaded={!item || !deviceAvailable || Boolean(activeTask && runtime.historyLoaded)}
+        historyFailure={activeTask && deviceAvailable ? runtime.historyFailure : undefined}
         loadingMoreBefore={Boolean(activeTask && runtime.loadingMoreMessagesBefore)}
         messages={activeTask ? runtime.messages : []}
         running={Boolean(activeTask && (runtime.running || runtime.sending))}

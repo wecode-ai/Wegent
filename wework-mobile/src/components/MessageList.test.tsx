@@ -1,6 +1,9 @@
 import { submittedAttachment } from '@/domain/mobileUploadPreview'
 import * as Clipboard from 'expo-clipboard'
 import { chatReducer } from '@/domain/chatReducer'
+import { projectAssistantTimeline } from '@/domain/messagePresentation'
+import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
+import { hydrateRuntimeTranscript } from '@/domain/runtimeTranscriptHydration'
 import { createPreviewOverlay } from '@/domain/transcriptRows'
 import { KeyboardAwareLegendList } from '@legendapp/list/keyboard'
 import type { LegendListRef } from '@legendapp/list/react-native'
@@ -241,6 +244,16 @@ describe('conversation waiting, streaming and native list integration (PC contra
     await render([], { historyLoaded: false, running: false })
     expect(renderer!.root.findAllByProps({ testID: 'conversation-empty-history' })).toHaveLength(0)
     expect(JSON.stringify(renderer!.toJSON())).not.toMatch(/从这里开始|云端项目|暂无消息/)
+    const failure = { error: '设备已不可用，请刷新设备列表', retry: vi.fn(), retrying: false }
+    await render([], { historyLoaded: false, historyFailure: failure })
+    expect(JSON.stringify(renderer!.toJSON())).toContain(failure.error)
+    await act(() => button('conversation-history-error-retry').props.onPress())
+    expect(failure.retry).toHaveBeenCalledOnce()
+    await render([], { historyLoaded: false, historyFailure: { ...failure, retrying: true } })
+    expect(renderer!.root.findAllByType(ActivityIndicator)).toHaveLength(1)
+    expect(
+      renderer!.root.findAllByProps({ testID: 'conversation-history-error-retry' })
+    ).toHaveLength(0)
     await render([], { historyLoaded: false, loading: true, running: false })
     expect(renderer!.root.findAllByType(ActivityIndicator)).toHaveLength(1)
     await render([], { historyLoaded: true, running: false })
@@ -692,6 +705,78 @@ describe('conversation waiting, streaming and native list integration (PC contra
       'assistant',
     ])
   })
+
+  it.each([8, 128, 512])(
+    'updates only changed reply segments with a preview and %i tools',
+    async count => {
+      const overlay = createPreviewOverlay([user])
+      const tools = Array.from({ length: count }, (_, index) => {
+        const block = {
+          id: 'tool-' + index,
+          type: 'tool',
+          tool_name: 'bash',
+          status: 'done',
+        } as const
+        return [
+          { id: 'text-' + index, type: 'assistant_text' as const, content: 'part' + index },
+          { id: block.id, type: 'block' as const, block },
+        ]
+      }).flat()
+      const page = projectMobileRuntimeTranscript({
+        taskId: 'task',
+        workspacePath: '/work',
+        runtime: 'codex',
+        messages: [],
+        running: true,
+        turns: [
+          {
+            id: 'turn',
+            status: 'inProgress',
+            items: [
+              ...tools,
+              {
+                id: 'progress',
+                type: 'block',
+                block: { id: 'progress', type: 'text', status: 'streaming', content: 'Checking' },
+              },
+              { id: 'final', type: 'assistant_text', content: 'Reply' },
+            ],
+          },
+        ],
+      })
+      let live = hydrateRuntimeTranscript([], page, [], false).messages
+      const paint = () => render(overlay.rows(live), { historyLoaded: false })
+      await paint()
+      const { segments } = projectAssistantTimeline(live[0]!)
+      expect(segments).toHaveLength(count * 2 + 1)
+      let reads = 0
+      for (const segment of segments.slice(0, -2)) {
+        const kind = segment.kind
+        Object.defineProperty(segment, 'kind', {
+          get() {
+            reads++
+            return kind
+          },
+        })
+      }
+      for (const delta of ['!', '?']) {
+        for (const [name, data] of [
+          ['response.block.updated', { block_id: 'progress', updates: { content_delta: delta } }],
+          ['response.output_text.delta', { itemId: 'final', delta }],
+        ] as const) {
+          live = chatReducer(live, {
+            type: 'stream',
+            event: { name, payload: { subtaskId: 'turn', data } },
+          })
+          await paint()
+          expect(reads).toBe(0)
+        }
+        const tail = renderer!.root.findAllByType('AssistantMarkdown' as never).slice(-2)
+        const suffix = delta === '!' ? '!' : '!?'
+        expect(tail.map(row => row.props.children)).toEqual(['Checking' + suffix, 'Reply' + suffix])
+      }
+    }
+  )
 
   it('keeps preview row keys stable while painting live edits and retiring recycled cells', async () => {
     const overlay = createPreviewOverlay([user, { ...assistant, id: 'cached', content: 'Cached' }])

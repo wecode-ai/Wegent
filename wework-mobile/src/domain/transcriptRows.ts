@@ -82,6 +82,63 @@ function indexedView<T>(base: T[], read: (index: number) => T) {
   })
 }
 
+// Only arrays that reach the timeline need a render index. Fixed ranges
+// [0, 8), [8, 64), ... keep earlier children under the same React parents
+// when more items arrive. Each edit copies one path, never earlier snapshots.
+export type ItemRange<T> = { first: number; slot: number; key: string } & (
+  { item: T; last: boolean } | { children: ItemRange<T>[] }
+)
+const ranges = new WeakMap<unknown[], ItemRange<unknown>[]>()
+
+export function itemRanges<T extends { id: string }>(
+  items: T[],
+  source?: (item: T) => number | undefined,
+  keyOf?: (item: T) => string
+): ItemRange<T>[] {
+  const cached = ranges.get(items)
+  if (cached) return cached as ItemRange<T>[]
+  const roots: ItemRange<T>[] = []
+  let slot = -1
+  let level: ItemRange<T>[] = items.map((item, first) => {
+    slot = Math.max(slot + 1, source?.(item) ?? first)
+    return {
+      first,
+      slot,
+      key: `item:${keyOf?.(item) ?? item.id}`,
+      item,
+      last: first === items.length - 1,
+    }
+  })
+  for (let width = 8; level.length; width *= 8) {
+    const parents: ItemRange<T>[] = []
+    for (const node of level) {
+      if (node.slot < width) roots.push(node)
+      else {
+        const start = node.slot - (node.slot % width)
+        const parent = parents.at(-1)
+        if (parent && 'children' in parent && parent.slot === start) parent.children.push(node)
+        else
+          parents.push({ first: node.first, slot: start, key: `range:${start}`, children: [node] })
+      }
+    }
+    level = parents
+  }
+  ranges.set(items, roots)
+  return roots
+}
+
+function replaceRange<T>(nodes: ItemRange<T>[], index: number, item: T): ItemRange<T>[] {
+  const updated = nodes.slice()
+  let slot = nodes.length - 1
+  while (nodes[slot]!.first > index) slot--
+  const node = nodes[slot]!
+  updated[slot] =
+    'item' in node
+      ? { ...node, item }
+      : { ...node, children: replaceRange(node.children, index, item) }
+  return updated
+}
+
 export function createIndexedEditor<T>() {
   const versions = new WeakMap<T[], { base: T[]; edits: BTree<number, T> }>()
   return (items: T[], index: number, value: T) => {
@@ -91,6 +148,8 @@ export function createIndexedEditor<T>() {
     const edits = prior.with(index, value, true)
     const view = indexedView(base, i => edits.get(i) ?? base[i]!)
     versions.set(view, { base, edits })
+    const rendered = ranges.get(items)
+    if (rendered) ranges.set(view, replaceRange(rendered, index, value))
     return view
   }
 }

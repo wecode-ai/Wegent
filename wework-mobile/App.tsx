@@ -375,6 +375,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                     beforeCursor={runtime.beforeCursor}
                     loading={runtime.conversationLoading}
                     historyLoaded={runtime.historyLoaded}
+                    historyFailure={runtime.historyFailure}
                     loadingMoreMessagesBefore={runtime.loadingMoreMessagesBefore}
                     messages={runtime.messages}
                     model={runtime.selectedModel}

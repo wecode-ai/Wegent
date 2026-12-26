@@ -3,6 +3,8 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatMessage, ChatProcessingBlock } from '@/types/runtime'
 import { chatReducer } from '@/domain/chatReducer'
+import { buildMessageDisplaySegments, projectAssistantTimeline } from '@/domain/messagePresentation'
+import { requestUserInputPayloadKey } from '@/domain/requestUserInput'
 import { createPreviewOverlay } from '@/domain/transcriptRows'
 import { ProcessingTimeline } from './ProcessingTimeline'
 import { FilePreviewContext, type MobileFilePreviewActions } from './files/FilePreviewContext'
@@ -255,11 +257,15 @@ describe('ProcessingTimeline streaming ownership', () => {
     createdAt: 1,
   })
   const nodes = (testID: string) => renderer!.root.findAllByProps({ testID })
-  const update = async (next: ChatMessage, following = true) => {
+  const update = async (
+    next: ChatMessage,
+    following = true,
+    props: Omit<React.ComponentProps<typeof ProcessingTimeline>, 'message'> = {}
+  ) => {
     await act(() => {
       const element = (
         <ConversationFollowingContext.Provider value={following}>
-          <ProcessingTimeline message={next} />
+          <ProcessingTimeline message={next} {...props} />
         </ConversationFollowingContext.Provider>
       )
       if (renderer) renderer.update(element)
@@ -349,6 +355,149 @@ describe('ProcessingTimeline streaming ownership', () => {
       expect(markdown()).toEqual(['Starting!!', 'Inspect files now'])
     }
   )
+
+  it.each(['groups', 'rows'])('updates only changed processing %s', async mode => {
+    const count = 128
+    const calls = Array.from({ length: count }, (_, index) => ({
+      id: `call-${index}`,
+      type: 'tool',
+      tool_name: 'exec_command',
+      status: 'done',
+    }))
+    const notes = calls.map((_, index) => ({
+      id: `note-${index}`,
+      type: 'text',
+      content: `Note ${index}`,
+      status: 'done',
+    }))
+    const progress = { id: 'progress', type: 'text', content: 'Checking', status: 'streaming' }
+    const blocks = [
+      ...(mode === 'groups' ? calls.flatMap((call, index) => [call, notes[index]!]) : notes),
+      progress,
+    ]
+    let state = chatReducer([], {
+      type: 'replace',
+      messages: [
+        {
+          id: 'message',
+          role: 'assistant',
+          subtaskId: 'turn',
+          blocks,
+          content: '',
+        },
+      ],
+    })
+    const send = async (name: string, data: Record<string, unknown>) => {
+      state = chatReducer(state, {
+        type: 'stream',
+        event: { name, payload: { subtaskId: 'turn', data } },
+      })
+      await update(state[0]!)
+    }
+    await send('response.in_progress', {})
+    const first = state[0]!
+    const projected = projectAssistantTimeline(first)
+    const groups = buildMessageDisplaySegments(projected.blocks, '')
+    const entries = mode === 'groups' ? groups : groups[0]!.rows
+    expect(entries).toHaveLength(mode === 'rows' ? count + 1 : count * 2)
+    let reads = 0
+    for (const entry of entries.slice(0, -1)) {
+      const id = entry.id
+      Object.defineProperty(entry, 'id', {
+        get() {
+          reads++
+          return id
+        },
+      })
+    }
+    for (const suffix of ['!', '?']) {
+      await send('response.block.updated', {
+        block_id: 'progress',
+        updates: { content_delta: suffix },
+      })
+      expect(reads).toBe(0)
+      const tail = renderer!.root.findAllByType('Markdown' as never).at(-1)!
+      expect(tail.props.children).toBe(suffix === '!' ? 'Checking!' : 'Checking!?')
+    }
+    await update(first)
+    expect(renderer!.root.findAllByType('Markdown' as never).at(-1)!.props.children).toBe(
+      'Checking'
+    )
+    await update(state[0]!)
+    expect(renderer!.root.findAllByType('Markdown' as never).at(-1)!.props.children).toBe(
+      'Checking!?'
+    )
+    expect(reads).toBe(0)
+  })
+
+  it('retains a later tool viewport when an earlier thinking block appears and disappears', async () => {
+    const blocks = Array.from({ length: 5 }, (_, index) => [
+      tool(`tool-${index}`, 'done'),
+      {
+        id: `note-${index}`,
+        type: index ? ('text' as const) : ('thinking' as const),
+        status: 'done' as const,
+        createdAt: 2,
+        subtaskId: 'turn',
+        content: `Note ${index}`,
+      },
+    ]).flat()
+    const reply = message(blocks)
+    await update(reply)
+    await act(() => nodes('processing-segment-toggle').at(-1)!.props.onPress())
+    const viewport = nodes('processing-segment-scroll')[0]
+    expect(viewport).toBeDefined()
+    for (const showThinkingBlocks of [true, false, true, false]) {
+      await update(reply, true, { showThinkingBlocks })
+      expect(nodes('processing-tool-segment')).toHaveLength(showThinkingBlocks ? 5 : 4)
+      expect(nodes('processing-segment-scroll')[0] === viewport).toBe(true)
+    }
+  })
+
+  it('refreshes input availability and callbacks even when every segment is retained', async () => {
+    const payload = { kind: 'request_user_input' as const, requestId: 'question', questions: [] }
+    const reply = message([
+      {
+        ...tool('question', 'streaming'),
+        type: 'tool',
+        toolName: 'request_user_input',
+        renderPayload: payload,
+      },
+    ])
+    for (const active of [true, false, true, false]) {
+      const submit = vi.fn(async () => true)
+      const skip = vi.fn(async () => true)
+      await update(reply, true, {
+        pendingInputKeys: new Set(active ? [requestUserInputPayloadKey(payload)!] : []),
+        onRequestUserInputSubmit: submit,
+        onRequestUserInputSkip: skip,
+      })
+      const input = renderer!.root.findByType('Input' as never)
+      expect(input.props.active).toBe(active)
+      expect(input.props.onRequestUserInputSubmit).toBe(submit)
+      expect(input.props.onRequestUserInputSkip).toBe(skip)
+    }
+  })
+
+  it('keeps final Markdown mounted when the runtime binds a different item ID', async () => {
+    const reply = message([tool('first', 'done')], 'Answer')
+    await update(reply)
+    const markdown = renderer!.root.findByType('Markdown' as never)
+    const onOutputCopied = vi.fn()
+    await update(
+      {
+        ...reply,
+        runtimeDisplayItems: [
+          { type: 'block', id: 'first' },
+          { type: 'assistant_text', id: 'bound', content: reply.content },
+        ],
+      },
+      true,
+      { onOutputCopied }
+    )
+    expect(renderer!.root.findByType('Markdown' as never) === markdown).toBe(true)
+    expect(markdown.props.onOutputCopied).toBe(onOutputCopied)
+  })
 
   it('does not mistake streaming commentary between tools for a completed turn', async () => {
     const first = tool('first', 'done')
