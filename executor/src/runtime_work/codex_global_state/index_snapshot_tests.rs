@@ -183,3 +183,15 @@ fn queued_cache_misses_share_one_snapshot_after_first_import() {
     assert!(Arc::ptr_eq(&first, &queued));
     assert!(Arc::ptr_eq(&first, &CodexGlobalProjectIndex::load()));
 }
+
+#[test]
+fn malformed_sidebar_containers_are_not_missing_entries() {
+    for section in [SIDEBAR_PROJECT_THREAD_ORDERS_KEY, PROJECT_APPEARANCES_KEY] {
+        let mut payload = Map::new();
+        assert!(sidebar_entry(&payload, section, "p").unwrap().is_none());
+        for invalid in [json!(false), json!({"p":null})] {
+            payload.insert(section.to_owned(), invalid);
+            assert!(sidebar_entry(&payload, section, "p").is_err());
+        }
+    }
+}

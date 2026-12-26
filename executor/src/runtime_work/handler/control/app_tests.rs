@@ -208,9 +208,14 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
             for thread in ["thread-moving","thread-anchor","thread-foreign"] {
                 assert!(index.sidebar_project_key_for_thread(thread).is_none());
             }
+            // Thread replacement is independent of the project file revision.
+            handler.store.update_task("anchor",|link|link.thread_id=Some("replacement".into()));
+            assert!(index.sort_existing_project_thread("settings-test","thread-anchor",Some("thread-moving"),||handler.store.guard_thread_bindings([("moving","thread-moving"),("anchor","thread-anchor")].into_iter())).is_err());
+            assert_eq!(CodexGlobalProjectIndex::load().thread_sort_order("settings-test","thread-anchor",0),1);
+            handler.store.update_task("anchor",|link|link.thread_id=Some("thread-anchor".into()));
             use crate::runtime_work::codex_global_state as sidebar;
             sidebar::reorder_codex_global_project_thread("other","thread-anchor",None,true).unwrap();
-            assert!(index.sort_existing_project_thread("settings-test","thread-moving",Some("thread-anchor")).is_err());
+            assert!(index.sort_existing_project_thread("settings-test","thread-moving",Some("thread-anchor"),||Some(())).is_err());
             sidebar::set_codex_global_project_pinned("settings-test",true,None).unwrap();
             let pinned=CodexGlobalProjectIndex::load();
             sidebar::set_codex_global_project_pinned("settings-test",false,None).unwrap();

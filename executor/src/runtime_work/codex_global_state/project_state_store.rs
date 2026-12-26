@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 use super::{
     migration::project_legacy_state, CODEX_GLOBAL_STATE_FILENAME, CODEX_GLOBAL_STATE_OPLOG_FILENAME,
 };
-use crate::runtime_work::store::{atomic_write_file, runtime_work_dir};
+use crate::runtime_work::store::{atomic_write_guarded, runtime_work_dir};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct StateVersion {
@@ -64,7 +64,7 @@ pub(super) fn read_or_import(
         return Ok(payload);
     }
     let payload = import()?;
-    publish(path, &payload)?;
+    publish(path, &payload, || Some(()))?;
     let version = version(path).ok_or("Cannot identify the published project state")?;
     Ok((payload, version))
 }
@@ -82,6 +82,16 @@ pub(super) fn update_at<T>(
     import: impl FnOnce() -> Result<Map<String, Value>, String>,
     edit: impl FnOnce(&mut Map<String, Value>) -> Result<(T, bool), String>,
 ) -> Result<T, String> {
+    update_guarded(path, expected, import, edit, || Some(()))
+}
+
+pub(super) fn update_guarded<T, G>(
+    path: &Path,
+    expected: Option<&StateVersion>,
+    import: impl FnOnce() -> Result<Map<String, Value>, String>,
+    edit: impl FnOnce(&mut Map<String, Value>) -> Result<(T, bool), String>,
+    guard: impl FnOnce() -> Option<G>,
+) -> Result<T, String> {
     let _lock = lock(path)?;
     let current = read_payload(path, expected)?;
 
@@ -92,7 +102,7 @@ pub(super) fn update_at<T>(
     };
     let (result, changed) = edit(&mut payload)?;
     if importing || changed {
-        publish(path, &payload)?;
+        publish(path, &payload, guard)?;
     }
     Ok(result)
 }
@@ -169,9 +179,13 @@ fn read_text(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-fn publish(path: &Path, payload: &Map<String, Value>) -> Result<(), String> {
+fn publish<G>(
+    path: &Path,
+    payload: &Map<String, Value>,
+    guard: impl FnOnce() -> Option<G>,
+) -> Result<(), String> {
     let bytes = serde_json::to_vec(payload)
         .map_err(|error| format!("Cannot encode project state: {error}"))?;
-    atomic_write_file(path, &bytes)
+    atomic_write_guarded(path, &bytes, guard)
         .map_err(|error| format!("Cannot publish project state: {error}"))
 }

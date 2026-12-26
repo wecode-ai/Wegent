@@ -9,6 +9,7 @@ fn save_error(_: String) -> AppIpcError {
 }
 
 struct Task {
+    local: String,
     id: String,
     project: Option<String>,
 }
@@ -70,6 +71,7 @@ impl RuntimeWorkRpcHandler {
                 }
                 let thread = link.thread_id.as_deref().filter(|s| !s.trim().is_empty());
                 let mut item = Task {
+                    local: link.local_task_id.clone(),
                     id: thread.unwrap_or(&link.local_task_id).to_owned(),
                     project: None,
                 };
@@ -145,7 +147,7 @@ impl RuntimeWorkRpcHandler {
                 let anchor = anchor
                     .map(|a| handler.sidebar_task(a, &index))
                     .transpose()?;
-                task_settings(&index, item, pin, before.is_some(), anchor)
+                task_settings(&handler, &index, item, pin, before.is_some(), anchor)
             })
             .await
         } else {
@@ -165,6 +167,7 @@ impl RuntimeWorkRpcHandler {
 }
 
 fn task_settings(
+    handler: &RuntimeWorkRpcHandler,
     index: &CodexGlobalProjectIndex,
     item: Task,
     pin: Option<bool>,
@@ -184,7 +187,18 @@ fn task_settings(
             return Err(invalid());
         }
         index
-            .sort_existing_project_thread(key, &item.id, anchor.as_ref().map(|t| t.id.as_str()))
+            .sort_existing_project_thread(
+                key,
+                &item.id,
+                anchor.as_ref().map(|t| t.id.as_str()),
+                || {
+                    handler.store.guard_thread_bindings(
+                        std::iter::once(&item)
+                            .chain(anchor.iter())
+                            .map(|t| (t.local.as_str(), t.id.as_str())),
+                    )
+                },
+            )
             .map_err(save_error)?;
     }
     let refreshed = (sort || pin.is_some_and(|v| v != pinned)).then(CodexGlobalProjectIndex::load);
@@ -210,11 +224,6 @@ fn project_settings(
         .project_for_key(key)
         .filter(|p| p.key == key)
         .ok_or_else(invalid)?;
-    let stored = project.appearance.as_ref().and_then(|a| a.get("color"));
-    let color = color.filter(|v| match v {
-        None => stored.is_some(),
-        Some(value) => stored.and_then(Value::as_str) != Some(value.as_str()),
-    });
     let changed = before.is_some() || color.is_some() || pin.is_some_and(|v| v != project.pinned);
     if let Some(desired) = pin.filter(|v| *v != project.pinned) {
         set_codex_global_project_pinned(key, desired, None).map_err(save_error)?;

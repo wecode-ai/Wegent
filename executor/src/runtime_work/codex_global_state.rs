@@ -1912,7 +1912,11 @@ fn set_project_appearance_payload(
 impl CodexGlobalProjectIndex {
     // Check the exact snapshot used to resolve both endpoints under the writer
     // lock. This also covers derived membership from workspace roots and hints.
-    fn update_order(&self, edit: impl FnOnce(&mut Map<String, Value>)) -> Result<(), String> {
+    fn update_order<G>(
+        &self,
+        guard: impl FnOnce() -> Option<G>,
+        edit: impl FnOnce(&mut Map<String, Value>) -> Result<(), String>,
+    ) -> Result<(), String> {
         let path = project_state_store::path();
         let version = self
             .source
@@ -1920,24 +1924,33 @@ impl CodexGlobalProjectIndex {
             .filter(|source| source.state_path == path)
             .and_then(|source| source.version.as_ref())
             .ok_or("Missing sidebar snapshot")?;
-        project_state_store::update_at(
+        project_state_store::update_guarded(
             &path,
             Some(version),
             || Err("Missing sidebar state".into()),
             |payload| {
-                edit(payload);
+                edit(payload)?;
                 Ok(((), true))
             },
+            guard,
         )
     }
 
-    pub(crate) fn sort_existing_project_thread(
+    pub(crate) fn sort_existing_project_thread<G>(
         &self,
         project_key: &str,
         thread_id: &str,
         before: Option<&str>,
+        guard: impl FnOnce() -> Option<G>,
     ) -> Result<(), String> {
-        self.update_order(|payload| {
+        self.update_order(guard, |payload| {
+            let order = sidebar_entry(payload, SIDEBAR_PROJECT_THREAD_ORDERS_KEY, project_key)?;
+            if order
+                .and_then(|item| item.get("threadIds"))
+                .is_some_and(|ids| !ids.is_array())
+            {
+                return Err("Invalid thread order".into());
+            }
             reorder_project_thread_payload(
                 payload,
                 project_key,
@@ -1945,6 +1958,7 @@ impl CodexGlobalProjectIndex {
                 before,
                 before.is_none(),
             );
+            Ok(())
         })
     }
 
@@ -1953,30 +1967,58 @@ impl CodexGlobalProjectIndex {
         project: &CodexGlobalProject,
         before: Option<&str>,
     ) -> Result<(), String> {
-        self.update_order(|payload| {
-            if project.pinned {
-                set_text_list_item_pinned(
-                    payload,
-                    PINNED_PROJECT_IDS_KEY,
-                    &project.key,
-                    true,
-                    before,
-                );
-            } else {
-                project_order::reorder(payload, &project.key, before, before.is_none());
-            }
-        })
+        self.update_order(
+            || Some(()),
+            |payload| {
+                if project.pinned {
+                    set_text_list_item_pinned(
+                        payload,
+                        PINNED_PROJECT_IDS_KEY,
+                        &project.key,
+                        true,
+                        before,
+                    );
+                } else {
+                    project_order::reorder(payload, &project.key, before, before.is_none());
+                }
+                Ok(())
+            },
+        )
     }
+}
+
+fn sidebar_entry<'a>(
+    payload: &'a Map<String, Value>,
+    section: &str,
+    key: &str,
+) -> Result<Option<&'a Map<String, Value>>, String> {
+    let Some(items) = payload.get(section) else {
+        return Ok(None);
+    };
+    let items = items
+        .as_object()
+        .ok_or_else(|| format!("Invalid {section}"))?;
+    items
+        .get(key)
+        .map(|value| {
+            value
+                .as_object()
+                .ok_or_else(|| format!("Invalid entry in {section}"))
+        })
+        .transpose()
 }
 
 pub(crate) fn change_project_color(key: &str, color: Option<&str>) -> Result<(), String> {
     project_state_store::update(|payload| {
-        let mut appearance = payload
-            .get(PROJECT_APPEARANCES_KEY)
-            .and_then(|items| items.get(key))
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
+        let entry = sidebar_entry(payload, PROJECT_APPEARANCES_KEY, key)?;
+        let stored = entry.and_then(|a| a.get("color"));
+        if match color {
+            None => stored.is_none(),
+            Some(value) => stored.and_then(Value::as_str) == Some(value),
+        } {
+            return Ok(((), false));
+        }
+        let mut appearance = entry.cloned().unwrap_or_default();
         if let Some(color) = color {
             appearance.insert("color".into(), json!(color));
         } else {
