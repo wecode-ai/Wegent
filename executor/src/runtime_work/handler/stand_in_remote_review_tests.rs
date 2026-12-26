@@ -360,7 +360,7 @@ async fn personal_calendar_releases_only_the_next_day_after_the_original_command
         first.automation_store.due(at).unwrap().pop().unwrap()
     };
     let (_, original) = next();
-    let (entry, tomorrow) = next();
+    let (_, tomorrow) = next();
     let (_, last) = next();
     first
         .automation_store
@@ -369,9 +369,6 @@ async fn personal_calendar_releases_only_the_next_day_after_the_original_command
             original.coordination.as_ref().unwrap().task_id.clone(),
         )
         .unwrap();
-    for run in [&last, &tomorrow] {
-        first.queue_calendar_run(&store, &entry, run).unwrap();
-    }
     drop(first);
 
     let restored = handler(root.path());
@@ -393,6 +390,8 @@ async fn personal_calendar_releases_only_the_next_day_after_the_original_command
     };
     let mut later = original.clone();
     later.id = "later-turn".into();
+    discover(8).await.unwrap();
+    assert!(store.stand_in_events(7).unwrap().is_empty());
     discover(7).await.unwrap();
     assert!(restored.automation_store.calendar_running("once").unwrap());
     insert_receipt(&restored, &original, CommandState::Started);
@@ -413,6 +412,7 @@ async fn personal_calendar_releases_only_the_next_day_after_the_original_command
         AutomationRunStatus::Succeeded
     );
     let events = store.stand_in_events(7).unwrap();
+    assert_eq!(events.iter().filter(|e| e["kind"] == "calendar").count(), 2);
     let event_id =
         |run: &AutomationRun| events.iter().find(|e| e["runId"] == run.id).unwrap()["id"].clone();
     let routed = snapshot(&ready).await.unwrap();

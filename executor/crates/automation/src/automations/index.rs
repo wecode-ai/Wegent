@@ -45,6 +45,8 @@ struct RunningCalendars {
 
 #[derive(Clone, Default)]
 pub(super) struct CalendarIndex {
+    // Rebuilt from durable pending runs on restart. Event identity is stable by run ID.
+    awaiting_intake: BTreeMap<i64, OrderedIds>,
     running_by_calendar: BTreeSet<(String, String)>,
     running: BTreeMap<i64, RunningCalendars>,
     entries: CalendarTimeline,
@@ -87,6 +89,9 @@ impl CalendarIndex {
         let Some(binding) = &run.coordination else {
             return;
         };
+        if run.status != AutomationRunStatus::Pending {
+            self.forget_intake(binding.user_id, run);
+        }
         if run.status == AutomationRunStatus::Running && run.trigger != "manual" {
             self.running
                 .entry(binding.user_id)
@@ -115,9 +120,30 @@ impl CalendarIndex {
         }
     }
 
-    pub(super) fn insert_run(&mut self, run: &AutomationRun) {
+    fn forget_intake(&mut self, owner: i64, run: &AutomationRun) {
+        if let Some(ids) = self.awaiting_intake.get_mut(&owner) {
+            ids.remove(&(Reverse(run.scheduled_for), run.id.clone()));
+            if ids.is_empty() {
+                self.awaiting_intake.remove(&owner);
+            }
+        }
+    }
+
+    pub(super) fn insert_run(&mut self, run: &AutomationRun, item: Option<&Automation>) {
         self.update_active_run(run);
         if let Some(binding) = &run.coordination {
+            if run.status == AutomationRunStatus::Pending
+                && run.trigger != "manual"
+                && item.is_some_and(|a| {
+                    calendar_owner(a) == Some((binding.user_id, binding.role_id.as_str()))
+                        && a.task_request["standInCalendar"]["template"] != MEMORY_REVIEW_TEMPLATE
+                })
+            {
+                self.awaiting_intake
+                    .entry(binding.user_id)
+                    .or_default()
+                    .insert((Reverse(run.scheduled_for), run.id.clone()));
+            }
             Arc::make_mut(&mut self.runs)
                 .entry(run.automation_id.clone())
                 .or_default()
@@ -129,6 +155,7 @@ impl CalendarIndex {
         let Some(binding) = &run.coordination else {
             return;
         };
+        self.forget_intake(binding.user_id, run);
         let runs = Arc::make_mut(&mut self.runs);
         if let Some(timeline) = runs.get_mut(&run.automation_id) {
             timeline.remove(binding.user_id, &binding.role_id, run.created_at, &run.id);
@@ -155,7 +182,8 @@ impl AutomationState {
     }
 
     pub(super) fn push_run(&mut self, run: AutomationRun) {
-        self.calendar_index.insert_run(&run);
+        self.calendar_index
+            .insert_run(&run, self.automations.get(&run.automation_id));
         let position = self.runs.len();
         self.run_positions.insert(run.id.clone(), position);
         self.runs.push(StoredRun { run, position });
@@ -225,6 +253,29 @@ impl AutomationStore {
             .range((id.to_owned(), String::new())..)
             .next()
             .is_some_and(|(calendar, _)| calendar == id))
+    }
+
+    /// Bound discovery to the oldest unqueued occurrence per owner per poll.
+    pub fn next_calendar_intake(&self) -> Result<Option<AutomationRun>, String> {
+        let ScheduleScope::Calendar(owner) = self.scope else {
+            return Err("Calendar owner required".into());
+        };
+        let state = self.lock_state()?;
+        Ok(state
+            .calendar_index
+            .awaiting_intake
+            .get(&owner)
+            .and_then(|ids| ids.last())
+            .and_then(|(_, id)| state.run(id))
+            .cloned())
+    }
+
+    pub fn acknowledge_calendar_intake(&self, run: &AutomationRun) -> Result<(), String> {
+        let ScheduleScope::Calendar(owner) = self.scope else {
+            return Err("Calendar owner required".into());
+        };
+        self.lock_state()?.calendar_index.forget_intake(owner, run);
+        Ok(())
     }
 
     /// Rotate a single receipt per poll. A long-running command cannot starve
