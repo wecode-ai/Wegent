@@ -409,6 +409,12 @@ jobs:
           bash ../.github/scripts/run-rust-ignored-test.sh wegent-backend-rs \
             loop_tasks::external_shadow::mysql_tests::external_creation_dispatches_one_manager_and_replays_the_provider_receipt --exact \
             2>&1 | tee ../.ci-artifacts/backend-rs-tests/automation-group-mysql.log
+          DATABASE_URL=mysql://root@127.0.0.1:3306/mysql REDIS_URL=redis://127.0.0.1:6379/0 \
+            EXECUTOR_MANAGER_URL=http://127.0.0.1:1 WEGENT_BACKEND_RS_ENV_FILE=/dev/null \
+            SECRET_KEY=feedback-test-signing-key \
+            bash ../.github/scripts/run-rust-ignored-test.sh wegent-backend-rs \
+            loop_tasks::external_shadow::mysql_tests::feedback --test-threads=1 \
+            2>&1 | tee ../.ci-artifacts/backend-rs-tests/feedback-submission-mysql.log
 
       - name: Verify batched project roster permission compatibility with MySQL
         working-directory: backend-rs

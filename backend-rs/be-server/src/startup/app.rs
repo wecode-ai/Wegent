@@ -171,6 +171,7 @@ async fn build_with_startup_state(
         project_service: std::sync::OnceLock::new(),
         completion_app: std::sync::OnceLock::new(),
         issue_page_cache: Default::default(),
+        public_feedback_channel: false,
         issue_creation_notices: Default::default(),
         issue_automation_events: Default::default(),
         background_jobs: crate::background_jobs::client_from_env()?,
