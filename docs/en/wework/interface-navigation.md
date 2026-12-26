@@ -249,7 +249,7 @@ If the Issue summary above the composer cannot read its task count, use its retr
 | Project menus, members, assignment, archive all chats, archive/restore, boards, execution environments                    | [Project operations](./projects.md#project-controls)                                                                        |
 | File path menus, IDE, terminal, message actions, Diff review, tabs                                                        | [Workbench operations](./workbench.md#workspace-controls)                                                                   |
 
-Recover personal plugin account sync: **Left sidebar → Plugins → Personal creations → your plugin → More actions → Sync to current account**. Available only for the current account’s owned cloud listing with its local original; see [Sync a personal plugin to the current account](./plugins-and-skills.md#sync-personal-plugin-to-account).
+If an installed personal plugin is missing its account association, open **Left sidebar → Plugins → Personal creations → your plugin → More actions → Resync to current account**. Only the owner of the cloud listing can use this action. See [Sync a personal plugin to the current account](./plugins-and-skills.md#sync-personal-plugin-to-account).
 
 Open **Cloud work → select a device → Plugins & sign-in** or **Plugins → Manage plugins → Manage by device** to [switch devices, check plugin sync and inspect app accounts and Skills](./plugins-and-skills.md#device-management).
 

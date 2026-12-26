@@ -54,7 +54,7 @@ function PluginVersionComparison({
 function PluginVersionAccessSummary({ access }: { access: PluginAccessResponse }) {
   const { t } = useTranslation('common')
   const userCount = access.targets.filter(target => target.entityType === 'user').length
-  const departmentCount = access.targets.filter(target => target.entityType === 'namespace').length
+  const departmentCount = access.targets.length - userCount
   const scopeSummary =
     access.scope === 'private' || access.targets.length === 0
       ? t('workbench.plugins_version_submit_private', '仅自己可用')

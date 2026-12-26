@@ -1443,6 +1443,8 @@ export interface PluginMarketplaceItem {
   version?: string | null
   /** Cloud release version when an owner card displays its editable local version. */
   sharedVersion?: string | null
+  /** Renderer only. The owner's local source can override the displayed install state. */
+  accountInstalled?: boolean
   author?: string | null
   visibility: 'personal' | 'workspace' | 'public'
   featured: boolean
@@ -1598,6 +1600,7 @@ export interface PluginSubmissionInitRequest {
   sha256: string
   sizeBytes: number
   listingType?: 'plugin' | 'skill'
+  reuseExistingListingType?: boolean
   purpose?: 'marketplace_publish' | 'restricted_share'
   visibility?: 'personal' | 'workspace' | 'public'
   targets?: PluginAccessTarget[]
@@ -1800,18 +1803,20 @@ export interface PluginPublicationInitResponse {
 }
 
 export interface PluginAccessTarget {
-  entityType: 'user' | 'namespace'
+  entityType: 'user' | 'namespace' | 'org_department'
   entityId: string
   displayName: string
 }
 
 export interface PluginAccessUpdateRequest {
+  expectedAccessRevision?: string
   scope: 'private' | 'restricted'
   targets: PluginAccessTarget[]
   allowCopy: boolean
 }
 
 export interface PluginAccessResponse extends PluginAccessUpdateRequest {
+  accessRevision: string
   pluginId: number
   revocationPendingCount: number
 }

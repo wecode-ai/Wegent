@@ -20,11 +20,13 @@ import {
 import { waitForSnapshot } from './conversation-layout.mjs'
 import { refreshPluginInventory } from './plugin-inventory-state.mjs'
 import { captureVerificationScreenshot } from './workspace-flows.mjs'
+import { importPersonalArchive, personalManifest } from './plugin-personal-sharing.mjs'
 import { createZipFixture } from './zip-fixtures.mjs'
 import { holdInstalledPluginRow } from './plugin-write-lease.mjs'
 import { verifyPersonalRecipientManagedInstall } from './plugin-personal-recipient-install.mjs'
 import {
   prepareAuthorAccountInstall,
+  assertAuthorMenuWithoutRepair,
   assertPersonalSourceUnchanged,
   disconnectPersonalPluginRuntime,
   resetPersonalRecipientAccount,
@@ -62,22 +64,7 @@ async function createPackage(
   archivePath = join(root, `${slug}-${version}.zip`)
 ) {
   await createZipFixture(archivePath, {
-    '.codex-plugin/plugin.json': JSON.stringify({
-      name: manifestName,
-      version,
-      description: 'Verifies explicit personal plugin version submission',
-      author: { name: 'Wework Desktop E2E' },
-      skills: './skills/',
-      interface: {
-        displayName,
-        shortDescription: 'Submit an updated personal plugin release',
-        longDescription: 'Verifies explicit version submission and preserves the shared audience.',
-        developerName: 'Wework Desktop E2E',
-        category: 'Developer Tools',
-        capabilities: ['Skills'],
-        defaultPrompt: 'Check the personal plugin release.',
-      },
-    }),
+    '.codex-plugin/plugin.json': personalManifest(manifestName, version, displayName),
     'skills/version-check/SKILL.md': `---\nname: version-check\ndescription: Check the personal release.\n---\n\nRelease ${version}.\n`,
     'skills/audience-check/SKILL.md':
       '---\nname: audience-check\ndescription: Preserve the shared audience.\n---\n',
@@ -94,31 +81,7 @@ export async function importPersonalSource(
   displayName = updatedDisplayName
 ) {
   const archivePath = await createPackage(root, version, name, displayName)
-  const preview = JSON.parse(
-    await control.command('previewPluginImport', 'body', {
-      value: JSON.stringify({
-        archivePath,
-        marketplacePath: join(root, 'wework-personal'),
-      }),
-    })
-  )
-  await writeFile(
-    join(root, overwrite ? `import-preview-${version}.json` : 'import-preview.json'),
-    `${JSON.stringify(preview, null, 2)}\n`
-  )
-  assert.equal(
-    preview.valid,
-    true,
-    `Personal source import failed validation: ${JSON.stringify(preview.issues)}`
-  )
-  const imported = JSON.parse(
-    await control.command('importPluginPackage', 'body', {
-      value: JSON.stringify({ preview, overwrite }),
-    })
-  )
-  assert.equal(imported.version, version)
-  assert.equal(imported.displayName, displayName)
-  return archivePath
+  return importPersonalArchive(control, root, archivePath, version, displayName, overwrite)
 }
 
 async function verifyAuthorCloudInstall({ cloud, control, request, recipient, root }) {
@@ -301,6 +264,7 @@ async function verifyAuthorCloudInstall({ cloud, control, request, recipient, ro
       await assertPersonalSourceUnchanged(source)
       const afterRefresh = await startChat(name)
       assert.ok(afterRefresh.testIds.includes('plugin-detail-actions-bar'))
+      await assertAuthorMenuWithoutRepair(control)
     }
     if (!alreadyShared) {
       await control.command('clickWhenEnabled', testId('plugin-delete-confirm-button'))
@@ -475,6 +439,12 @@ export async function verifyPersonalPluginVersionSubmission({
     role: 'user',
     auth_source: 'password',
   })
+  const login = await request('/auth/login', 'POST', {
+    user_name: recipient.user_name,
+    password: `Personal-version-E2E-${process.pid}-A1!`,
+  })
+  assert.ok(login.access_token, 'The real recipient login did not return an access token')
+  const recipientCloud = { backendUrl: cloudEnvironment.backendUrl, authToken: login.access_token }
   await verifyAuthorCloudInstall({ cloud: cloudEnvironment, control, request, recipient, root })
   const packageBytes = await readFile(
     await createPackage(root, currentVersion, initialManifestName, initialDisplayName)
@@ -543,6 +513,19 @@ export async function verifyPersonalPluginVersionSubmission({
       .sort()
   const marketplaceSkills = skillNames(marketplaceDetail)
   assert.deepEqual(marketplaceSkills, ['audience-check', 'version-check'])
+  // Saving the existing audience must not publish the author's pending local version.
+  await control.command('clickWhenEnabled', 'button[data-testid^="plugin-detail-share-"]')
+  await control.command('clickWhenEnabled', testId('plugin-share-intent-continue'))
+  await control.command('waitFor', testId(`plugin-share-target-remove-user-${recipient.id}`))
+  const shareHeader = await control.command('getText', `${testId('plugin-share-dialog')} header p`)
+  assert.equal(shareHeader.trim().split(' · ').at(-1), `v${before.version}`)
+  await control.command('clickWhenEnabled', testId('plugin-share-save-scope'))
+  await control.command('waitFor', testId('plugin-share-dialog'), { visible: false })
+  const afterShare = await request(pluginPath)
+  assert.equal(afterShare.latestReleaseId, before.latestReleaseId)
+  assert.equal((await pluginApi(recipientCloud, pluginPath)).version, before.version)
+  assert.equal(afterShare.listingType, 'plugin')
+  assert.deepEqual(await request(`${pluginPath}/access`), accessBefore)
   await control.command('click', testId('plugin-detail-back-button'))
   await control.command('clickWhenEnabled', testId('plugins-manage-button'))
   const managedSourceRow = `[data-testid^="installed-plugin-row-"] > button[aria-label*="${updatedDisplayName}"]`
@@ -631,12 +614,6 @@ export async function verifyPersonalPluginVersionSubmission({
     'A successful personal version submission left the pending-version notice visible'
   )
   await captureVerificationScreenshot(control, 'personal-plugin-version-shared.png')
-  const login = await request('/auth/login', 'POST', {
-    user_name: recipient.user_name,
-    password: `Personal-version-E2E-${process.pid}-A1!`,
-  })
-  assert.ok(login.access_token, 'The real recipient login did not return an access token')
-  const recipientCloud = { backendUrl: cloudEnvironment.backendUrl, authToken: login.access_token }
   recordPhase('version-submission')
   const ownerAccount = await prepareAuthorAccountInstall({
     control,
@@ -845,6 +822,15 @@ export async function verifyPersonalPluginVersionSubmission({
     expectedPlugin: after,
     expectedAccess: accessBefore,
   })
+  // Only the device socket is offline. HTTP revalidation must retire the
+  // recipient's open catalog without a reload or a device removal receipt.
+  await control.command('navigate', 'body', { value: '/plugins' })
+  await control.command('waitFor', testId('plugins-search-input'))
+  await control.command('fill', testId('plugins-search-input'), { value: after.name })
+  const stripId = `plugins-installed-strip-item-${managedRecipient.installedId}`
+  const rowId = `plugin-marketplace-row-${after.id}`
+  await control.command('waitFor', testId(rowId))
+  await control.command('waitFor', testId(stripId))
   const revokedAccess = await verifyRevocationDuringSubmission({
     cloudEnvironment,
     root,
@@ -852,6 +838,77 @@ export async function verifyPersonalPluginVersionSubmission({
     request,
     recipientToken: login.access_token,
   })
+  await waitForSnapshot(
+    control,
+    snapshot =>
+      snapshot.testIds.includes('plugins-search-input') &&
+      !snapshot.testIds.includes(rowId) &&
+      !snapshot.testIds.includes(stripId),
+    'Revocation left a stale marketplace row or installed shortcut in the recipient catalog'
+  )
+  // Make the same listing visible again before the next periodic refresh.
+  // Only the explicit install may bring back the recipient shortcut.
+  const grant = () =>
+    request(`${pluginPath}/access`, 'PUT', {
+      scope: 'restricted',
+      targets: [{ entityType: 'user', entityId: String(recipient.id) }],
+    })
+  await grant()
+  await pluginApi(recipientCloud, `${pluginPath}/install`, 'POST')
+  // A legacy account install without a catalog ID must not mask a different revocation.
+  const legacyKey = 'unlinked-recipient-install'
+  const [, aliased] = await cloudEnvironment.executeDatabaseTransaction([
+    {
+      sql: "INSERT INTO kinds (user_id,kind,namespace,name,json,is_active,created_at,updated_at) VALUES (%s,'InstalledPlugin','default',%s,%s,1,NOW(),NOW())",
+      params: [
+        recipient.id,
+        legacyKey,
+        JSON.stringify({
+          metadata: { name: legacyKey, namespace: 'default' },
+          spec: {
+            source: { type: 'marketplace', providerKey: 'codex-local', pluginKey: legacyKey },
+            displayName: legacyKey,
+            installState: 'installed',
+          },
+        }),
+      ],
+    },
+    // The cached cloud row carries the other installation's local alias.
+    {
+      sql: "UPDATE kinds SET json=JSON_SET(json,'$.spec.sourcePayload.localId',CAST(LAST_INSERT_ID() AS CHAR)) WHERE user_id=%s AND kind='InstalledPlugin' AND namespace='default' AND id=%s AND is_active=1",
+      params: [recipient.id, managedRecipient.installedId],
+    },
+  ])
+  assert.equal(aliased.affected, 1)
+  // The offline device cannot complete a sync. Wait for the HTTP inventory itself.
+  await control.command('clickWhenEnabled', testId('plugins-refresh-button'))
+  await control.command('waitFor', testId(rowId))
+  await control.command('waitFor', testId(stripId))
+  const revalidation = async () => (await inventory(control)).catalogRevalidation.sequence
+  const initial = await revalidation()
+  const applied = await until(
+    revalidation,
+    sequence => sequence > initial,
+    'Recipient catalog did not revalidate'
+  )
+  await control.command('waitFor', testId(stripId))
+  await request(`${pluginPath}/access`, 'PUT', { scope: 'private', targets: [] })
+  await grant()
+  assert.equal(await revalidation(), applied, 'Catalog refreshed between revocation and regrant')
+  const account = await pluginApi(recipientCloud, '/plugins/installed')
+  assert.equal(
+    account.items.find(item => item.spec.source.pluginKey === slug),
+    undefined
+  )
+  assert.ok(account.items.some(item => item.spec.source.pluginKey === legacyKey))
+  await waitForSnapshot(
+    control,
+    snapshot =>
+      snapshot.testIds.includes(rowId) &&
+      snapshot.testIds.includes(`plugin-marketplace-install-${after.id}`) &&
+      !snapshot.testIds.includes(stripId),
+    'Regrant restored a revoked install instead of just the marketplace listing'
+  )
   recordPhase('http-contracts')
   assert.equal(
     runtimeCost.processRestarts.length,
@@ -924,6 +981,7 @@ export async function verifyPersonalPluginVersionSubmission({
     )}\n`
   )
   // The isolated cloud fixture and executor teardown own this account and local source.
+  return { recipient, recipientCloud }
 }
 
 async function expectHttpStatus(backendUrl, path, token, status, method = 'GET', body) {

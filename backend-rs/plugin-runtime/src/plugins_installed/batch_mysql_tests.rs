@@ -36,7 +36,21 @@ async fn marketplace_missing_device_has_constant_reads() {
                     }
                 }
             }
+            mysql.execute("UPDATE plugins SET catalog_namespace='personal/7',visibility='personal' WHERE id=1",()).await.unwrap();
+            mysql.execute("UPDATE kinds SET json=JSON_SET(JSON_REMOVE(json,'$.spec.pluginId'),'$.spec.source',JSON_OBJECT('catalogItemId','01')) WHERE id=1",()).await.unwrap();
+            mysql.execute("INSERT INTO kinds (id,user_id,kind,name,namespace,json,is_active) VALUES (2001,7,'InstalledPlugin','old','default',JSON_OBJECT('spec',JSON_OBJECT('pluginId',2,'source',JSON_OBJECT('catalogItemId','1'))),0)",()).await.unwrap();
+            let owned = MarketplaceQuery { owned_slug: Some("plugin-1".into()), ..Default::default() };
+            let result = list_plugins(&observed, None, &resolvers, Some(&user), &owned).await.unwrap();
+            assert_eq!(result.items.len(), 1);
+            assert_eq!(result.items[0].id, 1);
+            assert!(result.items[0].installed);
+            let selected = UserRepository::installed_kinds(&mysql,7,Some(1)).await.unwrap();
+            assert_eq!(selected.len(), 1, "count={count}");
+            assert_eq!(selected[0].id, 1);
+            assert_eq!(observed.take_reads().len(), 5);
             mysql.execute("UPDATE plugins SET visibility='personal',owner_user_id=8 WHERE id=1",()).await.unwrap();
+            assert!(list_plugins(&observed, None, &resolvers, Some(&user), &owned).await.unwrap().items.is_empty());
+            assert_eq!(observed.take_reads().len(), 1);
             let result=list_plugins(&observed,None,&resolvers,Some(&user),&MarketplaceQuery { device_id:Some("unknown".into()),q:Some("plugin-1".into()),..Default::default() }).await.unwrap();
             assert!(result.items.iter().all(|item| item.id != 1));
         }).await;

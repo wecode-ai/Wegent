@@ -143,6 +143,11 @@ export function mergeMarketplaceCatalog(
     const cloudKey = `cloud:${item.id}`
     merged.set(cloudKey, {
       ...item,
+      // A source device can report installed=false. Only the account ID survives
+      // that device filter, and the local overlay below replaces it with a local ID.
+      ...(localInstall && item.accessRole === 'owner' && item.visibility === 'personal'
+        ? { accountInstalled: item.accountInstalled ?? Number(item.installedPluginId) > 0 }
+        : {}),
       ...(matchedInstall
         ? {
             installed: true,

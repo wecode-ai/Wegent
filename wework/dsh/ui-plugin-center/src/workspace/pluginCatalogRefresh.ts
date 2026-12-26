@@ -10,8 +10,124 @@ import {
 } from '@/components/plugins/marketplaceCatalogMerge'
 
 import { marketplacePluginDistribution } from '@/components/plugins/pluginDistribution'
+import { isWegentCloudMarketplaceId } from '@/features/plugins/marketplaceIdentity'
 
 import { isCodexCatalogItem } from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
+import {
+  isWegentManagedStorePlugin,
+  linkedCloudInstalledPluginId,
+  linkedCloudPluginId,
+} from '@/components/plugins/installedPluginMerge'
+import type { PluginCatalogInput } from './pluginCatalogState'
+
+function managedPluginId(plugin: InstalledPlugin) {
+  if (plugin?.spec?.origin === 'created' || plugin?.spec?.source?.type !== 'marketplace') return
+  const managed = isWegentManagedStorePlugin(plugin)
+  let id = Number(plugin.spec.pluginId) || (managed ? linkedCloudPluginId(plugin) : null)
+  // A numeric catalog ID is only meaningful within its own marketplace.
+  if (!id) {
+    if (
+      !managed &&
+      plugin.spec.sourceProvider !== 'wegent' &&
+      !isWegentCloudMarketplaceId(plugin.spec.source.providerKey)
+    )
+      return
+    id = Number(plugin.spec.source.catalogItemId)
+  }
+  if (Number.isSafeInteger(id) && id > 0) return id
+}
+
+function installationId(value: unknown) {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value))) return
+  const id = Number(value)
+  if (Number.isSafeInteger(id) && id > 0) return id
+}
+
+function serverInstallId(plugin: InstalledPlugin) {
+  const labels = plugin?.metadata?.labels as Record<string, unknown> | undefined
+  return installationId(labels?.id)
+}
+
+function accountInstallId(plugin: InstalledPlugin) {
+  // Only device copies use a linked ID. A cloud row can still carry stale local aliases.
+  const rowId = isWegentManagedStorePlugin(plugin) ? undefined : serverInstallId(plugin)
+  return rowId ?? installationId(linkedCloudInstalledPluginId(plugin))
+}
+
+/** A regrant can restore catalog visibility without restoring the account install. */
+export async function reconcileMissingInstallations(
+  installed: InstalledPlugin[],
+  response: Awaited<ReturnType<PluginCatalogInput['pluginApi']['listMarketplacePlugins']>> & {
+    accountInstallations?: InstalledPlugin[] | null
+  },
+  readAccount: () => Promise<{ items: InstalledPlugin[] }>
+) {
+  const pluginIds = new Set<number>()
+  // Multiple releases can share a plugin ID, and stale device links can share an install ID.
+  const pendingInstalls = new Set<string>()
+  for (const plugin of installed) {
+    const id = managedPluginId(plugin)
+    if (id == null) continue
+    const installId = accountInstallId(plugin)
+    if (installId === undefined) continue
+    pluginIds.add(id)
+    pendingInstalls.add(`${id}:${installId}`)
+  }
+  if (!pluginIds.size) return installed
+  if (!('accountInstallations' in response)) {
+    // The catalog can avoid a read, but one confirmed release cannot vouch for its aliases.
+    const confirmed = new Set<string>()
+    for (const item of response.items) {
+      const installId = installationId(item.installedPluginId)
+      if (installId === undefined) continue
+      const key = `${Number(item.id)}:${installId}`
+      if (pendingInstalls.has(key)) confirmed.add(key)
+      if (confirmed.size === pendingInstalls.size) return installed
+    }
+  }
+  const account =
+    'accountInstallations' in response
+      ? response.accountInstallations
+      : await readAccount()
+          .then(result => result.items)
+          .catch(() => null)
+  if (!Array.isArray(account)) return installed
+  const replacements = new Map<number, InstalledPlugin[]>()
+  const unlinked = new Set<number>()
+  for (const plugin of account) {
+    if (plugin?.spec?.source?.type === 'upload') continue
+    const id = managedPluginId(plugin)
+    // Only the server's row ID can identify an installation. Local aliases may be stale.
+    const current = serverInstallId(plugin)
+    if (current === undefined) {
+      if (id !== undefined) pluginIds.delete(id)
+    } else if (id === undefined) {
+      unlinked.add(current)
+    } else if (!pendingInstalls.delete(`${id}:${current}`) && pluginIds.has(id)) {
+      const group = replacements.get(id)
+      if (group) group.push(plugin)
+      else replacements.set(id, [plugin])
+    }
+    if (!pluginIds.size || !pendingInstalls.size) return installed
+  }
+  let changed = false
+  const next = installed.flatMap(plugin => {
+    const id = managedPluginId(plugin)
+    if (id === undefined || !pluginIds.has(id)) return plugin
+    const installId = accountInstallId(plugin)
+    if (
+      installId === undefined ||
+      unlinked.has(installId) ||
+      !pendingInstalls.has(`${id}:${installId}`)
+    )
+      return plugin
+    const replacement = replacements.get(id)
+    if (replacement) replacements.delete(id)
+    changed = true
+    return replacement ?? []
+  })
+  return changed ? next : installed
+}
 
 type PersonalMarketplaceRefreshResult =
   | { complete: true; items: PluginMarketplaceItem[] }

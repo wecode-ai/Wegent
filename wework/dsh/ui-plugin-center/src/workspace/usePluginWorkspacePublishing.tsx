@@ -1,7 +1,9 @@
 import { beginOperation } from '@/telemetry/operationBus'
+import { ApiError } from '@/api/http'
 import { usePluginVersionSubmission } from '../hooks/usePluginVersionSubmission'
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPluginCatalogState } from './pluginCatalogState'
+import { waitForPersonalPluginPublication } from './personalPluginCloudInstall'
 import {
   createPluginPublicationState,
   matchingPublicationRequests,
@@ -35,6 +37,7 @@ import {
 } from '../pluginOwnerLocalPackage'
 import { withPublishedPluginCloudLink } from '../publishedPluginIdentity'
 import {
+  readOwnedPersonalPluginRelease,
   toInstalledPluginItem,
   type PluginShareState,
 } from '@/components/plugins/workspace/marketplaceWorkspaceHelpers'
@@ -182,19 +185,21 @@ export function usePluginWorkspacePublishing({
     return cloudPluginId
   }
 
+  const publishPreparation = useRef(0)
   const openPublishCreatedPlugin = async (plugin: InstalledPluginItem) => {
-    const isCurrent = capturePluginScope()
+    const preparation = ++publishPreparation.current
+    const inScope = capturePluginScope()
+    const isCurrent = () => inScope() && preparation === publishPreparation.current
     setPluginPublishError(null)
     setPluginPublishShareRecovery(false)
     setPluginPublishAccess(null)
     setPluginPublishTarget(null)
     setPluginPublishPreparing(true)
-    const owned = findOwnedMarketplacePlugin(plugin)
     try {
+      const linkedId = plugin.raw.spec.pluginId ?? linkedCloudPluginId(plugin.raw)
+      const owned = linkedId == null ? findOwnedMarketplacePlugin(plugin) : undefined
       const ownedPersonalPluginId =
-        owned?.accessRole === 'owner' && owned.visibility === 'personal'
-          ? Number(owned.id)
-          : undefined
+        linkedId ?? (owned?.visibility === 'personal' ? Number(owned.id) : undefined)
       const [access] = await Promise.all([
         ownedPersonalPluginId
           ? pluginApi.getMarketplacePluginAccess(ownedPersonalPluginId)
@@ -254,6 +259,13 @@ export function usePluginWorkspacePublishing({
     void openPublishCreatedPlugin(target)
   }
 
+  const shareChanged = () => {
+    catalog.refresh(false, false)
+    setPluginPublishError(
+      t('workbench.plugins_share_changed', '分享范围已变更，请重新打开分享窗口确认。')
+    )
+  }
+
   const publishCreatedPlugin = async (
     plugin: InstalledPluginItem,
     request: PluginPublishRequest
@@ -262,21 +274,26 @@ export function usePluginWorkspacePublishing({
     setPluginPublishError(null)
     setPluginPublishShareRecovery(false)
     setIsUploadingPlugin(true)
-    const ownedListing = findOwnedMarketplacePlugin(plugin)
+    let sourcePluginId =
+      request.intent === 'restricted' ? request.sourcePluginId : pluginPublishAccess?.pluginId
     let attempt = beginOperation(
-      request.intent === 'restricted' &&
-        ownedListing?.accessRole === 'owner' &&
-        ownedListing.visibility === 'personal'
-        ? 'plugin.share'
-        : 'plugin.publish_request'
+      request.intent === 'restricted' && sourcePluginId ? 'plugin.share' : 'plugin.publish_request'
     )
     try {
-      if (
-        request.intent === 'restricted' &&
-        ownedListing?.accessRole === 'owner' &&
-        ownedListing.visibility === 'personal'
-      ) {
-        const access = await pluginApi.updateMarketplacePluginAccess(ownedListing.id, {
+      let ownedListing =
+        request.intent === 'enterprise' ? findOwnedMarketplacePlugin(plugin) : undefined
+      if (request.intent === 'enterprise' && !sourcePluginId) {
+        sourcePluginId = await waitForPersonalPluginPublication(plugin.raw.spec.source.pluginKey)
+        if (!isCurrent()) return attempt.cancel()
+        if (!sourcePluginId) {
+          ownedListing = await readOwnedPersonalPluginRelease(pluginApi, createdPluginSlug(plugin))
+          if (!isCurrent()) return attempt.cancel()
+          if (ownedListing) sourcePluginId = Number(ownedListing.id)
+        }
+      }
+      if (request.intent === 'restricted' && sourcePluginId) {
+        const access = await pluginApi.updateMarketplacePluginAccess(sourcePluginId, {
+          expectedAccessRevision: request.expectedAccessRevision,
           scope: request.targets.length > 0 ? 'restricted' : 'private',
           targets: request.targets,
           allowCopy: request.targets.length > 0 && request.allowCopy,
@@ -286,31 +303,36 @@ export function usePluginWorkspacePublishing({
           return
         }
         attempt.succeed()
-        catalog.applyMarketplaceAccess(ownedListing.id, access)
+        catalog.applyMarketplaceAccess(sourcePluginId, access)
         setPluginPublishTarget(null)
         setPluginPublishAccess(null)
         catalog.showNotice({
-          id: 'share-saved-' + ownedListing.id,
+          id: 'share-saved-' + sourcePluginId,
           kind: 'success',
           message: t('workbench.plugins_share_saved_notice', '分享范围已更新。'),
         })
         return
       }
 
-      const file = await localPluginApi.packageCreatedPlugin(plugin.raw)
+      const [file, listingType] = await Promise.all([
+        localPluginApi.packageCreatedPlugin(plugin.raw),
+        ownedListing?.listingType ??
+          localPluginApi
+            .readInstalledPluginDetail(plugin.raw, { refresh: true })
+            .then(personalPluginListingType),
+      ])
       if (!isCurrent()) {
         attempt.cancel()
         return
       }
       if (request.intent === 'enterprise') {
-        let sourcePluginId =
-          ownedListing?.visibility === 'personal' ? Number(ownedListing.id) : null
         if (!sourcePluginId) {
           const personalPublication = await pluginApi.publishSubmission(file, {
             slug: createdPluginSlug(plugin),
             displayName: plugin.name,
             version: plugin.version || '0.1.0',
-            listingType: personalPluginListingType(plugin.raw),
+            listingType,
+            reuseExistingListingType: true,
             purpose: 'restricted_share',
             visibility: 'personal',
             targets: [],
@@ -360,7 +382,7 @@ export function usePluginWorkspacePublishing({
                 sourcePluginId,
                 slug: createdPluginSlug(plugin),
                 displayName: plugin.name,
-                listingType: personalPluginListingType(plugin.raw),
+                listingType,
                 ...snapshotMetadata,
               },
               request.operationAttemptId
@@ -389,7 +411,8 @@ export function usePluginWorkspacePublishing({
         slug: createdPluginSlug(plugin),
         displayName: plugin.name,
         version: plugin.version || '0.1.0',
-        listingType: personalPluginListingType(plugin.raw),
+        listingType,
+        reuseExistingListingType: true,
         purpose: 'restricted_share',
         visibility: request.visibility,
         targets: request.targets,
@@ -440,6 +463,19 @@ export function usePluginWorkspacePublishing({
         return
       }
       attempt.fail('request')
+      if (error instanceof ApiError && error.errorCode === 'PLUGIN_PUBLICATION_TIMEOUT') {
+        setPluginPublishError(
+          t('workbench.plugins_share_upload_pending', '插件仍在后台上传，请稍后重试分享。')
+        )
+        return
+      }
+      if (
+        error instanceof ApiError &&
+        (error.errorCode === 'PRIVATE_FIRST_INSTALL_CONFLICT' ||
+          error.errorCode === 'PLUGIN_ACCESS_CHANGED')
+      ) {
+        return shareChanged()
+      }
       const message = getErrorMessage(error, 'Failed to publish local plugin')
       const versionExists = /version already exists/i.test(message)
       const ownedListing = findOwnedMarketplacePlugin(plugin)
@@ -511,10 +547,10 @@ export function usePluginWorkspacePublishing({
     setPluginShareError(null)
     const attempt = beginOperation('plugin.share')
     try {
-      const access = await pluginApi.updateMarketplacePluginAccess(
-        pluginShareState.plugin.id,
-        request
-      )
+      const access = await pluginApi.updateMarketplacePluginAccess(pluginShareState.plugin.id, {
+        ...request,
+        expectedAccessRevision: pluginShareState.access.accessRevision,
+      })
       if (!isCurrent()) {
         attempt.cancel()
         return
@@ -528,6 +564,13 @@ export function usePluginWorkspacePublishing({
         return
       }
       attempt.fail('request')
+      if (error instanceof ApiError && error.errorCode === 'PLUGIN_ACCESS_CHANGED') {
+        catalog.refresh(false, false)
+        setPluginShareError(
+          t('workbench.plugins_share_changed', '分享范围已变更，请重新打开分享窗口确认。')
+        )
+        return
+      }
       setPluginShareError(error instanceof Error ? error.message : 'Failed to save plugin access')
     } finally {
       if (isCurrent()) setPluginShareSaving(false)

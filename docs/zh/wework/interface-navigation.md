@@ -250,7 +250,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 项目菜单、成员、转派、归档所有聊天、归档恢复、看板和执行环境                        | [项目操作](./projects.md#project-controls)                                                                 |
 | 文件路径菜单、IDE、终端、消息操作、Diff 审核、标签页                                | [工作台操作](./workbench.md#workspace-controls)                                                            |
 
-恢复个人插件账号同步：**左侧栏 → 插件 → 个人创建 → 自己的插件 → 更多操作 → 同步到当前账号**。仅当前账号拥有云端版本且本机有原件时显示，见[同步个人插件到当前账号](./plugins-and-skills.md#sync-personal-plugin-to-account)。
+已安装的个人插件缺少账号关联时，打开 **左侧栏 → 插件 → 个人创建 → 自己的插件 → 更多操作 → 重新同步到当前账号**。仅云端版本的所有者可用，见[同步个人插件到当前账号](./plugins-and-skills.md#sync-personal-plugin-to-account)。
 
 从 **云端工作 → 选择设备 → 插件与认证** 或 **插件 → 管理插件 → 按设备管理** [切换设备、核对插件同步、检查应用账号和 Skills](./plugins-and-skills.md#device-management)。
 
