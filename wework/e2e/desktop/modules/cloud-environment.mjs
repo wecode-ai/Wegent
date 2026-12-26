@@ -1,3 +1,4 @@
+import { seedCloudModelFixtures } from './cloud-model-fixtures.mjs'
 import { captureOwnedProcessSnapshot, readNativeProcessIdentity } from '../process-identity.mjs'
 import { crashOwnedProcessTree } from '../process-lifecycle.mjs'
 import { parseRedisUsage } from '../resource-usage.mjs'
@@ -15,11 +16,8 @@ import { tmpdir } from 'node:os'
 import {
   CLOUD_DEVICE_ID,
   REMOTE_DOCKER_DEVICE_ID,
-  CLOUD_MODEL_CASES,
-  CLOUD_MULTIMODAL_VISION_CASE,
   CLOUD_PUBLIC_MODEL_NAME,
   CLOUD_PUBLIC_MODEL_OPTIONS,
-  CLOUD_VISION_SIDECAR_CASE,
   DEFAULT_STEP_TIMEOUT_MS,
   MODEL_API_KEY,
   PLUGIN_CREATOR_PROMPT,
@@ -560,10 +558,7 @@ class RealCloudEnvironment {
     this.authToken = setup.access_token
     assert.ok(this.authToken, 'Real cloud backend did not return an authentication token')
     if (seedCloudModels) {
-      await this.observePreparation('model-seeding', async () => {
-        await this.seedCloudProtocolModels()
-        await this.seedCloudVisionSidecarModels()
-      })
+      await this.observePreparation('model-seeding', () => seedCloudModelFixtures(this))
     }
   }
 
@@ -1917,188 +1912,6 @@ class RealCloudEnvironment {
       `Executor ${deviceRecordId} must publish its default Codex model before disconnecting`,
       WORKBENCH_READY_TIMEOUT_MS
     )
-  }
-
-  async seedCloudProtocolModels() {
-    const items = [
-      ...CLOUD_MODEL_CASES.map(model => ({
-        name: model.optionIds[0],
-        env: {
-          model: model.protocol === 'anthropic' ? 'claude' : 'openai',
-          model_id: model.modelId,
-          base_url: `${this.modelServerUrl}/v1`,
-          api_key: MODEL_API_KEY,
-          ...(model.reasoning ? { thinking_config: { reasoning: model.reasoning } } : {}),
-        },
-        is_active: true,
-        wework_available: true,
-        protocol:
-          model.protocol === 'responses'
-            ? 'openai-responses'
-            : model.protocol === 'chat'
-              ? 'openai'
-              : 'anthropic-messages',
-        ...(model.protocol === 'responses'
-          ? { api_format: 'responses' }
-          : model.protocol === 'chat'
-            ? { api_format: 'chat/completions' }
-            : {}),
-      })),
-      {
-        name: CLOUD_PUBLIC_MODEL_NAME,
-        env: {
-          model: 'openai',
-          model_id: 'desktop-e2e-public-upstream-model',
-          base_url: `${this.modelServerUrl}/v1`,
-          api_key: MODEL_API_KEY,
-        },
-        is_active: true,
-        wework_available: true,
-        protocol: 'openai-responses',
-        api_format: 'responses',
-      },
-    ]
-    const seeded = await fetchJson(`${this.backendUrl}/api/models/batch`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.authToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(items),
-    })
-    const savedModels = [...seeded.created, ...seeded.updated]
-    for (const model of CLOUD_MODEL_CASES.filter(candidate => candidate.requestMode)) {
-      const saved = savedModels.find(candidate => candidate.name === model.optionIds[0])
-      assert.ok(saved?.id, `The public cloud model ${model.optionIds[0]} was not seeded`)
-      const url = `${this.backendUrl}/api/models/${saved.id}`
-      const headers = {
-        Authorization: `Bearer ${this.authToken}`,
-        'Content-Type': 'application/json',
-      }
-      await fetchJson(url, {
-        method: 'PUT',
-        headers,
-        body: JSON.stringify({
-          config: {
-            ...saved.config,
-            codex_request_mode: model.requestMode,
-            max_output_tokens: 4321,
-          },
-        }),
-      })
-    }
-  }
-
-  async seedCloudVisionSidecarModels() {
-    const headers = {
-      Authorization: `Bearer ${this.authToken}`,
-      'Content-Type': 'application/json',
-    }
-    const createModel = model =>
-      fetchJson(`${this.backendUrl}/api/v1/namespaces/default/models`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(model),
-      })
-
-    await createModel({
-      apiVersion: 'agent.wecode.io/v1',
-      kind: 'Model',
-      metadata: {
-        name: 'desktop-e2e-cloud-vision-sidecar',
-        namespace: 'default',
-        displayName: 'Desktop E2E Cloud Vision Sidecar',
-      },
-      spec: {
-        modelConfig: {
-          env: {
-            model: 'openai',
-            model_id: CLOUD_VISION_SIDECAR_CASE.sidecarModelId,
-            base_url: `${this.modelServerUrl}/v1`,
-            api_key: MODEL_API_KEY,
-          },
-        },
-        protocol: 'openai',
-        apiFormat: 'chat/completions',
-        modelType: 'llm',
-        isWeworkAvailable: true,
-        modelCapabilities: {
-          supportsImage: true,
-        },
-      },
-    })
-
-    const unifiedModels = await fetchJson(
-      `${this.backendUrl}/api/models/unified?include_config=true&scope=all&model_category_type=llm&client_origin=wework`,
-      { headers }
-    )
-    const sidecar = unifiedModels.data?.find(
-      model => model.name === 'desktop-e2e-cloud-vision-sidecar' && model.type === 'user'
-    )
-    assert.ok(sidecar, 'The cloud vision sidecar fixture was not returned by model aggregation')
-    assert.equal(
-      typeof sidecar.resourceUserId,
-      'number',
-      'The cloud vision sidecar fixture did not expose its resource owner'
-    )
-
-    await createModel({
-      apiVersion: 'agent.wecode.io/v1',
-      kind: 'Model',
-      metadata: {
-        name: CLOUD_VISION_SIDECAR_CASE.mainOptionId,
-        namespace: 'default',
-        displayName: CLOUD_VISION_SIDECAR_CASE.mainLabel,
-      },
-      spec: {
-        modelConfig: {
-          env: {
-            model: 'openai',
-            model_id: CLOUD_VISION_SIDECAR_CASE.mainModelId,
-            base_url: `${this.modelServerUrl}/v1`,
-            api_key: MODEL_API_KEY,
-          },
-          visionSidecarModel: {
-            modelName: sidecar.name,
-            modelType: sidecar.type,
-            namespace: sidecar.namespace,
-            resourceUserId: sidecar.resourceUserId,
-            apiFormat: 'openai-chat-completions',
-          },
-        },
-        protocol: 'openai-responses',
-        apiFormat: 'responses',
-        modelType: 'llm',
-        isWeworkAvailable: true,
-      },
-    })
-
-    await createModel({
-      apiVersion: 'agent.wecode.io/v1',
-      kind: 'Model',
-      metadata: {
-        name: CLOUD_MULTIMODAL_VISION_CASE.mainOptionId,
-        namespace: 'default',
-        displayName: CLOUD_MULTIMODAL_VISION_CASE.mainLabel,
-      },
-      spec: {
-        modelConfig: {
-          env: {
-            model: 'openai',
-            model_id: CLOUD_MULTIMODAL_VISION_CASE.mainModelId,
-            base_url: `${this.modelServerUrl}/v1`,
-            api_key: MODEL_API_KEY,
-          },
-        },
-        protocol: 'openai-responses',
-        apiFormat: 'responses',
-        modelType: 'llm',
-        isWeworkAvailable: true,
-        modelCapabilities: {
-          supportsImage: true,
-        },
-      },
-    })
   }
 
   async setCodexUpstreamProtocol(protocol) {

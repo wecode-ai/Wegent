@@ -73,38 +73,26 @@ const logger = createLogger()
 const defaultWarn = logger.warn.bind(logger)
 const browserExternalPackages = ['/avsc/', '/ag-psd/', '/jszip/', '/@ljheee/xmind-parser/']
 
-function preserveDshUiEntryExports() {
+function preserveDshUiEntryExports(): Plugin {
   return {
     name: 'wework-preserve-dsh-ui-entry-exports',
-    options(options: {
-      preserveEntrySignatures?: false | 'strict' | 'allow-extension' | 'exports-only'
-    }) {
-      return {
-        ...options,
-        preserveEntrySignatures: 'strict' as const,
-      }
+    options(options) {
+      return { ...options, preserveEntrySignatures: 'strict' }
     },
-    generateBundle(
-      _options: unknown,
-      bundle: Record<
-        string,
-        {
-          exports?: string[]
-          isEntry?: boolean
-          name?: string
-          type: 'asset' | 'chunk'
-        }
-      >
-    ) {
+    generateBundle(_options, bundle) {
       for (const output of Object.values(bundle)) {
-        if (
-          output.type === 'chunk' &&
-          output.isEntry &&
-          output.name?.startsWith('wework-ui-') &&
-          !output.exports?.includes('default')
-        ) {
+        if (output.type !== 'chunk' || !output.isEntry || !output.name.startsWith('wework-ui-'))
+          continue
+        if (!output.exports.includes('default')) {
           throw new Error(`DSH UI entry "${output.name}" must preserve its default export`)
         }
+        // Keep the manifest URL stable while caching the implementation by content hash.
+        const target = JSON.stringify(`../${output.fileName}`)
+        this.emitFile({
+          type: 'asset',
+          fileName: `plugins/${output.name}.js`,
+          source: `export { default } from ${target}\nexport * from ${target}\n`,
+        })
       }
     },
   }
@@ -261,8 +249,7 @@ export default defineConfig({
         ),
       },
       output: {
-        entryFileNames: chunk =>
-          chunk.name.startsWith('wework-ui-') ? 'plugins/[name].js' : 'assets/[name]-[hash].js',
+        entryFileNames: 'assets/[name]-[hash].js',
       },
     },
   },
