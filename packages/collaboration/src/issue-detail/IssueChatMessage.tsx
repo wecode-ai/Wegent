@@ -41,7 +41,7 @@ import {
 } from './issueCommentMentionHighlight'
 import { IssueActivityAvatar, IssueActivityMessage } from './IssueActivityPresentation'
 import { formatIssueTimestamp, issueActivityTimestamp } from './issueTimestamp'
-import { managerActivityPresentation } from './managerActivity'
+import { isManagerDiscussionAnchor, managerActivityPresentation } from './managerActivity'
 import { Tooltip } from '../controls/Tooltip'
 
 export interface ExecutionTaskSummary {
@@ -341,8 +341,6 @@ export function IssueChatMessage({
     typeof message.metadata.externalProgress === 'string' ? message.metadata.externalProgress : null
   const isAgent = message.sender.type === 'agent'
   const isManager = agentRole === 'manager'
-  const isManagerStatusComment =
-    isManager && message.metadata.activity_type === 'manager_status_comment'
   const activityAuthor = issueActivitySender(
     message,
     t('activity.delegated_by_assistant'),
@@ -401,8 +399,7 @@ export function IssueChatMessage({
     compact &&
     plain &&
     isManager &&
-    !isTurnStart &&
-    !isManagerStatusComment &&
+    !isManagerDiscussionAnchor(message.metadata) &&
     !hasManagerOutput &&
     !message.replyToMessageId
   ) {

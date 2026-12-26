@@ -11,6 +11,14 @@ export interface ManagerAssignment {
   workflowStageId: string | null;
 }
 
+/** Linking an execution to a public discussion must not turn it into a dispatch receipt. */
+export function isManagerDiscussionAnchor(metadata: Record<string, unknown>): boolean {
+  return (
+    metadata.collaboration_turn_start === true ||
+    metadata.activity_type === 'manager_status_comment'
+  )
+}
+
 export function managerAssignments(
   metadata: Record<string, unknown>,
 ): ManagerAssignment[] {
