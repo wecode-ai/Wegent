@@ -647,6 +647,13 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         'An already connected reader retained access after local revocation'
       )
       assert.equal(revoked.error.code, 'remote_control_disabled')
+      const revokedChild = await rpc('runtime.tasks.transcript', subagent.childRpcQuery, route)
+      assert.equal(
+        revokedChild.ok,
+        false,
+        'An already connected reader retained access to the child thread after local revocation'
+      )
+      assert.equal(revokedChild.error?.code, 'remote_control_disabled')
       const deniedHistory = await fetch(`${cloud.backendUrl}/api/runtime-work/transcript`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${cloud.authToken}`, 'content-type': 'application/json' },

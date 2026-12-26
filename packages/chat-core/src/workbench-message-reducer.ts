@@ -568,6 +568,11 @@ export function mergeProcessingBlockUpdate<TFileChanges>(
   let nextBlock = withBlockCompletionTime(block, {
     ...block,
     ...directUpdates,
+    ...(typeof directUpdates.content === 'string' && {
+      contentOriginalChars: undefined,
+      contentTruncated: undefined,
+      contentLoadRef: undefined
+    }),
     ...(durationMs !== undefined && {
       durationMs: Math.max(0, durationMs),
       completedAt: block.createdAt + Math.max(0, durationMs)
@@ -1334,9 +1339,10 @@ function nextMergedOriginalChars(
   incomingOffset: number | undefined,
   incomingLength: number
 ): number {
-  const knownChars = currentOriginalChars ?? 0
-  const visibleChars = knownChars >= currentContent.length ? 0 : textCodePointLength(currentContent)
-  const localOriginalChars = (knownChars > visibleChars ? knownChars : visibleChars) + appendedChars
+  // The stored count and the protocol offset are code points. Comparing them
+  // to UTF-16 length rescans the entire stream after the first non-BMP glyph.
+  const localOriginalChars =
+    (currentOriginalChars ?? textCodePointLength(currentContent)) + appendedChars
   const offsetOriginalChars =
     incomingOffset === undefined ? 0 : incomingOffset + incomingLength
   return Math.max(localOriginalChars, offsetOriginalChars)

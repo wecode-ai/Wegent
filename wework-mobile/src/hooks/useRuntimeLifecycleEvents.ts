@@ -119,8 +119,9 @@ export function useRuntimeLifecycleEvents({
           const changed = lifecycle.executorStopped(address)
           if (changed) publishTaskLifecycle()
           // Capture the finished turn's observation before the queue starts another turn.
-          if (current && runtimeTaskKey(current) === runtimeTaskKey(address))
-            void reloadTranscript(address).catch(readFailureRecorded)
+          // Events carry only routing IDs. The selected address owns the workspace and grant.
+          if (current && sameRuntimeAddress(current, address))
+            void reloadTranscript(current).catch(readFailureRecorded)
           if (changed) onIdle?.(address)
         }
       }, noListRefresh),

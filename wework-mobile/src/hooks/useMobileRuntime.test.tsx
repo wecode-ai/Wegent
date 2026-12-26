@@ -15,6 +15,8 @@ import {
 
 import type { MobileRuntimeState } from './useMobileRuntime'
 import { useMobileRuntime } from './useMobileRuntime'
+import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
+import { projectAssistantTimeline } from '@/domain/messagePresentation'
 import type { RuntimeSessionConfig } from '@/services/backendConfig'
 import { takeMobileTaskOutcome } from '@/telemetry/taskOutcome'
 import type { Attachment, DeviceInfo, RuntimeWorkListResponse } from '@/types/runtime'
@@ -955,6 +957,149 @@ describe('creating a conversation on the only computer', () => {
     expect(state.failures.some(failure => failure.id.startsWith('transcript'))).toBe(false)
   })
 
+  it.each(['failed', 'pending'])('resumes a stream after leaving a %s first page', async phase => {
+    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+    await mount()
+    const item = state.conversations[0]!
+    const snapshot = (id: string, content: string) =>
+      projectMobileRuntimeTranscript({
+        taskId: item.address.taskId,
+        workspacePath: '/work',
+        runtime: 'codex',
+        running: true,
+        messages: [],
+        runtimeTurns: [],
+        turns: [
+          {
+            id: 'turn',
+            status: 'inProgress',
+            items: [{ id, type: 'assistant_text', content }],
+          },
+        ],
+      })
+    const pending = deferred<ReturnType<typeof snapshot>>()
+    mocks.transcript
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(snapshot('revision', 'Correct'))
+    let initial!: Promise<void>
+    await act(() => {
+      initial = state.openConversation(item)
+    })
+    await act(() =>
+      mocks.conversationSubscribe.mock.lastCall![1]({
+        name: 'response.output_text.delta',
+        payload: {
+          taskId: item.address.taskId,
+          subtaskId: 'turn',
+          data: { itemId: 'draft', delta: 'Unfinished' },
+        },
+      })
+    )
+    expect(state.messages.at(-1)?.content).toBe('Unfinished')
+    if (phase === 'failed')
+      await act(async () => {
+        pending.reject(new Error('offline'))
+        await initial
+      })
+    await act(() => state.startNewConversation())
+    let reopen!: Promise<void>
+    const append = (delta: string, offset: number) =>
+      mocks.conversationSubscribe.mock.lastCall![1]({
+        name: 'response.output_text.delta',
+        payload: {
+          taskId: item.address.taskId,
+          subtaskId: 'turn',
+          data: { itemId: 'revision', delta, offset },
+        },
+      })
+    await act(() => {
+      reopen = state.openConversation(item)
+      if (phase === 'failed') append('!', 7)
+    })
+    await act(async () => {
+      if (phase === 'pending') {
+        append('!', 7)
+        pending.resolve(snapshot('draft', 'Unfinished'))
+      }
+      await Promise.all([initial, reopen])
+    })
+    expect(state.messages.map(row => row.content)).toEqual(['Correct!'])
+    await act(() => append('?', 8))
+    expect(state.messages.map(row => row.content)).toEqual(['Correct!?'])
+  })
+
+  it('replaces interrupted drafts across reconnects and replays only new progress', async () => {
+    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+    await mount()
+    const item = state.conversations[0]!
+    const page = (id: string, content: string) =>
+      projectMobileRuntimeTranscript({
+        taskId: item.address.taskId,
+        workspacePath: '/work',
+        runtime: 'codex',
+        running: true,
+        messages: [],
+        runtimeTurns: [],
+        turns: [
+          {
+            id: 'turn',
+            status: 'inProgress',
+            items: [
+              {
+                id: 'plan',
+                type: 'block',
+                block: {
+                  id: 'plan',
+                  type: 'plan',
+                  content: '🙂新计划',
+                  status: 'streaming',
+                  ...(id === 'final' && { content_truncated: true, content_original_chars: 24 }),
+                },
+              },
+              { id, type: 'assistant_text', content },
+            ],
+          },
+        ],
+      })
+    mocks.transcript.mockResolvedValueOnce(page('draft', 'Unfinished'))
+    await act(() => state.openConversation(item))
+    const [, event, reconnect] = mocks.conversationSubscribe.mock.lastCall!
+    const send = (name: string, data: Record<string, unknown>) =>
+      event({ name, payload: { taskId: item.address.taskId, subtaskId: 'turn', data } })
+    for (const id of ['revision', 'final']) {
+      const pending = deferred<ReturnType<typeof page>>()
+      mocks.transcript.mockReturnValueOnce(pending.promise)
+      await act(() => reconnect())
+      const offset = id === 'final' ? 21 : 1
+      await act(() => {
+        send('response.block.created', {
+          block: { id: 'plan', type: 'plan', content: '🙂', status: 'streaming' },
+        })
+        send('response.block.updated', {
+          block_id: 'plan',
+          updates: { content_delta: '新计', content_offset: offset, status: 'streaming' },
+        })
+        send('response.output_text.delta', { itemId: id, delta: '!', offset: 7 })
+      })
+      await act(async () => pending.resolve(page(id, 'Correct')))
+      expect(state.messages).toHaveLength(1)
+      const reply = state.messages[0]!
+      expect(reply.content).toBe('Correct!')
+      expect(reply.blocks?.[0]).toMatchObject({ content: '🙂新计划' })
+      expect(projectAssistantTimeline(reply).segments.at(-1)).toMatchObject({
+        kind: 'content',
+        content: 'Correct!',
+      })
+      await act(() =>
+        send('response.block.updated', {
+          block_id: 'plan',
+          updates: { content_delta: '计划完成', content_offset: offset + 1, status: 'streaming' },
+        })
+      )
+      expect(state.messages[0]?.blocks?.[0]).toMatchObject({ content: '🙂新计划完成' })
+    }
+  })
+
   it('catches up after an App history request that started before the socket connected', async () => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     await mount()
@@ -1230,6 +1375,55 @@ describe('creating a conversation on the only computer', () => {
     expect(state.running).toBe(false)
   })
 
+  it.each([true, false])(
+    'isolates the active project session from a late personal receipt with the same IDs (accepted=%s)',
+    async accepted => {
+      mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+      await mount()
+      const receipt = deferred<{ accepted: boolean; taskId: string; workspacePath: string }>()
+      mocks.create.mockReturnValueOnce(receipt.promise)
+      let send!: Promise<boolean>
+      await act(() => {
+        send = state.send('Personal draft')
+      })
+      const { deviceId, taskId } = state.currentAddress!
+      const oldHistory = deferred<{ taskId: string; title: string; messages: [] }>()
+      mocks.transcript.mockReturnValueOnce(oldHistory.promise)
+      const complete = () =>
+        mocks.lifecycleSubscribe.mock.lastCall![0](
+          { deviceId, taskId },
+          { name: 'response.completed', payload: {} }
+        )
+      await act(complete)
+      const project = {
+        ...state.conversations[0]!.address,
+        deviceId,
+        taskId,
+        projectSession: { projectId: 'project', issueId: 'issue' },
+      }
+      mocks.transcript.mockResolvedValue({
+        taskId,
+        running: false,
+        title: 'Project session',
+        messages: [{ id: 'project', role: 'user', content: 'Project message' }],
+      })
+      await act(() => state.openConversation({ ...state.conversations[0]!, address: project }))
+      await act(async () => {
+        receipt.resolve({ accepted, taskId, workspacePath: '/personal' })
+        expect(await send).toBe(accepted)
+        oldHistory.resolve({ taskId, title: 'Personal session', messages: [] })
+        await oldHistory.promise
+      })
+      expect(state.currentAddress).toEqual(project)
+      expect(state.error).toBeNull()
+      expect(state.currentTitle).toBe('Project session')
+      expect(state.messages.map(message => message.content)).toEqual(['Project message'])
+      await act(complete)
+      expect(mocks.transcript).toHaveBeenCalledTimes(3)
+      expect(mocks.transcript).toHaveBeenLastCalledWith(project)
+    }
+  )
+
   it('does not navigate back when task creation finishes after leaving the conversation', async () => {
     await mount()
     const created = deferred<{ accepted: boolean; taskId: string; workspacePath: string }>()
@@ -1460,6 +1654,152 @@ describe('creating a conversation on the only computer', () => {
         expect(await send).toBe(true)
       })
       expect(state.messages.map(message => message.content)).toEqual(['你好', '你好'])
+    }
+  )
+
+  it.each(['before', 'after'])(
+    'drops only a rejected send when history starts %s it and the same text is retried',
+    async timing => {
+      mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+      await mount()
+      const item = state.conversations[0]!
+      const previous = { id: 'previous', role: 'user', content: 'Earlier' }
+      const page = { taskId: item.address.taskId, running: false, messages: [previous] }
+      mocks.transcript.mockResolvedValue(page)
+      await act(() => state.openConversation(item))
+      const read = deferred<typeof page>()
+      const receipt = deferred<{ accepted: boolean; error: string }>()
+      mocks.transcript.mockReturnValueOnce(read.promise)
+      mocks.sendMessage.mockReturnValueOnce(receipt.promise)
+      mocks.randomUUID.mockReturnValueOnce('rejected-id')
+      const refresh = () => mocks.conversationSubscribe.mock.lastCall![2]()
+      let send!: Promise<boolean>
+      try {
+        if (timing === 'before') await act(refresh)
+        await act(() => {
+          send = state.send('Retry')
+        })
+        if (timing === 'after') await act(refresh)
+        expect(mocks.transcript).toHaveBeenCalledTimes(2)
+        expect(state.messages.at(-1)).toMatchObject({ id: 'rejected-id', pendingDelivery: true })
+        if (timing === 'after') {
+          await act(() =>
+            mocks.conversationSubscribe.mock.lastCall![1]({
+              name: 'response.output_text.delta',
+              payload: { subtaskId: 'other-turn', data: { delta: 'Other reply', offset: 0 } },
+            })
+          )
+        }
+        await act(async () => {
+          receipt.resolve({ accepted: false, error: 'Rejected' })
+          expect(await send).toBe(false)
+        })
+        expect(state.error).toBe('Rejected')
+        const rejected = state.messages
+        await act(async () => {
+          read.resolve(page)
+          await read.promise
+        })
+        const refreshed = state.messages
+        mocks.randomUUID.mockReturnValueOnce('accepted-id')
+        await act(async () => {
+          expect(await state.send('Retry')).toBe(true)
+        })
+        mocks.transcript.mockResolvedValue({
+          ...page,
+          messages: [
+            previous,
+            {
+              id: 'native',
+              clientUserMessageId: 'accepted-id',
+              role: 'user',
+              content: 'Retry',
+              subtaskId: 'turn',
+            },
+          ],
+        })
+        await act(() => state.startNewConversation())
+        await act(() => state.openConversation(item))
+        expect(state.messages.map(m => m.id)).toEqual(['previous', 'accepted-id'])
+        expect(state.messages.some(m => m.pendingDelivery)).toBe(false)
+        for (const messages of [rejected, refreshed]) {
+          expect(messages.filter(m => m.role === 'user').map(m => m.id)).toEqual(['previous'])
+          if (timing === 'after') expect(messages.some(m => m.content === 'Other reply')).toBe(true)
+        }
+      } finally {
+        await act(async () => {
+          receipt.resolve({ accepted: false, error: 'Rejected' })
+          read.resolve(page)
+          await read.promise
+        })
+      }
+    }
+  )
+
+  it.each(['project', 'revoked'])(
+    'keeps a late send rejection out of a %s view and cleans the original task',
+    async destination => {
+      mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+      await mount()
+      const item = state.conversations[0]!
+      await act(() => state.openConversation(item))
+      const receipt = deferred<{ accepted: boolean; error: string }>()
+      mocks.sendMessage.mockReturnValueOnce(receipt.promise)
+      let send!: Promise<boolean>
+      await act(() => {
+        send = state.send('Private')
+      })
+      if (destination === 'project') {
+        const projectSession = { projectId: 'project', issueId: 'issue' }
+        await act(() =>
+          state.openConversation({ ...item, address: { ...item.address, projectSession } })
+        )
+      } else {
+        mocks.transcript.mockRejectedValueOnce(Object.assign(new Error('Denied'), { status: 403 }))
+        await act(() => mocks.conversationSubscribe.mock.lastCall![2]())
+      }
+      await act(async () => {
+        receipt.resolve({ accepted: false, error: 'Private rejection' })
+        expect(await send).toBe(false)
+      })
+      expect(state.messages).toEqual([])
+      expect(state.error).toBeNull()
+      await act(() => state.openConversation(item))
+      expect(state.messages).toEqual([])
+    }
+  )
+
+  it.each(['bound', 'unknown'])(
+    'preserves the user message when a failed send is %s',
+    async outcome => {
+      mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+      await mount()
+      await act(() => state.openConversation(state.conversations[0]!))
+      const receipt = deferred<{ accepted: boolean; error: string }>()
+      mocks.sendMessage.mockReturnValueOnce(receipt.promise)
+      let send!: Promise<boolean>
+      await act(() => {
+        send = state.send('Keep')
+      })
+      const [address, receive] = mocks.conversationSubscribe.mock.lastCall!
+      await act(async () => {
+        if (outcome === 'bound') {
+          receive({
+            name: 'response.created',
+            payload: {
+              ...address,
+              clientUserMessageId: 'user-message-id',
+              subtaskId: 'turn',
+              data: {},
+            },
+          })
+          receipt.resolve({ accepted: false, error: 'Late rejection' })
+        } else receipt.reject(new Error('Disconnected'))
+        expect(await send).toBe(false)
+      })
+      expect(state.messages[0]).toMatchObject({ role: 'user', content: 'Keep' })
+      if (outcome === 'bound') expect(state.messages[0]?.subtaskId).toBe('turn')
+      else expect(state.messages[0]?.pendingDelivery).toBe(true)
     }
   )
 

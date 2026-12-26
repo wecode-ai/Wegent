@@ -1,6 +1,6 @@
 import { ErrorNotice } from './errors/ErrorNotice'
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import {
   ActivityIndicator,
   Modal,
@@ -18,10 +18,12 @@ import {
   getSubagentStatus,
 } from '../../../packages/collaboration/src/conversation/blocks/subagentPresentation'
 import { chatReducer } from '@/domain/chatReducer'
+import { liveMessages } from '@/domain/transcriptRows'
 import {
   collectMobileSubagents,
   mobileSubagentActive,
   mobileSubagentId,
+  mobileSubagentSummary,
 } from '@/domain/mobileSubagents'
 import { mobileTokens } from '@/mobileTokens'
 import type { RuntimeApi } from '@/services/runtimeApi'
@@ -80,20 +82,23 @@ export function ConversationAgentsPill({
 }: ConversationAgentsPillProps) {
   const theme = useTheme()
   const tokens = mobileTokens(theme.dark)
-  const agents = useMemo(() => collectMobileSubagents(messages), [messages])
+  const live = liveMessages(messages)
+  const { owners, active } = mobileSubagentSummary(live)
   const scope = JSON.stringify(address)
   const [openedScope, setOpenedScope] = useState<string | null>(null)
+  const [presentedScope, setPresentedScope] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const open = openedScope === scope
-  const selected = agents.find(block => mobileSubagentId(block) === selectedId)
-  const active = agents.filter(mobileSubagentActive).length
-  if (!address || !agents.length) return null
-  const mainState = mainAgentState(open && !selected ? messages : [], running)
+  if (!address || !owners.size) return null
+  // iOS keeps the native sheet mounted until the closing animation finishes.
+  const mounted = open || presentedScope === scope
+  const selected = mounted && selectedId !== null ? owners.latest(selectedId) : undefined
+  const mainState = mainAgentState(mounted && !selected ? messages : [], running)
   return (
     <>
       <View style={styles.touchArea}>
         <LiquidGlassButton
-          accessibilityLabel={`查看 ${agents.length} 个智能体，${active} 个进行中`}
+          accessibilityLabel={`查看 ${owners.size} 个智能体，${active} 个进行中`}
           colorScheme={theme.dark ? 'dark' : 'light'}
           contentStyle={styles.pillContent}
           fallbackStyle={{
@@ -110,7 +115,7 @@ export function ConversationAgentsPill({
         >
           <Ionicons name="people-outline" size={14} color={theme.colors.onSurfaceVariant} />
           <Text style={[styles.pillLabel, { color: theme.colors.onSurfaceVariant }]}>
-            {agents.length} 个智能体
+            {owners.size} 个智能体
           </Text>
           {active ? <View style={styles.activeDot} /> : null}
         </LiquidGlassButton>
@@ -119,6 +124,10 @@ export function ConversationAgentsPill({
         visible={open}
         presentationStyle="pageSheet"
         animationType="slide"
+        onShow={() => {
+          if (Platform.OS === 'ios') setPresentedScope(scope)
+        }}
+        onDismiss={() => setPresentedScope(null)}
         onRequestClose={() => setOpenedScope(null)}
       >
         <SafeAreaProvider>
@@ -157,7 +166,7 @@ export function ConversationAgentsPill({
                     style={[styles.subtitle, { color: theme.colors.onSurfaceVariant }]}
                     variant="bodySmall"
                   >
-                    {`1 个主智能体 · ${agents.length} 个子智能体`}
+                    {`1 个主智能体 · ${owners.size} 个子智能体`}
                   </Text>
                 ) : null}
               </View>
@@ -178,15 +187,16 @@ export function ConversationAgentsPill({
                 </LiquidGlassButton>
               </View>
             </View>
-            {open && selected ? (
+            {selected ? (
               <SubagentConversation
                 key={`${scope}:${selectedId}`}
+                open={open}
                 block={selected}
                 address={address}
                 api={api}
                 onSelect={setSelectedId}
               />
-            ) : (
+            ) : mounted ? (
               <ScrollView testID="subagent-overview" contentContainerStyle={styles.list}>
                 <View style={styles.group} testID="subagent-main-group">
                   <Text
@@ -234,53 +244,9 @@ export function ConversationAgentsPill({
                   </View>
                 </View>
 
-                <View style={styles.group} testID="subagent-children-group">
-                  <Text
-                    variant="labelMedium"
-                    style={[styles.sectionLabel, { color: theme.colors.onSurfaceVariant }]}
-                  >
-                    {`子智能体（${agents.length}）`}
-                  </Text>
-                  {[true, false].map(running => {
-                    const group = agents.filter(block => mobileSubagentActive(block) === running)
-                    if (!group.length) return null
-                    return (
-                      <View key={String(running)} style={styles.subGroup}>
-                        <Text
-                          variant="labelSmall"
-                          style={[styles.subGroupLabel, { color: theme.colors.onSurfaceVariant }]}
-                        >
-                          {running ? '进行中' : '已结束'} · {group.length}
-                        </Text>
-                        <View
-                          style={[
-                            styles.groupCard,
-                            { backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder },
-                          ]}
-                        >
-                          {group.map((block, index) => (
-                            <View key={mobileSubagentId(block)}>
-                              {index > 0 ? (
-                                <View
-                                  style={[
-                                    styles.rowSeparator,
-                                    { backgroundColor: tokens.separator },
-                                  ]}
-                                />
-                              ) : null}
-                              <AgentRow
-                                block={block}
-                                onPress={() => setSelectedId(mobileSubagentId(block))}
-                              />
-                            </View>
-                          ))}
-                        </View>
-                      </View>
-                    )
-                  })}
-                </View>
+                <AgentGroups agents={collectMobileSubagents(live)} onSelect={setSelectedId} />
               </ScrollView>
-            )}
+            ) : null}
             {open && selected ? <SheetFilePreview /> : null}
           </SafeAreaView>
         </SafeAreaProvider>
@@ -288,6 +254,56 @@ export function ConversationAgentsPill({
     </>
   )
 }
+
+const AgentGroups = memo(function AgentGroups({
+  agents,
+  onSelect,
+}: {
+  agents: ChatSubagentBlock[]
+  onSelect: (id: string) => void
+}) {
+  const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
+  return (
+    <View style={styles.group} testID="subagent-children-group">
+      <Text
+        variant="labelMedium"
+        style={[styles.sectionLabel, { color: theme.colors.onSurfaceVariant }]}
+      >
+        {`子智能体（${agents.length}）`}
+      </Text>
+      {[true, false].map(running => {
+        const group = agents.filter(block => mobileSubagentActive(block) === running)
+        if (!group.length) return null
+        return (
+          <View key={String(running)} style={styles.subGroup}>
+            <Text
+              variant="labelSmall"
+              style={[styles.subGroupLabel, { color: theme.colors.onSurfaceVariant }]}
+            >
+              {running ? '进行中' : '已结束'} · {group.length}
+            </Text>
+            <View
+              style={[
+                styles.groupCard,
+                { backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder },
+              ]}
+            >
+              {group.map((block, index) => (
+                <View key={mobileSubagentId(block)}>
+                  {index > 0 ? (
+                    <View style={[styles.rowSeparator, { backgroundColor: tokens.separator }]} />
+                  ) : null}
+                  <AgentRow block={block} onPress={() => onSelect(mobileSubagentId(block))} />
+                </View>
+              ))}
+            </View>
+          </View>
+        )
+      })}
+    </View>
+  )
+})
 
 function subagentRowPreview(block: ChatSubagentBlock): string {
   const hasInlineContent = Boolean(
@@ -352,11 +368,13 @@ function AgentRow({ block, onPress }: { block: ChatSubagentBlock; onPress: () =>
 }
 
 function SubagentConversation({
+  open,
   block,
   address,
   api,
   onSelect,
 }: {
+  open: boolean
   block: ChatSubagentBlock
   address: RuntimeTaskAddress
   api: ConversationAgentsPillProps['api']
@@ -371,12 +389,16 @@ function SubagentConversation({
   }>({ loading: false, messages: [] })
   const [revision, setRevision] = useState(0)
   const running = mobileSubagentActive(block)
-  const threadId = mobileSubagentId(block)
+  // A projected spawn can have a list entry before a child thread exists.
+  const threadId =
+    block.anchorBlockId && !block.agentThreadId && !block.agentId
+      ? undefined
+      : mobileSubagentId(block)
   // A project binding grants the parent transcript only. Issue presentation alone
   // does not restrict a personal task's explicit child-thread lookup.
   const projectBound = address.projectSession != null
   useEffect(() => {
-    if (running || projectBound) return
+    if (!open || running || projectBound || !threadId) return
     const controller = new AbortController()
     setHistory({ loading: true, messages: [] })
     void api.getSubagentTranscript(address, threadId, controller.signal).then(
@@ -398,6 +420,7 @@ function SubagentConversation({
     )
     return () => controller.abort()
   }, [
+    open,
     api,
     address.deviceId,
     address.taskId,

@@ -127,8 +127,50 @@ async function createProjectScopeFixture({ cloud, route, address, parentThreadId
   }
 }
 
-// Verify the real HTTP threadViewId subagent transcript protocol: content ownership
-// and permission boundaries across devices, accounts, projectSession scope, and revocation.
+async function verifyPersonalChildRpc({ rpc, address, childThreadId, peer }) {
+  // Mobile's personal thread view sends threadId directly to the selected device.
+  const params = { ...address, threadId: childThreadId, includeFullContent: true }
+  let initialQuery
+  const child = await readRuntimeTranscript(params, async query => {
+    // Replay the first request for both denials, never a follow-up transfer chunk.
+    initialQuery ??= query
+    const result = await rpc('runtime.tasks.transcript', query, query.deviceId)
+    assert.equal(result.ok, true, JSON.stringify(result.error))
+    const packet = decode(result.result)
+    assert.equal(packet.transcriptProtocolVersion, 2, 'Expected a versioned device transcript')
+    return packet
+  })
+  assert.equal(child.taskId, address.taskId)
+  assert.equal(child.threadId, childThreadId)
+  assert.equal(child.fullContent, true)
+  assert.ok(
+    runtimeTranscriptBlocks(child).some(
+      block => block.type === 'thinking' && block.content.includes(CHILD_INTERNAL)
+    ),
+    'The child device RPC must return the subagent reasoning'
+  )
+  assert.ok(
+    child.turns.some(turn =>
+      turn.items.some(item => item.type === 'assistant_text' && item.content.includes(CHILD_DONE))
+    ),
+    'The child device RPC must return the subagent completion'
+  )
+  const serialized = JSON.stringify(child)
+  assert.ok(!serialized.includes(PARENT_PROMPT), 'The child device RPC leaked the parent prompt')
+  assert.ok(!serialized.includes(PARENT_DONE), 'The child device RPC leaked the parent completion')
+
+  const peerId = peer.execution_target_id
+  const denied = await rpc(
+    'runtime.tasks.transcript',
+    { ...initialQuery, deviceId: peerId },
+    peerId
+  )
+  assert.equal(denied.ok, false, 'The unauthorized peer accepted a child thread RPC')
+  assert.equal(denied.error?.code, 'remote_control_disabled')
+  return initialQuery
+}
+
+// Verify personal device RPC and HTTP threadViewId reads with the same real subagent.
 export function createMobileSubagentTranscript() {
   let sequence = 0
   let waits = 0
@@ -236,6 +278,11 @@ export function createMobileSubagentTranscript() {
       const childThreadId = extractSubagentThreadId(parentRpc, parentThreadId)
       assert.ok(parentThreadId, 'Parent transcript must expose its own threadId')
       assert.ok(childThreadId && childThreadId !== parentThreadId)
+      assert.ok(
+        !JSON.stringify(parentRpc).includes(CHILD_INTERNAL),
+        'The parent device RPC leaked child-only reasoning'
+      )
+      const childRpcQuery = await verifyPersonalChildRpc({ rpc, address, childThreadId, peer })
 
       const readHttpTranscript = (params, token = cloud.authToken) =>
         readRuntimeTranscript(params, async query => {
@@ -393,7 +440,7 @@ export function createMobileSubagentTranscript() {
         'Project membership denial must reach transcript ownership enforcement'
       )
 
-      return { address, childThreadId }
+      return { address, childThreadId, childRpcQuery }
     },
   }
 }

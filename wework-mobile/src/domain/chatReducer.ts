@@ -1,4 +1,5 @@
 import { userMessageIndices } from './editableGuidance'
+import { changedStreamIndex, retainMessageOrder } from './transcriptRows'
 import { applyGuidanceEvent, projectMobileGuidance } from './mobileGuidance'
 import {
   parseRecord,
@@ -20,6 +21,7 @@ import type {
 } from '@/types/runtime'
 import {
   applyMobileUserInputResponse,
+  isRequestUserInputBlock,
   pendingMobileUserInput,
   retainPendingMobileUserInput,
   preserveMobileUserInput,
@@ -32,6 +34,7 @@ import { completedContent, eventBase } from '../../../packages/chat-core/src/res
 import { resolveCompletedAssistantItemId } from '../../../packages/chat-core/src/runtime-turn-updates'
 import {
   bindStreamUser,
+  discardStreamOutput,
   withDisplayItems,
   mergeLatestMessages,
   uniqueMessages,
@@ -61,6 +64,7 @@ export type ChatAction =
       type: 'merge-latest'
       messages: RuntimeTranscriptMessage[]
       running?: boolean
+      recovering?: boolean
     }
   | ({ type: 'optimistic-user' } & Pick<
       ChatMessage,
@@ -75,6 +79,7 @@ export type ChatAction =
 interface BlockUpdates {
   content?: string
   contentDelta?: string
+  contentOffset?: number
   toolInput?: Record<string, unknown>
   toolOutput?: unknown
   toolOutputDelta?: string
@@ -87,6 +92,17 @@ interface BlockUpdates {
   summary?: string
   parentToolUseId?: string
   agentStatus?: 'running' | 'done' | 'interrupted'
+}
+
+function sameUserInput(before: ChatMessage, after: ChatMessage) {
+  if (before.status !== after.status) return false
+  if (before.blocks === after.blocks) return true
+  const changed = (a: ChatMessage, b: ChatMessage) =>
+    a.blocks?.some(
+      (block, index) =>
+        block !== b.blocks?.[index] && block.type === 'tool' && isRequestUserInputBlock(block)
+    )
+  return !changed(before, after) && !changed(after, before)
 }
 
 export function chatReducer(state: ChatMessage[], action: ChatAction): ChatMessage[] {
@@ -117,21 +133,27 @@ export function chatReducer(state: ChatMessage[], action: ChatAction): ChatMessa
     return resolveMobileUserInput(next)
   }
   if (action.type === 'stream') {
+    if (action.event.name === 'response.output_text.discarded') {
+      return discardStreamOutput(state, action.event.payload)
+    }
     const identity = streamIdentity(action.event.payload)
     if (!identity) return state
     const bound = bindStreamUser(state, identity)
     const next = applyRuntimeEvent(bound, action.event, identity)
-    if (
-      bound === state &&
-      (action.event.name === 'response.output_text.delta' ||
-        action.event.name === 'response.reasoning_summary_text.delta')
-    ) {
+    if (next === state) return state
+    const index = changedStreamIndex(next)
+    if (bound === state && index !== undefined && sameUserInput(state[index]!, next[index]!)) {
       retainPendingMobileUserInput(state, next)
       return next
     }
-    return resolveMobileUserInput(preserveMobileUserInput(state, next))
+    // A binding may move the user. Subsequent projection updates existing
+    // rows or inserts an assistant, never reorders the bound snapshot.
+    return retainMessageOrder(bound, resolveMobileUserInput(preserveMobileUserInput(state, next)))
   }
-  return resolveMobileUserInput(preserveMobileUserInput(state, reduceChat(state, action)))
+  const next = resolveMobileUserInput(preserveMobileUserInput(state, reduceChat(state, action)))
+  return action.type === 'user-input-response' || action.type === 'user-input-cancelled'
+    ? retainMessageOrder(state, next)
+    : next
 }
 
 function reduceChat(
@@ -152,7 +174,7 @@ function reduceChat(
     case 'prepend':
       return uniqueMessages(transcriptMessages(action.messages), state)
     case 'merge-latest':
-      return mergeLatestMessages(state, transcriptMessages(action.messages), action.running)
+      return mergeLatestMessages(state, transcriptMessages(action.messages), action)
     case 'user-delivered':
       return state.map(message =>
         message.id === action.id ? { ...message, pendingDelivery: false } : message
@@ -518,6 +540,17 @@ function createBlock(
   if (existing && isTerminalBlockStatus(existing.status) && isActiveStatus(incoming.status)) {
     return message
   }
+  // A snapshot can already include later plan deltas when the creation event
+  // is replayed. Truncated plans retain their original code point offset.
+  if (
+    !replacesItemId &&
+    existing?.type === 'plan' &&
+    incoming.type === 'plan' &&
+    isActiveStatus(incoming.status) &&
+    (existing.content.startsWith(incoming.content) ||
+      (existing.contentOriginalChars ?? 0) > codePointLength(incoming.content))
+  )
+    return message
   const blocks = mergeBlock(message.blocks ?? [], incoming)
   const item = { id: incoming.id, type: 'block' as const }
   const lastTextIndex = items.findLastIndex(entry => entry.type === 'assistant_text')
@@ -562,6 +595,7 @@ function applyResponseBlockUpdate(
 function blockUpdates(updates: Record<string, unknown>): BlockUpdates {
   const toolInput = parseRecord(updates.toolInput ?? updates.tool_input)
   const contentDelta = updates.contentDelta ?? updates.content_delta
+  const contentOffset = finiteNumber(updates.contentOffset ?? updates.content_offset)
   const toolOutputDelta = updates.toolOutputDelta ?? updates.tool_output_delta
   const completedAt = finiteNumber(updates.completedAt ?? updates.completed_at)
   const durationMs = finiteNumber(updates.durationMs ?? updates.duration_ms)
@@ -578,6 +612,7 @@ function blockUpdates(updates: Record<string, unknown>): BlockUpdates {
     }),
     ...(typeof updates.content === 'string' && { content: updates.content }),
     ...(typeof contentDelta === 'string' && { contentDelta }),
+    ...(contentOffset !== undefined && { contentOffset }),
     ...(toolInput && { toolInput }),
     ...((updates.toolOutput ?? updates.tool_output) !== undefined && {
       toolOutput: updates.toolOutput ?? updates.tool_output,
@@ -637,11 +672,24 @@ function updateBlock(message: ChatMessage, blockId: string, updates: BlockUpdate
         ...(updates.fileChanges && { fileChanges: updates.fileChanges }),
       }
     }
+    if (
+      updates.contentDelta !== undefined &&
+      (block.type === 'thinking' || block.type === 'text' || block.type === 'plan')
+    ) {
+      const merged = mergeProcessingBlockUpdate(
+        { ...block, type: block.type },
+        { contentDelta: updates.contentDelta, contentOffset: updates.contentOffset }
+      )
+      return { ...merged, ...timing, status } as ChatProcessingBlock
+    }
     return {
       ...block,
       ...timing,
       status,
-      ...(updates.content !== undefined && { content: updates.content }),
+      ...(updates.content !== undefined && {
+        content: updates.content,
+        contentOriginalChars: undefined,
+      }),
       ...(updates.contentDelta !== undefined && {
         content: `${block.content}${updates.contentDelta}`,
       }),
@@ -808,11 +856,15 @@ function normalizeBlock(
     }
   }
   if (['thinking', 'text', 'plan', 'error', 'guidance'].includes(type)) {
+    const contentOriginalChars = finiteNumber(
+      block.contentOriginalChars ?? block.content_original_chars
+    )
     return {
       id,
       subtaskId,
       type: type as 'thinking' | 'text' | 'plan' | 'error' | 'guidance',
       content: stringValue(block.content) ?? stringValue(block.text) ?? '',
+      ...(contentOriginalChars !== undefined && { contentOriginalChars }),
       ...timing,
     }
   }

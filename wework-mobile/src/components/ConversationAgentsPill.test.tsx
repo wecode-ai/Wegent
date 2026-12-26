@@ -1,5 +1,6 @@
 import { ErrorNotice } from './errors/ErrorNotice'
 import React from 'react'
+import { Platform } from 'react-native'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TurnFileChangesSummary } from '../../../packages/chat-core/src/runtime'
@@ -108,6 +109,7 @@ describe('conversation subagent entry and isolated child view', () => {
   })
   afterEach(async () => {
     if (renderer) await act(() => renderer.unmount())
+    Platform.OS = 'android'
   })
 
   it('hides the entry until real child activity and an owning conversation are present', async () => {
@@ -125,6 +127,7 @@ describe('conversation subagent entry and isolated child view', () => {
     currentMessages = messages(agent('active'), agent('done', 'done'))
     await render()
     expect(find('conversation-agents').props.accessibilityLabel).toBe('查看 2 个智能体，1 个进行中')
+    expect(renderer.root.findAllByProps({ testID: 'subagent-overview' })).toHaveLength(0)
     await press('conversation-agents')
     expect(renderer.root.findByType('Modal' as never).props.visible).toBe(true)
     expect(renderer.root.findByType('SafeAreaView' as never).props.edges).toContain('top')
@@ -132,7 +135,52 @@ describe('conversation subagent entry and isolated child view', () => {
     expect(find('subagent-children-group')).toBeTruthy()
     expect(find('subagent-open-active')).toBeTruthy()
     expect(find('subagent-open-done')).toBeTruthy()
+    await press('subagent-panel-back')
+    currentMessages = chatReducer(currentMessages, {
+      type: 'stream',
+      event: {
+        name: 'response.block.updated',
+        payload: {
+          subtaskId: 'parent-turn',
+          data: { blockId: 'block-active', updates: { status: 'done' } },
+        },
+      },
+    })
+    await act(() => renderer.update(tree()))
+    expect(find('conversation-agents').props.accessibilityLabel).toBe('查看 2 个智能体，0 个进行中')
+    expect(renderer.root.findAllByProps({ testID: 'subagent-overview' })).toHaveLength(0)
+    await press('conversation-agents')
+    expect(find('subagent-open-active')).toBeTruthy()
+    await press('subagent-panel-back')
+    expect(renderer.root.findAllByProps({ testID: 'subagent-overview' })).toHaveLength(0)
     expect(api.getSubagentTranscript).not.toHaveBeenCalled()
+  })
+
+  it('keeps the iOS detail mounted during dismissal but stops loading its history immediately', async () => {
+    Platform.OS = 'ios'
+    await render()
+    const modal = () => renderer.root.findByType('Modal' as never)
+    for (const cycle of [0, 1]) {
+      await press('conversation-agents')
+      await act(() => modal().props.onShow())
+      await press('subagent-open-child')
+      await press('subagent-panel-close')
+      expect(modal().props.visible).toBe(false)
+      expect(find('subagent-conversation')).toBeTruthy()
+      if (cycle === 0) {
+        currentMessages = messages(agent('child', 'done'))
+        await act(() => renderer.update(tree()))
+        expect(api.getSubagentTranscript).not.toHaveBeenCalled()
+      } else {
+        expect(api.getSubagentTranscript).toHaveBeenCalledOnce()
+        expect(api.getSubagentTranscript.mock.calls[0]![2]?.aborted).toBe(true)
+        expect(renderer.root.findByType('Timeline' as never).props.message.content).toBe(
+          'Complete child history'
+        )
+      }
+      await act(() => modal().props.onDismiss())
+      expect(renderer.root.findAllByProps({ testID: 'subagent-conversation' })).toHaveLength(0)
+    }
   })
 
   it('shows live child output while running and reads canonical history once it completes', async () => {
@@ -239,6 +287,45 @@ describe('conversation subagent entry and isolated child view', () => {
       await press('subagent-panel-back')
       expect(renderer.root.findAllByType('FileBrowserModal' as never)).toHaveLength(0)
     }
+  })
+
+  it('keeps a failed spawn local but loads a failed child with a real thread', async () => {
+    currentMessages = messages(
+      {
+        id: 'spawn',
+        type: 'tool',
+        toolName: 'spawn_agent',
+        toolInput: { message: 'Inspect changes' },
+        status: 'error',
+      },
+      {
+        id: 'spawn-child',
+        type: 'tool',
+        toolName: 'spawn_agent',
+        toolOutput: { agent_id: 'child' },
+        status: 'done',
+      },
+      {
+        id: 'wait',
+        type: 'tool',
+        toolName: 'wait_agent',
+        toolInput: { targets: ['child'] },
+        status: 'error',
+      }
+    )
+    await render()
+    await press('conversation-agents')
+    expect(find('subagent-open-subagent-spawn').findByProps({ children: '失败' })).toBeTruthy()
+    await press('subagent-open-subagent-spawn')
+    expect(api.getSubagentTranscript).not.toHaveBeenCalled()
+    expect(renderer.root.findByType('Markdown' as never).props.children).toBe('Inspect changes')
+    await press('subagent-panel-back')
+    await press('subagent-open-child')
+    expect(api.getSubagentTranscript).toHaveBeenCalledExactlyOnceWith(
+      address,
+      'child',
+      expect.any(AbortSignal)
+    )
   })
 
   it('retains child output without requesting parent-only project history', async () => {

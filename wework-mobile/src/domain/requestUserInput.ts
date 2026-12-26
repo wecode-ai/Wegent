@@ -63,7 +63,7 @@ const pendingBySnapshot = new WeakMap<ChatMessage[], ReadonlyMap<string, Request
 
 export function retainPendingMobileUserInput(previous: ChatMessage[], next: ChatMessage[]) {
   const users = userMessageIndices.get(previous)
-  if (users) userMessageIndices.set(next, users)
+  if (users && !userMessageIndices.has(next)) userMessageIndices.set(next, users)
   const pending = pendingBySnapshot.get(previous)
   if (pending) pendingBySnapshot.set(next, pending)
 }

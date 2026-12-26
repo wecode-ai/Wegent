@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 
 import { chatReducer, type ChatAction } from '@/domain/chatReducer'
-import { eventBase } from '../../../packages/chat-core/src/response-api-decoder'
-import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
+import { userMessageIndices } from '@/domain/editableGuidance'
+import { resolveMobileUserInput } from '@/domain/requestUserInput'
+import {
+  changedStreamIndex,
+  createPreviewOverlay,
+  type PreviewOverlay,
+} from '@/domain/transcriptRows'
 import {
   excludeSupersededMessages,
   hydrateRuntimeTranscript,
@@ -15,6 +20,7 @@ import type { RuntimeSessionCache } from '@/services/runtimeSessionCache'
 import type { TranscriptPreview } from '@/services/transcriptPreview'
 import { recordMobileDiagnostic, recordMobileDiagnosticFailure } from '@/services/mobileDiagnostics'
 import type { ChatMessage, RuntimeTaskAddress, RuntimeTranscriptResponse } from '@/types/runtime'
+import { runtimeTranscriptKey as runtimeTaskKey } from './mobileRuntimeHelpers'
 
 // The PC bounds apply to live snapshots. Disk previews are presentation-only.
 const MAX_CONVERSATIONS = 50
@@ -32,188 +38,10 @@ function accessDenied(cause: unknown) {
   )
 }
 
-interface PreviewOverlay {
-  byId: Map<string, ChatMessage>
-  hiddenIds: Set<string>
-  prefix: ChatMessage[]
-  attachmentsById: Map<string, NonNullable<ChatMessage['attachments']>>
-  overlappingAttachmentIndices: Map<string, number>
-  merged?: ChatMessage[]
-  mergedLive?: ChatMessage[]
-}
-
-function createPreviewOverlay(preview: ChatMessage[]): PreviewOverlay {
-  const byId = new Map<string, ChatMessage>()
-  const attachmentsById = new Map<string, NonNullable<ChatMessage['attachments']>>()
-  for (const message of preview) {
-    const previousAttachments = byId.get(message.id)?.attachments
-    const merged =
-      !message.attachments && previousAttachments
-        ? { ...message, attachments: previousAttachments }
-        : message
-    byId.set(message.id, merged)
-    if (merged.attachments?.length) attachmentsById.set(message.id, merged.attachments)
-  }
-  return {
-    byId,
-    hiddenIds: new Set(),
-    prefix: [...byId.values()],
-    attachmentsById,
-    overlappingAttachmentIndices: new Map(),
-  }
-}
-
-function hidePreviewId(overlay: PreviewOverlay, id: string, liveIndex = -1): void {
-  if (!overlay.byId.has(id) || overlay.hiddenIds.has(id)) return
-  overlay.hiddenIds.add(id)
-  if (overlay.attachmentsById.has(id)) overlay.overlappingAttachmentIndices.set(id, liveIndex)
-  overlay.prefix = overlay.prefix.filter(message => message.id !== id)
-  overlay.merged = undefined
-  overlay.mergedLive = undefined
-}
-
-function findInsertedEntry(
-  previous: ChatMessage[],
-  next: ChatMessage[]
-): { message: ChatMessage; index: number } | null {
-  if (next.length !== previous.length + 1) return null
-  if (previous.length === 0) return next[0] ? { message: next[0], index: 0 } : null
-  if (next[previous.length - 1] === previous[previous.length - 1]) {
-    const index = next.length - 1
-    return next[index] ? { message: next[index], index } : null
-  }
-  let low = 0
-  let high = previous.length
-  while (low < high) {
-    const mid = (low + high) >>> 1
-    if (next[mid] === previous[mid]) low = mid + 1
-    else high = mid
-  }
-  return next[low + 1] === previous[low] && next[low] ? { message: next[low], index: low } : null
-}
-
-function shiftOverlappingIndicesAfterInsert(overlay: PreviewOverlay, insertedIndex: number): void {
-  if (!overlay.overlappingAttachmentIndices.size) return
-  for (const [id, index] of overlay.overlappingAttachmentIndices) {
-    if (index >= insertedIndex) overlay.overlappingAttachmentIndices.set(id, index + 1)
-  }
-}
-
-function rebuildPreviewOverlay(overlay: PreviewOverlay, live: ChatMessage[]): void {
-  overlay.hiddenIds.clear()
-  overlay.overlappingAttachmentIndices.clear()
-  for (let index = 0; index < live.length; index++) {
-    const message = live[index]
-    if (overlay.byId.has(message.id)) {
-      overlay.hiddenIds.add(message.id)
-      if (overlay.attachmentsById.has(message.id)) {
-        overlay.overlappingAttachmentIndices.set(message.id, index)
-      }
-    }
-  }
-  overlay.prefix = [...overlay.byId.values()].filter(message => !overlay.hiddenIds.has(message.id))
-  overlay.merged = undefined
-  overlay.mergedLive = undefined
-}
-
-function syncPreviewOverlay(
-  overlay: PreviewOverlay,
-  previous: ChatMessage[],
-  next: ChatMessage[],
-  action: ChatAction
-): void {
-  if (next === previous) return
-  overlay.merged = undefined
-  overlay.mergedLive = undefined
-  if (action.type === 'optimistic-user' || action.type === 'fail') {
-    const liveIndex = next[next.length - 1]?.id === action.id ? next.length - 1 : -1
-    hidePreviewId(overlay, action.id, liveIndex)
-    return
-  }
-  if (action.type === 'follow-up') {
-    if (next.length === previous.length) return
-    const inserted = findInsertedEntry(previous, next)
-    if (inserted) {
-      shiftOverlappingIndicesAfterInsert(overlay, inserted.index)
-      hidePreviewId(overlay, inserted.message.id, inserted.index)
-      return
-    }
-    if (
-      next.length === previous.length + 2 &&
-      (previous.length === 0 || next[previous.length - 1] === previous[previous.length - 1])
-    ) {
-      hidePreviewId(overlay, next[previous.length]!.id, previous.length)
-      hidePreviewId(overlay, next[previous.length + 1]!.id, previous.length + 1)
-      return
-    }
-    rebuildPreviewOverlay(overlay, next)
-    return
-  }
-  if (
-    action.type === 'user-delivered' ||
-    action.type === 'user-input-response' ||
-    action.type === 'user-input-cancelled'
-  ) {
-    return
-  }
-  if (action.type === 'stream') {
-    if (next.length === previous.length) return
-    if (!eventBase(action.event.payload).clientUserMessageId) {
-      const inserted = findInsertedEntry(previous, next)
-      if (inserted) {
-        shiftOverlappingIndicesAfterInsert(overlay, inserted.index)
-        hidePreviewId(overlay, inserted.message.id, inserted.index)
-        return
-      }
-    }
-  }
-  rebuildPreviewOverlay(overlay, next)
-}
-
-function resolvePreviewMessages(entry: ConversationSnapshot): ChatMessage[] {
-  const overlay = entry.previewOverlay
-  if (!overlay) return entry.preview ?? entry.messages
-  if (!entry.messages.length) return overlay.prefix
-  if (overlay.mergedLive === entry.messages && overlay.merged) return overlay.merged
-  let merged = overlay.prefix.length ? overlay.prefix.concat(entry.messages) : entry.messages
-  if (overlay.overlappingAttachmentIndices.size > 0) {
-    const offset = overlay.prefix.length
-    let copied = merged !== entry.messages
-    for (const [id, knownIndex] of overlay.overlappingAttachmentIndices) {
-      const attachments = overlay.attachmentsById.get(id)
-      if (!attachments) continue
-      let index = knownIndex
-      if (entry.messages[index]?.id !== id) {
-        index =
-          entry.messages[index + 1]?.id === id
-            ? index + 1
-            : entry.messages.findIndex(message => message.id === id)
-        if (index < 0) {
-          overlay.overlappingAttachmentIndices.delete(id)
-          continue
-        }
-        overlay.overlappingAttachmentIndices.set(id, index)
-      }
-      const row = entry.messages[index]
-      if (row && !row.attachments) {
-        if (!copied) {
-          merged = entry.messages.slice()
-          copied = true
-        }
-        merged[offset + index] = { ...row, attachments }
-      }
-    }
-  }
-  overlay.merged = merged
-  overlay.mergedLive = entry.messages
-  return merged
-}
-
 interface ConversationSnapshot {
   deviceId: string
   store?: TranscriptPreview
   previewRead?: Promise<ChatMessage[]>
-  preview?: ChatMessage[]
   previewOverlay?: PreviewOverlay
   messages: ChatMessage[]
   beforeCursor: string | null
@@ -226,8 +54,17 @@ interface ConversationSnapshot {
   supersededTurnIds: Set<string>
   settledInputs: Map<string, ChatAction>
   hydrationMessages?: ChatMessage[]
+  recovering?: boolean
   pending?: Promise<RuntimeTranscriptResponse | null>
   older?: Promise<void>
+}
+
+// The stream resumes before the new page can start, especially if an older
+// read is still in flight. Its completion must not consume the new events.
+function beginRecovery(entry: ConversationSnapshot) {
+  entry.recovering = true
+  entry.hydrationMessages = entry.messages
+  entry.buffered = []
 }
 
 export function useMobileTranscript(
@@ -294,7 +131,7 @@ export function useMobileTranscript(
       if (!currentAddress.current || runtimeTaskKey(currentAddress.current) !== key) return
       messagesRef.current = entry.messages
       // Keep the preview outside the reducer, cursor, pending inputs and send state.
-      setMessages(resolvePreviewMessages(entry))
+      setMessages(entry.previewOverlay?.rows(entry.messages) ?? entry.messages)
       setHistoryLoaded(entry.loaded)
       setBeforeCursor(entry.beforeCursor)
       setLoadingMoreMessagesBefore(Boolean(entry.older))
@@ -359,8 +196,7 @@ export function useMobileTranscript(
         return
       }
       if (!entry.loaded) void entry.store?.write([])
-      if (entry.preview) {
-        entry.preview = undefined
+      if (entry.previewOverlay) {
         entry.previewOverlay = undefined
         publish(address, entry)
       }
@@ -369,7 +205,10 @@ export function useMobileTranscript(
   )
 
   const activate = useCallback(
-    (address: RuntimeTaskAddress, options?: { adoptDraft?: boolean }) => {
+    (
+      address: RuntimeTaskAddress,
+      options?: { adoptDraft?: boolean; createdFrom?: RuntimeTaskAddress; resubscribing?: boolean }
+    ) => {
       const key = runtimeTaskKey(address)
       for (const [candidate, entry] of entries.current) {
         if (
@@ -382,33 +221,44 @@ export function useMobileTranscript(
         )
           entries.current.delete(candidate)
       }
-      const store = options?.adoptDraft ? undefined : cache?.preview(address)
+      // A new send cannot inherit an old task's history, cursor or in-flight reads.
+      if (options?.adoptDraft) entries.current.delete(key)
       const existing = entries.current.get(key)
+      const createdFrom = options?.createdFrom
+      const store = options?.adoptDraft
+        ? undefined
+        : cache?.preview(
+            createdFrom && existing?.threadId && !address.threadId
+              ? { ...address, threadId: existing.threadId }
+              : address
+          )
       const previous = existing?.store
       if (existing && previous && previous.key !== store?.key) {
-        // Creation can precede the first thread and worktree IDs in the task list.
+        // Only the original create receipt can resolve a provisional workspace or task ID.
+        // Compare the original scoped key so an account change cannot migrate a preview.
         const thread = existing.threadId ?? previous.address.threadId
         const worktree = previous.address.worktreeId
         if (
           store &&
-          store.taskKey === previous.taskKey &&
-          (!thread || thread === address.threadId) &&
+          (store.taskKey === previous.taskKey ||
+            (createdFrom && cache?.preview(createdFrom)?.taskKey === previous.taskKey)) &&
+          (!thread || thread === store.address.threadId) &&
           (!worktree || worktree === address.worktreeId)
         ) {
           existing.previewRead = undefined
-          existing.preview = undefined
           existing.previewOverlay = undefined
           existing.store = store
-          if (existing.loaded) {
-            void previous.write([])
-            void store.write(existing.messages)
-          }
+          if (existing.loaded) void previous.write([])
         } else entries.current.delete(key)
       }
       const entry = entryFor(address)
+      // Returning after an unsubscribe can miss a withdrawal even if the
+      // original page failed or is still in flight. Reopening in place cannot.
+      if (entry === existing && options?.resubscribing) beginRecovery(entry)
+      if (entry.loaded && (createdFrom || (previous && previous.key !== store?.key)))
+        void store?.write(entry.messages)
       if (options?.adoptDraft) {
         entry.messages = messagesRef.current
-        if (entry.previewOverlay) rebuildPreviewOverlay(entry.previewOverlay, entry.messages)
       }
       if (!options?.adoptDraft && !entry.store) {
         entry.store = store
@@ -425,7 +275,6 @@ export function useMobileTranscript(
                 !preview.length
               )
                 return
-              entry.preview = preview
               entry.previewOverlay = createPreviewOverlay(preview)
               recordMobileDiagnostic('[MobileTranscript] Disk preview', {
                 messages: preview.length,
@@ -463,6 +312,10 @@ export function useMobileTranscript(
       )
         return
       const entry = entries.current.get(runtimeTaskKey(address))
+      if (entry?.recovering) {
+        entry.hydrationMessages = undefined
+        entry.buffered = []
+      }
       if (entry) discardPreview(address, entry, error)
       setLoading(false)
       onError(error instanceof Error ? error.message : String(error), address)
@@ -493,7 +346,7 @@ export function useMobileTranscript(
         const { subtaskId, threadId } = transcriptEventIdentity(action)
         if (subtaskId && entry.supersededTurnIds.has(subtaskId)) return
         if (threadId && entry.threadId && threadId !== entry.threadId) {
-          if (entry.pending) entry.buffered.push(action)
+          if (entry.hydrationMessages) entry.buffered.push(action)
           return
         }
       }
@@ -504,15 +357,22 @@ export function useMobileTranscript(
             ? action.key
             : null
       if (key) entry.settledInputs.set(key, action)
-      if (entry.pending) entry.buffered.push(action)
+      if (entry.hydrationMessages) entry.buffered.push(action)
       const previous = entry.messages
-      entry.messages = chatReducer(entry.messages, action)
+      entry.messages = chatReducer(previous, action)
       if (action.type === 'stream' && action.event.name === 'response.completed' && entry.loaded)
         void entry.store?.write(entry.messages)
-      for (const settled of entry.settledInputs.values())
-        entry.messages = chatReducer(entry.messages, settled)
-      if (entry.previewOverlay)
-        syncPreviewOverlay(entry.previewOverlay, previous, entry.messages, action)
+      // Row-only edits have already been checked for question changes by the reducer.
+      // History, new blocks and user bindings still need the accepted answers.
+      if (
+        !key &&
+        entry.messages !== previous &&
+        changedStreamIndex(entry.messages) === undefined &&
+        !(action.type === 'stream' && action.event.name === 'response.output_text.discarded')
+      ) {
+        for (const settled of entry.settledInputs.values())
+          entry.messages = chatReducer(entry.messages, settled)
+      }
       entry.touchedAt = Date.now()
       publish(address, entry)
     },
@@ -529,6 +389,53 @@ export function useMobileTranscript(
     [currentAddress, dispatchToAddress]
   )
 
+  const stageUserMessage = useCallback(
+    (action: Extract<ChatAction, { type: 'optimistic-user' }>) => {
+      const address = currentAddress.current
+      if (!address) {
+        dispatchMessages(action)
+        return
+      }
+      const key = runtimeTaskKey(address)
+      const entry = entryFor(address)
+      const retained = () => entries.current.get(key) === entry
+      const previous = entry.messages
+      const bufferedIndex = entry.buffered.length
+      dispatchToAddress(address, action)
+      const optimistic = entry.messages
+      const withoutDraft = (messages: ChatMessage[]) => {
+        if (messages === optimistic) return previous
+        const index = userMessageIndices.get(messages)?.position(action.id)
+        if (index === undefined) return messages
+        const row = messages[index]
+        if (
+          row?.role !== 'user' ||
+          row.id !== action.id ||
+          !row.pendingDelivery ||
+          row.turnId ||
+          row.subtaskId
+        )
+          return messages
+        const next = messages.slice()
+        next.splice(index, 1)
+        return resolveMobileUserInput(next)
+      }
+      const reject = () => {
+        if (!retained()) return
+        const next = withoutDraft(entry.messages)
+        if (next === entry.messages) return
+        entry.messages = next
+        // A read started before the send replays the action. A later read saved the row.
+        if (entry.buffered[bufferedIndex] === action) entry.buffered.splice(bufferedIndex, 1)
+        else if (entry.hydrationMessages)
+          entry.hydrationMessages = withoutDraft(entry.hydrationMessages)
+        publish(address, entry)
+      }
+      return { address, retained, reject }
+    },
+    [currentAddress, dispatchMessages, dispatchToAddress, entryFor, publish]
+  )
+
   const readMessages = useCallback(
     (address: RuntimeTaskAddress) => entryFor(address).messages,
     [entryFor]
@@ -537,23 +444,32 @@ export function useMobileTranscript(
   const reloadTranscript = useCallback(
     function readLatest(
       address: RuntimeTaskAddress,
-      afterPending = false
+      reason: 'refresh' | 'subscribe' | 'reconnect' = 'refresh'
     ): Promise<RuntimeTranscriptResponse | null> {
       const entry = entryFor(address)
       const key = runtimeTaskKey(address)
       if (!entry.store) entry.store = cache?.preview(address)
+      if (reason === 'reconnect') beginRecovery(entry)
+      const buffered = entry.buffered
       if (entry.pending) {
-        if (!afterPending) return entry.pending
+        if (!entry.recovering || reason === 'refresh') return entry.pending
         // A read started before the socket was ready cannot repair the gap on connection.
         return entry.pending
           .catch(() => null)
           .then(() => {
             const active = currentAddress.current
-            if (!active || runtimeTaskKey(active) !== key || entries.current.get(key) !== entry)
+            if (
+              !active ||
+              runtimeTaskKey(active) !== key ||
+              entries.current.get(key) !== entry ||
+              buffered !== entry.buffered
+            )
               return null
-            return readLatest(active)
+            return entry.pending ?? readLatest(active)
           })
       }
+      const recovering = entry.recovering
+      entry.recovering = false
       const read = ++readRevision.current
       const diagnostic = (phase: string, counts: Record<string, unknown> = {}) =>
         recordMobileDiagnostic(`[MobileTranscript] ${phase}`, () => ({
@@ -572,14 +488,13 @@ export function useMobileTranscript(
         runtimeTaskKey(currentAddress.current) === runtimeTaskKey(address)
       )
         setLoading(!entry.loaded && entry.messages.length === 0)
-      entry.buffered = []
-      entry.hydrationMessages = entry.messages
+      entry.hydrationMessages ??= entry.messages
       const receive = observeRead?.(address)
       const request = reader
         .getTranscript(address)
         .then(transcript => {
           diagnostic('Read received', { receivedMessages: transcript.messages.length })
-          if (entries.current.get(runtimeTaskKey(address)) !== entry) return null
+          if (entries.current.get(key) !== entry || entry.buffered !== buffered) return null
           receive?.(transcript)
           const changedThread = Boolean(
             entry.threadId && transcript.threadId && entry.threadId !== transcript.threadId
@@ -589,9 +504,9 @@ export function useMobileTranscript(
           const hydrated = hydrateRuntimeTranscript(
             changedThread ? [] : (entry.hydrationMessages ?? entry.messages),
             transcript,
-            entry.buffered,
+            buffered,
             entry.loaded,
-            { superseded: entry.supersededTurnIds, changedThread }
+            { superseded: entry.supersededTurnIds, changedThread, recovering }
           )
           entry.messages = hydrated.messages
           for (const settled of entry.settledInputs.values())
@@ -602,7 +517,6 @@ export function useMobileTranscript(
             entry.older = undefined
           }
           entry.previewRead = undefined
-          entry.preview = undefined
           entry.previewOverlay = undefined
           entry.loaded = true
           entry.title = transcript.title
@@ -622,13 +536,19 @@ export function useMobileTranscript(
           diagnostic('Read failed', {
             errorType: cause instanceof Error ? cause.name : typeof cause,
           })
-          if (entries.current.get(runtimeTaskKey(address)) !== entry) return null
+          if (
+            entries.current.get(key) !== entry ||
+            (entry.buffered !== buffered && !accessDenied(cause))
+          )
+            return null
+          if (recovering) entry.recovering = true
           discardPreview(address, entry, cause)
           onError(cause instanceof Error ? cause.message : String(cause), address)
           throw cause
         })
         .finally(() => {
           entry.pending = undefined
+          if (entry.buffered !== buffered) return
           entry.buffered = []
           entry.hydrationMessages = undefined
           if (
@@ -753,6 +673,7 @@ export function useMobileTranscript(
     activate,
     reset,
     discardDraft,
+    stageUserMessage,
     fail,
     rename,
     dispatchMessages,

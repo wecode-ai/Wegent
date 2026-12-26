@@ -1,6 +1,7 @@
 import { submittedAttachment } from '@/domain/mobileUploadPreview'
 import * as Clipboard from 'expo-clipboard'
 import { chatReducer } from '@/domain/chatReducer'
+import { createPreviewOverlay } from '@/domain/transcriptRows'
 import { KeyboardAwareLegendList } from '@legendapp/list/keyboard'
 import type { LegendListRef } from '@legendapp/list/react-native'
 import React, { type ComponentProps, type ReactNode, type RefObject } from 'react'
@@ -28,7 +29,7 @@ const boundary = vi.hoisted(() => ({
 
 interface ListBoundaryProps {
   data: { id: string }[]
-  renderItem: (value: { item: { id: string }; index: number }) => ReactNode
+  renderItem: (value: { item: { id: string }; index: number; data: { id: string }[] }) => ReactNode
   ListHeaderComponent?: ReactNode
   ListFooterComponent?: ReactNode
   ListEmptyComponent?: ReactNode
@@ -58,7 +59,9 @@ vi.mock('@legendapp/list/keyboard', () => ({
         {props.ListHeaderComponent}
         {!props.data.length ? props.ListEmptyComponent : null}
         {props.data.map((item, index) => (
-          <React.Fragment key={item.id}>{props.renderItem({ item, index })}</React.Fragment>
+          <React.Fragment key={item.id}>
+            {props.renderItem({ item, index, data: props.data })}
+          </React.Fragment>
         ))}
         {props.ListFooterComponent}
       </View>
@@ -688,6 +691,43 @@ describe('conversation waiting, streaming and native list integration (PC contra
       'assistant',
       'assistant',
     ])
+  })
+
+  it('keeps preview row keys stable while painting live edits and retiring recycled cells', async () => {
+    const overlay = createPreviewOverlay([user, { ...assistant, id: 'cached', content: 'Cached' }])
+    const delta = (messages: ChatMessage[], turn: string, text: string) =>
+      chatReducer(messages, {
+        type: 'stream',
+        event: {
+          name: 'response.output_text.delta',
+          payload: { subtaskId: turn, data: { itemId: 'text', delta: text } },
+        },
+      })
+    let live = delta(delta([], 'first', 'A'), 'second', 'B')
+    const initial = overlay.rows(live)
+    await render(initial, { historyLoaded: false })
+    const order = list().data
+    boundary.timeline.mockClear()
+    for (const [turn, text] of [
+      ['first', '1'],
+      ['second', '2'],
+      ['first', '3'],
+      ['second', '4'],
+    ]) {
+      live = delta(live, turn, text)
+      await render(overlay.rows(live), { historyLoaded: false })
+      expect(list().data).toBe(order)
+    }
+    expect(boundary.timeline.mock.calls.map(([props]) => props.message.content)).toEqual([
+      'A1',
+      'B2',
+      'A13',
+      'B24',
+    ])
+    expect(initial.map(message => message.content)).toEqual(['Hello', 'Cached', 'A', 'B'])
+    expect(boundary.scrollMessageToEnd).not.toHaveBeenCalled()
+    await render([user])
+    expect(list().renderItem({ item: order[3], data: order, index: 3 })).toBeNull()
   })
 
   it('leaves assistant long presses to native selection while retaining tap dismissal', async () => {

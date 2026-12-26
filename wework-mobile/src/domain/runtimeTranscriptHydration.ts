@@ -16,7 +16,7 @@ export function hydrateRuntimeTranscript(
   transcript: RuntimeTranscriptResponse,
   buffered: ChatAction[],
   loaded: boolean,
-  options: { superseded?: ReadonlySet<string>; changedThread?: boolean } = {}
+  options: { superseded?: ReadonlySet<string>; changedThread?: boolean; recovering?: boolean } = {}
 ): { messages: ChatMessage[]; resetPagination: boolean } {
   const superseded = options.superseded ?? new Set(transcript.supersededTurnIds)
   previous = excludeSupersededMessages(previous, superseded)
@@ -59,6 +59,7 @@ export function hydrateRuntimeTranscript(
     type: 'merge-latest',
     messages: incoming,
     running: transcript.running,
+    recovering: options.recovering,
   })
   const statusByTurn = new Map<string, ChatMessage['status']>()
   const runningCommands = new Map<string, Set<string>>()
@@ -87,9 +88,12 @@ export function hydrateRuntimeTranscript(
         continue
       const turnStatus = subtaskId ? statusByTurn.get(subtaskId) : undefined
       const settled = turnStatus === 'completed' || turnStatus === 'failed'
+      // A read started before a retry can still include the withdrawn draft,
+      // even when the turn has since stopped. Removal never reopens a turn.
       if (
         subtaskId &&
         settled &&
+        name !== 'response.output_text.discarded' &&
         !completesRunningCommand(name, data, runningCommands.get(subtaskId))
       )
         continue

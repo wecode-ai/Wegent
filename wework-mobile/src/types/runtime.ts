@@ -381,6 +381,7 @@ export interface ChatToolBlock extends ChatProcessingBlockBase {
 export interface ChatNarrativeBlock extends ChatProcessingBlockBase {
   type: 'thinking' | 'text' | 'plan' | 'error' | 'guidance'
   content: string
+  contentOriginalChars?: number
 }
 
 export interface ChatFileChangesBlock extends ChatProcessingBlockBase {

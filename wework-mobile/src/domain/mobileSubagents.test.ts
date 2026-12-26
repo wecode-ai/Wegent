@@ -37,11 +37,20 @@ describe('Mobile subagent PC projection parity', () => {
         event: { name, payload: { subtaskId: 'parent-turn', data } },
       })
     }
-    expect(collectMobileSubagents(state)[0]).toMatchObject({
+    const initial = collectMobileSubagents(state)
+    expect(initial[0]).toMatchObject({
       agentThreadId: 'child-thread',
       agentType: 'Explorer',
       children: [{ id: 'child-text', content: 'Inspecting' }],
     })
+    apply('response.output_text.delta', { itemId: 'parent-text', delta: 'Parent' })
+    expect(collectMobileSubagents(state)).toBe(initial)
+    apply('response.block.updated', { blockId: 'child-text', updates: { contentDelta: ' files' } })
+    expect(collectMobileSubagents(state)[0]?.children?.[0]).toHaveProperty(
+      'content',
+      'Inspecting files'
+    )
+    expect(initial[0]?.children?.[0]).toHaveProperty('content', 'Inspecting')
     apply('response.completed', {})
     expect(collectMobileSubagents(state)[0]?.status).toBe('streaming')
     apply('response.block.updated', {

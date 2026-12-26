@@ -50,6 +50,7 @@ import { clearMobileTaskOutcome, recordMobileTaskOutcome } from '@/telemetry/tas
 import { useConversationActions } from './useConversationActions'
 import {
   runtimeTaskRunning,
+  runtimeTranscriptKey,
   sameRuntimeAddress,
   createRuntimeTaskId,
   titleFrom,
@@ -188,15 +189,16 @@ export function useMobileRuntime(
       page?: 'older' | 'revoked',
       retry?: () => Promise<unknown>
     ) => {
-      if (page === 'revoked') clearFailure(`transcript-older:${runtimeTaskKey(address)}`)
+      const key = runtimeTranscriptKey(address)
+      if (page === 'revoked') clearFailure(`transcript-older:${key}`)
       const older = page === 'older'
       const phoneOwned = local?.ownsDevice(address.deviceId) ?? false
       const title =
         flattenConversations(workRef.current).find(
-          item => runtimeTaskKey(item.address) === runtimeTaskKey(address)
+          item => runtimeTranscriptKey(item.address) === key
         )?.title ?? '历史消息'
       reportFailure({
-        id: `transcript${older ? '-older' : ''}:${runtimeTaskKey(address)}`,
+        id: `transcript${older ? '-older' : ''}:${key}`,
         label: `${phoneOwned ? '本机' : '云设备'}会话 · ${title}${older ? ' · 更早消息' : ''}`,
         error,
         phoneOwned,
@@ -226,8 +228,9 @@ export function useMobileRuntime(
   const observeTranscript = useCallback(
     (address: RuntimeTaskAddress, page?: 'older') => {
       const observation = lifecycle.transcriptRequested(address)
+      const key = runtimeTranscriptKey(address)
       return (transcript: RuntimeTranscriptResponse) => {
-        clearFailure(`transcript${page ? '-older' : ''}:${runtimeTaskKey(address)}`)
+        clearFailure(`transcript${page ? '-older' : ''}:${key}`)
         if (page) return
         const projectionChanged =
           typeof transcript.running === 'boolean' &&
@@ -239,7 +242,8 @@ export function useMobileRuntime(
           lifecycle.snapshot().get(runtimeTaskKey(address)) === false
         )
           clearStoppingTask(address)
-        if (sameRuntimeAddress(currentAddressRef.current, address) && transcript.title)
+        const current = currentAddressRef.current
+        if (transcript.title && current && runtimeTranscriptKey(current) === key)
           setCurrentTitle(transcript.title)
       }
     },
@@ -255,6 +259,7 @@ export function useMobileRuntime(
     activate: activateTranscript,
     reset: resetTranscript,
     discardDraft,
+    stageUserMessage,
     fail: failTranscript,
     rename: renameTranscript,
     dispatchMessages,
@@ -392,11 +397,7 @@ export function useMobileRuntime(
             event,
           })
         },
-        () =>
-          current() &&
-          void reloadTranscript(address, stream.isAppDevice(address.deviceId)).catch(
-            readFailureRecorded
-          ),
+        () => current() && void reloadTranscript(address, 'reconnect').catch(readFailureRecorded),
         { waitForConnection }
       )
       const ready = connection.then(unsubscribe => {
@@ -423,13 +424,18 @@ export function useMobileRuntime(
         if (current()) failTranscript(address, cause)
         return
       }
-      if (current()) await reloadTranscript(address).catch(readFailureRecorded)
+      if (current()) await reloadTranscript(address, 'subscribe').catch(readFailureRecorded)
     },
     [failTranscript, reloadTranscript, stream, subscribe]
   )
 
   transcriptRetry.current = async address => {
-    if (sameRuntimeAddress(currentAddressRef.current, address) && !unsubscribeRef.current)
+    const current = currentAddressRef.current
+    if (
+      current &&
+      !unsubscribeRef.current &&
+      runtimeTranscriptKey(current) === runtimeTranscriptKey(address)
+    )
       return subscribeAndRead(address)
     await reloadTranscript(address)
   }
@@ -657,9 +663,12 @@ export function useMobileRuntime(
     async (item: ConversationItem) => {
       selectionRevisionRef.current += 1
       setError(null)
+      const current = currentAddressRef.current
+      const resubscribing =
+        !current || runtimeTranscriptKey(current) !== runtimeTranscriptKey(item.address)
       currentAddressRef.current = item.address
       setCurrentAddress(item.address)
-      setCurrentTitle(activateTranscript(item.address) || item.title)
+      setCurrentTitle(activateTranscript(item.address, { resubscribing }) || item.title)
       if (
         !allDevicesSelectedRef.current &&
         (item.address.deviceId !== selectedDeviceIdRef.current ||
@@ -723,7 +732,13 @@ export function useMobileRuntime(
         selectionRevisionRef.current === selection && !currentAddressRef.current
       let pendingCreation = !currentAddressRef.current
       let provisionalAddress: RuntimeTaskAddress | null = null
-      dispatchMessages({
+      let subscription: ReturnType<typeof subscribe> | undefined
+      const replacedDraft = () =>
+        subscription &&
+        !subscription.current() &&
+        provisionalAddress &&
+        sameRuntimeAddress(currentAddressRef.current, provisionalAddress)
+      const delivery = stageUserMessage({
         type: 'optimistic-user',
         id: userMessageId,
         content: trimmedMessage,
@@ -738,14 +753,15 @@ export function useMobileRuntime(
         const initialGoal = options?.pursueGoal
           ? { objective: message, status: 'active' as const, tokenBudget: null }
           : undefined
-        if (currentAddressRef.current) {
-          const address = currentAddressRef.current
+        if (delivery) {
+          const { address } = delivery
           if (address.deviceId !== deviceModels.deviceId)
             throw new Error('执行设备已切换，请重新发送')
           clearMobileTaskOutcome(address)
           sendTransition = lifecycle.sendRequested(address)
           publishTaskLifecycle()
-          await subscribe(address).ready
+          subscription = subscribe(address)
+          await subscription.ready
           const response = await api.sendMessage(address, message, userMessageId, modelSelection, {
             attachmentIds: options?.attachmentIds,
             ...(isPhoneLocalDeviceId(address.deviceId)
@@ -753,8 +769,10 @@ export function useMobileRuntime(
               : {}),
             initialGoal,
           })
+          if (response.accepted === false) delivery.reject()
           if (!response.accepted) throw new Error(response.error || '发送未被执行器接受')
-          dispatchToAddress(address, { type: 'user-delivered', id: userMessageId })
+          if (delivery.retained())
+            dispatchToAddress(address, { type: 'user-delivered', id: userMessageId })
           return true
         }
 
@@ -802,7 +820,8 @@ export function useMobileRuntime(
         clearMobileTaskOutcome(provisionalAddress)
         sendTransition = lifecycle.sendRequested(provisionalAddress)
         publishTaskLifecycle()
-        await subscribe(provisionalAddress).ready
+        subscription = subscribe(provisionalAddress)
+        await subscription.ready
 
         const response = await api.createConversation({
           schemaVersion: 2,
@@ -835,6 +854,8 @@ export function useMobileRuntime(
         })
         if (!response.accepted) throw new Error(response.error || '新会话未被执行器接受')
         pendingCreation = false
+        // A replacement subscription can reuse the same routing IDs after revocation or reopen.
+        if (replacedDraft()) return true
         const resolvedAddress = {
           ...provisionalAddress,
           taskId: response.taskId,
@@ -846,17 +867,18 @@ export function useMobileRuntime(
           sendTransition = lifecycle.renameSend(sendTransition, resolvedAddress)
           publishTaskLifecycle()
         }
-        if (sameRuntimeAddress(currentAddressRef.current, provisionalAddress)) {
-          provisionalAddress = resolvedAddress
+        // A completed history read can already be ready to save the accepted preview.
+        dispatchToAddress(resolvedAddress, { type: 'user-delivered', id: userMessageId })
+        if (subscription.current()) {
           currentAddressRef.current = resolvedAddress
           setCurrentAddress(resolvedAddress)
-          activateTranscript(resolvedAddress)
+          activateTranscript(resolvedAddress, { createdFrom: provisionalAddress })
           if (response.taskId !== taskId) await subscribeAndRead(resolvedAddress, true)
         }
         void reloadWork(resolvedAddress.deviceId).catch(readFailureRecorded)
-        dispatchToAddress(resolvedAddress, { type: 'user-delivered', id: userMessageId })
         return true
       } catch (cause) {
+        if (pendingCreation && replacedDraft()) return false
         if (!sendTransition && selectionRevisionRef.current !== selection) return false
         if (sendTransition && lifecycle.sendRejected(sendTransition)) {
           if (sendTransition.previousRunning !== true) {
@@ -867,10 +889,13 @@ export function useMobileRuntime(
             publishTaskLifecycle()
           }
         }
+        if (delivery && (!delivery.retained() || (subscription && !subscription.current())))
+          return false
         if (
           sendTransition &&
           (!currentAddressRef.current ||
-            runtimeTaskKey(currentAddressRef.current) !== sendTransition.key)
+            runtimeTranscriptKey(currentAddressRef.current) !==
+              runtimeTranscriptKey(sendTransition.address))
         )
           return false
         if (
@@ -902,6 +927,7 @@ export function useMobileRuntime(
       api,
       activateTranscript,
       discardDraft,
+      stageUserMessage,
       lifecycle,
       publishTaskLifecycle,
       subscribeAndRead,

@@ -252,6 +252,45 @@ describe('live user and assistant order', () => {
     expect(messages.at(-1)?.id).toBe('runtime-view:turn:after:client-user')
   })
 
+  it('removes a withdrawn reply before guidance without losing the continuation', () => {
+    const page = projectMobileRuntimeTranscript({
+      taskId: 'task',
+      workspacePath: '/work',
+      runtime: 'codex',
+      messages: [],
+      runtimeTurns: [],
+      turns: [
+        {
+          id: 'turn',
+          status: 'inProgress',
+          items: [
+            { id: 'draft', type: 'assistant_text', content: 'Withdrawn' },
+            {
+              id: 'guide',
+              type: 'user_message',
+              message: { id: 'guide', role: 'user', content: 'Guide', runtimeGuidance: true },
+            },
+            { id: 'revision', type: 'assistant_text', content: 'Revised' },
+          ],
+        },
+      ],
+    })
+    const discard = {
+      name: 'response.output_text.discarded',
+      payload: { subtaskId: 'turn', data: { item_ids: ['draft'] } },
+    }
+    const initial = chatReducer([], { type: 'replace', messages: page.messages })
+    const next = stream(initial, discard)
+    expect(next.map(message => message.content)).toEqual(['Guide', 'Revised'])
+    expect(stream(next, discard)).toBe(next)
+    const updated = stream(next, {
+      name: 'response.output_text.delta',
+      payload: { subtaskId: 'turn', data: { itemId: 'revision', delta: '!', offset: 7 } },
+    })
+    expect(updated.map(message => message.content)).toEqual(['Guide', 'Revised!'])
+    expect(initial[0]?.content).toBe('Withdrawn')
+  })
+
   it('splits at a guidance user before its first new assistant item while late items retain ownership', () => {
     const initial = chatReducer([], {
       type: 'replace',
@@ -285,6 +324,39 @@ describe('live user and assistant order', () => {
     })
     expect(late.map(message => message.content)).toEqual(['Reply!', 'Guidance', 'Continued'])
     expect(late.at(-1)?.id).toBe('runtime-view:turn:after:native-guide')
+    const converted = stream(late, {
+      name: 'response.block.created',
+      payload: {
+        subtaskId: 'turn',
+        data: {
+          replacesItemId: 'text',
+          block: { id: 'text', type: 'text', content: 'Reply!', status: 'streaming' },
+        },
+      },
+    })
+    const extended = stream(converted, {
+      name: 'response.output_text.delta',
+      payload: { subtaskId: 'turn', data: { itemId: 'text', delta: ' Late', offset: 6 } },
+    })
+    expect(extended[0]?.blocks?.[0]).toHaveProperty('content', 'Reply! Late')
+    expect(extended.at(-1)?.content).toBe('Continued')
+    const renamed = stream(late, {
+      name: 'response.block.created',
+      payload: {
+        subtaskId: 'turn',
+        data: {
+          replacesItemId: 'text',
+          block: { id: 'replacement', type: 'text', content: 'Reply!', status: 'streaming' },
+        },
+      },
+    })
+    const corrected = stream(renamed, {
+      name: 'response.block.updated',
+      payload: { subtaskId: 'turn', data: { blockId: 'replacement', updates: { content: 'New' } } },
+    })
+    expect(corrected[0]?.blocks?.[0]).toHaveProperty('content', 'New')
+    expect(late[0]?.runtimeDisplayItems?.[0]?.id).toBe('text')
+    expect(converted[0]?.blocks?.[0]).toHaveProperty('content', 'Reply!')
   })
   it('uses canonical snapshot order when the reply was observed before its user message', () => {
     const live = chatReducer([], { type: 'replace', messages: [assistant] })

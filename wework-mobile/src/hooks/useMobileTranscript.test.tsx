@@ -6,15 +6,22 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { MobileTransportError } from '@/services/mobileAbort'
+import { liveMessages, messageOrder } from '@/domain/transcriptRows'
+import { pendingMobileUserInput } from '@/domain/requestUserInput'
+import { projectAssistantTimeline } from '@/domain/messagePresentation'
 import { MobileRuntimeCache } from '@/services/runtimeCache'
 import { RuntimeSessionCache } from '@/services/runtimeSessionCache'
-import type { RuntimeStream } from '@/services/runtimeStream'
+import { RuntimeStream } from '@/services/runtimeStream'
+import type { LocalRuntime } from '@/services/localRuntime'
+import { RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
+import { useRuntimeLifecycleEvents } from './useRuntimeLifecycleEvents'
 import type { ChatMessage, RuntimeTaskAddress, RuntimeTranscriptResponse } from '@/types/runtime'
 import { useMobileTranscript } from './useMobileTranscript'
 import { setDiagnosticRecording } from '@/services/mobileDiagnostics'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const disk = vi.hoisted(() => ({ directory: '', failCleanup: false, keyWrites: 0, deletes: 0 }))
+vi.mock('@/services/errorAlerts', () => ({ showErrorAlert: vi.fn() }))
 vi.mock('expo-crypto', async () => ({ randomUUID: (await import('node:crypto')).randomUUID }))
 vi.mock('expo-secure-store', () => {
   const data = new Map<string, string>()
@@ -511,6 +518,28 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     getTranscript.mockResolvedValue(questionPage)
     await load()
     await act(() => state.dispatchToAddress(first, { type: 'user-input-response', response }))
+    const streamBlock = (name: string, data: Record<string, unknown>) =>
+      act(() =>
+        state.dispatchMessages({
+          type: 'stream',
+          event: { name, payload: { subtaskId: 'turn', data } },
+        })
+      )
+    await streamBlock('response.block.created', {
+      block: { id: 'job', type: 'tool', toolName: 'shell', status: 'streaming' },
+    })
+    const order = messageOrder(state.messages)
+    const pending = pendingMobileUserInput(state.readMessages(first))
+    for (const chunk of ['one', 'two']) {
+      await streamBlock('response.block.updated', {
+        blockId: 'job',
+        updates: { toolOutputDelta: chunk },
+      })
+      expect(messageOrder(state.messages)).toBe(order)
+      expect(pendingMobileUserInput(state.readMessages(first))).toBe(pending)
+    }
+    expect(state.messages[0]?.blocks?.at(-1)).toHaveProperty('toolOutput', 'onetwo')
+    expect(state.messages[0]?.blocks?.[0]).toHaveProperty('renderPayload.response', response)
     getTranscript.mockResolvedValue({
       ...questionPage,
       messages: [{ id: 'assistant', subtaskId: 'turn', role: 'assistant', content: 'Done' }],
@@ -518,6 +547,9 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     await act(async () => {
       await state.reloadTranscript(first)
     })
+    await streamBlock('response.block.updated', { block: questionPage.messages[0]!.blocks![0] })
+    expect(state.messages[0]?.blocks?.[0]).toHaveProperty('renderPayload.response', response)
+    expect(pendingMobileUserInput(state.readMessages(first)).size).toBe(0)
     getTranscript.mockResolvedValue(questionPage)
     await act(async () => {
       await state.reloadTranscript(first)
@@ -634,6 +666,74 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     await load()
     expect(state.messages.map(m => m.content)).toEqual(['earlier', 'Question', 'Final'])
   })
+
+  it.each(['before', 'during'] as const)(
+    'keeps interrupted output discarded when a retry arrives %s a history read',
+    async timing => {
+      await open()
+      const send = (name: string, data: Record<string, unknown>, threadId = 'thread') =>
+        act(() =>
+          state.dispatchMessages({
+            type: 'stream',
+            event: { name, payload: { subtaskId: 'turn', threadId, data } },
+          })
+        )
+      await send('response.output_text.delta', { itemId: 'draft', delta: 'Unfinished' })
+      await send('response.block.created', {
+        block: { id: 'process', type: 'text', content: 'Provisional', status: 'streaming' },
+      })
+      const initial = state.messages
+      const pending = deferred<RuntimeTranscriptResponse>()
+      getTranscript.mockReturnValueOnce(pending.promise)
+      let read!: Promise<unknown>
+      const start = () =>
+        act(() => {
+          read = state.reloadTranscript(first)
+        })
+      if (timing === 'during') await start()
+      await send('response.output_text.discarded', { item_ids: ['draft', 'process'] })
+      expect(state.messages[0]?.content).toBe('')
+      expect(state.messages[0]?.blocks?.length ?? 0).toBe(0)
+      expect(initial[0]?.content).toBe('Unfinished')
+      if (timing === 'before') await start()
+      await send('response.output_text.discarded', { item_ids: ['revision'] }, 'other-thread')
+      await act(async () => {
+        pending.resolve({
+          ...page(''),
+          threadId: 'thread',
+          running: timing === 'before',
+          messages: [
+            {
+              id: 'prior',
+              role: 'assistant',
+              subtaskId: 'previous',
+              content: 'Keep',
+              runtimeItems: [{ id: 'draft', type: 'assistant_text', content: 'Keep' }],
+            },
+            {
+              id: 'runtime-view:turn:assistant',
+              role: 'assistant',
+              subtaskId: 'turn',
+              status: timing === 'during' ? 'completed' : 'streaming',
+              content: timing === 'during' ? 'Unfinished\n\nRevised' : 'Revised',
+              runtimeItems: [
+                ...(timing === 'during'
+                  ? [{ id: 'draft', type: 'assistant_text' as const, content: 'Unfinished' }]
+                  : []),
+                { id: 'revision', type: 'assistant_text', content: 'Revised' },
+              ],
+            },
+          ],
+        })
+        await read
+      })
+      expect(state.messages.map(row => row.content)).toEqual(['Keep', 'Revised'])
+      expect(state.messages.at(-1)?.runtimeDisplayItems?.map(item => item.id)).toEqual(['revision'])
+      const timeline = projectAssistantTimeline(state.messages.at(-1)!)
+      expect(timeline.segments).toMatchObject([{ kind: 'content', content: 'Revised' }])
+      expect(JSON.stringify(timeline)).not.toContain('Unfinished')
+    }
+  )
 
   it('keeps a terminal snapshot authoritative over buffered events for that same turn', async () => {
     const pending = deferred<RuntimeTranscriptResponse>()
@@ -1194,6 +1294,13 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         ],
       },
       {
+        id: 'runtime-view:turn-1:assistant',
+        role: 'assistant',
+        content: 'Cached draft',
+        status: 'completed',
+        createdAt: 2,
+      },
+      {
         id: 'runtime-view:turn-1:after:g1',
         role: 'assistant',
         content: 'Cached continuation',
@@ -1230,6 +1337,17 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     })
     uniqueSpy.mockClear()
 
+    await act(() =>
+      state.dispatchMessages({
+        type: 'stream',
+        event: {
+          name: 'response.output_text.delta',
+          payload: { subtaskId: 'turn-1', data: { itemId: 'old', delta: 'Unfinished' } },
+        },
+      })
+    )
+    const draftFrame = state.messages
+    expect(draftFrame.at(-1)?.content).toBe('Unfinished')
     await act(() => {
       state.dispatchMessages({
         type: 'follow-up',
@@ -1251,8 +1369,17 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
           payload: { subtaskId: 'turn-1', data: { itemId: 'text', delta: 'Continued', offset: 0 } },
         },
       })
+      state.dispatchMessages({
+        type: 'stream',
+        event: {
+          name: 'response.output_text.discarded',
+          payload: { subtaskId: 'turn-1', data: { item_ids: ['old'] } },
+        },
+      })
     })
 
+    expect(draftFrame.at(-1)?.content).toBe('Unfinished')
+    expect(state.messages.map(row => row.content)).not.toContain('Cached draft')
     expect(uniqueSpy).not.toHaveBeenCalled()
     const ids = state.messages.map(message => message.id)
     expect(ids).toEqual(['earlier', 'assistant-task-1', 'g1', 'runtime-view:turn-1:after:g1'])
@@ -1296,11 +1423,79 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     expect(state.messages.find(message => message.id === 'assistant-task-1')?.error).toBe(
       'Send failed'
     )
+    const previous = state.messages
+    const row = previous.find(message => message.id === 'earlier')
+    await streamText('Next turn')
+    const order = messageOrder(state.messages)
+    await streamText('Updated')
+    expect(messageOrder(state.messages)).toBe(order)
+    expect(state.messages.find(message => message.id === 'earlier')).toBe(row)
+    expect(previous.at(-1)?.id).toBe('assistant-task-1')
+    expect(state.messages.at(-1)?.content).toBe('Updated')
 
     await act(async () => {
       pending.resolve(page('Canonical'))
       await read
     })
+  })
+
+  it('retains the live input cache and stable order across a long stream after a preview timeout', async () => {
+    const preview = Array.from({ length: 48 }, (_, i): ChatMessage => ({
+      id: 'preview-' + i,
+      role: 'user',
+      content: 'Cached ' + i,
+      status: 'completed',
+      createdAt: i,
+    }))
+    const store = {
+      key: 'long-preview',
+      taskKey: 'task-1',
+      address: first,
+      read: async () => preview,
+      write: async () => {},
+    }
+    await act(() => renderer.unmount())
+    await act(
+      () =>
+        void (renderer = create(
+          <Harness cache={{ preview: () => store, revokeDevices: vi.fn() }} />
+        ))
+    )
+    await open()
+    await vi.waitFor(() => expect(state.messages).toEqual(preview))
+    const timeout = new MobileTransportError('timeout')
+    getTranscript.mockRejectedValueOnce(timeout)
+    await act(async () => {
+      await expect(state.reloadTranscript(first)).rejects.toBe(timeout)
+    })
+    await act(() => {
+      state.dispatchMessages({
+        type: 'replace',
+        messages: Array.from({ length: 511 }, (_, i) => ({
+          id: 'live-' + i,
+          role: 'user',
+          content: 'Live ' + i,
+        })),
+      })
+    })
+    await streamText('First')
+    const firstFrame = state.messages
+    const order = messageOrder(firstFrame)
+    const inputs = pendingMobileUserInput(state.readMessages(first))
+    expect(firstFrame).toHaveLength(560)
+    for (let i = 0; i < 16; i++) {
+      await streamText('Update ' + i)
+      expect(messageOrder(state.messages)).toBe(order)
+      expect(liveMessages(state.messages)).toBe(state.readMessages(first))
+      expect(pendingMobileUserInput(liveMessages(state.messages))).toBe(inputs)
+      expect(state.messages.at(-1)?.content).toBe('Update ' + i)
+    }
+    expect(firstFrame.at(-1)?.content).toBe('First')
+    expect(state.messages[47]?.content).toBe('Cached 47')
+    expect(state.messages[48]?.content).toBe('Live 0')
+    getTranscript.mockResolvedValueOnce({ ...page('Complete'), running: false })
+    await load()
+    expect(state.messages.map(message => message.content)).toEqual(['Complete'])
   })
 
   it('keeps cached after:<id> continuation visible when an in-place follow-up does not insert it', async () => {
@@ -1465,4 +1660,115 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       await read
     })
   })
+
+  it('does not adopt the pending read of an older session that reused the draft ID', async () => {
+    const pending = deferred<RuntimeTranscriptResponse>()
+    getTranscript.mockReturnValueOnce(pending.promise)
+    await open()
+    let old!: Promise<RuntimeTranscriptResponse | null>
+    await act(() => {
+      old = state.reloadTranscript(first)
+      address.current = null
+      state.reset()
+      state.dispatchMessages({ type: 'optimistic-user', id: 'user', content: 'New', createdAt: 1 })
+      address.current = first
+      state.activate(first, { adoptDraft: true })
+    })
+    await act(async () => {
+      pending.resolve(page('Old', 'stale'))
+      expect(await old).toBeNull()
+    })
+    expect(state.messages.map(message => message.content)).toEqual(['New'])
+    expect(state.beforeCursor).toBeNull()
+    expect(state.historyLoaded).toBe(false)
+  })
+
+  it.each(['receipt', 'history'] as const)(
+    'keeps a completion before creation acknowledgement when %s arrives first',
+    async firstResult => {
+      const folder = await mkdtemp(join(tmpdir(), 'draft-preview-'))
+      disk.directory = folder + '/'
+      const cache = new RuntimeSessionCache(null, new MobileRuntimeCache('https://example.test', 1))
+      const draft = { ...first, runtime: 'codex' }
+      const accepted = { ...draft, workspacePath: '/work' }
+      const confirmed = { ...accepted, threadId: 'confirmed' }
+      const lifecycle = new RuntimeTaskLifecycleProjection()
+      const pending = deferred<RuntimeTranscriptResponse>()
+      getTranscript.mockReturnValueOnce(pending.promise)
+      let emit!: (event: Record<string, unknown>) => void
+      const runtime = new RuntimeStream(null, () => [], {
+        onEvent: (listener: typeof emit) => {
+          emit = listener
+          return vi.fn()
+        },
+        onRecovery: () => vi.fn(),
+        ownsDevice: (id: string) => id === draft.deviceId,
+      } as unknown as LocalRuntime)
+      function Session() {
+        state = useMobileTranscript(stream, address, onError, undefined, cache)
+        useRuntimeLifecycleEvents({
+          stream: runtime,
+          lifecycle,
+          currentAddressRef: address,
+          workByDeviceRef: { current: {} },
+          setCurrentAddress: vi.fn(),
+          commitDeviceWork: vi.fn(),
+          publishTaskLifecycle: vi.fn(),
+          reloadTranscript: state.reloadTranscript,
+        })
+        return null
+      }
+      try {
+        await act(() => renderer.update(<Session />))
+        await act(() => {
+          state.dispatchMessages({
+            type: 'optimistic-user',
+            id: 'user',
+            content: 'Hi',
+            createdAt: 1,
+          })
+          address.current = draft
+          state.activate(draft, { adoptDraft: true })
+        })
+        await runtime.subscribe(
+          draft,
+          event => state.dispatchMessages({ type: 'stream', event }),
+          vi.fn()
+        )
+        await act(() =>
+          emit({
+            event: 'response.completed',
+            payload: { ...first, subtaskId: 'turn', data: { output_text: 'Done' } },
+          })
+        )
+        expect(state.messages.map(m => m.content)).toEqual(['Hi', 'Done'])
+        const finishRead = () =>
+          act(async () => {
+            pending.resolve({ ...page(''), threadId: confirmed.threadId, messages: [] })
+            await pending.promise
+          })
+        if (firstResult === 'history') await finishRead()
+        await act(() => {
+          state.dispatchToAddress(accepted, { type: 'user-delivered', id: 'user' })
+          address.current = accepted
+          state.activate(accepted, { createdFrom: draft })
+        })
+        expect(state.messages.map(m => m.content)).toEqual(['Hi', 'Done'])
+        if (firstResult === 'receipt') await finishRead()
+        expect(getTranscript).toHaveBeenCalledExactlyOnceWith(draft)
+        expect(state.historyLoaded).toBe(true)
+        expect(state.loading).toBe(false)
+        expect(state.messages.map(m => m.content)).toEqual(['Hi', 'Done'])
+        expect((await cache.preview(confirmed)!.read()).map(m => m.content)).toEqual(['Hi', 'Done'])
+        expect(await cache.preview({ ...draft, threadId: confirmed.threadId })!.read()).toEqual([])
+        await open({ ...confirmed, workspacePath: '/other' })
+        expect(state.messages).toEqual([])
+      } finally {
+        pending.resolve({ ...page(''), messages: [] })
+        runtime.dispose()
+        disk.directory = ''
+        await rm(folder, { recursive: true, force: true })
+      }
+    }
+  )
 })

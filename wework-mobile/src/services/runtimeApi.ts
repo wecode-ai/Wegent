@@ -1154,8 +1154,14 @@ export class RuntimeApi {
     const params = { ...address, threadId, includeFullContent: true }
     const local = this.local?.runtime
     const response = local?.ownsDevice(address.deviceId)
-      ? await readMobileRuntimeTranscript<CoreTranscript & { taskId: string }>(params, query =>
-          local.request('runtime.tasks.transcript', query)
+      ? await readMobileRuntimeTranscript<CoreTranscript & { taskId: string }>(
+          params,
+          async query => {
+            throwIfAborted(signal)
+            const packet = await local.request('runtime.tasks.transcript', query)
+            throwIfAborted(signal)
+            return packet
+          }
         )
       : await this.readBackendTranscript(params, signal, 'thread')
     throwIfAborted(signal)

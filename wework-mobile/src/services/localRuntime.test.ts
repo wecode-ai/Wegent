@@ -543,6 +543,39 @@ describe('phone-local PC protocol adapter', () => {
     },
   }
 
+  it('stops a local child history transfer when the sheet closes during the first chunk', async () => {
+    const { api, native } = await setup()
+    const first = deferred<unknown>()
+    native.requestAsync.mockReturnValueOnce(first.promise)
+    const controller = new AbortController()
+    const read = api.getSubagentTranscript({ deviceId, taskId: 'task' }, 'child', controller.signal)
+    expect(native.requestAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'runtime.tasks.transcript',
+        params: expect.objectContaining({ threadId: 'child', transcriptProtocolVersion: 2 }),
+      })
+    )
+    controller.abort()
+    first.resolve({
+      type: 'response',
+      id: 'first',
+      ok: true,
+      result: {
+        transcriptProtocolVersion: 2,
+        transfer: {
+          encoding: 'gzip+base64+json',
+          snapshotId: 'b'.repeat(64),
+          offset: 0,
+          nextOffset: 3,
+          totalBytes: 128,
+          payload: 'H4sI',
+        },
+      },
+    })
+    await expect(read).rejects.toMatchObject({ name: 'AbortError' })
+    expect(native.requestAsync).toHaveBeenCalledOnce()
+  })
+
   it('rejects a cloud model submission if Backend identity changes while model synchronization is pending', async () => {
     const { runtime, native } = await setup()
     const gate = deferred<void>()

@@ -1,39 +1,143 @@
+import BTree from 'sorted-btree'
 import { rebindUploadPreviews } from './mobileUploadPreview'
 import { activeMessage, applyActivityDelta } from './messageActivity'
+import { UserMessageIndex, userMessageIndices } from './editableGuidance'
+import { retainPendingMobileUserInput } from './requestUserInput'
+import { indexMessages, ItemRows, replaceStreamRow } from './transcriptRows'
+import { retainSubagentRows } from './mobileSubagents'
 import { runtimeAssistantViewId } from '../../../packages/chat-core/src/runtime-turn-projection'
+import {
+  createResponseApiStreamState,
+  emitResponseApiEvent,
+} from '../../../packages/chat-core/src/response-api-stream'
 import type { ChatMessage } from '@/types/runtime'
 import { isActiveStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
 import { insertMissingOrderedEntries } from '../../../packages/chat-core/src/ordered-conversation-entries'
+
+interface TurnSlots {
+  firstUser?: number
+  lastUser?: number
+  assistants: number[]
+  earlierItems?: ItemRows<true>
+}
+
+// Text updates replace a row without moving it. A new order (including a
+// guidance split or late user binding) owns a new index.
+const positions = new WeakMap<
+  ChatMessage[],
+  {
+    users: Map<string, number>
+    turns: BTree<string, TurnSlots>
+  }
+>()
+
+function streamPositions(messages: ChatMessage[]) {
+  const previous = positions.get(messages)
+  if (previous) return previous
+  const { index, add } = positionBuilder()
+  messages.forEach(add)
+  positions.set(messages, index)
+  return index
+}
+
+function positionBuilder() {
+  const users = new Map<string, number>()
+  const turns = new BTree<string, TurnSlots>()
+  function add({ role, id, subtaskId }: ChatMessage, index: number) {
+    if (role === 'user' && !users.has(id)) users.set(id, index)
+    if (!subtaskId) return
+    let slots = turns.get(subtaskId)
+    if (!slots) {
+      slots = { assistants: [] }
+      turns.set(subtaskId, slots)
+    }
+    if (role === 'user') {
+      slots.firstUser ??= index
+      slots.lastUser = index
+    } else if (role === 'assistant') slots.assistants.push(index)
+  }
+  return { index: { users, turns }, add }
+}
+
+// Only completed assistant rows disappear. Compact once and update shifted
+// offsets in the same pass without re-resolving every answered question.
+function removeCompletedRows(messages: ChatMessage[], removed: ReadonlySet<number>) {
+  const { index, add } = positionBuilder()
+  const guidance = new UserMessageIndex()
+  const next: ChatMessage[] = []
+  messages.forEach((message, i) => {
+    if (removed.has(i)) return
+    add(message, next.length)
+    guidance.add(message, next.length)
+    next.push(message)
+  })
+  positions.set(next, index)
+  userMessageIndices.set(next, guidance)
+  return applyActivityDelta(messages, next, 0)
+}
+
+// The newest segment receives unclaimed items. Only earlier segments need
+// an ownership index. Preserve first-match semantics for repeated item IDs.
+function earlierItems(messages: ChatMessage[], turn: TurnSlots, current: number) {
+  if (turn.earlierItems) return turn.earlierItems
+  const owners = new ItemRows<true>()
+  for (const index of turn.assistants) {
+    if (index === current) continue
+    for (const id of itemIds(messages[index]!)) owners.set(id, index, true)
+  }
+  turn.earlierItems = owners
+  return owners
+}
+
+function itemIds(message: ChatMessage) {
+  const ids = new Set<string>()
+  for (const item of message.runtimeDisplayItems ?? []) ids.add(item.id)
+  for (const block of message.blocks ?? []) ids.add(block.id)
+  return ids
+}
+
+function updateOwners(
+  owners: ItemRows<true>,
+  index: number,
+  before: ChatMessage,
+  after: ChatMessage
+) {
+  const previous = itemIds(before)
+  const next = itemIds(after)
+  let updated: ItemRows<true> | undefined
+  for (const id of previous) {
+    if (!next.has(id)) (updated ??= owners.clone()).set(id, index, undefined)
+  }
+  for (const id of next) {
+    if (!previous.has(id)) (updated ??= owners.clone()).set(id, index, true)
+  }
+  return updated
+}
 
 export function bindStreamUser(
   state: ChatMessage[],
   identity: { subtaskId: string; clientUserMessageId?: string }
 ): ChatMessage[] {
   if (!identity.clientUserMessageId) return state
-  const userIndex = state.findIndex(
-    message => message.role === 'user' && message.id === identity.clientUserMessageId
-  )
-  if (userIndex < 0) return state
+  const { users, turns } = streamPositions(state)
+  const userIndex = users.get(identity.clientUserMessageId)
+  if (userIndex === undefined) return state
   // A continuation can echo its originating client ID without owning that user.
   const boundTurn = state[userIndex].turnId ?? state[userIndex].subtaskId
   if (boundTurn && boundTurn !== identity.subtaskId) return state
-  const user = { ...state[userIndex], subtaskId: identity.subtaskId, turnId: identity.subtaskId }
-  const assistantIndex = state.findIndex(
-    message => message.role === 'assistant' && message.subtaskId === identity.subtaskId
-  )
-  const hasEarlierUser =
-    assistantIndex >= 0 &&
-    state
-      .slice(0, assistantIndex)
-      .some(message => message.role === 'user' && message.subtaskId === identity.subtaskId)
+  const turn = turns.get(identity.subtaskId)
+  const assistantIndex = turn?.assistants[0]
   const target =
-    assistantIndex < 0 || hasEarlierUser ? userIndex : Math.min(userIndex, assistantIndex)
+    assistantIndex !== undefined && (turn?.firstUser ?? Infinity) >= assistantIndex
+      ? Math.min(userIndex, assistantIndex)
+      : userIndex
   if (
     target === userIndex &&
     state[userIndex].subtaskId === identity.subtaskId &&
     state[userIndex].turnId === identity.subtaskId
   )
     return state
+  const user = { ...state[userIndex], subtaskId: identity.subtaskId, turnId: identity.subtaskId }
   const otherMessages = state.filter((_, index) => index !== userIndex)
   return [...otherMessages.slice(0, target), user, ...otherMessages.slice(target)]
 }
@@ -54,17 +158,6 @@ export function uniqueMessages(messages: ChatMessage[], newer?: ChatMessage[]): 
     }
   }
   return indexed.size ? [...indexed.values()].concat(tail) : tail
-}
-
-function indexMessages(messages: ChatMessage[], unique = new Map<string, ChatMessage>()) {
-  for (const message of messages) {
-    const attachments = unique.get(message.id)?.attachments
-    unique.set(
-      message.id,
-      !message.attachments && attachments ? { ...message, attachments } : message
-    )
-  }
-  return unique
 }
 
 export function withDisplayItems(items: NonNullable<ChatMessage['runtimeDisplayItems']>) {
@@ -117,7 +210,7 @@ function preserveLiveProgress(live: ChatMessage, next: ChatMessage) {
 export function mergeLatestMessages(
   state: ChatMessage[],
   snapshot: ChatMessage[],
-  running = false
+  { running, recovering }: { running?: boolean; recovering?: boolean }
 ): ChatMessage[] {
   const merged = indexMessages(state)
   const canonical = uniqueMessages(snapshot).map(next => {
@@ -141,7 +234,9 @@ export function mergeLatestMessages(
       (next.status === 'pending' || next.status === 'streaming')
     ) {
       if (live.status === 'completed' || live.status === 'failed') return live
-      if (live.status === 'streaming') return preserveLiveProgress(live, next)
+      // Across a gap the executor owns this row. Buffered events received
+      // during the read are replayed over it by hydrateRuntimeTranscript.
+      if (live.status === 'streaming' && !recovering) return preserveLiveProgress(live, next)
     }
     return next
   })
@@ -211,25 +306,19 @@ export function updateStreamAssistant(
   identity: StreamIdentity,
   update: (message: ChatMessage) => ChatMessage
 ): ChatMessage[] {
-  const ownsTurn = (message: ChatMessage) =>
-    message.role === 'assistant' && message.subtaskId === identity.subtaskId
-  const owner = identity.itemId
-    ? state.findIndex(
-        message =>
-          ownsTurn(message) &&
-          (message.runtimeDisplayItems?.some(item => item.id === identity.itemId) ||
-            message.blocks?.some(block => block.id === identity.itemId))
-      )
-    : -1
-  const boundary = state.findLastIndex(
-    message => message.role === 'user' && message.subtaskId === identity.subtaskId
-  )
-  const index =
-    owner >= 0
-      ? owner
-      : state.findLastIndex((message, index) => ownsTurn(message) && index > boundary)
+  const positionsForState = streamPositions(state)
+  const turn = positionsForState.turns.get(identity.subtaskId)
+  const assistants = turn?.assistants
+  const boundary = turn?.lastUser ?? -1
+  const latest = assistants?.at(-1) ?? -1
+  const current = latest > boundary ? latest : -1
+  const owner =
+    identity.itemId && turn && (turn.assistants.length > 1 || latest < boundary)
+      ? earlierItems(state, turn, current).first(identity.itemId)
+      : undefined
+  const index = owner ?? current
   if (index < 0) {
-    const afterUser = boundary >= 0 && state.slice(0, boundary).some(ownsTurn)
+    const afterUser = (assistants?.[0] ?? Infinity) < boundary
     const message = update({
       id: runtimeAssistantViewId(
         identity.subtaskId,
@@ -251,7 +340,101 @@ export function updateStreamAssistant(
   }
 
   const previous = state[index]!
-  const next = state.slice()
-  next[index] = update({ ...previous, taskId: identity.taskId ?? previous.taskId })
-  return applyActivityDelta(state, next, activeMessage(next[index]) - activeMessage(previous))
+  const message = update({ ...previous, taskId: identity.taskId ?? previous.taskId })
+  return replaceAssistant(state, index, message, owner !== undefined)
+}
+
+function replaceAssistant(
+  state: ChatMessage[],
+  index: number,
+  message: ChatMessage,
+  earlier: boolean
+) {
+  const previous = state[index]!
+  const positionsForState = streamPositions(state)
+  const turn = earlier ? positionsForState.turns.get(message.subtaskId!) : undefined
+  const next = replaceStreamRow(state, index, message)
+  const updated = turn?.earlierItems
+    ? updateOwners(turn.earlierItems, index, previous, message)
+    : undefined
+  positions.set(
+    next,
+    updated && turn
+      ? {
+          ...positionsForState,
+          turns: positionsForState.turns.with(
+            message.subtaskId!,
+            { ...turn, earlierItems: updated },
+            true
+          ),
+        }
+      : positionsForState
+  )
+  retainSubagentRows(state, next, index)
+  return applyActivityDelta(state, next, activeMessage(message) - activeMessage(previous))
+}
+
+function withoutDiscardedItems(row: ChatMessage, ids: ReadonlySet<string>) {
+  const items = row.runtimeDisplayItems?.filter(item => !ids.has(item.id))
+  const blocks = row.blocks?.filter(block => !ids.has(block.id))
+  if (items?.length === row.runtimeDisplayItems?.length && blocks?.length === row.blocks?.length)
+    return row
+  const content =
+    items &&
+    row.runtimeDisplayItems?.some(item => item.type === 'assistant_text' && ids.has(item.id))
+      ? withDisplayItems(items).content
+      : row.content
+  // Match the shared projection: a completed, empty segment before guidance
+  // has no row. Keep the live placeholder and any independently visible result.
+  if (
+    row.status === 'completed' &&
+    row.runtimeStatus !== 'cancelled' &&
+    !content &&
+    !items?.length &&
+    !blocks?.length &&
+    !row.stoppedNotice &&
+    !row.fileChanges &&
+    !row.error &&
+    !row.attachments?.length &&
+    !row.streamingThinkingContent
+  )
+    return null
+  return { ...row, content, runtimeDisplayItems: items, blocks }
+}
+
+// A retry withdraws unfinished text, including text reclassified as a process
+// block. Never create an assistant or bind a new user for a removal.
+export function discardStreamOutput(state: ChatMessage[], payload: Record<string, unknown>) {
+  let next = state
+  emitResponseApiEvent(
+    {
+      onChatChunk({ subtaskId, discardedItemIds }) {
+        if (!subtaskId || !discardedItemIds?.length) return
+        const turn = streamPositions(state).turns.get(subtaskId)
+        if (!turn?.assistants.length) return
+        const last = turn.assistants.at(-1)!
+        const current = last > (turn.lastUser ?? -1) ? last : -1
+        const ids = new Set(discardedItemIds)
+        const affected = new Set<number>()
+        if (current >= 0) affected.add(current)
+        if (turn.assistants[0] !== current) {
+          const owners = earlierItems(state, turn, current)
+          for (const id of ids) for (const index of owners.indices(id)) affected.add(index)
+        }
+        const removed = new Set<number>()
+        for (const index of affected) {
+          const row = next[index]!
+          const updated = withoutDiscardedItems(row, ids)
+          if (!updated) removed.add(index)
+          else if (updated !== row) next = replaceAssistant(next, index, updated, index !== current)
+        }
+        if (removed.size) next = removeCompletedRows(next, removed)
+      },
+    },
+    'response.output_text.discarded',
+    payload,
+    createResponseApiStreamState()
+  )
+  if (next !== state) retainPendingMobileUserInput(state, next)
+  return next
 }

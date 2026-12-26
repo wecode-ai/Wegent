@@ -1154,6 +1154,32 @@ describe('reduceWorkbenchMessages', () => {
     ])
   })
 
+  test('positions a plan delta against the replacement after a truncated plan', () => {
+    const initial = reduceWorkbenchMessages([], {
+      type: 'block_created',
+      subtaskId: '9',
+      block: {
+        id: 'plan',
+        subtaskId: '9',
+        type: 'plan',
+        content: 'x'.repeat(120_001),
+        status: 'streaming',
+        createdAt: 1
+      }
+    })
+    expect(initial[0].blocks?.[0].contentTruncated).toBe(true)
+    const update = { type: 'block_updated' as const, subtaskId: '9', blockId: 'plan' }
+    const replaced = reduceWorkbenchMessages(initial, {
+      ...update,
+      updates: { content: '新🙂' }
+    })
+    const next = reduceWorkbenchMessages(replaced, {
+      ...update,
+      updates: { contentDelta: '完', contentOffset: 2 }
+    })
+    expect(next[0].blocks?.[0]).toMatchObject({ content: '新🙂完', contentTruncated: undefined })
+  })
+
   test('appends text block content deltas without replacing existing content', () => {
     const state = reduceWorkbenchMessages([], {
       type: 'block_created',

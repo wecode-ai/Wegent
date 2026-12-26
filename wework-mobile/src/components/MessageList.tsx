@@ -32,6 +32,7 @@ import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
 import type { SharedValue } from 'react-native-reanimated'
 
 import { hasAppendedUserMessage } from '@/domain/messageListScroll'
+import { liveMessages, messageOrder } from '@/domain/transcriptRows'
 import { buildThinkingPreview } from '@/domain/messagePresentation'
 import { uploadedImagePreview } from '@/domain/mobileUploadPreview'
 import { mobileFileKey } from '@/domain/mobileFiles'
@@ -93,8 +94,11 @@ export function MessageList({
   onRequestUserInputSkip,
   topInset,
 }: MessageListProps) {
-  const pendingInputKeys = new Set(pendingMobileUserInput(messages).keys())
-  const previousRef = useRef({ dataKey, messages, loading })
+  const live = liveMessages(messages)
+  const order = messageOrder(messages)
+  const listData = configuration ? configurationItems : order
+  const pendingInputKeys = new Set(pendingMobileUserInput(live).keys())
+  const previousRef = useRef({ dataKey, order, loading })
   const paginationRef = useRef({
     dataKey,
     loading: false,
@@ -123,26 +127,26 @@ export function MessageList({
   })
   const { editing, setEditing, openMessageMenu, menu } = useMessageMenu(
     dataKey,
-    messages,
+    live,
     running,
     followUp
   )
 
   useEffect(() => {
     const previous = previousRef.current
-    previousRef.current = { dataKey, messages, loading }
+    previousRef.current = { dataKey, order, loading }
     if (
       previous.dataKey !== dataKey ||
       loading ||
       previous.loading ||
-      !hasAppendedUserMessage(previous.messages, messages)
+      !hasAppendedUserMessage(previous.order, order)
     )
       return
     // The list owns measurement, animation and gesture interruption. Only a new
     // user turn overrides reading history; streamed deltas use built-in following.
     diagnostics.reportSend()
     void scrollMessageToEnd({ animated: true, closeKeyboard: false })
-  }, [dataKey, diagnostics.reportSend, loading, messages, scrollMessageToEnd])
+  }, [dataKey, diagnostics.reportSend, loading, order, scrollMessageToEnd])
 
   const loadEarlier = useCallback(
     async (automatic: boolean) => {
@@ -187,7 +191,7 @@ export function MessageList({
     if (listRef.current?.getState().isAtStart) void loadEarlier(false)
   }, [diagnostics.reportUserScroll, listRef, loadEarlier])
 
-  const activeStreaming = running || hasActiveMessage(messages)
+  const activeStreaming = running || hasActiveMessage(live)
   const maintainScrollAtEnd = useMemo(
     () => ({
       animated: false,
@@ -216,10 +220,11 @@ export function MessageList({
               : styles.emptyContent,
           { paddingTop: topInset },
         ]}
-        data={configuration ? configurationItems : messages}
+        data={listData}
         dataKey={dataKey}
         extraData={{
           configuration,
+          messages,
           loading,
           historyLoaded,
           pendingInputKeys,
@@ -290,24 +295,22 @@ export function MessageList({
         maintainScrollAtEnd={maintainScrollAtEnd}
         maintainVisibleContentPosition
         ref={listRef}
-        renderItem={({ item }) =>
-          'kind' in item ? (
-            loading ? (
-              <ActivityIndicator style={styles.center} />
-            ) : (
-              configuration
-            )
-          ) : (
+        renderItem={({ item, index, data }) => {
+          // A recycled cell can briefly belong to the previous data generation.
+          if (data !== listData) return null
+          if ('kind' in item)
+            return loading ? <ActivityIndicator style={styles.center} /> : configuration
+          return (
             <Message
               key={`${dataKey}:${item.id}`}
-              message={item}
+              message={messages[index]!}
               onLongPress={openMessageMenu}
               pendingInputKeys={pendingInputKeys}
               onRequestUserInputSubmit={onRequestUserInputSubmit}
               onRequestUserInputSkip={onRequestUserInputSkip}
             />
           )
-        }
+        }}
         scrollEventThrottle={16}
         showsVerticalScrollIndicator={false}
         style={styles.list}
