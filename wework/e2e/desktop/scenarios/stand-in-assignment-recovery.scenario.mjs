@@ -48,6 +48,7 @@ export function createDesktopScenario({
       )
     }
     const gate = Promise.withResolvers()
+    gate.issueUrl = `cloud://projects/${project.id}/todos/${issue.id}`
     heldResponse = gate
     let assignmentId
     try {
@@ -56,6 +57,7 @@ export function createDesktopScenario({
         () => rpc('runtime.tasks.get', { taskId }),
         ({ task }) =>
           gate.started &&
+          task?.status === 'running' &&
           task?.runtimeHandle.origin.assignmentId === first.human_task_binding.assignmentId,
         'The first redelivery did not reach the model on the existing task'
       )
@@ -295,13 +297,12 @@ export function createDesktopScenario({
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
-      if (heldResponse) {
+      const input = latestModelInputText(body)
+      if (heldResponse && input.includes(heldResponse.issueUrl)) {
         heldResponse.started = true
         await heldResponse.promise
       }
-      const reply = latestModelInputText(body).includes(ADDRESS_CHANGE_PROMPT)
-        ? ADDRESS_CHANGE_REPLY
-        : RESULT
+      const reply = input.includes(ADDRESS_CHANGE_PROMPT) ? ADDRESS_CHANGE_REPLY : RESULT
       const id = `reassignment-${Date.now()}`
       response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
       response.end(createSse([responseCreated(id), assistantMessage(reply), responseCompleted(id)]))
