@@ -177,8 +177,8 @@ export function useDesktopWorkbenchLayoutModel({
     loadTranscript: onLoadRuntimeTranscriptForPane,
     services,
     blankPaneKey,
-    get workItemSurfaceOpen() {
-      return workItemSurfaceOpen
+    get showHarnessSessions() {
+      return showHarnessSessions
     },
     get sidebarCollapsed() {
       return sidebarCollapsed
@@ -263,6 +263,8 @@ export function useDesktopWorkbenchLayoutModel({
   const routedDefaultWorkItemsOpen =
     routeWorkItemsOpen && projectSpaceRouteTargetsDefaultWorkItems(activeProjectSpaceContentRoute)
   const workItemSurfaceOpen = routeWorkItemsOpen || taskBoardOpen
+  const showHarnessSessions =
+    !workItemSurfaceOpen && !workspaceTabs?.focusedWindow && isLocalHarnessAvailable()
   const runtimeTaskLifecycle = useRuntimeTaskLifecycleStoreSnapshot(
     undefined,
     routeActive && workItemSurfaceOpen
@@ -274,7 +276,7 @@ export function useDesktopWorkbenchLayoutModel({
     'window',
     WEWORK_LOCAL_HARNESS_SESSIONS_CHANGED_EVENT,
     layoutSession.onHarnessSessionsChanged,
-    { enabled: !workItemSurfaceOpen && isLocalHarnessAvailable() }
+    { enabled: showHarnessSessions }
   )
   useDOMEvent(
     'window',
@@ -569,7 +571,8 @@ export function useDesktopWorkbenchLayoutModel({
     onResizeStateChange: setSidebarResizing,
   })
   useDesktopSidebarToggleRequest(
-    () => updateSidebarCollapsed(!effectiveSidebarCollapsed),
+    workspaceTabs?.focusedWindow?.expand ??
+      (() => updateSidebarCollapsed(!effectiveSidebarCollapsed)),
     routeActive && !settingsOpen && !routeWorkItemsOpen
   )
   useWorkbenchShellEventHandlers({

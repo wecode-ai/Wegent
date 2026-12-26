@@ -415,12 +415,13 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
 
   if (!isDesktop) return mainContent
 
+  const showWorkbenchChrome = (props.presentation ?? 'workbench') === 'workbench'
   return (
     <DesktopWorkbenchFrame
-      popout={props.presentation === 'popout'}
+      elevated={showWorkbenchChrome}
       testId={assistantVisible ? 'stand-in-workbench-frame' : undefined}
     >
-      {retainTaskPanes && !assistantVisible && !splitMode && props.presentation !== 'popout' ? (
+      {retainTaskPanes && !assistantVisible && !splitMode && showWorkbenchChrome ? (
         <header
           ref={mainHeaderPortalRef}
           id={mainHeaderPortalId}

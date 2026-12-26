@@ -130,6 +130,11 @@ Use the supplied Codex capture as the composition target for home.
 
 ## Title bar and window controls
 
+- 双击侧栏会话时，在独立窗口中先显示任务标题、对话、输入框和「完整版」。展开时保留同一任务、草稿和阅读位置，不改变其他窗口的侧栏偏好。
+- A conversation opened from the sidebar starts with a single title bar, the
+  conversation and its composer. Full workspace reveals navigation in place.
+  Keep native window controls available. Moving an existing tab to a window
+  retains its full workspace.
 - Preserve native title-bar drag regions and window controls. Interactive
   elements are `no-drag` equivalents.
 - 原生标题栏拖拽区域不得与可交互控件的可见边界重叠；即使控件声明为

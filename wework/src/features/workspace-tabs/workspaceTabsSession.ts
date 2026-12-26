@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { isSettingsRoute, navigateTo } from '@/lib/navigation'
+import { isSettingsRoute, navigateTo, parseRuntimeTaskRoute } from '@/lib/navigation'
 import { isRetiredWorkspaceTabRoute } from '../../../electron/src/host/fixed-workspace-window-restore'
 import { resolveDshRoute } from '@/features/dsh-runtime/dshRoutes'
 import { projectSpaceRouteRequestsDefaultProject } from '@/features/todo/projectSpaceRoute'
@@ -25,6 +25,7 @@ import { writeSettingsReturnPath } from './settingsReturnPath'
 interface PersistedWorkspaceTabs {
   activeTabId: string
   tabs: WorkspaceTab[]
+  focused?: boolean
 }
 
 interface WorkspaceTabsState extends PersistedWorkspaceTabs {
@@ -34,6 +35,7 @@ interface WorkspaceTabsState extends PersistedWorkspaceTabs {
 const EMPTY_FIXED_TABS: WorkspaceTab[] = []
 
 type WorkspaceTabsAction =
+  | { type: 'expandWindow' }
   | { type: 'routeChanged'; pathname: string; search: string; labels: WorkspaceTabLabels }
   | {
       type: 'select'
@@ -120,6 +122,7 @@ function loadPersistedTabs(
   restoreSessionTabs: boolean
 ): WorkspaceTabsState {
   const location = parseWorkspaceLocation(pathname, search)
+  const sessionWindow = scope.startsWith(SESSION_WINDOW_PREFIX) && !fixedTabs.length
   if (restoreSessionTabs) {
     try {
       const parsed = JSON.parse(
@@ -133,6 +136,7 @@ function loadPersistedTabs(
             : tabs.find(tab => tab.contentRoute === location.contentRoute)
           return {
             tabs,
+            focused: sessionWindow && parsed.focused === true,
             activeTabId:
               requested?.id ?? tabs.find(tab => tab.id === parsed.activeTabId)?.id ?? tabs[0].id,
             closedTabs: [],
@@ -144,8 +148,9 @@ function loadPersistedTabs(
     }
   }
 
+  const singleRoute = sessionWindow && Boolean(location.tabId) && !isSettingsRoute(pathname)
   const defaultTabs =
-    fixedTabs.length > 0
+    singleRoute || fixedTabs.length > 0
       ? fixedTabs
       : (['task', 'board', 'agent'] as const).map(defaultKind =>
           createWorkspaceTab(defaultKind, labels)
@@ -164,13 +169,10 @@ function loadPersistedTabs(
     contentRoute: location.contentRoute,
     fixed: matchingDefault?.fixed,
   })
-  if (scope.startsWith(SESSION_WINDOW_PREFIX) && location.tabId && !fixedTabs.length) {
-    return { tabs: [routeTab], activeTabId: routeTab.id, closedTabs: [] }
-  }
   const tabs = matchingDefault
     ? defaultTabs.map(tab => (tab.id === matchingDefault.id ? routeTab : tab))
     : [...defaultTabs, routeTab]
-  return { tabs, activeTabId: routeTab.id, closedTabs: [] }
+  return { tabs, activeTabId: routeTab.id, closedTabs: [], focused: singleRoute }
 }
 
 function sessionRestorableTabs(tabs: WorkspaceTab[]): WorkspaceTab[] {
@@ -184,7 +186,21 @@ function workspaceTabsReducer(
   state: WorkspaceTabsState,
   action: WorkspaceTabsAction
 ): WorkspaceTabsState {
+  const next = reduceTabs(state, action)
+  if (!next.focused) return next
+  // Expanding is one-way for this window, even if navigation later returns to one tab.
+  const [tab] = next.tabs
+  if (next.tabs.length !== 1 || tab.fixed || tab.id !== state.activeTabId)
+    return { ...next, focused: false }
+  const [path, search] = tab.contentRoute.split('?')
+  const route = action.type === 'routeChanged' ? action : { pathname: path, search }
+  return parseRuntimeTaskRoute(route.pathname, route.search) ? next : { ...next, focused: false }
+}
+
+function reduceTabs(state: WorkspaceTabsState, action: WorkspaceTabsAction): WorkspaceTabsState {
   switch (action.type) {
+    case 'expandWindow':
+      return { ...state, focused: false }
     case 'routeChanged': {
       if (isSettingsRoute(action.pathname)) return state
       const location = parseWorkspaceLocation(action.pathname, action.search)
@@ -218,7 +234,10 @@ function workspaceTabsReducer(
       if (!location.tabId) {
         const activeTab = state.tabs.find(tab => tab.id === state.activeTabId)
         if (activeTab) {
-          const title = workspaceTabTitle(kind, location.contentRoute, action.labels)
+          const title =
+            state.focused && activeTab.contentRoute === location.contentRoute
+              ? activeTab.title
+              : workspaceTabTitle(kind, location.contentRoute, action.labels)
           if (
             activeTab.kind === kind &&
             activeTab.title === title &&
@@ -380,7 +399,7 @@ function persistSession(state: WorkspaceTabsState, options: SessionOptions): voi
     const activeTabId = tabs.some(tab => tab.id === state.activeTabId)
       ? state.activeTabId
       : (tabs[0]?.id ?? '')
-    persistWorkspaceTabs(storageScope, tabs, activeTabId)
+    persistWorkspaceTabs(storageScope, tabs, activeTabId, state.focused)
   } catch {
     // Tabs remain usable in memory when persistence is unavailable.
   }
