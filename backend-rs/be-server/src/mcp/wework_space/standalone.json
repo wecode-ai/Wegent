@@ -130,7 +130,7 @@
   },
   {
     "name": "create_board_item",
-    "description": "Tool: create_board_item\n\nCreate a board item and activate an assigned Wegent robot if present. Set item.assignee_type (user, agent or group) and item.assignee_id (string) together, or use one typed assignee field. Backend projects request notifications for explicit human assignments by default unless item.notify_assignee=false. Native backend Issues support self-assignment notifications. GitHub and GitLab projects exclude self from assignment notices. Separate creation alerts depend on IM preferences.\n\nArgs:\n    item (object, required)\n    space_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "description": "Tool: create_board_item\n\nCreate a board item and activate an assigned Wegent robot if present. Set item.assignee_type (user, agent or group) and item.assignee_id (string) together, or use one typed assignee field. Backend projects request notifications for explicit human assignments by default unless item.notify_assignee=false. Native backend Issues support self-assignment notifications. Projects backed by external repositories exclude self from assignment notices. Separate creation alerts depend on IM preferences.\n\nArgs:\n    item (object, required)\n    space_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
     "inputSchema": {
       "properties": {
         "item": {
