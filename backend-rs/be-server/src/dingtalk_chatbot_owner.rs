@@ -36,9 +36,9 @@ use selection::Selection;
 pub trait LegacyDingTalkDelivery: Sync {
     fn validate_selection(
         &self,
-        user_id: i64,
+        team_owner_id: i64,
         bot_ids: &[i64],
-    ) -> impl Future<Output = Result<()>> + Send;
+    ) -> impl Future<Output = Result<bool>> + Send;
 
     fn stage_on(
         &self,
@@ -172,9 +172,22 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
         if let Some(warning) = selection.cloud_model_warning.as_deref() {
             return address.send(self.state, warning).await;
         }
-        self.delivery
-            .validate_selection(message.user_id(), &selection.bot_ids)
-            .await?;
+        if !self
+            .delivery
+            .validate_selection(selection.team.user_id, &selection.bot_ids)
+            .await?
+        {
+            tracing::warn!(
+                team_id = selection.team.id,
+                "DingTalk Shell unavailable or unsupported"
+            );
+            return address
+                .send(
+                    self.state,
+                    "当前智能体的 Shell 配置不可用，请联系管理员检查配置。",
+                )
+                .await;
+        }
         let now = chrono::Local::now().naive_local();
         let ids = media.persist(self.state, message.user_id(), 0).await;
         let options = TurnOptions {
