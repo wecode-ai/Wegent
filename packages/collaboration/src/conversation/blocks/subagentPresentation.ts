@@ -48,7 +48,7 @@ export function groupSubagentsByState(blocks: SubagentBlock[]) {
     done: [],
   }
   for (const block of blocks) groups[getSubagentState(block)].push(block)
-  return Object.entries(groups)
+  return Object.entries(groups) as [keyof typeof groups, SubagentBlock[]][]
 }
 
 export function getSubagentStatus(block: SubagentBlock, t: Translate): string {
