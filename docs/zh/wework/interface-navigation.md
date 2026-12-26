@@ -251,6 +251,8 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 
 恢复个人插件账号同步：**左侧栏 → 插件 → 个人创建 → 自己的插件 → 更多操作 → 同步到当前账号**。仅当前账号拥有云端版本且本机有原件时显示，见[同步个人插件到当前账号](./plugins-and-skills.md#sync-personal-plugin-to-account)。
 
+从 **云端工作 → 选择设备 → 插件与认证** 或 **插件 → 管理插件 → 按设备管理** [切换设备、核对插件同步、检查应用账号和 Skills](./plugins-and-skills.md#device-management)。
+
 插件安装、单个 Skill、应用授权在[插件与 Skills](./plugins-and-skills.md)。**插件 → 管理插件 → Codex 插件 → 插件名称** 与插件市场打开同一详情页。设备管理在[设备与云端工作](./devices.md)；助理角色与来源在[我的助理](./personal-stand-in.md)。详细流程由专题维护，本页不复制多份。
 
 桌面端从 **左侧栏 → 插件 → 创建 → 添加 MCP 服务器** 接入本机命令或 HTTP 服务。在 **插件 → 管理插件 → MCP** 中编辑、启停或移除，见[自定义 MCP 服务器](./plugins-and-skills.md#custom-mcp)。

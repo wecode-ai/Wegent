@@ -59,6 +59,11 @@ describe('addressed composer catalogs', () => {
     const request = vi.fn().mockResolvedValue(snapshot)
     const listCloud = vi.fn().mockResolvedValue([])
     const api = createRuntimeComposerApi({ request }, listCloud)
+    const device = await api.readCatalog({ ...address, runtime: 'codex' }, true, {
+      deviceOnly: true,
+    })
+    expect(device.projectPluginIds).toEqual(['tool@local'])
+    expect(listCloud).not.toHaveBeenCalled()
     expect((await api.readCatalog(address)).cloudInstalledPlugins).toEqual([])
     expect(listCloud).toHaveBeenCalledWith('remote-device')
     listCloud.mockRejectedValueOnce(new Error('cloud inventory unavailable'))

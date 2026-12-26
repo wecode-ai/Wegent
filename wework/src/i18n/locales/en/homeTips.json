@@ -145,7 +145,7 @@
     {
       "id": "authDevice",
       "module": "plugins",
-      "text": "After switching devices, check App authorization in the plugin details on the new device to see if the app is signed in there."
+      "text": "Open Plugins → Manage plugins → Manage by device, choose a device, then open App sign-in to check the account used there."
     },
     {
       "id": "issue",

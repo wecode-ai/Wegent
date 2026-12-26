@@ -9,6 +9,7 @@ import {
 import type { ConnectionProviderDescriptor, StandInExecutorApi } from '@/api/standIn'
 import type { TemporaryConnectionApprovalApi } from '@/api/backend/temporaryConnectionApproval'
 import { TemporaryConnectionApprovals } from '@/components/plugins/TemporaryConnectionApprovals'
+import { DeviceConnections } from '../device-management/DeviceConnections'
 import { StandInConnectionCatalog } from './StandInConnectionCatalog'
 import { StandInConnectionSettings } from './StandInConnectionSettings'
 import { StandInSourceConnections } from './StandInSourceConnections'
@@ -31,6 +32,49 @@ function createMetadataMailProvider(
     ...overrides,
   }
 }
+
+test('device checks are on demand and never substitute account or previous device authorization', async () => {
+  const provider = createMetadataMailProvider({ availability: { status: 'unchecked' } })
+  const previous = Promise.withResolvers<{ items: ConnectionProviderDescriptor[] }>()
+  const query = vi.fn<StandInExecutorApi['connectionProviders']>(async (deviceId, options) => {
+    if (options?.catalogSource !== 'device') return { items: [createMetadataMailProvider()] }
+    if (!options.checkAccounts) return { items: [provider] }
+    if (deviceId === 'first') return previous.promise
+    return { items: [{ ...provider, availability: { status: 'auth_required' } }] }
+  })
+  const search = vi.fn()
+  const api = {
+    connectionProviders: query,
+    searchConnectionResources: search,
+  } as unknown as StandInExecutorApi
+  const panel = (deviceId: string) => (
+    <DeviceConnections api={api} deviceId={deviceId} localDeviceId="local" deviceName={deviceId} />
+  )
+  const { rerender } = render(panel('first'))
+  const row = 'device-auth-provider-' + provider.id
+  await screen.findByTestId(row)
+  expect(query).toHaveBeenCalledTimes(1)
+  fireEvent.click(screen.getByTestId(row))
+  await waitFor(() =>
+    expect(query).toHaveBeenCalledWith('first', {
+      catalogSource: 'device',
+      providerId: provider.id,
+      checkAccounts: true,
+    })
+  )
+  rerender(panel('second'))
+  fireEvent.click(await screen.findByTestId(row))
+  previous.resolve({ items: [createMetadataMailProvider()] })
+  await screen.findByTestId('stand-in-connection-' + provider.id + '-authorization')
+  expect(screen.queryByText('Workspace Mail')).not.toBeInTheDocument()
+  expect(screen.queryByTestId('stand-in-connection-scope')).not.toBeInTheDocument()
+  expect(search).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByTestId(row))
+  expect(
+    query.mock.calls.filter(([deviceId, options]) => deviceId === 'second' && !options?.providerId)
+  ).toHaveLength(1)
+  expect(query.mock.calls.every(([, options]) => options?.catalogSource === 'device')).toBe(true)
+})
 
 test('metadata-driven email-channel list provider auto-loads multiple accounts, hides search form, binds multiple accounts, and shows email outbound policy', async () => {
   const provider = createMetadataMailProvider()

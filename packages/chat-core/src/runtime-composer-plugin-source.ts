@@ -26,18 +26,7 @@ export function composerAppsFromRuntimeSnapshot(
   const codex = snapshot.runtime === undefined || snapshot.runtime === 'codex'
   const claude = snapshot.runtime === 'claude_code' || snapshot.runtime === 'claude'
   if (!codex && (!claude || !snapshot.runtimePluginIds?.length)) return []
-  const nativeKeys = new Set(snapshot.runtimePluginIds)
-  const store = codex
-    ? snapshot.store.plugins
-    : snapshot.store.plugins.filter(plugin =>
-        nativeKeys.has(`${plugin.name}@${plugin.marketplace}`)
-      )
-  const local = mergeLocalInstalledWithStorePackages(
-    preferWeworkPersonalInstalled(
-      mergeInstalledPluginSummaries(snapshot.marketplaces, [], translate)
-    ),
-    store.map(plugin => toWegentStoreInstalledPlugin(plugin, snapshot.store.storePath, translate))
-  )
+  const local = installedPluginsFromRuntimeSnapshot(snapshot, translate)
   return buildComposerPluginInventory({
     deviceId: snapshot.cloudInventoryDeviceId ?? deviceId,
     apps: snapshot.apps,
@@ -46,6 +35,25 @@ export function composerAppsFromRuntimeSnapshot(
     visiblePluginKeys: new Set(normalizeProjectPluginNames(snapshot.projectPluginIds)),
     presentation,
   })
+}
+
+export function installedPluginsFromRuntimeSnapshot(
+  snapshot: RuntimeComposerCatalogSnapshot,
+  translate: (key: string) => string
+) {
+  const codex = snapshot.runtime === undefined || snapshot.runtime === 'codex'
+  const nativeKeys = new Set(snapshot.runtimePluginIds)
+  const store = codex
+    ? snapshot.store.plugins
+    : snapshot.store.plugins.filter(plugin =>
+        nativeKeys.has(`${plugin.name}@${plugin.marketplace}`)
+      )
+  return mergeLocalInstalledWithStorePackages(
+    preferWeworkPersonalInstalled(
+      mergeInstalledPluginSummaries(snapshot.marketplaces, [], translate)
+    ),
+    store.map(plugin => toWegentStoreInstalledPlugin(plugin, snapshot.store.storePath, translate))
+  )
 }
 
 /** One instance per addressed composer; simultaneous menu readers share a single request. */
