@@ -527,15 +527,13 @@ export function createHybridWorkbenchServices(
       rememberedAppDeviceRegistrations
     )
   let runtimeDevices = indexDevices()
-  const observeProjectPluginDevices = () => {
-    projectDevicePluginApis.forEach((api, id) => {
-      const localSource = runtimeDevices.resolveLocal(id)
-      api.observeDevice?.(runtimeDevices.resolve(localSource?.runtime_instance_id || id))
-    })
+  const observeProjectPluginDevice = (api: ProjectDevicePluginApi, id: string) => {
+    const localSource = runtimeDevices.resolveLocal(id)
+    api.observeDevice?.(runtimeDevices.resolve(localSource?.runtime_instance_id || id))
   }
   const refreshRuntimeDevices = () => {
     runtimeDevices = indexDevices()
-    observeProjectPluginDevices()
+    projectDevicePluginApis.forEach(observeProjectPluginDevice)
   }
 
   const rememberLocalDevices = (devices: DeviceInfo[]) => {
@@ -881,22 +879,31 @@ export function createHybridWorkbenchServices(
     const cached = projectDevicePluginApis.get(deviceId)
     if (cached) return cached
     const pluginService = resolveRuntimeProviderExtension('plugins')
-    const local = pluginService.createLocalProjectDevicePluginApi()
+    const local = pluginService.createLocalProjectDevicePluginApi(deviceId)
     const remote = pluginService.createRemoteProjectDevicePluginApi(
       deviceId,
       (rpcMethod, rpcParams) => cloudRuntimeIpc.request(rpcMethod, rpcParams, deviceId)
     )
-    const resolve = async () =>
-      (await runtimeApiForDevice(deviceId)) === localServices.runtimeWorkApi ? local : remote
+    const resolve = async () => {
+      const runtime = await runtimeApiForDevice(deviceId)
+      account?.signal.throwIfAborted()
+      return runtime === localServices.runtimeWorkApi ? local : remote
+    }
     const api: ProjectDevicePluginApi = {
       observeDevice: device => remote.observeDevice?.(device),
-      invalidate: () => remote.invalidate?.(),
+      invalidate() {
+        local.invalidate?.()
+        remote.invalidate?.()
+      },
       checkSupport: async () => (await resolve()).checkSupport?.(),
+      readInstalledPlugins: async () => (await resolve()).readInstalledPlugins(),
+      setPluginEnabled: async (plugin, enabled) =>
+        (await resolve()).setPluginEnabled(plugin, enabled),
       readState: async params => (await resolve()).readState(params),
       installAvailablePlugin: async item => (await resolve()).installAvailablePlugin(item),
     }
     projectDevicePluginApis.set(deviceId, api)
-    observeProjectPluginDevices()
+    observeProjectPluginDevice(api, deviceId)
     return api
   }
   const runtimeApiForDevice = async (deviceId?: string | null, { refreshOffline = false } = {}) => {
@@ -1940,12 +1947,12 @@ export function createHybridWorkbenchServices(
     localParticipationIdentity: localServices.localParticipationIdentity,
     localIssueHumanRequestsApi: localServices.localIssueHumanRequestsApi,
     composerCatalogApi: {
-      async readCatalog(address, forceRefresh) {
+      async readCatalog(address, forceRefresh, options) {
         const runtime = await runtimeApiForDevice(address.deviceId)
         if (runtime === localServices.runtimeWorkApi) {
           if (!localServices.composerCatalogApi)
             throw new Error('Composer catalog service is unavailable')
-          return localServices.composerCatalogApi.readCatalog(address, forceRefresh)
+          return localServices.composerCatalogApi.readCatalog(address, forceRefresh, options)
         }
         if (!cloudServices.composerCatalogApi)
           throw new Error('Composer catalog service is unavailable')
@@ -1954,7 +1961,8 @@ export function createHybridWorkbenchServices(
           resolvedDevice?.execution_target_id || resolvedDevice?.device_id || address.deviceId
         return cloudServices.composerCatalogApi.readCatalog(
           targetDeviceId === address.deviceId ? address : { ...address, deviceId: targetDeviceId },
-          forceRefresh
+          forceRefresh,
+          options
         )
       },
       async readPluginImage(deviceId, path) {

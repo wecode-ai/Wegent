@@ -16,6 +16,21 @@ You can also ask “Where are proxy settings?”, “How do I open a terminal?�
 
 ## Use plugins
 
+<a id="device-management"></a>
+
+### Manage plugins and sign-in by device
+
+Open **Left sidebar → Plugins → Manage plugins → Manage by device**. You can also select a device in **Cloud work** and click **Plugins & sign-in** in its details. Check the name, type, status and device ID at the top. Switching devices here leaves the execution devices for tasks and assistants unchanged.
+
+- **Plugins** shows installations reported by the device, their sources and versions when available. On this computer and supported cloud or remote devices, click **Enable plugin** or **Disable plugin** to apply the change and reload the list. Manage account-wide settings in the main plugin manager. Another computer’s live list is read-only. Use **Plugins → Manage plugins** on that computer to change individual plugins.
+- When connected to the cloud, expand **Account plugin sync** to compare target versions with reports from the selected device. For missing reports, version mismatches or failures, click **Sync to device** and confirm the target. Sync applies versions, enabled states and removals for all account-managed plugins. Refresh the reports to check the result. Sign in to apps separately.
+- **App sign-in** lists apps registered with the device runtime. For connections offered only by a plugin, manage authorization in its details. Expand an app to check its account, sign in, check dependencies or verify again. Native Git device-code sign-in applies to the target device. Managed authorization may need plugins on this computer. Account authorization and dependency changes can affect other devices using that account. For local-only actions, open **Plugins → plugin details → App authorization** on the computer named in the prompt. The mailbox list only confirms configuration.
+- **Skills** shows available skills, sources and paths. Refresh reloads only the current list.
+
+App sign-in requires a connection service on the selected device, even when that device is online and can list plugins. If the service stays unavailable, check that it is running. For self-hosted remote devices, install the complete Executor distribution with the connection runtime.
+
+Another computer must allow [remote access to local tasks](./devices.md). If a device goes offline or loses access, reconnect it and refresh, or select another device. Edit local MCP servers and plugin configuration on the computer that owns them.
+
 ### Local installation and synchronization to other devices
 
 On versions that support local execution, when the capability is enabled for your account, keep your account signed in, the network available and the local runtime running. You can install, remove, update and refresh/repair plugins even while this device is not connected to the cloud. Other cloud devices synchronize independently in the background; their offline state or sync failures do not delay local completion. Older versions retain their original connection requirements.

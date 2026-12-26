@@ -251,6 +251,8 @@ If the Issue summary above the composer cannot read its task count, use its retr
 
 Recover personal plugin account sync: **Left sidebar → Plugins → Personal creations → your plugin → More actions → Sync to current account**. Available only for the current account’s owned cloud listing with its local original; see [Sync a personal plugin to the current account](./plugins-and-skills.md#sync-personal-plugin-to-account).
 
+Open **Cloud work → select a device → Plugins & sign-in** or **Plugins → Manage plugins → Manage by device** to [switch devices, check plugin sync and inspect app accounts and Skills](./plugins-and-skills.md#device-management).
+
 For installation, individual Skills and authorization, see [Plugins and Skills](./plugins-and-skills.md). **Plugins → Manage plugins → Codex plugins → plugin name** opens the same detail page as the marketplace. For device management, see [Devices and cloud work](./devices.md); for roles and sources, [My assistants](./personal-stand-in.md). Detailed workflows stay in their owning topics rather than being duplicated here.
 
 On desktop, open **Left sidebar → Plugins → Create → Add MCP server** to connect a local program or HTTP service. Edit, enable, disable or remove it under **Plugins → Manage plugins → MCP**. See [Custom MCP servers](./plugins-and-skills.md#custom-mcp).

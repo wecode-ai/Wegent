@@ -19,7 +19,11 @@ export function createRuntimeComposerApi(
   listCloudInstalledPlugins: (deviceId: string) => Promise<InstalledPlugin[]>
 ) {
   return {
-    readCatalog: async (address: RuntimeComposerCatalogTarget, forceRefresh = false) => {
+    readCatalog: async (
+      address: RuntimeComposerCatalogTarget,
+      forceRefresh = false,
+      options?: { deviceOnly?: boolean }
+    ) => {
       if (!address.deviceId.trim() || (!('scope' in address) && !address.taskId.trim()))
         throw new Error('Composer device and task are required')
       const readCloudInventory = () =>
@@ -27,7 +31,8 @@ export function createRuntimeComposerApi(
           plugins => ({ plugins }),
           (error: unknown) => ({ error })
         )
-      const concurrentCloudInventory = address.runtime === 'codex' ? readCloudInventory() : null
+      const concurrentCloudInventory =
+        !options?.deviceOnly && address.runtime === 'codex' ? readCloudInventory() : null
       const response = await ipc.request<unknown>(
         'runtime.composer.catalog.read',
         {
@@ -43,7 +48,8 @@ export function createRuntimeComposerApi(
         address.deviceId
       )
       const snapshot = decodeRuntimeComposerSnapshot(address, response)
-      if (snapshot.runtime !== undefined && snapshot.runtime !== 'codex') return snapshot
+      if (options?.deviceOnly || (snapshot.runtime !== undefined && snapshot.runtime !== 'codex'))
+        return snapshot
       const inventory = await (concurrentCloudInventory ?? readCloudInventory())
       if ('plugins' in inventory)
         return {
