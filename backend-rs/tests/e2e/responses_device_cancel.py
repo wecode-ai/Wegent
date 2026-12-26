@@ -13,7 +13,6 @@ from contextlib import contextmanager
 from typing import Any
 
 import httpx
-from e2e.project_runtime_deletion import owner
 from redis import Redis
 from redis.client import PubSub
 from sqlalchemy import text
@@ -76,32 +75,33 @@ class ResponsesDeviceCancel(unittest.TestCase):
         self.device_id = os.getenv(
             "E2E_COMPACTION_DEVICE_ID", "e2e-claudecode-compaction-device"
         )
-        self.api = httpx.Client(
-            base_url=os.environ["E2E_API_URL"], timeout=30, trust_env=False
-        )
+        self.api = self.login("admin", os.environ["E2E_BOOTSTRAP_ADMIN_PASSWORD"])
         self.model = httpx.Client(
             base_url=f'{os.environ["E2E_MODEL_URL"]}/e2e/{self.marker}',
             timeout=10,
             trust_env=False,
         )
         self.redis = Redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
-        for client in (self.api, self.model, self.redis):
+        for client in (self.model, self.redis):
             self.addCleanup(client.close)
-        login = self.checked(
-            self.api.post(
-                "/api/auth/login",
-                json={
-                    "user_name": "admin",
-                    "password": os.environ["E2E_BOOTSTRAP_ADMIN_PASSWORD"],
-                },
-            )
-        )
-        self.api.headers["Authorization"] = f'Bearer {login["access_token"]}'
         self.user_id = self.checked(self.api.get("/api/users/me"))["id"]
         devices = self.checked(self.api.get("/api/devices"))["items"]
         device = next(item for item in devices if item["device_id"] == self.device_id)
         self.assertEqual((device["device_type"], device["status"]), ("local", "online"))
         self.create_fixture()
+
+    def login(self, name: str, password: str) -> httpx.Client:
+        client = httpx.Client(
+            base_url=os.environ["E2E_API_URL"], timeout=30, trust_env=False
+        )
+        self.addCleanup(client.close)
+        login = self.checked(
+            client.post(
+                "/api/auth/login", json={"user_name": name, "password": password}
+            )
+        )
+        client.headers["Authorization"] = f'Bearer {login["access_token"]}'
+        return client
 
     def checked(self, response: httpx.Response) -> Any:
         self.assertIn(
@@ -109,8 +109,8 @@ class ResponsesDeviceCancel(unittest.TestCase):
         )
         return response.json()
 
-    def delete(self, path: str) -> None:
-        response = self.api.delete(path)
+    def delete(self, path: str, client: httpx.Client | None = None) -> None:
+        response = (client or self.api).delete(path)
         self.assertIn(response.status_code, (200, 204, 404), response.text)
 
     def create_fixture(self) -> None:
@@ -272,21 +272,30 @@ class ResponsesDeviceCancel(unittest.TestCase):
         self.assertEqual((result["status"], output_text(result)), (status, reply))
 
     def assert_foreign_project_is_rejected(self) -> None:
-        with owner() as (_, name, headers):
-            project = self.checked(
-                self.api.post("/api/projects", headers=headers, json={"name": name})
+        password = uuid.uuid4().hex
+        user = self.checked(
+            self.api.post(
+                "/api/admin/users",
+                json={"user_name": self.marker, "password": password},
             )
-            response = self.api.post(
-                RESPONSES,
-                json={
-                    "model": f"default#{self.marker}",
-                    "input": self.marker,
-                    "project_id": project["id"],
-                    "execution": {"type": "wegent", "device_id": self.device_id},
-                },
-            )
-            self.assertEqual(response.status_code, 404, response.text)
-            self.assertEqual(response.json()["detail"], "Project not found")
+        )
+        self.addCleanup(self.delete, f"/api/admin/users/{user['id']}")
+        other = self.login(self.marker, password)
+        project = self.checked(other.post("/api/projects", json={"name": self.marker}))
+        self.addCleanup(self.delete, f"/api/projects/{project['id']}", other)
+        self.assertEqual(project["user_id"], user["id"])
+        self.assertNotEqual(project["user_id"], self.user_id)
+        response = self.api.post(
+            RESPONSES,
+            json={
+                "model": f"default#{self.marker}",
+                "input": self.marker,
+                "project_id": project["id"],
+                "execution": {"type": "wegent", "device_id": self.device_id},
+            },
+        )
+        self.assertEqual(response.status_code, 404, response.text)
+        self.assertEqual(response.json()["detail"], "Project not found")
 
     def test_cancel_before_device_dispatch(self) -> None:
         self.assert_foreign_project_is_rejected()
