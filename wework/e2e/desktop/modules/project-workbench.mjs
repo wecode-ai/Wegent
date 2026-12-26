@@ -1,58 +1,33 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { refundDesk } from '../../../../examples/project-integrations/agent-workflows/refund/service.mjs'
-import { fileURLToPath } from 'node:url'
 import { ACTIVE_COMPOSER_SELECTOR, ACTIVE_WORKBENCH_SELECTOR, selectE2EModel } from './shared.mjs'
-import { build } from '../../../../packages/smart-app-sdk/build.mjs'
 import { startBrowserDemo } from '../../../../examples/project-integrations/browser-session.mjs'
-import { buildEditor } from '../../../../examples/project-workbench/weibo-hot-editor/build.mjs'
-import { signalStore } from '../../../../examples/project-workbench/weibo-hot-editor/lib/weiboEdition.js'
-import { teamStore } from '../../../../examples/project-workbench/weibo-hot-editor/lib/weiboTeam.js'
 import {
   ensureExperimentalFeaturesDisabled,
   ensureExperimentalFeaturesEnabled,
 } from './preferences-automation-flows.mjs'
 import { waitForValue } from './wait.mjs'
 
-const source = fileURLToPath(
-  new URL('../../../../examples/project-workbench/customer-service/', import.meta.url)
-)
 const selector = id => `[data-testid="${id}"]`
 
-/** Package the actual examples in-process with the production SDK. */
-async function projectBundle(resultDir, compile) {
-  const stage = await mkdtemp(join(resultDir, 'project-app-'))
-  try {
-    const root = await compile(join(stage, 'release'))
-    const files = {}
-    const manifest = await readFile(join(root, 'project-app.json'))
-    for (const path of await readdir(join(root, 'dist'), {
-      recursive: true,
-      withFileTypes: true,
-    })) {
-      if (!path.isFile()) continue
-      const file = join(path.parentPath, path.name)
-      files[file.slice(root.length + 1).replaceAll('\\', '/')] = await readFile(file, 'base64')
-    }
-    return {
-      manifest: JSON.parse(manifest.toString('utf8')),
-      files,
-    }
-  } finally {
-    await rm(stage, { recursive: true, force: true })
-  }
+export async function loadProjectWorkbenches() {
+  const client = process.env.WEWORK_E2E_SOCKET_IO_CLIENT
+  if (client)
+    return JSON.parse(await readFile(join(dirname(client), 'project-workbenches.json'), 'utf8'))
+  const { buildProjectWorkbenches } =
+    await import('../../../scripts/lib/project-workbench-fixtures.mjs')
+  return buildProjectWorkbenches()
 }
 
 export async function verifyProjectWorkbench(
   control,
-  { scoped, request, project, resultDir, capture }
+  { scoped, request, project, fixtures, capture }
 ) {
-  const { manifest, files } = await projectBundle(resultDir, destination =>
-    build(source, destination)
-  )
+  const { manifest, files } = fixtures.customer
   const endpoint = `/api/v1/cloud-projects/${project.id}/workbenches`
   const click = target => control.command('clickWhenEnabled', target, { timeoutMs: 5000 })
   const wait = (target, visible = true) =>
@@ -147,8 +122,8 @@ export async function verifyProjectWorkbench(
 }
 
 // Exercise the actual project package and opt-in host controls without an external tenant.
-export async function verifyDeviceFeedWorkbench(control, { scoped, request, project, resultDir }) {
-  const { manifest, files } = await projectBundle(resultDir, buildEditor)
+export async function verifyDeviceFeedWorkbench(control, { scoped, request, project, fixtures }) {
+  const { manifest, files } = fixtures.editor
   const endpoint = `/api/v1/cloud-projects/${project.id}/workbenches`
   const post = body =>
     request(endpoint, {
@@ -186,6 +161,7 @@ export async function verifyDeviceFeedWorkbench(control, { scoped, request, proj
         installation,
         request,
         colleague: { send, token, member },
+        fixtures,
       })
     } finally {
       await send(roster + '/' + member.id, null, null, 'DELETE')
@@ -210,7 +186,16 @@ export async function verifyDeviceFeedWorkbench(control, { scoped, request, proj
 // permissions, session payloads and revisions cross the real desktop and backend.
 async function verifyEditorialDesk(
   control,
-  { click, wait, scoped, endpoint, installation, request, colleague }
+  {
+    click,
+    wait,
+    scoped,
+    endpoint,
+    installation,
+    request,
+    colleague,
+    fixtures: { signalStore, teamStore },
+  }
 ) {
   const post = (path, body) =>
     request(path, { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(5000) })
@@ -294,7 +279,8 @@ async function verifyEditorialDesk(
       endpoint + '/' + installation.id + '/sessions',
       ticket.key,
       copy,
-      rows[1].topic
+      rows[1].topic,
+      teamStore
     )
     await call('data.delete', { ...teamStore, key: assigned.key, revision: assigned.revision })
     assert.equal(
@@ -310,7 +296,14 @@ async function verifyEditorialDesk(
 }
 
 // A second project member opens their own session, without reusing the manager's session.
-async function verifyWriterInbox({ send, token, member }, path, submittedKey, copy, topic) {
+async function verifyWriterInbox(
+  { send, token, member },
+  path,
+  submittedKey,
+  copy,
+  topic,
+  teamStore
+) {
   const { sessionId, context } = await send(path, { dataOnly: true }, token)
   const call = async (method, params = {}) =>
     (

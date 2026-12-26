@@ -1,6 +1,26 @@
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { isJsonObject, LocalJsonReadError, readLocalJson } from '../runtime/local-json.js'
+
+// Windows can deny replacement while another process holds a file handle.
+// Keep the original visible and only repeat the atomic rename, never the write.
+async function replaceFile(temporary: string, path: string): Promise<void> {
+  for (let backoff = 10; ; backoff *= 2) {
+    try {
+      return await rename(temporary, path)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (
+        process.platform !== 'win32' ||
+        backoff > 80 ||
+        (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')
+      )
+        throw error
+      await delay(backoff)
+    }
+  }
+}
 
 export class PreferencesStore {
   private operation = Promise.resolve()
@@ -81,10 +101,13 @@ export class PreferencesStore {
       const path = this.path()
       await mkdir(dirname(path), { recursive: true, mode: 0o700 })
       const temporary = `${path}.${process.pid}.tmp`
-      await writeFile(temporary, `${JSON.stringify(preferences, null, 2)}\n`, {
-        mode: 0o600,
-      })
-      await rename(temporary, path)
+      try {
+        await writeFile(temporary, `${JSON.stringify(preferences, null, 2)}\n`, { mode: 0o600 })
+        await replaceFile(temporary, path)
+      } catch (error) {
+        await rm(temporary, { force: true }).catch(() => {})
+        throw error
+      }
       if (
         !this.closed &&
         consent === this.diagnosticsConsent &&

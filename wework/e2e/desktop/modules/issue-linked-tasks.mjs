@@ -8,11 +8,9 @@ export async function openIssueLinkedTasks(control, scope = scoped) {
 }
 
 export async function openIssueSection(control, toggle) {
-  await control.command('waitFor', toggle, { timeoutMs: 10_000 })
-  if ((await control.command('getAttribute', toggle, { value: 'aria-expanded' })) === 'false') {
-    await control.command('scrollIntoView', toggle)
-    await control.command('clickWhenEnabled', toggle, { timeoutMs: 10_000 })
-  }
+  // Reveal the trigger before expansion can move it below the new rows.
+  await control.command('scrollIntoView', toggle, { visible: true, timeoutMs: 10_000 })
+  await control.command('setExpanded', toggle, { value: 'true', timeoutMs: 10_000 })
   await control.command('waitFor', `${toggle}[aria-expanded="true"]`, { timeoutMs: 10_000 })
 }
 
@@ -55,7 +53,7 @@ export async function verifyLinkedTasksScrolling(control, { request, projectId, 
 
   await control.command('scrollToBottomAsUser', list)
   const after = await metrics(list)
-  const last = (JSON.parse(await control.command('getElementMetrics', rows))).at(-1)
+  const last = JSON.parse(await control.command('getElementMetrics', rows)).at(-1)
   assert.ok(after.scrollTop > 0, 'The linked task list must scroll')
   assert.equal(after.clientHeight, before.clientHeight)
   assert.ok(last.top >= after.top - 1 && last.bottom <= after.bottom + 1)

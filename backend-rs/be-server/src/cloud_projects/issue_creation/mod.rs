@@ -140,7 +140,7 @@ async fn create_once(
                 return Err(FastApiError::forbidden("Insufficient permission"));
             }
             let (created, selected) = if matches!(provider, "github" | "gitlab") {
-                external::create(state, http, tx, project_id, user, input).await?
+                Box::pin(external::create(state, http, tx, project_id, user, input)).await?
             } else {
                 if provider != "local" {
                     return Err(FastApiError::detail(
@@ -165,7 +165,10 @@ async fn create_once(
                     )
                     .await?;
                 }
-                let result = write_issue(state, tx, project_id, user, input, security, None).await;
+                let result = Box::pin(write_issue(
+                    state, tx, project_id, user, input, security, None,
+                ))
+                .await;
                 // Only local writes are safe to replay. External creates stay outside this path.
                 let (saved, selected) = match result {
                     Ok(saved) => saved?,

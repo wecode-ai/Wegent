@@ -339,6 +339,23 @@ describe("collaboration workspace controller", () => {
     },
   );
 
+  it("keeps a pushed snapshot when a replacement repeats the selected issue revision", async () => {
+    state = { ...state, project, issues: [issue], selectedIssue: issue };
+    const { api, commands } = createController();
+    const reassigned = { ...issue, version: issue.version + 1, assignee_user_id: 2 };
+    const snapshot = { items: [reassigned], members: [], agents: [], taskBindings: [] };
+    const pending = deferred<typeof snapshot>();
+    vi.mocked(api.issues.getBoardSnapshot).mockReturnValueOnce(pending.promise);
+
+    const refresh = commands.loadProjectSnapshot(project.id, { invalidate: true });
+    commands.replaceIssue({ ...issue });
+    pending.resolve(snapshot);
+    await refresh;
+
+    expect(state.selectedIssue).toEqual(reassigned);
+    expect(state.issues).toEqual([reassigned]);
+  });
+
   it("refreshes again when an Issue change arrives during a project load", async () => {
     state = { ...state, projects: [project], project, selectedIssue: issue };
     const { api, commands } = createController();

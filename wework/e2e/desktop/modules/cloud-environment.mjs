@@ -1,3 +1,4 @@
+import { seedCloudModelFixtures } from './cloud-model-fixtures.mjs'
 import { captureOwnedProcessSnapshot, readNativeProcessIdentity } from '../process-identity.mjs'
 import { crashOwnedProcessTree } from '../process-lifecycle.mjs'
 import { parseRedisUsage } from '../resource-usage.mjs'
@@ -15,11 +16,8 @@ import { tmpdir } from 'node:os'
 import {
   CLOUD_DEVICE_ID,
   REMOTE_DOCKER_DEVICE_ID,
-  CLOUD_MODEL_CASES,
-  CLOUD_MULTIMODAL_VISION_CASE,
   CLOUD_PUBLIC_MODEL_NAME,
   CLOUD_PUBLIC_MODEL_OPTIONS,
-  CLOUD_VISION_SIDECAR_CASE,
   DEFAULT_STEP_TIMEOUT_MS,
   MODEL_API_KEY,
   PLUGIN_CREATOR_PROMPT,
@@ -560,10 +558,7 @@ class RealCloudEnvironment {
     this.authToken = setup.access_token
     assert.ok(this.authToken, 'Real cloud backend did not return an authentication token')
     if (seedCloudModels) {
-      await this.observePreparation('model-seeding', async () => {
-        await this.seedCloudProtocolModels()
-        await this.seedCloudVisionSidecarModels()
-      })
+      await this.observePreparation('model-seeding', () => seedCloudModelFixtures(this))
     }
   }
 
@@ -600,8 +595,38 @@ class RealCloudEnvironment {
     throw new Error(`Cloud backend did not start after ${attempts} attempts`)
   }
 
+  spawnPythonService(args, env) {
+    const child = spawn('uv', [...backendUvRunArgs, 'python', '-u', ...args], {
+      cwd: join(repoDir, 'backend'),
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+    })
+    appendProcessOutput(child.stdout, this.backendLogPath, child)
+    appendProcessOutput(child.stderr, this.backendLogPath, child)
+    return child
+  }
+
   async startLegacyBackend() {
-    const port = await reservePort()
+    const root = process.env.WEWORK_E2E_LEGACY_ROOT
+    if (!root && process.platform !== 'linux') return
+    let port
+    do {
+      port = await reservePort()
+    } while (port === this.backendPort || port === this.pythonBackendPort)
+    this.backendEnv.LEGACY_BACKEND_URL = `http://127.0.0.1:${port}`
+    if (root) {
+      this.nativeLegacy = this.spawnPythonService([join(root, 'serve.py')], {
+        ...this.backendEnv,
+        PORT: String(port),
+        LEGACY_BACKEND_URL: '',
+        LEGACY_API_ONLY: 'true',
+        INIT_DATA_ENABLED: 'false',
+        SCHEDULED_TASKS_ENABLED: 'false',
+        EMBEDDED_CELERY_ENABLED: 'false',
+      })
+      return
+    }
     const name = `wegent-legacy-${process.pid}-${port}`
     await runChecked(
       'bash',
@@ -618,18 +643,12 @@ class RealCloudEnvironment {
     })
     appendProcessOutput(logs.stdout, this.backendLogPath, logs)
     appendProcessOutput(logs.stderr, this.backendLogPath, logs)
-    this.backendEnv.LEGACY_BACKEND_URL = `http://127.0.0.1:${port}`
   }
 
   async launchBackendAttempt(rustLogDirectory) {
-    // The pinned image and host networking require a Linux runner.
-    if (process.platform === 'linux') await this.startLegacyBackend()
-    this.pythonBackend = spawn(
-      'uv',
+    await this.startLegacyBackend()
+    this.pythonBackend = this.spawnPythonService(
       [
-        ...backendUvRunArgs,
-        'python',
-        '-u',
         '-m',
         'uvicorn',
         'app.main:app',
@@ -641,23 +660,22 @@ class RealCloudEnvironment {
         '--timeout-keep-alive',
         '2400',
       ],
-      {
-        cwd: join(repoDir, 'backend'),
-        env: this.backendEnv,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        detached: process.platform !== 'win32',
-      }
+      this.backendEnv
     )
-    await Promise.all([
-      appendProcessOutput(this.pythonBackend.stdout, this.backendLogPath, this.pythonBackend),
-      appendProcessOutput(this.pythonBackend.stderr, this.backendLogPath, this.pythonBackend),
-    ])
     await this.observePreparation('python-backend-ready', () =>
-      waitForProcessUrl(
-        `http://127.0.0.1:${this.pythonBackendPort}/api/docs`,
-        this.pythonBackend,
-        `Real cloud Python backend did not start; see ${this.backendLogPath}`
-      )
+      Promise.all([
+        waitForProcessUrl(
+          `http://127.0.0.1:${this.pythonBackendPort}/api/docs`,
+          this.pythonBackend,
+          `Real cloud Python backend did not start; see ${this.backendLogPath}`
+        ),
+        this.nativeLegacy &&
+          waitForProcessUrl(
+            `${this.backendEnv.LEGACY_BACKEND_URL}/api/health`,
+            this.nativeLegacy,
+            `Legacy service did not start; see ${this.backendLogPath}`
+          ),
+      ])
     )
 
     await this.startRustGateway(rustLogDirectory)
@@ -683,6 +701,8 @@ class RealCloudEnvironment {
             }
           : {}),
         BREEZE_LOG_DIR: rustLogDirectory,
+        // Match the debug Rust integration worker stack budget used in test.yml.
+        RUST_MIN_STACK: this.backendEnv.RUST_MIN_STACK ?? String(8 * 1024 * 1024),
         RUST_LOG: `${this.backendEnv.RUST_LOG ?? 'info'},brz_http_gateway::proxy=debug,hyper::proto::h1::conn=debug,wegent_backend_rs::socketio::terminal_attach=info`,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -738,6 +758,8 @@ class RealCloudEnvironment {
     await this.stopRustGateway()
     await stopProcessGroup(this.pythonBackend)
     this.pythonBackend = null
+    await stopProcessGroup(this.nativeLegacy)
+    this.nativeLegacy = null
     if (this.legacyContainer) {
       await runChecked('docker', ['rm', '-f', this.legacyContainer], { cwd: repoDir })
       this.legacyContainer = null
@@ -871,6 +893,7 @@ class RealCloudEnvironment {
   }
 
   async legacyFixtureRoot() {
+    if (process.env.WEWORK_E2E_LEGACY_ROOT) return process.env.WEWORK_E2E_LEGACY_ROOT
     assert.ok(this.legacyContainer, 'Legacy fixtures require a running Linux Legacy container')
     // Keep white-box helpers and their ORM from the same pinned image. Run it on
     // the test host so package paths and local object storage remain usable.
@@ -1917,188 +1940,6 @@ class RealCloudEnvironment {
       `Executor ${deviceRecordId} must publish its default Codex model before disconnecting`,
       WORKBENCH_READY_TIMEOUT_MS
     )
-  }
-
-  async seedCloudProtocolModels() {
-    const items = [
-      ...CLOUD_MODEL_CASES.map(model => ({
-        name: model.optionIds[0],
-        env: {
-          model: model.protocol === 'anthropic' ? 'claude' : 'openai',
-          model_id: model.modelId,
-          base_url: `${this.modelServerUrl}/v1`,
-          api_key: MODEL_API_KEY,
-          ...(model.reasoning ? { thinking_config: { reasoning: model.reasoning } } : {}),
-        },
-        is_active: true,
-        wework_available: true,
-        protocol:
-          model.protocol === 'responses'
-            ? 'openai-responses'
-            : model.protocol === 'chat'
-              ? 'openai'
-              : 'anthropic-messages',
-        ...(model.protocol === 'responses'
-          ? { api_format: 'responses' }
-          : model.protocol === 'chat'
-            ? { api_format: 'chat/completions' }
-            : {}),
-      })),
-      {
-        name: CLOUD_PUBLIC_MODEL_NAME,
-        env: {
-          model: 'openai',
-          model_id: 'desktop-e2e-public-upstream-model',
-          base_url: `${this.modelServerUrl}/v1`,
-          api_key: MODEL_API_KEY,
-        },
-        is_active: true,
-        wework_available: true,
-        protocol: 'openai-responses',
-        api_format: 'responses',
-      },
-    ]
-    const seeded = await fetchJson(`${this.backendUrl}/api/models/batch`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.authToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(items),
-    })
-    const savedModels = [...seeded.created, ...seeded.updated]
-    for (const model of CLOUD_MODEL_CASES.filter(candidate => candidate.requestMode)) {
-      const saved = savedModels.find(candidate => candidate.name === model.optionIds[0])
-      assert.ok(saved?.id, `The public cloud model ${model.optionIds[0]} was not seeded`)
-      const url = `${this.backendUrl}/api/models/${saved.id}`
-      const headers = {
-        Authorization: `Bearer ${this.authToken}`,
-        'Content-Type': 'application/json',
-      }
-      await fetchJson(url, {
-        method: 'PUT',
-        headers,
-        body: JSON.stringify({
-          config: {
-            ...saved.config,
-            codex_request_mode: model.requestMode,
-            max_output_tokens: 4321,
-          },
-        }),
-      })
-    }
-  }
-
-  async seedCloudVisionSidecarModels() {
-    const headers = {
-      Authorization: `Bearer ${this.authToken}`,
-      'Content-Type': 'application/json',
-    }
-    const createModel = model =>
-      fetchJson(`${this.backendUrl}/api/v1/namespaces/default/models`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(model),
-      })
-
-    await createModel({
-      apiVersion: 'agent.wecode.io/v1',
-      kind: 'Model',
-      metadata: {
-        name: 'desktop-e2e-cloud-vision-sidecar',
-        namespace: 'default',
-        displayName: 'Desktop E2E Cloud Vision Sidecar',
-      },
-      spec: {
-        modelConfig: {
-          env: {
-            model: 'openai',
-            model_id: CLOUD_VISION_SIDECAR_CASE.sidecarModelId,
-            base_url: `${this.modelServerUrl}/v1`,
-            api_key: MODEL_API_KEY,
-          },
-        },
-        protocol: 'openai',
-        apiFormat: 'chat/completions',
-        modelType: 'llm',
-        isWeworkAvailable: true,
-        modelCapabilities: {
-          supportsImage: true,
-        },
-      },
-    })
-
-    const unifiedModels = await fetchJson(
-      `${this.backendUrl}/api/models/unified?include_config=true&scope=all&model_category_type=llm&client_origin=wework`,
-      { headers }
-    )
-    const sidecar = unifiedModels.data?.find(
-      model => model.name === 'desktop-e2e-cloud-vision-sidecar' && model.type === 'user'
-    )
-    assert.ok(sidecar, 'The cloud vision sidecar fixture was not returned by model aggregation')
-    assert.equal(
-      typeof sidecar.resourceUserId,
-      'number',
-      'The cloud vision sidecar fixture did not expose its resource owner'
-    )
-
-    await createModel({
-      apiVersion: 'agent.wecode.io/v1',
-      kind: 'Model',
-      metadata: {
-        name: CLOUD_VISION_SIDECAR_CASE.mainOptionId,
-        namespace: 'default',
-        displayName: CLOUD_VISION_SIDECAR_CASE.mainLabel,
-      },
-      spec: {
-        modelConfig: {
-          env: {
-            model: 'openai',
-            model_id: CLOUD_VISION_SIDECAR_CASE.mainModelId,
-            base_url: `${this.modelServerUrl}/v1`,
-            api_key: MODEL_API_KEY,
-          },
-          visionSidecarModel: {
-            modelName: sidecar.name,
-            modelType: sidecar.type,
-            namespace: sidecar.namespace,
-            resourceUserId: sidecar.resourceUserId,
-            apiFormat: 'openai-chat-completions',
-          },
-        },
-        protocol: 'openai-responses',
-        apiFormat: 'responses',
-        modelType: 'llm',
-        isWeworkAvailable: true,
-      },
-    })
-
-    await createModel({
-      apiVersion: 'agent.wecode.io/v1',
-      kind: 'Model',
-      metadata: {
-        name: CLOUD_MULTIMODAL_VISION_CASE.mainOptionId,
-        namespace: 'default',
-        displayName: CLOUD_MULTIMODAL_VISION_CASE.mainLabel,
-      },
-      spec: {
-        modelConfig: {
-          env: {
-            model: 'openai',
-            model_id: CLOUD_MULTIMODAL_VISION_CASE.mainModelId,
-            base_url: `${this.modelServerUrl}/v1`,
-            api_key: MODEL_API_KEY,
-          },
-        },
-        protocol: 'openai-responses',
-        apiFormat: 'responses',
-        modelType: 'llm',
-        isWeworkAvailable: true,
-        modelCapabilities: {
-          supportsImage: true,
-        },
-      },
-    })
   }
 
   async setCodexUpstreamProtocol(protocol) {

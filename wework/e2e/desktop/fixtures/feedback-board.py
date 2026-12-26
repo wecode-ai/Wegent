@@ -72,7 +72,10 @@ def seed(owner_id: int) -> None:
         rule = {
             "trigger_type": "event",
             "event_type": "task.created",
-            "event_config": {"execution_target": "existing_issue", "tags": ["feedback"]},
+            "event_config": {
+                "execution_target": "existing_issue",
+                "tags": ["feedback"],
+            },
             "dispatch_target": {"kind": "human", "id": str(owner_id)},
         }
         db.execute(
