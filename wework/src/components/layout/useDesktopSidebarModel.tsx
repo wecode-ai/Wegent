@@ -1,3 +1,4 @@
+import { createSidebarProjectArchives } from './sidebarProjectArchives'
 import { useDesktopSidebarSectionArchives } from './useDesktopSidebarSectionArchives'
 import { useDesktopSidebarProjectEditor } from './useDesktopSidebarProjectEditor'
 import { useDesktopSidebarCatalog } from './useDesktopSidebarCatalog'
@@ -177,8 +178,11 @@ export function useDesktopSidebarModel({
   )
 
   const storageScope = getDesktopSidebarStorageScope(user)
-  const sidebarPreferences = useMemo(
-    () => createDesktopSidebarPreferences(storageScope),
+  const { sidebarPreferences, projectArchives } = useMemo(
+    () => ({
+      sidebarPreferences: createDesktopSidebarPreferences(storageScope),
+      projectArchives: createSidebarProjectArchives(),
+    }),
     [storageScope]
   )
   const {
@@ -186,6 +190,7 @@ export function useDesktopSidebarModel({
     chatsExpanded,
     priorityShowPinned,
     showOfflineDeviceItems,
+    groupProjectsByDevice,
     expandedProjectIds,
   } = useSyncExternalStore(sidebarPreferences.subscribe, sidebarPreferences.getSnapshot)
   const {
@@ -193,6 +198,7 @@ export function useDesktopSidebarModel({
     setChatsExpanded,
     setPriorityShowPinned,
     setShowOfflineDeviceItems,
+    setGroupProjectsByDevice,
     setExpandedProjectIds,
   } = sidebarPreferences
   const [releaseNotesDialogOpen, setReleaseNotesDialogOpen] = useState(false)
@@ -267,6 +273,7 @@ export function useDesktopSidebarModel({
     runtimeWorkByProjectId,
     pinnedProjects,
     regularSortableProjects,
+    projectGroups,
     standaloneLocalHarnessSessions,
     localHarnessSessionsByProjectId,
     chatTaskItems,
@@ -875,6 +882,7 @@ export function useDesktopSidebarModel({
     onSetRuntimeProjectAppearance,
     onReorderRuntimeProjectTasks,
     openProjectEditor,
+    projectArchives,
     onArchiveProjectConversations,
     onOpenLocalHarnessSession,
     onCloseLocalHarnessSession,
@@ -886,12 +894,15 @@ export function useDesktopSidebarModel({
     isArchivingProjectSection,
     setArchiveSectionMode,
     showOfflineDeviceItems,
+    groupProjectsByDevice,
     setShowOfflineDeviceItems,
+    setGroupProjectsByDevice,
     openProjectCreateDialog,
     projectCreateDialogOpen,
 
     showEmptyProjectCreateAction,
     regularSortableProjects,
+    projectGroups,
     displayedChatsExpanded,
     standaloneLocalHarnessSessions,
     chatTaskItemsWithPinState,

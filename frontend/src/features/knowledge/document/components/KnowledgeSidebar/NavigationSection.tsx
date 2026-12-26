@@ -9,15 +9,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
 import type { KnowledgeSourceView } from '@/features/knowledge/knowledgeSourceViewRegistry'
-import type { GroupType } from './GroupItem'
-
-export interface KnowledgeGroup {
-  id: string
-  type: GroupType
-  name: string
-  displayName: string
-  kbCount: number
-}
+import type { KnowledgeGroup } from '../../hooks/useKnowledgeSidebar'
 
 export interface NavigationSectionProps {
   groups: KnowledgeGroup[]

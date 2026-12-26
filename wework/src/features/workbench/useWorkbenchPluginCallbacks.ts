@@ -24,11 +24,11 @@ import {
   pluginMarketplaceCacheKey,
   type PluginMarketplaceCacheSnapshot,
 } from '@/features/plugins/pluginMarketplaceCache'
-import type { LocalDeviceApp } from '@/types/api'
+import type { InstalledPlugin, LocalDeviceApp } from '@/types/api'
 import { beginPluginRefreshDiagnostics } from '@/lib/plugin-refresh-diagnostics'
 import {
   isWegentManagedStorePlugin,
-  localMatchesCloudPlugin,
+  indexPluginMatches,
 } from '@wegent/chat-core/installed-plugin-merge'
 import type { RefObject } from 'react'
 import { useCallback } from 'react'
@@ -81,9 +81,7 @@ export function useListLocalApps({
           !options?.supersedeInstalledRequest &&
           cached?.deviceId === deviceId &&
           (cached.installedPluginsFetchedAt ?? 0) + LOCAL_SKILLS_CACHE_TTL_MS > Date.now() &&
-          [...(projectPluginNamesRef.current ?? [])].every(name =>
-            cached.installedPlugins.some(plugin => plugin.spec.source.pluginKey === name)
-          )
+          includesProjectPlugins(cached.installedPlugins, projectPluginNamesRef.current)
         // Disk membership is cheap and can change outside this renderer (ZIP
         // import, CLI, restart). Presentation freshness never replaces this read.
         const localInstalled = pluginService.readLocalInstalledInventoryFromDisk()
@@ -92,16 +90,10 @@ export function useListLocalApps({
           if (hasFreshInventory) {
             const local = await localInstalled
             // Unknown managed files may be awaiting an acknowledged uninstall's cleanup.
-            if (
-              local.items.every(
-                plugin =>
-                  !isWegentManagedStorePlugin(plugin) ||
-                  cached.installedPlugins.some(installed =>
-                    localMatchesCloudPlugin(plugin, installed)
-                  )
-              )
-            )
-              return undefined
+            const managed = local.items.filter(isWegentManagedStorePlugin)
+            if (!managed.length) return undefined
+            const matches = indexPluginMatches(cached.installedPlugins, managed)
+            if (managed.every((_, i) => matches.hasCloud(i))) return undefined
           }
           return (await cloudPluginApi.listInstalledPlugins(deviceId)).items
         })()
@@ -268,4 +260,11 @@ export function useListLocalApps({
       projectPluginNamesRef,
     ]
   )
+}
+
+function includesProjectPlugins(plugins: InstalledPlugin[], names: Set<string> | null) {
+  if (!names?.size) return true
+  const keys = new Set(plugins.map(plugin => plugin.spec.source.pluginKey))
+  for (const name of names) if (!keys.has(name)) return false
+  return true
 }
