@@ -24,7 +24,8 @@ mod subscription;
 mod subscription_create;
 mod subscription_developer_settings;
 pub use subscription_developer_settings::{
-    BindingConfirmation, ConfirmedBinding, confirm_developer_binding,
+    BindingConfirmation, ConfirmedBinding, binding_log_id, confirm_developer_binding,
+    pending_binding_index, pending_binding_key, pending_binding_start_keys,
 };
 mod subscription_discover;
 mod subscription_executions;
