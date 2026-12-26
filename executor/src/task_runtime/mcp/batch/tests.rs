@@ -161,6 +161,20 @@ async fn pages_and_aggregates_all_items_without_the_old_200_item_truncation() {
 #[tokio::test]
 async fn mutations_replay_after_restart_and_block_later_changes_after_a_conflict() {
     let (directory, runtime, context, space) = fixture();
+    let single = individual(
+        &runtime,
+        &context,
+        "create_board_item",
+        json!({"space_id":space["space_id"],"item":{"title":"Assigned","assignee_type":"user","assignee_id":"157"}}),
+    ).await.unwrap();
+    assert_eq!(single["assignee_user_id"], 157);
+    let misplaced = individual(
+        &runtime,
+        &context,
+        "create_board_item",
+        json!({"space_id":space["space_id"],"item":{"title":"Bad"},"assignee_type":"user","assignee_id":"8"}),
+    ).await.unwrap_err();
+    assert!(misplaced.contains("inside item"), "{misplaced}");
     let cloud_item = json!({"title":"Cloud only","automation_rule_id":"rule-1"});
     let rejected = individual(
         &runtime,
@@ -176,12 +190,13 @@ async fn mutations_replay_after_restart_and_block_later_changes_after_a_conflict
         &context,
         "batch_create_board_items",
         json!({"operation_key":"create","items":[
-            {"request_id":"create","space":space,"item":{"title":"Original"}},
+            {"request_id":"create","space":space,"item":{"title":"Original","assignee_type":"user","assignee_id":"8","notify_assignee":false}},
             {"request_id":"cloud","space":space,"item":cloud_item}
         ]}),
     )
     .await;
     assert_eq!(created["counts"]["succeeded"], 1, "{created}");
+    assert_eq!(created["results"][0]["result"]["assignee_user_id"], 8);
     assert_eq!(created["results"][1]["committed"], false);
     assert_eq!(
         created["results"][1]["error"]["code"],

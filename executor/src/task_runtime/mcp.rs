@@ -1315,6 +1315,11 @@ async fn call_individual_tool(
         && auth_token.is_some()
         && (matches!(name, "create_space" | "send_notification")
             || (requested_project_id.is_some() && !is_locally_routed));
+    if name == "create_board_item" {
+        if let Err(message) = normalize_creation_arguments(&mut arguments) {
+            return text_result(message.into(), true);
+        }
+    }
     if matches!(name, "create_board_item" | "update_board_item")
         && collaborators::writes_participants(&arguments)
     {
@@ -3475,12 +3480,20 @@ fn build_tools() -> Vec<Value> {
         ),
         tool(
             "create_board_item",
-            "Create a project Issue (事项) on a project-space board, not a standalone personal task or conversation. Invite users separately after creation with add_board_item_collaborator.",
+            "Create a project Issue (事项) on a project-space board, not a standalone personal task or conversation. Invite users separately after creation with add_board_item_collaborator. Set item.assignee_type (user, agent or group) and item.assignee_id (string) together, or use one typed assignee field. Explicit human assignments notify by default, including self. Set item.notify_assignee=false to suppress notification.",
             json!({
                 "type": "object",
                 "properties": {
                     "space_id": {"type": "string"},
-                    "item": {"type": "object"}
+                    "item": {"type": "object", "properties": {
+                        "assignee_type": {"enum": ["user", "agent", "group"]},
+                        "assignee_id": {"type":"string","minLength":1,"maxLength":64},
+                        "assignee_user_id": {"type":["integer","null"]},
+                        "assignee_agent_id": {"type":["string","null"]},
+                        "assignee_group_id": {"type":["string","null"]},
+                        "assignee_team_id": {"type":["integer","null"],"description":"Backend projects only."},
+                        "notify_assignee": {"type":"boolean","default":true}
+                    }}
                 },
                 "required": ["space_id", "item"]
             }),
@@ -4028,10 +4041,25 @@ fn validate_space_update(arguments: &mut Value) -> Result<(), String> {
     batch::validate(&definition["inputSchema"], arguments)
 }
 
+fn normalize_creation_arguments(arguments: &mut Value) -> Result<(), &'static str> {
+    wegent_protocol::issue_creation::check_creation_envelope(arguments)?;
+    let item = if arguments.get("item").is_some() {
+        &mut arguments["item"]
+    } else {
+        arguments
+    };
+    wegent_protocol::issue_creation::normalize_creation_assignee(item)
+}
+
 fn parse_local_issue_creation(value: &Value) -> Result<super::TaskCreate, super::TaskRuntimeError> {
     if !value["automation_rule_id"].is_null() {
         return Err(super::TaskRuntimeError::Invalid(
             "unsupported_operation: automation_rule_id requires a backend project".into(),
+        ));
+    }
+    if !value["assignee_team_id"].is_null() {
+        return Err(super::TaskRuntimeError::Invalid(
+            "unsupported_operation: assignee_team_id requires a backend project".into(),
         ));
     }
     parse(value.clone())
