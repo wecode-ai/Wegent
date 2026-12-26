@@ -6,6 +6,7 @@ import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { adminApis } from '@/apis/admin'
+import { ApiError } from '@/apis/client'
 import { removeToken } from '@/apis/user'
 import ConnectorAppList from '@/features/admin/components/ConnectorAppList'
 
@@ -130,6 +131,9 @@ jest.mock('@/components/ui/alert-dialog', () => {
 
 jest.mock('@/apis/admin', () => ({
   adminApis: {
+    getConnectorReleases: jest.fn(),
+    getConnectorRelease: jest.fn(),
+    importConnectorRelease: jest.fn(),
     getConnectorProfiles: jest.fn(),
     setConnectorProfileEnabled: jest.fn(),
     getConnectorApps: jest.fn(),
@@ -410,6 +414,78 @@ describe('ConnectorAppList', () => {
       'v1'
     )
     expect(mockedAdminApis.getConnectorApps).toHaveBeenCalledTimes(1)
+    expect(mockedAdminApis.getConnectorApps).toHaveBeenCalledWith(true)
+  })
+
+  test('isolates a late release failure and submits the selected authentication after retry', async () => {
+    const release = {
+      digest: 'selected',
+      piece: 'docs',
+      version: '1.0.0',
+      name: 'Docs',
+      description: '',
+      auth_type: 'bearer' as const,
+      tool_count: 1,
+    }
+    let fail!: (reason: Error) => void
+    mockedAdminApis.getConnectorProfiles.mockResolvedValueOnce([{ ...profile, slug: 'ap-docs' }])
+    mockedAdminApis.getConnectorReleases
+      .mockRejectedValueOnce(new Error('Unavailable'))
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([release, { ...release, digest: 'previous' }])
+    mockedAdminApis.getConnectorRelease
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            fail = reject
+          })
+      )
+      .mockResolvedValueOnce({
+        ...release,
+        auth_type: 'oauth2',
+        credential_fields: [],
+        tools: [{ name: 'read', display_name: 'Read', description: '' }],
+      })
+    mockedAdminApis.importConnectorRelease.mockRejectedValueOnce(new ApiError('Conflict', 409))
+    render(<ConnectorAppList />)
+
+    await screen.findByTestId('connector-profile-ap-docs')
+    expect(mockedAdminApis.getConnectorReleases).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('open-connector-import'))
+    fireEvent.click(await screen.findByTestId('retry-connector-releases'))
+    expect(await screen.findByText('connector_apps.import.unconfigured')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('refresh-connector-releases'))
+    expect(await screen.findByText('connector_apps.import.empty')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('refresh-connector-releases'))
+    const previous = await screen.findByTestId('connector-release-previous')
+    expect(mockedAdminApis.getConnectorRelease).not.toHaveBeenCalled()
+    fireEvent.click(previous)
+    fireEvent.click(screen.getByTestId('back-connector-releases'))
+    fireEvent.click(screen.getByTestId('connector-release-selected'))
+    const tool = await screen.findByTestId('import-tool-read')
+    await act(async () => fail(new Error('Obsolete release error')))
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByText('connector_apps.auth.oauth2')).toBeInTheDocument()
+    fireEvent.click(tool)
+    const slug = screen.getByTestId('import-connector-slug')
+    expect(slug).toHaveValue('ap-docs-2')
+    fireEvent.change(slug, { target: { value: 'AP-DOCS' } })
+    expect(screen.getByText('connector_apps.import.slug_taken')).toBeInTheDocument()
+    expect(screen.getByTestId('confirm-connector-import')).toBeDisabled()
+    fireEvent.change(slug, { target: { value: 'ap-docs-2' } })
+    fireEvent.click(screen.getByTestId('confirm-connector-import'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('connector_apps.import.conflict')
+    expect(tool).toBeChecked()
+    expect(mockedAdminApis.importConnectorRelease).toHaveBeenCalledWith('selected', {
+      slug: 'ap-docs-2',
+      name: 'Docs',
+      auth_type: 'oauth2',
+      tools: ['read'],
+      allowed_roles: [],
+      revision: null,
+    })
   })
 
   test('revokes a previous activation and clears the catalog on an account change', async () => {

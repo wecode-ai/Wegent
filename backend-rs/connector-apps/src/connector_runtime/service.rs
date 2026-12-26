@@ -52,9 +52,7 @@ where
                 match crate::apps_installed::http_tools::definitions(app) {
                     Ok(definitions) => {
                         for tool in definitions {
-                            if !app.tool_allowlist.is_empty()
-                                && !app.tool_allowlist.contains(&tool.name)
-                            {
+                            if !app.allows_tool(&tool.name) {
                                 continue;
                             }
                             let annotations = tool
@@ -250,12 +248,7 @@ where
         return Err(FastApiError::not_found(APP_NOT_FOUND));
     }
     // `_require_tool_enabled`: an empty allowlist enables every tool.
-    if !app.tool_allowlist.is_empty()
-        && !app
-            .tool_allowlist
-            .iter()
-            .any(|tool| tool.as_str() == upstream_name)
-    {
+    if !app.allows_tool(upstream_name) {
         return Err(FastApiError::forbidden(TOOL_DISABLED));
     }
     // `_server_config`: provider headers plus the caller's credential and user
@@ -293,23 +286,20 @@ async fn call_http_tool<M>(
 where
     M: Mysql,
 {
-    let definitions = http_tools::definitions(app).map_err(|error| {
+    let definition = http_tools::definition(app, upstream_name).map_err(|error| {
         tracing::error!(connector = %app.slug, %error, "connector HTTP tool configuration is invalid");
         FastApiError::detail(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Connector HTTP tool configuration is invalid",
         )
     })?;
-    let Some(definition) = definitions
-        .iter()
-        .find(|tool| tool.name.as_str() == upstream_name)
-    else {
+    let Some(definition) = definition else {
         return Err(FastApiError::not_found(TOOL_NOT_FOUND));
     };
     match http_tools::call(
         app,
         user.users_id,
-        definition,
+        &definition,
         &Value::Object(arguments.clone()),
         headers,
     )

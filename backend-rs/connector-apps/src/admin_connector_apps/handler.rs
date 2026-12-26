@@ -19,8 +19,9 @@ use super::{db, service};
 async fn list_connector_apps(
     #[inject(state)] state: &Arc<ConnectorState>,
     #[auth] admin: SessionUser,
+    editable: Option<String>,
 ) -> Result<Vec<ConnectorAppAdminResponse>, FastApiError> {
-    list(&state.mysql, &admin).await
+    list(&state.mysql, &admin, editable.as_deref() == Some("true")).await
 }
 
 /// Handler body for `GET /api/admin/connector-apps`.
@@ -29,9 +30,10 @@ async fn list_connector_apps(
 async fn list(
     mysql: &impl brz_mysql::Mysql,
     admin: &SessionUser,
+    editable: bool,
 ) -> Result<Vec<ConnectorAppAdminResponse>, FastApiError> {
     ensure_admin(admin)?;
-    let rows = db::catalog(mysql).await.map_err(|error| {
+    let rows = db::catalog(mysql, editable).await.map_err(|error| {
         tracing::error!(%error, "connector app catalog read failed");
         FastApiError::unhandled()
     })?;
@@ -68,8 +70,10 @@ mod tests {
     fn admin_listing_is_registered_in_the_public_group() {
         let paths: Vec<_> = inventory::iter::<crate::__http_registry_http_apis::Entry>()
             .flat_map(|entry| (entry.0.routes)())
+            .filter(|route| {
+                route.path == "/api/admin/connector-apps" && route.methods & (1 << 1) != 0
+            })
             .map(|route| route.path)
-            .filter(|path| *path == "/api/admin/connector-apps")
             .collect();
         assert_eq!(paths, ["/api/admin/connector-apps"]);
     }
@@ -79,7 +83,7 @@ mod tests {
     #[tokio::test]
     async fn non_admin_is_forbidden() {
         let mysql = crate::sql_test_support::KindQueryCapture::default();
-        let error = list(&mysql, &SessionUser(user_row("user")))
+        let error = list(&mysql, &SessionUser(user_row("user")), true)
             .await
             .unwrap_err();
         assert!(mysql.queries().is_empty());
@@ -113,7 +117,7 @@ mod tests {
         for size in [0, 1, 64] {
             let fixture =
                 MysqlRows::start_results(move |_| (row(1), (1..=size).map(row).collect())).await;
-            let apps = list(&fixture.mysql, &SessionUser(user_row("admin")))
+            let apps = list(&fixture.mysql, &SessionUser(user_row("admin")), false)
                 .await
                 .unwrap();
             assert_eq!(apps.len(), size as usize);

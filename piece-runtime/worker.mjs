@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { executionPlan, load } from './load.mjs'
+import { listReleases, readRelease } from './library.mjs'
+import { executionPlan, load, loadBundle } from './load.mjs'
+import { approvedAction } from './release-policy.mjs'
 import { guardTransport } from './transport.mjs'
 
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -14,7 +16,7 @@ function validValue(value, spec) {
         typeof value === 'string' &&
         value.length >= spec.minLength &&
         value.length <= spec.maxLength &&
-        new RegExp(spec.pattern).test(value)
+        (!spec.pattern || new RegExp(spec.pattern).test(value))
       )
     case 'number':
       return Number.isFinite(value)
@@ -55,18 +57,19 @@ function validCredentials(value, fields) {
 }
 
 function resultFor(output, fields) {
-  if (fields && !record(output)) return failure('upstream_error')
-  const result = fields
-    ? Object.fromEntries(
-        fields.filter(field => Object.hasOwn(output, field)).map(field => [field, output[field]])
-      )
-    : output
-  if (fields ? !Object.keys(result).length : !Number.isFinite(result))
-    return failure('upstream_error')
-  return { ok: true, result }
+  if (!fields) {
+    return Number.isFinite(output) || typeof output === 'string' || typeof output === 'boolean'
+      ? { ok: true, result: output }
+      : failure('upstream_error')
+  }
+  if (!record(output)) return failure('upstream_error')
+  const result = Object.fromEntries(
+    fields.filter(field => Object.hasOwn(output, field)).map(field => [field, output[field]])
+  )
+  return Object.keys(result).length ? { ok: true, result } : failure('upstream_error')
 }
 
-async function execute({ piece, name, arguments: args, auth }) {
+function bundledPlan({ piece, name }) {
   const { policy, schemas, version } = executionPlan(piece)
   if (
     typeof name !== 'string' ||
@@ -74,22 +77,76 @@ async function execute({ piece, name, arguments: args, auth }) {
     !Object.hasOwn(schemas, name)
   )
     return failure('invalid_request')
-  if (!validInputs(args, schemas[name])) return failure('invalid_arguments')
-  if (!validCredentials(auth, policy.auth?.fields ?? [])) return failure('unauthorized')
-  const connection = policy.auth?.connection(auth)
-  if (policy.auth && !connection) return failure('unauthorized')
-  const host = typeof policy.host === 'function' ? policy.host(auth) : policy.host
-  const state = guardTransport(host, policy.method)
+  return {
+    ...policy,
+    schema: schemas[name],
+    outputs: policy.actions[name].outputs,
+    secrets: ['token', 'apiToken'],
+    load: () => load(piece, version),
+  }
+}
+
+function connection(type, fields) {
+  switch (type) {
+    case 'SECRET_TEXT':
+      return { type, secret_text: fields.token }
+    case 'OAUTH2':
+      return { type, access_token: fields.token, data: {} }
+    case 'BASIC_AUTH':
+      return { type, username: fields.username, password: fields.password }
+    case 'CUSTOM_AUTH':
+      return { type, props: { ...fields } }
+  }
+}
+
+async function releasePlan({ digest, version, name, listing }) {
+  if (listing) return { ok: true, result: await listReleases(process.argv[2]) }
+  const release = await readRelease(process.argv[2], digest)
+  if (!release) return failure('not_found')
+  const { info, policy, bytes } = release
+  if (version === undefined && name === undefined) return { ok: true, result: { ...info, digest } }
+  const tool = info.tools.find(candidate => candidate.name === name)
+  if (version !== info.version || !tool) return failure('not_found')
+  return {
+    host: policy.host,
+    method: policy.method,
+    auth: policy.auth && {
+      fields: info.fields,
+      oauth: info.oauth,
+      connection: fields => connection(policy.auth.type, fields),
+    },
+    schema: tool.inputSchema,
+    outputs: Object.hasOwn(policy.outputs, name) ? policy.outputs[name] : undefined,
+    secrets: info.credential_fields.filter(field => field.secret).map(field => field.key),
+    load: () => loadBundle(bytes),
+  }
+}
+
+async function execute(plan, { name, arguments: args, auth, bearer }) {
+  if ((bearer && !plan.auth?.oauth) || !validCredentials(auth, plan.auth?.fields ?? []))
+    return failure('unauthorized')
+  if (!validInputs(args, plan.schema)) return failure('invalid_arguments')
+  const identity = plan.auth?.connection(auth)
+  if (plan.auth && !identity) return failure('unauthorized')
+  const host = typeof plan.host === 'function' ? plan.host(auth) : plan.host
+  const state = guardTransport(host, plan.method)
   try {
-    const module = load(piece, version)
+    const module = plan.load()
     const action = module.getAction(name)
-    const result = await action.run({ auth: connection, propsValue: args })
-    return resultFor(result, policy.actions[name].outputs)
+    if (!approvedAction(action) || action.name !== name || module.metadata().deprecated)
+      return failure('invalid_request')
+    // A denied request is terminal, even for SDKs that would retry it internally.
+    const result = await Promise.race([
+      state.blocked,
+      action.run({ auth: identity, propsValue: args }),
+    ])
+    if (state.denied || state.oversized) throw new Error('Transport rejected response')
+    return resultFor(result, plan.outputs)
   } catch (error) {
     if (state.oversized) return failure('result_too_large')
     if (state.status === 401) return failure('unauthorized')
     if (state.status === 403) return failure('forbidden')
-    return failure(policy.classifyError?.(error) ?? 'upstream_error')
+    return failure(plan.classifyError?.(error) ?? 'upstream_error')
   }
 }
 
@@ -98,16 +155,22 @@ async function main() {
   const chunks = []
   for await (const chunk of process.stdin) {
     size += chunk.length
-    if (size > 65_536) return failure('invalid_request')
+    // The request body, credential header and routing envelope are bounded separately.
+    if (size > 128 * 1024) return failure('invalid_request')
     chunks.push(chunk)
   }
   const payload = JSON.parse(Buffer.concat(chunks).toString())
-  const response = await execute(payload)
+  const plan =
+    payload.listing || payload.digest !== undefined
+      ? await releasePlan(payload).catch(() => failure('library_unavailable'))
+      : bundledPlan(payload)
+  if (plan.ok !== undefined) return plan
+  const response = await execute(plan, payload)
   if (!response.ok) return response
   const json = JSON.stringify(response)
   if (Buffer.byteLength(json) > 524_288) return failure('result_too_large')
-  // Never publish a credential echoed by a provider, even in selected fields.
-  for (const key of ['token', 'apiToken']) {
+  // Never publish a credential echoed by a provider, even in nested selected fields.
+  for (const key of plan.secrets) {
     const secret = payload.auth[key]
     if (secret && json.includes(JSON.stringify(secret).slice(1, -1)))
       return failure('upstream_error')
@@ -115,8 +178,13 @@ async function main() {
   return json
 }
 
-// Each process accepts exactly one invocation. Never propagate package logs,
-// stack traces or response bodies in errors.
-for (const key of ['debug', 'info', 'log', 'warn', 'error']) console[key] = () => {}
+// Only the worker protocol can write to stdout. Suppress package diagnostics
+// independently of the result and never propagate stack traces or provider bodies.
+const write = process.stdout.write.bind(process.stdout)
+process.stdout.write = process.stderr.write = (...args) => {
+  const callback = args.at(-1)
+  if (typeof callback === 'function') queueMicrotask(callback)
+  return true
+}
 const response = await main().catch(() => failure('invalid_request'))
-process.stdout.write(typeof response === 'string' ? response : JSON.stringify(response))
+write(typeof response === 'string' ? response : JSON.stringify(response), () => process.exit(0))

@@ -4,15 +4,19 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
+import { appendFile, mkdir, mkdtemp, rename, rm, symlink } from 'node:fs/promises'
 import { request } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { inspect, publish } from '../import.mjs'
 import { createRuntime } from '../server.mjs'
 
 const headers = { 'x-wegent-runtime-key': randomUUID() }
 const input = { method: 'POST', headers, body: '{"first_number":12,"second_number":30}' }
 
-async function start(t) {
-  const server = createRuntime({ key: headers['x-wegent-runtime-key'], concurrency: 1 })
+async function start(t, libraryDir) {
+  const server = createRuntime({ key: headers['x-wegent-runtime-key'], concurrency: 1, libraryDir })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   t.after(() => {
@@ -21,6 +25,52 @@ async function start(t) {
   })
   return { server, origin: 'http://127.0.0.1:' + server.address().port }
 }
+
+test('library calls pin the reviewed actions, outputs and bytes on every replica', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'piece-library-'))
+  t.after(() => rm(root, { recursive: true }))
+  const dir = join(root, 'library')
+  const first = await start(t, dir)
+  const second = await start(t, dir)
+  const catalog = first.origin + '/v1/releases'
+  assert.equal((await fetch(catalog)).status, 404)
+  assert.equal((await fetch(catalog, { headers })).status, 503)
+  await mkdir(dir)
+  assert.deepEqual(await fetch(catalog, { headers }).then(res => res.json()), [])
+
+  const tool = 'convert_text_to_json'
+  const pkg = 'node_modules/@activepieces/piece-json'
+  const review = { ...inspect(pkg).review, tools: [tool] }
+  const scalar = publish(pkg, review, dir)
+  const object = publish(pkg, { ...review, outputs: { [tool]: ['allowed'] } }, dir)
+  assert.notEqual(scalar.digest, object.digest)
+  const detail = release => second.origin + '/v1/releases/' + release.digest
+  const post = (release, text, action = tool) =>
+    fetch(detail(release) + '/' + release.version + '/' + action, {
+      ...input,
+      body: JSON.stringify({ text }),
+    })
+  assert.equal((await fetch(detail(scalar))).status, 404)
+  assert.equal((await post(scalar, '1', 'convert_json_to_text')).status, 404)
+  assert.equal((await post({ ...scalar, version: '9.0.0' }, '1')).status, 404)
+  assert.equal(await post(scalar, '"reviewed"').then(res => res.json()), 'reviewed')
+  assert.equal(await post(scalar, 'false').then(res => res.json()), false)
+  const data = '{"allowed":1,"private":2}'
+  assert.equal((await post(scalar, data)).status, 502)
+  assert.deepEqual(await post(object, data).then(res => res.json()), { allowed: 1 })
+
+  // Even an unchanged bundle reached through a symlink must not be trusted.
+  const file = join(dir, scalar.digest + '.cjs')
+  await rename(file, file + '.original')
+  await symlink(file + '.original', file)
+  assert.equal((await post(scalar, '1')).status, 404)
+  assert.deepEqual(await fetch(catalog, { headers }).then(res => res.json()), [object])
+  await appendFile(join(dir, object.digest + '.cjs'), '\n')
+  assert.equal((await fetch(detail(object), { headers })).status, 404)
+  assert.equal((await post(object, data)).status, 404)
+  await appendFile(join(dir, object.digest + '.json'), '\n')
+  assert.deepEqual(await fetch(catalog, { headers }).then(res => res.json()), [])
+})
 
 test('a manifest from one replica is callable on another without a handshake', async t => {
   const first = await start(t)
@@ -31,8 +81,14 @@ test('a manifest from one replica is callable on another without a handshake', a
   const result = await fetch(second.origin + path, input)
   assert.equal(result.status, 200)
   assert.equal(await result.json(), 42)
-  assert.equal((await fetch(second.origin + path.replace(manifest.version, '0.0.0'), input)).status, 404)
-  assert.equal((await fetch(second.origin + path.replace('addition_math', 'unknown'), input)).status, 404)
+  assert.equal(
+    (await fetch(second.origin + path.replace(manifest.version, '0.0.0'), input)).status,
+    404
+  )
+  assert.equal(
+    (await fetch(second.origin + path.replace('addition_math', 'unknown'), input)).status,
+    404
+  )
   const invalid = await fetch(second.origin + path, { ...input, body: '{"auth":"private"}' })
   assert.equal(invalid.status, 422)
   assert.deepEqual(await invalid.json(), { error: 'invalid_arguments' })
@@ -61,7 +117,11 @@ test('the runtime and the selected piece require independent credentials', async
 })
 
 test('at capacity the service refuses dispatch, remains healthy and returns its slot', async t => {
-  const { origin, server } = await start(t)
+  const dir = await mkdtemp(join(tmpdir(), 'piece-discovery-'))
+  t.after(() => rm(dir, { recursive: true }))
+  const { origin, server } = await start(t, dir)
+  const pkg = 'node_modules/@activepieces/piece-math-helper'
+  const release = publish(pkg, { ...inspect(pkg).review, tools: ['addition_math'] }, dir)
   const base = origin + '/v1/pieces/math-helper'
   const { version } = await fetch(base, { headers }).then(res => res.json())
   const url = base + '/' + version + '/addition_math'
@@ -71,6 +131,13 @@ test('at capacity the service refuses dispatch, remains healthy and returns its 
   const response = once(pending, 'response', { signal: AbortSignal.timeout(5000) })
   pending.flushHeaders()
   await admitted
+  // Admin discovery has a separate bounded pool. Identical GETs share one read
+  // even when every invocation slot is occupied.
+  const detail = origin + '/v1/releases/' + release.digest
+  const lookups = Array.from({ length: 6 }, () =>
+    fetch(detail, { headers }).then(res => res.json())
+  )
+  const details = await Promise.all(lookups)
   const busy = await fetch(url, input)
   assert.equal(busy.status, 429)
   assert.deepEqual(await busy.json(), { error: 'busy' })
@@ -79,5 +146,9 @@ test('at capacity the service refuses dispatch, remains healthy and returns its 
   const [done] = await response
   done.resume()
   assert.equal(done.statusCode, 200)
+  assert.deepEqual(
+    details.map(result => result.digest),
+    Array(6).fill(release.digest)
+  )
   assert.equal(await fetch(url, input).then(res => res.json()), 42)
 })

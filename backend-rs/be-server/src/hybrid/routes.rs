@@ -3,6 +3,27 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use http::Method;
+
+#[test]
+fn connector_admin_mutations_select_one_rust_handler() {
+    let routes = wegent_connector_apps::registered_routes();
+    let item = "/api/admin/connector-apps/:app_id";
+    for (method, mask, path) in [
+        (Method::POST, 1 << 5, "/api/admin/connector-apps"),
+        (Method::PATCH, 1 << 4, item),
+        (Method::DELETE, 1, item),
+    ] {
+        assert_eq!(
+            routes
+                .iter()
+                .filter(|(p, m)| *p == path && m & mask != 0)
+                .count(),
+            1,
+            "{method} {path}",
+        );
+    }
+}
+
 #[test]
 fn builtin_cloud_reconcile_selects_one_registered_rust_post_handler() {
     const PATH: &str = "/api/plugins/builtin/reconcile";

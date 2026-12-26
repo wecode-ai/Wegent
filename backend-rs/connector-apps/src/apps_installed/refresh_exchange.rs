@@ -24,13 +24,13 @@ pub(super) fn refresh_form<'a>(
 
 impl TokenRequest {
     pub(super) async fn exchange(
-        &self,
+        self,
         connector: &str,
         config: &OAuthConfig,
         refresh_token: &str,
     ) -> Result<TokenGrant, RefreshError> {
-        let configured = match self {
-            Self::Configured(client) => Some(*client),
+        let configured = match &self {
+            Self::Configured(client) => Some(client.as_ref()),
             _ => None,
         };
         exchange(
@@ -367,21 +367,17 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}/token", listener.local_addr().unwrap());
-        static PROFILE: OnceLock<OAuthClient> = OnceLock::new();
-        let client = PROFILE.get_or_init(|| {
-            let mut client: OAuthClient = serde_json::from_value(json!({
-                "client_id": "example",
-                "authorization_endpoint": "https://id.example/authorize",
-                "token_endpoint": endpoint,
-                "scope": "read",
-                "pkce": true,
-                "token_auth_method": "client_secret_post"
-            }))
-            .unwrap();
-            client.client_secret = "example+key".into();
-            client
-        });
-        let request = TokenRequest::Configured(client);
+        let mut client: OAuthClient = serde_json::from_value(json!({
+            "client_id": "example",
+            "authorization_endpoint": "https://id.example/authorize",
+            "token_endpoint": endpoint,
+            "scope": "read",
+            "pkce": true,
+            "token_auth_method": "client_secret_post"
+        }))
+        .unwrap();
+        client.client_secret = "example+key".into();
+        let request = TokenRequest::Configured(Box::new(client));
         let config = OAuthConfig {
             github_client_id: String::new(),
             github_client_key: String::new(),

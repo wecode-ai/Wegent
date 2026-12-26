@@ -39,7 +39,7 @@ async fn catalog<M: Mysql>(
 ) -> Result<Vec<ConnectorAppResponse>, FastApiError> {
     let rows = match scope {
         Some(refs) if refs.contains(',') => db::referenced_apps(mysql, refs).await,
-        _ => db::scoped_catalog(mysql, scope, i64::from(user.id)).await,
+        _ => db::scoped_catalog(mysql, scope, i64::from(user.id), db::SUMMARY_COLUMNS).await,
     }
     .map_err(|error| {
         tracing::error!(%error, "connector app catalog read failed");

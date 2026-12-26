@@ -117,7 +117,8 @@ async fn begin_session(
     } else {
         (None, None)
     };
-    let configured = profiles::oauth(slug, &app.oauth_epoch)?;
+    let client = OAuthClient::for_authorization(&app).await?;
+    let configured = client.as_deref();
     let registered = if slug == "github" {
         None
     } else {
@@ -528,7 +529,9 @@ async fn complete(
         ));
     };
     let code = code.expect("a code is required without a provider error");
-    let Ok((tokens, login)) = provider::exchange(&session, code, configured).await else {
+    let exchange = provider::exchange(&session, code, configured.as_deref()).await;
+    drop(configured);
+    let Ok((tokens, login)) = exchange else {
         let message = "Connector authorization could not be completed";
         save_failure(services, id, session, message).await?;
         return Err(detail(StatusCode::BAD_GATEWAY, message));

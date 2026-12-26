@@ -84,6 +84,52 @@ impl std::fmt::Display for HttpToolError {
     }
 }
 
+impl ConnectorApp {
+    pub(crate) fn allows_tool(&self, name: &str) -> bool {
+        if crate::profiles::managed(self) {
+            return self
+                .tool_allowlist
+                .binary_search_by(|tool| tool.as_str().cmp(name))
+                .is_ok();
+        }
+        self.tool_allowlist.is_empty() || self.tool_allowlist.iter().any(|tool| tool == name)
+    }
+}
+
+/// Profile publication emits the allowlist and definitions in the same
+/// canonical order. Decode only the requested operation on the call path.
+pub(crate) fn definition(
+    app: &ConnectorApp,
+    name: &str,
+) -> Result<Option<HttpTool>, HttpToolError> {
+    if !crate::profiles::managed(app) {
+        return Ok(definitions(app)?.into_iter().find(|tool| tool.name == name));
+    }
+    let Ok(index) = app
+        .tool_allowlist
+        .binary_search_by(|tool| tool.as_str().cmp(name))
+    else {
+        return Ok(None);
+    };
+    let tool = app
+        .http_tools
+        .get(index)
+        .and_then(|entry| entry.project::<HttpTool>())
+        .filter(|tool| {
+            tool.name == name && tool.method == "POST" && tool.argument_locations.is_empty()
+        })
+        .ok_or(HttpToolError::InvalidConfiguration)?;
+    if let Some(expected) = app
+        .imported
+        .as_deref()
+        .and_then(|profile| profile.action_path(name))
+        && tool.path != expected
+    {
+        return Err(HttpToolError::InvalidConfiguration);
+    }
+    Ok(Some(tool))
+}
+
 /// `_http_tool_definitions`: decode every configured operation.
 pub(crate) fn definitions(app: &ConnectorApp) -> Result<Vec<HttpTool>, HttpToolError> {
     app.http_tools

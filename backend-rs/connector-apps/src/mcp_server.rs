@@ -348,7 +348,12 @@ async fn list_tools(
     let Some(user) = resolve_user(state, authorization).await? else {
         return Ok(Vec::new());
     };
-    let rows = db::scoped_catalog(&state.mysql, app_scope, user.users_id)
+    let columns = if lazy {
+        db::SUMMARY_COLUMNS
+    } else {
+        db::KIND_COLUMNS
+    };
+    let rows = db::scoped_catalog(&state.mysql, app_scope, user.users_id, columns)
         .await
         .map_err(|_| {
             tracing::error!("connector MCP listing could not read the app catalog");
@@ -417,7 +422,7 @@ async fn app_tools<M: brz_mysql::Mysql>(
             .map_err(|_| mcp::McpError::Transport("Invalid HTTP connector".into()))?;
         return Ok(definitions
             .iter()
-            .filter(|tool| app.tool_allowlist.is_empty() || app.tool_allowlist.contains(&tool.name))
+            .filter(|tool| app.allows_tool(&tool.name))
             .map(|tool| listing_entry(http_tools::listing_entry(app, tool)))
             .collect());
     }
@@ -537,9 +542,7 @@ async fn call_tool_for_user<M: brz_mysql::Mysql>(
     let Some(app) = visible_app_for_user(mysql, user, &slug).await else {
         return failure("Connector app not found");
     };
-    if !app.tool_allowlist.is_empty()
-        && !app.tool_allowlist.iter().any(|tool| tool == upstream_name)
-    {
+    if !app.allows_tool(upstream_name) {
         return failure("Connector tool is disabled");
     }
     let (headers, attempted_access) = match service::session_headers(mysql, &app, user).await {
@@ -595,14 +598,12 @@ async fn call_http_tool(
     arguments: &Value,
     headers: &[(String, String)],
 ) -> HttpToolOutcome {
-    let definitions = match http_tools::definitions(app) {
-        Ok(definitions) => definitions,
+    let tool = match http_tools::definition(app, upstream_name) {
+        Ok(Some(tool)) => tool,
+        Ok(None) => return HttpToolOutcome::Result(failure("Connector tool not found")),
         Err(error) => return HttpToolOutcome::Result(failure(error.to_string())),
     };
-    let Some(tool) = definitions.iter().find(|tool| tool.name == upstream_name) else {
-        return HttpToolOutcome::Result(failure("Connector tool not found"));
-    };
-    match http_tools::call(app, user, tool, arguments, headers).await {
+    match http_tools::call(app, user, &tool, arguments, headers).await {
         Ok(call) => HttpToolOutcome::Result(success(&call)),
         Err(http_tools::HttpToolError::InvalidArguments(message)) => {
             HttpToolOutcome::Result(failure(message))

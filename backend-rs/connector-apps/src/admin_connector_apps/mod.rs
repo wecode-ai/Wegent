@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! `GET /api/admin/connector-apps` implementation.
+//! Administrator catalog and mutations of ordinary connector applications.
 //!
 //! Source: `app/api/endpoints/admin/connector_apps.py::list_connector_apps`
 //! (router `prefix="/connector-apps"` included by
@@ -17,7 +17,12 @@
 
 mod db;
 pub mod handler;
+mod input;
 pub mod models;
 pub mod service;
+mod writes;
+
+#[cfg(test)]
+pub(crate) use writes::{create, delete, patch};
 
 mod crypto;

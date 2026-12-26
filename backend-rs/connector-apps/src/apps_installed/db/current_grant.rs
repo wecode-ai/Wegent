@@ -11,6 +11,28 @@ use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlRow, MysqlTransacti
 use serde_json::Value;
 use wegent_python_compat::json_compat::{python_str, python_truthy};
 
+/// Validate an anonymous piece action against the writer without inventing a
+/// grant. The immutable activation pins the endpoint, selected tools and roles.
+pub(in crate::apps_installed) async fn visible_activation(
+    mysql: &impl Mysql,
+    app: &crate::ConnectorApp,
+    user_id: i64,
+) -> MysqlResult<bool> {
+    let sql = "SELECT users.`role` AS actor_role FROM kinds app
+        JOIN users ON users.id = ? AND users.is_active = 1
+        WHERE app.id = ? AND app.kind = 'ConnectorApp' AND app.name = ?
+        AND app.namespace = 'system' AND app.user_id = 0 AND app.is_active = 1
+        AND JSON_EXTRACT(app.json, '$.spec.enabled') = TRUE
+        AND BINARY JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.oauthClientEpoch')) = ?";
+    let args = (user_id, app.id, app.slug.as_str(), app.oauth_epoch.as_str());
+    let row: Option<MysqlRow> = mysql
+        .with_transaction(async move |tx| tx.fetch_optional(sql, args).await)
+        .await?;
+    let Some(row) = row else { return Ok(false) };
+    let role: String = row.get_required("actor_role")?;
+    Ok(super::super::service::is_visible_for_role(app, &role))
+}
+
 /// Managed OAuth and personal grants must belong to the activation used for
 /// this call, even when the API read replica still has the previous catalog.
 /// Join the actor, grant and (for OAuth) registration in one writer snapshot.

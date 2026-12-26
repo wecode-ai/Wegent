@@ -4,38 +4,53 @@
 //! Import only the explicitly enabled actions at activation, never on model turns.
 
 use brz_http_server::StatusCode;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Duration};
 
-use super::{Profile, deployment, identifier};
+use super::{CredentialField, Profile, deployment, identifier};
 use crate::{apps_installed::http_tools, http_compat::FastApiError};
 
 #[derive(Deserialize)]
-struct Manifest {
-    version: String,
-    fields: Vec<String>,
-    oauth: bool,
-    tools: Vec<Action>,
+pub(super) struct Manifest {
+    pub(super) version: String,
+    pub(super) fields: Vec<String>,
+    pub(super) oauth: bool,
+    #[serde(deserialize_with = "actions")]
+    pub(super) tools: BTreeMap<String, Action>,
 }
 
-#[derive(Deserialize)]
-struct Action {
-    name: String,
-    description: String,
-    #[serde(rename = "inputSchema")]
-    input_schema: Value,
-    annotations: Value,
+#[derive(Deserialize, Serialize)]
+pub(super) struct Action {
+    pub(super) name: String,
+    // The original static piece catalog has no display names.
+    #[serde(default, rename(deserialize = "displayName"))]
+    pub(super) display_name: String,
+    pub(super) description: String,
+    #[serde(rename = "inputSchema", skip_serializing)]
+    pub(super) input_schema: Value,
+    #[serde(skip_serializing)]
+    pub(super) annotations: Value,
 }
 
-fn unavailable() -> FastApiError {
+fn actions<'de, D: Deserializer<'de>>(input: D) -> Result<BTreeMap<String, Action>, D::Error> {
+    let mut actions = BTreeMap::new();
+    for action in Vec::<Action>::deserialize(input)? {
+        if !identifier(&action.name) || actions.insert(action.name.clone(), action).is_some() {
+            return Err(serde::de::Error::custom("Invalid or duplicate action"));
+        }
+    }
+    Ok(actions)
+}
+
+pub(super) fn unavailable() -> FastApiError {
     FastApiError::detail(
         StatusCode::BAD_GATEWAY,
         "Cannot load private connector catalog",
     )
 }
 
-fn mismatch() -> FastApiError {
+pub(super) fn mismatch() -> FastApiError {
     FastApiError::detail(
         StatusCode::UNPROCESSABLE_ENTITY,
         "Connector profile does not match the deployed actions or authentication fields",
@@ -43,66 +58,84 @@ fn mismatch() -> FastApiError {
 }
 
 pub(super) async fn definitions(profile: &Profile) -> Result<Vec<Value>, FastApiError> {
+    if let Some(reference) = &profile.release {
+        return super::releases::fetch(&reference.digest)
+            .await?
+            .definitions(profile);
+    }
+    let manifest: Manifest = get(&profile.endpoint).await?.ok_or_else(unavailable)?;
+    manifest.select(profile)
+}
+
+pub(super) async fn get<T: DeserializeOwned>(endpoint: &str) -> Result<Option<T>, FastApiError> {
     let service = deployment()?;
-    let bytes = tokio::time::timeout(Duration::from_secs(8), async {
+    tokio::time::timeout(Duration::from_secs(8), async {
         let client = super::runtime_client().map_err(|_| unavailable())?;
         let response = client
-            .get(&profile.endpoint)
+            .get(endpoint)
             .map_err(|_| unavailable())?
             .header("x-wegent-runtime-key", &service.key)
             .send()
             .await
             .map_err(|_| unavailable())?;
+        if response.status().as_u16() == 404 {
+            return Ok(None);
+        }
         if !response.status().is_success() {
             return Err(unavailable());
         }
-        http_tools::read_bounded_body(response)
+        let bytes = http_tools::read_bounded_body(response)
             .await
+            .map_err(|_| unavailable())?;
+        serde_json::from_slice(&bytes)
+            .map(Some)
             .map_err(|_| unavailable())
     })
     .await
-    .map_err(|_| unavailable())??;
-    let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-    manifest.select(profile)
+    .map_err(|_| unavailable())?
+}
+
+pub(super) fn valid_version(version: &str) -> bool {
+    version.split('.').count() == 3
+        && version
+            .split('.')
+            .all(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+}
+
+impl Action {
+    pub(super) fn read_only(&self) -> bool {
+        self.annotations["readOnlyHint"] == true
+            && self.annotations["destructiveHint"] == false
+            && self.annotations["idempotentHint"] == true
+            && self.input_schema["type"] == "object"
+            && self.input_schema["additionalProperties"] == false
+    }
 }
 
 impl Manifest {
-    fn select(self, profile: &Profile) -> Result<Vec<Value>, FastApiError> {
-        let mut keys = self.fields;
+    pub(super) fn matches_fields(&self, fields: &[CredentialField]) -> bool {
+        let mut keys: Vec<_> = self.fields.iter().map(String::as_str).collect();
         keys.sort_unstable();
-        let mut expected: Vec<_> = profile.fields.iter().map(|f| f.key.as_str()).collect();
+        let mut expected: Vec<_> = fields.iter().map(|f| f.key.as_str()).collect();
         expected.sort_unstable();
+        keys == expected
+    }
+
+    pub(super) fn select(&self, profile: &Profile) -> Result<Vec<Value>, FastApiError> {
         let matching = if profile.oauth.is_some() {
-            self.oauth && keys == ["token"]
+            self.oauth && self.fields == ["token"]
         } else {
-            keys == expected
+            self.matches_fields(&profile.fields)
         };
-        if !matching
-            || self.version.split('.').count() != 3
-            || !self
-                .version
-                .split('.')
-                .all(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-        {
+        if !matching || !valid_version(&self.version) {
             return Err(mismatch());
-        }
-        let mut actions = BTreeMap::new();
-        for action in self.tools {
-            if !identifier(&action.name) || actions.insert(action.name.clone(), action).is_some() {
-                return Err(mismatch());
-            }
         }
         profile
             .tools
             .iter()
             .map(|name| {
-                let action = actions.remove(name).ok_or_else(mismatch)?;
-                if action.annotations["readOnlyHint"] != true
-                    || action.annotations["destructiveHint"] != false
-                    || action.annotations["idempotentHint"] != true
-                    || action.input_schema["type"] != "object"
-                    || action.input_schema["additionalProperties"] != false
-                {
+                let action = self.tools.get(name).ok_or_else(mismatch)?;
+                if !action.read_only() {
                     return Err(mismatch());
                 }
                 Ok(json!({

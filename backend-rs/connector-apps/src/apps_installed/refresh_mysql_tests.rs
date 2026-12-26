@@ -9,8 +9,9 @@
 //! discovery result is written afterwards. Writing a document captured before
 //! the rotation would restore the previous access/refresh token.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+#[path = "refresh_mysql_fixture.rs"]
+mod fixture;
+use fixture::{connect, disconnect};
 
 use brz_mysql::{MysqlResult, MysqlRouteKey, MysqlRouteOutput, MysqlRouting, MysqlService};
 use serde_json::{Value, json};
@@ -84,6 +85,9 @@ async fn old_managed_group_tokens_cannot_resolve_personal_connector_grants() {
     disconnect(admin, mysql, &name).await;
     result.unwrap();
 }
+
+#[path = "../admin_connector_apps/write_mysql_tests.rs"]
+mod admin_writes;
 
 async fn seed_connector_user(mysql: &MysqlService) {
     mysql
@@ -223,53 +227,6 @@ async fn assert_personal_connector_scope(state: &crate::ConnectorState, id: i64,
         allowed.then_some(USER_ID),
         "Task {id}"
     );
-}
-
-async fn connect(address: &str) -> (MysqlService, MysqlService, String) {
-    static NEXT_DATABASE: AtomicUsize = AtomicUsize::new(0);
-    let url = |database: &str| format!("mysql://root@{address}/{database}?ssl-mode=disabled");
-    let admin = MysqlService::connect(&url("mysql")).await.unwrap();
-    let name = format!(
-        "connector_refresh_{}_{}_{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos(),
-        NEXT_DATABASE.fetch_add(1, Ordering::Relaxed),
-    );
-    admin
-        .execute(format!("CREATE DATABASE {name}"), ())
-        .await
-        .unwrap();
-    let mysql = MysqlService::connect(&url(&name)).await.unwrap();
-    mysql
-        .execute(
-            "CREATE TABLE kinds (
-                id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-                user_id BIGINT NOT NULL,
-                kind VARCHAR(64) NOT NULL,
-                name VARCHAR(128) NOT NULL,
-                namespace VARCHAR(64) NOT NULL,
-                json JSON NOT NULL,
-                is_active TINYINT NOT NULL DEFAULT 1,
-                created_at DATETIME NOT NULL,
-                updated_at DATETIME NOT NULL
-            )",
-            (),
-        )
-        .await
-        .unwrap();
-    (admin, mysql, name)
-}
-
-async fn disconnect(admin: MysqlService, mysql: MysqlService, name: &str) {
-    mysql.close().await;
-    admin
-        .execute(format!("DROP DATABASE {name}"), ())
-        .await
-        .unwrap();
-    admin.close().await;
 }
 
 /// Insert one connected grant with an expired token pair.

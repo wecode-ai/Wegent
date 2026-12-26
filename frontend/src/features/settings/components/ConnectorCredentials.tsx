@@ -121,19 +121,20 @@ function CredentialDialog({
     >
       <DialogContent
         data-testid="connector-credentials-dialog"
-        className="max-h-[88dvh] overflow-y-auto"
+        className="max-h-[88dvh] w-[calc(100%-1.5rem)] overflow-y-auto rounded-xl max-md:p-5"
         closeButtonProps={{
           'data-testid': 'close-connector-credentials',
           'aria-label': t('common:actions.close'),
           disabled: saving,
-          className: 'max-md:h-11 max-md:w-11',
+          className:
+            'flex items-center justify-center max-md:right-2 max-md:top-2 max-md:h-11 max-md:w-11',
         }}
       >
-        <DialogHeader>
-          <DialogTitle className="break-words pr-8">
+        <DialogHeader className="text-left">
+          <DialogTitle className="break-words pr-10 leading-snug">
             {t('common:integrations.connector_apps.credentials.title', { name })}
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription className="leading-relaxed text-text-secondary">
             {t('common:integrations.connector_apps.credentials.description')}
           </DialogDescription>
         </DialogHeader>
@@ -162,13 +163,13 @@ function CredentialDialog({
               {t('common:integrations.connector_apps.credentials.save_failed')}
             </p>
           )}
-          <DialogFooter>
+          <DialogFooter className="flex-row justify-end gap-2 sm:space-x-0">
             <Button
               variant="outline"
               type="button"
               onClick={onClose}
               data-testid="cancel-connector-credentials"
-              className="max-md:h-11"
+              className="max-md:h-11 max-md:flex-1"
               disabled={saving}
             >
               {t('common:actions.cancel')}
@@ -177,7 +178,7 @@ function CredentialDialog({
               variant="primary"
               type="submit"
               data-testid="save-connector-credentials"
-              className="max-md:h-11"
+              className="max-md:h-11 max-md:flex-1"
               disabled={saving || disabled}
             >
               {saving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
