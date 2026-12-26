@@ -583,9 +583,20 @@ export class SmartAppManager {
     })
   }
 
+  // Settings reads need only the persisted configuration. Avoid refreshing every linked package.
+  readSettings(target: string | undefined, offset: number, count: number) {
+    return this.serial(async () => {
+      const installations = await this.readRegistry()
+      return target
+        ? [requiredInstallation(installations, target)]
+        : installations.slice(offset, offset + count)
+    })
+  }
+
   async update(
     installationId: string,
-    updates: { modelKey?: string; resident?: boolean }
+    updates: { modelKey?: string; resident?: boolean },
+    verify?: () => Promise<void>
   ): Promise<SmartAppInstallation> {
     return this.serial(async () => {
       const installations = await this.readRegistry()
@@ -601,6 +612,7 @@ export class SmartAppManager {
         if (!modelKey) throw new Error('Smart app model cannot be empty')
         installation.modelKey = modelKey
       }
+      if (verify) await verify()
       if (updates.resident !== undefined) installation.resident = updates.resident
       await this.writeRegistry(installations)
       return installation

@@ -56,6 +56,16 @@ pub(crate) fn capabilities() -> &'static [Value] {
 
 fn build_capabilities() -> Vec<Value> {
     let id = || json!({"conversation_id":text()});
+    let settings = || {
+        json!({
+            "scope":{"type":"string","enum":["desktop","runtime","worktree","project","smart_app","plugin"],"default":"desktop"},
+            "offset":{"type":"integer","minimum":0,"description":"For smart_app and plugin lists, continue with settings.nextOffset until null."},
+            "target":{"type":"string","minLength":1,"maxLength":256,"description":"For project, use a local project_id from list_projects. For smart_app or plugin, omit on read to list IDs."}
+        })
+    };
+    let mut change = settings();
+    change.as_object_mut().unwrap().remove("offset");
+    change["patch"] = json!({"type":"object","additionalProperties":{"type":["boolean","string","integer","null","object","array"],"maxLength":16384,"maxItems":100}});
     let mut ops = vec![
         operation("get_control_context", "Get the calling conversation, owning device and available control scope.", json!({}), &[], true),
         operation("list_devices", "List the current user's personal execution devices. Returns identity, status, type and runtime capability. Defaults to online devices. Pass status explicitly to select other states, for example [\"online\",\"busy\"] for reachable devices.", json!({"status":{"type":"array","minItems":1,"items":text(),"default":["online"]},"device_type":text(),"name":text()}), &[], true),
@@ -92,6 +102,8 @@ fn build_capabilities() -> Vec<Value> {
         operation("delete_automation", "Delete a saved schedule.", json!({"automation_id":text()}), &["automation_id"], false),
         operation("run_automation", "Start a saved schedule immediately and return its actual run state.", json!({"automation_id":text()}), &["automation_id"], false),
         operation("list_automation_runs", "Read schedule run history.", json!({"automation_id":text()}), &[], true),
+        operation("get_workbench_settings", "Discover this device's effective settings and writable fields. Choose desktop for preferences, runtime for concurrency, worktree for Git workspaces, project for a local code project’s AI defaults, smart_app for installed apps or plugin for DSH plugins.", settings(), &[], true),
+        operation("update_workbench_settings", "Directly persist requested changes. Read the same scope first. Supply a non-empty patch and a target for project, smart_app or plugin. Worktree cleanup can prune archived worktrees. Verify the returned settings.", change, &["patch"], false),
         operation("get_runtime_settings", "Read user-visible Runtime settings.", json!({}), &[], true),
         operation("get_runtime_capacity", "Read Runtime execution capacity and queues.", json!({}), &[], true),
         operation("list_models", "Read the owning device's safe model catalog.", json!({}), &[], true),
@@ -157,7 +169,7 @@ fn validate_schema(schema: &Value, arguments: &Value) -> Result<(), AppIpcError>
 }
 
 // Validate the schema vocabulary used by this fixed application catalog.
-pub(super) fn matches_schema(schema: &Value, value: &Value) -> bool {
+pub(crate) fn matches_schema(schema: &Value, value: &Value) -> bool {
     if schema
         .get("const")
         .is_some_and(|expected| expected != value)

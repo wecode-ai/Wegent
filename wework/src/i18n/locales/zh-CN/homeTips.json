@@ -1261,6 +1261,11 @@
       "id": "issueTeamQuestion",
       "module": "collab",
       "text": "云端事项中，组队智能体提到你并等待答复时，点问题下的「回复」让原任务继续。"
+    },
+    {
+      "id": "directWorkbenchSettings",
+      "module": "settings",
+      "text": "在个人任务里说“把这台设备的个人任务并发数调到 3”，AI 会直接保存设置并核对结果。"
     }
   ]
 }

@@ -1,3 +1,4 @@
+import { publishPreferences } from './workbench-settings.js'
 import type { BrowserDataRange, BrowserRule } from '../shared/browser-profile.js'
 import { DevelopmentPreferencesStore } from './development-cloud.js'
 import { LOCAL_PROXY_SETTINGS_STORAGE_KEY } from '../shared/local-proxy-config.js'
@@ -1612,14 +1613,13 @@ export function createElectronCapabilityRouter(
     preferencePatch: Record<string, unknown>,
     expectedTelemetryConsentRevision?: number
   ) => {
-    const updated = desktopServices.updatePreferences
-      ? await desktopServices.updatePreferences(preferencePatch, expectedTelemetryConsentRevision)
-      : await preferences.update(preferencePatch, expectedTelemetryConsentRevision)
-    if (typeof updated.preventSleepWhileTasksRunning === 'boolean') {
-      e2eHost.setSystemSleepEnabled(updated.preventSleepWhileTasksRunning)
-    }
-    desktopServices.events.publish('preferences.changed', updated)
-    return updated
+    return publishPreferences(
+      desktopServices.updatePreferences
+        ? desktopServices.updatePreferences(preferencePatch, expectedTelemetryConsentRevision)
+        : preferences.update(preferencePatch, expectedTelemetryConsentRevision),
+      enabled => e2eHost.setSystemSleepEnabled(enabled),
+      (type, payload) => desktopServices.events.publish(type, payload)
+    )
   }
   router.register('preferences.update', params => {
     const patch = params.patch
