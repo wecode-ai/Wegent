@@ -130,6 +130,14 @@ fn local_timeout_due(record: &Value, now: i64) -> bool {
         && subscription_deadline(record).is_some_and(|deadline| deadline <= now)
 }
 
+fn local_ci_wakeup(record: &Value) -> bool {
+    record["pending_wakeup"] == true
+        && record["status"] == "pending"
+        && record["ci_binding"].is_string()
+        && record["cloud_subscription"].is_null()
+        && record["waiting_goal"].is_null()
+}
+
 fn public_subscription(record: &Value) -> Value {
     json!({"subscription_key":record["subscription_key"],"source":record["source"],
         "match":record["match"],"continuation":record["continuation"],"timeout_seconds":wait_seconds(&record["intent"]),"deadline_ms":subscription_deadline(record),"wake_reason":record["wake_reason"],
@@ -1135,13 +1143,7 @@ impl RuntimeWorkRpcHandler {
         record: &Value,
         project_observations: &mut bool,
     ) -> bool {
-        if record["pending_wakeup"] != true
-            || record["status"] != "pending"
-            || !record["ci_binding"].is_string()
-            || !record["cloud_subscription"].is_null()
-            || !record["waiting_goal"].is_null()
-            || !self.is_busy_for_message_sequence(task)
-        {
+        if !local_ci_wakeup(record) || !self.is_busy_for_message_sequence(task) {
             return false;
         }
         if !*project_observations && !self.ci_observation_current(task, id, record) {
@@ -1272,11 +1274,14 @@ impl RuntimeWorkRpcHandler {
                 return Ok(());
             }
         }
-        if record["pending_wakeup"] == true {
+        if local_ci_wakeup(&record) {
             // The event may have arrived or the turn started while acquiring the gate.
-            if !cancelling && self.defer_busy_ci_wakeup(task, id, &record, project_observations) {
+            if self.defer_busy_ci_wakeup(task, id, &record, project_observations) {
                 return Ok(());
             }
+            // Claim this wakeup together with its authorized observation or
+            // cancellation. A private flag must not rewrite every sibling.
+        } else if record["pending_wakeup"] == true {
             record["pending_wakeup"] = json!(false);
             self.save_event_subscription(id, &record)?;
         }
@@ -1311,6 +1316,7 @@ impl RuntimeWorkRpcHandler {
         local_batch: Option<&mut bool>,
     ) -> Result<(), AppIpcError> {
         let cloud = local_batch.is_none();
+        let local_wakeup = local_ci_wakeup(&record);
         if let Err(error) =
             Box::pin(self.collect_conversation_subscription(id, record, local_batch)).await
         {
@@ -1339,6 +1345,9 @@ impl RuntimeWorkRpcHandler {
                 return Err(error);
             }
             record["error_code"] = json!(error.code);
+            if local_wakeup && local_ci_wakeup(&record) {
+                record["pending_wakeup"] = json!(false);
+            }
             if revoked {
                 record["status"] = json!("cancelled");
             }
@@ -1360,10 +1369,11 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         let task = record["task_id"].as_str().unwrap().to_owned();
         let observing_ci = record["ci_binding"].is_string() && record["status"] == "armed";
+        let identity_only = observing_ci || local_ci_wakeup(&record);
         let Some(link) = self
             .store
             .read_task(&task, |link| {
-                if observing_ci {
+                if identity_only {
                     link.event_identity_snapshot()
                 } else {
                     link.shell_execution_snapshot()
@@ -1430,6 +1440,7 @@ impl RuntimeWorkRpcHandler {
             }
         }
         drop(guard);
+        let claim_after_access = local_ci_wakeup(&record) && link.interaction_status.is_none();
         if record["source"]["providerId"] != timer::ID
             && record["wake_reason"] != "timeout"
             && record["cloud_subscription"].is_null()
@@ -1496,7 +1507,9 @@ impl RuntimeWorkRpcHandler {
                 }
                 return Ok(());
             }
-            self.save_event_subscription(id, &record)?;
+            if !claim_after_access {
+                self.save_event_subscription(id, &record)?;
+            }
         }
         if record["status"] != "pending" || link.interaction_status.is_some() {
             return Ok(());
@@ -1535,6 +1548,10 @@ impl RuntimeWorkRpcHandler {
                 })?;
             if self.is_busy_for_message_sequence(&task) {
                 return Ok(());
+            }
+            if claim_after_access {
+                record["pending_wakeup"] = json!(false);
+                self.save_event_subscription(id, &record)?;
             }
         }
         // Serialize the final Goal check and durable send acceptance with user

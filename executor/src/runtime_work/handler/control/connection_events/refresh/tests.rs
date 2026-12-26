@@ -263,7 +263,7 @@ enum RefreshCase {
 async fn verify_ci_refresh(case: RefreshCase) {
     let root = tempfile::tempdir().unwrap();
     let _home = EnvGuard::home(root.path().to_str().unwrap());
-    let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false")
+    let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false")
         .with_backend_device_route(Arc::new(Mutex::new(Some("app-record-83".into()))));
     let source = json!({
         "providerId":"@wegent/dsh-connection-git/github","profile":"[\"https://github.com\",\"7\"]",
@@ -272,6 +272,11 @@ async fn verify_ci_refresh(case: RefreshCase) {
     });
     let counts = Arc::new(Mutex::new((0, 0)));
     let deliver = matches!(case, RefreshCase::RevokedBeforeWakeup);
+    let database = root.path().join("runtime.sqlite");
+    if deliver {
+        handler.store =
+            RuntimeWorkStore::open_device(root.path().join("runtime/index.json"), &database, true);
+    }
     let app = ci_refresh_server(handler.clone(), source.clone(), counts.clone(), deliver);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -328,16 +333,57 @@ async fn verify_ci_refresh(case: RefreshCase) {
         )
     };
     if deliver {
+        for key in ["same-head-a", "same-head-b"] {
+            let result = handler.call(&context, "subscribe_connection_events", json!({
+                "subscription_key":key, "source":source, "git_wait":"checks", "head_sha":"a".repeat(40),
+                "wait_for_event":true, "continuation":"Inspect CI"
+            })).await.unwrap();
+            assert_eq!(result["subscription"]["status"], "armed");
+            assert_eq!(
+                result["subscription"]["observation_id"],
+                armed["subscription"]["observation_id"]
+            );
+        }
         refresh().await.unwrap();
         assert_eq!(saved()["status"], "pending");
+        let db = rusqlite::Connection::open(&database).unwrap();
+        // With access revoked, no intermediate observation should be
+        // published. Only the final removal can replace the task metadata.
+        db.execute_batch(
+            "CREATE TRIGGER reject_partial_projection BEFORE UPDATE OF metadata ON runtime_work_tasks
+             WHEN NEW.task_id='task' AND json_array_length(CAST(NEW.metadata AS TEXT),
+               '$.runtime_handle.connectionEventSubscriptions') > 0
+             BEGIN SELECT RAISE(ABORT, 'revoked sibling projection'); END;"
+        ).unwrap();
         connect("hidden");
         let checks = counts.lock().unwrap().0;
         Box::pin(handler.dispatch_conversation_connection_events(false, false))
             .await
             .unwrap();
-        assert_eq!(counts.lock().unwrap().0, checks + 1);
+        assert_eq!(counts.lock().unwrap().0, checks + 3);
         assert_eq!(saved()["status"], "cancelled");
         assert_eq!(saved()["error_code"], "permission_denied");
+        let task = handler.store.get_task("task").unwrap();
+        assert_eq!(
+            task.runtime_handle["connectionEventSubscriptions"],
+            json!([])
+        );
+        assert!(!ci::waiting(&task));
+        for key in ["watch", "same-head-a", "same-head-b"] {
+            let id = handler.subscription_id("task", key);
+            event_store::read(
+                &handler.event_subscription_path(),
+                event_store::Scope::Row("operations", &id),
+                |state| {
+                    let row = &state["operations"][&id];
+                    assert_eq!(row["status"], "cancelled");
+                    assert_eq!(row["error_code"], "permission_denied");
+                    assert_ne!(row["pending_wakeup"], true);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        }
         assert!(handler.command_journal.lock().unwrap().is_empty());
         server.abort();
         let _ = server.await;
