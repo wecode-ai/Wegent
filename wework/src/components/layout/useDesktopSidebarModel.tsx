@@ -1,3 +1,4 @@
+import { createSidebarProjectArchives } from './sidebarProjectArchives'
 import { useDesktopSidebarSectionArchives } from './useDesktopSidebarSectionArchives'
 import { useDesktopSidebarProjectEditor } from './useDesktopSidebarProjectEditor'
 import { useDesktopSidebarCatalog } from './useDesktopSidebarCatalog'
@@ -177,8 +178,11 @@ export function useDesktopSidebarModel({
   )
 
   const storageScope = getDesktopSidebarStorageScope(user)
-  const sidebarPreferences = useMemo(
-    () => createDesktopSidebarPreferences(storageScope),
+  const { sidebarPreferences, projectArchives } = useMemo(
+    () => ({
+      sidebarPreferences: createDesktopSidebarPreferences(storageScope),
+      projectArchives: createSidebarProjectArchives(),
+    }),
     [storageScope]
   )
   const {
@@ -878,6 +882,7 @@ export function useDesktopSidebarModel({
     onSetRuntimeProjectAppearance,
     onReorderRuntimeProjectTasks,
     openProjectEditor,
+    projectArchives,
     onArchiveProjectConversations,
     onOpenLocalHarnessSession,
     onCloseLocalHarnessSession,

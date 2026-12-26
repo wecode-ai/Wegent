@@ -46,13 +46,14 @@ export interface SidebarProjectGroup {
   deviceId: string
   local: boolean
   items: SidebarProject[]
+  after: SidebarProject | null
 }
 
 // Partition the saved sequence without changing it. A local sidebar entry can
 // refer to a project owned by a different device.
 export function groupSidebarProjects(items: SidebarProject[], resolve: DeviceIndex) {
   const groups = new Map<string, SidebarProjectGroup>()
-  for (const item of items) {
+  for (const [index, item] of items.entries()) {
     const work = item.runtimeProjectWork
     const owner = work
       ? getRuntimeProjectOwner(work).deviceId
@@ -61,7 +62,12 @@ export function groupSidebarProjects(items: SidebarProject[], resolve: DeviceInd
     const deviceId = device?.deviceId ?? owner
     let group = groups.get(deviceId)
     if (!group) {
-      group = { deviceId, local: device?.local ?? isLocalWorkbenchDeviceAlias(owner), items: [] }
+      group = {
+        deviceId,
+        local: device?.local ?? isLocalWorkbenchDeviceAlias(owner),
+        items: [],
+        after: null,
+      }
       groups.set(deviceId, group)
     }
     // Local IPC can deliver the catalog before device discovery finishes.
@@ -69,6 +75,8 @@ export function groupSidebarProjects(items: SidebarProject[], resolve: DeviceInd
       group.local = true
     }
     group.items.push(item)
+    // Dropping after the last visible item should stop before the next device's project.
+    group.after = items[index + 1] ?? null
   }
   // Discovery can supply a runtime identity later. Keep the same address-based
   // order and row keys as the cached catalog when that happens.

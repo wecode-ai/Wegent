@@ -217,6 +217,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
       onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
       onRenameRuntimeTask={onRenameRuntimeTask}
       onArchiveRuntimeTask={onArchiveRuntimeTask}
+      projectArchives={model.projectArchives}
       onArchiveProjectConversations={onArchiveProjectConversations}
       onOpenLocalHarnessSession={onOpenLocalHarnessSession}
       onCloseLocalHarnessSession={onCloseLocalHarnessSession}

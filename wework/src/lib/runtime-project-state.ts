@@ -66,6 +66,14 @@ export function getRuntimeProjectSidebarStateKey(project: RuntimeProjectRef): st
   return project.sidebarStateKey?.trim() || project.key
 }
 
+// Resolve the saved sidebar entry independently of device discovery and native project keys.
+export function getRuntimeProjectSidebarIdentity(work: RuntimeProjectWork): string {
+  const { project } = work
+  const deviceId =
+    project.stateDeviceId ?? (project.sidebarStateKey ? '' : getRuntimeProjectOwner(work).deviceId)
+  return `${deviceId}\0${getRuntimeProjectSidebarStateKey(project)}`
+}
+
 export function getRuntimeRemoteProjectRegistrations(
   runtimeWork: RuntimeWorkListResponse | null | undefined,
   localStateDeviceId: string | null | undefined,

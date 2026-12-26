@@ -57,7 +57,12 @@ export function DesktopSidebarProjectList({
     if (!request || !onReorder) throw new Error('Runtime project ordering is unavailable')
     await onReorder(request)
   }
-  const list = (items: SidebarProject[], key: string, label?: string) => (
+  const list = (
+    items: SidebarProject[],
+    key: string,
+    label?: string,
+    after: SidebarProject | null = null
+  ) => (
     <SidebarSortableList
       testId={`project-list-${key}`}
       handleTestIdPrefix={listTestId}
@@ -67,7 +72,7 @@ export function DesktopSidebarProjectList({
       getId={projectId}
       getLabel={projectLabel}
       canDrag={({ runtimeProjectWork }) => Boolean(runtimeProjectWork?.project.key && onReorder)}
-      onMove={move}
+      onMove={(moved, before) => move(moved, before ?? after)}
       renderItem={item => renderProject(item, grouped)}
     />
   )
@@ -95,7 +100,8 @@ export function DesktopSidebarProjectList({
                 {list(
                   group.items,
                   group.deviceId,
-                  label ? [label.name, label.suffix].filter(Boolean).join(' · ') : undefined
+                  label ? [label.name, label.suffix].filter(Boolean).join(' · ') : undefined,
+                  group.after
                 )}
               </div>
             )

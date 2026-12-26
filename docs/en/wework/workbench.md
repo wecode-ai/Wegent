@@ -163,7 +163,7 @@ When checks fail, a merge conflict exists, or Merge Queue enters an abnormal sta
 
 ## Use the project sidebar
 
-In **Tasks → left sidebar → Project spaces**, unpinned projects from multiple devices appear under device headings, with this device first. A single device needs no heading. Pinned projects stay together at the top.
+In **Tasks → left sidebar → Project spaces**, unpinned projects from multiple devices appear under device headings by default, with this device first. A single device needs no heading. Pinned projects stay together at the top.
 
 Drag a project within its device group to change its position. To arrange projects across devices, open **…** next to **Project spaces** and clear **Group by device**. This option appears when there are multiple groups. It takes effect immediately and is saved on this device. Switching views keeps the saved order and leaves code folders in place. Creating a task, editing an existing project or reconnecting a device preserves the relative positions of existing projects.
 

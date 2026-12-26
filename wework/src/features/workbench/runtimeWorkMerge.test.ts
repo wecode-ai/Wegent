@@ -267,6 +267,38 @@ describe('runtime project identity', () => {
     expect(keys([...entries].reverse())).toEqual(order)
   })
 
+  test.each(['project-a', null])('keeps tied positions when a reference resolves (%s)', key => {
+    const saved = reference(key)
+    saved.project.pinned = false
+    const sibling = project('project-b')
+    sibling.project.sidebarOrder = saved.project.sidebarOrder
+    sibling.deviceWorkspaces[0].workspacePath = '/srv/other'
+    const native = project()
+    if (!key) {
+      native.project.source = 'legacy_root'
+      native.project.key = '/srv/work'
+    }
+
+    const order = (...available: RuntimeProjectWork[]) =>
+      mergeRuntimeWorkLists(list(saved), list(...available), context).projects.map(
+        work => work.project.name
+      )
+    expect(order(native, sibling)).toEqual(order(sibling))
+  })
+
+  test('keeps saved identities when a directory match gains a native project key', () => {
+    const first = reference(null)
+    const second = reference(null)
+    second.project.sidebarStateKey = second.project.key = 'other-entry'
+    second.deviceWorkspaces[0].workspacePath = '/srv/other'
+    const native = list(project('z'))
+    const resolved = mergeRuntimeWorkLists(list(first, second), native, context)
+    const refreshed = mergeRuntimeWorkLists(resolved, native, context)
+    const keys = (work: RuntimeWorkListResponse) =>
+      work.projects.map(entry => entry.project.sidebarStateKey)
+    expect(keys(refreshed)).toEqual(keys(resolved))
+  })
+
   test('keeps the same project key and path on different executors separate', () => {
     const merged = mergeRuntimeWorkLists(
       list(project()),

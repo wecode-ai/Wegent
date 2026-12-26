@@ -11,6 +11,7 @@ import {
   runtimeProjectTargetKey,
   runtimeWorkspaceLocationKey,
 } from '@/lib/runtime-project-identity'
+import { getRuntimeProjectSidebarIdentity } from '@/lib/runtime-project-state'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import {
   getLocalRuntimeSourceIdentity,
@@ -150,7 +151,13 @@ function mergeRuntimeProjects(
   }
 
   return [...groups.entries()]
-    .map(([identity, group]) => ({ identity, work: mergeProjectGroup(group, devices) }))
+    .map(([identity, group]) => {
+      const work = mergeProjectGroup(group, devices)
+      return {
+        work,
+        identity: group.references.length ? getRuntimeProjectSidebarIdentity(work) : identity,
+      }
+    })
     .sort((left, right) => {
       const leftOrder = left.work.project.sidebarOrder
       const rightOrder = right.work.project.sidebarOrder
