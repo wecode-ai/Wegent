@@ -16,9 +16,15 @@ Desktop and Web share project settings, boards, drawers and activity. Resolve th
 
 ## Project settings
 
-- Project settings share a `20px` horizontal gutter, `24px` top inset, a
-  `max-w-4xl` reading width and the small heading role. Human access belongs
-  under Project members. AI configuration groups Agents, Collaboration groups and execution environments.
+- The design reference for a settings form uses a `20px` gutter, `24px` top
+  inset, `max-w-4xl` reading width and small heading. Reuse the current
+  [ProjectSettingsPage](../../../packages/collaboration/src/project-manage/ProjectSettingsPage.tsx)
+  layout. It fills the [shared section](../../../packages/collaboration/src/platform/CollaborationSection.module.css)
+  capped at `77em`, with a `text-base` heading. The `wide` content variant
+  centers its contents within `max-w-5xl`. Refine spacing and type in the
+  shared layout so callers stay aligned.
+- Human access belongs under Project members. AI configuration groups Agents,
+  Collaboration groups and execution environments.
 - Preserve drafts when moving between settings sections within one project.
   Mount sections on first visit and suspend hidden effects. Do not preload
   unrelated settings or keep their requests active. Project changes reset
@@ -430,10 +436,10 @@ flowchart TD
   Shared --> Drawers[IssueConversationDrawers]
   Shared --> Activity[IssueActivityThread]
   Shared --> Feed[IssueActivityFeed: header, list, loading, empty state and footer]
-  Feed --> Tools[IssueActivityTools: approval, status, rerun and acceptance]
+  Feed --> ActivityTools[IssueActivityTools: approval, status, rerun and acceptance]
   Web --> ToolActions[Versioned Issue API and shared rerun pipeline]
-  ToolActions --> Tools
-  Desktop --> Tools
+  ToolActions --> ActivityTools
+  Desktop --> ActivityTools
   Feed --> Activity
   Activity --> Message[IssueChatMessage and IssueActivityContent]
   Message --> Facts[Shared activity execution turn identity and status]
@@ -481,12 +487,12 @@ flowchart TD
   Edit --> InputPolicy[Shared IME, submit, transfers and link editing]
   Edit --> Editor
   List --> Assistant[AssistantMessage: ordered timeline, final response, failures and artifacts]
-  Assistant --> Tools[ToolBlocksDisplay and ToolBlockItem: commands, edits, searches and subagents]
+  Assistant --> ConversationTools[ToolBlocksDisplay and ToolBlockItem: commands, edits, searches and subagents]
   Assistant --> Images[GeneratedImageGallery with host image services]
   Assistant --> Actions[MessageHoverActions with shared clipboard services]
   Content --> Preview[CodeCommentPreview and ImSourceBadge]
   Content --> Viewport[Shared viewport cache, validated height estimates and TanStack virtualizer]
-  Tools --> ToolHost[Host file reads, URL opening, settings navigation and telemetry]
+  ConversationTools --> ToolHost[Host file reads, URL opening, settings navigation and telemetry]
   Message --> Markdown[Shared AssistantMarkdown: code, tables, diagrams, links and images]
   Web --> Services[MarkdownServices: links, clipboard, attachments and theme]
   Desktop --> Services
