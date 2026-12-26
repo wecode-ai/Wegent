@@ -708,13 +708,17 @@ async fn bounded_native_history_never_copies_unrelated_cached_bodies() {
     handler.store.update_task("task-1", |link| {
         link.runtime_handle["lastTurnId"] = json!("current");
         link.runtime_handle["origin"] = json!({"type":"test-origin"});
+        link.runtime_handle["turnIdsBySubtask"] = json!({"previous":"unrelated"});
         link.runtime_handle["messages"] = json!([{"content":large}]);
         set_transcript_snapshot_messages(&mut link.runtime_handle, "thread-1", vec![json!({
             "id":"snapshot","turnId":"current","content":large
         })], None, None);
         append_runtime_handle_user_message_presentation(&mut link.runtime_handle, json!({
             "clientUserMessageId":"client-user","turnId":"current","ensureVisible":true,
-            "content":"Original prompt","createdAt":1780000000000_i64
+            "source":{"source":"manual"},"content":"Original prompt","createdAt":1780000000000_i64
+        }));
+        append_runtime_handle_user_message_presentation(&mut link.runtime_handle, json!({
+            "clientUserMessageId":"old-session","turnId":"current","sessionThreadId":"previous-thread","content":large
         }));
         append_runtime_handle_user_message_presentation(&mut link.runtime_handle, json!({
             "clientUserMessageId":"other-user","turnId":"unrelated","content":large
@@ -742,6 +746,11 @@ async fn bounded_native_history_never_copies_unrelated_cached_bodies() {
     let (metadata, bounded) = handler.transcript_read_link("task-1", true);
     assert!(bounded);
     let metadata = metadata.unwrap();
+    assert!(metadata.runtime_handle.get("turnIdsBySubtask").is_none());
+    assert_eq!(
+        metadata.runtime_handle["latestUserMessageSource"]["source"],
+        "manual"
+    );
     assert!(metadata.runtime_handle.get("messages").is_none());
     assert!(metadata
         .runtime_handle

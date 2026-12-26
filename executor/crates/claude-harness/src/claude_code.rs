@@ -199,6 +199,15 @@ fn claude_prompt_value(request: &ExecutionRequest) -> Value {
             selected_knowledge_prompt,
         );
     }
+    if let Some(handoff_context) = portable_handoff_context(request) {
+        prompt = match prompt {
+            Value::Array(_) => append_text_to_vision_prompt(&prompt, handoff_context, true),
+            other => {
+                let text = prompt_text(&other);
+                Value::String(format!("{handoff_context}\n\n{text}"))
+            }
+        };
+    }
     let emphasis = wegent_plugin_packages::services::skill_deployer::build_skill_emphasis_prompt(
         &user_selected_skills(request),
     );
@@ -206,6 +215,18 @@ fn claude_prompt_value(request: &ExecutionRequest) -> Value {
         prompt = append_text_to_vision_prompt(&prompt, &emphasis, true);
     }
     prompt
+}
+
+fn portable_handoff_context(request: &ExecutionRequest) -> Option<&str> {
+    request
+        .extra
+        .get("additionalContext")
+        .or_else(|| request.extra.get("additional_context"))
+        .and_then(|ctx| ctx.get("wework.portable.handoff"))
+        .and_then(|entry| entry.get("value"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
 }
 
 fn selected_knowledge_prompt(request: &ExecutionRequest) -> Option<&str> {
@@ -311,6 +332,45 @@ mod instruction_tests {
                 Some("Task rules".into())
             );
         }
+    }
+
+    #[test]
+    fn large_portable_handoff_context_streams_over_stdin_instead_of_cli_argv() {
+        let large_ctx = format!(
+            "<portable_handoff_context>{}</portable_handoff_context>",
+            "x".repeat(64 * 1024)
+        );
+        let mut request = ExecutionRequest {
+            prompt: json!("Continue review"),
+            system_prompt: "Short task rules".into(),
+            ..Default::default()
+        };
+        request.extra.insert(
+            "additionalContext".into(),
+            json!({
+                "wework.portable.handoff": {
+                    "kind": "application",
+                    "value": large_ctx,
+                }
+            }),
+        );
+        let launch = ClaudeLaunchContext {
+            task_identity_environment: BTreeMap::new(),
+            additional_instructions: None,
+            artifact_instructions: "Artifact routing",
+            control_instructions: None,
+        };
+        let spec = build_claude_command(&request, "claude", &launch);
+        let args = spec.args().join(" ");
+        assert!(
+            !args.contains("portable_handoff_context"),
+            "large handoff context must not be placed into CLI argv"
+        );
+        let stdin = spec.stdin_input().unwrap_or("");
+        assert!(
+            stdin.contains("portable_handoff_context") && stdin.contains("Continue review"),
+            "large handoff context must stream over stdin alongside the user prompt"
+        );
     }
 }
 

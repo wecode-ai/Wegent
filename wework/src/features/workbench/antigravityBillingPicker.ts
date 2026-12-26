@@ -136,6 +136,30 @@ interface Picker extends Pick<ProjectChatControls, 'activeModelSelection'> {
   setSelectedModelAndOptions?: (model: UnifiedModel, options: ModelOptions) => void
 }
 
+// A tab returns to the original session, but its availability follows the same
+// account as the model list, even while a different handoff target is pending.
+export function antigravityMenuToolId(
+  tools: ReadonlyMap<string, ConversationExecutionTool>,
+  bound: string | undefined,
+  address: RuntimeTaskAddress | null | undefined,
+  handle: RuntimeTaskAddress['runtimeHandle'],
+  controls: Pick<Picker, 'selectedModel' | 'activeModelSelection' | 'selectedModelOptions'>,
+  useAppKey = tools.get(appKey)?.use_for_new_chats
+) {
+  if (
+    useAppKey === undefined ||
+    !followsAntigravityBilling(
+      bound,
+      address,
+      handle,
+      controls.selectedModel,
+      controls.activeModelSelection?.options ?? controls.selectedModelOptions
+    )
+  )
+    return bound
+  return useAppKey ? appKey : subscription
+}
+
 export function withAntigravityBilling<T extends Picker>(
   controls: T,
   tools: ReadonlyMap<string, ConversationExecutionTool>,

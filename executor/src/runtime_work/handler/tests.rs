@@ -4454,6 +4454,9 @@ fn transcript_presentation_matches_a_complete_reference_token() {
 #[test]
 fn transcript_navigation_is_not_limited_to_the_visible_message_page() {
     let messages = vec![
+        navigation_message(
+            &json!({"role":"user","content":"hidden guidance","suppressedUserMessage":true}),
+        ),
         json!({
             "id": "user-old",
             "turnId": "turn-old",
@@ -4503,6 +4506,7 @@ fn transcript_navigation_is_not_limited_to_the_visible_message_page() {
     assert_eq!(response["messages"].as_array().unwrap().len(), 2);
     assert_eq!(response["messages"][0]["content"], "new prompt");
     assert_eq!(response["turnNavigation"].as_array().unwrap().len(), 2);
+    assert_eq!(response["turnNavigation"][0]["messageIndex"], 1);
     assert_eq!(response["turnNavigation"][0]["promptPreview"], "old prompt");
     assert_eq!(response["turnNavigation"][1]["promptPreview"], "new prompt");
 }
@@ -4574,18 +4578,20 @@ fn transcript_canonical_turns_preserve_provider_turn_and_item_order() {
 #[test]
 fn cached_shell_result_uses_the_assistant_stream_item_identity() {
     let builder = crate::emitter::ResponsesEventBuilder::new("task", "shell-turn", "model");
+    let body = "  A response sent once \n";
     let turns = transcript_canonical_turns(
         &[json!({
             "id": "task:assistant:shell-turn",
             "assistantItemId": builder.output_item_id(),
             "turnId": "shell-turn",
             "role": "assistant",
-            "content": "A response sent once",
+            "content": body,
             "status": "done",
         })],
         TranscriptTurnItemSource::CachedMessages,
     );
-    let streamed = builder.response_text_delta("A response sent once", 0);
+    let streamed = builder.response_text_delta(body, 0);
+    assert_eq!(turns[0]["items"][0]["content"], streamed.data["delta"]);
     assert_eq!(turns[0]["items"][0]["id"], streamed.data["item_id"]);
 }
 

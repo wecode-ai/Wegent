@@ -56,6 +56,7 @@ pub(crate) use contexts::ParkedContexts;
 mod execution_stdio;
 mod hosted_commands;
 mod issue_execution;
+mod review_readonly;
 #[cfg(test)]
 use contexts::register_context;
 use contexts::{register_context_with_lifetime, ContextLifetime};
@@ -68,6 +69,7 @@ pub(crate) use issue_execution::{
     register_issue_execution, run_stdio as run_issue_mcp_stdio, IssueMcpExecution,
     STDIO_MODE as ISSUE_MCP_STDIO_MODE,
 };
+pub(crate) use review_readonly::register_review_readonly_session;
 
 #[derive(Debug, Clone)]
 pub(crate) struct SpaceMcpEndpoint {
@@ -166,6 +168,7 @@ struct SpaceMcpHttpState {
     contexts: std::sync::Arc<StdMutex<contexts::Registry>>,
     issue_executions: issue_execution::Registry,
     hosted_commands: hosted_commands::Registry,
+    review_readonly: review_readonly::Registry,
     collaboration_dispatcher: std::sync::Arc<StdMutex<Option<CloudCollaborationRoundDispatcher>>>,
     event_sender: std::sync::Arc<StdMutex<Option<tokio::sync::broadcast::Sender<Value>>>>,
 }
@@ -177,6 +180,7 @@ struct RunningSpaceMcpEndpoint {
     contexts: std::sync::Arc<StdMutex<contexts::Registry>>,
     issue_executions: issue_execution::Registry,
     hosted_commands: hosted_commands::Registry,
+    review_readonly: review_readonly::Registry,
     shutdown_tx: Option<oneshot::Sender<()>>,
     server_task: Option<thread::JoinHandle<()>>,
 }
@@ -248,6 +252,7 @@ pub(crate) async fn ensure_space_mcp_http_endpoint() -> Result<SpaceMcpEndpoint,
     let contexts = std::sync::Arc::new(StdMutex::new(contexts::Registry::default()));
     let issue_executions = issue_execution::Registry::default();
     let hosted_commands = hosted_commands::Registry::default();
+    let review_readonly = review_readonly::Registry::default();
     let state = SpaceMcpHttpState {
         runtime,
         token: endpoint.token.clone(),
@@ -255,6 +260,7 @@ pub(crate) async fn ensure_space_mcp_http_endpoint() -> Result<SpaceMcpEndpoint,
         contexts: contexts.clone(),
         issue_executions: issue_executions.clone(),
         hosted_commands: hosted_commands.clone(),
+        review_readonly: review_readonly.clone(),
         collaboration_dispatcher: collaboration_dispatcher_registry().clone(),
         event_sender: event_sender_registry().clone(),
     };
@@ -266,6 +272,12 @@ pub(crate) async fn ensure_space_mcp_http_endpoint() -> Result<SpaceMcpEndpoint,
             hosted_commands::PATH,
             post(hosted_commands::handle).layer(axum::extract::DefaultBodyLimit::max(
                 hosted_commands::MAX_BODY_BYTES,
+            )),
+        )
+        .route(
+            review_readonly::PATH,
+            post(review_readonly::handle).layer(axum::extract::DefaultBodyLimit::max(
+                review_readonly::MAX_BODY_BYTES,
             )),
         )
         .route(
@@ -325,6 +337,7 @@ pub(crate) async fn ensure_space_mcp_http_endpoint() -> Result<SpaceMcpEndpoint,
         contexts,
         issue_executions,
         hosted_commands,
+        review_readonly,
         shutdown_tx: Some(shutdown_tx),
         server_task: Some(server_task),
     };
@@ -895,6 +908,7 @@ mod tests {
             contexts: std::sync::Arc::new(StdMutex::new(contexts::Registry::default())),
             issue_executions: issue_execution::Registry::default(),
             hosted_commands: hosted_commands::Registry::default(),
+            review_readonly: review_readonly::Registry::default(),
             shutdown_tx: Some(shutdown_tx),
             server_task: Some(server_task),
         }

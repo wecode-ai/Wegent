@@ -4,6 +4,7 @@ import { findRuntimeTask } from '@wegent/chat-core/runtime-task-lookup'
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { RuntimeTaskLifecycleContext, RuntimeTaskLifecycleWriterContext } from './internalContext'
 import { RuntimeTaskLifecycleStore } from './RuntimeTaskLifecycleStore'
+import { pickFresherRuntimeTaskSummary } from './projection'
 import type { RuntimeTaskLifecycleSnapshot, RuntimeTaskLifecycleStoreSnapshot } from './types'
 
 export function useRuntimeTaskLifecycleStore(): RuntimeTaskLifecycleStore {
@@ -114,9 +115,10 @@ export function useRuntimeTaskSummaryResolver(
   if (!store) throw new Error('RuntimeTaskLifecycleProvider is required')
   return useCallback(
     (address: RuntimeTaskAddress | null | undefined) =>
-      findRuntimeTask(runtimeWork, address) ??
-      store.selectTask(store.getSnapshot(), address)?.task ??
-      null,
+      pickFresherRuntimeTaskSummary(
+        findRuntimeTask(runtimeWork, address),
+        store.selectTask(store.getSnapshot(), address)?.task
+      ),
     [runtimeWork, store]
   )
 }

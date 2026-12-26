@@ -375,6 +375,7 @@ fn imports_the_old_file_then_commits_task_and_turn_rows_atomically() {
         "blocks":[{"rawInput":{"path":"must not be exported"}}]
     });
     let write = |operation, turn, terminal_status| IncrementalWrite {
+        handoff: None,
         turn: Some((operation, turn, &added)),
         revision: None,
         presentation: None,
@@ -797,6 +798,7 @@ fn visible_transcript_positions_survive_revision_rollback_and_backfill() {
     let replacement = serde_json::json!({"id":"replacement-reply","role":"assistant","turnId":"replacement","content":"edited"});
     let user = serde_json::json!({"id":"replacement-user","role":"user","turnId":"replacement"});
     let write = |operation, turn, message, revision| IncrementalWrite {
+        handoff: None,
         turn: Some((operation, turn, message)),
         revision,
         presentation: None,
@@ -835,6 +837,7 @@ fn visible_transcript_positions_survive_revision_rollback_and_backfill() {
                 "replacement",
                 &replacement,
                 Some(TurnRevision {
+                    retired: None,
                     source_turn_id: "source",
                     user: &user,
                 }),
@@ -959,4 +962,18 @@ fn presentation_exceptions_backfill_and_follow_message_writes() {
     )
     .unwrap();
     assert_eq!(projections(&db), Some(vec![]));
+
+    let other = serde_json::json!({"clientUserMessageId":"other"});
+    let updated = serde_json::json!({"clientUserMessageId":"prompt","content":"Updated"});
+    write_presentations(&db.connection, "task", 1, &[other.clone(), updated.clone()]).unwrap();
+    insert_message(&db.connection, "task", 1, None, &legacy_message).unwrap();
+    insert_message(&db.connection, "task", 2, None, &other).unwrap();
+    assert_eq!(
+        projections(&db),
+        Some(vec![
+            serde_json::json!({"clientUserMessageId":"prompt","ensureVisible":false}),
+            updated,
+            other,
+        ])
+    );
 }

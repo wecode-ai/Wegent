@@ -76,10 +76,22 @@ impl RuntimeWorkRpcHandler {
             local_link
         } else {
             let fresh = if bounded_native_page {
-                handler.store.get_task_summary(&local_task_id)
+                handler.store.task_overview(&local_task_id)
             } else {
                 handler.local_task_link(&local_task_id)
             };
+            if fresh
+                .as_ref()
+                .and_then(|link| link.active_segment_id.as_ref())
+                != local_link
+                    .as_ref()
+                    .and_then(|link| link.active_segment_id.as_ref())
+            {
+                return Err(AppIpcError::new(
+                    "stale_transcript",
+                    "Conversation switched tools during history read",
+                ));
+            }
             fresh.or(local_link)
         };
         let local_execution_running =
@@ -171,8 +183,15 @@ impl RuntimeWorkRpcHandler {
                     after_cursor.as_deref(),
                 );
             }
-            let mut presentations =
+            let thread_id_for_filter = thread.get("id").and_then(Value::as_str);
+            let raw_presentations =
                 native_page_user_presentations(user_message_presentations(link), &thread);
+            let mut presentations: Vec<Value> = match thread_id_for_filter {
+                Some(tid) => {
+                    super::handoff::filter_presentations_for_codex_thread(raw_presentations, tid)
+                }
+                None => raw_presentations,
+            };
             if search_match_requested {
                 // Search slices restore metadata only for items in their bounded
                 // neighborhood; unrelated prompts stay in the original page.
@@ -203,13 +222,13 @@ impl RuntimeWorkRpcHandler {
             && !interaction_history_only
             && thread.get("timeline").and_then(Value::as_bool) != Some(true)
         {
-            let snapshot_changed = local_link.as_ref().is_some_and(|link| {
+            let snapshot_changed = handler.store.read_task(&local_task_id, |link| {
                 link.thread_id.as_deref() == Some(thread_id.as_str())
                     && (transcript_snapshot_message_refs(link).ne(messages.iter())
                         || transcript_snapshot_pagination(link)
                             != Some((page_before_cursor.clone(), page_after_cursor.clone())))
             });
-            if snapshot_changed {
+            if snapshot_changed == Some(true) {
                 let snapshot_messages = messages.clone();
                 handler
                     .store
@@ -226,13 +245,99 @@ impl RuntimeWorkRpcHandler {
                     });
             }
         }
+        // Stitch frozen messages from prior handoff segments whenever we reach the
+        // beginning of the active Codex segment (`page_before_cursor.is_none()`),
+        // including when reached via scrollback `before_cursor`, while skipping
+        // forward pagination (`after_cursor`) and keeping page size bounded.
+        // Emit a `handoff-frozen-before:<ord>` cursor when older frozen rows remain so
+        // scrollback can traverse arbitrarily long prior segments.
+        let mut stitched_frozen_turns: Vec<Value> = Vec::new();
+        let mut frozen_prefix_len = 0;
+        let mut frozen_before_cursor: Option<String> = None;
+        if !direct_thread_override
+            && !search_match_requested
+            && !interaction_history_only
+            && after_cursor.is_none()
+            && page_before_cursor.is_none()
+            && local_link
+                .as_ref()
+                .is_some_and(|link| link.handoff_count > 0)
+        {
+            let (frozen_rows, has_more_frozen) = if include_full_content {
+                handler
+                    .store
+                    .read_all_frozen_handoff_messages(&local_task_id)
+                    .map(|rows| (rows, false))
+            } else {
+                handler.store.read_frozen_handoff_messages_before(
+                    &local_task_id,
+                    None,
+                    limit.unwrap_or(20).clamp(10, 50),
+                )
+            }
+            .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
+            if has_more_frozen {
+                if let Some((earliest_ord, _)) = frozen_rows.first() {
+                    frozen_before_cursor = Some(format!(
+                        "{}{earliest_ord}",
+                        super::queries::FROZEN_HANDOFF_BEFORE_CURSOR_PREFIX
+                    ));
+                }
+            }
+            if !frozen_rows.is_empty() {
+                let active_ids: HashSet<String> = messages
+                    .iter()
+                    .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .collect();
+                let mut frozen_only = Vec::with_capacity(frozen_rows.len());
+                for (_, msg) in frozen_rows {
+                    let dominated = msg
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| active_ids.contains(id));
+                    if !dominated {
+                        frozen_only.push(msg);
+                    }
+                }
+                if !frozen_only.is_empty() {
+                    if let Some(presentations) = handler
+                        .store
+                        .read_presentations_for_messages(&local_task_id, &frozen_only)
+                        .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?
+                    {
+                        if !presentations.is_empty() {
+                            let page_messages = frozen_only.clone();
+                            attach_user_message_presentations_for_page(
+                                &mut frozen_only,
+                                presentations,
+                                &page_messages,
+                                &[],
+                                false,
+                                false,
+                            );
+                        }
+                    }
+                    if thread.get("timeline").and_then(Value::as_bool) == Some(true)
+                        && !conversation_context_only
+                    {
+                        stitched_frozen_turns = frozen_handoff_turns(&frozen_only);
+                    }
+                    frozen_prefix_len = frozen_only.len();
+                    let mut combined = Vec::with_capacity(frozen_only.len() + messages.len());
+                    combined.extend(frozen_only);
+                    combined.extend(messages);
+                    messages = combined;
+                }
+            }
+        }
         let running = local_execution_running || codex_thread_has_in_progress_turn(&thread);
         let message_count = messages.len();
         let turn_navigation = if !interaction_history_only
             && (include_full_content
                 || (before_cursor.is_none()
                     && after_cursor.is_none()
-                    && page_before_cursor.is_none()))
+                    && page_before_cursor.is_none()
+                    && frozen_before_cursor.is_none()))
         {
             transcript_turn_navigation(&messages)
         } else {
@@ -255,41 +360,78 @@ impl RuntimeWorkRpcHandler {
         if thread.get("timeline").and_then(Value::as_bool) == Some(true)
             && !conversation_context_only
         {
-            // Presentation metadata enriches user items; it never determines item order.
+            // Only active messages can enrich native turns. Frozen segments have
+            // their own canonical turns, even when a provider reused an item ID.
+            let mut by_id = HashMap::new();
+            let mut by_turn = HashMap::<&str, Vec<&Value>>::new();
+            for message in &messages[frozen_prefix_len..] {
+                if message["role"] != "user" {
+                    continue;
+                }
+                if let Some(id) = message["id"].as_str() {
+                    by_id.entry(id).or_insert(message);
+                }
+                if let Some(turn_id) = message["turnId"].as_str() {
+                    by_turn.entry(turn_id).or_default().push(message);
+                }
+            }
             for turn in &mut native_turns {
-                for item in turn["items"].as_array_mut().into_iter().flatten() {
-                    if item["type"] != "user_message" {
-                        continue;
-                    }
-                    if let Some(message) = messages
-                        .iter()
-                        .find(|message| message["id"] == item["message"]["id"])
-                    {
-                        item["message"] = message.clone();
+                let prompts = turn["id"]
+                    .as_str()
+                    .and_then(|id| by_turn.remove(id))
+                    .unwrap_or_default();
+                let Some(items) = turn["items"].as_array_mut() else {
+                    continue;
+                };
+                let mut seen = HashSet::new();
+                for item in items
+                    .iter_mut()
+                    .filter(|item| item["type"] == "user_message")
+                {
+                    if let Some(id) = item["message"]["id"].as_str() {
+                        seen.insert(id.to_owned());
+                        if let Some(message) = by_id.get(id) {
+                            item["message"] = (*message).clone();
+                        }
                     }
                 }
-                let turn_id = turn["id"].clone();
-                for message in messages
-                    .iter()
-                    .filter(|message| message["role"] == "user" && message["turnId"] == turn_id)
-                {
-                    let items = turn["items"].as_array().unwrap();
-                    if items.iter().any(|item| {
-                        item["type"] == "user_message" && item["message"]["id"] == message["id"]
-                    }) {
+                let mut extra = Vec::new();
+                for message in prompts {
+                    if message["id"]
+                        .as_str()
+                        .is_some_and(|id| !seen.insert(id.to_owned()))
+                    {
                         continue;
                     }
-                    let id = message
+                    if let Some(id) = message
                         .get("clientUserMessageId")
                         .or_else(|| message.get("id"))
-                        .cloned();
-                    if let Some(id) = id {
-                        turn["items"]
-                            .as_array_mut()
-                            .unwrap()
-                            .insert(0, json!({"id":id,"type":"user_message","message":message}));
+                    {
+                        extra.push(json!({"id":id,"type":"user_message","message":message}));
                     }
                 }
+                if !extra.is_empty() {
+                    items.splice(..0, extra.into_iter().rev());
+                }
+            }
+            if !stitched_frozen_turns.is_empty() {
+                let active_turn_ids: HashSet<String> = native_turns
+                    .iter()
+                    .filter_map(|turn| turn.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .collect();
+                let mut combined_turns =
+                    Vec::with_capacity(stitched_frozen_turns.len() + native_turns.len());
+                for turn in stitched_frozen_turns {
+                    let dominated = turn
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| active_turn_ids.contains(id));
+                    if !dominated {
+                        combined_turns.push(turn);
+                    }
+                }
+                combined_turns.extend(native_turns);
+                native_turns = combined_turns;
             }
         }
         let mut assistant_before_cursor = None;
@@ -358,7 +500,9 @@ impl RuntimeWorkRpcHandler {
                 before_cursor: if include_full_content {
                     None
                 } else {
-                    assistant_before_cursor.or(page_before_cursor)
+                    assistant_before_cursor
+                        .or(frozen_before_cursor)
+                        .or(page_before_cursor)
                 },
                 after_cursor: if include_full_content {
                     None

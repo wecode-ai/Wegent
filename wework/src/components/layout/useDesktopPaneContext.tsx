@@ -234,11 +234,12 @@ export function useDesktopPaneContext({
       },
       setRuntimeTaskSelectedModelAndOptions: (
         address: NonNullable<typeof currentRuntimeTask>,
-        model: (typeof splitModels)[number],
-        options: typeof splitSelectedModelOptions
+        model: (typeof splitModels)[number] | null,
+        options: typeof splitSelectedModelOptions,
+        origin?: 'handoff'
       ) => {
-        splitSetRuntimeTaskSelectedModelAndOptions(address, model, options)
-        projectChat.setRuntimeTaskSelectedModelAndOptions(address, model, options)
+        splitSetRuntimeTaskSelectedModelAndOptions(address, model, options, origin)
+        projectChat.setRuntimeTaskSelectedModelAndOptions(address, model, options, origin)
       },
       setRuntimeTaskSelectedModelOption: (
         address: NonNullable<typeof currentRuntimeTask>,

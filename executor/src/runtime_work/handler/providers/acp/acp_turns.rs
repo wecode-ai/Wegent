@@ -99,6 +99,8 @@ impl RuntimeWorkRpcHandler {
                         "Invalid ACP side session binding",
                     ));
                 }
+                let native_session =
+                    native_session.filter(|_| !turn.request.new_session || side_scope.is_some());
                 let personal_antigravity = cfg!(target_os = "macos")
                     && stage.is_none()
                     && matches!(
@@ -182,6 +184,28 @@ impl RuntimeWorkRpcHandler {
                 async move {
                     let mut cancel = cancel;
                     if startup.as_ref().is_some_and(|gate| !gate.try_activate()) {
+                        if request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA)
+                            == Some(&Value::Bool(true))
+                        {
+                            if let (Some(seg_id), Some(tok)) = (
+                                request
+                                    .extra
+                                    .get(super::handoff::HANDOFF_SEGMENT_ID_EXTRA)
+                                    .and_then(Value::as_str),
+                                request
+                                    .extra
+                                    .get("handoffLaunchToken")
+                                    .and_then(Value::as_str),
+                            ) {
+                                handler.finish_handoff_segment_fenced(
+                                    &id,
+                                    seg_id,
+                                    crate::runtime_work::store::HandoffExecutionState::Failed,
+                                    None,
+                                    tok,
+                                );
+                            }
+                        }
                         return;
                     }
                     let model = protected
@@ -331,6 +355,57 @@ impl RuntimeWorkRpcHandler {
                         }
                         outcome => outcome,
                     };
+                    if request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA)
+                        == Some(&Value::Bool(true))
+                    {
+                        if let (Some(segment_id), Some(tok)) = (
+                            request
+                                .extra
+                                .get(super::handoff::HANDOFF_SEGMENT_ID_EXTRA)
+                                .and_then(Value::as_str),
+                            request
+                                .extra
+                                .get("handoffLaunchToken")
+                                .and_then(Value::as_str),
+                        ) {
+                            let is_current =
+                                handler.is_current_local_task_execution(&id, execution_id);
+                            let session_ready = is_current
+                                && matches!(
+                                    outcome,
+                                    ExecutionOutcome::Completed { .. }
+                                        | ExecutionOutcome::WaitingForUserInput { .. }
+                                );
+                            let is_bound = session_ready
+                                && handler
+                                    .store
+                                    .handoff_segment_by_id(&id, segment_id)
+                                    .ok()
+                                    .flatten()
+                                    .and_then(|seg| seg.native_session_id)
+                                    .is_some();
+                            let state = if is_bound {
+                                crate::runtime_work::store::HandoffExecutionState::Completed
+                            } else {
+                                crate::runtime_work::store::HandoffExecutionState::Failed
+                            };
+                            let settled = handler
+                                .finish_handoff_segment_fenced(&id, segment_id, state, None, tok);
+                            if !is_bound && settled && protected.is_none() {
+                                // Clear any pre-prompt `executorSession` across ALL early
+                                // cancel/failure exits (including after forced stop evicted
+                                // `active_local_executions`); launch-token fencing ensures
+                                // no newer retry or handoff took over this segment.
+                                let _ = handler.store.update_task_metadata(&id, |task| {
+                                    if task.active_segment_id.as_deref() == Some(segment_id) {
+                                        if let Some(handle) = task.runtime_handle.as_object_mut() {
+                                            handle.remove("executorSession");
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }
                     let blocks = sink.finish_transcript();
                     handler
                         .finish_shell_outcome(&sink, &builder, outcome, blocks, &completion, None)
@@ -626,6 +701,11 @@ impl RuntimeWorkRpcHandler {
             Some(skills) => format!("{}\n\n{text}", skills.context),
             None => text,
         };
+        let text = match crate::runtime_work::api_context::portable_handoff_context(&request.extra)
+        {
+            Some(handoff_context) => format!("{handoff_context}\n\n{text}"),
+            None => text,
+        };
         let text = if request.system_prompt.is_empty() {
             text
         } else {
@@ -656,6 +736,20 @@ impl RuntimeWorkRpcHandler {
         }
         let actual_session = session.session_id();
         let lineage = json!([portable_provider.0, portable_provider.1, actual_session]).to_string();
+        let handoff_first_turn =
+            request.extra.get(super::handoff::HANDOFF_FIRST_TURN_EXTRA) == Some(&Value::Bool(true));
+        let handoff_segment_id = request
+            .extra
+            .get(super::handoff::HANDOFF_SEGMENT_ID_EXTRA)
+            .and_then(Value::as_str);
+        // Defer binding `native_session_id` and portable lineage on handoff Turn 1 until
+        // the prompt completes (or waits for user input), using the `pending_first_turn`
+        // continuation path (`session = None`) so failed/cancelled Turn 1 stays recoverable.
+        let delivery_session = if handoff_first_turn {
+            None
+        } else {
+            (session_id == Some(actual_session)).then_some(lineage.as_str())
+        };
         if super::automatic_turns::is_automatic_input(&request) {
             if protected_broker.is_some() {
                 if let Err(error) =
@@ -681,11 +775,7 @@ impl RuntimeWorkRpcHandler {
                 .store
                 .bind_initial_portable_session(id, &request.subtask_id, &lineage)
                 .and_then(|()| {
-                    self.deliver_portable_shell_input(
-                        id,
-                        &request.subtask_id,
-                        (session_id == Some(actual_session)).then_some(lineage.as_str()),
-                    )
+                    self.deliver_portable_shell_input(id, &request.subtask_id, delivery_session)
                 })
                 .is_err()
         {
@@ -919,6 +1009,42 @@ impl RuntimeWorkRpcHandler {
                 };
             }
         }
+        let session_ready = self.is_current_local_task_execution(id, execution_id)
+            && matches!(
+                outcome,
+                ExecutionOutcome::Completed { .. } | ExecutionOutcome::WaitingForUserInput { .. }
+            );
+        if let Some(segment_id) = handoff_segment_id.filter(|_| handoff_first_turn) {
+            if session_ready && protected_broker.is_none() {
+                if let Some(tok) = request
+                    .extra
+                    .get("handoffLaunchToken")
+                    .and_then(Value::as_str)
+                {
+                    let bound_session = session.session_id();
+                    if self
+                        .store
+                        .bind_handoff_segment_native_session_fenced(
+                            id,
+                            segment_id,
+                            bound_session,
+                            tok,
+                        )
+                        .unwrap_or(false)
+                    {
+                        if let Ok(Some(account_scope)) = self.store.sync_enrollment(id) {
+                            let _ = self.store.bind_handoff_lineage_session(
+                                id,
+                                segment_id,
+                                &account_scope,
+                                &request.subtask_id,
+                                &lineage,
+                            );
+                        }
+                    }
+                }
+            }
+        }
         if protected_broker.is_none() && commands_updated {
             let commands =
                 super::providers::native_commands_from_metadata(session.session_metadata());
@@ -937,7 +1063,7 @@ impl RuntimeWorkRpcHandler {
                 });
             });
         }
-        if can_park && result.is_ok() {
+        if can_park && result.is_ok() && (!handoff_first_turn || session_ready) {
             lease.park_if(id, (session, contexts), || {
                 self.store
                     .read_loaded_task(id, |task| {

@@ -636,7 +636,13 @@ fn is_automated_source(source: &Value) -> bool {
             .get("source")
             .or_else(|| source.get("type"))
             .and_then(Value::as_str),
-        Some("connection_event" | "connection_work" | "stand_in_activity" | "wework_control")
+        Some(
+            "connection_event"
+                | "connection_work"
+                | "stand_in_activity"
+                | "wework_control"
+                | "supervisor"
+        )
     )
 }
 
@@ -872,6 +878,7 @@ mod reply_tests {
             "connection_event",
             "stand_in_activity",
             "wework_control",
+            "supervisor",
         ] {
             let mut with_source_followup = transcript();
             with_source_followup["turns"]
@@ -939,9 +946,17 @@ mod reply_tests {
             );
         }
 
+        // An idle supervisor continuation must keep the user's unresolved form visible.
+        handler.mark_task_running_for_send("task-1","thread-1",root.path().to_str().unwrap(),
+            &ExecutionRequest::default(),
+            &json!({"message":"Review the constraints","clientUserMessageId":"review-1","source":{"source":"supervisor"}}));
         // Reloading from disk must retain both indexed pending questions.
         let reloaded = RuntimeWorkStore::new(store_path);
         let persisted = reloaded.get_task("task-1").unwrap();
+        assert_eq!(
+            persisted.interaction_status.as_deref(),
+            Some(INTERACTION_AWAITING_USER_REPLY)
+        );
         assert_eq!(
             persisted.runtime_handle["pendingAsyncQuestions"]["items"]
                 .as_object()
@@ -1016,6 +1031,7 @@ mod reply_tests {
             "connection_event",
             "stand_in_activity",
             "wework_control",
+            "supervisor",
         ] {
             assert!(!payload_settles_pending_async_questions(
                 &json!({"message":"auto","source":{"source":source}}),

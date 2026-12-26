@@ -373,6 +373,11 @@ export function mergeRuntimeConversationTurns(
       if (
         snapshotIndex !== undefined &&
         !aliasSnapshotIndexes.has(snapshotIndex) &&
+        // A provider can reuse an item ID across sessions. Two persisted
+        // turn identities stay distinct even when a page omits the user row.
+        (turn.runtimeMessageIndex === undefined ||
+          merged[snapshotIndex].runtimeMessageIndex === undefined ||
+          turn.id === merged[snapshotIndex].id) &&
         !haveConflictingUserMessageIds(turn, merged[snapshotIndex])
       ) {
         aliasSnapshotIndexes.add(snapshotIndex);

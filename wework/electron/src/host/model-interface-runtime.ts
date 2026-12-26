@@ -7,6 +7,7 @@ import type {
 const TASK_INPUT_METHODS = new Set([
   'runtime.tasks.create',
   'runtime.tasks.send',
+  'runtime.tasks.handoff.retry',
   'runtime.tasks.rollback',
   'runtime.tasks.interrupt_and_send',
 ])

@@ -17,6 +17,21 @@ const SCHEMA: &str = "
         native_session_id TEXT,
         tainted INTEGER NOT NULL DEFAULT 0
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS runtime_work_portable_lineage_segments (
+        task_id TEXT NOT NULL REFERENCES runtime_work_portable_lineage(task_id)
+            ON DELETE CASCADE ON UPDATE CASCADE,
+        segment_id TEXT NOT NULL,
+        account_scope TEXT NOT NULL,
+        runtime TEXT NOT NULL,
+        provider_instance_id TEXT,
+        first_turn_id TEXT NOT NULL,
+        binding_state TEXT NOT NULL CHECK(binding_state IN ('pending_first_turn', 'bound')),
+        native_session_id TEXT,
+        PRIMARY KEY(task_id, segment_id)
+    ) STRICT, WITHOUT ROWID;
+    CREATE UNIQUE INDEX IF NOT EXISTS runtime_work_portable_lineage_segments_session
+        ON runtime_work_portable_lineage_segments(task_id, native_session_id)
+        WHERE native_session_id IS NOT NULL;
     CREATE TABLE IF NOT EXISTS runtime_work_portable_continuation (
         task_id TEXT NOT NULL REFERENCES runtime_work_sync_enrollments(task_id)
             ON DELETE CASCADE ON UPDATE CASCADE,
@@ -115,6 +130,13 @@ pub(in crate::runtime_work) struct Turn {
     status: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum LineageBindOutcome {
+    Bound,
+    AlreadyBoundIdempotent,
+    RejectedTainted,
+}
+
 /// Links a verified portable completion to its native turn identity.
 pub(super) struct NativeTurn<'a> {
     pub session: &'a str,
@@ -199,8 +221,15 @@ pub(super) fn record(
         let (native_session, native_id) = if let Some(native) = native_turn {
             let session_matches: bool = tx
                 .query_row(
-                    "SELECT EXISTS (SELECT 1 FROM runtime_work_portable_lineage
-                        WHERE task_id = ?1 AND tainted = 0 AND native_session_id = ?2)",
+                    "SELECT EXISTS (
+                        SELECT 1 FROM runtime_work_portable_lineage
+                        WHERE task_id = ?1 AND tainted = 0 AND native_session_id = ?2
+                        UNION ALL
+                        SELECT 1 FROM runtime_work_portable_lineage_segments seg
+                        JOIN runtime_work_portable_lineage lineage USING (task_id)
+                        WHERE seg.task_id = ?1 AND lineage.tainted = 0
+                          AND seg.binding_state = 'bound' AND seg.native_session_id = ?2
+                    )",
                     params![task_id, native.session],
                     |row| row.get(0),
                 )
@@ -291,6 +320,159 @@ pub(super) fn has_continuation(db: &Connection, task: &str, turn: &str) -> io::R
     ).map_err(io::Error::other)
 }
 
+pub(super) fn register_handoff_lineage_segment(
+    tx: &Transaction<'_>,
+    task_id: &str,
+    segment_id: &str,
+    account_scope: &str,
+    runtime: &str,
+    provider_instance_id: Option<&str>,
+    first_turn_id: &str,
+) -> io::Result<bool> {
+    let inserted = tx
+        .execute(
+            "INSERT INTO runtime_work_portable_lineage_segments (
+                task_id, segment_id, account_scope, runtime, provider_instance_id,
+                first_turn_id, binding_state, native_session_id
+             )
+             SELECT lineage.task_id, ?2, enrollment.account_scope, ?4, ?5, ?6, 'pending_first_turn', NULL
+             FROM runtime_work_portable_lineage AS lineage
+             JOIN runtime_work_sync_enrollments AS enrollment USING (task_id)
+             WHERE lineage.task_id = ?1
+               AND lineage.tainted = 0
+               AND enrollment.account_scope = ?3
+             ON CONFLICT(task_id, segment_id) DO NOTHING",
+            params![
+                task_id,
+                segment_id,
+                account_scope,
+                runtime,
+                provider_instance_id,
+                first_turn_id
+            ],
+        )
+        .map_err(io::Error::other)?;
+    Ok(inserted == 1)
+}
+
+pub(super) fn bind_handoff_lineage_session(
+    db: &mut Connection,
+    task_id: &str,
+    segment_id: &str,
+    account_scope: &str,
+    first_turn_id: &str,
+    native_session_id: &str,
+) -> io::Result<LineageBindOutcome> {
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(io::Error::other)?;
+    let result = bind_handoff_in_tx(
+        &tx,
+        task_id,
+        segment_id,
+        account_scope,
+        first_turn_id,
+        native_session_id,
+    )?;
+    tx.commit().map_err(io::Error::other)?;
+    Ok(result)
+}
+
+pub(super) fn bind_handoff_in_tx(
+    tx: &Transaction<'_>,
+    task_id: &str,
+    segment_id: &str,
+    account_scope: &str,
+    first_turn_id: &str,
+    native_session_id: &str,
+) -> io::Result<LineageBindOutcome> {
+    let already_bound: bool = tx
+        .query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM runtime_work_portable_lineage_segments seg
+                JOIN runtime_work_portable_lineage lineage USING (task_id)
+                WHERE seg.task_id = ?1
+                  AND seg.segment_id = ?2
+                  AND seg.account_scope = ?3
+                  AND seg.first_turn_id = ?4
+                  AND seg.binding_state = 'bound'
+                  AND seg.native_session_id = ?5
+                  AND lineage.tainted = 0
+            )",
+            params![
+                task_id,
+                segment_id,
+                account_scope,
+                first_turn_id,
+                native_session_id
+            ],
+            |row| row.get(0),
+        )
+        .map_err(io::Error::other)?;
+    if already_bound {
+        return Ok(LineageBindOutcome::AlreadyBoundIdempotent);
+    }
+    let update_result = tx.execute(
+        "UPDATE runtime_work_portable_lineage_segments
+         SET native_session_id = ?5, binding_state = 'bound'
+         WHERE task_id = ?1
+           AND segment_id = ?2
+           AND account_scope = ?3
+           AND first_turn_id = ?4
+           AND binding_state = 'pending_first_turn'
+           AND native_session_id IS NULL
+           AND EXISTS (
+               SELECT 1 FROM runtime_work_portable_lineage
+               WHERE task_id = ?1 AND tainted = 0
+                 AND (native_session_id IS NULL OR native_session_id != ?5)
+           )",
+        params![
+            task_id,
+            segment_id,
+            account_scope,
+            first_turn_id,
+            native_session_id
+        ],
+    );
+    match update_result {
+        Ok(1) => Ok(LineageBindOutcome::Bound),
+        Ok(_)
+        | Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: rusqlite::ErrorCode::ConstraintViolation,
+                ..
+            },
+            _,
+        )) => {
+            retire_lineage(tx, task_id)?;
+            Ok(LineageBindOutcome::RejectedTainted)
+        }
+        Err(error) => Err(io::Error::other(error)),
+    }
+}
+
+pub(super) fn is_authorized_handoff_first_turn(
+    db: &Connection,
+    task_id: &str,
+    segment_id: &str,
+    turn_id: &str,
+) -> io::Result<bool> {
+    let mut stmt = db
+        .prepare_cached(
+            "SELECT EXISTS(
+                SELECT 1 FROM runtime_work_portable_lineage_segments seg
+                JOIN runtime_work_portable_lineage lineage USING (task_id)
+                WHERE seg.task_id = ?1
+                  AND seg.segment_id = ?2
+                  AND seg.first_turn_id = ?3
+                  AND lineage.tainted = 0
+            )",
+        )
+        .map_err(io::Error::other)?;
+    stmt.query_row(params![task_id, segment_id, turn_id], |row| row.get(0))
+        .map_err(io::Error::other)
+}
+
 pub(super) fn deliver_continuation(
     db: &Connection,
     task_id: &str,
@@ -323,8 +505,63 @@ pub(super) fn deliver_continuation(
     )
     .map_err(io::Error::other)?;
     let (scope, generation) = scope.unzip();
-    let verified = tx
-        .execute(
+    let has_handoff_segments: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM runtime_work_portable_lineage_segments WHERE task_id = ?1)",
+            [task_id],
+            |row| row.get(0),
+        )
+        .map_err(io::Error::other)?;
+    let verified = if has_handoff_segments {
+        // When handoff segments exist, continuation MUST match the currently active
+        // segment only (never reusing an older frozen segment's native session).
+        let active_segment_id: Option<String> = tx
+            .query_row(
+                "SELECT segment_id FROM runtime_work_handoff_segments
+                 WHERE task_id = ?1 ORDER BY segment_seq DESC LIMIT 1",
+                [task_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(io::Error::other)?;
+        match active_segment_id {
+            None => 0,
+            Some(active_segment_id) => tx
+                .execute(
+                    "UPDATE runtime_work_portable_continuation SET delivered = 1
+                     WHERE task_id = ?1 AND turn_id = ?2 AND account_scope = ?4 AND generation = ?5
+                       AND EXISTS (
+                           SELECT 1 FROM runtime_work_portable_lineage AS lineage
+                           JOIN runtime_work_portable_lineage_segments AS seg
+                             ON seg.task_id = lineage.task_id AND seg.segment_id = ?6
+                           WHERE lineage.task_id = ?1
+                             AND lineage.tainted = 0
+                             AND seg.account_scope = ?4
+                             AND (
+                                 (seg.first_turn_id = ?2 AND (
+                                     (seg.binding_state = 'pending_first_turn' AND ?3 IS NULL)
+                                     OR (seg.binding_state = 'bound' AND seg.native_session_id = ?3)
+                                 ))
+                                 OR (seg.first_turn_id != ?2
+                                     AND seg.binding_state = 'bound'
+                                     AND seg.native_session_id = ?3)
+                             )
+                       )
+                       AND EXISTS (SELECT 1 FROM runtime_work_portable_feed
+                         WHERE task_id = ?1 AND turn_sequence = 1)",
+                    params![
+                        task_id,
+                        turn_id,
+                        session,
+                        scope,
+                        generation,
+                        active_segment_id
+                    ],
+                )
+                .map_err(io::Error::other)?,
+        }
+    } else {
+        tx.execute(
             "UPDATE runtime_work_portable_continuation SET delivered = 1
          WHERE task_id = ?1 AND turn_id = ?2 AND account_scope = ?4 AND generation = ?5
            AND EXISTS (SELECT 1 FROM runtime_work_portable_lineage
@@ -333,7 +570,8 @@ pub(super) fn deliver_continuation(
              WHERE task_id = ?1 AND turn_sequence = 1)",
             params![task_id, turn_id, session, scope, generation],
         )
-        .map_err(io::Error::other)?;
+        .map_err(io::Error::other)?
+    };
     if verified == 0 {
         tx.execute(
             "UPDATE runtime_work_portable_lineage SET tainted = 1

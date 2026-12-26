@@ -12,6 +12,7 @@ pub(in crate::runtime_work::handler) struct TaskSendGate {
     id: String,
     registry: TaskSendGates,
     mutex: Arc<AsyncMutex<()>>,
+    pub(super) supervisor_settings: AsyncMutex<()>,
     pub(super) native_settled: tokio::sync::Notify,
 }
 
@@ -348,6 +349,7 @@ impl RuntimeWorkRpcHandler {
             id: id.to_owned(),
             registry: Arc::clone(&self.task_send_gates),
             mutex: Arc::new(AsyncMutex::new(())),
+            supervisor_settings: AsyncMutex::new(()),
             native_settled: tokio::sync::Notify::new(),
         });
         registry.insert(id.to_owned(), Arc::downgrade(&gate));

@@ -21,6 +21,8 @@ import type {
   RuntimeSupervisorResponse,
   RuntimeSupervisorRunNowRequest,
   RuntimeSupervisorSetRequest,
+  RuntimeHandoffRetryRequest,
+  RuntimeHandoffSegmentsResponse,
   RuntimeFileChangesRevertRequest,
   RuntimeFileChangesRevertResponse,
   RuntimeCompactRequest,
@@ -157,6 +159,11 @@ export interface ExecutorRuntimeClient {
   resolveRuntimeSupervisor: (
     data: RuntimeSupervisorResolveRequest
   ) => Promise<RuntimeSupervisorResponse>
+  listHandoffSegments?: (
+    address: RuntimeTaskAddress,
+    options?: { activeOnly?: boolean }
+  ) => Promise<RuntimeHandoffSegmentsResponse>
+  retryHandoffSegment?: (data: RuntimeHandoffRetryRequest) => Promise<RuntimeSendResponse>
   openRuntimeWorkspace: (data: RuntimeWorkspaceOpenRequest) => Promise<RuntimeWorkspaceOpenResponse>
   upsertLocalRuntimeProject: ReturnType<typeof createRuntimeWorkApi>['upsertLocalRuntimeProject']
   renameRuntimeWorkspace: (

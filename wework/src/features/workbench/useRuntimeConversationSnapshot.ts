@@ -1,26 +1,37 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import type { RuntimeTaskAddress } from '@/types/api'
 import {
+  EMPTY_HANDOFF_SEGMENTS,
   EMPTY_RUNTIME_CONVERSATION_SNAPSHOT,
   EMPTY_RUNTIME_CONVERSATION_METADATA,
   EMPTY_RUNTIME_QUEUED_MESSAGES,
+  getRuntimeConversationHandoffSegments,
   getRuntimeConversationMetadata,
   getRuntimeConversationQueuedMessages,
   getRuntimeConversationQueuePaused,
   getRuntimeConversationSnapshot,
   isLocalComposerAction,
   subscribeRuntimeConversation,
+  subscribeRuntimeConversationMetadata,
 } from './runtimeConversationCache'
 
 function useRuntimeConversationValue<T>(
   address: RuntimeTaskAddress | null,
   read: (address: RuntimeTaskAddress) => T,
-  empty: T
+  empty: T,
+  options?: { retainWhileSubscribed?: boolean }
 ) {
+  const retainWhileSubscribed = options?.retainWhileSubscribed
   const subscribe = useCallback(
     (listener: () => void) =>
-      address ? subscribeRuntimeConversation(address, listener) : () => {},
-    [address]
+      address
+        ? subscribeRuntimeConversation(
+            address,
+            listener,
+            retainWhileSubscribed === undefined ? undefined : { retainWhileSubscribed }
+          )
+        : () => {},
+    [address, retainWhileSubscribed]
   )
   const getSnapshot = useCallback(() => (address ? read(address) : empty), [address, empty, read])
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
@@ -32,6 +43,19 @@ export function useRuntimeConversationMetadata(address: RuntimeTaskAddress | nul
     getRuntimeConversationMetadata,
     EMPTY_RUNTIME_CONVERSATION_METADATA
   )
+}
+
+export function useRuntimeConversationHandoffSegments(address: RuntimeTaskAddress | null) {
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      address ? subscribeRuntimeConversationMetadata(address, listener) : () => {},
+    [address]
+  )
+  const getSnapshot = useCallback(
+    () => (address ? getRuntimeConversationHandoffSegments(address) : EMPTY_HANDOFF_SEGMENTS),
+    [address]
+  )
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
 export function useRuntimeConversationQueue(address: RuntimeTaskAddress | null) {

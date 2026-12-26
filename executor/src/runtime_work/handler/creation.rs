@@ -8,6 +8,31 @@ pub(super) use models::{codex_runtime_model_config, CreationModelProfiles};
 mod tests;
 
 impl RuntimeWorkRpcHandler {
+    pub(super) async fn resolve_supervisor_selection(
+        &self,
+        selection: &Value,
+        proxy_policy: Option<&Value>,
+    ) -> Result<Value, AppIpcError> {
+        let config = self.creation_supervisor_model_config(selection).await?;
+        let mut supervisor_request = ExecutionRequest {
+            model_config: config,
+            ..Default::default()
+        };
+        let supervisor_runtime =
+            if crate::runtime_work::supervisor_review::runner::selection_is_claude_code(selection) {
+                "claude_code"
+            } else {
+                "codex"
+            };
+        apply_creation_options(
+            &mut supervisor_request,
+            &json!({"runtime":supervisor_runtime,"modelSelection":selection,"modelOptions":selection["options"]}),
+        )?;
+        apply_creation_proxy_policy(&mut supervisor_request.model_config, proxy_policy);
+
+        Ok(supervisor_request.model_config)
+    }
+
     pub(super) async fn compile_creation_intent(
         &self,
         mut payload: Value,
@@ -85,22 +110,9 @@ impl RuntimeWorkRpcHandler {
                 normalized_selection(&json!({"modelSelection":supervisor["modelSelection"]}))?
                     .ok_or_else(|| creation_error("Supervisor model is required"))?;
             super::supervisor::configured_supervisor(supervisor, None)?;
-            let config = self
-                .creation_supervisor_model_config(&supervisor["modelSelection"])
+            supervisor["modelConfig"] = self
+                .resolve_supervisor_selection(&supervisor["modelSelection"], proxy_policy.as_ref())
                 .await?;
-            let mut supervisor_request = ExecutionRequest {
-                model_config: config,
-                ..Default::default()
-            };
-            apply_creation_options(
-                &mut supervisor_request,
-                &json!({"runtime":"codex","modelSelection":supervisor["modelSelection"],"modelOptions":supervisor["modelSelection"]["options"]}),
-            )?;
-            apply_creation_proxy_policy(
-                &mut supervisor_request.model_config,
-                proxy_policy.as_ref(),
-            );
-            supervisor["modelConfig"] = supervisor_request.model_config;
         }
         self.apply_backend_connection(&mut request);
         payload["executionRequest"] = serde_json::to_value(request)

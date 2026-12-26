@@ -257,7 +257,7 @@ async fn local_catalog_omits_tombstones_and_native_threads_already_listed() {
             &mut links,
             (&HashSet::from(["native-thread".into()]), &HashSet::new()),
             Instant::now(),
-            RuntimeTaskLink::list_summary,
+            RuntimeTaskLink::indexed_overview,
         )
         .unwrap();
     assert_eq!(

@@ -19,7 +19,7 @@ pub(super) struct BackgroundCommands {
 }
 
 #[derive(Clone, Default)]
-struct CompletedMessages {
+pub(super) struct CompletedMessages {
     thread: String,
     indexed: usize,
     messages: BTreeMap<String, usize>,
@@ -103,9 +103,13 @@ impl BackgroundCommands {
     }
 
     pub(super) fn forget(&mut self, task: &str) {
-        if let Some(previous) = self.tasks.remove(task) {
-            self.running -= previous.counted;
-        }
+        self.detach(task);
+    }
+
+    pub(super) fn detach(&mut self, task: &str) -> Option<CompletedMessages> {
+        let previous = self.tasks.remove(task)?;
+        self.running -= previous.counted;
+        Some(previous)
     }
 
     // Metadata changes can detach the cached thread without replacing its messages.

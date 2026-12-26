@@ -753,7 +753,11 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                   <PermissionModeSelector
                     {...selectedPermissionControls}
                     supportedModes={
-                      supportedPermissionModes ?? selectedPermissionControls.supportedModes
+                      supportedPermissionModes && selectedPermissionControls.supportedModes
+                        ? supportedPermissionModes.filter(mode =>
+                            selectedPermissionControls.supportedModes?.includes(mode)
+                          )
+                        : (supportedPermissionModes ?? selectedPermissionControls.supportedModes)
                     }
                     supportedCommandApprovals={commandApprovals}
                     aiCommandApprovalHelp={aiCommandApprovalHelp}

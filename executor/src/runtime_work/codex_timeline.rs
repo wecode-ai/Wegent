@@ -52,12 +52,36 @@ fn is_zero(value: &usize) -> bool {
 
 pub(crate) async fn load_timeline_page(
     client: &CodexAppServerClient,
+    thread: Value,
+    thread_id: &str,
+    cursor: Option<&str>,
+    limit: usize,
+    full_content: bool,
+    bounded_items: bool,
+) -> Result<CodexTranscriptPage, CodexTranscriptError> {
+    load_timeline_snapshot(
+        client,
+        thread,
+        thread_id,
+        cursor,
+        limit,
+        full_content,
+        bounded_items,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn load_timeline_snapshot(
+    client: &CodexAppServerClient,
     mut thread: Value,
     thread_id: &str,
     cursor: Option<&str>,
     limit: usize,
     full_content: bool,
     bounded_items: bool,
+    snapshot: Option<&mut Option<Value>>,
 ) -> Result<CodexTranscriptPage, CodexTranscriptError> {
     let target = cursor.and_then(|cursor| cursor.strip_prefix(TURN_CURSOR_PREFIX));
     let previous: Option<TimelineCursor> = cursor
@@ -70,13 +94,26 @@ pub(crate) async fn load_timeline_page(
         })
         .transpose()
         .map_err(str::to_owned)?;
-    let read_metadata = super::codex_transcript_page::request_codex_turn_page(
-        client,
-        json!({
-            "threadId": thread_id, "limit": 100,
-            "sortDirection": "desc", "itemsView": "notLoaded",
-        }),
-    );
+    // An export consumes the entire native page, then spools it immediately.
+    // Interactive byte slicing would repeatedly decode the same saved remainder.
+    let exporting = snapshot.is_some();
+    let read_metadata = async {
+        if let Some(metadata) = snapshot.as_deref().and_then(Option::as_ref) {
+            return Ok::<_, String>(metadata.clone());
+        }
+        let metadata = super::codex_transcript_page::request_codex_turn_page(
+            client,
+            json!({
+                "threadId": thread_id, "limit": 100,
+                "sortDirection": "desc", "itemsView": "notLoaded",
+            }),
+        )
+        .await?;
+        if let Some(slot) = snapshot {
+            *slot = Some(metadata.clone());
+        }
+        Ok(metadata)
+    };
     // A continuation has already passed initial history admission. Its first
     // provider cursor is independent of the refreshed turn lifecycle metadata.
     let (mut metadata, mut first_page) = match previous.as_ref() {
@@ -140,7 +177,7 @@ pub(crate) async fn load_timeline_page(
         };
         let provider_cursor = next_cursor.clone();
         let (mut page, read_bytes, has_remainder, consumed, retained) =
-            if !bounded_items || full_content || target.is_some() {
+            if exporting || !bounded_items || full_content || target.is_some() {
                 (page, 0, false, 0, None)
             } else {
                 let already_has_entries = !entries.is_empty();
@@ -166,6 +203,19 @@ pub(crate) async fn load_timeline_page(
                 .and_then(Value::as_array_mut)
                 .ok_or("timeline page has no data")?,
         );
+        if exporting
+            && page_entries
+                .iter()
+                .any(|entry| match entry["type"].as_str() {
+                    Some("item" | "turnStarted" | "turnCompleted") => {
+                        timeline_entry_turn_id(entry).is_none()
+                    }
+                    Some(_) => false,
+                    None => true,
+                })
+        {
+            return Err("Invalid Codex timeline entry".into());
+        }
         let target_found = target.is_some_and(|target| {
             page_entries.iter().any(|entry| {
                 timeline_entry_turn_id(entry).as_deref() == Some(target)
@@ -195,10 +245,11 @@ pub(crate) async fn load_timeline_page(
                 entry_offset + consumed
             };
         } else {
-            next_cursor = string_field(&page, "nextCursor");
+            next_cursor = super::codex_transcript_page::history_next_cursor(&page, exporting)?;
             entry_offset = 0;
         }
         if target_found
+            || exporting
             || (next_cursor.is_none() && page_snapshot.is_none() && entry_offset == 0)
             || (!full_content && (has_remainder || page_bytes >= 2 * 1024 * 1024))
             || (!full_content && target.is_none() && entries.len() >= budget)

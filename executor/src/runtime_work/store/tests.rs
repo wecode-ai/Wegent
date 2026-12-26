@@ -1103,6 +1103,53 @@ fn task_list_does_not_wait_for_telemetry_database_writes() {
 }
 
 #[test]
+fn pending_sqlite_turn_write_leaves_other_conversations_readable() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let root = tempfile::tempdir().unwrap();
+    let store = RuntimeWorkStore::open_device(
+        root.path().join("index.json"),
+        &root.path().join("tasks.sqlite"),
+        true,
+    );
+    for id in ["writing", "reading"] {
+        store
+            .try_upsert_task(RuntimeTaskLink::new_pending(
+                id.into(),
+                String::new(),
+                id.into(),
+            ))
+            .unwrap();
+    }
+    let bulk = store.sqlite_writer().unwrap().unwrap();
+    let (start, started) = mpsc::channel();
+    let writer = store.clone();
+    let pending = std::thread::spawn(move || {
+        start.send(()).unwrap();
+        writer.update_task_metadata("writing", |task| task.title = "updated".into())
+    });
+    started.recv_timeout(Duration::from_secs(2)).unwrap();
+    let (send, read) = mpsc::channel();
+    let reader = store.clone();
+    let reading = std::thread::spawn(move || {
+        send.send(reader.task_overview("reading").unwrap().title)
+            .unwrap();
+    });
+    let title = read.recv_timeout(Duration::from_secs(2));
+    let waiting = !pending.is_finished();
+    drop(bulk);
+    reading.join().unwrap();
+    pending.join().unwrap().unwrap();
+    assert_eq!(
+        title.expect("reader waited for a different task's writer"),
+        "reading"
+    );
+    assert!(waiting);
+    assert_eq!(store.task_overview("writing").unwrap().title, "updated");
+}
+
+#[test]
 fn unchanged_task_list_does_not_wait_for_the_persistence_lock() {
     use std::sync::mpsc;
     use std::time::Duration;
@@ -1244,6 +1291,7 @@ fn claude_atomic_outcome_commits_session_and_reply_together() {
             reply.clone(),
             101,
             Some(PortableTurnStatus::Completed),
+            None,
             |_| true,
             |task| {
                 assert!(task.runtime_handle.get("messages").is_none());
@@ -1332,8 +1380,7 @@ fn migrated_device_writes_task_rows_and_reads_legacy_export_after_restart() {
          BEGIN SELECT RAISE(ABORT, 'append must not replace existing transcript rows'); END;",
     )
     .unwrap();
-    let presentation =
-        serde_json::json!({"clientUserMessageId":"command-2","content":"Presentation"});
+    let presentation = serde_json::json!({"clientUserMessageId":"command-2","turnId":"turn-2","content":"Presentation"});
     owner
         .record_shell_message(
             "task",
@@ -1356,6 +1403,11 @@ fn migrated_device_writes_task_rows_and_reads_legacy_export_after_restart() {
         })
         .unwrap();
     assert_eq!(peer.get_task("task").unwrap().title, "Committed turn");
+    assert_eq!(
+        peer.read_indexed_task("task", |task, index| index
+            .has_bound_client(&task.runtime_handle, "command-2")),
+        Some(true)
+    );
     assert_eq!(
         peer.get_task("task").unwrap().runtime_handle["userMessagePresentations"][0],
         presentation
@@ -1520,6 +1572,19 @@ fn binding_an_opening_prompt_writes_only_that_presentation() {
                     .is_none()
             );
         }
+        assert_eq!(
+            store.read_indexed_task("task", |task, index| {
+                index.has_bound_client(&task.runtime_handle, &client_id)
+                    && index
+                        .matching(Some("thread"), &["turn"].into(), &Default::default())
+                        .into_iter()
+                        .eq([last])
+                    && index
+                        .matching(Some("thread"), &["rejected"].into(), &Default::default())
+                        .is_empty()
+            }),
+            Some(true)
+        );
         writes.push(
             db.query_row("SELECT count(*), max(ordinal) FROM writes", [], |row| {
                 Ok((row.get::<_, usize>(0)?, row.get::<_, usize>(1)?))
@@ -1701,10 +1766,13 @@ fn claude_turn_revision_commits_both_messages_binding_and_relation_without_rewri
             "id":id, "role":role, "turnId":turn, "content":content,
         })
     };
-    let old_user = message("user-original", "user", "source", "original question");
+    let mut old_user = message("user-original", "user", "source", "original question");
+    old_user["clientUserMessageId"] = json!("user-original");
     let old_reply = message("reply-original", "assistant", "source", "original reply");
     assert!(store
-        .record_shell_message("task", "source", Some(old_user.clone()), None, |_| {})
+        .record_shell_message("task", "source", Some(old_user.clone()), Some(json!({
+            "clientUserMessageId":"user-original", "content":"original question", "ensureVisible":true
+        })), |_| {})
         .is_some());
     assert!(store
         .record_shell_outcome(
@@ -1808,7 +1876,11 @@ fn claude_turn_revision_commits_both_messages_binding_and_relation_without_rewri
             json!([old_user, old_reply, new_user, new_reply])
         );
         assert_eq!(
-            handle["userMessagePresentations"][0]["turnId"],
+            handle["userMessagePresentations"][0]["ensureVisible"],
+            false
+        );
+        assert_eq!(
+            handle["userMessagePresentations"][1]["turnId"],
             "replacement"
         );
         assert_eq!(

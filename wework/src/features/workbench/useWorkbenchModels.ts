@@ -51,8 +51,8 @@ export function useWorkbenchModels({
   const source = useMemo(() => createWorkbenchModelSource(api, traceId), [api, traceId])
   const persistentModeEnabled = usePersistentModeEnabled()
   const getSelectedModelOptionsForScope = useCallback(
-    (scope: string) => {
-      const options = source.getSelectedModelOptionsForScope(scope)
+    (scope: string, sessionPermission?: string) => {
+      const options = source.getSelectedModelOptionsForScope(scope, sessionPermission)
       return persistentModeEnabled ? options : withoutPersistentMode(options)
     },
     [source, persistentModeEnabled]
@@ -302,7 +302,7 @@ export function useWorkbenchModels({
           persist,
         })
       }
-      source.option(targetScopeKey, nextOptions)
+      source.option(targetScopeKey, nextOptions, optionId)
       if (!persist) {
         if (optionId === RUNTIME_COMMAND_APPROVAL_OPTION) {
           onScopedCommandApprovalChange?.(runtimeCommandApprovalMode(nextOptions))

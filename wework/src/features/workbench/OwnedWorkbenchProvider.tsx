@@ -51,7 +51,7 @@ import {
   resolveProjectWorkPreferenceScope,
 } from './projectWorkPreferences'
 import { findModelForSelection, modelSelectionFromRuntimeHandle } from './runtimeContextUsage'
-import { defaultNewChatModelSelection } from './runtimeModelSelection'
+import { defaultNewChatModelSelection, restoreSessionModelSelection } from './runtimeModelSelection'
 import { RuntimeTaskLifecycleStore, useRuntimeTaskSummaryResolver } from './runtimeTaskLifecycle'
 import { useBlankPaneModelSelection } from './useBlankPaneModelSelection'
 import { useRuntimeTaskModelSelection } from './useRuntimeTaskModelSelection'
@@ -429,19 +429,32 @@ export function OwnedWorkbenchProvider({
       : null
     return selection ? fixedProjectModelSelection(selection) : null
   }, [state.currentProject, state.currentRuntimeTask, state.runtimeWork])
-  const savedTaskModelSelection = resolveRuntimeTaskSummary(
-    state.currentRuntimeTask
-  )?.modelSelection
+  const savedTask = resolveRuntimeTaskSummary(state.currentRuntimeTask)
+  const savedTaskModelSelection = savedTask?.modelSelection
+  const taskHandle = savedTask?.runtimeHandle ?? state.currentRuntimeTask?.runtimeHandle
+  const savedProfile = taskHandle?.runtimePermissionProfile
+  const savedClaudeMode = taskHandle?.claudePermissionMode
   const modelSelectionConfig = useMemo(() => {
     if (state.currentRuntimeTask) {
-      return (
+      // Seed the automatic cache with session permissions before the picker
+      // can treat restored model options as a new user selection.
+      return restoreSessionModelSelection(
         savedTaskModelSelection ??
-        modelSelectionFromRuntimeHandle(state.currentRuntimeTask.runtimeHandle) ??
-        null
+          modelSelectionFromRuntimeHandle(state.currentRuntimeTask.runtimeHandle) ??
+          null,
+        savedProfile,
+        savedClaudeMode
       )
     }
     return projectModelSelection ?? getNewChatModelSelection(currentUser) ?? null
-  }, [currentUser, projectModelSelection, savedTaskModelSelection, state.currentRuntimeTask])
+  }, [
+    currentUser,
+    projectModelSelection,
+    savedTaskModelSelection,
+    savedProfile,
+    savedClaudeMode,
+    state.currentRuntimeTask,
+  ])
   const defaultModelSelectionConfig = defaultNewChatModelSelection
   const persistNewChatModelSelection = usePersistNewChatModelSelection({
     latestUserPreferencesRef,

@@ -61,6 +61,11 @@ import type {
   RuntimeSendRequest,
 } from '@wegent/chat-core/runtime-task-api-types'
 export type {
+  HandoffContextMetadata,
+  HandoffSegmentRecord,
+  HandoffTargetPayload,
+  RuntimeHandoffRetryRequest,
+  RuntimeHandoffSegmentsResponse,
   RuntimeAdditionalContextKind,
   RuntimeAdditionalContextEntry,
   RuntimeAdditionalContext,
@@ -87,6 +92,9 @@ export type {
 import type {
   RuntimeGoal,
   RuntimeSupervisorState,
+  RuntimeSupervisorReviewMode,
+  RuntimeSupervisorTriggerMode,
+  RuntimeSupervisorReviewTargets,
   RuntimeGoalStatus,
   RuntimeSupervisorMode,
   ModelSelectionConfig,
@@ -95,6 +103,9 @@ export type {
   RuntimeGoal,
   RuntimeTurnUpdatedPayload,
   RuntimeSupervisorState,
+  RuntimeSupervisorReviewMode,
+  RuntimeSupervisorTriggerMode,
+  RuntimeSupervisorReviewTargets,
   RuntimeTaskTitleUpdatedPayload,
   ChatChunkPayload,
   ChatDonePayload,
@@ -475,6 +486,11 @@ export interface RuntimeSupervisorSetRequest {
   modelSelection?: ModelSelectionConfig | null
   modelConfig?: Record<string, unknown> | null
   intervalSeconds: number
+  reviewMode?: RuntimeSupervisorReviewMode
+  triggerMode?: RuntimeSupervisorTriggerMode
+  reviewTargets?: RuntimeSupervisorReviewTargets | null
+  maxAutoCorrectionsPerUserTurn?: number
+  dataEgressAcknowledged?: boolean
 }
 
 export type RuntimeSupervisorCreateInput = Omit<RuntimeSupervisorSetRequest, 'address'>
@@ -485,19 +501,26 @@ export interface RuntimeSupervisorClearRequest {
 
 export interface RuntimeSupervisorRunNowRequest {
   address: RuntimeTaskAddress
+  reviewMode?: RuntimeSupervisorReviewMode
+  reviewTargets?: RuntimeSupervisorReviewTargets | null
 }
 
 export interface RuntimeSupervisorResolveRequest {
   address: RuntimeTaskAddress
   suggestionId: string
   status: 'accepted' | 'dismissed'
+  send?: boolean
+  clientUserMessageId?: string
 }
 
 export interface RuntimeSupervisorResponse {
   accepted: boolean
   taskId: string
   supervisor: RuntimeSupervisorState | null
+  sendReceipt?: Record<string, unknown>
+  replayed?: boolean
   error?: string | null
+  code?: string | null
 }
 
 export interface RuntimeWorkspaceOpenRequest {

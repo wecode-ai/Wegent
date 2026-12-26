@@ -574,6 +574,9 @@ impl RuntimeWorkRpcHandler {
                 .map(Value::take)
                 .filter(Value::is_object)
                 .unwrap_or_else(|| json!({}));
+            if let Some(root) = payload.as_object_mut() {
+                crate::runtime_work::api_context::strip_untrusted_portable_handoff_context(root);
+            }
             // Only a live Backend socket can supply the authorized recipient.
             // General IPC dispatch and scoped task grants cannot initiate a turn.
             if method == "runtime.a2a.turn" {
@@ -586,6 +589,9 @@ impl RuntimeWorkRpcHandler {
                 if let Some(request) = payload.get_mut(field).and_then(Value::as_object_mut) {
                     request.remove(COMPILED_CONTINUATION_ACCOUNT);
                     request.remove(RESTORED_TURN_MARKER);
+                    crate::runtime_work::api_context::strip_untrusted_portable_handoff_context(
+                        request,
+                    );
                 }
             }
             if method == "runtime.tasks.project_snapshot" {

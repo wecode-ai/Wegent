@@ -184,14 +184,8 @@ fn page_presentations(
     if presentation_eligibility::has_exceptions(db, id)? {
         return Ok(None);
     }
-    let mut lookup = db
-        .prepare_cached(
-            "SELECT payload FROM runtime_work_presentations WHERE task_id = ?1 AND client_id = ?2
-         ORDER BY ordinal",
-        )
-        .map_err(io::Error::other)?;
     let mut loaded = HashSet::new();
-    let mut presentations = Vec::new();
+    let mut ids = Vec::new();
     for message in messages {
         let Some(client_id) = message["clientUserMessageId"]
             .as_str()
@@ -207,13 +201,30 @@ fn page_presentations(
             continue;
         };
         if loaded.insert(client_id) {
-            let rows = lookup
-                .query_map(params![id, client_id], |row| row.get::<_, Vec<u8>>(0))
-                .map_err(io::Error::other)?;
-            for payload in rows {
-                presentations.push(serde_json::from_slice(&payload.map_err(io::Error::other)?)?);
-            }
+            ids.push(client_id);
         }
     }
+    if ids.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    // Ordinary pages retain all matching rows in first-client, then ordinal order.
+    let mut lookup = db
+        .prepare_cached(
+            "SELECT p.payload FROM json_each(?2) ids
+         CROSS JOIN runtime_work_presentations p INDEXED BY runtime_work_presentation_id
+         WHERE p.task_id = ?1 AND p.client_id = ids.value
+         ORDER BY ids.key, p.ordinal",
+        )
+        .map_err(io::Error::other)?;
+    let rows = lookup
+        .query_map(params![id, serde_json::to_string(&ids)?], |row| {
+            row.get::<_, Vec<u8>>(0)
+        })
+        .map_err(io::Error::other)?;
+    let presentations = rows
+        .map(|row| {
+            serde_json::from_slice(&row.map_err(io::Error::other)?).map_err(io::Error::other)
+        })
+        .collect::<io::Result<Vec<_>>>()?;
     Ok(Some(presentations))
 }

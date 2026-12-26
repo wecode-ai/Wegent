@@ -34,6 +34,7 @@ import {
 import { type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
 import { useWorkbenchPaneSession } from './useWorkbenchPaneSession'
 import { useWorkbenchPaneEnvironment } from './useWorkbenchPaneEnvironment'
+import { harnessModelCatalog } from '@/features/workbench/runtimeModelSelection'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type { LocalHarnessWorkbenchSession } from './localHarnessWorkbench'
 import type { WorkspaceAddMenuItem } from './workspace-panels/WorkspaceAddMenu'
@@ -44,6 +45,7 @@ import type { DesktopPaneWorkspaceSession } from './desktopPaneWorkspaceSession'
 import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchContextTypes'
 import type { Dispatch, SetStateAction } from 'react'
 import type { RuntimePaneSendOptions } from './workbenchPaneSessionTypes'
+
 interface Input {
   captureScope: DesktopPaneWorkspaceSession['captureScope']
   onLocalHarnessSessionStarted: NonNullable<
@@ -59,6 +61,7 @@ interface Input {
   currentProject: WorkbenchPaneIdentity['currentProject']
   paneModelChat: ProjectChatControls
   newChatLauncher: 'conversation' | RuntimeProviderId
+  handoffModelKey?: string | null
   localHarnessModelKeys: Partial<Record<LocalHarnessId, string | null>>
   enabledLocalHarnesses: LocalHarnessPreference[]
   localHarnesses: LocalHarnessDescriptor[]
@@ -96,6 +99,7 @@ export function useDesktopPaneHarnessActions({
   currentProject,
   paneModelChat,
   newChatLauncher,
+  handoffModelKey,
   localHarnessModelKeys,
   enabledLocalHarnesses,
   localHarnesses,
@@ -132,29 +136,30 @@ export function useDesktopPaneHarnessActions({
       ),
     [paneModelChat.models, paneModelChat.selectedModel, paneModelChat.selectedModelOptions]
   )
-  const getSelectedHarnessModel = useCallback(
-    (
-      preference: LocalHarnessPreference,
-      options: LocalHarnessModelOption[]
-    ): LocalHarnessModelOption | null => {
-      const hasPendingSelection = Object.prototype.hasOwnProperty.call(
-        localHarnessModelKeys,
-        preference.id
-      )
-      const configuredKey = hasPendingSelection
+  const configuredModelKey = useCallback(
+    (preference: LocalHarnessPreference) =>
+      Object.prototype.hasOwnProperty.call(localHarnessModelKeys, preference.id)
         ? localHarnessModelKeys[preference.id]
-        : preference.modelKey
-      if (!configuredKey) return null
-      return options.find(option => option.key === configuredKey) ?? null
-    },
+        : preference.modelKey,
     [localHarnessModelKeys]
   )
-  const harnessModelOptions = selectedHarnessPreference
-    ? getHarnessModelOptions(selectedHarnessPreference.id)
-    : []
-  const selectedHarnessModel = selectedHarnessPreference
-    ? getSelectedHarnessModel(selectedHarnessPreference, harnessModelOptions)
-    : null
+  const harnessId = selectedHarnessPreference?.id
+  const catalog = currentRuntimeTask && harnessId ? harnessModelCatalog(projectChat.models) : null
+  const harnessModelOptions = useMemo(() => {
+    if (!harnessId) return []
+    return catalog?.options ?? getHarnessModelOptions(harnessId)
+  }, [catalog, getHarnessModelOptions, harnessId])
+  const selectedHarnessModel = useMemo(() => {
+    if (!selectedHarnessPreference) return null
+    const key =
+      handoffModelKey !== undefined
+        ? handoffModelKey
+        : configuredModelKey(selectedHarnessPreference)
+    if (!key) return null
+    return catalog
+      ? (catalog.byKey.get(key) ?? null)
+      : (harnessModelOptions.find(option => option.key === key) ?? null)
+  }, [catalog, configuredModelKey, handoffModelKey, harnessModelOptions, selectedHarnessPreference])
   const selectedHarnessInstalled = Boolean(
     selectedHarnessPreference &&
     localHarnesses.some(harness => harness.id === selectedHarnessPreference.id && harness.installed)
@@ -414,6 +419,11 @@ export function useDesktopPaneHarnessActions({
     services.runtimeWorkApi,
     t,
   ])
+  const selectedHarnessPermissionMode = selectedHarnessPreference
+    ? (findRuntimeProvider(selectedHarnessPreference.id)?.harnessLaunch?.mapRuntimePermissionMode(
+        selectedHarnessPreference.permissionMode
+      ) ?? 'default')
+    : undefined
   const submitWorkbenchInput = async (value?: string, options?: RuntimePaneSendOptions) => {
     if (currentRuntimeTask || activeNewChatLauncher === 'conversation') {
       return submitPaneInput(value, options)
@@ -423,10 +433,7 @@ export function useDesktopPaneHarnessActions({
       ...options,
       runtime: provider?.id ?? activeNewChatLauncher,
       runtimeExecutablePath: selectedHarnessExecutablePath,
-      runtimePermissionMode:
-        provider?.harnessLaunch?.mapRuntimePermissionMode(
-          selectedHarnessPreference?.permissionMode
-        ) ?? 'default',
+      runtimePermissionMode: selectedHarnessPermissionMode,
       modelSelection: selectedHarnessModel
         ? {
             modelName: selectedHarnessModel.model.name,
@@ -518,6 +525,7 @@ export function useDesktopPaneHarnessActions({
   const harnessSessionPickerOptions = useMemo(() => {
     if (!pickerOpen) return []
     return enabledLocalHarnesses.map(preference => {
+      const key = configuredModelKey(preference)
       const models = services?.localHarnessModelApi ? getHarnessModelOptions(preference.id) : []
       return {
         id: preference.id,
@@ -526,7 +534,7 @@ export function useDesktopPaneHarnessActions({
           !workspaceSupportsHarness ||
           !localHarnesses.some(harness => harness.id === preference.id && harness.installed),
         models,
-        selectedModel: getSelectedHarnessModel(preference, models),
+        selectedModel: key ? (models.find(option => option.key === key) ?? null) : null,
       }
     })
   }, [
@@ -535,7 +543,7 @@ export function useDesktopPaneHarnessActions({
     workspaceSupportsHarness,
     enabledLocalHarnesses,
     getHarnessModelOptions,
-    getSelectedHarnessModel,
+    configuredModelKey,
     localHarnesses,
     services,
   ])
@@ -571,6 +579,8 @@ export function useDesktopPaneHarnessActions({
   )
   return {
     selectedHarnessPreference,
+    selectedHarnessExecutablePath,
+    selectedHarnessPermissionMode,
     getHarnessModelOptions,
     harnessModelOptions,
     selectedHarnessModel,

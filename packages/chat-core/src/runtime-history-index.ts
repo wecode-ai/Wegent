@@ -1,5 +1,6 @@
 import { compareNativePositions } from './runtime-conversation'
-import { lastHistoryIndex } from './runtime-history-pages'
+import { appendHistory, historyPrefix, lastHistoryIndex } from './runtime-history-pages'
+import { retainProjectionForRemoval } from './runtime-turn-projection'
 import { isUnsettledTurnStatus } from './runtime-turn-merge'
 import { EmptyBTree } from 'sorted-btree'
 import type BTree from 'sorted-btree'
@@ -339,11 +340,11 @@ class Counts {
     this.counts.set(id, count || undefined)
   }
 
-  addTurn(turn: Turn) {
+  addTurn(turn: Turn, delta = 1) {
     const ids = aliases(turn)
-    if (turn.id) this.change(turn.id, 1)
-    for (const id of ids.users) this.change(id, 1)
-    for (const id of ids.assistants) this.change(id, 1)
+    if (turn.id) this.change(turn.id, delta)
+    for (const id of ids.users) this.change(id, delta)
+    for (const id of ids.assistants) this.change(id, delta)
   }
 
   apply(deltas: ReadonlyMap<string, number>) {
@@ -510,6 +511,36 @@ export function retainHistoryForAppend(before: Turn[], after: Turn[], turn: Turn
   if (!next) return indexRuntimeHistorySnapshot(after)
   next.updateTurn(turn, before.length)
   locations.set(after, next)
+}
+
+// A failed launch is normally the last turn or immediately before its retry.
+// Share older pages and update just the positions shifted by its removal.
+export function removeHistoryTurn(before: Turn[], id: string): Turn[] {
+  const index = locations.get(before)
+  const removed = index?.find('t:' + id)
+  if (removed === undefined || !index) {
+    const after = before.filter(turn => turn.id !== id)
+    indexRuntimeHistorySnapshot(after)
+    return after
+  }
+  if (removed < 0) return before
+  const after = appendHistory(historyPrefix(before, removed), before.slice(removed + 1))
+  const next = index.fork()
+  next.updateTurn(before[removed])
+  for (let i = removed; i < after.length; i++) {
+    next.updateTurn(after[i])
+    next.updateTurn(after[i], i)
+  }
+  locations.set(after, next)
+  const tail = tails.get(before)
+  if (tail && after.length > 1) {
+    const remaining = tail.fork()
+    // The first row is outside the tail. Removing it promotes the second.
+    remaining.addTurn(before[Math.max(1, removed)], -1)
+    tails.set(after, remaining)
+  }
+  retainProjectionForRemoval(before, after, removed)
+  return after
 }
 
 export function retainHistoryForMerge(before: Turn[], after: Turn[], target: number, removed: number) {

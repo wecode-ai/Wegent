@@ -586,3 +586,123 @@ test.each(['throw', 'reject', 'pending'])(
     expect(error.stack.includes(provider.api_key)).toBe(false)
   }
 )
+
+async function saveDualProtocolModel() {
+  await save([
+    {
+      ...provider,
+      models: [
+        {
+          ...provider.models[0],
+          interfaces: {
+            'openai-responses': {
+              provider_id: 'responses',
+              model_id: 'responses-model',
+              request_path: '/responses',
+            },
+          },
+        },
+      ],
+    },
+    {
+      id: 'responses',
+      name: 'Responses API',
+      base_url: 'https://responses.example/v1',
+      api_format: 'openai-responses',
+      api_key: 'native-responses-secret',
+      models: [],
+    },
+  ])
+}
+
+test('sends and retries a local model through the target runtime interface', async () => {
+  await saveDualProtocolModel()
+  for (const [source, target, protocol, model] of [
+    ['codex', 'claude_code', 'anthropic-messages', 'saved-model'],
+    ['acp', 'claude_code', 'anthropic-messages', 'saved-model'],
+    ['claude_code', 'codex', 'openai-responses', 'responses-model'],
+  ]) {
+    for (const retry of [false, true]) {
+      await runtime.request({
+        method: retry ? 'runtime.tasks.handoff.retry' : 'runtime.tasks.send',
+        params: {
+          address: { runtime: retry ? target : source },
+          ...(!retry && { handoffTarget: { runtime: target } }),
+          executionRequest: { model_config: reference },
+        },
+      })
+      expect(local.request.mock.calls.at(-1)?.[1].executionRequest.model_config).toMatchObject({
+        upstream_api_format: protocol,
+        model_id: model,
+      })
+    }
+  }
+})
+
+test('preserves claude_code supervisor identity and selects anthropic-messages on a codex task', async () => {
+  await saveDualProtocolModel()
+  const claudeSupervisorRef = {
+    ...reference,
+    runtime: 'claude_code',
+    runnerModelRuntime: 'claude_code',
+  }
+
+  // 1. Standalone runtime.tasks.supervisor.set on a codex task
+  await runtime.request({
+    method: 'runtime.tasks.supervisor.set',
+    params: {
+      taskId: 'task-1',
+      runtime: 'codex',
+      modelConfig: claudeSupervisorRef,
+    },
+  })
+  expect(local.request).toHaveBeenLastCalledWith(
+    'runtime.tasks.supervisor.set',
+    {
+      taskId: 'task-1',
+      runtime: 'codex',
+      modelConfig: expect.objectContaining({
+        api_key: provider.api_key,
+        upstream_api_format: 'anthropic-messages',
+        responses_url: 'https://saved.example/v1/messages',
+        runtime: 'claude_code',
+        runnerModelRuntime: 'claude_code',
+      }),
+    },
+    undefined
+  )
+
+  // 2. Embedded initialSupervisor inside runtime.tasks.create for a codex task
+  await runtime.request({
+    method: 'runtime.tasks.create',
+    params: {
+      runtime: 'codex',
+      modelConfig: reference,
+      initialSupervisor: {
+        mode: 'suggest',
+        modelConfig: claudeSupervisorRef,
+      },
+    },
+  })
+  expect(local.request).toHaveBeenLastCalledWith(
+    'runtime.tasks.create',
+    {
+      runtime: 'codex',
+      modelConfig: expect.objectContaining({
+        api_key: 'native-responses-secret',
+        upstream_api_format: 'openai-responses',
+      }),
+      initialSupervisor: {
+        mode: 'suggest',
+        modelConfig: expect.objectContaining({
+          api_key: provider.api_key,
+          upstream_api_format: 'anthropic-messages',
+          responses_url: 'https://saved.example/v1/messages',
+          runtime: 'claude_code',
+          runnerModelRuntime: 'claude_code',
+        }),
+      },
+    },
+    undefined
+  )
+})

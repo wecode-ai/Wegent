@@ -13,6 +13,7 @@ use std::{
 use super::*;
 mod changes;
 mod collaboration_rounds;
+pub(in crate::runtime_work::store) mod handoff_segments;
 mod native_restore;
 mod presentation_eligibility;
 mod visible_transcript;
@@ -88,6 +89,19 @@ const SCHEMA: &str = "
         ON runtime_work_messages(task_id, turn_id, ordinal);
 ";
 
+fn has_legacy_message_count_artifacts(connection: &Connection) -> io::Result<bool> {
+    let count: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_schema
+             WHERE (type = 'trigger' AND name IN ('runtime_work_messages_count_insert', 'runtime_work_messages_count_delete'))
+                OR (type = 'table' AND name = 'runtime_work_task_message_counts')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(io::Error::other)?;
+    Ok(count > 0)
+}
+
 const ISSUE_PUBLICATION_INDEX: &str = "runtime_work_pending_issue_publications";
 const ISSUE_PUBLICATION_PREDICATE: &str = "
     COALESCE(json_extract(CAST(metadata AS TEXT), '$.archived'), 0) = 0
@@ -95,18 +109,18 @@ const ISSUE_PUBLICATION_PREDICATE: &str = "
          OR COALESCE(json_extract(CAST(metadata AS TEXT), '$.runtime_handle.issueHumanRequestPendingCount'), 0) > 0)
 ";
 
-fn has_issue_publication_index(connection: &Connection) -> io::Result<bool> {
+fn index_exists(connection: &Connection, name: &str) -> io::Result<bool> {
     connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?1)",
-            [ISSUE_PUBLICATION_INDEX],
+            [name],
             |row| row.get(0),
         )
         .map_err(io::Error::other)
 }
 
 fn ensure_issue_publication_index(connection: &Connection) -> io::Result<()> {
-    if has_issue_publication_index(connection)? {
+    if index_exists(connection, ISSUE_PUBLICATION_INDEX)? {
         return Ok(());
     }
     connection.execute_batch(&format!(
@@ -284,11 +298,13 @@ pub(super) struct TaskDatabase {
 }
 
 pub(super) struct TurnRevision<'a> {
+    pub(super) retired: Option<&'a mut Vec<usize>>,
     pub(super) source_turn_id: &'a str,
     pub(super) user: &'a Value,
 }
 
 pub(super) struct IncrementalWrite<'a> {
+    pub(super) handoff: Option<ClaudeHandoffCommit<'a>>,
     pub(super) turn: Option<(&'a str, &'a str, &'a Value)>,
     pub(super) revision: Option<TurnRevision<'a>>,
     pub(super) presentation: Option<(&'a Value, usize)>,
@@ -359,6 +375,7 @@ impl TaskDatabase {
             .map_err(io::Error::other)?;
         visible_transcript::ensure(&tx)?;
         portable_sync_feed::ensure(&tx)?;
+        handoff_segments::ensure(&tx)?;
         if !table_exists(&tx, ROLE_RECEIPTS_TABLE)? {
             ensure_role_receipts(&tx)?;
         }
@@ -497,15 +514,42 @@ impl TaskDatabase {
                 .execute_batch(SYNC_TURN_PROVENANCE_SCHEMA)
                 .map_err(io::Error::other)?;
         }
-        if !table_exists(&database.connection, portable_sync_feed::LINEAGES)? {
+        let needs_lineage_ensure =
+            !table_exists(&database.connection, portable_sync_feed::LINEAGES)?
+                || !table_exists(
+                    &database.connection,
+                    "runtime_work_portable_lineage_segments",
+                )?;
+        let needs_handoff_ensure =
+            !table_exists(&database.connection, "runtime_work_message_navigation")?
+                || !table_exists(&database.connection, "runtime_work_handoff_segments")?
+                || !handoff_segments::has_frozen_message_count_column(&database.connection)?
+                || !handoff_segments::has_retry_input_column(&database.connection)?
+                || !index_exists(&database.connection, handoff_segments::FROZEN_CODEX_INDEX)?
+                || !index_exists(&database.connection, "runtime_work_handoff_retry")?;
+        let needs_drop_legacy = has_legacy_message_count_artifacts(&database.connection)?;
+        if needs_lineage_ensure || needs_handoff_ensure || needs_drop_legacy {
             let tx = database
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(io::Error::other)?;
-            portable_sync_feed::ensure(&tx)?;
+            if needs_lineage_ensure {
+                portable_sync_feed::ensure(&tx)?;
+            }
+            if needs_handoff_ensure {
+                handoff_segments::ensure(&tx)?;
+            }
+            if needs_drop_legacy {
+                tx.execute_batch(
+                    "DROP TRIGGER IF EXISTS runtime_work_messages_count_insert;
+                     DROP TRIGGER IF EXISTS runtime_work_messages_count_delete;
+                     DROP TABLE IF EXISTS runtime_work_task_message_counts;",
+                )
+                .map_err(io::Error::other)?;
+            }
             tx.commit().map_err(io::Error::other)?;
         }
-        if !has_issue_publication_index(&database.connection)? {
+        if !index_exists(&database.connection, ISSUE_PUBLICATION_INDEX)? {
             let tx = database
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -646,7 +690,7 @@ impl TaskDatabase {
             [INDEX_VERSION], |row| Ok((row.get(0)?, row.get(1)?)),
         ).map_err(io::Error::other)?;
         let mut index = serde_json::from_slice(&bytes)?;
-        read_export_rows(&tx, &mut index)?;
+        read_export_rows(&tx, &mut index, false)?;
         if include_native_catalog {
             index.private_catalog_tasks = native_restore::catalog_threads(&tx)?;
         }
@@ -659,7 +703,7 @@ impl TaskDatabase {
         expected_generation: &mut u64,
         previous: Option<&RuntimeTaskLink>,
         current: Option<&RuntimeTaskLink>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Vec<usize>> {
         self.replace_task_with_admission(expected_generation, previous, current, None)
     }
 
@@ -676,6 +720,7 @@ impl TaskDatabase {
             Some(task),
             Some(TaskAdmission::Personal { scope, turn_id }),
         )
+        .map(|_| ())
     }
 
     pub(super) fn restore_binding(
@@ -699,17 +744,21 @@ impl TaskDatabase {
             Some(task),
             Some(TaskAdmission::Restore(binding)),
         )
+        .map(|_| ())
     }
 
     pub(super) fn sync_enrollment(&self, task_id: &str) -> io::Result<Option<String>> {
-        self.connection
-            .query_row(
-                "SELECT account_scope FROM runtime_work_sync_enrollments WHERE task_id = ?1",
-                [task_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(io::Error::other)
+        Self::enrollment_on(&self.connection, task_id)
+    }
+
+    fn enrollment_on(db: &Connection, task_id: &str) -> io::Result<Option<String>> {
+        db.query_row(
+            "SELECT account_scope FROM runtime_work_sync_enrollments WHERE task_id = ?1",
+            [task_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(io::Error::other)
     }
 
     pub(super) fn sync_initial_turn_scope(
@@ -744,6 +793,38 @@ impl TaskDatabase {
         session: &str,
     ) -> io::Result<()> {
         portable_sync_feed::bind_initial_session(&self.connection, task, turn, session)
+    }
+
+    pub(super) fn bind_handoff_lineage_session(
+        &mut self,
+        task: &str,
+        segment_id: &str,
+        account_scope: &str,
+        first_turn_id: &str,
+        native_session_id: &str,
+    ) -> io::Result<portable_sync_feed::LineageBindOutcome> {
+        portable_sync_feed::bind_handoff_lineage_session(
+            &mut self.connection,
+            task,
+            segment_id,
+            account_scope,
+            first_turn_id,
+            native_session_id,
+        )
+    }
+
+    pub(super) fn is_authorized_handoff_first_turn(
+        &self,
+        task: &str,
+        segment_id: &str,
+        turn_id: &str,
+    ) -> io::Result<bool> {
+        portable_sync_feed::is_authorized_handoff_first_turn(
+            &self.connection,
+            task,
+            segment_id,
+            turn_id,
+        )
     }
 
     pub(super) fn has_portable_continuation(&self, task: &str, turn: &str) -> io::Result<bool> {
@@ -814,7 +895,7 @@ impl TaskDatabase {
         previous: Option<&RuntimeTaskLink>,
         current: Option<&RuntimeTaskLink>,
         admission: Option<TaskAdmission<'_>>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Vec<usize>> {
         let generation = expected_generation
             .checked_add(1)
             .ok_or_else(|| io::Error::other("Runtime work storage generation exhausted"))?;
@@ -859,7 +940,8 @@ impl TaskDatabase {
                 ));
             }
         }
-        let metadata_only = write_replaced_task(&tx, previous, current)?;
+        let (can_record_delta, changed_presentations) =
+            write_replaced_task(&tx, previous, current)?;
         if let Some(TaskAdmission::Restore(binding)) = admission {
             native_restore::write(&tx, binding, previous.is_some())?;
         }
@@ -913,12 +995,18 @@ impl TaskDatabase {
             ids.push(&current.local_task_id);
         }
         record_change(&tx, generation, &ids, false)?;
-        if metadata_only {
-            record_turn_change(&tx, generation, None, None, false)?;
+        if can_record_delta {
+            record_turn_change(
+                &tx,
+                generation,
+                None,
+                changed_presentations.first().copied(),
+                false,
+            )?;
         }
         tx.commit().map_err(io::Error::other)?;
         *expected_generation = generation;
-        Ok(())
+        Ok(changed_presentations)
     }
 
     pub(super) fn replace_collection(
@@ -991,8 +1079,9 @@ impl TaskDatabase {
         write: IncrementalWrite<'_>,
     ) -> io::Result<Option<Option<usize>>> {
         let IncrementalWrite {
+            handoff,
             turn,
-            revision,
+            mut revision,
             presentation,
             clear_messages,
             role_receipt,
@@ -1072,6 +1161,16 @@ impl TaskDatabase {
                 return Ok(None);
             }
         }
+        let frozen_end = if metadata.handoff_count > 0 && (clear_messages || turn.is_some()) {
+            handoff_segments::frozen_end_ordinal_in_tx(&tx, id)?
+        } else {
+            None
+        };
+        let has_messages_after = if clear_messages {
+            turn.is_some() || frozen_end.is_some()
+        } else {
+            turn.is_some()
+        };
         if tx
             .execute(
                 "UPDATE runtime_work_tasks SET metadata = ?1,
@@ -1080,7 +1179,7 @@ impl TaskDatabase {
                 params![
                     serde_json::to_vec(metadata)?,
                     clear_messages,
-                    turn.is_some(),
+                    has_messages_after,
                     id
                 ],
             )
@@ -1090,18 +1189,51 @@ impl TaskDatabase {
             return Err(io::Error::other("Runtime work task is not materialized"));
         }
         if clear_messages {
-            tx.execute("DELETE FROM runtime_work_messages WHERE task_id = ?1", [id])
+            if let Some(frozen) = frozen_end {
+                tx.execute(
+                    "DELETE FROM runtime_work_messages WHERE task_id = ?1 AND ordinal > ?2",
+                    params![id, frozen],
+                )
                 .map_err(io::Error::other)?;
+            } else {
+                tx.execute("DELETE FROM runtime_work_messages WHERE task_id = ?1", [id])
+                    .map_err(io::Error::other)?;
+            }
         }
         let message_ordinal = if let Some((_, turn_id, message)) = turn {
-            let previous = tail.filter(|_| !clear_messages).map(|(ordinal, _)| ordinal);
+            let previous = if clear_messages {
+                frozen_end
+            } else {
+                match (tail.map(|(ordinal, _)| ordinal), frozen_end) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                }
+            };
             let mut ordinal = next_message_ordinal(previous)?;
-            if let Some(revision) = &revision {
+            if let Some(revision) = &mut revision {
+                if let Some(ordinal) = revision_presentation(&tx, id, revision.source_turn_id)? {
+                    retire_revision_prompt(&tx, id, ordinal)?;
+                    if let Some(retired) = revision.retired.as_mut() {
+                        retired.push(ordinal);
+                    }
+                }
                 visible_transcript::retire_turn(&tx, id, revision.source_turn_id)?;
                 insert_message(&tx, id, ordinal, Some(turn_id), revision.user)?;
                 ordinal = next_message_ordinal(Some(ordinal))?;
             }
             insert_message(&tx, id, ordinal, Some(turn_id), message)?;
+            if let Some(binding) = handoff {
+                if metadata.active_segment_id.as_deref() != Some(binding.segment)
+                    || metadata.runtime_handle["executorSession"]["sessionId"] != binding.session
+                {
+                    return Err(io::Error::other(
+                        "Claude handoff session does not match its task",
+                    ));
+                }
+                handoff_segments::commit_claude_session(&tx, id, turn_id, binding)?;
+            }
             if let Some(status) = terminal_status {
                 let status = match status {
                     PortableTurnStatus::Completed => "completed",
@@ -1248,7 +1380,7 @@ impl TaskDatabase {
             .map_err(io::Error::other)?;
         let mut index: PersistedRuntimeWorkIndex = serde_json::from_slice(&bytes)?;
         index.version = INDEX_VERSION;
-        read_export_rows(&tx, &mut index)?;
+        read_export_rows(&tx, &mut index, true)?;
         export_role_receipts(&tx, &mut index)?;
         for (key, time) in read_workspace_unlinks(&tx)? {
             let known = index.workspace_last_unlinked.entry(key).or_default();
@@ -1277,14 +1409,99 @@ fn read_task_row(db: &Connection, id: &str) -> io::Result<Option<PersistedRuntim
     let Some((mut task, has_messages)) = read_task_metadata(db, id)? else {
         return Ok(None);
     };
-    if has_messages {
-        task.runtime_handle["messages"] = Value::Array(read_messages(db, id)?);
+    // Handed-off Codex tasks stitch bounded frozen history directly from SQLite;
+    // keep `runtime_handle["messages"]` unloaded in RAM so peer sync stays O(1)
+    // and `write_replaced_task` keeps `can_record_delta == true`.
+    if has_messages && !(task.runtime == "codex" && task.handoff_count > 0) {
+        task.runtime_handle["messages"] = Value::Array(if task.handoff_count > 0 {
+            read_handoff_messages(db, id, false)?
+        } else {
+            read_messages(db, id)?
+        });
     }
     let presentations = read_presentations(db, id)?;
     if !presentations.is_empty() {
         task.runtime_handle["userMessagePresentations"] = Value::Array(presentations);
     }
+    if let Some(tip) = legacy_revision_tip(&task) {
+        let tips = [(id.to_owned(), tip.to_owned())];
+        restore_legacy_revisions(db, &tips, |_, ordinal| {
+            retire_loaded_prompt(&mut task, ordinal)
+        })?;
+    }
     Ok(Some(task))
+}
+
+// Older writers recorded edits in the revision ledger without marking the
+// presentation. Project the ledger during the existing full load. A switch
+// then needs no historical payload writes or per-edit change notifications.
+fn legacy_revision_tip(task: &PersistedRuntimeTask) -> Option<&str> {
+    let handle = &task.runtime_handle;
+    let tip = handle["lastShellRevisionTurnId"].as_str()?;
+    (handle["lastRetiredShellRevisionTurnId"] != tip).then_some(tip)
+}
+
+fn retire_loaded_prompt(task: &mut PersistedRuntimeTask, ordinal: i64) -> io::Result<()> {
+    let ordinal = usize::try_from(ordinal).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidData, "Invalid legacy revision source")
+    })?;
+    let row = task.runtime_handle["userMessagePresentations"]
+        .get_mut(ordinal)
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "Missing revision presentation")
+        })?;
+    mark_revised(row)
+}
+
+fn mark_revised(row: &mut Value) -> io::Result<()> {
+    let row = row.as_object_mut().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, "Invalid revision presentation")
+    })?;
+    row.insert("ensureVisible".into(), Value::Bool(false));
+    row.insert("retiredByRevision".into(), Value::Bool(true));
+    Ok(())
+}
+
+fn restore_legacy_revisions(
+    db: &Connection,
+    tips: &[(String, String)],
+    mut apply: impl FnMut(&str, i64) -> io::Result<()>,
+) -> io::Result<()> {
+    if tips.is_empty() {
+        return Ok(());
+    }
+    // Use the same first user row and earliest client binding as revision_presentation.
+    // Return a negative ordinal for malformed input so that startup can
+    // quarantine only that task. NULL still means a valid unbound prompt.
+    let mut stmt = db.prepare(
+        "SELECT r.task_id,
+          CASE WHEN json_valid(CAST(COALESCE(n.preview,m.payload) AS TEXT)) THEN
+            (SELECT p.ordinal FROM runtime_work_presentations p
+             WHERE p.task_id=r.task_id AND p.client_id=COALESCE(
+               json_extract(CAST(COALESCE(n.preview,m.payload) AS TEXT),'$.clientUserMessageId'),
+               json_extract(CAST(COALESCE(n.preview,m.payload) AS TEXT),'$.client_user_message_id'))
+             ORDER BY p.ordinal LIMIT 1)
+          ELSE -1 END
+         FROM json_each(?1) ids
+         CROSS JOIN runtime_work_turn_revisions tip
+         CROSS JOIN runtime_work_turn_revisions r
+         CROSS JOIN runtime_work_messages m
+         LEFT JOIN runtime_work_message_navigation n ON n.task_id=m.task_id AND n.ordinal=m.ordinal
+         WHERE tip.task_id=json_extract(ids.value,'$[0]') AND tip.replacement_turn_id=json_extract(ids.value,'$[1]')
+           AND r.task_id=tip.task_id AND r.generation<=tip.generation
+           AND m.task_id=r.task_id AND m.ordinal=(
+               SELECT ordinal FROM runtime_work_messages
+               WHERE task_id=r.task_id AND turn_id=r.source_turn_id ORDER BY ordinal LIMIT 1)",
+    ).map_err(io::Error::other)?;
+    let mut rows = stmt
+        .query([serde_json::to_string(tips)?])
+        .map_err(io::Error::other)?;
+    while let Some(row) = rows.next().map_err(io::Error::other)? {
+        if let Some(ordinal) = row.get::<_, Option<i64>>(1).map_err(io::Error::other)? {
+            apply(&row.get::<_, String>(0).map_err(io::Error::other)?, ordinal)?;
+        }
+    }
+    Ok(())
 }
 
 fn shell_revision_sources(
@@ -1351,20 +1568,106 @@ fn reconcile_shell_revision_sources(
     Ok(sources)
 }
 
+// A pre-handoff binary rewrites metadata without the active segment fields.
+// Read the latest segment in the same snapshot as the task, for both startup
+// and incremental refresh. The primary key supports a single reverse seek.
+macro_rules! task_metadata_query {
+    ($suffix:literal) => {
+        concat!(
+            "SELECT t.task_id, t.metadata, t.has_messages,
+                      s.segment_id, s.segment_seq, s.runtime, s.ended_at,
+                      s.handoff_meta, (s.native_session_id IS NOT NULL OR s.execution_state='completed')
+                 FROM runtime_work_tasks t
+                 LEFT JOIN runtime_work_handoff_segments s ON s.task_id=t.task_id
+                 AND s.segment_seq=(SELECT segment_seq FROM runtime_work_handoff_segments
+                     WHERE task_id=t.task_id ORDER BY segment_seq DESC LIMIT 1) ",
+            $suffix
+        )
+    };
+}
+
+fn restore_segment_identity(
+    task: &mut PersistedRuntimeTask,
+    row: &rusqlite::Row<'_>,
+) -> io::Result<bool> {
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Inconsistent active handoff segment",
+        )
+    };
+    if row
+        .get_ref(0)
+        .map_err(io::Error::other)?
+        .as_str()
+        .map_err(io::Error::other)?
+        != task.local_task_id
+    {
+        return Err(invalid());
+    }
+    let id: Option<String> = row.get(3).map_err(io::Error::other)?;
+    let Some(id) = id else {
+        if task.active_segment_id.is_some()
+            || task.active_segment_seq.is_some()
+            || task.handoff_count != 0
+        {
+            return Err(invalid());
+        }
+        return Ok(false);
+    };
+    let seq: i64 = row.get(4).map_err(io::Error::other)?;
+    let runtime: String = row.get(5).map_err(io::Error::other)?;
+    let ended_at: Option<i64> = row.get(6).map_err(io::Error::other)?;
+    if seq <= 0
+        || id.trim().is_empty()
+        || ended_at.is_some()
+        || runtime != task.runtime
+        || task
+            .active_segment_id
+            .as_ref()
+            .is_some_and(|old| old != &id)
+        || task.active_segment_seq.is_some_and(|old| old != seq)
+        || (task.handoff_count != 0 && task.handoff_count != seq as u64)
+    {
+        return Err(invalid());
+    }
+    if task.active_segment_id.is_none()
+        && task.active_segment_seq.is_none()
+        && task.handoff_count == 0
+    {
+        let meta = row
+            .get_ref(7)
+            .map_err(io::Error::other)?
+            .as_blob()
+            .map_err(|_| invalid())?;
+        handoff_segments::recover_legacy_settings(
+            task,
+            meta,
+            row.get(8).map_err(io::Error::other)?,
+        )?;
+    }
+    task.active_segment_id = Some(id);
+    task.active_segment_seq = Some(seq);
+    task.handoff_count = seq as u64;
+    Ok(true)
+}
+
 fn read_task_metadata(
     db: &Connection,
     id: &str,
 ) -> io::Result<Option<(PersistedRuntimeTask, bool)>> {
-    let row = db
-        .query_row(
-            "SELECT metadata, has_messages FROM runtime_work_tasks WHERE task_id = ?1",
-            [id],
-            |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, bool>(1)?)),
-        )
-        .optional()
+    let mut stmt = db
+        .prepare_cached(task_metadata_query!("WHERE t.task_id = ?1"))
         .map_err(io::Error::other)?;
-    row.map(|(bytes, has_messages)| Ok((serde_json::from_slice(&bytes)?, has_messages)))
-        .transpose()
+    let mut rows = stmt.query([id]).map_err(io::Error::other)?;
+    let Some(row) = rows.next().map_err(io::Error::other)? else {
+        return Ok(None);
+    };
+    let bytes: Vec<u8> = row.get(1).map_err(io::Error::other)?;
+    let mut task = serde_json::from_slice(&bytes)?;
+    let has_messages = row.get::<_, bool>(2).map_err(io::Error::other)?;
+    let switched = restore_segment_identity(&mut task, row)?;
+    Ok(Some((task, has_messages || switched)))
 }
 
 fn record_change(
@@ -1418,6 +1721,12 @@ fn next_message_ordinal(previous: Option<i64>) -> io::Result<i64> {
         .ok_or_else(|| io::Error::other("Runtime work transcript ordinal exhausted"))
 }
 
+fn navigation_blob(message: &Value) -> io::Result<Vec<u8>> {
+    Ok(serde_json::to_vec(
+        &crate::runtime_work::handler::navigation_message(message),
+    )?)
+}
+
 fn insert_message(
     db: &Connection,
     id: &str,
@@ -1431,6 +1740,12 @@ fn insert_message(
     )
     .map_err(io::Error::other)?
     .execute(params![id, ordinal, turn, serde_json::to_vec(message)?])
+    .map_err(io::Error::other)?;
+    db.prepare_cached(
+        "INSERT INTO runtime_work_message_navigation(task_id,ordinal,preview) VALUES (?1,?2,?3)",
+    )
+    .map_err(io::Error::other)?
+    .execute(params![id, ordinal, navigation_blob(message)?])
     .map_err(io::Error::other)?;
     Ok(())
 }
@@ -1450,39 +1765,130 @@ fn record_turn_change(
     Ok(())
 }
 
-fn read_export_rows(db: &Connection, index: &mut PersistedRuntimeWorkIndex) -> io::Result<()> {
-    let mut tasks = db
-        .prepare("SELECT task_id, metadata, has_messages FROM runtime_work_tasks")
+// Seek each visible suffix before joining the message payload. Full exports include frozen rows.
+const RESTORE_HANDOFF_MESSAGES: &str = "
+    SELECT v.task_id, m.payload FROM runtime_work_tasks t
+    CROSS JOIN runtime_work_visible_messages v
+    CROSS JOIN runtime_work_messages m
+    WHERE t.task_id IN (SELECT value FROM json_each(?1))
+      AND v.task_id = t.task_id AND v.position >= CASE WHEN ?2 THEN 0 ELSE COALESCE((
+        SELECT frozen_message_count FROM runtime_work_handoff_segments s
+        WHERE s.task_id = t.task_id AND ended_at IS NOT NULL AND end_ordinal IS NOT NULL
+        ORDER BY segment_seq DESC LIMIT 1), 0) END
+      AND m.task_id = v.task_id AND m.ordinal = v.ordinal
+    ORDER BY t.task_id, v.position";
+
+fn read_export_rows(
+    db: &Connection,
+    index: &mut PersistedRuntimeWorkIndex,
+    include_frozen_messages: bool,
+) -> io::Result<()> {
+    let has_handoff_segments: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM runtime_work_handoff_segments)",
+            [],
+            |row| row.get(0),
+        )
         .map_err(io::Error::other)?;
-    let rows = tasks
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, Vec<u8>>(1)?,
-                row.get::<_, bool>(2)?,
-            ))
+    let mut ordinary = Vec::new();
+    let mut handed_off = Vec::new();
+    let mut quarantined = Vec::new();
+    let mut legacy_tips = Vec::new();
+    let mut tasks = db
+        .prepare(if has_handoff_segments {
+            task_metadata_query!("")
+        } else {
+            "SELECT task_id,metadata,has_messages,NULL FROM runtime_work_tasks"
         })
         .map_err(io::Error::other)?;
-    for row in rows {
-        let (id, bytes, has_messages) = row.map_err(io::Error::other)?;
+    let mut rows = tasks.query([]).map_err(io::Error::other)?;
+    while let Some(row) = rows.next().map_err(io::Error::other)? {
+        let id: String = row.get(0).map_err(io::Error::other)?;
+        let bytes: Vec<u8> = row.get(1).map_err(io::Error::other)?;
+        let has_messages: bool = row.get(2).map_err(io::Error::other)?;
         let mut task: PersistedRuntimeTask = serde_json::from_slice(&bytes)?;
-        if has_messages {
+        let has_segments = match restore_segment_identity(&mut task, row) {
+            Ok(switched) => switched,
+            Err(error)
+                if !include_frozen_messages && error.kind() == io::ErrorKind::InvalidData =>
+            {
+                // Keep a parent until transcript loading finishes. Never publish
+                // this task or silently omit it from a legacy export.
+                eprintln!("[runtime-work-store] Isolating invalid task {id}: {error}");
+                quarantined.push(id.clone());
+                index.tasks.insert(id, task);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some(tip) = legacy_revision_tip(&task) {
+            legacy_tips.push((id.clone(), tip.to_owned()));
+        }
+        let skip_codex_handoff_messages =
+            !include_frozen_messages && task.runtime == "codex" && task.handoff_count > 0;
+        if (has_messages || has_segments) && !skip_codex_handoff_messages {
             task.runtime_handle["messages"] = Value::Array(Vec::new());
+        }
+        if has_segments {
+            if !skip_codex_handoff_messages {
+                handed_off.push(id.clone());
+            }
+        } else if has_handoff_segments && has_messages {
+            ordinary.push(id.clone());
         }
         index.tasks.insert(id, task);
     }
-    restore_export_field(
-        db,
-        index,
-        "messages",
-        "SELECT task_id, payload FROM runtime_work_messages ORDER BY task_id, ordinal",
-    )?;
+    if !has_handoff_segments {
+        restore_export_field(
+            db,
+            index,
+            "messages",
+            "SELECT task_id, payload FROM runtime_work_messages ORDER BY task_id, ordinal",
+            [],
+        )?;
+    } else {
+        if !ordinary.is_empty() {
+            restore_export_field(db,index,"messages",
+                "SELECT task_id, payload FROM runtime_work_messages WHERE task_id IN (SELECT value FROM json_each(?1)) ORDER BY task_id, ordinal",
+                [serde_json::to_string(&ordinary)?])?;
+        }
+        if !handed_off.is_empty() {
+            restore_export_field(
+                db,
+                index,
+                "messages",
+                RESTORE_HANDOFF_MESSAGES,
+                params![serde_json::to_string(&handed_off)?, include_frozen_messages],
+            )?;
+        }
+    }
     restore_export_field(
         db,
         index,
         "userMessagePresentations",
         "SELECT task_id, payload FROM runtime_work_presentations ORDER BY task_id, ordinal",
-    )
+        [],
+    )?;
+    restore_legacy_revisions(db, &legacy_tips, |id, ordinal| {
+        let task = index
+            .tasks
+            .get_mut(id)
+            .ok_or_else(|| io::Error::other("Missing revision task"))?;
+        match retire_loaded_prompt(task, ordinal) {
+            Err(error)
+                if !include_frozen_messages && error.kind() == io::ErrorKind::InvalidData =>
+            {
+                eprintln!("[runtime-work-store] Isolating invalid revision for {id}: {error}");
+                quarantined.push(id.to_owned());
+                Ok(())
+            }
+            result => result,
+        }
+    })?;
+    for id in quarantined {
+        index.tasks.remove(&id);
+    }
+    Ok(())
 }
 
 fn export_role_receipts(db: &Connection, index: &mut PersistedRuntimeWorkIndex) -> io::Result<()> {
@@ -1525,10 +1931,11 @@ fn restore_export_field(
     index: &mut PersistedRuntimeWorkIndex,
     field: &str,
     sql: &str,
+    params: impl rusqlite::Params,
 ) -> io::Result<()> {
     let mut query = db.prepare(sql).map_err(io::Error::other)?;
     let rows = query
-        .query_map([], |row| {
+        .query_map(params, |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
         })
         .map_err(io::Error::other)?;
@@ -1574,7 +1981,7 @@ fn write_replaced_task(
     db: &Connection,
     previous: Option<&RuntimeTaskLink>,
     current: Option<&RuntimeTaskLink>,
-) -> io::Result<bool> {
+) -> io::Result<(bool, Vec<usize>)> {
     if let Some(previous) = previous {
         let next_keys: HashSet<_> = current
             .into_iter()
@@ -1596,7 +2003,7 @@ fn write_replaced_task(
             db.execute("DELETE FROM runtime_work_tasks WHERE task_id = ?1", [id])
                 .map_err(io::Error::other)?;
         }
-        return Ok(false);
+        return Ok((false, Vec::new()));
     };
     if let Some(previous_id) = previous_id.filter(|id| Some(*id) != current_id) {
         if native_restore::lookup(db, previous_id, false)?.is_some() {
@@ -1620,10 +2027,12 @@ fn write_replaced_task(
         .runtime_handle
         .as_object_mut()
         .and_then(|handle| handle.remove(ROLE_RECEIPTS_FIELD));
+    let has_messages_flag =
+        messages.as_ref().is_some_and(Value::is_array) || current.handoff_count > 0;
     db.execute(
         "INSERT INTO runtime_work_tasks(task_id, metadata, has_messages) VALUES (?1, ?2, ?3)
          ON CONFLICT(task_id) DO UPDATE SET metadata = excluded.metadata, has_messages = excluded.has_messages",
-        params![id, serde_json::to_vec(&task)?, messages.as_ref().is_some_and(Value::is_array)],
+        params![id, serde_json::to_vec(&task)?, has_messages_flag],
     ).map_err(io::Error::other)?;
     if let Some(previous_id) = previous_id.filter(|previous_id| Some(*previous_id) != current_id) {
         db.execute(
@@ -1639,34 +2048,226 @@ fn write_replaced_task(
         .map_err(io::Error::other)?;
     }
     import_role_receipts(db, id, receipts)?;
+    // Codex updates never author `runtime_work_messages` via `runtime_handle["messages"]`;
+    // skipping `previous_messages` for Codex keeps `can_record_delta == true` on metadata updates.
     let previous_messages = previous
-        .filter(|_| previous_id == current_id)
-        .filter(|previous| matches!(previous.runtime.as_str(), "acp" | "claude_code"))
+        .filter(|_| previous_id == current_id && current.runtime != "codex")
+        .filter(|previous| {
+            matches!(previous.runtime.as_str(), "acp" | "claude_code") || previous.handoff_count > 0
+        })
         .and_then(|previous| previous.runtime_handle["messages"].as_array())
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let current_messages = messages
-        .as_ref()
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    let current_messages = if current.runtime == "codex" {
+        &[]
+    } else {
+        messages
+            .as_ref()
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    };
     let common = previous_messages
         .iter()
         .zip(current_messages)
         .take_while(|(a, b)| a == b)
         .count();
-    if common < previous_messages.len() {
-        db.execute(
-            "DELETE FROM runtime_work_messages WHERE task_id = ?1 AND ordinal >= ?2",
-            params![id, common],
-        )
-        .map_err(io::Error::other)?;
-    }
-    if common < current_messages.len() {
-        let previous = i64::try_from(common)
-            .map_err(io::Error::other)?
-            .checked_sub(1);
-        write_messages(db, id, previous, &current_messages[common..])?;
+    let messages_changed = common < previous_messages.len() || common < current_messages.len();
+    // Codex updates never author `runtime_work_messages` via `runtime_handle["messages"]`
+    // (Codex history is materialized exclusively inside `commit_handoff_segment`).
+    if messages_changed && current.runtime != "codex" {
+        let is_pure_append = previous.is_some()
+            && previous_id == current_id
+            && common == previous_messages.len()
+            && (current.handoff_count == 0 || !previous_messages.is_empty());
+        if is_pure_append {
+            // O(1) / O(log N) pure-append fast path: zero OFFSET scans, zero COUNT(*), zero DELETEs.
+            let previous_ord = if current.handoff_count > 0 {
+                let mut stmt = db
+                    .prepare_cached(
+                        "SELECT MAX(ordinal) FROM runtime_work_messages WHERE task_id = ?1",
+                    )
+                    .map_err(io::Error::other)?;
+                stmt.query_row([id], |row| row.get::<_, Option<i64>>(0))
+                    .map_err(io::Error::other)?
+            } else {
+                i64::try_from(common)
+                    .map_err(io::Error::other)?
+                    .checked_sub(1)
+            };
+            write_messages(db, id, previous_ord, &current_messages[common..])?;
+        } else {
+            let frozen_bounds = if current.handoff_count > 0 {
+                handoff_segments::frozen_end_and_count_in_tx(db, id)?
+            } else {
+                None
+            };
+            // Keep SQLite ordinal space (`frozen_floor_ord`) separate from Vec slice space
+            // (`frozen_count`) using the persisted `frozen_message_count` scalar (O(log S),
+            // zero COUNT(*) scans over `runtime_work_messages`).
+            let (frozen_end_opt, frozen_floor_ord, frozen_count) = match frozen_bounds {
+                Some((end, count)) => {
+                    let floor_ord = end.checked_add(1).ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "message ordinal overflow")
+                    })?;
+                    (Some(end), floor_ord, count)
+                }
+                None => (None, 0_i64, 0_usize),
+            };
+            // Distinguish frozen-prefixed slices (`[frozen..., active...]`) from active-only
+            // slices (`[active...]` or `[]`) via a single O(log N) PK lookup of the first
+            // frozen row's ID. This prevents both active-row deletion when an active-only
+            // buffer grows past `frozen_count` and frozen-row duplication when `previous`
+            // is absent/partial while `current_messages` includes the frozen prefix.
+            let first_frozen_raw = match frozen_end_opt.filter(|_| frozen_count > 0) {
+                Some(end) => handoff_segments::first_frozen_message_payload_in_tx(db, id, end)?,
+                None => None,
+            };
+            let first_frozen_val: Option<Value> = first_frozen_raw
+                .as_deref()
+                .map(serde_json::from_slice)
+                .transpose()?;
+            let first_frozen_id = first_frozen_val
+                .as_ref()
+                .and_then(|v| v.get("id").and_then(Value::as_str))
+                .map(str::to_owned);
+            let slice_has_frozen_prefix = |slice: &[Value]| -> bool {
+                if frozen_count == 0 {
+                    return true;
+                }
+                if slice.len() < frozen_count {
+                    return false;
+                }
+                match first_frozen_id.as_deref() {
+                    Some(expected_id) => {
+                        slice
+                            .first()
+                            .and_then(|m| m.get("id").and_then(Value::as_str))
+                            == Some(expected_id)
+                    }
+                    None => first_frozen_val
+                        .as_ref()
+                        .is_some_and(|expected| slice.first() == Some(expected)),
+                }
+            };
+            let current_has_frozen = slice_has_frozen_prefix(current_messages);
+            let previous_has_frozen = slice_has_frozen_prefix(previous_messages);
+            if frozen_count > 0 && !current_has_frozen {
+                let mut incremental_deleted = false;
+                if previous.is_some()
+                    && previous_id == current_id
+                    && !previous_has_frozen
+                    && common > 0
+                {
+                    // O(log N) incremental edit within an active-only slice: resolve the
+                    // first changed active row via `runtime_work_visible_messages` so
+                    // unchanged earlier active rows (and their `runtime_work_portable_feed`
+                    // FK rows) are preserved without `ON DELETE CASCADE` loss.
+                    let target_pos = i64::try_from(frozen_count.saturating_add(common))
+                        .map_err(io::Error::other)?;
+                    let delete_ord: Option<i64> = db
+                        .prepare_cached(
+                            "SELECT ordinal FROM runtime_work_visible_messages
+                             WHERE task_id = ?1 AND position = ?2",
+                        )
+                        .map_err(io::Error::other)?
+                        .query_row(params![id, target_pos], |row| row.get(0))
+                        .optional()
+                        .map_err(io::Error::other)?;
+                    if let Some(ord) = delete_ord {
+                        db.execute(
+                            "DELETE FROM runtime_work_messages WHERE task_id = ?1 AND ordinal >= ?2",
+                            params![id, ord.max(frozen_floor_ord)],
+                        )
+                        .map_err(io::Error::other)?;
+                        if common < current_messages.len() {
+                            let max_remaining_ord: Option<i64> = db
+                                .prepare_cached(
+                                    "SELECT MAX(ordinal) FROM runtime_work_messages WHERE task_id = ?1",
+                                )
+                                .map_err(io::Error::other)?
+                                .query_row([id], |row| row.get(0))
+                                .map_err(io::Error::other)?;
+                            let previous_ord = match max_remaining_ord {
+                                Some(o) => Some(o.max(frozen_floor_ord.saturating_sub(1))),
+                                None => frozen_floor_ord.checked_sub(1),
+                            };
+                            write_messages(db, id, previous_ord, &current_messages[common..])?;
+                        }
+                        incremental_deleted = true;
+                    }
+                }
+                if !incremental_deleted {
+                    db.execute(
+                        "DELETE FROM runtime_work_messages WHERE task_id = ?1 AND ordinal >= ?2",
+                        params![id, frozen_floor_ord],
+                    )
+                    .map_err(io::Error::other)?;
+                    if !current_messages.is_empty() {
+                        write_messages(db, id, frozen_floor_ord.checked_sub(1), current_messages)?;
+                    }
+                }
+            } else {
+                let delete_from_slice = if previous_has_frozen {
+                    common.max(frozen_count)
+                } else {
+                    frozen_count
+                };
+                let delete_ord = if delete_from_slice == frozen_count {
+                    // Direct PK range delete at `frozen_floor_ord`: zero OFFSET scan.
+                    Some(frozen_floor_ord)
+                } else if previous_has_frozen {
+                    // O(log N) PK lookup on `runtime_work_visible_messages(task_id, position)`
+                    // (falling back to direct ordinal seek for non-handed-off tasks without gaps):
+                    // eliminates O(N) `LIMIT 1 OFFSET` scans across both handed-off and ordinary tasks.
+                    let mut stmt = db
+                        .prepare_cached(
+                            "SELECT ordinal FROM runtime_work_visible_messages
+                             WHERE task_id = ?1 AND position = ?2",
+                        )
+                        .map_err(io::Error::other)?;
+                    let visible_ord: Option<i64> = stmt
+                        .query_row(
+                            params![
+                                id,
+                                i64::try_from(delete_from_slice).map_err(io::Error::other)?
+                            ],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(io::Error::other)?;
+                    visible_ord.or_else(|| {
+                        (current.handoff_count == 0)
+                            .then(|| i64::try_from(delete_from_slice).ok())
+                            .flatten()
+                    })
+                } else {
+                    Some(frozen_floor_ord)
+                };
+                if let Some(ord) = delete_ord {
+                    db.execute(
+                        "DELETE FROM runtime_work_messages WHERE task_id = ?1 AND ordinal >= ?2",
+                        params![id, ord.max(frozen_floor_ord)],
+                    )
+                    .map_err(io::Error::other)?;
+                }
+                if delete_from_slice < current_messages.len() {
+                    let mut stmt = db
+                        .prepare_cached(
+                            "SELECT MAX(ordinal) FROM runtime_work_messages WHERE task_id = ?1",
+                        )
+                        .map_err(io::Error::other)?;
+                    let max_remaining_ord: Option<i64> = stmt
+                        .query_row([id], |row| row.get(0))
+                        .map_err(io::Error::other)?;
+                    let previous_ord = match max_remaining_ord {
+                        Some(ord) => Some(ord.max(frozen_floor_ord.saturating_sub(1))),
+                        None => frozen_floor_ord.checked_sub(1),
+                    };
+                    write_messages(db, id, previous_ord, &current_messages[delete_from_slice..])?;
+                }
+            }
+        }
     }
     let previous_presentations = previous
         .filter(|_| previous_id == current_id)
@@ -1680,12 +2281,15 @@ fn write_replaced_task(
         .unwrap_or_default();
     let replaced_presentations =
         replace_presentations(db, id, previous_presentations, current_presentations)?;
-    let metadata_only = previous
+    let can_record_delta = previous
         .is_some_and(|previous| previous_id == current_id && previous.runtime == current.runtime)
         && common == previous_messages.len()
         && common == current_messages.len()
-        && !replaced_presentations;
-    Ok(metadata_only)
+        // A single prompt append or binding fits the turn log. A deletion
+        // or multi-row replacement still requires a fresh snapshot.
+        && current_presentations.len() >= previous_presentations.len()
+        && replaced_presentations.len() <= 1;
+    Ok((can_record_delta, replaced_presentations))
 }
 
 #[derive(PartialEq, Eq)]
@@ -1856,12 +2460,6 @@ fn write_messages(
     previous_ordinal: Option<i64>,
     messages: &[Value],
 ) -> io::Result<()> {
-    let mut insert = db
-        .prepare_cached(
-            "INSERT INTO runtime_work_messages(task_id, ordinal, turn_id, payload)
-             VALUES (?1, ?2, ?3, ?4)",
-        )
-        .map_err(io::Error::other)?;
     let mut ordinal = previous_ordinal.unwrap_or(-1);
     for message in messages {
         ordinal = ordinal
@@ -1870,19 +2468,41 @@ fn write_messages(
         let turn_id = message["turnId"]
             .as_str()
             .or_else(|| message["subtaskId"].as_str());
-        insert
-            .execute(params![
-                task_id,
-                ordinal,
-                turn_id,
-                serde_json::to_vec(message)?
-            ])
-            .map_err(io::Error::other)?;
+        insert_message(db, task_id, ordinal, turn_id, message)?;
     }
     Ok(())
 }
 
+fn read_handoff_messages(
+    db: &Connection,
+    task_id: &str,
+    include_frozen: bool,
+) -> io::Result<Vec<Value>> {
+    let start = if include_frozen {
+        0
+    } else {
+        handoff_segments::frozen_end_and_count_in_tx(db, task_id)?.map_or(0, |(_, count)| count)
+    };
+    let mut query = db
+        .prepare_cached(
+            "SELECT m.payload FROM runtime_work_visible_messages v
+         CROSS JOIN runtime_work_messages m
+         WHERE v.task_id = ?1 AND v.position >= ?2
+           AND m.task_id = v.task_id AND m.ordinal = v.ordinal
+         ORDER BY v.position ASC",
+        )
+        .map_err(io::Error::other)?;
+    let rows = query
+        .query_map(params![task_id, start], |row| row.get::<_, Vec<u8>>(0))
+        .map_err(io::Error::other)?;
+    rows.map(|row| Ok(serde_json::from_slice(&row.map_err(io::Error::other)?)?))
+        .collect()
+}
+
 fn read_messages(db: &Connection, task_id: &str) -> io::Result<Vec<Value>> {
+    if handoff_segments::frozen_end_ordinal_in_tx(db, task_id)?.is_some() {
+        return read_handoff_messages(db, task_id, false);
+    }
     let mut query = db
         .prepare_cached(
             "SELECT payload FROM runtime_work_messages WHERE task_id = ?1 ORDER BY ordinal",
@@ -1891,11 +2511,40 @@ fn read_messages(db: &Connection, task_id: &str) -> io::Result<Vec<Value>> {
     let rows = query
         .query_map([task_id], |row| row.get::<_, Vec<u8>>(0))
         .map_err(io::Error::other)?;
-    rows.map(|row| {
-        let payload = row.map_err(io::Error::other)?;
-        serde_json::from_slice(&payload).map_err(Into::into)
-    })
-    .collect()
+    rows.map(|row| Ok(serde_json::from_slice(&row.map_err(io::Error::other)?)?))
+        .collect()
+}
+
+// The initial Claude presentation may not have a native turn ID. Resolve
+// its client binding from the original user row, even after it was retired.
+fn retire_revision_prompt(db: &Connection, id: &str, ordinal: usize) -> io::Result<()> {
+    let changed = db
+        .execute(
+            "UPDATE runtime_work_presentations
+         SET payload=CAST(json_set(CAST(payload AS TEXT),'$.ensureVisible',json('false'),
+             '$.retiredByRevision',json('true')) AS BLOB)
+         WHERE task_id=?1 AND ordinal=?2",
+            params![id, ordinal],
+        )
+        .map_err(io::Error::other)?;
+    if changed != 1 {
+        return Err(io::Error::other("Missing revision presentation"));
+    }
+    Ok(())
+}
+
+fn revision_presentation(db: &Connection, task: &str, turn: &str) -> io::Result<Option<usize>> {
+    let client:Option<String>=db.prepare_cached(
+        "SELECT COALESCE(json_extract(CAST(COALESCE(n.preview,m.payload) AS TEXT),'$.clientUserMessageId'),
+                         json_extract(CAST(COALESCE(n.preview,m.payload) AS TEXT),'$.client_user_message_id'))
+         FROM runtime_work_messages m LEFT JOIN runtime_work_message_navigation n
+           ON n.task_id=m.task_id AND n.ordinal=m.ordinal
+         WHERE m.task_id=?1 AND m.turn_id=?2 ORDER BY m.ordinal LIMIT 1"
+    ).and_then(|mut q|q.query_row(params![task,turn],|row|row.get(0))).map_err(io::Error::other)?;
+    match client {
+        Some(key) => presentation_ordinal(db, task, &key),
+        None => Ok(None),
+    }
 }
 
 fn presentation_ordinal(db: &Connection, id: &str, key: &str) -> io::Result<Option<usize>> {
@@ -1943,7 +2592,7 @@ fn replace_presentations(
     id: &str,
     previous: &[Value],
     current: &[Value],
-) -> io::Result<bool> {
+) -> io::Result<Vec<usize>> {
     if previous.len() > current.len() {
         db.execute(
             "DELETE FROM runtime_work_presentations WHERE task_id = ?1",
@@ -1951,11 +2600,11 @@ fn replace_presentations(
         )
         .map_err(io::Error::other)?;
         write_presentations(db, id, 0, current)?;
-        return Ok(true);
+        return Ok((0..previous.len()).collect());
     }
     // Binding a native turn changes one prompt. Preserve the other rows and
     // the exact ordinal, even for legacy entries without a unique client ID.
-    let mut changed = false;
+    let mut changed = Vec::new();
     for (ordinal, (old, new)) in previous.iter().zip(current).enumerate() {
         if old == new {
             continue;
@@ -1978,11 +2627,11 @@ fn replace_presentations(
                 "Runtime work presentation binding changed",
             ));
         }
-        changed = true;
+        changed.push(ordinal);
     }
     if current.len() > previous.len() {
         write_presentations(db, id, previous.len(), &current[previous.len()..])?;
-        changed = true;
+        changed.extend(previous.len()..current.len());
     }
     Ok(changed)
 }

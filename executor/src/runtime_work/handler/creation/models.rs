@@ -140,30 +140,78 @@ impl RuntimeWorkRpcHandler {
         &self,
         selection: &Value,
     ) -> Result<Value, AppIpcError> {
+        let is_claude_code =
+            crate::runtime_work::supervisor_review::runner::selection_is_claude_code(selection);
+        let target_runtime = if is_claude_code {
+            "claude_code"
+        } else {
+            "codex"
+        };
         if selection["modelType"] != "runtime" {
             return self
-                .creation_model_config("codex", selection, &Value::Null)
+                .creation_model_config(target_runtime, selection, &Value::Null)
                 .await;
         }
         let name = selection["modelName"].as_str().unwrap_or_default();
+        let lookup_runtime = if is_claude_code {
+            "claude_code"
+        } else {
+            "text"
+        };
         let direct = self
             .creation_model_profiles
             .lock()
             .map_err(|_| creation_error("Model registry unavailable"))?
-            .find("text", name)
+            .find(lookup_runtime, name)
             .map(|profile| profile["modelConfig"].clone());
-        if let Some(config) = direct {
-            self.validate_supervisor_runtime_config(&config)?;
-            return Ok(config);
-        }
-        if name.starts_with("local-model:") {
+        let mut config = if let Some(config) = direct {
+            config
+        } else if !is_claude_code && name.starts_with("local-model:") {
             return Err(creation_error(
                 "Supervisor model API profile is unavailable",
             ));
+        } else {
+            self.creation_model_config(target_runtime, selection, &Value::Null)
+                .await?
+        };
+        if is_claude_code {
+            if let Some(obj) = config.as_object_mut() {
+                if obj.get("wework_model_kind").and_then(Value::as_str) != Some("model-interface") {
+                    obj.insert("wework_model_kind".into(), json!("claude-code"));
+                }
+                obj.insert("runtime".into(), json!("claude_code"));
+                obj.insert("runnerModelRuntime".into(), json!("claude_code"));
+                let raw_model_id = obj
+                    .get("model_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(name);
+                obj.insert(
+                    "model_id".into(),
+                    json!(raw_model_id
+                        .strip_prefix("claude_code:")
+                        .unwrap_or(raw_model_id)),
+                );
+            }
+            let cfg_check = config.clone();
+            let has_upstream = tokio::task::spawn_blocking(move || {
+                crate::runtime_work::supervisor_review::runner::resolve_claude_supervisor_upstream(
+                    &cfg_check,
+                )
+            })
+            .await
+            .map_err(|_| creation_error("Claude Code supervisor validation task failed"))?
+            .map_err(|msg| AppIpcError::new("unsupported_model_protocol", msg))?
+            .is_some();
+            if !has_upstream {
+                return Err(AppIpcError::new(
+                    "unsupported_model_protocol",
+                    "Claude Code supervisor requires a configured API model endpoint or Claude Code API credentials for isolated routing",
+                ));
+            }
+            return Ok(config);
         }
-        let config = self
-            .creation_model_config("codex", selection, &Value::Null)
-            .await?;
         self.validate_supervisor_runtime_config(&config)?;
         Ok(config)
     }

@@ -116,6 +116,7 @@ fn is_rollout_cursor(cursor: &str) -> bool {
 async fn try_load_rollout_transcript(
     thread: &Value,
     request: &CodexTranscriptRequest<'_>,
+    require_complete: bool,
 ) -> Result<Option<CodexTranscriptPage>, CodexTranscriptError> {
     let has_item_cursor = request
         .cursor
@@ -127,6 +128,7 @@ async fn try_load_rollout_transcript(
             thread.clone(),
             request.cursor.map(ToOwned::to_owned),
             request.direction,
+            require_complete,
         )
         .await?
         {
@@ -143,14 +145,40 @@ pub(crate) async fn load_codex_transcript(
     client: &CodexAppServerClient,
     request: CodexTranscriptRequest<'_>,
 ) -> Result<CodexTranscriptPage, CodexTranscriptError> {
-    let metadata_response = read_codex_thread_metadata(client, request.thread_id).await?;
-    let mut thread = metadata_response
-        .get("thread")
-        .cloned()
-        .ok_or_else(|| "thread/read returned a response without thread".to_owned())?;
-    if !thread.is_object() {
-        return Err("thread/read returned a non-object thread".into());
+    let thread = transcript_metadata(client, request.thread_id).await?;
+    load_from_metadata(client, request, thread, None).await
+}
+
+pub(super) async fn transcript_metadata(
+    client: &CodexAppServerClient,
+    thread_id: &str,
+) -> Result<Value, CodexTranscriptError> {
+    let mut response = read_codex_thread_metadata(client, thread_id).await?;
+    let mut thread = response["thread"].take();
+    let object = thread
+        .as_object_mut()
+        .ok_or("thread/read returned a non-object thread")?;
+    object.remove("turns");
+    Ok(thread)
+}
+
+pub(super) fn history_next_cursor(page: &Value, exporting: bool) -> Result<Option<String>, String> {
+    if !exporting {
+        return Ok(string_field(page, "nextCursor"));
     }
+    match page.get("nextCursor") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(cursor)) if !cursor.trim().is_empty() => Ok(Some(cursor.clone())),
+        _ => Err("Invalid Codex history cursor".into()),
+    }
+}
+
+pub(super) async fn load_from_metadata(
+    client: &CodexAppServerClient,
+    request: CodexTranscriptRequest<'_>,
+    mut thread: Value,
+    timeline_metadata: Option<&mut Option<Value>>,
+) -> Result<CodexTranscriptPage, CodexTranscriptError> {
     if let Some(cursor) = request
         .cursor
         .map(super::codex_legacy_search::parse_legacy_context_cursor)
@@ -228,9 +256,11 @@ pub(crate) async fn load_codex_transcript(
         .await
         .map_err(Into::into);
     }
+    let require_complete = timeline_metadata.is_some();
     let has_rollout_cursor = request.cursor.is_some_and(is_rollout_cursor);
     if request.prefer_rollout_history || has_rollout_cursor {
-        if let Some(page) = try_load_rollout_transcript(&thread, &request).await? {
+        if let Some(page) = try_load_rollout_transcript(&thread, &request, require_complete).await?
+        {
             return Ok(page);
         }
         if has_rollout_cursor {
@@ -240,7 +270,7 @@ pub(crate) async fn load_codex_transcript(
         if request.direction != CodexTranscriptDirection::Descending {
             return Err("Native timeline history only supports backwards pagination".into());
         }
-        match super::codex_timeline::load_timeline_page(
+        match super::codex_timeline::load_timeline_snapshot(
             client,
             thread.clone(),
             request.thread_id,
@@ -248,12 +278,15 @@ pub(crate) async fn load_codex_transcript(
             request.limit,
             request.full_content,
             request.bounded_items,
+            timeline_metadata,
         )
         .await
         {
             Ok(page) => return Ok(page),
             Err(error) if codex_error_is_archived_thread(&error.0.message, request.thread_id) => {
-                if let Some(page) = try_load_rollout_transcript(&thread, &request).await? {
+                if let Some(page) =
+                    try_load_rollout_transcript(&thread, &request, require_complete).await?
+                {
                     return Ok(page);
                 }
             }
@@ -283,7 +316,7 @@ pub(crate) async fn load_codex_transcript(
     }
 
     loop {
-        let page = load_turn_page(
+        let mut page = load_turn_page(
             client,
             request.thread_id,
             cursor.as_deref(),
@@ -296,13 +329,12 @@ pub(crate) async fn load_codex_transcript(
             backwards_cursor = string_field(&page, "backwardsCursor");
         }
         let page_turns = page
-            .get("data")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        turns.extend(page_turns);
+            .get_mut("data")
+            .and_then(Value::as_array_mut)
+            .ok_or("thread/turns/list returned no data")?;
+        turns.append(page_turns);
 
-        let next_cursor = string_field(&page, "nextCursor");
+        let next_cursor = history_next_cursor(&page, require_complete)?;
         if !request.full_content || next_cursor.is_none() {
             if request.direction == CodexTranscriptDirection::Descending {
                 turns.reverse();
@@ -857,7 +889,7 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        codex_thread_metadata_is_pending, codex_turn_history_is_pending,
+        codex_thread_metadata_is_pending, codex_turn_history_is_pending, history_next_cursor,
         load_rollout_transcript_page, rollout_turns, CodexTranscriptDirection,
         CodexTranscriptRequest,
     };
@@ -883,6 +915,23 @@ mod tests {
         let error = super::CodexTranscriptError::from(error);
         assert_eq!(error.0.code, "request_cancelled");
         assert_eq!(checkpoints.get(), 2);
+    }
+
+    #[test]
+    fn export_distinguishes_invalid_cursor_from_the_last_page() {
+        for value in [json!(42), json!(" "), json!([])] {
+            assert!(history_next_cursor(&json!({"nextCursor":value}), true).is_err());
+        }
+        assert_eq!(
+            history_next_cursor(&json!({"nextCursor":null}), true).unwrap(),
+            None
+        );
+        assert_eq!(
+            history_next_cursor(&json!({"nextCursor":"opaque"}), true)
+                .unwrap()
+                .as_deref(),
+            Some("opaque")
+        );
     }
 
     #[test]

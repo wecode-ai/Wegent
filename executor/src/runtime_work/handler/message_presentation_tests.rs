@@ -885,3 +885,78 @@ fn interaction_history_keeps_replies_and_runtime_approval_overlays() {
     assert_eq!(response["turns"][0]["items"], json!([]));
     assert_eq!(response["runtimeTurns"][0]["items"][0]["block"], question);
 }
+
+#[test]
+fn codex_thread_presentation_filtering_preserves_mid_turn_guidance_and_isolates_other_threads() {
+    let mut link = RuntimeTaskLink::new_pending("task-1".into(), "/work".into(), "Chat".into());
+    link.thread_id = Some("thread-1".into());
+    link.runtime_handle["userMessagePresentations"] = json!([
+        {
+            "clientUserMessageId": "prompt-1",
+            "sessionThreadId": "thread-1",
+            "turnId": "turn-1",
+            "content": "Initial prompt",
+            "ensureVisible": true
+        },
+        {
+            "clientUserMessageId": "guidance-scoped",
+            "sessionThreadId": "thread-1",
+            "turnId": "turn-1",
+            "content": "Scoped guidance",
+            "attachments": [{"id": "att-1", "filename": "note.txt", "mime_type": "text/plain"}],
+            "guidance": true,
+            "ensureVisible": false
+        },
+        {
+            "clientUserMessageId": "guidance-legacy",
+            "turnId": "turn-1",
+            "content": "Legacy reply",
+            "questionReplies": [{"question": "Q1", "answer": "A1"}],
+            "runtimeGuidance": true,
+            "ensureVisible": false
+        },
+        {
+            "clientUserMessageId": "prompt-other-thread",
+            "sessionThreadId": "thread-2",
+            "turnId": "turn-1",
+            "content": "Other thread prompt",
+            "ensureVisible": true
+        }
+    ]);
+
+    let index = crate::runtime_work::store::PresentationIndex::build(&link);
+    let matched: Vec<Value> = index
+        .matching(Some("thread-1"), &["turn-1"].into(), &HashSet::new())
+        .into_iter()
+        .map(|i| link.runtime_handle["userMessagePresentations"][i].clone())
+        .collect();
+    let filtered = super::handoff::filter_presentations_for_codex_thread(matched, "thread-1");
+    let ids: Vec<&str> = filtered
+        .iter()
+        .filter_map(|p| p["clientUserMessageId"].as_str())
+        .collect();
+    assert_eq!(ids, vec!["prompt-1", "guidance-scoped", "guidance-legacy"]);
+
+    let mut messages = vec![
+        json!({"id": "native-prompt", "role": "user", "turnId": "turn-1", "clientUserMessageId": "prompt-1", "content": "Initial prompt"}),
+        json!({"id": "native-g1", "role": "user", "turnId": "turn-1", "clientUserMessageId": "guidance-scoped", "content": "Scoped guidance"}),
+        json!({"id": "native-g2", "role": "user", "turnId": "turn-1", "clientUserMessageId": "guidance-legacy", "content": "Legacy reply"}),
+    ];
+    attach_user_message_presentations(&mut messages, filtered);
+    assert_eq!(messages[1]["attachments"][0]["filename"], "note.txt");
+    assert_eq!(messages[2]["questionReplies"][0]["answer"], "A1");
+    assert_eq!(messages[2]["runtimeGuidance"], true);
+
+    // On thread-2, a legacy untagged guidance from an earlier turn must not break
+    // 1-to-1 opening-prompt binding for thread-2's sole user message on turn-1.
+    let matched_t2: Vec<Value> = index
+        .matching(Some("thread-2"), &["turn-1"].into(), &HashSet::new())
+        .into_iter()
+        .map(|i| link.runtime_handle["userMessagePresentations"][i].clone())
+        .collect();
+    let filtered_t2 = super::handoff::filter_presentations_for_codex_thread(matched_t2, "thread-2");
+    let mut t2_messages =
+        vec![json!({"id": "t2-user", "role": "user", "turnId": "turn-1", "content": "Other"})];
+    bind_native_user_presentations(&mut t2_messages, &filtered_t2);
+    assert_eq!(t2_messages[0]["clientUserMessageId"], "prompt-other-thread");
+}

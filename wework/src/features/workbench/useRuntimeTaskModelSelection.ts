@@ -1,11 +1,21 @@
 import { localModelIdFromModelName } from '@/features/model-settings/localModelSettings'
-import { resolveProtectedTaskModelName as protectedTaskModelName } from '@/providers'
+import {
+  getRuntimeProvider,
+  findRuntimeProvider,
+  resolveProtectedTaskModelName as protectedTaskModelName,
+} from '@/providers'
 import { useCallback, useMemo } from 'react'
 import { resolveRemoteModelDeviceId } from '@/lib/workbench-device'
 import { modelSelectionKey, withoutPersistentMode } from '@/lib/model-ui'
 import { modelCatalogIndex } from '@wegent/collaboration/controls/model-selector-utils'
 import { usePersistentModeEnabled } from '@/features/app-preferences/useAppPreferencesState'
-import { resolveAutomaticModel } from '@/features/workbench/runtimeModelSelection'
+import { isCloudModelType } from '@wegent/chat-core/local-runtime-model'
+import {
+  inferRuntimeName,
+  resolveAutomaticModel,
+  restoreSessionPermissions,
+  restoreSessionModelSelection,
+} from '@/features/workbench/runtimeModelSelection'
 import type { StandInExecutorApi } from '@/api/standIn'
 import { currentAntigravityBilling, deviceAntigravityBilling } from './useConversationToolSelection'
 import { billingModel, followsAntigravityBilling } from './antigravityBillingPicker'
@@ -24,8 +34,18 @@ import type {
   UnifiedModelListResponse,
 } from '@/types/api'
 import type { RuntimeTaskModelSelectionControls } from './workbenchContextTypes'
-import { createModelSelectionIndex, modelSelectionFromRuntimeHandle } from './runtimeContextUsage'
+import { runtimeModelSelectionIndex, modelSelectionFromRuntimeHandle } from './runtimeContextUsage'
 import { getRuntimeTaskChatScopeKey } from './workbenchProviderHelpers'
+
+function matchesRuntimeModel(
+  provider: NonNullable<ReturnType<typeof findRuntimeProvider>>,
+  model: UnifiedModel
+) {
+  return (
+    provider.modelPolicy.matchesModel(model) ||
+    (isCloudModelType(model.type) && inferRuntimeName(model) === provider.id)
+  )
+}
 
 interface RuntimeTaskModelStore {
   catalogDeviceId: string | null
@@ -34,7 +54,7 @@ interface RuntimeTaskModelStore {
   hasSelectionForScope: (scopeKey: string) => boolean
   /** Resolve the scoped selection against the current catalog when available. */
   getSelectedModelForScope: (scopeKey: string) => UnifiedModel | null
-  getSelectedModelOptionsForScope: (scopeKey: string) => ModelOptions
+  getSelectedModelOptionsForScope: (scopeKey: string, sessionPermission?: string) => ModelOptions
   setSelectionForScope: (
     scopeKey: string,
     model: UnifiedModel | null,
@@ -94,14 +114,21 @@ export function useRuntimeTaskModelSelection({
     () => deviceAntigravityBilling(providerInstances),
     [providerInstances]
   )
-  const modelIndex = useMemo(
-    () => ({
-      selection: createModelSelectionIndex(models),
+  const modelIndex = useMemo(() => {
+    const codex = getRuntimeProvider('codex')
+    const automatic = resolveAutomaticModel(models)
+    const selectableCodex = (model: UnifiedModel) =>
+      !model.compatibilityDisabled && model.isActive !== false && matchesRuntimeModel(codex, model)
+    return {
+      selection: runtimeModelSelectionIndex(models),
       byKey: modelCatalogIndex(models).byKey,
-      automatic: resolveAutomaticModel(models),
-    }),
-    [models]
-  )
+      automatic,
+      automaticCodex:
+        automatic && selectableCodex(automatic)
+          ? automatic
+          : (models.find(selectableCodex) ?? null),
+    }
+  }, [models])
   const resolveRuntimeTaskModelSelection = useCallback(
     (
       address: RuntimeTaskAddress,
@@ -110,8 +137,19 @@ export function useRuntimeTaskModelSelection({
       const handleSelection = modelSelectionFromRuntimeHandle(address.runtimeHandle)
       const selectionResolved = Boolean(task || handleSelection)
       // A loaded summary without a selection uses the runtime's native model.
-      const taskSelection = task ? (task.modelSelection ?? null) : (handleSelection ?? null)
-      const storedOptions = taskSelection?.options ?? {}
+      const taskHandle = task?.runtimeHandle ?? address.runtimeHandle
+      const taskSelection = restoreSessionModelSelection(
+        task ? (task.modelSelection ?? null) : handleSelection,
+        taskHandle?.runtimePermissionProfile,
+        taskHandle?.claudePermissionMode
+      )
+      const storedOptions =
+        taskSelection?.options ??
+        restoreSessionPermissions(
+          {},
+          taskHandle?.runtimePermissionProfile,
+          taskHandle?.claudePermissionMode
+        )
       const taskOptions = persistentModeEnabled
         ? storedOptions
         : withoutPersistentMode(storedOptions)
@@ -144,18 +182,53 @@ export function useRuntimeTaskModelSelection({
       // Read the ref-backed value, not the last rendered state: a retry sent
       // immediately after picking a model must use that model. An entry with no
       // model (for example a restored placeholder) is not authoritative and
-      // must not hide the conversation's saved model.
-      const scopedModel = getSelectedModelForScope(scopeKey)
+      // must not hide the conversation's saved model. Reject any stale scoped
+      // model whose runtime/ACP provider no longer matches the active segment.
+      const taskProvider = findRuntimeProvider(task?.runtime ?? address.runtime)
+      const taskProviderInstanceId =
+        typeof (task?.runtimeHandle ?? address.runtimeHandle)?.providerInstanceId === 'string'
+          ? ((task?.runtimeHandle ?? address.runtimeHandle)?.providerInstanceId as string)
+          : undefined
+      const rawScopedModel = getSelectedModelForScope(scopeKey)
+      const scopedModelInstanceId =
+        typeof rawScopedModel?.config?.providerInstanceId === 'string'
+          ? rawScopedModel.config.providerInstanceId
+          : rawScopedModel?.runtime?.family === 'acp' &&
+              typeof rawScopedModel.runtime.provider === 'string'
+            ? rawScopedModel.runtime.provider
+            : undefined
+      const scopedModelMatchesTaskProvider =
+        !rawScopedModel ||
+        !taskProvider ||
+        ((matchesRuntimeModel(taskProvider, rawScopedModel) ||
+          (taskProvider.capabilities.supportsNativeCliFallback &&
+            catalogTaskModel &&
+            modelSelectionKey(rawScopedModel) === modelSelectionKey(catalogTaskModel))) &&
+          (!taskProviderInstanceId ||
+            !scopedModelInstanceId ||
+            scopedModelInstanceId === taskProviderInstanceId))
+      const scopedModel = scopedModelMatchesTaskProvider ? rawScopedModel : null
       const hasScopedModel = Boolean(scopedModel)
-      const hasScopedOptions = hasSelectionForScope(scopeKey)
-      // A restored or legacy conversation has no saved Wework model. It still
-      // needs an explicit catalog model so the runtime does not fall back to an
-      // unrelated native configuration. This catalog choice is shared by every
-      // pane; it never borrows the focused pane's conversation selection.
+      const hasScopedOptions = hasSelectionForScope(scopeKey) && scopedModelMatchesTaskProvider
+      // A restored or legacy conversation has no saved Wework model. Only pick a
+      // catalog automatic model when the task's runtime provider requires a catalog
+      // model AND the automatic model belongs to that runtime provider — never leak
+      // Codex's automatic model into a native-fallback Claude Code or ACP segment.
       const automaticModel =
-        selectionResolved && !taskSelection && !hasScopedModel ? modelIndex.automatic : null
+        selectionResolved && !taskSelection && !hasScopedModel
+          ? !taskProvider
+            ? modelIndex.automatic
+            : taskProvider.id === 'codex'
+              ? modelIndex.automaticCodex
+              : null
+          : null
       const effectiveModel = scopedModel ?? taskModel ?? automaticModel
       const hasUsableSelection = selectionResolved || hasScopedModel
+      const nativeFallbackReady =
+        selectionResolved &&
+        !taskSelection &&
+        !hasScopedModel &&
+        taskProvider?.capabilities.requiresModelCatalogReady === false
       // Validate the saved selection, including its provider identity, rather
       // than the synthesized snapshot. For a picked model, prefer the refreshed
       // catalog copy's compatibility flag but do not require the catalog to
@@ -170,8 +243,10 @@ export function useRuntimeTaskModelSelection({
           )
         : catalogTaskModel
           ? !catalogTaskModel.compatibilityDisabled
-          : Boolean(automaticModel)
-      const scopedModelOptions = hasScopedOptions ? getSelectedModelOptionsForScope(scopeKey) : null
+          : Boolean(automaticModel) || nativeFallbackReady
+      const scopedModelOptions = hasScopedOptions
+        ? getSelectedModelOptionsForScope(scopeKey, taskOptions.permissionMode)
+        : null
       // The provider validates the focused task's persisted selection, which can
       // resolve a hidden cloud model that the discovery catalog omits. Reuse that
       // validation instead of treating the absent catalog entry as unavailable.
@@ -284,11 +359,24 @@ export function useRuntimeTaskModelSelection({
     [ensureTaskSelection, setSelectedModelForScope]
   )
   const setRuntimeTaskSelectedModelAndOptions = useCallback(
-    (address: RuntimeTaskAddress, model: UnifiedModel, options: ModelOptions) => {
+    (
+      address: RuntimeTaskAddress,
+      model: UnifiedModel | null,
+      options: ModelOptions,
+      origin?: 'handoff'
+    ) => {
       const scope = ensureTaskSelection(address)
-      if (scope) setSelectedModelAndOptionsForScope(scope, model, options)
+      if (!scope) return
+      if (origin === 'handoff') {
+        // The accepted launch supersedes local edits even for a catalog match.
+        setSelectionForScope(scope, model, options)
+      } else if (model) {
+        setSelectedModelAndOptionsForScope(scope, model, options)
+      } else {
+        setSelectionForScope(scope, null, options, null, false)
+      }
     },
-    [ensureTaskSelection, setSelectedModelAndOptionsForScope]
+    [ensureTaskSelection, setSelectedModelAndOptionsForScope, setSelectionForScope]
   )
   const setRuntimeTaskSelectedModelOption = useCallback(
     (address: RuntimeTaskAddress, optionId: string, value: string) => {

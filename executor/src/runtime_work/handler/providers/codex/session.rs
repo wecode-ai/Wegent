@@ -215,6 +215,32 @@ impl RuntimeWorkRpcHandler {
                                 apply_local_task_failure(link, &error);
                             },
                         );
+                        if request
+                            .extra
+                            .get(crate::runtime_work::handler::handoff::HANDOFF_FIRST_TURN_EXTRA)
+                            == Some(&Value::Bool(true))
+                        {
+                            if let (Some(segment_id), Some(tok)) = (
+                                request
+                                    .extra
+                                    .get(
+                                        crate::runtime_work::handler::handoff::HANDOFF_SEGMENT_ID_EXTRA,
+                                    )
+                                    .and_then(Value::as_str),
+                                request
+                                    .extra
+                                    .get("handoffLaunchToken")
+                                    .and_then(Value::as_str),
+                            ) {
+                                handler.finish_handoff_segment_fenced(
+                                    &turn_local_task_id,
+                                    segment_id,
+                                    crate::runtime_work::store::HandoffExecutionState::Failed,
+                                    None,
+                                    tok,
+                                );
+                            }
+                        }
                         completion.settle(command_journal::CommandState::Failed);
                         return;
                     }
@@ -256,6 +282,8 @@ impl RuntimeWorkRpcHandler {
                                 .await;
                         }
                     });
+                    let handoff_thread_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+                    let route_handoff_thread_id = Arc::clone(&handoff_thread_id);
                     let route_handler = handler.clone();
                     let route_local_task_id = turn_local_task_id.clone();
                     let route_request = request.clone();
@@ -323,6 +351,17 @@ impl RuntimeWorkRpcHandler {
                             }
                             route_handler
                                 .record_active_goal_thread(&route_local_task_id, &thread_id);
+                            if route_request.extra.get(
+                                crate::runtime_work::handler::handoff::HANDOFF_FIRST_TURN_EXTRA,
+                            ) == Some(&Value::Bool(true))
+                            {
+                                // Record thread_id in memory only; defer binding segment &
+                                // portable lineage until Turn 1 reaches Completed/WaitingForUserInput
+                                // so failed/cancelled Turn 1 remains recoverable with handoff context.
+                                if let Ok(mut slot) = route_handoff_thread_id.lock() {
+                                    *slot = Some(thread_id.clone());
+                                }
+                            }
                             route_handler.register_codex_thread_workspace_root(
                                 &thread_id,
                                 &resolved,
@@ -694,6 +733,105 @@ impl RuntimeWorkRpcHandler {
                             Err(error) => result = Err(error.message),
                         }
                         completion.settle(command_journal::CommandState::Failed);
+                    }
+                    // Run fenced handoff settlement BEFORE the stale-execution early return
+                    // so forced stop/timeout cannot wedge the segment in `running` until restart;
+                    // `launch_token` fencing guarantees a superseded attempt cannot overwrite a retry.
+                    if request
+                        .extra
+                        .get(crate::runtime_work::handler::handoff::HANDOFF_FIRST_TURN_EXTRA)
+                        == Some(&Value::Bool(true))
+                    {
+                        if let (Some(segment_id), Some(tok)) = (
+                            request
+                                .extra
+                                .get(
+                                    crate::runtime_work::handler::handoff::HANDOFF_SEGMENT_ID_EXTRA,
+                                )
+                                .and_then(Value::as_str),
+                            request
+                                .extra
+                                .get("handoffLaunchToken")
+                                .and_then(Value::as_str),
+                        ) {
+                            let is_current = handler
+                                .is_current_local_task_execution(&turn_local_task_id, execution_id);
+                            let session_ready = is_current
+                                && matches!(
+                                    result.as_ref(),
+                                    Ok(turn)
+                                        if matches!(
+                                            turn.outcome,
+                                            ExecutionOutcome::Completed { .. }
+                                                | ExecutionOutcome::WaitingForUserInput { .. }
+                                        )
+                                );
+                            let bound_thread = if session_ready {
+                                handoff_thread_id
+                                    .lock()
+                                    .ok()
+                                    .and_then(|slot| slot.clone())
+                                    .or_else(|| {
+                                        result
+                                            .as_ref()
+                                            .ok()
+                                            .map(|turn| turn.thread_id.clone())
+                                            .filter(|tid| !tid.trim().is_empty())
+                                    })
+                            } else {
+                                None
+                            };
+                            if let Some(thread_id) = bound_thread.as_deref() {
+                                if handler
+                                    .store
+                                    .bind_handoff_segment_native_session_fenced(
+                                        &turn_local_task_id,
+                                        segment_id,
+                                        thread_id,
+                                        tok,
+                                    )
+                                    .unwrap_or(false)
+                                {
+                                    if let Ok(Some(account_scope)) =
+                                        handler.store.sync_enrollment(&turn_local_task_id)
+                                    {
+                                        let _ = handler.store.bind_handoff_lineage_session(
+                                            &turn_local_task_id,
+                                            segment_id,
+                                            &account_scope,
+                                            &request.subtask_id,
+                                            thread_id,
+                                        );
+                                    }
+                                }
+                            }
+                            let state = if session_ready && bound_thread.is_some() {
+                                crate::runtime_work::store::HandoffExecutionState::Completed
+                            } else {
+                                crate::runtime_work::store::HandoffExecutionState::Failed
+                            };
+                            let settled = handler.finish_handoff_segment_fenced(
+                                &turn_local_task_id,
+                                segment_id,
+                                state,
+                                bound_thread.as_deref(),
+                                tok,
+                            );
+                            if (!session_ready || bound_thread.is_none()) && settled {
+                                // Clear any pre-bound aborted `thread_id` even when
+                                // `force_settle_local_task_execution` already evicted the
+                                // active execution entry; launch-token fencing guarantees
+                                // no newer retry or handoff took over this segment.
+                                let _ = handler.store.update_task_metadata(
+                                    &turn_local_task_id,
+                                    |task| {
+                                        if task.active_segment_id.as_deref() == Some(segment_id) {
+                                            task.thread_id = None;
+                                        }
+                                    },
+                                );
+                            }
+                        }
                     }
                     if !handler.is_current_local_task_execution(&turn_local_task_id, execution_id) {
                         log_executor_event(

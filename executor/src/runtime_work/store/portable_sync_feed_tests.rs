@@ -340,3 +340,179 @@ fn completed_continuations_keep_order_and_account_switches_close_the_session() {
     );
     assert!(page(&connection, "b", None, 10).unwrap().items.is_empty());
 }
+
+#[test]
+fn handoff_lineage_binding_isolates_tasks_and_rejects_cross_segment_session_reuse() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    connection
+        .pragma_update(None, "foreign_keys", true)
+        .unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE runtime_work_tasks (task_id TEXT PRIMARY KEY, metadata BLOB NOT NULL, has_messages INTEGER NOT NULL DEFAULT 0) STRICT, WITHOUT ROWID;
+             CREATE TABLE runtime_work_sync_enrollments (task_id TEXT PRIMARY KEY, account_scope TEXT);
+             CREATE TABLE runtime_work_sync_initial_turns (task_id TEXT PRIMARY KEY, turn_id TEXT);
+             CREATE TABLE runtime_work_sync_turn_provenance (task_id TEXT PRIMARY KEY);
+             CREATE TABLE runtime_work_messages (
+                 task_id TEXT NOT NULL,
+                 ordinal INTEGER NOT NULL,
+                 turn_id TEXT,
+                 payload BLOB NOT NULL,
+                 PRIMARY KEY(task_id, ordinal)
+             );
+             CREATE TABLE runtime_work_portable_turns (
+                 task_id TEXT NOT NULL,
+                 turn_id TEXT NOT NULL,
+                 status TEXT NOT NULL,
+                 assistant_text TEXT NOT NULL,
+                 message_ordinal INTEGER NOT NULL,
+                 PRIMARY KEY(task_id, turn_id)
+             );",
+        )
+        .unwrap();
+    ensure(&connection).unwrap();
+    crate::runtime_work::store::sqlite::handoff_segments::ensure(&connection).unwrap();
+
+    // Seed two distinct tasks under two distinct accounts, both with untainted initial lineage.
+    for (task, scope, init_sess) in [
+        ("task-a", "scope-a", "sess-a0"),
+        ("task-b", "scope-b", "sess-b0"),
+    ] {
+        connection
+            .execute(
+                "INSERT INTO runtime_work_tasks VALUES (?1, ?2, 1)",
+                params![task, b"{}".as_slice()],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO runtime_work_sync_enrollments VALUES (?1, ?2)",
+                params![task, scope],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO runtime_work_sync_initial_turns VALUES (?1, 'turn-0')",
+                [task],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO runtime_work_sync_turn_provenance VALUES (?1)",
+                [task],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO runtime_work_messages VALUES (?1, 0, 'turn-0', ?2)",
+                params![task, br#"{"role":"user","content":"hello"}"#.as_slice()],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO runtime_work_portable_turns VALUES (?1, 'turn-0', 'completed', 'hi', 1)",
+                [task],
+            )
+            .unwrap();
+        bind_initial_session(&connection, task, "turn-0", init_sess).unwrap();
+        let tx = connection.transaction().unwrap();
+        record(&tx, task, "turn-0", None).unwrap();
+        register_handoff_lineage_segment(&tx, task, "seg-1", scope, "claude_code", None, "turn-1")
+            .unwrap();
+        tx.commit().unwrap();
+        connection
+            .execute(
+                "INSERT INTO runtime_work_handoff_segments (
+                    task_id, segment_seq, segment_id, runtime, model_label,
+                    first_turn_id, execution_state, handoff_reason, started_at
+                 ) VALUES (?1, 1, 'seg-1', 'claude_code', 'Claude', 'turn-1', 'running', 'provider_switch', 100)",
+                [task],
+            )
+            .unwrap();
+    }
+
+    // Bind task-a seg-1; task-b MUST remain pending_first_turn (zero cross-task pollution).
+    assert_eq!(
+        bind_handoff_lineage_session(
+            &mut connection,
+            "task-a",
+            "seg-1",
+            "scope-a",
+            "turn-1",
+            "sess-a1"
+        )
+        .unwrap(),
+        LineageBindOutcome::Bound
+    );
+    let task_b_state: (String, Option<String>) = connection
+        .query_row(
+            "SELECT binding_state, native_session_id FROM runtime_work_portable_lineage_segments
+             WHERE task_id = 'task-b' AND segment_id = 'seg-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(task_b_state, ("pending_first_turn".to_owned(), None));
+
+    // Idempotent duplicate callback on same segment/session succeeds.
+    assert_eq!(
+        bind_handoff_lineage_session(
+            &mut connection,
+            "task-a",
+            "seg-1",
+            "scope-a",
+            "turn-1",
+            "sess-a1"
+        )
+        .unwrap(),
+        LineageBindOutcome::AlreadyBoundIdempotent
+    );
+
+    // Continuation after simulated restart (new generation "gen-2") succeeds on bound active segment!
+    enroll_continuation(&connection, "task-a", "turn-2", "scope-a", "gen-2").unwrap();
+    assert!(deliver_continuation(
+        &connection,
+        "task-a",
+        "turn-2",
+        Some("sess-a1"),
+        Some(("scope-a", "gen-2")),
+    )
+    .unwrap());
+
+    // Claude first-turn pre-launch (session = None) succeeds on pending_first_turn for task-b!
+    enroll_continuation(&connection, "task-b", "turn-1", "scope-b", "gen-1").unwrap();
+    assert!(deliver_continuation(
+        &connection,
+        "task-b",
+        "turn-1",
+        None,
+        Some(("scope-b", "gen-1"))
+    )
+    .unwrap());
+
+    // Cross-segment reuse of sess-a1 on task-a seg-2 MUST be rejected and taint lineage.
+    let tx = connection.transaction().unwrap();
+    register_handoff_lineage_segment(&tx, "task-a", "seg-2", "scope-a", "codex", None, "turn-3")
+        .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        bind_handoff_lineage_session(
+            &mut connection,
+            "task-a",
+            "seg-2",
+            "scope-a",
+            "turn-3",
+            "sess-a1"
+        )
+        .unwrap(),
+        LineageBindOutcome::RejectedTainted
+    );
+    let tainted: i64 = connection
+        .query_row(
+            "SELECT tainted FROM runtime_work_portable_lineage WHERE task_id = 'task-a'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(tainted, 1);
+}

@@ -125,6 +125,18 @@ export function runtimeTaskReconciliationSnapshot(task: RuntimeTaskSummary): {
   }
 }
 
+export function advancesHandoffSegment(
+  current: RuntimeTaskSummary,
+  candidate: RuntimeTaskSummary
+): boolean {
+  return Boolean(
+    candidate.activeSegmentId &&
+    candidate.activeSegmentId !== current.activeSegmentId &&
+    (candidate.handoffCount ?? 0) > (current.handoffCount ?? 0) &&
+    compareRuntimeTaskSnapshotFreshness(candidate, current) > 0
+  )
+}
+
 export function shouldReplaceRuntimeTaskProjection(
   currentTask: RuntimeTaskSummary,
   candidateTask: RuntimeTaskSummary,
@@ -132,6 +144,13 @@ export function shouldReplaceRuntimeTaskProjection(
 ): boolean {
   const current = normalizeRuntimeTaskSummary(currentTask)
   const candidate = normalizeRuntimeTaskSummary(candidateTask)
+  if (advancesHandoffSegment(current, candidate)) return true
+  if (
+    current.activeSegmentId &&
+    current.activeSegmentId !== candidate.activeSegmentId &&
+    compareRuntimeTaskSnapshotFreshness(candidate, current) < 0
+  )
+    return false
   if (current.executionState || candidate.executionState) {
     if (!candidate.executionState) return false
     if (!current.executionState) return true
@@ -304,6 +323,21 @@ export function isNewerRuntimeTaskSnapshotRevision(
   return revision(candidate) > revision(current)
 }
 
+export function pickFresherRuntimeTaskSummary(
+  listedTask: RuntimeTaskSummary | null | undefined,
+  lifecycleTask: RuntimeTaskSummary | null | undefined
+) {
+  if (listedTask && lifecycleTask) {
+    return isNewerRuntimeTaskSnapshotRevision(
+      lifecycleTask.snapshotRevision,
+      listedTask.snapshotRevision
+    )
+      ? lifecycleTask
+      : listedTask
+  }
+  return listedTask ?? lifecycleTask ?? null
+}
+
 /** Persistent metadata has its own order across native execution epochs. */
 export function mergeRuntimeTaskSnapshotMetadata(
   current: RuntimeTaskSummary,
@@ -318,6 +352,11 @@ export function mergeRuntimeTaskSnapshotMetadata(
     current.executionState.epoch === candidate.executionState.epoch &&
     current.executionState.latestTurnId != null &&
     current.executionState.latestTurnId === candidate.executionState.latestTurnId
+  const handoffTransitioned =
+    (candidate.runtime !== undefined && candidate.runtime !== current.runtime) ||
+    (candidate.activeSegmentId !== undefined &&
+      candidate.activeSegmentId !== current.activeSegmentId) ||
+    (candidate.handoffCount !== undefined && candidate.handoffCount !== current.handoffCount)
   const runtimeHandle = { ...current.runtimeHandle }
   // These fields can change without starting a new native turn or replacing session bindings.
   for (const field of [
@@ -328,6 +367,7 @@ export function mergeRuntimeTaskSnapshotMetadata(
     'quotaWait',
     'startupFailure',
     'taskPermissions',
+    'runtime',
   ]) {
     if (Object.hasOwn(candidate.runtimeHandle ?? {}, field)) {
       runtimeHandle[field] = candidate.runtimeHandle![field]
@@ -335,12 +375,40 @@ export function mergeRuntimeTaskSnapshotMetadata(
       delete runtimeHandle[field]
     }
   }
+  // `runtime.tasks.get` returns a projected allowlist that intentionally omits some
+  // provider/session fields; preserve existing values on non-handoff refreshes and
+  // only clear absent fields when a handoff transition actually switched segments.
+  for (const field of [
+    'providerInstanceId',
+    'providerRevision',
+    'runtimePermissionProfile',
+    'claudePermissionMode',
+    'executorSession',
+  ]) {
+    if (Object.hasOwn(candidate.runtimeHandle ?? {}, field)) {
+      runtimeHandle[field] = candidate.runtimeHandle![field]
+    } else if (handoffTransitioned) {
+      delete runtimeHandle[field]
+    }
+  }
   return {
     ...current,
+    runtime: candidate.runtime ?? current.runtime,
+    ...(handoffTransitioned ? { threadId: candidate.threadId ?? null } : {}),
     snapshotRevision: candidate.snapshotRevision,
     runtimeHandle,
     title: candidate.title,
     modelSelection: candidate.modelSelection,
+    ...(candidate.activeSegmentId !== undefined
+      ? { activeSegmentId: candidate.activeSegmentId }
+      : {}),
+    ...(candidate.activeSegmentSeq !== undefined
+      ? { activeSegmentSeq: candidate.activeSegmentSeq }
+      : {}),
+    ...(candidate.handoffCount !== undefined ? { handoffCount: candidate.handoffCount } : {}),
+    ...(candidate.supervisorConfigRevision !== undefined
+      ? { supervisorConfigRevision: candidate.supervisorConfigRevision }
+      : {}),
     ...(sameSettledTurn && candidate.supervisorCompletionPending !== undefined
       ? { supervisorCompletionPending: candidate.supervisorCompletionPending }
       : {}),

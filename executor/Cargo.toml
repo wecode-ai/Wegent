@@ -87,7 +87,7 @@ fs2 = "0.4"
 notify = { version = "6.1", optional = true }
 portable-pty = "0.9"
 pulldown-cmark = { version = "0.13", default-features = false }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled","blob"] }
 serde = { version = "1.0", features = ["derive"] }
 # Forward opaque MCP metadata without changing serialized manifest key order.
 serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }

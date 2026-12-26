@@ -715,7 +715,8 @@ fn task_list_overlay_uses_the_same_compact_subscriptions_as_the_task_response() 
     }]);
     let direct = local_task_json(link.clone());
     let ordinary = local_task_json(link.list_summary());
-    let mut ipc = link.task_list_summary();
+    let mut ipc =
+        link.task_list_summary(&crate::runtime_work::store::PresentationIndex::build(&link));
     assert_eq!(
         direct["runtimeHandle"][CONNECTION_EVENT_SUBSCRIPTIONS],
         expected

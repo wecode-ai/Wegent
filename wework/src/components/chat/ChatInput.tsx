@@ -1,3 +1,4 @@
+import type { WorkbenchModelPicker } from '@/components/layout/WorkbenchHarnessSelector'
 import { appendConversationMentionContext } from '@/lib/conversation-mentions'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import {
@@ -46,6 +47,7 @@ import type {
   RuntimeContextUsage,
   RuntimeGoal,
   RuntimeGoalExecutionStatus,
+  RuntimeName,
   RuntimePlanEventPayload,
   RuntimeTaskAddress,
   RuntimeTaskInteractionStatus,
@@ -98,6 +100,7 @@ import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
   restrictedRuntimePermissionModes,
+  runtimeCommandApprovalMode,
   runtimePermissionMode,
 } from '@wegent/chat-core/runtime-permission'
 import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
@@ -120,6 +123,8 @@ export interface ProjectChatControls {
   supportsModelProviderSwitch?: boolean
   modelSwitchMode?: 'session'
   requiresNewSession?: boolean
+  pendingHandoffDraft?: boolean
+  pendingHandoffRuntime?: RuntimeName | null
   onSessionStartConfirmed?(model: UnifiedModel): void
   selectedModelOptions: ModelOptions
   permissionControls?: ComposerPermissionControls | null
@@ -296,6 +301,7 @@ export interface ChatInputProps {
   projectWorkBarMiddleContext?: ReactNode
   projectWorkBarTrailingContext?: ReactNode
   projectWorkBarEndContext?: ReactNode
+  workbenchPicker?: WorkbenchModelPicker
   modelSelectorOverride?: ReactNode
   onCompactContext?: () => void | Promise<void>
   goal?: RuntimeGoal | null
@@ -452,6 +458,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     projectWorkBar,
     projectWorkBarTrailingContext,
     projectWorkBarEndContext,
+    workbenchPicker,
     modelSelectorOverride,
     onCompactContext,
     goal,
@@ -798,16 +805,17 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   const requestModelSelection = (model: UnifiedModel | null, options?: ModelOptions) => {
     if (controls.fixedModelName) return false
     const selectionChangesModel = !isSameModel(controls.selectedModel, model)
-    const continueInNewConversation =
-      (controls.modelSwitchMode === 'session' && Boolean(controls.requiresNewSession && model)) ||
-      requiresNewConversationForModelSwitch(
-        controls.activeModel,
-        model,
-        controls.activeModelSelection,
-        controls.activeModelProvider,
-        controls.supportsModelProviderSwitch,
-        projectWork?.currentRuntimeTask?.runtime
-      )
+    const continueInNewConversation = controls.pendingHandoffDraft
+      ? false
+      : (controls.modelSwitchMode === 'session' && Boolean(controls.requiresNewSession && model)) ||
+        requiresNewConversationForModelSwitch(
+          controls.activeModel,
+          model,
+          controls.activeModelSelection,
+          controls.activeModelProvider,
+          controls.supportsModelProviderSwitch,
+          projectWork?.currentRuntimeTask?.runtime
+        )
     if (
       (controls.modelSwitchMode === 'session' && continueInNewConversation) ||
       (selectionChangesModel &&
@@ -889,12 +897,46 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     controls.onModelSelectorOpenChange?.(false, 'dismiss')
   }
 
-  const supportedPermissionModes = restrictedRuntimePermissionModes(
-    controls.selectedModel ?? controls.activeModel
-  )
+  const pendingFullAccessOnlyHandoff =
+    controls.pendingHandoffRuntime === 'acp' || controls.pendingHandoffRuntime === 'claude_code'
+  const supportedPermissionModes = pendingFullAccessOnlyHandoff
+    ? (['full-access'] as const)
+    : restrictedRuntimePermissionModes(controls.selectedModel ?? controls.activeModel)
   const permissionMode =
     controls.permissionControls?.value ?? runtimePermissionMode(controls.selectedModelOptions)
   const unsupportedPermission = supportedPermissionModes?.includes(permissionMode) === false
+  const {
+    pendingHandoffRuntime: controlPendingHandoffRuntime,
+    permissionControls: controlPermissionControls,
+    selectedModelOptions: controlSelectedModelOptions,
+    setSelectedModelOption: controlSetSelectedModelOption,
+  } = controls
+  const effectivePermissionControls = useMemo<ComposerPermissionControls | null | undefined>(() => {
+    const fullAccessOnlyTarget =
+      controlPendingHandoffRuntime === 'acp' || controlPendingHandoffRuntime === 'claude_code'
+    if (!fullAccessOnlyTarget || controlPermissionControls === null) {
+      return controlPermissionControls
+    }
+    const base: ComposerPermissionControls = controlPermissionControls ?? {
+      value: runtimePermissionMode(controlSelectedModelOptions),
+      commandApproval: runtimeCommandApprovalMode(controlSelectedModelOptions),
+      onCommandApprovalChange: mode =>
+        controlSetSelectedModelOption(RUNTIME_COMMAND_APPROVAL_OPTION, mode),
+      onChange: (mode, approval) => {
+        if (approval) controlSetSelectedModelOption(RUNTIME_COMMAND_APPROVAL_OPTION, approval)
+        controlSetSelectedModelOption(RUNTIME_PERMISSION_MODE_OPTION, mode)
+      },
+    }
+    return {
+      ...base,
+      supportedModes: ['full-access'],
+    }
+  }, [
+    controlPendingHandoffRuntime,
+    controlPermissionControls,
+    controlSelectedModelOptions,
+    controlSetSelectedModelOption,
+  ])
 
   const handleSubmit = (valueOverride?: string, options?: ChatSubmitOptions) => {
     if (activeQueuedEdit) {
@@ -1159,7 +1201,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             selectedModel={controls.selectedModel}
             activeModel={controls.activeModel}
             selectedModelOptions={controls.selectedModelOptions}
-            permissionControls={controls.permissionControls}
+            permissionControls={effectivePermissionControls}
             parallelSelection={controls.parallelSelection}
             modelSelectorOpenSignal={controls.modelSelectorOpenSignal}
             onModelSelectorOpenChange={controls.onModelSelectorOpenChange}
@@ -1224,6 +1266,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             projectWorkBar={projectWorkBar}
             projectWorkBarTrailingContext={projectWorkBarTrailingContext}
             projectWorkBarEndContext={projectWorkBarEndContext}
+            workbenchPicker={workbenchPicker}
             modelSelectorOverride={fixedModel ?? modelSelectorOverride}
             modelSelectorEmptyState={controls.modelSelectorEmptyState}
             modelSelectorCatalogNotice={controls.modelSelectorCatalogNotice}
@@ -1369,7 +1412,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           selectedModel={controls.selectedModel}
           activeModel={controls.activeModel}
           selectedModelOptions={controls.selectedModelOptions}
-          permissionControls={controls.permissionControls}
+          permissionControls={effectivePermissionControls}
           onSelectModel={model => requestModelSelection(model)}
           onSelectModelAndOptions={
             controls.setSelectedModelAndOptions ? requestModelSelection : undefined

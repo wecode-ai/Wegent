@@ -7,7 +7,8 @@ use serde_json::{json, Value};
 
 use crate::{agents::request_backend_url, protocol::ExecutionRequest};
 
-const CONTEXT_KEY: &str = "wework.session.current";
+pub(super) const CONTEXT_KEY: &str = "wework.session.current";
+pub(super) const PORTABLE_HANDOFF_CONTEXT_KEY: &str = "wework.portable.handoff";
 const GUIDANCE: &str = concat!(
     "Use wework_control for in-app operations when available; it does not need a personal API Key. ",
     "Current Wework HTTP API IDs (not Codex IDs); null means unavailable. ",
@@ -68,11 +69,75 @@ pub(super) fn inject_current_session(
         .insert("additionalContext".to_owned(), Value::Object(additional));
 }
 
+pub(super) fn inject_portable_handoff_context(request: &mut ExecutionRequest, context_block: &str) {
+    let mut additional = request
+        .extra
+        .get("additionalContext")
+        .or_else(|| request.extra.get("additional_context"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    additional.insert(
+        PORTABLE_HANDOFF_CONTEXT_KEY.to_owned(),
+        json!({
+            "kind": "application",
+            "value": context_block,
+        }),
+    );
+    request
+        .extra
+        .insert("additionalContext".to_owned(), Value::Object(additional));
+}
+
+pub(super) fn portable_handoff_context(extra: &serde_json::Map<String, Value>) -> Option<&str> {
+    extra
+        .get("additionalContext")
+        .or_else(|| extra.get("additional_context"))
+        .and_then(|ctx| ctx.get(PORTABLE_HANDOFF_CONTEXT_KEY))
+        .and_then(|entry| entry.get("value"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+}
+
+pub(super) const INTERNAL_HANDOFF_EXTRA_KEYS: &[&str] = &[
+    "handoffFirstTurn",
+    "handoffSegmentId",
+    "handoffLaunchToken",
+    crate::runtime_work::supervisor_review::SUPERVISOR_REVIEW_EXTRA_KEY,
+];
+
+pub(super) fn strip_untrusted_portable_handoff_context(
+    request: &mut serde_json::Map<String, Value>,
+) {
+    for key in ["additionalContext", "additional_context"] {
+        if let Some(context) = request.get_mut(key).and_then(Value::as_object_mut) {
+            context.remove(PORTABLE_HANDOFF_CONTEXT_KEY);
+        }
+    }
+    for key in INTERNAL_HANDOFF_EXTRA_KEYS {
+        request.remove(*key);
+    }
+}
+
+pub(super) fn strip_untrusted_portable_handoff_from_payload(payload: &mut Value) {
+    if let Some(root) = payload.as_object_mut() {
+        strip_untrusted_portable_handoff_context(root);
+    }
+    for field in ["executionRequest", "execution_request"] {
+        if let Some(request) = payload.get_mut(field).and_then(Value::as_object_mut) {
+            strip_untrusted_portable_handoff_context(request);
+        }
+    }
+}
+
 pub(super) fn has_context_beyond_current_session(request: &ExecutionRequest) -> bool {
     request.extra.get("additionalContext").is_some_and(|value| {
-        !value
-            .as_object()
-            .is_some_and(|context| context.len() == 1 && context.contains_key(CONTEXT_KEY))
+        !value.as_object().is_some_and(|context| {
+            !context.is_empty()
+                && context
+                    .keys()
+                    .all(|key| key == CONTEXT_KEY || key == PORTABLE_HANDOFF_CONTEXT_KEY)
+        })
     })
 }
 

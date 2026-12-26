@@ -53,6 +53,7 @@ import {
   getDefaultModelOptions,
   getModelDisplayLabel,
   getSelectedModelDisplayLabel,
+  getModelUiMetadata,
   groupModelsByFamily,
   inferModelFamily,
   isSameModelSelection,
@@ -70,6 +71,8 @@ import { useModelPresetSelection } from './useModelPresetSelection'
 
 const MAIN_MENU_WIDTH = 320
 
+type EmptyState = ReactNode | ((close: () => void) => ReactNode)
+
 export type ModelSelectorHostProps = {
   translate: CollaborationTranslate
   isMobile: boolean
@@ -84,9 +87,14 @@ export type ModelSelectorHostProps = {
     onUpdate: () => void,
   ) => (() => void) | undefined
   catalogNotice?: ReactNode
+  preferredMenuWidth?: number
+  closeOnModelSelect?: boolean
+  showModelNameOnly?: boolean
+  executionToolLabel?: string
+  renderMenu?: (close: () => void, models: ReactNode) => ReactNode
 } & (
-  | { onOpenModelSettings: () => void; emptyState?: ReactNode }
-  | { onOpenModelSettings?: undefined; emptyState: ReactNode }
+  | { onOpenModelSettings: () => void; emptyState?: EmptyState }
+  | { onOpenModelSettings?: undefined; emptyState: EmptyState }
 )
 
 export function ModelSelector({
@@ -95,8 +103,13 @@ export function ModelSelector({
   persistentModeEnabled = false,
   shortcut: modelSelectorShortcut,
   onOpenModelSettings,
-  emptyState,
+  emptyState: emptyContent,
   catalogNotice,
+  preferredMenuWidth = MAIN_MENU_WIDTH,
+  closeOnModelSelect = false,
+  showModelNameOnly = false,
+  executionToolLabel,
+  renderMenu,
   onOpenCloudConnections,
   onFlyoutOpenChange,
   getViewportRightBoundary,
@@ -174,7 +187,7 @@ export function ModelSelector({
   const { open, mobileQuery, desktopView: desktopMenuView } = popoverState
   const setMobileQuery = popover.setMobileQuery
   const setDesktopMenuView = popover.setDesktopView
-  const [desktopMenuWidth, setDesktopMenuWidth] = useState(MAIN_MENU_WIDTH)
+  const [desktopMenuWidth, setDesktopMenuWidth] = useState(preferredMenuWidth)
   const desktopMenuMaxHeight = MODEL_SELECTOR_MAX_HEIGHT
   useLayoutEffect(() => {
     if (!open || isMobile) return
@@ -183,14 +196,14 @@ export function ModelSelector({
         getViewportRightBoundary?.(buttonRef.current) ?? window.innerWidth
       setDesktopMenuWidth(
         Math.min(
-          MAIN_MENU_WIDTH,
+          preferredMenuWidth,
           Math.max(0, available - 2 * MODEL_SELECTOR_VIEWPORT_MARGIN),
         ),
       )
     }
     updateWidth()
     return subscribeViewportRightBoundary?.(buttonRef.current, updateWidth)
-  }, [getViewportRightBoundary, isMobile, open, subscribeViewportRightBoundary])
+  }, [getViewportRightBoundary, isMobile, open, preferredMenuWidth, subscribeViewportRightBoundary])
 
   const [, setPowerSliderInteracting] = useState(false)
   const familyGroups = useMemo(() => groupModelsByFamily(models), [models])
@@ -236,6 +249,15 @@ export function ModelSelector({
     },
     [popover],
   )
+  const menuContent = (models: ReactNode) =>
+    renderMenu ? renderMenu(closeMenu, models) : models
+  const closeSelection = useCallback(() => closeMenu('selection'), [closeMenu])
+  const emptyState =
+    typeof emptyContent === 'function'
+      ? open && desktopModels.length === 0
+        ? emptyContent(closeSelection)
+        : null
+      : emptyContent
   const openModelSettings = useCallback(() => {
     closeMenu()
     onOpenModelSettings?.()
@@ -282,7 +304,7 @@ export function ModelSelector({
         selectedModel,
         selectedModelOptions,
         (key, fallback) => t(key, fallback),
-        !hideProvider,
+        !hideProvider && !executionToolLabel,
       )
     : familyGroups.length === 0
       ? (emptyTriggerLabel ?? emptyModelLabel)
@@ -339,16 +361,23 @@ export function ModelSelector({
           count: parallelCount + 1,
         })
       : undefined
+  const compactLabel =
+    showModelNameOnly && selectedModel
+      ? highlightedLabel?.persistent
+        ? `${getModelUiMetadata(selectedModel).modelLabel} ${highlightedLabel.text}`
+        : getModelUiMetadata(selectedModel).modelLabel
+      : selectedModelLabel
   const buttonLabel =
     parallelLabel ??
     (nextTurn
       ? t('workbench.next_turn_model', 'Next · {{model}}', {
-          model: selectedModelLabel,
+          model: compactLabel,
         })
-      : selectedModelLabel)
+      : compactLabel)
   const tooltipLabel = [
     buttonLabelOverride ?? t('workbench.model_selector', 'Model selector'),
-    selectedModel ? buttonLabel : null,
+    executionToolLabel,
+    selectedModel ? (showModelNameOnly && !nextTurn && !parallelLabel ? selectedModelLabel : buttonLabel) : null,
     fastModeState.enabled ? t('workbench.speed_fast', '快速') : null,
   ]
     .filter(Boolean)
@@ -611,7 +640,7 @@ export function ModelSelector({
       closeMenu('selection')
       return false
     }
-    if (!onSelectModelOption) {
+    if (!onSelectModelOption || closeOnModelSelect) {
       closeMenu('selection')
       return true
     }
@@ -664,6 +693,7 @@ export function ModelSelector({
     if (!onSelectModelAndOptions)
       handleSelectModelOption(MODEL_SELECTION_OPTION, preset.key)
     selectPresetMode(preset)
+    if (closeOnModelSelect) return closeMenu('selection')
     setDesktopMenuView('simple')
     keepFocus(focusPrimaryModelControl)
   }
@@ -674,7 +704,7 @@ export function ModelSelector({
 
   const [simplePanelHeight, observeSimplePanelHeight] =
     useElementHeight<HTMLDivElement>(
-      open && !isMobile && advancedReasoningAvailable,
+      open && !isMobile && !renderMenu && advancedReasoningAvailable,
     )
   const attachSimplePanel = useCallback(
     (node: HTMLDivElement | null) => {
@@ -714,6 +744,7 @@ export function ModelSelector({
             onBlockedModelSelect={onBlockedModelSelect}
             handleSelectModel={selectExplicitModel}
             closeMenu={closeMenu}
+            menuContent={menuContent}
             catalogNotice={catalogNotice}
             emptyState={
               emptyState ?? (
@@ -755,7 +786,7 @@ export function ModelSelector({
               ...portalTheme.style,
               width: desktopMenuWidth,
               maxHeight: 'min(608px, var(--available-height))',
-              overflowY: 'auto',
+              overflowY: renderMenu ? 'clip' : 'auto',
             }}
             data-model-selector-layer="true"
             data-embedded-browser-occlusion
@@ -763,6 +794,7 @@ export function ModelSelector({
               portalTheme.className,
               'z-system-popover',
               styles.menuWrapper,
+              renderMenu && 'flex flex-col',
               menuClassName,
             )}
           >
@@ -772,14 +804,18 @@ export function ModelSelector({
               data-panel={resolvedDesktopMenuView}
               data-enter-animation="main"
               style={{
-                maxHeight: desktopMenuMaxHeight,
+                maxHeight: renderMenu ? undefined : desktopMenuMaxHeight,
                 transformOrigin: 'var(--transform-origin)',
               }}
               className={cn(
-                'w-full shrink-0 overflow-y-auto rounded-2xl bg-popover',
+                'w-full rounded-2xl bg-popover',
+                renderMenu
+                  ? 'flex min-h-0 flex-col overflow-hidden'
+                  : 'shrink-0 overflow-y-auto',
                 styles.mainMenu,
               )}
             >
+              {menuContent(<>
               {desktopModels.length === 0 &&
                 (emptyState ?? (
                   <ModelSelectorEmptyState
@@ -859,6 +895,11 @@ export function ModelSelector({
                       ref={advancedPanelRef}
                       data-model-picker-panel="advanced"
                       className={styles.advancedPanel}
+                      style={
+                        renderMenu
+                          ? { maxHeight: 'none', overflowY: 'visible' }
+                          : undefined
+                      }
                     >
                       <div className={styles.sectionLabel}>
                         {parallelActive
@@ -987,6 +1028,7 @@ export function ModelSelector({
                   {t('workbench.manage_models', 'Manage models')}
                 </ControlButton>
               )}
+              </>)}
             </div>
           </PopoverContent>
         )}
@@ -999,14 +1041,18 @@ export function ModelSelector({
           isMobile={isMobile}
           label={buttonLabel}
           leadingIcon={
-            fastModeState.enabled ? (
+            !showModelNameOnly && fastModeState.enabled ? (
               <FastModeIcon
                 data-testid="model-selector-fast-mode-icon"
                 className="h-3.5 w-3.5 shrink-0 text-text-primary"
               />
             ) : undefined
           }
-          highlightedLabel={isMobile ? undefined : highlightedLabel}
+          highlightedLabel={
+            isMobile || (showModelNameOnly && !highlightedLabel?.persistent)
+              ? undefined
+              : highlightedLabel
+          }
           shortcut={modelSelectorShortcut}
           ariaLabel={buttonAriaLabel}
           tooltipLabel={tooltipLabel}
@@ -1015,7 +1061,7 @@ export function ModelSelector({
           buttonTestId={buttonTestId}
           maxClosedWidth={maxClosedWidth}
           openWidth={
-            open && !isMobile && menuAlign === 'end' && !hideProviderWhenClosed
+            open && !isMobile && menuAlign === 'end' && !renderMenu && !hideProviderWhenClosed
               ? openTriggerWidth
               : undefined
           }

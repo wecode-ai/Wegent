@@ -1,5 +1,9 @@
 export * from '@wegent/collaboration/controls/runtimeModelSelection'
 
+import {
+  localHarnessModelOption,
+  type LocalHarnessModelOption,
+} from '@/features/local-harness/localHarnessModels'
 import { providerExecutionToolId } from '@wegent/chat-core/runtime-model-selection'
 import { isCloudModelType } from '@wegent/chat-core/local-runtime-model'
 import { inferRuntimeName } from '@wegent/collaboration/controls/runtimeModelSelection'
@@ -15,9 +19,43 @@ import {
   type ConversationExecutionTool,
   type ConversationToolInstance,
 } from '@/providers'
-import type { ModelSelectionConfig, UnifiedModel } from '@/types/api'
+import {
+  RUNTIME_PERMISSION_MODE_OPTION,
+  runtimePermissionModeFromProfile,
+} from '@wegent/chat-core/runtime-permission'
+import type { ModelOptions, ModelSelectionConfig, UnifiedModel } from '@/types/api'
 
 export type { ConversationExecutionTool, ConversationToolInstance }
+
+// Restore persisted options before applying any new, explicit pane selection.
+// Claude plan restricts the session even when the launcher itself needs full access.
+export function restoreSessionPermissions(
+  options: ModelOptions,
+  profile: unknown,
+  claudeMode: unknown
+): ModelOptions {
+  const mode = claudeMode === 'plan' ? 'read-only' : runtimePermissionModeFromProfile(profile)
+  if (
+    !mode ||
+    (options[RUNTIME_PERMISSION_MODE_OPTION] === mode && !('permission_mode' in options))
+  ) {
+    return options
+  }
+  const restored: ModelOptions = { ...options, [RUNTIME_PERMISSION_MODE_OPTION]: mode }
+  delete restored.permission_mode
+  return restored
+}
+
+export function restoreSessionModelSelection(
+  selection: ModelSelectionConfig | null,
+  profile: unknown,
+  claudeMode: unknown
+): ModelSelectionConfig | null {
+  if (!selection) return null
+  const saved = selection.options ?? {}
+  const options = restoreSessionPermissions(saved, profile, claudeMode)
+  return options === saved ? selection : { ...selection, options }
+}
 
 export function supportsLocalTextGeneration(model: UnifiedModel): boolean {
   if (model.isActive === false || model.compatibilityDisabled) return false
@@ -51,6 +89,10 @@ export function conversationExecutionTool(
 const subscriptionToolId = providerExecutionToolId('antigravity')
 const appKeyToolId = providerExecutionToolId('antigravity_app')
 
+export function isAntigravityTool(id: string | undefined) {
+  return id === subscriptionToolId || id === appKeyToolId
+}
+
 // The model catalog is an immutable snapshot. Inventory and billing can
 // change independently without rescanning the models in unrelated tools.
 function indexToolModels(models: UnifiedModel[]) {
@@ -67,7 +109,16 @@ function indexToolModels(models: UnifiedModel[]) {
       >
     }
   >()
+  const harnessByKey = new Map<string, LocalHarnessModelOption>()
+  const harnessOptions: LocalHarnessModelOption[] = []
+  const harnessModels: UnifiedModel[] = []
   for (const model of models) {
+    const option = localHarnessModelOption(model)
+    if (option && !harnessByKey.has(option.key)) {
+      harnessByKey.set(option.key, option)
+      harnessOptions.push(option)
+      harnessModels.push(model)
+    }
     const instance = conversationExecutionTool(model)
     if (!instance) continue
     let group = groups.get(instance.id)
@@ -92,10 +143,26 @@ function indexToolModels(models: UnifiedModel[]) {
       app.entries.push(entry)
     }
   }
-  return groups
+  return {
+    groups,
+    harness: { byKey: harnessByKey, options: harnessOptions, models: harnessModels },
+  }
 }
 
 const modelsByTool = new WeakMap<UnifiedModel[], ReturnType<typeof indexToolModels>>()
+
+function indexedToolModels(models: UnifiedModel[]) {
+  let index = modelsByTool.get(models)
+  if (!index) {
+    index = indexToolModels(models)
+    modelsByTool.set(models, index)
+  }
+  return index
+}
+
+export function harnessModelCatalog(models: UnifiedModel[]) {
+  return indexedToolModels(models).harness
+}
 
 export function conversationExecutionTools(
   models: UnifiedModel[],
@@ -124,14 +191,10 @@ export function conversationExecutionTools(
     if (active && active === appKey)
       active.managed_model_available = subscription?.managed_model_available
   }
-  let groups = modelsByTool.get(models)
-  if (!groups) {
-    groups = indexToolModels(models)
-    modelsByTool.set(models, groups)
-  }
+  const { groups } = indexedToolModels(models)
   for (const [id, group] of groups) {
     const tool = tools.get(id)
-    if (!tool && forNewChat && (id === subscriptionToolId || id === appKeyToolId)) continue
+    if (!tool && forNewChat && isAntigravityTool(id)) continue
     const managedAvailable =
       tool?.managed_model_available === true && (forNewChat || id !== appKeyToolId)
     const available = tool?.available !== false
@@ -146,12 +209,11 @@ export function conversationExecutionTools(
         if (managed) view.hasManaged = true
         view.models.push(model)
         if ((!available && !managed) || model.compatibilityDisabled) continue
-        if (forNewChat) {
-          if (model.isActive === false) continue
-          view.selectableModels ??= new Map()
-          entry.key ??= modelSelectionKey(model)
-          view.selectableModels.set(entry.key, model)
-        }
+        // Billing identities may stay separate while other tools still offer handoff targets.
+        if (model.isActive === false) continue
+        view.selectableModels ??= new Map()
+        entry.key ??= modelSelectionKey(model)
+        view.selectableModels.set(entry.key, model)
         if (!view.preferredModel || isModelPickerDefault(model)) view.preferredModel = model
       }
       group.views.set(key, view)
@@ -176,7 +238,7 @@ export function conversationPickerIds(
   forNewChat: boolean
 ) {
   const unchanged = { selectedToolId: draftId, modelToolId: modelId, unavailable: false }
-  if (!forNewChat || (draftId !== subscriptionToolId && draftId !== appKeyToolId)) return unchanged
+  if (!forNewChat || !draftId || !isAntigravityTool(draftId)) return unchanged
   const managed = modelId === subscriptionToolId && Boolean(model?.config?.weworkAntigravityModel)
   const id = managed ? (tools.has(appKeyToolId) ? appKeyToolId : subscriptionToolId) : draftId
   const tool = tools.get(id)
@@ -188,15 +250,21 @@ export function conversationPickerIds(
   return unchanged
 }
 
-export function conversationToolSetup(tools: ReadonlyMap<string, ConversationExecutionTool>) {
+export function conversationToolSetup(
+  tools: ReadonlyMap<string, ConversationExecutionTool>,
+  boundToolId?: string
+) {
   // Managed models can make Antigravity selectable without a signed-in account.
-  const antigravity = tools.get(subscriptionToolId)?.providerAvailable
+  const useAppKey = boundToolId === appKeyToolId || !tools.has(subscriptionToolId)
+  const antigravity = tools.get(useAppKey ? appKeyToolId : subscriptionToolId)
   // A successful ACP inventory always includes Antigravity, but omits unconfigured OpenCode.
   const openCode = tools.get(providerExecutionToolId(OPENCODE_ACP_PROVIDER_ID))
   return {
-    antigravity: antigravity === false,
+    antigravity: antigravity?.providerAvailable === false,
+    ...(useAppKey && antigravity?.providerAvailable === false ? { antigravityAppKey: true } : {}),
     openCode:
-      (antigravity !== undefined || tools.has(appKeyToolId)) && !openCode?.providerAvailable,
+      (antigravity?.providerAvailable !== undefined || tools.has(appKeyToolId)) &&
+      !openCode?.providerAvailable,
     claudeCode: tools.get('claude_code')?.providerAvailable === false,
   }
 }

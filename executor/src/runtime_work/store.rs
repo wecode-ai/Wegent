@@ -26,6 +26,13 @@ use super::local_execution::PersistedLocalExecution;
 use super::response::{RuntimeTaskLink, RuntimeWorkspaceLink};
 use super::util::normalize_workspace_path;
 
+pub(crate) use portable_sync_feed::LineageBindOutcome;
+pub(super) use sqlite::handoff_segments::PreparedHistory;
+pub(crate) use sqlite::handoff_segments::{
+    HandoffCommitOutcome, HandoffCommitRequest, HandoffExecutionState, HandoffInitialSegmentSeed,
+    HandoffSegmentRecord, HandoffTaskMetadataPatch,
+};
+
 mod indexed_tasks;
 pub(super) mod segment_retention;
 use indexed_tasks::IndexedTasks;
@@ -70,6 +77,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "execution_request",
     "executorSession",
     "lastShellRevisionTurnId",
+    "lastRetiredShellRevisionTurnId",
     "providerInstanceId",
     "providerRevision",
     "protectedClaudeState",
@@ -131,6 +139,36 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "connectionEventSubscriptions",
 ];
 
+fn decode_visible_message(bytes: &[u8]) -> io::Result<Value> {
+    let message: Value = serde_json::from_slice(bytes)?;
+    let role = message["role"].as_str();
+    // Stored messages are normalized. Rich provider inputs have already been projected.
+    let invalid_body = matches!(role, Some("user" | "assistant"))
+        && (["content", "text"]
+            .iter()
+            .any(|key| !message[*key].is_null() && !message[*key].is_string())
+            || ["attachments", "images"]
+                .iter()
+                .any(|key| !message[*key].is_null() && !message[*key].is_array()));
+    let missing_prompt = role == Some("user")
+        && !message["content"].is_string()
+        && !message["text"].is_string()
+        && !["images", "attachments", "questionReplies", "blocks"]
+            .iter()
+            .any(|key| {
+                message[*key]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty())
+            });
+    if role.is_none_or(|role| role.trim().is_empty()) || invalid_body || missing_prompt {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid visible message",
+        ));
+    }
+    Ok(message)
+}
+
 #[derive(Clone)]
 pub(crate) struct RuntimeWorkStore {
     index_path: PathBuf,
@@ -150,6 +188,19 @@ pub(crate) struct RuntimeWorkStore {
     write_attempts: Arc<AtomicU64>,
     #[cfg(test)]
     full_task_reads: Arc<AtomicU64>,
+}
+
+type FrozenRows = Arc<tokio::sync::OnceCell<Vec<(i64, Value)>>>;
+
+// Declare this before the lock guards at each refresh entry point. Rust
+// drops locals in reverse order, including on a rejected or failed operation.
+#[derive(Default)]
+struct RetiredTranscripts {
+    values: Vec<Value>,
+    commands: Vec<background_commands::CompletedMessages>,
+    positions: Vec<PresentationIndex>,
+    frozen: Vec<FrozenRows>,
+    active: Vec<Arc<Vec<Value>>>,
 }
 
 struct MigratedDatabase {
@@ -188,7 +239,9 @@ struct RuntimeWorkIndex {
     #[serde(skip)]
     private_catalog_threads: BTreeSet<String>,
     #[serde(skip)]
-    supervised_tasks: BTreeSet<String>,
+    supervised_tasks: BTreeMap<String, i64>,
+    #[serde(skip)]
+    supervisor_due: BTreeSet<(i64, String)>,
     #[serde(skip)]
     issue_publications: BTreeSet<String>,
     #[serde(skip)]
@@ -205,6 +258,8 @@ struct RuntimeWorkIndex {
     active_assistants: BTreeMap<(i64, String), BTreeSet<String>>,
     #[serde(skip)]
     legacy_presentation_ids: Option<BTreeMap<String, HashSet<String>>>,
+    #[serde(skip)]
+    presentation_indexes: HashMap<String, PresentationIndex>,
     workspaces: HashMap<String, RuntimeWorkspaceLink>,
     issue_conversations: HashMap<String, String>,
     identity_conversations: HashMap<String, String>,
@@ -258,14 +313,6 @@ fn sync_side_inputs(inputs: &mut HashMap<String, PendingSideInputs>, task: &Runt
     entry.indexed = rows.len();
 }
 
-fn supervision_enabled(task: &RuntimeTaskLink) -> bool {
-    task.status != "archived"
-        && task
-            .supervisor
-            .as_ref()
-            .is_some_and(|supervisor| supervisor.status != "disabled")
-}
-
 fn native_task_ids(task: &RuntimeTaskLink) -> [Option<String>; 2] {
     let executor_session = task.runtime_handle["executorSession"]["sessionId"].as_str();
     [
@@ -307,6 +354,9 @@ fn update_closed_catalog_threads(
         *threads.entry(id.to_owned()).or_default() += 1;
     }
 }
+
+mod presentation_index;
+pub(super) use presentation_index::PresentationIndex;
 
 fn presentation_ids(task: &RuntimeTaskLink) -> HashSet<String> {
     task.runtime_handle["userMessagePresentations"]
@@ -427,7 +477,7 @@ impl RuntimeWorkIndex {
     }
 
     fn replace_task(&mut self, task: RuntimeTaskLink) {
-        self.replace_task_with_history(task, ClosedHistoryChange::Detect, None);
+        self.replace_task_with_history(task, ClosedHistoryChange::Detect, None, false);
     }
 
     fn replace_task_with_history(
@@ -435,7 +485,12 @@ impl RuntimeWorkIndex {
         mut task: RuntimeTaskLink,
         change: ClosedHistoryChange<'_>,
         native_child: Option<&str>,
+        indexed: bool,
     ) {
+        if !indexed {
+            self.presentation_indexes
+                .insert(task.local_task_id.clone(), PresentationIndex::build(&task));
+        }
         issue_wakeups::index_receipts(&mut task.runtime_handle);
         let id = task.local_task_id.clone();
         let workspace = task_workspace(&task);
@@ -447,7 +502,7 @@ impl RuntimeWorkIndex {
         if self.legacy_presentation_ids.is_some() {
             self.replace_legacy_presentation_ids(&id, presentation_ids(&task));
         }
-        self.update_supervised_task(&id, supervision_enabled(&task));
+        self.update_supervised_task(&id, super::handler::supervisor_deadline(&task));
         self.update_issue_publications(&id, issue_publications::ready(&task));
         self.update_collaboration_round(&id, collaboration_rounds::ready(&task));
         let pending = assignment_tasks::pending_scope(&task);
@@ -521,6 +576,7 @@ impl RuntimeWorkIndex {
     }
 
     fn remove_task(&mut self, id: &str) -> Option<RuntimeTaskLink> {
+        self.presentation_indexes.remove(id);
         self.pending_side_inputs.remove(id);
         self.detach_task(id)
     }
@@ -542,7 +598,7 @@ impl RuntimeWorkIndex {
         self.role_children
             .update(id, RoleChildKey::position(&task), None);
         self.update_assignment_task(id, AssignmentTaskKey::from_task(&task), None);
-        self.supervised_tasks.remove(id);
+        self.update_supervised_task(id, None);
         self.issue_publications.remove(id);
         self.update_stand_in_result(id, pending_stand_in_result_at(&task), None);
         self.collaboration_rounds.remove(id);
@@ -561,25 +617,50 @@ impl RuntimeWorkIndex {
         Some(task)
     }
 
-    fn apply_sqlite_changes(&mut self, changes: sqlite::DatabaseChanges) {
+    fn apply_sqlite_changes(
+        &mut self,
+        changes: sqlite::DatabaseChanges,
+        retired: &mut RetiredTranscripts,
+    ) {
         if let Some(collection) = changes.collection {
             self.apply_collection_metadata(collection);
         }
         for (id, change) in changes.tasks {
-            // An append preserves every previously indexed transcript position.
-            let previous = if matches!(
-                &change,
-                sqlite::TaskRowChange::Delta {
-                    clear_messages: false,
-                    ..
+            let frozen = match &change {
+                sqlite::TaskRowChange::Full(next)
+                    if next.active_segment_id.is_some()
+                        && self.tasks.get(&id).is_some_and(|task| {
+                            task.active_segment_id == next.active_segment_id
+                        }) =>
+                {
+                    self.presentation_indexes.get(&id).map(|p| p.frozen.clone())
                 }
-            ) {
-                self.detach_task(&id)
-            } else {
-                self.remove_task(&id)
+                _ => None,
             };
+            if !matches!(&change, sqlite::TaskRowChange::Delta { .. }) {
+                retired
+                    .commands
+                    .extend(self.background_commands.detach(&id));
+                retired
+                    .positions
+                    .extend(self.presentation_indexes.remove(&id));
+                if let Some(task) = self.tasks.get_mut(&id) {
+                    // Only the transient coordinator fields are carried forward by apply_to.
+                    if let Some(handle) = task.runtime_handle.as_object_mut() {
+                        for field in [
+                            "messages",
+                            "userMessagePresentations",
+                            "completedTranscriptMessages",
+                            "transcriptSnapshotMessages",
+                        ] {
+                            retired.values.extend(handle.remove(field));
+                        }
+                    }
+                }
+            }
             match change {
                 sqlite::TaskRowChange::Full(persisted) => {
+                    let previous = self.remove_task(&id);
                     let task = if let Some(mut task) = previous {
                         task.snapshot_revision = persisted.snapshot_revision.clone();
                         persisted.apply_to(&mut task);
@@ -588,15 +669,55 @@ impl RuntimeWorkIndex {
                         persisted.into_runtime()
                     };
                     self.replace_task(task);
+                    if let Some(frozen) = frozen {
+                        self.presentation_indexes
+                            .get_mut(&id)
+                            .expect("Restored task has a presentation index")
+                            .frozen = frozen;
+                    }
                 }
                 sqlite::TaskRowChange::Delta {
                     metadata,
                     has_messages,
                     clear_messages,
+                    truncate_to,
                     appended,
                     presentations,
                 } => {
-                    let mut task = previous.expect("SQLite turn delta requires a loaded task");
+                    // A delta preserves prior presentation positions even when messages reset.
+                    if clear_messages {
+                        self.pending_side_inputs.remove(&id);
+                    }
+                    let mut task = self
+                        .detach_task(&id)
+                        .expect("SQLite turn delta requires a loaded task");
+                    let positions = self
+                        .presentation_indexes
+                        .get_mut(&id)
+                        .expect("Loaded task has a presentation index");
+                    if task.active_segment_id != metadata.active_segment_id {
+                        retired.frozen.push(std::mem::take(&mut positions.frozen));
+                        retired
+                            .commands
+                            .extend(self.background_commands.detach(&id));
+                        if let Some(handle) = task.runtime_handle.as_object_mut() {
+                            for field in [
+                                "messages",
+                                "completedTranscriptMessages",
+                                "transcriptSnapshotMessages",
+                            ] {
+                                retired.values.extend(handle.remove(field));
+                            }
+                        }
+                    }
+                    if let Some(keep) = truncate_to {
+                        if let Some(rows) = task.runtime_handle["messages"].as_array_mut() {
+                            retired.values.extend(rows.drain(keep..));
+                        }
+                    }
+                    if clear_messages || truncate_to.is_some() {
+                        retired.active.push(positions.clear_active());
+                    }
                     apply_sqlite_turn_delta(
                         &mut task,
                         metadata,
@@ -604,10 +725,13 @@ impl RuntimeWorkIndex {
                         clear_messages,
                         appended,
                         presentations,
+                        positions,
                     );
-                    self.replace_task(task);
+                    self.replace_task_with_history(task, ClosedHistoryChange::Detect, None, true);
                 }
-                sqlite::TaskRowChange::Deleted => {}
+                sqlite::TaskRowChange::Deleted => {
+                    self.remove_task(&id);
+                }
             }
         }
         for (id, thread) in changes.native_visibility {
@@ -655,6 +779,7 @@ impl RuntimeWorkIndex {
         self.native_tasks.clear();
         self.closed_catalog_threads.clear();
         self.supervised_tasks.clear();
+        self.supervisor_due.clear();
         self.issue_publications.clear();
         self.stand_in_results.clear();
         self.collaboration_rounds.clear();
@@ -666,7 +791,10 @@ impl RuntimeWorkIndex {
             presentations.clear();
         }
         self.segment_retention = SegmentRetentionIndex::default();
+        self.presentation_indexes.clear();
         for (id, task) in self.tasks.iter_mut() {
+            self.presentation_indexes
+                .insert(id.clone(), PresentationIndex::build(task));
             self.segment_retention.replace(task, None);
             if let Some(assistant) = active_assistant(task) {
                 self.active_assistants
@@ -707,8 +835,9 @@ impl RuntimeWorkIndex {
                     presentations.insert(id.clone(), ids);
                 }
             }
-            if supervision_enabled(task) {
-                self.supervised_tasks.insert(id.clone());
+            if let Some(deadline) = super::handler::supervisor_deadline(task) {
+                self.supervised_tasks.insert(id.clone(), deadline);
+                self.supervisor_due.insert((deadline, id.clone()));
             }
             update_closed_catalog_threads(
                 &mut self.closed_catalog_threads,
@@ -785,11 +914,16 @@ impl RuntimeWorkIndex {
         }
     }
 
-    fn update_supervised_task(&mut self, id: &str, enabled: bool) {
-        if !enabled {
-            self.supervised_tasks.remove(id);
-        } else if !self.supervised_tasks.contains(id) {
-            self.supervised_tasks.insert(id.to_owned());
+    fn update_supervised_task(&mut self, id: &str, next: Option<i64>) {
+        if self.supervised_tasks.get(id).copied() == next {
+            return;
+        }
+        if let Some(previous) = self.supervised_tasks.remove(id) {
+            self.supervisor_due.remove(&(previous, id.to_owned()));
+        }
+        if let Some(deadline) = next {
+            self.supervised_tasks.insert(id.to_owned(), deadline);
+            self.supervisor_due.insert((deadline, id.to_owned()));
         }
     }
 
@@ -955,6 +1089,14 @@ struct PersistedRuntimeTask {
     goal_execution_status: Option<String>,
     interaction_status: Option<String>,
     supervisor: Option<super::response::RuntimeSupervisorState>,
+    #[serde(default)]
+    supervisor_config_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_segment_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_segment_seq: Option<i64>,
+    #[serde(default)]
+    handoff_count: u64,
     created_at: i64,
     updated_at: i64,
     recency_at: i64,
@@ -988,6 +1130,10 @@ struct PersistedRuntimeTaskInput {
     goal_execution_status: Option<String>,
     interaction_status: Option<String>,
     supervisor: Option<super::response::RuntimeSupervisorState>,
+    supervisor_config_revision: u64,
+    active_segment_id: Option<String>,
+    active_segment_seq: Option<i64>,
+    handoff_count: u64,
     created_at: i64,
     updated_at: i64,
     recency_at: i64,
@@ -1022,7 +1168,17 @@ impl From<PersistedRuntimeTaskInput> for PersistedRuntimeTask {
             goal_status: input.goal_status,
             goal_execution_status: input.goal_execution_status,
             interaction_status: input.interaction_status,
-            supervisor: input.supervisor,
+            // In-flight checks are owned by the previous executor process.
+            supervisor: input.supervisor.map(|mut state| {
+                if state.status == "checking" {
+                    state.status = "active".to_owned();
+                }
+                state
+            }),
+            supervisor_config_revision: input.supervisor_config_revision,
+            active_segment_id: input.active_segment_id,
+            active_segment_seq: input.active_segment_seq,
+            handoff_count: input.handoff_count,
             created_at: input.created_at,
             updated_at: input.updated_at,
             recency_at: input.recency_at,
@@ -1040,7 +1196,8 @@ impl From<PersistedRuntimeTaskInput> for PersistedRuntimeTask {
 
 impl PersistedRuntimeTask {
     fn from_runtime(link: &RuntimeTaskLink) -> Self {
-        let mut runtime_handle = persisted_runtime_handle(&link.runtime_handle, &link.runtime);
+        let mut runtime_handle =
+            persisted_runtime_handle(&link.runtime_handle, &link.runtime, link.handoff_count > 0);
         if receipt_scope(link).is_some() {
             runtime_handle["assignmentReceiptPending"] = serde_json::json!(receipt_pending(link));
         }
@@ -1060,6 +1217,10 @@ impl PersistedRuntimeTask {
             goal_execution_status: link.goal_execution_status.clone(),
             interaction_status: link.interaction_status.clone(),
             supervisor: link.supervisor.clone(),
+            supervisor_config_revision: link.supervisor_config_revision,
+            active_segment_id: link.active_segment_id.clone(),
+            active_segment_seq: link.active_segment_seq,
+            handoff_count: link.handoff_count,
             created_at: link.created_at,
             updated_at: link.updated_at,
             recency_at: link.recency_at,
@@ -1105,12 +1266,20 @@ impl PersistedRuntimeTask {
             goal_execution_status: self.goal_execution_status,
             interaction_status,
             supervisor: self.supervisor,
+            supervisor_config_revision: self.supervisor_config_revision,
+            active_segment_id: self.active_segment_id,
+            active_segment_seq: self.active_segment_seq,
+            handoff_count: self.handoff_count,
             git_info: None,
             created_at: self.created_at,
             updated_at: self.updated_at,
             recency_at,
             completed_at: None,
-            runtime_handle: persisted_runtime_handle(&self.runtime_handle, &self.runtime),
+            runtime_handle: persisted_runtime_handle(
+                &self.runtime_handle,
+                &self.runtime,
+                self.handoff_count > 0,
+            ),
             task_list_connection_events: Default::default(),
             execution_state: None,
             gateway_binding: self.gateway_binding,
@@ -1150,6 +1319,12 @@ impl PersistedRuntimeTask {
         task.goal_execution_status = self.goal_execution_status;
         task.interaction_status = self.interaction_status;
         task.supervisor = self.supervisor;
+        task.supervisor_config_revision = task
+            .supervisor_config_revision
+            .max(self.supervisor_config_revision);
+        task.active_segment_id = self.active_segment_id;
+        task.active_segment_seq = self.active_segment_seq;
+        task.handoff_count = self.handoff_count;
         task.created_at = self.created_at;
         task.updated_at = self.updated_at;
         task.recency_at = if self.recency_at > 0 {
@@ -1161,6 +1336,7 @@ impl PersistedRuntimeTask {
             &task.runtime_handle,
             self.runtime_handle,
             &task.runtime,
+            task.handoff_count > 0,
         );
         issue_wakeups::index_receipts(&mut task.runtime_handle);
         task.parent = self.parent;
@@ -1185,13 +1361,18 @@ impl PersistedRuntimeTask {
     }
 }
 
-fn persisted_runtime_handle(runtime_handle: &Value, runtime: &str) -> Value {
+fn persisted_runtime_handle(runtime_handle: &Value, runtime: &str, handed_off: bool) -> Value {
     let mut persisted = runtime_handle
         .as_object()
         .into_iter()
         .flat_map(|runtime_handle| runtime_handle.iter())
         .filter(|(key, _)| {
+            // Keep committed segment settings across ordinary metadata rewrites and restarts.
             PERSISTED_RUNTIME_HANDLE_KEYS.contains(&key.as_str())
+                || (handed_off && key.as_str() == "runtimePermissionProfile")
+                || (runtime == "claude_code"
+                    && (key.as_str() == "claudePermissionMode"
+                        || (handed_off && key.as_str() == "runtimeExecutablePath")))
                 || (matches!(runtime, "claude_code" | "acp") && key.as_str() == "messages")
         })
         .filter(|(key, _)| key.as_str() != "wegentTeam")
@@ -1224,6 +1405,7 @@ fn apply_sqlite_turn_delta(
     clear_messages: bool,
     appended: Vec<Value>,
     presentations: Vec<(usize, Value)>,
+    positions: &mut PresentationIndex,
 ) {
     let mut messages = task
         .runtime_handle
@@ -1251,16 +1433,17 @@ fn apply_sqlite_turn_delta(
         handle["userMessagePresentations"] = previous;
     }
     for (ordinal, presentation) in presentations {
-        super::runtime_handle_messages::record_runtime_presentation_at(
-            handle,
-            presentation,
-            ordinal,
-        );
+        positions.record(handle, ordinal, presentation);
     }
 }
 
-fn merge_persisted_runtime_handle(current: &Value, persisted: Value, runtime: &str) -> Value {
-    let mut merged = persisted_runtime_handle(&persisted, runtime)
+fn merge_persisted_runtime_handle(
+    current: &Value,
+    persisted: Value,
+    runtime: &str,
+    handed_off: bool,
+) -> Value {
+    let mut merged = persisted_runtime_handle(&persisted, runtime, handed_off)
         .as_object()
         .cloned()
         .unwrap_or_default();
@@ -1350,7 +1533,15 @@ impl NativePrompt<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ClaudeHandoffCommit<'a> {
+    pub segment: &'a str,
+    pub token: &'a str,
+    pub session: &'a str,
+}
+
 struct PendingTurnWrite<'a> {
+    handoff: Option<ClaudeHandoffCommit<'a>>,
     turn_id: &'a str,
     guard: &'a dyn Fn(&RuntimeTaskLink) -> bool,
     message: Option<Value>,
@@ -1413,7 +1604,8 @@ impl MetadataSnapshot {
 
 fn persisted_index_requires_migration(index: &PersistedRuntimeWorkIndex) -> bool {
     index.tasks.values().any(|task| {
-        task.runtime_handle != persisted_runtime_handle(&task.runtime_handle, &task.runtime)
+        task.runtime_handle
+            != persisted_runtime_handle(&task.runtime_handle, &task.runtime, task.handoff_count > 0)
     })
 }
 
@@ -1653,7 +1845,7 @@ impl RuntimeWorkStore {
         &self,
         previous: Option<&RuntimeTaskLink>,
         current: Option<&RuntimeTaskLink>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Vec<usize>> {
         if self.persistence_unavailable {
             return Err(io::Error::other("Runtime work persistence is unavailable"));
         }
@@ -1665,9 +1857,9 @@ impl RuntimeWorkStore {
                 database,
                 generation,
             } = &mut *state;
-            database.replace_task(generation, previous, current)?;
+            return database.replace_task(generation, previous, current);
         }
-        Ok(())
+        Ok(Vec::new())
     }
 
     pub(super) fn active_assistant_tasks(
@@ -1741,6 +1933,7 @@ impl RuntimeWorkStore {
         run: impl FnOnce(Option<i64>) -> Result<T, String>,
     ) -> Result<Option<T>, String> {
         self.refresh_index_from_disk_if_changed();
+        let mut retired = RetiredTranscripts::default();
         let mut index = self
             .index
             .lock()
@@ -1755,7 +1948,8 @@ impl RuntimeWorkStore {
             })
             .transpose()?;
         if let Some(state) = database.as_mut() {
-            refresh_sqlite_index(&mut index, state).map_err(|error| error.to_string())?;
+            refresh_sqlite_index(&mut index, state, &mut retired)
+                .map_err(|error| error.to_string())?;
         } else if self.persistence_unavailable
             || !self.index_file.lock().is_ok_and(|file| file.readable)
             || fs::File::open(&self.index_path).is_err()
@@ -1803,7 +1997,7 @@ impl RuntimeWorkStore {
             .flatten()
             .filter_map(|id| index.tasks.get(id))
             .filter(|task| matches_task(task))
-            .map(RuntimeTaskLink::list_summary)
+            .map(|task| task.indexed_summary(&index.presentation_indexes[&task.local_task_id]))
             .collect()
     }
 
@@ -1835,7 +2029,11 @@ impl RuntimeWorkStore {
             .history_tasks
             .ids_after(&user, cursor)
             .take(limit)
-            .filter_map(|id| index.tasks.get(id).map(RuntimeTaskLink::list_summary))
+            .filter_map(|id| {
+                index.tasks.get(id).map(|task| {
+                    task.indexed_summary(&index.presentation_indexes[&task.local_task_id])
+                })
+            })
             .collect()
     }
 
@@ -1867,10 +2065,10 @@ impl RuntimeWorkStore {
         include_archived: bool,
         matches_task: impl Fn(&RuntimeTaskLink) -> bool,
     ) -> Vec<RuntimeTaskLink> {
-        self.list_filtered_task_values(
+        self.list_task_values(
             include_archived,
-            matches_task,
-            RuntimeTaskLink::list_summary,
+            |_, task| matches_task(task),
+            |index, task| task.indexed_summary(&index.presentation_indexes[&task.local_task_id]),
         )
     }
 
@@ -1878,13 +2076,13 @@ impl RuntimeWorkStore {
         &self,
         matches_task: impl Fn(&RuntimeTaskLink) -> bool,
     ) -> io::Result<Vec<RuntimeTaskLink>> {
-        self.list_public_catalog_task_values(matches_task, RuntimeTaskLink::list_summary)
+        self.list_public_catalog_task_values(matches_task, RuntimeTaskLink::indexed_overview)
     }
 
     pub(super) fn list_public_catalog_task_values(
         &self,
         matches_task: impl Fn(&RuntimeTaskLink) -> bool,
-        project: fn(&RuntimeTaskLink) -> RuntimeTaskLink,
+        project: fn(&RuntimeTaskLink, &PresentationIndex) -> RuntimeTaskLink,
     ) -> io::Result<Vec<RuntimeTaskLink>> {
         let now_ms = current_time_ms();
         self.with_catalog_index(|index| {
@@ -1902,7 +2100,10 @@ impl RuntimeWorkStore {
                 })
                 .collect::<Vec<_>>();
             tasks.sort_by_key(|task| Reverse(task.updated_at));
-            tasks.into_iter().map(project).collect()
+            tasks
+                .into_iter()
+                .map(|task| project(task, &index.presentation_indexes[&task.local_task_id]))
+                .collect()
         })
     }
 
@@ -1915,10 +2116,28 @@ impl RuntimeWorkStore {
         task_id: &str,
         thread_id: Option<&str>,
     ) -> io::Result<bool> {
-        self.with_catalog_index(|index| {
-            index.public_catalog_identity(task_id)
-                && thread_id.is_none_or(|id| index.public_catalog_identity(id))
-        })
+        let (visible, known_task) = self.with_catalog_index(|index| {
+            (
+                index.public_catalog_identity(task_id)
+                    && thread_id.is_none_or(|id| index.public_catalog_identity(id)),
+                index.tasks.contains_key(task_id),
+            )
+        })?;
+        if !visible || known_task {
+            return Ok(visible);
+        }
+        Ok(self.frozen_codex_threads(&[task_id])?.is_empty())
+    }
+
+    pub(super) fn frozen_codex_threads(&self, ids: &[&str]) -> io::Result<HashSet<String>> {
+        let Some(sqlite) = self.sqlite.as_ref().filter(|_| !ids.is_empty()) else {
+            return Ok(HashSet::new());
+        };
+        sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .frozen_codex_threads(ids)
     }
 
     pub(super) fn public_catalog_identity(&self, id: &str) -> bool {
@@ -1948,6 +2167,7 @@ impl RuntimeWorkStore {
             return Err(io::Error::other("Runtime work persistence is unavailable"));
         }
         if let Some(sqlite) = &self.sqlite {
+            let mut retired = RetiredTranscripts::default();
             let mut index = self
                 .index
                 .lock()
@@ -1955,7 +2175,7 @@ impl RuntimeWorkStore {
             let mut state = sqlite
                 .lock()
                 .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?;
-            refresh_sqlite_index(&mut index, &mut state)?;
+            refresh_sqlite_index(&mut index, &mut state, &mut retired)?;
             drop(state);
             return Ok(read(&index));
         }
@@ -1973,14 +2193,18 @@ impl RuntimeWorkStore {
         matches_task: impl Fn(&RuntimeTaskLink) -> bool,
         project: impl Fn(&RuntimeTaskLink) -> T,
     ) -> Vec<T> {
-        self.list_task_values(include_archived, |_, task| matches_task(task), project)
+        self.list_task_values(
+            include_archived,
+            |_, task| matches_task(task),
+            |_, task| project(task),
+        )
     }
 
     fn list_task_values<T>(
         &self,
         include_archived: bool,
         matches_task: impl Fn(&RuntimeWorkIndex, &RuntimeTaskLink) -> bool,
-        project: impl Fn(&RuntimeTaskLink) -> T,
+        project: impl Fn(&RuntimeWorkIndex, &RuntimeTaskLink) -> T,
     ) -> Vec<T> {
         self.refresh_index_from_disk_if_changed();
         let Some(index) = self.index.lock().ok() else {
@@ -1993,9 +2217,13 @@ impl RuntimeWorkStore {
             .filter(|task| matches_task(&index, task))
             .collect::<Vec<_>>();
         tasks.sort_by_key(|task| Reverse(task.updated_at));
-        tasks.into_iter().map(project).collect()
+        tasks
+            .into_iter()
+            .map(|task| project(&index, task))
+            .collect()
     }
 
+    #[cfg(test)]
     pub(super) fn supervised_task_summaries(&self) -> Vec<RuntimeTaskLink> {
         self.refresh_index_from_disk_if_changed();
         let Some(index) = self.index.lock().ok() else {
@@ -2003,10 +2231,27 @@ impl RuntimeWorkStore {
         };
         index
             .supervised_tasks
-            .iter()
+            .keys()
             .filter_map(|id| index.tasks.get(id))
-            .map(RuntimeTaskLink::list_summary)
+            .map(|task| task.indexed_summary(&index.presentation_indexes[&task.local_task_id]))
             .collect()
+    }
+
+    pub(super) fn due_supervised_task_ids(&self, now: i64) -> Vec<String> {
+        self.refresh_index_from_disk_if_changed();
+        let mut index = self.index.lock().expect("runtime work index poisoned");
+        // Rotate deferred candidates to the next tick so a busy task cannot starve peers.
+        let ids: Vec<_> = index
+            .supervisor_due
+            .iter()
+            .take_while(|(at, _)| *at <= now)
+            .take(64)
+            .map(|(_, id)| id.clone())
+            .collect();
+        for id in &ids {
+            index.update_supervised_task(id, Some(now.saturating_add(5_000)));
+        }
+        ids
     }
 
     pub(super) fn deferred_native_child_results(
@@ -2045,8 +2290,51 @@ impl RuntimeWorkStore {
         self.full_task_reads.load(Ordering::Relaxed)
     }
 
+    pub(super) fn read_indexed_task<T>(
+        &self,
+        task_id: &str,
+        read: impl FnOnce(&RuntimeTaskLink, &PresentationIndex) -> T,
+    ) -> Option<T> {
+        self.refresh_index_from_disk_if_changed();
+        let index = self.index.lock().ok()?;
+        let task = index.tasks.get(task_id)?;
+        Some(read(task, index.presentation_indexes.get(task_id)?))
+    }
+
+    pub(super) fn task_overview(&self, task_id: &str) -> Option<RuntimeTaskLink> {
+        self.read_indexed_task(task_id, RuntimeTaskLink::indexed_overview)
+    }
+
     pub fn get_task_summary(&self, local_task_id: &str) -> Option<RuntimeTaskLink> {
-        self.read_task(local_task_id, RuntimeTaskLink::list_summary)
+        self.read_indexed_task(local_task_id, RuntimeTaskLink::indexed_summary)
+    }
+
+    pub(super) fn has_confirmed_guidance(
+        &self,
+        task_id: &str,
+        client: &str,
+        turn: &str,
+    ) -> io::Result<bool> {
+        let confirmed = |entry: &Value| {
+            entry["clientUserMessageId"] == client
+                && entry["turnId"] == turn
+                && entry["runtimeGuidance"] == true
+        };
+        let Some(sqlite) = &self.sqlite else {
+            return Ok(self.read_task(task_id, |task| {
+                super::runtime_handle_messages::iter_user_message_presentations(task).any(confirmed)
+            }) == Some(true));
+        };
+        let ids = serde_json::to_string(&[client])?;
+        let blobs = sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work SQLite lock is poisoned"))?
+            .database
+            .read_presentation_blobs_for_client_ids(task_id, &ids)?;
+        let Some(blob) = blobs.first() else {
+            return Ok(false);
+        };
+        Ok(confirmed(&serde_json::from_slice(blob)?))
     }
 
     pub(super) fn has_user_message_presentation(
@@ -2217,7 +2505,7 @@ impl RuntimeWorkStore {
     pub(super) fn loaded_public_catalog_thread(
         &self,
         thread_id: &str,
-        project: fn(&RuntimeTaskLink) -> RuntimeTaskLink,
+        project: fn(&RuntimeTaskLink, &PresentationIndex) -> RuntimeTaskLink,
     ) -> Option<Option<RuntimeTaskLink>> {
         let index = self.index.lock().ok()?;
         if index.closed_catalog_threads.contains_key(thread_id)
@@ -2229,16 +2517,14 @@ impl RuntimeWorkStore {
         if task.is_some_and(|task| !index.public_catalog_identity(&task.local_task_id)) {
             return None;
         }
-        Some(task.map(project))
+        Some(task.map(|task| project(task, &index.presentation_indexes[&task.local_task_id])))
     }
 
     pub fn find_summary_by_thread_id(&self, thread_id: &str) -> Option<RuntimeTaskLink> {
         self.refresh_index_from_disk_if_changed();
-        self.index
-            .lock()
-            .ok()?
-            .task_by_native_id(thread_id)
-            .map(RuntimeTaskLink::list_summary)
+        let index = self.index.lock().ok()?;
+        let task = index.task_by_native_id(thread_id)?;
+        Some(task.indexed_summary(&index.presentation_indexes[&task.local_task_id]))
     }
 
     pub(super) fn canonical_local_task_id(&self, task_id: &str) -> String {
@@ -2547,7 +2833,9 @@ impl RuntimeWorkStore {
                 Some(binding) => {
                     database.restore_scoped_task(generation, previous, &link, binding)?
                 }
-                None => database.replace_task(generation, previous, Some(&link))?,
+                None => {
+                    database.replace_task(generation, previous, Some(&link))?;
+                }
             }
             if let Some(binding) = binding {
                 index.set_native_catalog_private(&binding.task_id, Some(binding.thread_id.clone()));
@@ -2678,11 +2966,887 @@ impl RuntimeWorkStore {
         let Some(sqlite) = self.sqlite.as_ref() else {
             return Ok(());
         };
+        let _writer = self.sqlite_writer()?;
         sqlite
             .lock()
             .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
             .database
             .bind_initial_portable_session(task, turn, session)
+    }
+
+    pub(super) fn bind_handoff_lineage_session(
+        &self,
+        task: &str,
+        segment_id: &str,
+        account_scope: &str,
+        first_turn_id: &str,
+        native_session_id: &str,
+    ) -> io::Result<LineageBindOutcome> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok(LineageBindOutcome::Bound);
+        };
+        let _writer = self.sqlite_writer()?;
+        sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .bind_handoff_lineage_session(
+                task,
+                segment_id,
+                account_scope,
+                first_turn_id,
+                native_session_id,
+            )
+    }
+
+    pub(super) fn is_authorized_handoff_first_turn(
+        &self,
+        task: &str,
+        segment_id: &str,
+        turn_id: &str,
+    ) -> io::Result<bool> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok(false);
+        };
+        sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .is_authorized_handoff_first_turn(task, segment_id, turn_id)
+    }
+
+    pub(super) fn handoff_retry_input(&self, task: &str, segment: &str) -> io::Result<Value> {
+        let sqlite = self
+            .sqlite
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Handoff requires SQLite"))?;
+        let bytes = sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .handoff_retry_bytes(task, segment)?
+            .ok_or_else(|| {
+                io::Error::other("Original handoff input is unavailable. Send the request again.")
+            })?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    pub(super) fn previous_handoff_segment(
+        &self,
+        task_id: &str,
+    ) -> io::Result<Option<HandoffSegmentRecord>> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok(None);
+        };
+        sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .previous_handoff_segment(task_id)
+    }
+
+    pub(super) fn frozen_handoff_end_and_count(
+        &self,
+        task_id: &str,
+    ) -> io::Result<Option<(i64, usize)>> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok(None);
+        };
+        sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .frozen_handoff_end_and_count(task_id)
+    }
+
+    pub(super) fn first_frozen_message_id(&self, task_id: &str) -> io::Result<Option<String>> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok(None);
+        };
+        sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .first_frozen_message_id(task_id)
+    }
+
+    pub(super) fn read_frozen_handoff_messages(
+        &self,
+        task_id: &str,
+        limit: usize,
+    ) -> io::Result<Vec<Value>> {
+        let (rows, _) = self.read_frozen_handoff_messages_before(task_id, None, limit)?;
+        Ok(rows.into_iter().map(|(_, val)| val).collect())
+    }
+
+    pub(super) fn read_visible_messages_in_position_range(
+        &self,
+        task_id: &str,
+        start_pos: usize,
+        end_pos: usize,
+    ) -> io::Result<(Vec<Value>, usize)> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok((Vec::new(), 0));
+        };
+        let (raw_blobs, total) = sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .read_visible_message_blobs_in_position_range(task_id, start_pos, end_pos)?;
+        let parsed = raw_blobs
+            .into_iter()
+            .map(|bytes| decode_visible_message(&bytes))
+            .collect::<io::Result<Vec<_>>>()?;
+        Ok((parsed, total))
+    }
+
+    pub(super) fn read_visible_messages_tail(
+        &self,
+        task_id: &str,
+        limit: usize,
+    ) -> io::Result<Vec<Value>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let raw_blobs = sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .read_visible_message_blobs_tail(task_id, limit)?;
+        raw_blobs
+            .into_iter()
+            .map(|bytes| decode_visible_message(&bytes))
+            .collect()
+    }
+
+    pub(super) fn read_frozen_handoff_messages_before(
+        &self,
+        task_id: &str,
+        before_ordinal: Option<i64>,
+        limit: usize,
+    ) -> io::Result<(Vec<(i64, Value)>, bool)> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok((Vec::new(), false));
+        };
+        let (raw_rows, has_more) = sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .read_frozen_handoff_message_blobs_before(task_id, before_ordinal, limit)?;
+        let parsed = raw_rows
+            .into_iter()
+            .map(|(ordinal, position, bytes)| {
+                // Ordinals are sparse after a retry. Keep them for cursors only.
+                let mut message = decode_visible_message(&bytes)?;
+                let fields = message.as_object_mut().ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "Invalid frozen message")
+                })?;
+                fields.insert("messageIndex".into(), Value::from(position));
+                Ok((ordinal, message))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        Ok((parsed, has_more))
+    }
+
+    pub(super) fn read_all_frozen_handoff_messages(
+        &self,
+        task_id: &str,
+    ) -> io::Result<Vec<(i64, Value)>> {
+        let mut rows = Vec::new();
+        let mut cursor = None;
+        loop {
+            let (page, more) = self.read_frozen_handoff_messages_before(task_id, cursor, 500)?;
+            let next = page.first().map(|row| row.0);
+            rows.extend(page.into_iter().rev());
+            if !more {
+                break;
+            }
+            if next.is_none() || cursor.is_some_and(|before| next >= Some(before)) {
+                return Err(io::Error::other("Frozen history cursor did not advance"));
+            }
+            cursor = next;
+        }
+        rows.reverse();
+        Ok(rows)
+    }
+
+    pub(super) fn frozen_navigation_slot(
+        &self,
+        task: &str,
+        segment: &str,
+    ) -> io::Result<FrozenRows> {
+        self.read_indexed_task(task, |link, positions| {
+            (link.active_segment_id.as_deref() == Some(segment)).then(|| positions.frozen.clone())
+        })
+        .flatten()
+        .ok_or_else(|| io::Error::other("Conversation changed while reading navigation"))
+    }
+
+    pub(super) fn frozen_navigation_page(
+        &self,
+        task: &str,
+        after: i64,
+        limit: i64,
+    ) -> io::Result<Vec<(i64, Value)>> {
+        self.navigation_page(task, after, limit, true)
+    }
+
+    fn navigation_page(
+        &self,
+        task: &str,
+        after: i64,
+        limit: i64,
+        frozen_only: bool,
+    ) -> io::Result<Vec<(i64, Value)>> {
+        let sqlite = self
+            .sqlite
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Missing SQLite history"))?;
+        let lock = || {
+            sqlite
+                .lock()
+                .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))
+        };
+        let mut rows = lock()?
+            .database
+            .navigation_page(task, after, limit, frozen_only)?;
+        if rows.iter().any(|(_, preview)| preview.is_none()) {
+            let path = lock()?.database.handoff_writer_path()?;
+            let mut writer = sqlite::TaskDatabase::open_migrated(&path)?
+                .ok_or_else(|| io::Error::other("Missing navigation database"))?;
+            writer.backfill_navigation(task, &rows)?;
+            rows = writer.navigation_page(task, after, limit, frozen_only)?;
+        }
+        rows.into_iter()
+            .map(|(ordinal, bytes)| {
+                Ok((
+                    ordinal,
+                    decode_visible_message(
+                        &bytes.ok_or_else(|| io::Error::other("Missing navigation preview"))?,
+                    )?,
+                ))
+            })
+            .collect()
+    }
+
+    pub(super) fn read_presentations_for_messages(
+        &self,
+        task_id: &str,
+        messages: &[Value],
+    ) -> io::Result<Option<Vec<Value>>> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok(None);
+        };
+        let mut seen = HashSet::new();
+        let client_ids: Vec<String> = messages
+            .iter()
+            .filter(|msg| msg.get("role").and_then(Value::as_str) == Some("user"))
+            .filter_map(|msg| {
+                msg.get("clientUserMessageId")
+                    .or_else(|| msg.get("client_user_message_id"))
+                    .or_else(|| msg.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .filter(|id| seen.insert(id.clone()))
+            .collect();
+        if client_ids.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let ids = serde_json::to_string(&client_ids)?;
+        let raw_blobs = sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .read_presentation_blobs_for_client_ids(task_id, &ids)?;
+        raw_blobs
+            .into_iter()
+            .map(|bytes| serde_json::from_slice(&bytes).map_err(io::Error::other))
+            .collect::<io::Result<Vec<_>>>()
+            .map(Some)
+    }
+
+    pub(super) fn read_first_user_message(&self, task_id: &str) -> io::Result<Option<Value>> {
+        let visible_prompt =
+            |message: &Value| message["role"] == "user" && message["suppressedUserMessage"] != true;
+        let (mut first, total) = self.read_visible_messages_in_position_range(task_id, 0, 1)?;
+        if total == 0 || first.first().is_some_and(visible_prompt) {
+            return Ok(first.pop());
+        }
+        // An imported or interrupted conversation may begin with many assistant
+        // messages. Seek over compact previews and fetch only the selected body.
+        let mut after = -1;
+        let mut position = 0;
+        while position < total {
+            let rows = self.navigation_page(task_id, after, 256, false)?;
+            if rows.is_empty() {
+                return Err(io::Error::other("Missing conversation history"));
+            }
+            for (ordinal, preview) in rows {
+                if visible_prompt(&preview) {
+                    let (mut selected, current) = self.read_visible_messages_in_position_range(
+                        task_id,
+                        position,
+                        position + 1,
+                    )?;
+                    if current != total || !selected.first().is_some_and(visible_prompt) {
+                        return Err(io::Error::other(
+                            "Conversation changed while reading its first prompt",
+                        ));
+                    }
+                    return Ok(selected.pop());
+                }
+                after = ordinal;
+                position += 1;
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn active_handoff_attempt(
+        &self,
+        task_id: &str,
+    ) -> io::Result<Option<(String, Option<String>)>> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok(None);
+        };
+        sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .active_handoff_attempt(task_id)
+    }
+
+    pub(super) fn handoff_segments_for_page(
+        &self,
+        task_id: &str,
+        anchors: &std::collections::BTreeSet<&str>,
+    ) -> io::Result<Vec<HandoffSegmentRecord>> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let keys = serde_json::to_string(anchors)?;
+        let rows = sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .handoff_page_rows(task_id, &keys)?;
+        Ok(rows
+            .into_iter()
+            .map(sqlite::handoff_segments::RawHandoffSegmentRow::into_record_tolerant)
+            .collect())
+    }
+
+    pub(super) fn handoff_segments_for_task(
+        &self,
+        task_id: &str,
+    ) -> io::Result<Vec<HandoffSegmentRecord>> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let raw_rows = sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .handoff_segment_raw_rows_for_task(task_id)?;
+        Ok(raw_rows
+            .into_iter()
+            .map(sqlite::handoff_segments::RawHandoffSegmentRow::into_record_tolerant)
+            .collect())
+    }
+
+    pub(super) fn handoff_segment_by_id(
+        &self,
+        task_id: &str,
+        segment_id: &str,
+    ) -> io::Result<Option<HandoffSegmentRecord>> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok(None);
+        };
+        let raw = sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .handoff_segment_raw_by_id(task_id, segment_id)?;
+        Ok(raw.map(sqlite::handoff_segments::RawHandoffSegmentRow::into_record_tolerant))
+    }
+
+    pub(super) fn active_handoff_segment(
+        &self,
+        task_id: &str,
+    ) -> io::Result<Option<HandoffSegmentRecord>> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok(None);
+        };
+        let raw = sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .active_handoff_segment_raw(task_id)?;
+        Ok(raw.map(sqlite::handoff_segments::RawHandoffSegmentRow::into_record_tolerant))
+    }
+
+    pub(super) fn handoff_segment_by_client_message(
+        &self,
+        task_id: &str,
+        client_message_id: &str,
+    ) -> io::Result<Option<HandoffSegmentRecord>> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok(None);
+        };
+        let raw = sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .handoff_segment_raw_by_client_message(task_id, client_message_id)?;
+        Ok(raw.map(sqlite::handoff_segments::RawHandoffSegmentRow::into_record_tolerant))
+    }
+
+    #[cfg(test)]
+    pub(super) fn commit_handoff_segment(
+        &self,
+        mut request: HandoffCommitRequest,
+    ) -> io::Result<HandoffCommitOutcome> {
+        let history = sqlite::handoff_segments::prepare_materialized_messages(std::mem::take(
+            &mut request.materialize_messages,
+        ))?;
+        self.publish_handoff(request, history)
+    }
+
+    // SQLite allows one writer. Queue before acquiring the shared index or
+    // connection, so reads can continue while a bulk handoff owns the writer.
+    fn sqlite_writer(&self) -> io::Result<Option<std::sync::MutexGuard<'_, ()>>> {
+        self.sqlite
+            .as_ref()
+            .map(|_| {
+                self.write_lock
+                    .lock()
+                    .map_err(|_| io::Error::other("Runtime work writer lock is poisoned"))
+            })
+            .transpose()
+    }
+
+    pub(super) fn publish_handoff(
+        &self,
+        request: HandoffCommitRequest,
+        mut prepared_messages: PreparedHistory,
+    ) -> io::Result<HandoffCommitOutcome> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Err(io::Error::other(
+                "Portable handoff requires SQLite runtime work storage",
+            ));
+        };
+        // Bulk exports use the existing cross-writer generation fence. Open
+        // the independent writer before sampling the generation, without
+        // holding the shared index or connection during the bulk transaction.
+        let mut bulk_writer = if prepared_messages.bulk() {
+            let path = sqlite
+                .lock()
+                .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+                .database
+                .handoff_writer_path()?;
+            Some(
+                sqlite::TaskDatabase::open_migrated(&path)?
+                    .ok_or_else(|| io::Error::other("Missing handoff database"))?,
+            )
+        } else {
+            None
+        };
+        let _writer = self.sqlite_writer()?;
+        for attempt in 0..2 {
+            self.refresh_index_from_disk_if_changed();
+            let mut index = self
+                .index
+                .lock()
+                .map_err(|_| io::Error::other("Runtime work index lock is poisoned"))?;
+            let next_snapshot_rev = next_snapshot_revision(
+                index
+                    .tasks
+                    .get(&request.task_id)
+                    .and_then(|task| task.snapshot_revision.as_deref()),
+            );
+            let mut retired_prompts = match index.tasks.get(&request.task_id) {
+                Some(task) if task.runtime == "codex" && request.task_metadata_patch.is_some() => {
+                    index
+                        .presentation_indexes
+                        .get(&request.task_id)
+                        .ok_or_else(|| io::Error::other("Missing handoff presentation index"))?
+                        .superseded_prompts(task)
+                }
+                _ => BTreeSet::new(),
+            };
+            let outcome = if let Some(writer) = bulk_writer.as_mut() {
+                let lock_state = || {
+                    sqlite
+                        .lock()
+                        .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))
+                };
+                let before = lock_state()?.generation;
+                drop(index);
+                let mut committed = before;
+                let result = writer.commit_handoff_segment_prepared(
+                    &request,
+                    &mut prepared_messages,
+                    &mut retired_prompts,
+                    Some((&mut committed, next_snapshot_rev.as_str())),
+                );
+                index = self
+                    .index
+                    .lock()
+                    .map_err(|_| io::Error::other("Runtime work index lock is poisoned"))?;
+                if matches!(&result, Ok(HandoffCommitOutcome::Committed { .. })) {
+                    let mut state = lock_state()?;
+                    // A concurrent reader may already have applied this commit
+                    // and newer changes. Never replace those with an older patch.
+                    if state.generation >= committed {
+                        return result;
+                    }
+                    state.generation = committed;
+                }
+                result
+            } else {
+                let mut state = sqlite
+                    .lock()
+                    .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?;
+                let MigratedDatabase {
+                    database,
+                    generation,
+                } = &mut *state;
+                database.commit_handoff_segment_prepared(
+                    &request,
+                    &mut prepared_messages,
+                    &mut retired_prompts,
+                    Some((generation, next_snapshot_rev.as_str())),
+                )
+            };
+            match outcome {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock && attempt == 0 => {
+                    drop(index);
+                    continue;
+                }
+                Err(error) => return Err(error),
+                Ok(outcome) => {
+                    let mut retired = Vec::new();
+                    let mut retired_commands = None;
+                    let mut retired_navigation = None;
+                    if let HandoffCommitOutcome::Committed {
+                        ref segment,
+                        handoff_count,
+                    } = outcome
+                    {
+                        if !retired_prompts.is_empty() {
+                            let RuntimeWorkIndex {
+                                tasks,
+                                presentation_indexes,
+                                ..
+                            } = &mut *index;
+                            let task = tasks.get_mut(&request.task_id).expect("Committed task");
+                            let positions = presentation_indexes
+                                .get_mut(&request.task_id)
+                                .expect("Committed presentation index");
+                            for ordinal in retired_prompts {
+                                positions.retire_revision(&mut task.runtime_handle, ordinal);
+                            }
+                        }
+                        if let Some((
+                            previous_native_ids,
+                            native_ids,
+                            previous_history_position,
+                            history_position,
+                        )) = index.tasks.get_mut(&request.task_id).map(|task| {
+                            let prev_native = native_task_ids(task);
+                            let prev_hist = history_tasks::position(task);
+                            if let Some(ref patch) = request.task_metadata_patch {
+                                task.runtime = patch.runtime.clone();
+                                task.thread_id = None;
+                                task.updated_at = request.now_ms;
+                                retired = patch.apply_to_handle(&mut task.runtime_handle);
+                            } else if let Some(handle) = task.runtime_handle.as_object_mut() {
+                                retired.extend(handle.remove("messages"));
+                            }
+                            if let Some(supervisor) = task.supervisor.as_mut() {
+                                supervisor.start_handoff_segment();
+                            }
+                            task.active_segment_id = Some(segment.segment_id.clone());
+                            task.active_segment_seq = Some(segment.segment_seq);
+                            task.handoff_count = handoff_count;
+                            task.snapshot_revision = Some(next_snapshot_rev.clone());
+                            // A native execution belongs to the outgoing segment, including idle state.
+                            task.execution_state = None;
+                            let next_native = native_task_ids(task);
+                            let next_hist = history_tasks::position(task);
+                            (prev_native, next_native, prev_hist, next_hist)
+                        }) {
+                            if let Some(positions) =
+                                index.presentation_indexes.get_mut(&request.task_id)
+                            {
+                                retired_navigation = Some((
+                                    std::mem::take(&mut positions.frozen),
+                                    positions.clear_active(),
+                                ));
+                            }
+                            if request.task_metadata_patch.is_some() {
+                                retired_commands =
+                                    index.background_commands.detach(&request.task_id);
+                            }
+                            index.update_native_tasks(
+                                &request.task_id,
+                                previous_native_ids,
+                                native_ids,
+                            );
+                            index.history_tasks.update(
+                                &request.task_id,
+                                previous_history_position,
+                                history_position,
+                            );
+                        }
+                    }
+                    drop(index);
+                    drop(_writer);
+                    // Recursively dropping the old transcript must not block other tasks.
+                    drop((retired, retired_commands, retired_navigation));
+                    return Ok(outcome);
+                }
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "Runtime work data changed on another writer",
+        ))
+    }
+
+    pub(super) fn mark_handoff_segment_running(
+        &self,
+        task_id: &str,
+        segment_id: &str,
+        launch_token: &str,
+    ) -> io::Result<bool> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok(false);
+        };
+        let _writer = self.sqlite_writer()?;
+        sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .mark_handoff_segment_running(task_id, segment_id, launch_token)
+    }
+
+    pub(super) fn prepare_handoff_segment_for_retry(
+        &self,
+        task_id: &str,
+        expected_attempt: (&str, &str),
+        new_launch_token: &str,
+        new_first_turn_id: &str,
+        new_source_client_message_id: Option<&str>,
+    ) -> io::Result<bool> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok(false);
+        };
+        let _writer = self.sqlite_writer()?;
+        for attempt in 0..2 {
+            self.refresh_index_from_disk_if_changed();
+            let mut index = self
+                .index
+                .lock()
+                .map_err(|_| io::Error::other("Runtime work index lock is poisoned"))?;
+            let result = {
+                let mut state = sqlite
+                    .lock()
+                    .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?;
+                let MigratedDatabase {
+                    database,
+                    generation,
+                } = &mut *state;
+                database.prepare_handoff_segment_for_retry_with_gen(
+                    task_id,
+                    expected_attempt,
+                    new_launch_token,
+                    new_first_turn_id,
+                    new_source_client_message_id,
+                    Some(generation),
+                )
+            };
+            match result {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock && attempt == 0 => {
+                    drop(index);
+                    continue;
+                }
+                Err(error) => return Err(error),
+                Ok((updated, retired_turn_id, retired_presentations)) => {
+                    let mut retired_active = None;
+                    if updated {
+                        if let Some(old_turn) = retired_turn_id.as_deref() {
+                            let RuntimeWorkIndex {
+                                tasks,
+                                presentation_indexes,
+                                ..
+                            } = &mut *index;
+                            if let Some(task) = tasks.get_mut(task_id) {
+                                let positions = presentation_indexes
+                                    .get_mut(task_id)
+                                    .expect("Loaded task has a presentation index");
+                                retired_active = Some(positions.clear_active());
+                                for ordinal in retired_presentations {
+                                    let row = task.runtime_handle["userMessagePresentations"]
+                                        .get_mut(ordinal)
+                                        .ok_or_else(|| {
+                                            io::Error::other("Missing retired prompt presentation")
+                                        })?;
+                                    row["ensureVisible"] = Value::Bool(false);
+                                    positions.update_preview(ordinal, row, true);
+                                }
+                                if let Some(messages) = task
+                                    .runtime_handle
+                                    .get_mut("messages")
+                                    .and_then(Value::as_array_mut)
+                                {
+                                    messages.retain(|msg| {
+                                        msg.get("turnId").and_then(Value::as_str) != Some(old_turn)
+                                            && msg.get("subtaskId").and_then(Value::as_str)
+                                                != Some(old_turn)
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    drop(index);
+                    drop(_writer);
+                    drop(retired_active);
+                    return Ok(updated);
+                }
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "Runtime work data changed on another writer",
+        ))
+    }
+
+    pub(super) fn bind_handoff_segment_native_session_fenced(
+        &self,
+        task_id: &str,
+        segment_id: &str,
+        native_session_id: &str,
+        expected_launch_token: &str,
+    ) -> io::Result<bool> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok(false);
+        };
+        let _writer = self.sqlite_writer()?;
+        sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .bind_handoff_segment_native_session_fenced(
+                task_id,
+                segment_id,
+                native_session_id,
+                Some(expected_launch_token),
+            )
+    }
+
+    #[cfg(test)]
+    pub(super) fn finish_handoff_segment_first_turn(
+        &self,
+        task_id: &str,
+        segment_id: &str,
+        state: HandoffExecutionState,
+        native_session_id: Option<&str>,
+    ) -> io::Result<bool> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok(false);
+        };
+        let _writer = self.sqlite_writer()?;
+        sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .finish_handoff_segment_first_turn(task_id, segment_id, state, native_session_id)
+    }
+
+    pub(super) fn finish_handoff_segment_first_turn_fenced(
+        &self,
+        task_id: &str,
+        segment_id: &str,
+        state: HandoffExecutionState,
+        native_session_id: Option<&str>,
+        expected_launch_token: &str,
+    ) -> io::Result<bool> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok(false);
+        };
+        let _writer = self.sqlite_writer()?;
+        sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .finish_handoff_segment_first_turn_fenced(
+                task_id,
+                segment_id,
+                state,
+                native_session_id,
+                Some(expected_launch_token),
+            )
+    }
+
+    pub(super) fn handoff_directory(&self) -> io::Result<std::path::PathBuf> {
+        let path = self
+            .sqlite
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Missing handoff database"))?
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .handoff_writer_path()?;
+        path.parent()
+            .map(std::path::Path::to_path_buf)
+            .ok_or_else(|| io::Error::other("Missing handoff directory"))
+    }
+
+    pub(super) fn stale_unfinished_handoff_segments(
+        &self,
+        current_boot_id: &str,
+        active_task_ids: &HashSet<String>,
+        limit: usize,
+        cursor: Option<(String, String, i64)>,
+    ) -> io::Result<Vec<HandoffSegmentRecord>> {
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok(Vec::new());
+        };
+        sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .stale_unfinished_handoff_segments(current_boot_id, active_task_ids, limit, cursor)
+    }
+
+    pub(super) fn recover_handoff_attempt(
+        &self,
+        segment: &HandoffSegmentRecord,
+    ) -> io::Result<bool> {
+        let token = segment
+            .launch_token
+            .as_deref()
+            .ok_or_else(|| io::Error::other("Missing launch token"))?;
+        let Some(sqlite) = self.sqlite.as_ref() else {
+            return Ok(false);
+        };
+        let _writer = self.sqlite_writer()?;
+        sqlite
+            .lock()
+            .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+            .database
+            .mark_single_handoff_segment_recovery_required(
+                &segment.task_id,
+                &segment.segment_id,
+                token,
+            )
     }
 
     pub(super) fn has_portable_continuation(&self, task: &str, turn: &str) -> io::Result<bool> {
@@ -2706,6 +3870,7 @@ impl RuntimeWorkStore {
         let Some(sqlite) = self.sqlite.as_ref() else {
             return Ok(());
         };
+        let _writer = self.sqlite_writer()?;
         sqlite
             .lock()
             .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
@@ -2723,6 +3888,7 @@ impl RuntimeWorkStore {
         let Some(sqlite) = self.sqlite.as_ref() else {
             return Ok(false);
         };
+        let _writer = self.sqlite_writer()?;
         sqlite
             .lock()
             .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
@@ -2739,6 +3905,7 @@ impl RuntimeWorkStore {
         let Some(sqlite) = self.sqlite.as_ref() else {
             return Ok(());
         };
+        let _writer = self.sqlite_writer()?;
         sqlite
             .lock()
             .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
@@ -2780,6 +3947,7 @@ impl RuntimeWorkStore {
             let write = self.write_task_rows_incrementally_result(
                 task_id,
                 PendingTurnWrite {
+                    handoff: None,
                     turn_id: "",
                     guard: &|_| true,
                     message: None,
@@ -2850,6 +4018,7 @@ impl RuntimeWorkStore {
         self.write_task_rows_incrementally(
             task_id,
             PendingTurnWrite {
+                handoff: None,
                 turn_id,
                 guard: &|_| true,
                 message,
@@ -2880,6 +4049,7 @@ impl RuntimeWorkStore {
             message,
             timestamp,
             terminal_status,
+            None,
             |_| true,
             |_| {},
         )
@@ -2895,12 +4065,14 @@ impl RuntimeWorkStore {
         message: Value,
         timestamp: i64,
         terminal_status: Option<PortableTurnStatus>,
+        handoff: Option<ClaudeHandoffCommit<'_>>,
         guard: impl Fn(&RuntimeTaskLink) -> bool,
         mut update_metadata: impl FnMut(&mut RuntimeTaskLink),
     ) -> io::Result<Option<()>> {
         self.write_task_rows_incrementally_result(
             task_id,
             PendingTurnWrite {
+                handoff,
                 turn_id,
                 guard: &guard,
                 message: Some(message),
@@ -2953,6 +4125,7 @@ impl RuntimeWorkStore {
         self.write_task_rows_incrementally_result(
             task_id,
             PendingTurnWrite {
+                handoff: None,
                 turn_id: replacement_turn_id,
                 guard: &|task| {
                     let session = &task.runtime_handle["executorSession"];
@@ -2973,6 +4146,13 @@ impl RuntimeWorkStore {
             |task| {
                 task.runtime_handle["executorSession"] = replacement_session.clone();
                 task.runtime_handle["lastTurnId"] = Value::String(replacement_turn_id.to_owned());
+                // Never claim an old writer's backlog was retired by a later edit.
+                if task.runtime_handle["lastShellRevisionTurnId"]
+                    == task.runtime_handle["lastRetiredShellRevisionTurnId"]
+                {
+                    task.runtime_handle["lastRetiredShellRevisionTurnId"] =
+                        Value::String(replacement_turn_id.to_owned());
+                }
                 task.runtime_handle["lastShellRevisionTurnId"] =
                     Value::String(replacement_turn_id.to_owned());
                 task.updated_at = timestamp;
@@ -3095,6 +4275,33 @@ impl RuntimeWorkStore {
         self.record_shell_message(task_id, "", None, None, update)
     }
 
+    /// Apply a metadata-only compare-and-set on every generation, without copying history.
+    pub(super) fn update_task_metadata_when(
+        &self,
+        task_id: &str,
+        guard: impl Fn(&RuntimeTaskLink) -> bool,
+        mut update: impl FnMut(&mut RuntimeTaskLink),
+    ) -> io::Result<Option<()>> {
+        self.write_task_rows_incrementally_result(
+            task_id,
+            PendingTurnWrite {
+                handoff: None,
+                turn_id: "",
+                guard: &guard,
+                message: None,
+                revision: None,
+                presentation: None,
+                native_prompt: None,
+                terminal_status: None,
+            },
+            |task| {
+                update(task);
+                (false, None)
+            },
+            || (),
+        )
+    }
+
     /// The settlement can explicitly invalidate a native transcript cache.
     /// A competing device writer can require staging the same update again.
     /// Release its execution claim after publishing the write and before emitting telemetry.
@@ -3107,6 +4314,7 @@ impl RuntimeWorkStore {
         self.write_task_rows_incrementally(
             task_id,
             PendingTurnWrite {
+                handoff: None,
                 turn_id: "",
                 guard: &|_| true,
                 message: None,
@@ -3139,6 +4347,9 @@ impl RuntimeWorkStore {
         committed: impl FnOnce(),
     ) -> io::Result<Option<()>> {
         let Some(sqlite) = self.sqlite.as_ref() else {
+            if turn_write.handoff.is_some() {
+                return Err(io::Error::other("Handoff requires SQLite"));
+            }
             if turn_write.revision.is_some() {
                 return Err(io::Error::other("Turn revisions require SQLite"));
             }
@@ -3220,6 +4431,7 @@ impl RuntimeWorkStore {
         committed: &mut Option<impl FnOnce()>,
     ) -> io::Result<Option<()>> {
         let PendingTurnWrite {
+            handoff,
             turn_id,
             guard,
             message,
@@ -3228,6 +4440,7 @@ impl RuntimeWorkStore {
             native_prompt,
             terminal_status,
         } = turn_write;
+        let _writer = self.sqlite_writer()?;
         self.refresh_index_from_disk_if_changed();
         let mut index = self
             .index
@@ -3326,6 +4539,7 @@ impl RuntimeWorkStore {
                 .as_str()
                 .map(|operation| (operation, *turn_id, message))
         });
+        let mut retired_prompts = Vec::new();
         let written = if let Err(error) = binding {
             Err(error)
         } else if changed || role_receipt.is_some() {
@@ -3341,8 +4555,10 @@ impl RuntimeWorkStore {
                         generation,
                         &metadata,
                         sqlite::IncrementalWrite {
+                            handoff: *handoff,
                             turn,
                             revision: revision.as_ref().map(|revision| sqlite::TurnRevision {
+                                retired: Some(&mut retired_prompts),
                                 source_turn_id: revision.source_turn_id,
                                 user: &revision.user,
                             }),
@@ -3381,18 +4597,47 @@ impl RuntimeWorkStore {
                 if let Some(presentations) = presentations {
                     next.runtime_handle["userMessagePresentations"] = presentations;
                 }
-                if let (Some(presentation), Some(index)) = (presentation.take(), presentation_index)
-                {
-                    super::runtime_handle_messages::record_runtime_presentation_at(
-                        &mut next.runtime_handle,
-                        presentation,
-                        index,
-                    );
+                for ordinal in retired_prompts {
+                    index
+                        .presentation_indexes
+                        .get_mut(task_id)
+                        .expect("Loaded task has a presentation index")
+                        .retire_revision(&mut next.runtime_handle, ordinal);
                 }
+                if let (Some(presentation), Some(ordinal)) =
+                    (presentation.take(), presentation_index)
+                {
+                    index
+                        .presentation_indexes
+                        .get_mut(task_id)
+                        .expect("Loaded task has a presentation index")
+                        .record(&mut next.runtime_handle, ordinal, presentation);
+                }
+                let retired_active = if clear_messages || revision.is_some() {
+                    Some(
+                        index
+                            .presentation_indexes
+                            .get_mut(task_id)
+                            .expect("Loaded task has a presentation index")
+                            .clear_active(),
+                    )
+                } else {
+                    None
+                };
                 if let Some(messages) = messages.filter(|_| !clear_messages) {
                     next.runtime_handle["messages"] = messages;
                 }
                 if let Some(revision) = revision.take() {
+                    if next.handoff_count > 0 {
+                        if let Some(messages) = next.runtime_handle["messages"].as_array_mut() {
+                            while messages
+                                .last()
+                                .is_some_and(|m| m["turnId"] == revision.source_turn_id)
+                            {
+                                messages.pop();
+                            }
+                        }
+                    }
                     super::runtime_handle_messages::append_runtime_handle_message(
                         &mut next.runtime_handle,
                         revision.user,
@@ -3407,12 +4652,14 @@ impl RuntimeWorkStore {
                 let observation = lifecycle_changed
                     .then(|| super::stand_in_telemetry::snapshot(&next))
                     .flatten();
-                index.replace_task(next);
+                index.replace_task_with_history(next, ClosedHistoryChange::Detect, None, true);
                 self.enqueue_stand_in(observation);
                 if let Some(committed) = committed.take() {
                     committed();
                 }
                 drop(index);
+                drop(_writer);
+                drop(retired_active);
                 self.flush_stand_in();
                 Ok(Some(()))
             }
@@ -3549,8 +4796,31 @@ impl RuntimeWorkStore {
             let before = MetadataSnapshot::capture(&updated);
             updater(&mut updated);
             before.advance(&mut updated);
-            self.write_task_rows(Some(link), Some(&updated))?;
-            index.replace_task_with_history(updated.clone(), change, native_child);
+            let changes = self.write_task_rows(Some(link), Some(&updated))?;
+            let same_segment = link.active_segment_id == updated.active_segment_id;
+            let mut retired = None;
+            if same_segment {
+                let RuntimeWorkIndex {
+                    tasks,
+                    presentation_indexes,
+                    ..
+                } = &mut *index;
+                let positions = presentation_indexes
+                    .get_mut(local_task_id)
+                    .expect("Loaded task has a presentation index");
+                let before = &tasks
+                    .get(local_task_id)
+                    .expect("Loaded task")
+                    .runtime_handle;
+                for ordinal in changes {
+                    positions.replace(ordinal, before, &updated.runtime_handle);
+                }
+                retired = Some(positions.clear_active());
+            }
+            index.replace_task_with_history(updated.clone(), change, native_child, same_segment);
+            drop(index);
+            drop(_write_guard);
+            drop(retired);
             return Ok(Some(updated));
         }
         let previous_workspace = task_workspace(&updated);
@@ -3605,7 +4875,7 @@ impl RuntimeWorkStore {
         index
             .tasks
             .replace_preserving_child_results(local_task_id.to_owned(), previous);
-        index.replace_task_with_history(updated.clone(), change, native_child);
+        index.replace_task_with_history(updated.clone(), change, native_child, false);
         drop(index);
         *self.last_written_payload.lock().map_err(|_| poisoned())? = Some(payload);
         self.update_index_signature();
@@ -3619,6 +4889,7 @@ impl RuntimeWorkStore {
         matches: impl FnOnce(&RuntimeTaskLink) -> bool,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> Option<RuntimeTaskLink> {
+        let _writer = self.sqlite_writer().ok()?;
         self.refresh_index_from_disk_if_changed();
         let mut index = self.index.lock().ok()?;
         if local_task_id != new_local_task_id && index.tasks.contains_key(new_local_task_id) {
@@ -3725,11 +4996,17 @@ impl RuntimeWorkStore {
         may_bind_thread: bool,
         snapshot: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
+        let _writer = if persist {
+            self.sqlite_writer().ok()?
+        } else {
+            None
+        };
         self.refresh_index_from_disk_if_changed();
         let mut index = self.index.lock().ok()?;
         let index_presentations = index.legacy_presentation_ids.is_some();
         let RuntimeWorkIndex {
             tasks,
+            presentation_indexes,
             background_commands,
             pending_side_inputs,
             closed_catalog_threads,
@@ -3760,6 +5037,10 @@ impl RuntimeWorkStore {
         let updated_at_before = task.updated_at;
         let lifecycle_before = task_lifecycle(task);
         updater(task, background_commands);
+        // Generic edits can replace an existing message without changing the length.
+        if let Some(positions) = presentation_indexes.get_mut(local_task_id) {
+            positions.clear_active();
+        }
         issue_wakeups::index_receipts(&mut task.runtime_handle);
         let lifecycle_changed = lifecycle_before != task_lifecycle(task);
         let metadata_changed = before.advance(task);
@@ -3771,15 +5052,29 @@ impl RuntimeWorkStore {
                 }
             }
         }
-        if persist && metadata_changed {
-            if let Some(previous) = previous {
-                if let Err(error) = self.write_task_rows(Some(&previous), Some(task)) {
-                    *task = previous;
-                    background_commands.forget(local_task_id);
-                    background_commands.sync(task);
-                    eprintln!("[runtime-work-store] task update failed: {error}");
-                    return None;
+        if metadata_changed {
+            if let Some(previous) = previous.filter(|_| persist) {
+                let changed = match self.write_task_rows(Some(&previous), Some(task)) {
+                    Ok(positions) => positions,
+                    Err(error) => {
+                        *task = previous;
+                        background_commands.forget(local_task_id);
+                        background_commands.sync(task);
+                        eprintln!("[runtime-work-store] task update failed: {error}");
+                        return None;
+                    }
+                };
+                if !changed.is_empty() {
+                    let positions = presentation_indexes
+                        .get_mut(local_task_id)
+                        .expect("Loaded task has a presentation index");
+                    for ordinal in changed {
+                        positions.replace(ordinal, &previous.runtime_handle, &task.runtime_handle);
+                    }
                 }
+            } else {
+                presentation_indexes
+                    .insert(local_task_id.to_owned(), PresentationIndex::build(task));
             }
         }
         let observation = lifecycle_changed
@@ -3794,7 +5089,7 @@ impl RuntimeWorkStore {
         let role_child = RoleChildKey::position(task);
         let assignment = AssignmentTaskKey::from_task(task);
         let native_ids = native_task_ids(task);
-        let supervised = supervision_enabled(task);
+        let supervised = super::handler::supervisor_deadline(task);
         let pending_publication = issue_publications::ready(task);
         let pending_result = pending_stand_in_result_at(task);
         let pending_round = collaboration_rounds::ready(task);
@@ -3836,6 +5131,7 @@ impl RuntimeWorkStore {
         }
         let should_persist = persist && metadata_changed;
         drop(index);
+        drop(_writer);
         if should_persist {
             self.persist_current_index();
         }
@@ -3862,6 +5158,7 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         should_delete: impl FnOnce(&RuntimeTaskLink) -> bool,
     ) -> Option<RuntimeTaskLink> {
+        let _writer = self.sqlite_writer().ok()?;
         self.refresh_index_from_disk_if_changed();
         let mut index = self.index.lock().ok()?;
         let previous = index.tasks.get(local_task_id)?;
@@ -4012,11 +5309,12 @@ impl RuntimeWorkStore {
     }
 
     fn refresh_database_index(&self) -> Option<bool> {
+        let mut retired = RetiredTranscripts::default();
         let sqlite = self.sqlite.as_ref()?;
         let (Ok(mut index), Ok(mut state)) = (self.index.lock(), sqlite.lock()) else {
             return Some(false);
         };
-        match refresh_sqlite_index(&mut index, &mut state) {
+        match refresh_sqlite_index(&mut index, &mut state, &mut retired) {
             Ok(()) => Some(true),
             Err(error) => {
                 eprintln!("[runtime-work-store] SQLite runtime work reload failed: {error}");
@@ -4039,11 +5337,12 @@ impl RuntimeWorkStore {
 fn refresh_sqlite_index(
     index: &mut RuntimeWorkIndex,
     state: &mut MigratedDatabase,
+    retired: &mut RetiredTranscripts,
 ) -> io::Result<()> {
     if state.database.generation()? != state.generation {
         if let Some(changes) = state.database.read_changes(state.generation, index)? {
             state.generation = changes.generation;
-            index.apply_sqlite_changes(changes);
+            index.apply_sqlite_changes(changes, retired);
         }
     }
     Ok(())

@@ -15,7 +15,9 @@ import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { useTranslation } from '@/hooks/useTranslation'
 import { openExternalUrl } from '@/lib/external-links'
 import { cn } from '@/lib/utils'
+import type { RuntimeHandoffIndex } from '@/features/workbench/runtimeHandoffIndex'
 import type { DeviceInfo, RuntimeSupervisorState } from '@/types/api'
+import { HandoffSegmentsList } from '@/components/chat/HandoffSegmentDivider'
 import type { EnvironmentInfo } from '@/types/environment'
 import type { WorkbenchMessage } from '@/types/workbench'
 import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/controls/Popover'
@@ -91,6 +93,7 @@ interface EnvironmentInfoPopoverProps {
   supervisor?: RuntimeSupervisorState | null
   onConfigureSupervisor?: () => void
   onRunSupervisorNow?: () => Promise<RuntimeSupervisorState | null>
+  handoffSegments?: RuntimeHandoffIndex
 }
 
 function commandStringArgument(args: unknown, key: string): string {
@@ -140,6 +143,7 @@ function EnvironmentInfoContent({
   supervisor,
   onConfigureSupervisor,
   onRunSupervisorNow,
+  handoffSegments,
 }: EnvironmentInfoPopoverProps) {
   const { t } = useTranslation('common')
   const readOutputs = useMemo(() => {
@@ -240,7 +244,10 @@ function EnvironmentInfoContent({
         slot={WEWORK_DSH_SLOTS.conversationSummary}
       />
 
-      {(onManageTodo || onDeliver || (supervisor && onConfigureSupervisor)) && (
+      {(onManageTodo ||
+        onDeliver ||
+        (supervisor && onConfigureSupervisor) ||
+        Boolean(handoffSegments && handoffSegments.length > 0)) && (
         <div className="mt-3 space-y-3">
           {(onManageTodo || onDeliver) && (
             <section className="border-t border-border pt-3">
@@ -274,6 +281,14 @@ function EnvironmentInfoContent({
                 onClick={onConfigureSupervisor}
                 onRunNow={onRunSupervisorNow}
               />
+            </section>
+          )}
+          {handoffSegments && handoffSegments.length > 0 && (
+            <section
+              data-testid="environment-handoff-segments-section"
+              className="border-t border-border pt-3"
+            >
+              <HandoffSegmentsList segments={handoffSegments} />
             </section>
           )}
         </div>

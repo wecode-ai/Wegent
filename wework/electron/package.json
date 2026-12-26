@@ -7,6 +7,12 @@
   "author": "Wecode",
   "type": "module",
   "main": "dist/bootstrap.js",
+  "weworkDataSchema": 3,
+  "weworkReadableDataSchemas": [
+    1,
+    2,
+    3
+  ],
   "weworkAfterStopPreparation": 1,
   "scripts": {
     "stage:process-explorer": "node scripts/stage-process-explorer.mjs",

@@ -312,8 +312,9 @@ export interface WorkbenchContextValue {
     setRuntimeTaskSelectedModel: (address: RuntimeTaskAddress, model: UnifiedModel | null) => void
     setRuntimeTaskSelectedModelAndOptions: (
       address: RuntimeTaskAddress,
-      model: UnifiedModel,
-      options: ModelOptions
+      model: UnifiedModel | null,
+      options: ModelOptions,
+      origin?: 'handoff'
     ) => void
     setRuntimeTaskSelectedModelOption: (
       address: RuntimeTaskAddress,

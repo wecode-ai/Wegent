@@ -14,7 +14,26 @@ export function supportsSupervisorModelApi(format: unknown): boolean {
   )
 }
 
+export function isClaudeCodeSupervisorSelection(selection?: ModelSelectionConfig | null): boolean {
+  if (!selection || selection.modelType !== 'runtime') return false
+  const options = selection.options
+  const providerInstanceId = options?.providerInstanceId?.trim()
+  if (
+    selection.modelName.startsWith('acp:') ||
+    (providerInstanceId && providerInstanceId !== 'claude_code') ||
+    options?.runnerModelRuntime === 'acp'
+  ) {
+    return false
+  }
+  return (
+    selection.modelName.startsWith('claude_code:') ||
+    options?.runnerModelRuntime === 'claude_code' ||
+    providerInstanceId === 'claude_code'
+  )
+}
+
 export function isNativeSupervisorSelection(selection: ModelSelectionConfig): boolean {
+  if (isClaudeCodeSupervisorSelection(selection)) return false
   const options = selection.options
   return (
     selection.modelType === 'runtime' &&
@@ -29,9 +48,24 @@ export function supervisorModelNeedsCodex(selection?: ModelSelectionConfig | nul
   return Boolean(
     selection?.modelType === 'runtime' &&
     !selection.modelName.startsWith(LOCAL_MODEL_NAME_PREFIX) &&
+    !isClaudeCodeSupervisorSelection(selection) &&
     !isNativeSupervisorSelection(selection) &&
     !findLocalModelConfigByModelName(selection.modelName)
   )
+}
+
+export function supervisorModelSupportsDeepMode(model?: UnifiedModel | null): boolean {
+  if (!model || model.type !== 'runtime') return false
+  const provider = getRuntimeProviderForModel(model)
+  if (!provider || provider.id === 'acp') return false
+  if (provider.id === 'claude_code') {
+    return provider.modelPolicy.supportsSupervisorModel(model)
+  }
+  if (provider.id === 'codex') {
+    const kind = model.config?.weworkModelKind
+    return kind === 'codex-official' || kind === 'codex-provider'
+  }
+  return false
 }
 
 export function isSelectableSupervisorModel(model: UnifiedModel): boolean {
