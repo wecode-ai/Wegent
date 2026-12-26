@@ -8040,6 +8040,10 @@
     },
     "instance": {
       "stop": "Stop stand-in",
+      "named_offline": "{{name}} is offline",
+      "offline": "Execution device offline",
+      "reconnect": "Make sure the device is online and Wework is open on it.",
+      "switch_help": "What happens if I switch devices?",
       "activating": "Preparing the destination assistant…",
       "retry_stop": "Retry stopping",
       "stop_description": "Stop the default assistant and assistants you added on the current execution device and cancel that device's running and queued stand-in work. Assistants on other devices keep running.",
