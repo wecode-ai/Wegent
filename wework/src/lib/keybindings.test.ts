@@ -186,8 +186,9 @@ test('browser find releases shortcuts on internal pages and discards late replie
     evaluate.mockReturnValueOnce(selection.promise)
     await act(async () => {
       expect(find()).toBe(false)
+      // The debounced search can use the same evaluator while act flushes updates.
+      expect(evaluate.mock.results.at(-1)?.value).toBe(selection.promise)
     })
-    expect(evaluate.mock.results.at(-1)?.value).toBe(selection.promise)
     for (let cycle = 0; cycle < 2; cycle++) {
       expect(syncFind).toHaveBeenLastCalledWith(true, label, true)
       const input = view.getByTestId('workspace-browser-find-input')
@@ -247,8 +248,9 @@ test('browser find releases shortcuts on internal pages and discards late replie
     outside.remove()
     selection.resolve('')
     step.resolve(null)
-    view.unmount()
-    await Promise.resolve()
+    await act(async () => {
+      view.unmount()
+    })
     vi.restoreAllMocks()
   }
 })
