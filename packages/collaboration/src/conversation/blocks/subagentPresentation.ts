@@ -59,3 +59,35 @@ function shortAgentId(agentId: string): string {
   const normalized = agentId.replace(/^thread:/, '').trim()
   return normalized.length > 8 ? `Agent ${normalized.slice(-8)}` : normalized || 'Agent'
 }
+
+export const MAX_INLINE_SUBAGENTS = 3
+
+export function createSubagentCounts() {
+  return {
+    total: 0,
+    working: 0,
+    done: 0,
+    failed: 0,
+    interrupted: 0,
+    sample: [] as SubagentBlock[],
+    firstProblem: undefined as string | undefined,
+  }
+}
+
+export type SubagentCounts = ReturnType<typeof createSubagentCounts>
+
+export function countSubagent(counts: SubagentCounts, block: SubagentBlock) {
+  const state = getSubagentState(block)
+  counts.total++
+  counts[state]++
+  if (state === 'failed' || state === 'interrupted')
+    counts.firstProblem ??= getProcessingAnchor(block)
+  // Retain one destination after completion, otherwise preview only active agents.
+  if (state === 'working' && counts.working === 1) counts.sample.length = 0
+  if (
+    !counts.sample.length ||
+    (state === 'working' && counts.sample.length < MAX_INLINE_SUBAGENTS)
+  ) {
+    counts.sample.push(block)
+  }
+}
