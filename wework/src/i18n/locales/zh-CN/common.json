@@ -8021,6 +8021,10 @@
     },
     "instance": {
       "stop": "停止助理",
+      "named_offline": "「{{name}}」已离线",
+      "offline": "执行设备已离线",
+      "reconnect": "请确认执行设备已联网，并在该设备上打开 Wework。",
+      "switch_help": "切换设备后会怎样？",
       "activating": "正在准备目标助理…",
       "retry_stop": "重试停止",
       "stop_description": "将停止当前执行设备上的默认助理和你添加的助理，取消该设备上正在执行和排队中的助理任务。其他设备上的助理继续运行。",
