@@ -4,6 +4,7 @@ import {
   replaceBlockContents,
   rootProcessingBlocks,
   sameBlockLayout,
+  thinkingAfterBlock,
   updateNestedChild,
 } from './mobileSubagents'
 import { changedStreamIndex, retainMessageOrder } from './transcriptRows'
@@ -48,6 +49,8 @@ import { visibleRuntimeUserMessage } from './runtimeUserMessage'
 import { completedContent, eventBase } from '../../../packages/chat-core/src/response-api-decoder'
 import { resolveCompletedAssistantItemId } from '../../../packages/chat-core/src/runtime-turn-updates'
 import {
+  acceptsChildCreation,
+  acceptsNativeBlockEvent,
   bindStreamUser,
   discardStreamOutput,
   withUploadPreviews,
@@ -324,9 +327,9 @@ function applyRuntimeEvent(
   if (event.name === 'response.output_text.delta' || event.name === 'response.refusal.delta') {
     const content = stringValue(data.delta)
     if (!content) return state
-    const { itemId, offset } = textDeltaTarget(event.payload, data, identity.subtaskId)
+    const { itemId, offset, mode } = textDeltaTarget(event.payload, data, identity.subtaskId)
     return updateAssistant(state, identity, message =>
-      appendTextItem(message, itemId, content, offset, 'delta')
+      appendTextItem(message, itemId, content, offset, mode)
     )
   }
 
@@ -450,7 +453,7 @@ function appendReasoning(message: ChatMessage, chunk: string, offset?: number): 
   return {
     ...clearError(message),
     blocks,
-    streamingThinkingContent: latestThinking(blocks),
+    streamingThinkingContent: thinkingAfterBlock(message, blocks, blocks.at(-1)!),
     status: 'streaming',
   }
 }
@@ -460,7 +463,7 @@ function appendTextItem(
   itemId: string,
   incoming: string,
   offset: number | undefined,
-  mode: 'delta' | 'snapshot'
+  mode: 'delta' | 'positioned' | 'snapshot'
 ): ChatMessage {
   const order = message.runtimeDisplayItems && displayOrder(message.runtimeDisplayItems)
   const representedAsBlock = !order || order.positions.get(itemId)?.block
@@ -470,11 +473,15 @@ function appendTextItem(
   if (block?.type === 'text') {
     if (mode === 'snapshot')
       return updateBlock(message, itemId, { content: incoming, status: 'done' })
-    const next = appendTextDelta(block, incoming, offset)
+    const next = appendTextDelta(block, incoming, offset, mode)
     if (next === block) return message
     next.contentOriginalChars = undefined
     const blocks = replaceBlockContents(message.blocks!, position!.index, next)
-    return { ...clearError(message), blocks, streamingThinkingContent: undefined }
+    return {
+      ...clearError(message),
+      blocks,
+      streamingThinkingContent: thinkingAfterBlock(message, blocks, block),
+    }
   }
   const items = displayItems(message)
   const textIndex = (order ?? displayOrder(items)).positions.get(itemId)?.text
@@ -486,7 +493,7 @@ function appendTextItem(
   const next =
     mode === 'snapshot'
       ? { ...previous, content: incoming }
-      : appendTextDelta(previous, incoming, offset)
+      : appendTextDelta(previous, incoming, offset, mode)
   if (next === previous) return message
   return {
     ...clearError(message),
@@ -548,13 +555,7 @@ function createBlock(
   incoming: ChatProcessingBlock,
   replacesItemId?: string
 ): ChatMessage {
-  if (
-    incoming.type === 'tool' &&
-    incoming.parentToolUseId &&
-    isActiveStatus(incoming.status) &&
-    nativeSubagentBlock(message, incoming.id)?.block
-  )
-    return message
+  if (!acceptsChildCreation(message, incoming, replacesItemId)) return message
   const items = displayItems(message)
   const existing = message.blocks?.find(block => block.id === incoming.id)
   const existingItem = items.find(item => item.id === incoming.id)
@@ -597,12 +598,7 @@ function createBlock(
       isActiveStatus(incoming.status) && message.status !== 'completed'
         ? 'streaming'
         : message.status,
-    streamingThinkingContent:
-      incoming.type === 'thinking' || incoming.type === 'tool'
-        ? latestThinking(blocks)
-        : incoming.type === 'text' || incoming.type === 'plan'
-          ? undefined
-          : message.streamingThinkingContent,
+    streamingThinkingContent: thinkingAfterBlock(message, blocks, incoming, true),
   }
 }
 
@@ -615,7 +611,7 @@ function applyResponseBlockUpdate(
   const blockId = idValue(data.blockId) ?? idValue(data.block_id) ?? inline?.id
   if (!blockId) return state
   const updates = blockUpdates(record(data.updates))
-  if (inline?.type === 'tool' && inline.parentToolUseId && inline.id !== blockId) return state
+  if (inline?.parentToolUseId && inline.id !== blockId) return state
   return updateAssistant(
     state,
     {
@@ -624,19 +620,20 @@ function applyResponseBlockUpdate(
       parentToolUseId: inline?.parentToolUseId ?? updates.parentToolUseId,
     },
     message => {
-      const target =
-        inline?.type === 'tool' && inline.parentToolUseId
-          ? nativeSubagentBlock(message, blockId)
-          : undefined
-      if (target?.block && inline?.type === 'tool') {
-        const { agent, block } = target
+      const target = nativeSubagentBlock(message, blockId)
+      if (target?.block && target.block.type !== 'subagent') {
         if (
-          agent.id !== inline.parentToolUseId ||
-          block.type !== 'tool' ||
-          block.toolName !== inline.toolName ||
-          isTerminalBlockStatus(block.status)
+          (updates.parentToolUseId !== undefined && updates.parentToolUseId !== target.agent.id) ||
+          (inline &&
+            (inline.type !== target.block.type || inline.parentToolUseId !== target.agent.id)) ||
+          !acceptsNativeBlockEvent(target, updates.status ?? inline?.status)
         )
           return message
+        delete updates.parentToolUseId
+      }
+      if (target?.block && inline?.type === 'tool') {
+        const { block } = target
+        if (block.type !== 'tool' || block.toolName !== inline.toolName) return message
         // A command's final snapshot can omit all output already streamed.
         const snapshot = blockUpdates({ ...inline })
         delete snapshot.parentToolUseId
@@ -644,6 +641,7 @@ function applyResponseBlockUpdate(
         return updateBlock(message, blockId, { ...snapshot, ...updates })
       }
       const withBlock = inline ? createBlock(message, inline) : message
+      if (inline?.parentToolUseId && !target && withBlock === message) return message
       return updateBlock(withBlock, blockId, updates)
     }
   )
@@ -758,12 +756,7 @@ function updateBlock(message: ChatMessage, blockId: string, updates: BlockUpdate
       updates.status && isActiveStatus(updates.status) && message.status !== 'completed'
         ? 'streaming'
         : message.status,
-    streamingThinkingContent:
-      current.type === 'thinking'
-        ? latestThinking(blocks)
-        : current.type === 'text' || current.type === 'plan'
-          ? undefined
-          : message.streamingThinkingContent,
+    streamingThinkingContent: thinkingAfterBlock(message, blocks, current),
   }
   if (sameBlockLayout(message.blocks, blocks)) return updatedMessage
   const fileChanges = fileChangesFromBlocks(blocks)
@@ -922,16 +915,6 @@ function callIdFromItem(item: Record<string, unknown>): string | undefined {
 
 function callIdFromData(data: Record<string, unknown>): string | undefined {
   return idValue(data.call_id) ?? idValue(data.callId) ?? idValue(data.item_id)
-}
-
-function latestThinking(source: ChatProcessingBlock[] | undefined): string | undefined {
-  const blocks = rootProcessingBlocks(source)
-  if (!blocks) return undefined
-  for (let index = blocks.length - 1; index >= 0; index -= 1) {
-    const block = blocks[index]
-    if (block?.type === 'thinking' && block.content.trim()) return block.content
-  }
-  return undefined
 }
 
 function mergeBlock(

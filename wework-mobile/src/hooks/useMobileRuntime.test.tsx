@@ -1103,6 +1103,32 @@ describe('creating a conversation on the only computer', () => {
       expect(state.messages[0]?.blocks?.[0]).toMatchObject({ content: '🙂新计划完成' })
     }
 
+    // The live suffix can be ahead of both the phone and the recovered page.
+    const shortPage = deferred<ReturnType<typeof page>>()
+    mocks.transcript.mockReturnValueOnce(shortPage.promise)
+    await act(() => reconnect())
+    const receive = (item_offset_chars: number, delta: string) =>
+      act(() => send('response.output_text.delta', { item_id: 'final', delta, item_offset_chars }))
+    await receive(10, '!')
+    await receive(10, '!')
+    expect(state.messages[0]?.content).toBe('Correct!!')
+    await receive(13, '结')
+    await act(async () => shortPage.resolve(page('final', 'Correct')))
+    await receive(10, '!')
+    expect(state.messages[0]?.content).toBe('Correct!结')
+    const nextPage = deferred<ReturnType<typeof page>>()
+    mocks.transcript.mockReturnValueOnce(nextPage.promise)
+    await act(() => reconnect())
+    await receive(11, '!')
+    await act(async () => nextPage.resolve(page('final', 'Correct!🙂')))
+    expect(state.messages[0]?.content).toBe('Correct!🙂!!结')
+    await receive(9, '!')
+    await receive(12, '？结')
+    expect(projectAssistantTimeline(state.messages[0]!).segments.at(-1)).toMatchObject({
+      kind: 'content',
+      content: 'Correct!🙂!!!？结',
+    })
+
     // The same delta can be a repeat of the last character or already in the
     // page. Read it both ways on the original item and on replacement items.
     for (const [id, prefix, offset, included] of [
@@ -2307,7 +2333,7 @@ describe('creating a conversation on the only computer', () => {
     expect(state.error).toBe('Local switch is off')
   })
 
-  it('retries a revoked draft as a new task and stops a revoked subscription before dispatch', async () => {
+  async function remoteConsentFixture() {
     const { RuntimeApi } =
       await vi.importActual<typeof import('@/services/runtimeApi')>('@/services/runtimeApi')
     const { RuntimeStream } = await vi.importActual<typeof import('@/services/runtimeStream')>(
@@ -2318,8 +2344,79 @@ describe('creating a conversation on the only computer', () => {
     FixtureStream.prototype.subscribeAccessRevoked = stream.subscribeAccessRevoked.bind(stream)
     const api = new RuntimeApi(config, undefined, undefined, stream)
     mocks.create.mockImplementation(api.createConversation.bind(api))
+    mocks.sendMessage.mockImplementation(api.sendMessage.bind(api))
     const fetcher = vi.fn<typeof fetch>()
     vi.stubGlobal('fetch', fetcher)
+    const dispose = () => {
+      Reflect.deleteProperty(FixtureStream.prototype, 'subscribeAccessRevoked')
+      stream.dispose()
+      vi.unstubAllGlobals()
+    }
+    return { stream, fetcher, dispose }
+  }
+
+  it('reports revoked access only for the original open conversation send', async () => {
+    const { fetcher, dispose } = await remoteConsentFixture()
+    try {
+      mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+      mocks.transcript.mockResolvedValue({
+        taskId: 'task',
+        running: false,
+        messages: [{ id: 'saved', role: 'user', content: 'Private history' }],
+      })
+      await mount()
+      const item = state.conversations[0]!
+      const detail = 'Remote control is disabled for this app device'
+      for (const [status, body] of [
+        [502, { detail }],
+        [200, { accepted: false, code: 'remote_control_disabled', error: 'Private rejection' }],
+      ] as const) {
+        await act(() => state.openConversation(item))
+        expect(state.messages[0]?.content).toBe('Private history')
+        fetcher.mockResolvedValueOnce(new Response(JSON.stringify(body), { status }))
+        await act(async () => {
+          expect(await state.send('Draft')).toBe(false)
+        })
+        expect(fetcher.mock.lastCall?.[0]).toBe(`${config.apiBaseUrl}/runtime-work/send`)
+        expect(state.currentAddress).toEqual(item.address)
+        expect(state.messages).toEqual([])
+        expect(state.running).toBe(false)
+        expect(state.error).toBe('设备已不可用，请刷新设备列表')
+
+        await act(() => state.openConversation(item))
+        const receipt = deferred<Response>()
+        fetcher.mockClear().mockReturnValueOnce(receipt.promise)
+        let send!: Promise<boolean>
+        await act(() => {
+          send = state.send('Draft')
+        })
+        try {
+          expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+            `${config.apiBaseUrl}/runtime-work/send`,
+            expect.objectContaining({ method: 'POST' })
+          )
+          await act(() => state.startNewConversation())
+          expect(state.currentAddress).toBeNull()
+          await act(() => state.openConversation(item))
+          expect(state.messages[0]?.content).toBe('Private history')
+        } finally {
+          await act(async () => {
+            receipt.resolve(new Response(JSON.stringify(body), { status }))
+            await send
+          })
+        }
+        expect(await send).toBe(false)
+        expect(state.currentAddress).toEqual(item.address)
+        expect(state.messages).toEqual([])
+        expect(state.error).toBeNull()
+      }
+    } finally {
+      dispose()
+    }
+  })
+
+  it('retries a revoked draft as a new task and stops a revoked subscription before dispatch', async () => {
+    const { stream, fetcher, dispose } = await remoteConsentFixture()
     const ready = deferred<void>()
     let unsubscribe: (() => void) | undefined
     try {
@@ -2381,9 +2478,7 @@ describe('creating a conversation on the only computer', () => {
     } finally {
       ready.resolve()
       unsubscribe?.()
-      Reflect.deleteProperty(FixtureStream.prototype, 'subscribeAccessRevoked')
-      stream.dispose()
-      vi.unstubAllGlobals()
+      dispose()
     }
   })
 

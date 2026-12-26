@@ -70,6 +70,8 @@ import type {
 } from '@/types/runtime'
 
 const EMPTY_WORK: RuntimeWorkListResponse = { projects: [], chats: [], totalTasks: 0 }
+const DEVICE_UNAVAILABLE = '设备已不可用，请刷新设备列表'
+type SubscriptionOwner = { revoked?: 'remote' | 'cache' }
 // Read owners retain failures and expose their own retry through the avatar.
 const readFailureRecorded = () => {}
 export function useMobileRuntime(
@@ -170,6 +172,7 @@ export function useMobileRuntime(
   const [error, setError] = useState<string | null>(null)
   const connectionError = failures[0]?.error ?? null
   const unsubscribeRef = useRef<(() => void) | null>(null)
+  const activeSubscription = useRef<SubscriptionOwner | null>(null)
   const currentAddressRef = useRef<RuntimeTaskAddress | null>(null)
   const workRequestRevisionRef = useRef(new Map<string, number>())
   const devicesRef = useRef<DeviceInfo[]>([])
@@ -274,7 +277,12 @@ export function useMobileRuntime(
   } = useMobileTranscript(api, currentAddressRef, reportTranscriptFailure, observeTranscript, cache)
 
   useLayoutEffect(
-    () => stream.subscribeAccessRevoked?.(id => revokeDevices(new Set([id]))),
+    () =>
+      stream.subscribeAccessRevoked?.(id => {
+        const owner = activeSubscription.current
+        if (owner && currentAddressRef.current?.deviceId === id) owner.revoked ??= 'remote'
+        revokeDevices(new Set([id]))
+      }),
     [stream, revokeDevices]
   )
 
@@ -368,14 +376,13 @@ export function useMobileRuntime(
     emptyWork: EMPTY_WORK,
   })
 
-  const activeSubscription = useRef<{ revoked: boolean } | null>(null)
   useLayoutEffect(
     () =>
       cache.subscribeRevocations(ids => {
         const address = currentAddressRef.current
         if (!address || !ids.has(address.deviceId)) return
         // Stop callbacks immediately. A pending create still owns its rollback.
-        if (activeSubscription.current) activeSubscription.current.revoked = true
+        if (activeSubscription.current) activeSubscription.current.revoked ??= 'cache'
         unsubscribeRef.current?.()
         unsubscribeRef.current = null
       }),
@@ -384,13 +391,14 @@ export function useMobileRuntime(
 
   const subscribe = useCallback(
     (address: RuntimeTaskAddress, waitForConnection = true) => {
-      const owner = { revoked: false }
+      const owner: SubscriptionOwner = {}
       activeSubscription.current = owner
       const replaced = () => activeSubscription.current !== owner
+      const accessRevoked = () => !replaced() && owner.revoked === 'remote'
       const current = () =>
         !owner.revoked && !replaced() && sameRuntimeAddress(currentAddressRef.current, address)
       const requireCurrent = () => {
-        if (owner.revoked) throw new Error('设备已不可用，请刷新设备列表')
+        if (owner.revoked) throw new Error(DEVICE_UNAVAILABLE)
         if (!current()) throw new Error('会话已切换')
       }
       unsubscribeRef.current?.()
@@ -411,7 +419,7 @@ export function useMobileRuntime(
         if (current()) unsubscribeRef.current = unsubscribe
         else unsubscribe()
       })
-      return { ready, current, replaced, requireCurrent }
+      return { ready, current, replaced, requireCurrent, accessRevoked }
     },
     [dispatchMessages, reloadTranscript, stream]
   )
@@ -896,8 +904,6 @@ export function useMobileRuntime(
             publishTaskLifecycle()
           }
         }
-        if (delivery && (!delivery.retained() || (subscription && !subscription.current())))
-          return false
         if (
           sendTransition &&
           (!currentAddressRef.current ||
@@ -905,6 +911,11 @@ export function useMobileRuntime(
               runtimeTranscriptKey(sendTransition.address))
         )
           return false
+        if (delivery && (!delivery.retained() || (subscription && !subscription.current()))) {
+          // Consent can be revoked before the send settles. Never recreate the cleared transcript.
+          if (subscription?.accessRevoked()) setError(DEVICE_UNAVAILABLE)
+          return false
+        }
         if (pendingCreation && atDraftAddress()) {
           unsubscribeRef.current?.()
           unsubscribeRef.current = null

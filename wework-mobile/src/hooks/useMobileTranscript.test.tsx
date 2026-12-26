@@ -881,6 +881,13 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       dispatch('response.block.created', { block: child })
       append(' files')
       dispatch('response.block.created', { block: child })
+      dispatch('response.block.updated', {
+        block_id: child.id,
+        updates: { parent_tool_use_id: 'other', content: 'wrong', status: 'done' },
+      })
+      expect(collectMobileSubagents(state.readMessages(first))[0]?.children).toMatchObject([
+        { id: child.id, content: 'Read files' },
+      ])
       dispatch('response.block.created', {
         block: { ...child, id: 'orphan', parent_tool_use_id: 'unknown' },
       })
@@ -899,16 +906,30 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         block_id: next.id,
         updates: { content_delta: ' more', status: 'streaming' },
       })
+      dispatch('response.block.created', { block: next })
+      expect(collectMobileSubagents(state.readMessages(first))[0]?.children?.[1]).toMatchObject({
+        id: next.id,
+        content: 'Read more',
+      })
       dispatch('response.block.updated', {
         block_id: next.id,
         updates: { content: 'Read more', status: 'done' },
       })
+      dispatch('response.block.created', { block: { ...next, status: 'done', content: 'stale' } })
       dispatch('response.block.updated', {
         block_id: agent.id,
         updates: { status: 'done', agent_status: 'done' },
       })
       append(' stale')
       dispatch('response.block.created', { block: { ...next, id: 'subagent-worker:stale' } })
+      dispatch('response.block.updated', {
+        block_id: next.id,
+        updates: { content: 'stale', status: 'done' },
+      })
+      expect(collectMobileSubagents(state.readMessages(first))[0]?.children).toMatchObject([
+        { id: child.id, content: 'Read files' },
+        { id: next.id, content: 'Read more', status: 'done' },
+      ])
       await read
     })
     expect(current()).toMatchObject({
@@ -950,6 +971,7 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       dispatch('response.block.created', { block: { ...agent, status: 'running', children: [] } })
     await act(async () => {
       const read = state.reloadTranscript(first, 'reconnect')
+      dispatch('response.block.created', { block: child })
       append(' NOW')
       dispatch('response.output_text.delta', { item_id: 'draft', delta: 'Stale' })
       await read
@@ -975,6 +997,13 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         block_id: child.id,
         updates: { content: 'Finished', status: 'done' },
       })
+      dispatch('response.block.updated', {
+        block_id: child.id,
+        updates: { content: 'stale', status: 'done' },
+      })
+      expect(collectMobileSubagents(state.readMessages(first))[0]?.children).toMatchObject([
+        { content: 'Finished', status: 'done' },
+      ])
       await read
     })
     const completed = current()

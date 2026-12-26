@@ -267,6 +267,31 @@ export function rootProcessingBlocks(blocks: ChatProcessingBlock[] | undefined) 
   return visible
 }
 
+export function thinkingAfterBlock(
+  message: ChatMessage,
+  blocks: ChatProcessingBlock[],
+  block: ChatProcessingBlock,
+  created = false
+) {
+  const thinking = block.type === 'thinking' || (created && block.type === 'tool')
+  if (!thinking && block.type !== 'text' && block.type !== 'plan')
+    return message.streamingThinkingContent
+  const root = rootProcessingBlocks(blocks)!
+  // An unchanged child cannot clear the parent's preview or revive old reasoning.
+  if (
+    root !== blocks &&
+    !layout(blocks).visible?.has(block.id) &&
+    (created || sameBlockLayout(message.blocks, blocks))
+  )
+    return message.streamingThinkingContent
+  if (!thinking) return undefined
+  for (let index = root.length - 1; index >= 0; index--) {
+    const item = root[index]
+    if (item?.type === 'thinking' && item.content.trim()) return item.content
+  }
+  return undefined
+}
+
 function retainLayout(
   previous: ChatProcessingBlock[],
   next: ChatProcessingBlock[],

@@ -5,6 +5,7 @@ import { UserMessageIndex, userMessageIndices } from './editableGuidance'
 import { retainPendingMobileUserInput } from './requestUserInput'
 import { indexMessages, ItemRows, replaceStreamRow } from './transcriptRows'
 import { sameDisplayOrder, withDisplayItems } from './mobileDisplayItems'
+import { recoverInterruptedText } from './mobileMessageFields'
 import {
   blockPosition,
   childBlockIds,
@@ -17,7 +18,7 @@ import {
   emitResponseApiEvent,
 } from '../../../packages/chat-core/src/response-api-stream'
 import type { ProcessingBlock } from '../../../packages/chat-core/src/runtime-conversation'
-import type { ChatMessage, ChatProcessingBlock } from '@/types/runtime'
+import type { ChatBlockStatus, ChatMessage, ChatProcessingBlock } from '@/types/runtime'
 import { isActiveStatus, isTerminalBlockStatus, sameNativeSubagent } from './mobileProcessingBlocks'
 import { insertMissingOrderedEntries } from '../../../packages/chat-core/src/ordered-conversation-entries'
 
@@ -168,32 +169,57 @@ export function uniqueMessages(messages: ChatMessage[], newer?: ChatMessage[]): 
   return indexed.size ? [...indexed.values()].concat(tail) : tail
 }
 
-function preserveLiveProgress(live: ChatMessage, next: ChatMessage) {
+function preserveLiveProgress(live: ChatMessage, next: ChatMessage, recovering = false) {
   const current = live.runtimeDisplayItems ?? []
   const items = next.runtimeDisplayItems ?? []
   const positions = new Map(current.map((item, index) => [item.id, index]))
   let shared = -1
+  let recoveredText = false
   const snapshot = items.map(item => {
     const position = positions.get(item.id)
     const prior = position === undefined ? undefined : current[position]
     if (position !== undefined) shared = Math.max(shared, position)
-    if (item.type !== 'assistant_text') return item
-    return prior?.type === 'assistant_text' && prior.content.startsWith(item.content) ? prior : item
+    if (item.type !== 'assistant_text' || prior?.type !== 'assistant_text') return item
+    const restored = recoverInterruptedText(prior, item)
+    if (restored) {
+      if (restored !== item) recoveredText = true
+      return restored
+    }
+    return !recovering && prior.content.startsWith(item.content) ? prior : item
   })
   const existing = new Map(live.blocks?.map(block => [block.id, block]))
   const agents = new Set<string>()
+  let recoveredBlock = false
   const blocks = (next.blocks ?? []).map(block => {
     if (block.type === 'subagent') {
       agents.add(block.id)
       return block
     }
     const local = existing.get(block.id)
+    if (
+      block.type === 'text' &&
+      local?.type === 'text' &&
+      !block.parentToolUseId &&
+      !local.parentToolUseId &&
+      isActiveStatus(block.status)
+    ) {
+      const restored = recoverInterruptedText(local, block)
+      if (restored && restored !== block) {
+        recoveredBlock = true
+        return restored
+      }
+    }
+    if (recovering) return block
     return local?.type === block.type &&
       isTerminalBlockStatus(local.status) &&
       isActiveStatus(block.status)
       ? local
       : block
   })
+  if (recovering) {
+    if (recoveredText) next = { ...next, ...withDisplayItems(snapshot) }
+    return recoveredBlock ? { ...next, blocks } : next
+  }
   // Distinct items may start with the same words. Only shared identities
   // establish coverage. Explicit replacements are applied by the event reducer.
   let tail = current.slice(shared + 1)
@@ -277,9 +303,9 @@ export function mergeLatestMessages(
     next = recoverSubagents(live, next)
     if (running && (next.status === 'pending' || next.status === 'streaming')) {
       if (live.status === 'completed' || live.status === 'failed') return live
-      // Across a gap the executor owns this row. Buffered events received
-      // during the read are replayed over it by hydrateRuntimeTranscript.
-      if (live.status === 'streaming' && !recovering) return preserveLiveProgress(live, next)
+      // Across a gap only positioned text beyond a matching page can survive.
+      // hydrateRuntimeTranscript then replays events received during the read.
+      if (live.status === 'streaming') return preserveLiveProgress(live, next, recovering)
     }
     return next
   })
@@ -397,6 +423,36 @@ export function nativeSubagentBlock(
   if (agent?.type !== 'subagent' || !agent.agentThreadId) return
   if (parentToolUseId && agent.id !== parentToolUseId) return
   return { agent, block }
+}
+
+// A child can finish after its agent. Only a still-open block can accept
+// that final result, and a repeated creation never restarts its stream.
+export function acceptsNativeBlockEvent(
+  { agent, block }: NonNullable<ReturnType<typeof nativeSubagentBlock>>,
+  event: 'created' | ChatBlockStatus | undefined
+) {
+  if (event === 'created') return !block && isActiveStatus(agent.status)
+  if (block && isTerminalBlockStatus(block.status)) return false
+  return isActiveStatus(agent.status) || (!!block && !!event && isTerminalBlockStatus(event))
+}
+
+export function acceptsChildCreation(
+  row: ChatMessage,
+  incoming: ChatProcessingBlock,
+  replacesItemId?: string
+) {
+  if (incoming.type !== 'tool' && incoming.type !== 'text' && incoming.type !== 'thinking')
+    return true
+  const parent = incoming.parentToolUseId
+  const existing = row.blocks && blockPosition(row.blocks, incoming.id)
+  const target = nativeSubagentBlock(row, incoming.id, existing ? undefined : parent)
+  if (target) return !replacesItemId && acceptsNativeBlockEvent(target, 'created')
+  if (parent && row.runtimeStatus === 'cancelled') return false
+  if (!existing || !row.blocks) return true
+  // Keep the first child and its deltas while its parent is still loading.
+  // A loaded ordinary tool can own a block on the main timeline.
+  const previous = blockAt(row.blocks, existing)
+  return previous?.parentToolUseId === parent && (!parent || !!blockPosition(row.blocks, parent))
 }
 
 export function updateStreamAssistant(

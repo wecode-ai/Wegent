@@ -43,13 +43,11 @@ export function textDeltaTarget(
 ) {
   const id = idValue(data.itemId) ?? idValue(data.item_id)
   const position = finiteNumber(data.item_offset_chars)
+  if (id && position !== undefined && Number.isSafeInteger(position) && position >= 0)
+    return { itemId: id, offset: position, mode: 'positioned' as const }
   const offset =
-    id && position !== undefined && Number.isSafeInteger(position) && position >= 0
-      ? position
-      : (finiteNumber(data.block_offset) ??
-        finiteNumber(payload.offset) ??
-        finiteNumber(data.offset))
-  return { itemId: id ?? `text-${subtaskId}`, offset }
+    finiteNumber(data.block_offset) ?? finiteNumber(payload.offset) ?? finiteNumber(data.offset)
+  return { itemId: id ?? `text-${subtaskId}`, offset, mode: 'delta' as const }
 }
 
 type TextSnapshot = { content: string }
@@ -79,19 +77,103 @@ function pairsOf(item: TextSnapshot) {
   return pairs
 }
 
+// A subscription can start past the end of the page being read. Keep the
+// suffix visible without pretending its first character adjoins the page.
+// Only interrupted items need this index. Each node covers a power-of-two
+// range of native code points. Filled ranges collapse into a single string.
+interface TextRange extends TextSnapshot {
+  count: number
+  left?: TextRange
+  right?: TextRange
+}
+interface InterruptedText {
+  prefix: string
+  start: number
+  end: number
+  width: number
+  tail?: TextRange
+}
+const interrupted = new WeakMap<TextSnapshot, InterruptedText>()
+
+function fillRange(
+  range: TextRange | undefined,
+  width: number,
+  offset: number,
+  points: string[]
+): TextRange | undefined {
+  // Native positions are append-only until the item is replaced or completed.
+  if (range?.count === width || offset >= width || offset + points.length <= 0) return range
+  if (!range && offset <= 0 && offset + points.length >= width)
+    return { content: points.slice(-offset, width - offset).join(''), count: width }
+  const half = width / 2
+  const left = fillRange(range?.left, half, offset, points)
+  const right = fillRange(range?.right, half, offset - half, points)
+  if (range?.left === left && range?.right === right) return range
+  const content = (left?.content ?? '') + (right?.content ?? '')
+  const count = (left?.count ?? 0) + (right?.count ?? 0)
+  return count === width ? { content, count } : { content, count, left, right }
+}
+
+function fillInterrupted<T extends TextSnapshot>(
+  item: T,
+  state: InterruptedText,
+  offset: number,
+  delta: string
+): T {
+  const points = Array.from(delta)
+  const end = Math.max(state.end, offset + points.length)
+  let { width, tail } = state
+  while (width < end - state.start) {
+    if (tail) tail = { content: tail.content, count: tail.count, left: tail }
+    width *= 2
+  }
+  tail = fillRange(tail, width, offset - state.start, points)
+  if (!tail || tail === state.tail) return item
+  const next = { ...item, content: state.prefix + tail.content }
+  interrupted.set(next, { ...state, width, tail, end })
+  return next
+}
+
+// A second read can close only part of a gap. Keep native positions beyond
+// the page only if all overlapping text still belongs to the same revision.
+export function recoverInterruptedText<T extends TextSnapshot>(
+  previous: TextSnapshot,
+  page: T
+): T | undefined {
+  const state = interrupted.get(previous)
+  if (!state || state.tail?.count === state.end - state.start) return undefined
+  if (!page.content.startsWith(state.prefix)) return page
+  const points = Array.from(page.content.slice(state.prefix.length))
+  if (points.length >= state.end - state.start) return page
+  const tail = fillRange(state.tail, state.width, 0, points)
+  if (!tail) return page
+  const content = state.prefix + tail.content
+  if (!content.startsWith(page.content)) return page
+  const restored = { ...page, content }
+  interrupted.set(restored, { ...state, tail })
+  return restored
+}
+
 export function streamTextLength(item: TextSnapshot) {
-  return item.content.length - pairsOf(item).size
+  return interrupted.get(item)?.end ?? item.content.length - pairsOf(item).size
 }
 
 export function appendTextDelta<T extends TextSnapshot>(
   item: T,
   delta: string,
-  offset?: number
+  offset?: number,
+  mode: 'delta' | 'positioned' = 'delta'
 ): T {
   if (!delta) return item
+  const state = interrupted.get(item)
+  // Hydration can supply the observed cursor for an unpositioned continuation.
+  if (state && (mode === 'positioned' || offset === undefined || offset === state.end))
+    return fillInterrupted(item, state, offset ?? state.end, delta)
   let prefix = item.content
   let pairs = pairsOf(item)
   let length = prefix.length - pairs.size
+  if (mode === 'positioned' && offset !== undefined && offset > length)
+    return fillInterrupted(item, { prefix, start: length, end: length, width: 1 }, offset, delta)
   if (offset !== undefined && offset >= 0 && offset < length) {
     const start = Math.trunc(offset)
     const extra = pairs.nextLowerPair(start)?.[1] ?? 0

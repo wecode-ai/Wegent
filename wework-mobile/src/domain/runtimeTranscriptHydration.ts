@@ -6,14 +6,10 @@ import {
   recordField,
   stringField,
 } from '../../../packages/chat-core/src/response-api-decoder'
-import {
-  isActiveStatus,
-  normalizeBlockStatus,
-  isTerminalBlockStatus,
-} from './mobileProcessingBlocks'
+import { normalizeBlockStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
 import { chatReducer, type ChatAction } from './chatReducer'
 import { appendTextDelta, streamTextLength, textDeltaTarget } from './mobileMessageFields'
-import { nativeSubagentTarget } from './mobileMessageOrdering'
+import { acceptsNativeBlockEvent, nativeSubagentTarget } from './mobileMessageOrdering'
 import type { ChatMessage, RuntimeTranscriptResponse } from '@/types/runtime'
 
 export function hydrateRuntimeTranscript(
@@ -174,12 +170,12 @@ function positionBufferedTextDelta(
 ): ChatAction | undefined {
   const { name, payload } = action.event
   const data = eventResult(payload)
-  const { itemId, offset } = textDeltaTarget(payload, data, subtaskId)
+  const { itemId, offset, mode } = textDeltaTarget(payload, data, subtaskId)
   const key = textKey(subtaskId, itemId)
   const observed = observedText.get(key)
   const delta = stringField(data, 'delta') ?? ''
   if (observed !== undefined || offset === 0)
-    observedText.set(key, appendTextDelta(observed ?? { content: '' }, delta, offset))
+    observedText.set(key, appendTextDelta(observed ?? { content: '' }, delta, offset, mode))
   if (offset !== undefined || !snapshotText.has(key)) return action
   if (!observed) return undefined
   return {
@@ -238,10 +234,8 @@ function updatesIndependentBlock(
   const parent = typeof parentId === 'string' ? parentId : undefined
   if (!messages || (data.block != null && (idField(inline, 'id') !== id || !parent))) return false
   const target = nativeSubagentTarget(messages, subtaskId, id, parent)
-  if (!target) return false
-  const { agent, block } = target
-  const active = isActiveStatus(agent.status)
-  if (created && (block || !active)) return false
+  if (!target || !acceptsNativeBlockEvent(target, created ? 'created' : status)) return false
+  const { block } = target
   if (inline.type === 'tool') {
     const name = inline.toolName ?? inline.tool_name
     const toolId = inline.toolUseId ?? inline.tool_use_id
@@ -249,17 +243,15 @@ function updatesIndependentBlock(
     // A tool can finish with just a snapshot. A known pending tool may also
     // receive its final output after the agent itself has completed.
     if (!created && !terminal) return false
-    return block
-      ? block.type === 'tool' && block.toolName === name && isActiveStatus(block.status)
-      : active
+    return !block || (block.type === 'tool' && block.toolName === name)
   }
   if (created)
     return (
       (inline.type === 'text' || inline.type === 'thinking') && typeof inline.content === 'string'
     )
-  if (!block || data.block != null || isTerminalBlockStatus(block.status)) return false
+  if (!block || data.block != null) return false
   if (terminal) return true
-  if (!active || status !== 'streaming') return false
+  if (status !== 'streaming') return false
   if (block.type === 'tool')
     return typeof (updates.toolOutputDelta ?? updates.tool_output_delta) === 'string'
   return (

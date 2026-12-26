@@ -33,6 +33,71 @@ const history = (blocks: Record<string, unknown>[]) =>
   })
 
 describe('Mobile subagent PC projection parity', () => {
+  it.each([8, 128, 512])('keeps child deltas independent of %i main tools', count => {
+    const preview = createPreviewOverlay(
+      chatReducer([], {
+        type: 'replace',
+        messages: [{ id: 'preview', role: 'user', content: 'Ask' }],
+      })
+    )
+    let state = history([
+      { id: 'root', type: 'thinking', content: 'Main', status: 'streaming' },
+      ...Array.from({ length: count }, (_, i) => ({
+        id: `tool-${i}`,
+        type: 'tool',
+        tool_name: 'bash',
+        status: 'done',
+      })),
+      rawAgent,
+    ])
+    const dispatch = (name: string, data: Record<string, unknown>) => {
+      state = chatReducer(state, {
+        type: 'stream',
+        event: { name, payload: { subtaskId: 'parent-turn', data } },
+      })
+    }
+    const child = { parent_tool_use_id: rawAgent.id, content: 'Read', status: 'streaming' }
+    const reason = { ...child, id: 'reason', type: 'thinking' }
+    dispatch('response.in_progress', {})
+    dispatch('response.block.updated', { block_id: 'root', updates: { content_delta: ' thought' } })
+    dispatch('response.block.created', { block: { ...child, id: 'reply', type: 'text' } })
+    expect(state[0]!.streamingThinkingContent).toBe('Main thought')
+    dispatch('response.block.updated', { block_id: 'reply', updates: { content_delta: ' more' } })
+    expect(state[0]!.streamingThinkingContent).toBe('Main thought')
+    dispatch('response.output_text.delta', { item_id: 'answer', delta: 'Reply' })
+    dispatch('response.block.created', { block: reason })
+    expect(state[0]!.streamingThinkingContent).toBeUndefined()
+    const timeline = () => projectAssistantTimeline(preview.rows(state).at(-1)!)
+    const main = timeline().blocks
+    expect(main).toHaveLength(count)
+    const initial = collectMobileSubagents(state)
+    let reads = 0
+    for (const block of main) {
+      const type = block.type
+      Object.defineProperty(block, 'type', {
+        get() {
+          reads++
+          return type
+        },
+      })
+    }
+    for (const content_delta of [' files', ' now']) {
+      dispatch('response.block.updated', {
+        block_id: reason.id,
+        updates: { status: 'streaming', content_delta },
+      })
+      dispatch('response.block.created', { block: reason })
+      expect(timeline().blocks).toBe(main)
+      expect(reads).toBe(0)
+      expect(state[0]!.streamingThinkingContent).toBeUndefined()
+    }
+    expect(initial[0]?.children?.[1]).toHaveProperty('content', 'Read')
+    expect(collectMobileSubagents(state)[0]?.children?.[1]).toHaveProperty(
+      'content',
+      'Read files now'
+    )
+  })
+
   it('keeps the main command layout stable while output streams and regroups it on exit', () => {
     const command = {
       id: 'job',
@@ -227,6 +292,7 @@ describe('Mobile subagent PC projection parity', () => {
     dispatch('response.block.created', { block: child })
     expect(visible().main).toEqual([])
     append(' files')
+    dispatch('response.block.created', { block: child })
     dispatch('response.block.created', { block: rawAgent })
     expect(visible()).toMatchObject({ child: [{ content: 'Read files' }], main: [] })
     dispatch('response.completed', {})
@@ -235,6 +301,14 @@ describe('Mobile subagent PC projection parity', () => {
     expect(visible()).toMatchObject({
       child: [{ content: 'Read files NOW', status: 'streaming' }],
       main: [],
+    })
+    dispatch('response.block.created', {
+      block: { ...child, id: 'final-only', content: 'Done', status: 'done' },
+    })
+    expect(visible().child?.[1]).toMatchObject({
+      id: 'final-only',
+      content: 'Done',
+      status: 'done',
     })
     dispatch('response.block.created', {
       block: { ...rawAgent, agent_thread_id: 'replacement', children: [] },
