@@ -747,11 +747,13 @@ jobs:
   stage-wework-native-legacy:
     name: Stage native desktop Legacy runtime
     needs: changes
-    if: needs.changes.outputs.windows_desktop_core_e2e == 'true' && needs.changes.outputs.windows_cloud != '[]'
+    if: needs.changes.outputs.windows_desktop_core_e2e == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Keep the shared Windows job gate. Local-only matrices need no runtime artifact.
     steps:
       - uses: actions/checkout@v4
+        if: needs.changes.outputs.windows_cloud != '[]'
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
@@ -760,6 +762,7 @@ jobs:
             docker/backend-python-legacy
 
       - name: Stage pinned Legacy service and publishers for native runners
+        if: needs.changes.outputs.windows_cloud != '[]'
         run: |
           container=$(docker create "$(cat .github/scripts/legacy-image.txt)")
           trap 'docker rm -v "$container" >/dev/null' EXIT
@@ -770,6 +773,7 @@ jobs:
           tar --exclude=__pycache__ -czf legacy.tar.gz -C "$root" app scripts serve.py
 
       - name: Upload native Legacy runtime
+        if: needs.changes.outputs.windows_cloud != '[]'
         uses: actions/upload-artifact@v4
         with:
           name: wework-legacy-runtime
@@ -869,10 +873,7 @@ jobs:
       - changes
       - build-wework-desktop-windows-core-e2e
       - stage-wework-native-legacy
-    if: >-
-      !cancelled() && needs.changes.outputs.windows_desktop_core_e2e == 'true' &&
-      needs.build-wework-desktop-windows-core-e2e.result == 'success' &&
-      (needs.changes.outputs.windows_cloud == '[]' || needs.stage-wework-native-legacy.result == 'success')
+    if: needs.changes.outputs.windows_desktop_core_e2e == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
