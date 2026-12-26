@@ -1443,10 +1443,20 @@ fn reassigned_stand_in_issue_allows_scoped_timer_while_blocking_ci_waits() {
         .block_on(async {
             let root = tempfile::tempdir().unwrap();
             let _env = EnvGuard::home(root.path().to_str().unwrap());
-            let app = axum::Router::new().route(
-                "/api/users/me",
-                axum::routing::get(|| async { axum::Json(json!({"id": 7})) }),
-            );
+            let app = axum::Router::new()
+                .route(
+                    "/api/users/me",
+                    axum::routing::get(|| async { axum::Json(json!({"id": 7})) }),
+                )
+                .route(
+                    "/api/v1/runtime-tasks/cloud-context",
+                    axum::routing::get(|| async {
+                        (
+                            axum::http::StatusCode::FORBIDDEN,
+                            axum::Json(json!({"detail": "forbidden"})),
+                        )
+                    }),
+                );
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -1872,6 +1882,69 @@ fn reassigned_stand_in_issue_allows_scoped_timer_while_blocking_ci_waits() {
                 .unwrap();
                 assert_eq!(delivered_after["status"], "delivered");
             }
+
+            // A cloud-project stand-in Issue CI wait cannot be cancelled when Backend
+            // cloud-context denies access; the armed subscription must remain preserved.
+            let cloud_origin = json!({
+                "type": "issue_dispatch",
+                "projectStore": "cloud",
+                "initiatedBy": "stand_in",
+                "standInId": "@primary",
+                "userId": 7,
+                "deviceId": "control-test-device",
+                "runtimeTaskId": "cloud-issue",
+                "publicConversation": true,
+                "trigger": "assignment",
+                "cloudProjectId": "cloud-project-1",
+                "loopItemId": "cloud-issue-1",
+                "humanAssignmentId": "cloud-assign-1"
+            });
+            let mut cloud_link = seed(&handler, "cloud-issue");
+            cloud_link.thread_id = Some("c0dd0000-0000-4000-8000-000000000010".into());
+            cloud_link.runtime_handle = json!({
+                "runtime": "codex",
+                "cloudProjectId": "cloud-project-1",
+                "origin": cloud_origin,
+                "executionRequest": {
+                    "user_id": 7,
+                    "backend_url": format!("http://{address}"),
+                    "bot": [{"shell_type": "Codex"}],
+                    "model_config": {"model_id": "gpt-test", "api_key": "synthetic-key"}
+                }
+            });
+            handler.store.upsert_task(cloud_link.clone());
+            let cloud_ci_id = handler.subscription_id("cloud-issue", "cloud-ci");
+            handler
+                .save_event_subscription(
+                    &cloud_ci_id,
+                    &json!({
+                        "subscription_key": "cloud-ci",
+                        "task_id": "cloud-issue",
+                        "device_id": "control-test-device",
+                        "ci_binding": ci::binding(&cloud_link).unwrap(),
+                        "session": session::binding(&cloud_link).unwrap(),
+                        "source": {"providerId": "@wegent/dsh-connection-git/github", "name": "org/repo"},
+                        "status": "armed",
+                        "wait_for_event": true,
+                        "continuation": "Check CI"
+                    }),
+                )
+                .unwrap();
+            let cloud_cancel_denied = handler
+                .cancel_connection_subscription_from_ui(json!({
+                    "taskId": "cloud-issue",
+                    "subscriptionKey": "cloud-ci"
+                }))
+                .await
+                .unwrap_err();
+            assert_eq!(cloud_cancel_denied.code, "permission_denied");
+            let preserved = event_store::read(
+                &handler.event_subscription_path(),
+                event_store::Scope::Row("operations", &cloud_ci_id),
+                |state| Ok(state["operations"][&cloud_ci_id].clone()),
+            )
+            .unwrap();
+            assert_eq!(preserved["status"], "armed");
             server.abort();
         });
 }

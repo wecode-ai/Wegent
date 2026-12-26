@@ -476,7 +476,12 @@ impl RuntimeWorkRpcHandler {
                     // A shared collector may capture this consumer while its task is reading health.
                     persisted = state["operations"][id].clone();
                 }
-                if active_ci {
+                if active_ci
+                    && matches!(
+                        persisted["status"].as_str(),
+                        Some("preparing" | "armed" | "pending")
+                    )
+                {
                     let previous = &state["operations"][id];
                     let binding = record["ci_binding"]
                         .as_str()
@@ -788,7 +793,7 @@ impl RuntimeWorkRpcHandler {
             if !ci::matches_task_scope(&preview, &link) {
                 return Err(ci::denied());
             }
-            if context.ci_only() && !preview["ci_binding"].is_string() {
+            if context.ci_only() {
                 Box::pin(self.authorize_connection_event_target(context, &link)).await?;
             }
             let goal_gate = self.task_send_gate(&format!("goal-status:{task}"));
