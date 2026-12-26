@@ -41,8 +41,8 @@ pub async fn resolve_shell<R: Redis>(
     )
 }
 
-/// `_resolve_shell_info`'s extraction from the Shell CRD: `spec.shellType`
-/// (default `Chat`) and `spec.baseImage`.
+/// Read the required Shell type, preserving invalid or absent values as
+/// `None` for callers validating a Shell before accepting a turn.
 ///
 /// `ShellSpec.shellType` is `Field(..., validation_alias=AliasChoices(
 /// "shellType", "runtime"))` (`app/schemas/kind.py:497-503`), so a Shell CRD
@@ -51,15 +51,18 @@ pub async fn resolve_shell<R: Redis>(
 /// takes the first *present* alias, so an explicit `shellType` is never
 /// overridden by `runtime`; an empty one becomes the source's `Chat` default
 /// (`request_builder.py:1577-1582`).
-pub fn shell_info(shell_json: &serde_json::Value) -> (String, Option<String>) {
-    let spec = shell_json.get("spec");
-    let shell_type = spec
+pub fn shell_type(shell_json: &serde_json::Value) -> Option<&str> {
+    shell_json
+        .get("spec")
         .and_then(|spec| spec.get("shellType").or_else(|| spec.get("runtime")))
         .and_then(serde_json::Value::as_str)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("Chat")
-        .to_string();
-    let base_image = spec
+        .map(|value| if value.is_empty() { "Chat" } else { value })
+}
+
+pub fn shell_info(shell_json: &serde_json::Value) -> (String, Option<String>) {
+    let shell_type = shell_type(shell_json).unwrap_or("Chat").to_string();
+    let base_image = shell_json
+        .get("spec")
         .and_then(|spec| spec.get("baseImage"))
         .and_then(serde_json::Value::as_str)
         .map(str::to_string);

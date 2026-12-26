@@ -22,12 +22,14 @@ use crate::responses::create::{
 
 use super::store::Plan;
 
-pub(super) async fn require_executor_shell(
+/// Match execution request compilation: the Team owns the Shell lookup,
+/// even when the sender has a private Shell with the same name.
+pub(super) async fn executor_bot(
     state: &AppState,
     mysql: &MysqlService,
-    user_id: i64,
+    team_owner_id: i64,
     bot_id: Option<i64>,
-) -> Result<KindRow> {
+) -> Result<Option<KindRow>> {
     let bot = subtask_bot::bot_by_id(mysql, bot_id)
         .await?
         .context("DingTalk executor bot unavailable")?;
@@ -36,20 +38,19 @@ pub(super) async fn require_executor_shell(
         mysql,
         &state.entity_resolvers.for_execution(),
         state.redis.as_ref(),
-        user_id,
+        team_owner_id,
         reference["name"].as_str().unwrap_or_default(),
         reference["namespace"].as_str().unwrap_or("default"),
     )
-    .await?
-    .context("DingTalk executor shell unavailable")?;
-    ensure!(
-        matches!(
-            shell.json.0["spec"]["shellType"].as_str(),
-            Some("Chat" | "ClaudeCode" | "Codex" | "Agno" | "Dify")
-        ),
-        "The selected DingTalk bot has an unsupported shell"
-    );
-    Ok(bot)
+    .await?;
+    let kind = shell
+        .as_ref()
+        .and_then(|row| wegent_execution_request::shell::shell_type(&row.json.0));
+    Ok(matches!(
+        kind,
+        Some("Chat" | "ClaudeCode" | "Codex" | "Agno" | "Dify")
+    )
+    .then_some(bot))
 }
 
 pub(super) struct Prepared {
@@ -74,7 +75,9 @@ pub(super) async fn build(
     let team = resolution::team_by_id(mysql, plan.team_id)
         .await?
         .context("DingTalk executor team unavailable")?;
-    let bot = require_executor_shell(state, mysql, user_id, plan.bot_ids.first().copied()).await?;
+    let bot = executor_bot(state, mysql, team.user_id, plan.bot_ids.first().copied())
+        .await?
+        .context("DingTalk executor shell unavailable or unsupported")?;
     let mut turn = load_turn(state, mysql, plan, task_owner_user_id).await?;
     apply_device(&mut turn.task_json, plan.device_id.as_deref());
     let (bot_role, team_member_prompt) =

@@ -27,7 +27,7 @@ mod notifications;
 pub(crate) mod runtime;
 mod selection;
 
-use conversation::Conversation;
+use conversation::{Conversation, RecoveryLease};
 use selection::Selection;
 
 /// Delivery owns the durable work for a committed turn, including reply
@@ -36,9 +36,9 @@ use selection::Selection;
 pub trait LegacyDingTalkDelivery: Sync {
     fn validate_selection(
         &self,
-        user_id: i64,
+        team_owner_id: i64,
         bot_ids: &[i64],
-    ) -> impl Future<Output = Result<()>> + Send;
+    ) -> impl Future<Output = Result<bool>> + Send;
 
     fn stage_on(
         &self,
@@ -172,9 +172,22 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
         if let Some(warning) = selection.cloud_model_warning.as_deref() {
             return address.send(self.state, warning).await;
         }
-        self.delivery
-            .validate_selection(message.user_id(), &selection.bot_ids)
-            .await?;
+        if !self
+            .delivery
+            .validate_selection(selection.team.user_id, &selection.bot_ids)
+            .await?
+        {
+            tracing::warn!(
+                team_id = selection.team.id,
+                "DingTalk Shell unavailable or unsupported"
+            );
+            return address
+                .send(
+                    self.state,
+                    "当前智能体的 Shell 配置不可用，请联系管理员检查配置。",
+                )
+                .await;
+        }
         let now = chrono::Local::now().naive_local();
         let ids = media.persist(self.state, message.user_id(), 0).await;
         let options = TurnOptions {
@@ -183,18 +196,34 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
             device_id,
             attachment_ids: &ids,
         };
+        let mut recovery = None;
         let result = self
-            .persist(message, &turn, &conversation, &selection, now, options)
+            .persist(
+                message,
+                &turn,
+                &conversation,
+                &selection,
+                now,
+                options,
+                &mut recovery,
+            )
             .await;
+        if let Ok(Some((task_id, _, _))) = result
+            && let Err(error) = conversation
+                .remember(self.redis, task_id, now, recovery.as_ref())
+                .await
+        {
+            tracing::warn!(task_id, %error, "DingTalk conversation address update failed");
+        }
+        if let Some(lease) = recovery {
+            lease.release().await;
+        }
         if !matches!(result, Ok(Some(_))) {
             media::discard(self.state, message.user_id(), &ids).await;
         }
         let Some((task_id, expired, delivery_id)) = result? else {
             return Ok(ChatbotOutcome::Handled);
         };
-        if let Err(error) = conversation.remember(self.redis, task_id, now).await {
-            tracing::warn!(task_id, %error, "DingTalk conversation address update failed");
-        }
         if expired
             && address
                 .send(
@@ -218,6 +247,7 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
         selection: &Selection,
         now: chrono::NaiveDateTime,
         options: TurnOptions<'_>,
+        recovery: &mut Option<RecoveryLease>,
     ) -> Result<Option<(i64, bool, i64)>> {
         let timestamp = now.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
         let candidate = conversation.candidate(self.redis).await?;
@@ -234,6 +264,14 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
                     &timestamp,
                 )
                 .await?;
+                if let Some(old_task_id) = resumed.stale_mapping {
+                    *recovery = Some(conversation.claim_recovery(self.redis, old_task_id).await?);
+                    tracing::info!(
+                        channel_id = message.message().channel_id(),
+                        task_id = old_task_id,
+                        "DingTalk conversation task unavailable; starting a new conversation"
+                    );
+                }
                 let project_id = if resumed.continuation.is_some() {
                     0
                 } else {

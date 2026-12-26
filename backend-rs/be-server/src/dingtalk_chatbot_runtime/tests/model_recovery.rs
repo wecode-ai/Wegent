@@ -6,8 +6,221 @@
 
 use super::*;
 use brz_mysql::Json;
+use brz_redis::Redis;
 
 const CHANNEL: i64 = 920_622;
+
+// The Redis inbox outlives the isolated MySQL schema. Keep the randomized
+// channel and subsequent auto-increment IDs within the signed INTEGER range.
+fn channel_for(conversation: &str) -> Result<i64> {
+    Ok(1_000_000 + i64::from_str_radix(&conversation[..7], 16)?)
+}
+
+#[tokio::test]
+#[ignore = "requires disposable WEGENT_TEST_MYSQL_ADDRESS and WEGENT_TEST_REDIS_ADDRESS"]
+async fn group_and_private_turns_after_new_resolve_the_team_owners_shell() -> Result<()> {
+    let address: std::net::SocketAddr = std::env::var("WEGENT_TEST_REDIS_ADDRESS")?.parse()?;
+    anyhow::ensure!(address.ip().is_loopback());
+    let redis = RedisService::single(address.to_string()).await?;
+    for (chat, owner) in [("2", 0_i64), ("1", 611)] {
+        let conversation = wegent_database_migrations::test_support::uuid();
+        let channel = channel_for(&conversation)?;
+        let key = format!("channel:conv_task:dingtalk:{conversation}:611");
+        crate::migrations::mysql_tests::isolated(async |mysql| {
+            crate::migrations::upgrade(mysql).await?;
+            seed(mysql, channel).await?;
+            mysql.execute("UPDATE users SET preferences=JSON_OBJECT('default_execution_target','cloud') WHERE id=611", ()).await?;
+            mysql.execute("UPDATE kinds SET user_id=? WHERE id IN (7102,7103,7104)", (owner,)).await?;
+            mysql.execute("UPDATE kinds SET json=JSON_OBJECT('spec',JSON_OBJECT('runtime','ClaudeCode')) WHERE id=7104", ()).await?;
+            if owner == 0 {
+                // A caller-owned Shell must not shadow the public Team's Shell.
+                mysql.execute("INSERT INTO kinds (user_id,kind,name,namespace,json,is_active,created_at,updated_at)
+                    VALUES (611,'Shell','receipt-shell','default',JSON_OBJECT('spec',JSON_OBJECT('shellType','Unsupported')),1,NOW(),NOW())", ()).await?;
+            }
+            mysql.execute(
+                "UPDATE kinds SET json=JSON_SET(json,'$.spec.defaultTeamId',7102,
+                 '$.spec.config.user_mapping_mode','select_user',
+                 '$.spec.config.user_mapping_config',JSON_OBJECT('target_user_id',611)) WHERE id=?",
+                (channel,),
+            ).await?;
+            let runtime = NativeDingTalkChat::new(
+                channel, crate::app_test_support::app(mysql.clone()), mysql.clone(),
+                redis.clone(), DefaultStaffMapper, brz_http::Client::builder().build()?,
+                "http://127.0.0.1:1".into(),
+            );
+            let inbox = CardActionInbox::new(redis.clone(), channel);
+            let callback = async |content: &str| -> Result<CallbackOutcome> {
+                let id = format!("{conversation}-{content}");
+                let data = json!({
+                    "msgId":id,"msgtype":"text","text":{"content":content},
+                    "senderId":"fixture-sender","senderStaffId":"fixture-staff",
+                    "conversationType":chat,"conversationId":conversation,"isInAtList":chat=="2",
+                });
+                let frame = json!({
+                    "type":"CALLBACK","headers":{"messageId":id,"topic":"/v1.0/im/bot/messages/get"},
+                    "data":data.to_string(),
+                });
+                let event = StreamEvent::from_test_frame(channel, frame.to_string().as_bytes())?;
+                Ok(runtime.handle_callback(channel, &inbox, event).await)
+            };
+            redis.set_ex(key.as_str(), 600, "8101").await?;
+            // No external webhook: /new clears the mapping before attempting its reply.
+            assert!(matches!(callback("/new").await?, CallbackOutcome::Acknowledge(ack) if ack.code == 500));
+            assert_eq!(redis.get::<_, i64>(key.as_str()).await?, None);
+            let CallbackOutcome::DeliveryEnqueued { id, response } = callback("hello").await? else {
+                anyhow::bail!("expected an accepted turn for conversation type {chat}");
+            };
+            assert_eq!(response.code, 200);
+            let task: i64 = redis.get(key.as_str()).await?.context("new task mapping")?;
+            let store::IndexedDelivery::Ready(delivery) = store::indexed(mysql, channel, id).await? else {
+                anyhow::bail!("missing durable delivery");
+            };
+            let plan = delivery.plan;
+            assert_eq!((plan.user_id, plan.team_id, plan.task_id), (611, 7102, task));
+            assert!(plan.new_session && plan.task_mode && plan.device_id.is_none());
+            assert!(matches!(callback("hello").await?,
+                CallbackOutcome::Acknowledge(ack) if ack.code == 200 && ack.response == "OK (duplicate)"));
+            assert_user_turns(mysql, task, &["hello"]).await?;
+            // Receipt recovery must reach model resolution with the same Shell.
+            let receipts = inbox.outstanding().await?;
+            assert_eq!(receipts.len(), 1);
+            assert_eq!(native_delivery_id(&receipts[0])?, Some(id));
+            runtime.run_card_action(channel, &inbox, &receipts[0]).await?;
+            assert_state(mysql, id, task, "failed", "FAILED").await?;
+            // An invalid alias must not silently become Chat. Explicit shellType wins.
+            let invalid = if owner == 0 {
+                json!({"runtime":"Unsupported"})
+            } else {
+                json!({"shellType":"Unsupported","runtime":"ClaudeCode"})
+            };
+            mysql.execute("UPDATE kinds SET json=? WHERE id=7104", (Json(json!({"spec":invalid})),)).await?;
+            // The configuration reply also has no external webhook.
+            assert!(matches!(callback("blocked").await?, CallbackOutcome::Acknowledge(ack) if ack.code == 500));
+            assert_user_turns(mysql, task, &["hello"]).await?;
+            assert!(inbox.outstanding().await?.is_empty());
+            Ok(())
+        }).await?;
+        redis.del(key.as_str()).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires disposable WEGENT_TEST_MYSQL_ADDRESS and WEGENT_TEST_REDIS_ADDRESS"]
+async fn group_callback_replaces_an_unavailable_conversation_task() -> Result<()> {
+    let address: std::net::SocketAddr = std::env::var("WEGENT_TEST_REDIS_ADDRESS")?.parse()?;
+    anyhow::ensure!(address.ip().is_loopback());
+    let redis = RedisService::single(address.to_string()).await?;
+    let group = wegent_database_migrations::test_support::uuid();
+    let group_channel = channel_for(&group)?;
+    let cache_key = format!("channel:conv_task:dingtalk:{group}:611");
+    let result = crate::migrations::mysql_tests::isolated(async |mysql| {
+        crate::migrations::upgrade(mysql).await?;
+        seed(mysql, group_channel).await?;
+        mysql.execute(
+            "UPDATE kinds SET json=JSON_SET(json,'$.spec.defaultTeamId',7102, \
+             '$.spec.config.user_mapping_mode','select_user', \
+             '$.spec.config.user_mapping_config',JSON_OBJECT('target_user_id',611)) WHERE id=?",
+            (group_channel,),
+        ).await?;
+        let runtime = NativeDingTalkChat::new(
+            group_channel, crate::app_test_support::app(mysql.clone()), mysql.clone(),
+            redis.clone(), DefaultStaffMapper, brz_http::Client::builder().build()?,
+            "http://127.0.0.1:1".into(),
+        );
+        let inbox = CardActionInbox::new(redis.clone(), group_channel);
+        let stale_task = 8101_i64;
+        mysql.execute(
+            "INSERT INTO tasks (id,user_id,kind,name,namespace,json,is_active,created_at,updated_at,project_id,is_group_chat) VALUES
+             (?,611,'Task','deleted-conversation','default','{}',0,NOW(),NOW(),0,0),
+             (8102,612,'Task','foreign-conversation','default','{}',1,NOW(),NOW(),0,0)",
+            (stale_task,),
+        ).await?;
+        redis.set_ex(cache_key.as_str(), 600, stale_task.to_string()).await?;
+
+        let first = format!("{group}-first");
+        let callback = async |id: &str, content: &str| -> Result<CallbackOutcome> {
+            let data = json!({
+                "msgId":id,"msgtype":"text","text":{"content":content},
+                "senderId":"fixture-sender","conversationType":"2",
+                "conversationId":group,"isInAtList":true,
+            });
+            let frame = json!({
+                "type":"CALLBACK","headers":{"messageId":id,"topic":"/v1.0/im/bot/messages/get"},
+                "data":data.to_string(),
+            });
+            let event = StreamEvent::from_test_frame(group_channel, frame.to_string().as_bytes())?;
+            Ok(runtime.handle_callback(group_channel, &inbox, event).await)
+        };
+
+        mysql.execute("RENAME TABLE tasks TO unavailable_tasks", ()).await?;
+        let unavailable = callback(&first, "first message").await?;
+        mysql.execute("RENAME TABLE unavailable_tasks TO tasks", ()).await?;
+        assert!(matches!(unavailable, CallbackOutcome::Acknowledge(ack) if ack.code == 500));
+        assert_eq!(redis.get::<_, i64>(cache_key.as_str()).await?, Some(stale_task));
+
+        let lease_key = format!("{cache_key}:recovery-lease");
+        redis.set_ex(lease_key.as_str(), 60, "other-callback").await?;
+        let contended = callback(&first, "first message").await;
+        redis.del(lease_key.as_str()).await?;
+        assert!(matches!(contended?, CallbackOutcome::Acknowledge(ack) if ack.code == 500));
+        assert_eq!(redis.get::<_, i64>(cache_key.as_str()).await?, Some(stale_task));
+
+        let CallbackOutcome::DeliveryEnqueued { id, response } = callback(&first, "first message").await? else {
+            anyhow::bail!("the message that found the deleted task must be enqueued");
+        };
+        assert_eq!(response.code, 200);
+        let task: i64 = redis.get(cache_key.as_str()).await?.context("replacement task mapping")?;
+        assert_ne!(task, stale_task);
+        assert!(matches!(callback(&first, "first message").await?,
+            CallbackOutcome::Acknowledge(ack) if ack.code == 200 && ack.response == "OK (duplicate)"));
+        assert_user_turns(mysql, task, &["first message"]).await?;
+
+        // Complete the first durable delivery using the same missing-model path
+        // covered by the receipt recovery test, then continue the replacement.
+        let receipts = inbox.outstanding().await?;
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(native_delivery_id(&receipts[0])?, Some(id));
+        runtime.run_card_action(group_channel, &inbox, &receipts[0]).await?;
+        assert!(inbox.outstanding().await?.is_empty());
+        let next = format!("{group}-next");
+        assert!(matches!(callback(&next, "continued message").await?,
+            CallbackOutcome::DeliveryEnqueued { response, .. } if response.code == 200));
+        assert_eq!(redis.get::<_, i64>(cache_key.as_str()).await?, Some(task));
+        assert_user_turns(mysql, task, &["first message", "continued message"]).await?;
+
+        redis.set_ex(cache_key.as_str(), 600, "8102").await?;
+        let foreign = format!("{group}-foreign");
+        assert!(matches!(callback(&foreign, "isolated message").await?,
+            CallbackOutcome::DeliveryEnqueued { response, .. } if response.code == 200));
+        let isolated: i64 = redis.get(cache_key.as_str()).await?.context("owned task mapping")?;
+        assert_ne!(isolated, 8102);
+        assert_ne!(isolated, task);
+        assert_user_turns(mysql, isolated, &["isolated message"]).await?;
+        assert_user_turns(mysql, stale_task, &[]).await?;
+        assert_user_turns(mysql, 8102, &[]).await?;
+        let (owner,): (i64,) = mysql.fetch_one("SELECT user_id FROM tasks WHERE id=?", (isolated,)).await?;
+        assert_eq!(owner, 611);
+        Ok(())
+    }).await;
+    redis.del(cache_key.as_str()).await?;
+    result
+}
+
+async fn assert_user_turns(mysql: &MysqlService, task: i64, expected: &[&str]) -> Result<()> {
+    let turns: Vec<(String,)> = mysql
+        .fetch_all(
+            "SELECT prompt FROM subtasks WHERE task_id=? AND role='USER' ORDER BY message_id",
+            (task,),
+        )
+        .await?;
+    let prompts = turns
+        .iter()
+        .map(|(prompt,)| prompt.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(prompts, expected);
+    Ok(())
+}
 
 #[tokio::test]
 #[ignore = "requires disposable WEGENT_TEST_MYSQL_ADDRESS and WEGENT_TEST_REDIS_ADDRESS"]
@@ -17,7 +230,7 @@ async fn model_rejection_settles_the_turn_and_removes_the_recovery_index() -> Re
     let redis = RedisService::single(address.to_string()).await?;
     crate::migrations::mysql_tests::isolated(async |mysql| {
         crate::migrations::upgrade(mysql).await?;
-        seed(mysql).await?;
+        seed(mysql, CHANNEL).await?;
         let runtime = NativeDingTalkChat::new(
             CHANNEL, crate::app_test_support::app(mysql.clone()), mysql.clone(),
             redis.clone(), DefaultStaffMapper, brz_http::Client::builder().build()?,
@@ -84,14 +297,14 @@ async fn assert_state(
     Ok(())
 }
 
-async fn seed(mysql: &MysqlService) -> Result<()> {
+async fn seed(mysql: &MysqlService, channel: i64) -> Result<()> {
     mysql.execute("INSERT INTO users (id,user_name,password_hash,email,is_active,role,auth_source,preferences,git_info,created_at,updated_at) VALUES (611,'receipt-owner','unused','',1,'user','password','{}','{}',NOW(),NOW())",()).await?;
     wegent_identity::sensitive_data::use_test_key();
     let secret = wegent_identity::sensitive_data::encrypt_sensitive_data("fixture-secret")
         .expect("encrypt disposable fixture credential");
     for (id, owner, kind, name, spec) in [
         (
-            CHANNEL,
+            channel,
             0,
             "Messager",
             "receipt-channel",
