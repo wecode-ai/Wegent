@@ -13,6 +13,8 @@ use super::*;
 const USER: i64 = 920_611;
 const CHANNEL: i64 = 920_612;
 const SUBSCRIPTION: i64 = 920_613;
+const NEXT_CHANNEL: i64 = 920_614;
+const NEXT_SUBSCRIPTION: i64 = 920_615;
 
 #[tokio::test]
 #[ignore = "requires disposable WEGENT_TEST_MYSQL_ADDRESS and WEGENT_TEST_REDIS_ADDRESS"]
@@ -240,11 +242,20 @@ async fn group_callback_commits_and_confirms_only_the_current_binding() -> Resul
             assert!(payload.get("channel_binding_revision").is_none());
         }
         exercise_http_binding(mysql, &redis, &runtime, &inbox).await?;
+        exercise_deliveries_during_start(mysql, &redis, &runtime, &inbox).await?;
         Ok(())
     })
     .await;
     let [undo, lease] = wegent_subscriptions::pending_binding_start_keys(&index);
-    redis.del_many([index, key, undo, lease]).await?;
+    redis
+        .del_many([
+            index,
+            key,
+            undo,
+            lease,
+            wegent_subscriptions::pending_binding_key(USER, NEXT_CHANNEL),
+        ])
+        .await?;
     result
 }
 
@@ -433,6 +444,186 @@ async fn exercise_http_binding(
     Ok(())
 }
 
+async fn exercise_deliveries_during_start(
+    mysql: &MysqlService,
+    redis: &RedisService,
+    runtime: &NativeDingTalkChat<DefaultStaffMapper>,
+    inbox: &CardActionInbox,
+) -> Result<()> {
+    mysql
+        .execute(
+            "INSERT INTO kinds SELECT ?, user_id, kind, 'next-channel', namespace, json, is_active, created_at, updated_at FROM kinds WHERE id=?",
+            (NEXT_CHANNEL, CHANNEL),
+        )
+        .await?;
+    mysql.execute(
+        "INSERT INTO kinds VALUES (?,?,'Subscription','next-subscription','default','{}',1,NOW(),NOW())",
+        (NEXT_SUBSCRIPTION, USER),
+    ).await?;
+    let http = BindingHttp::start(mysql, redis).await?;
+    let next_runtime = NativeDingTalkChat::new(
+        NEXT_CHANNEL,
+        crate::app_test_support::app(mysql.clone()),
+        mysql.clone(),
+        redis.clone(),
+        DefaultStaffMapper,
+        brz_http::Client::builder().build()?,
+        "http://127.0.0.1:1".into(),
+    );
+    let next_inbox = CardActionInbox::new(redis.clone(), NEXT_CHANNEL);
+    let index = wegent_subscriptions::pending_binding_index(USER);
+    let [undo, lease] = wegent_subscriptions::pending_binding_start_keys(&index);
+    let old_key = wegent_subscriptions::pending_binding_key(USER, CHANNEL);
+    let id = wegent_database_migrations::test_support::uuid;
+    let mut events = redis.subscribe("socketio").await?;
+    for (next_channel, rollback) in [(CHANNEL, false), (CHANNEL, true), (NEXT_CHANNEL, false)] {
+        let request =
+            |channel| json!({"channel_id":channel,"bind_private":false,"bind_group":true});
+        let start =
+            |subscription| format!("/api/subscriptions/{subscription}/developer/binding/start");
+        let previous = http.post(&start(SUBSCRIPTION), &request(CHANNEL)).await?;
+        let previous_session = previous["session_id"]
+            .as_str()
+            .context("missing old session")?;
+        let previous_raw = redis
+            .get::<_, String>(&old_key)
+            .await?
+            .context("missing old pending payload")?;
+        let next_key = wegent_subscriptions::pending_binding_key(USER, next_channel);
+        let saved_raw = redis.get::<_, String>(&next_key).await?.unwrap_or_default();
+        // Recreate the published START state while holding finalization open.
+        // The commit cases use the real HTTP mutation. The rollback case
+        // publishes the candidate in Redis only, as after a failed DB commit.
+        let next_session = if rollback {
+            let session = id();
+            let pending = json!({
+                "user_id":USER, "channel_id":next_channel, "subscription_id":NEXT_SUBSCRIPTION,
+                "session_id":session, "bind_group":true, "bind_private":false,
+            });
+            redis.set_ex(&next_key, 600, pending.to_string()).await?;
+            session
+        } else {
+            http.post(&start(NEXT_SUBSCRIPTION), &request(next_channel))
+                .await?["session_id"]
+                .as_str()
+                .context("missing candidate session")?
+                .to_owned()
+        };
+        redis
+            .set_ex(
+                &undo,
+                600,
+                json!([[old_key, -1], [saved_raw, -1], false, next_session,]).to_string(),
+            )
+            .await?;
+        redis.set_ex(&lease, 60, next_session.as_str()).await?;
+
+        let old_delivery = id();
+        let replay_old = || callback_for_group(runtime, inbox, CHANNEL, &old_delivery, "old-group");
+        assert_retry_binding(replay_old().await?);
+        let old_marker = format!("subscription:binding:delivery:{USER}:{CHANNEL}:{old_delivery}");
+        assert_eq!(
+            redis.get::<_, String>(&old_marker).await?.as_deref(),
+            Some(previous_session)
+        );
+        let next_delivery = id();
+        let (target, target_inbox) = if next_channel == CHANNEL {
+            (runtime, inbox)
+        } else {
+            (&next_runtime, &next_inbox)
+        };
+        if next_channel != CHANNEL {
+            assert_retry_binding(
+                callback_for_group(
+                    target,
+                    target_inbox,
+                    next_channel,
+                    &next_delivery,
+                    "old-group",
+                )
+                .await?,
+            );
+            let marker =
+                format!("subscription:binding:delivery:{USER}:{next_channel}:{next_delivery}");
+            assert_eq!(redis.get::<_, String>(marker).await?.as_deref(), Some(""));
+        }
+
+        if rollback {
+            redis.set_ex(&old_key, 600, previous_raw.as_str()).await?;
+        }
+        redis.del_many([undo.as_str(), lease.as_str()]).await?;
+        if rollback {
+            assert_no_webhook(replay_old().await?);
+            assert!(redis.get::<_, String>(&index).await?.is_none());
+            assert_eq!(
+                stored_group(mysql, SUBSCRIPTION, CHANNEL).await?,
+                "old-group"
+            );
+            assert_binding_events(&mut events, SUBSCRIPTION, previous_session).await?;
+            continue;
+        }
+
+        let pending = redis.get::<_, String>(&next_key).await?;
+        assert_no_webhook(replay_old().await?);
+        if next_channel != CHANNEL {
+            assert_no_webhook(
+                callback_for_group(
+                    target,
+                    target_inbox,
+                    next_channel,
+                    &next_delivery,
+                    "old-group",
+                )
+                .await?,
+            );
+        }
+        assert_eq!(redis.get::<_, String>(&next_key).await?, pending);
+        assert_eq!(
+            stored_group(mysql, NEXT_SUBSCRIPTION, next_channel).await?,
+            Value::Null
+        );
+
+        assert_no_webhook(
+            callback_for_group(target, target_inbox, next_channel, &id(), "new-group").await?,
+        );
+        assert_eq!(
+            stored_group(mysql, NEXT_SUBSCRIPTION, next_channel).await?,
+            "new-group"
+        );
+        assert!(redis.get::<_, String>(&index).await?.is_none());
+        assert_binding_events(&mut events, NEXT_SUBSCRIPTION, &next_session).await?;
+    }
+    Ok(())
+}
+
+async fn stored_group(mysql: &MysqlService, subscription: i64, channel: i64) -> Result<Value> {
+    let Json(document): Json<Value> = mysql
+        .fetch_one("SELECT json FROM kinds WHERE id=?", (subscription,))
+        .await?;
+    Ok(document["_internal"]["notification_channel_bindings"][channel.to_string()]["group_conversation_id"].clone())
+}
+
+async fn assert_binding_events(
+    events: &mut brz_redis::RedisSubscription,
+    subscription: i64,
+    session: &str,
+) -> Result<()> {
+    for name in [
+        "subscription:group_info_received",
+        "subscription:group_binding_updated",
+    ] {
+        let message = tokio::time::timeout(Duration::from_secs(3), events.next_message())
+            .await
+            .context("waiting for binding notification")??
+            .context("Redis subscription closed")?;
+        let event: Value = serde_json::from_slice(message.payload.as_ref())?;
+        assert_eq!(event["event"], name);
+        assert_eq!(event["data"][0]["subscription_id"], subscription);
+        assert_eq!(event["data"][0]["session_id"], session);
+    }
+    Ok(())
+}
+
 struct BindingHttp {
     base: String,
     client: brz_http::Client,
@@ -501,17 +692,27 @@ async fn callback(
     inbox: &CardActionInbox,
     id: &str,
 ) -> Result<CallbackOutcome> {
+    callback_for_group(runtime, inbox, CHANNEL, id, "fixture-group").await
+}
+
+async fn callback_for_group(
+    runtime: &NativeDingTalkChat<DefaultStaffMapper>,
+    inbox: &CardActionInbox,
+    channel: i64,
+    id: &str,
+    group: &str,
+) -> Result<CallbackOutcome> {
     let data = json!({
         "msgId": id, "msgtype":"text", "text":{"content":""},
         "senderId":"fixture-sender", "conversationType":"2",
-        "conversationId":"fixture-group", "conversationTitle":"Binding fixture",
+        "conversationId":group, "conversationTitle":"Binding fixture",
     });
     let frame = json!({
         "type":"CALLBACK", "headers":{"messageId":id,"topic":"/v1.0/im/bot/messages/get"},
         "data": data.to_string(),
     });
-    let event = StreamEvent::from_test_frame(CHANNEL, frame.to_string().as_bytes())?;
-    Ok(runtime.handle_callback(CHANNEL, inbox, event).await)
+    let event = StreamEvent::from_test_frame(channel, frame.to_string().as_bytes())?;
+    Ok(runtime.handle_callback(channel, inbox, event).await)
 }
 
 fn assert_no_webhook(outcome: CallbackOutcome) {
