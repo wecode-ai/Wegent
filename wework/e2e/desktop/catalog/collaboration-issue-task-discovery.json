@@ -18,6 +18,10 @@
   "order": 20000,
   "scenario": "./scenarios/collaboration-issue-task-discovery.scenario.mjs",
   "scenarioOnly": true,
+  "paths": [
+    "wework/e2e/desktop/modules/issue-transcript-transfer.mjs",
+    "packages/chat-core/src/runtime-transcript-transport.ts"
+  ],
   "ci": {
     "core": {
       "order": 13000,

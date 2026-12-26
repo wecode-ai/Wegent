@@ -82,6 +82,24 @@ describe("createCloudRuntimeIpcClient", () => {
     ).resolves.toEqual(expected);
   });
 
+  it('discards a compressed result when the account closes during decoding', async () => {
+    const account = new AbortController()
+    const payload = gzipSync(JSON.stringify({ text: 'x'.repeat(100_000) })).toString('base64')
+    socket.emit.mockImplementation((_event, _request, acknowledge) => {
+      acknowledge({ ok: true, result: { __runtimeRpcEncoding: 'gzip+base64+json', payload } })
+      account.abort(new Error('account ended'))
+    })
+    const client = createCloudRuntimeIpcClient({
+      socketBaseUrl: 'https://cloud.example.com',
+      socketPath: '/socket.io',
+      getToken: () => 'token',
+      account: { signal: account.signal, onRefresh: () => () => {} },
+    })
+    await expect(client.request('runtime.tasks.list', {}, 'cloud-device')).rejects.toThrow(
+      'account ended'
+    )
+  })
+
   it("preserves ordinary runtime results", async () => {
     socket.emit.mockImplementation((_event, request, acknowledge) => {
       expect(request.id).toMatch(/^cloud-runtime-/);
@@ -306,57 +324,129 @@ describe("createCloudRuntimeIpcClient", () => {
     expect(socket.off).toHaveBeenCalledWith('disconnect', socket.on.mock.calls.at(-1)?.[1])
   })
 
-  it("assembles transcript chunks through the owning cloud device", async () => {
-    const content = Array.from({ length: 18_000 }, (_, index) =>
-      createHash("sha256").update(String(index)).digest("hex"),
-    ).join("");
-    const expected = { success: true, messages: [{ content }], turns: [] };
-    const bytes = gzipSync(
-      JSON.stringify({ transcript: expected, strings: [], references: [] }),
-    );
-    const snapshotId = createHash("sha256").update(bytes).digest("hex");
-    const chunkSize = 360 * 1024;
-    expect(bytes.length).toBeGreaterThan(chunkSize);
+  it('allows two queued frames on a slow link while keeping the executor deadline', async () => {
+    const chunkSize = 360 * 1024
+    const content = 'x'.repeat(3 * chunkSize - 1024)
+    const expected = { success: true, messages: [{ content }], turns: [] }
+    const bytes = gzipSync(JSON.stringify({ transcript: expected, strings: [], references: [] }), {
+      level: 0,
+    })
+    const snapshotId = createHash('sha256').update(bytes).digest('hex')
+    expect(Math.ceil(bytes.length / chunkSize)).toBe(3)
+    let notifyQueued!: () => void
+    const queued = new Promise<void>(resolve => {
+      notifyQueued = resolve
+    })
     socket.emit.mockImplementation((_event, request, acknowledge) => {
-      expect(request.device_id).toBe("cloud-device");
-      expect(request.params.taskId).toBe("task-1");
-      expect(request.params.transcriptProtocolVersion).toBe(2);
-      const offset = request.params.transcriptTransfer?.offset ?? 0;
-      if (offset)
-        expect(request.params.transcriptTransfer.snapshotId).toBe(snapshotId);
-      const end = Math.min(offset + chunkSize, bytes.length);
-      acknowledge({
-        ok: true,
-        result: {
-          success: true,
-          transcriptProtocolVersion: 2,
-          transfer: {
-            snapshotId,
-            offset,
-            totalBytes: bytes.length,
-            encoding: "gzip+base64+json",
-            nextOffset: end < bytes.length ? end : null,
-            payload: bytes.subarray(offset, end).toString("base64"),
+      expect(request.device_id).toBe('cloud-device')
+      expect(request.params.taskId).toBe('task-1')
+      expect(request.params.transcriptProtocolVersion).toBe(2)
+      expect(request.timeout_seconds).toBe(15)
+      const offset = request.params.transcriptTransfer?.offset ?? 0
+      if (offset) expect(request.params.transcriptTransfer.snapshotId).toBe(snapshotId)
+      const end = Math.min(offset + chunkSize, bytes.length)
+      const deliver = () =>
+        acknowledge({
+          ok: true,
+          result: {
+            success: true,
+            transcriptProtocolVersion: 2,
+            transfer: {
+              snapshotId,
+              offset,
+              totalBytes: bytes.length,
+              encoding: 'gzip+base64+json',
+              nextOffset: end < bytes.length ? end : null,
+              payload: bytes.subarray(offset, end).toString('base64'),
+            },
           },
-        },
-      });
-    });
+        })
+      if (!offset) return deliver()
+      // The last request finishes first, so even its earlier sibling must
+      // tolerate one full frame waiting on the wire.
+      setTimeout(deliver, offset === chunkSize ? 62_000 : 31_000)
+      if (offset === 2 * chunkSize) notifyQueued()
+    })
     const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
-    await expect(
-      client.request(
-        "runtime.tasks.transcript",
-        { taskId: "task-1" },
-        "cloud-device",
-      ),
-    ).resolves.toEqual(expected);
-    expect(socket.emit).toHaveBeenCalledTimes(
-      Math.ceil(bytes.length / chunkSize),
-    );
-  });
+      socketBaseUrl: 'https://cloud.example.com',
+      socketPath: '/socket.io',
+      getToken: () => 'token',
+    })
+    vi.useFakeTimers()
+    try {
+      const reading = client.request(
+        'runtime.tasks.transcript',
+        { taskId: 'task-1' },
+        'cloud-device'
+      )
+      await queued
+      await vi.advanceTimersByTimeAsync(62_000)
+      await expect(reading).resolves.toEqual(expected)
+      expect(socket.emit).toHaveBeenCalledTimes(3)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('bounds a missing frame and clears its wait immediately on cancellation', async () => {
+    const client = createCloudRuntimeIpcClient({
+      socketBaseUrl: 'https://cloud.example.com',
+      socketPath: '/socket.io',
+      getToken: () => 'token',
+    })
+    const read = (signal?: AbortSignal) =>
+      client.request('runtime.tasks.transcript', {}, 'cloud-device', undefined, signal)
+    vi.useFakeTimers()
+    try {
+      const missing = expect(read()).rejects.toThrow('runtime.tasks.transcript timed out')
+      await vi.advanceTimersByTimeAsync(45_999)
+      expect(socket.off).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await missing
+      const caller = new AbortController()
+      const pending = expect(read(caller.signal)).rejects.toThrow('view closed')
+      await vi.advanceTimersByTimeAsync(0)
+      caller.abort(new Error('view closed'))
+      await pending
+      expect(socket.off).toHaveBeenCalledTimes(2)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['runtime.tasks.transcript', 'runtime.tasks.list'])('%s abandons a closed view during the shared handshake without disconnecting other readers', async method => {
+    let connected!: () => void
+    const handshake = new Promise<void>(resolve => {
+      connected = resolve
+    })
+    ensureConnected.mockReturnValue(handshake)
+    const client = createCloudRuntimeIpcClient({
+      socketBaseUrl: 'https://cloud.example.com',
+      socketPath: '/socket.io',
+      getToken: () => 'token',
+    })
+    socket.emit.mockImplementation((_event, _request, done) =>
+      done({ ok: true, result: { turns: [] } })
+    )
+    const caller = new AbortController()
+    const abandoned = client.request(
+      method,
+      {},
+      'one',
+      undefined,
+      caller.signal
+    )
+    const reading = client.request(method, {}, 'two')
+    caller.abort(new Error('view closed'))
+    await expect(abandoned).rejects.toThrow('view closed')
+    expect(socket.emit).not.toHaveBeenCalled()
+    connected()
+    await expect(reading).resolves.toEqual({ turns: [] })
+    expect(socket.emit).toHaveBeenCalledTimes(1)
+    expect(socket.emit.mock.calls[0][1].device_id).toBe('two')
+  })
 
   it("keeps one request id when the cloud socket connection fails", async () => {
     const warning = vi

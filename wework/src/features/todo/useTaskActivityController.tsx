@@ -1082,8 +1082,8 @@ export function useTaskActivityController({
           model: null,
         })
         persisted = true
-        if (!isCurrent()) return { ok: true, persisted: true }
         onCommentPersisted?.()
+        if (!isCurrent()) return { ok: true, persisted: true }
         activity.receiveMessages([message])
         void persistConversationAttachments(reply.attachments ?? [])
         await onStartHumanTaskFromReply({
@@ -1110,8 +1110,8 @@ export function useTaskActivityController({
         executionProject: null,
         models: availableModels,
         onPersisted: () => {
-          if (!isCurrent()) return
           onCommentPersisted?.()
+          if (!isCurrent()) return
           followCard(card.root.messageId)
           void persistConversationAttachments(reply.attachments ?? [])
         },
@@ -1192,8 +1192,8 @@ export function useTaskActivityController({
           : {}),
       })
       persisted = true
-      if (!isCurrent()) return true
       onCommentPersisted?.()
+      if (!isCurrent()) return true
       followCard(message.messageId)
       activity.receiveMessages([message])
       setNewCommentDraft('')

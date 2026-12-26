@@ -64,7 +64,7 @@ export interface AuthenticatedSocketClient {
   subscribe: (listener: SocketClientStateListener) => () => void
   onReconnect: (callback: SocketReconnectCallback) => () => void
   connect: (token?: string, notifyReconnectOnConnect?: boolean) => Promise<void>
-  ensureConnected: (requestSignal?: AbortSignal) => Promise<void>
+  ensureConnected: () => Promise<void>
   disconnect: () => void
   dispose: () => void
 }
@@ -234,27 +234,13 @@ class AuthenticatedSocketClientImpl implements AuthenticatedSocketClient {
     }
   }
 
-  async ensureConnected(requestSignal?: AbortSignal): Promise<void> {
-    const accountSignal = this.options.account?.signal
-    const signal = requestSignal && accountSignal
-      ? AbortSignal.any([requestSignal, accountSignal])
-      : requestSignal ?? accountSignal
+  async ensureConnected(): Promise<void> {
+    const signal = this.options.account?.signal
     signal?.throwIfAborted()
     if (this.rawSocket?.connected) {
       return
     }
-    const connecting = this.connect(undefined, this.hasConnectionHistory)
-    if (requestSignal && signal) {
-      // Cancel only this waiter. Other requests may share the handshake.
-      await new Promise<void>((resolve, reject) => {
-        const abort = () => reject(signal.reason)
-        signal.addEventListener('abort', abort, { once: true })
-        if (signal.aborted) abort()
-        void connecting.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
-      })
-    } else {
-      await connecting
-    }
+    await this.connect(undefined, this.hasConnectionHistory)
     signal?.throwIfAborted()
     if (this.rawSocket?.connected) {
       return

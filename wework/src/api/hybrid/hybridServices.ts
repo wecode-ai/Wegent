@@ -387,13 +387,9 @@ export function createHybridWorkbenchServices(
       method: string,
       params?: Record<string, unknown>,
       deviceId?: string,
-      timeoutMs?: number,
-      signal?: AbortSignal
+      ...optionsForRequest: [timeoutMs?: number, signal?: AbortSignal]
     ): Promise<T> => {
       account?.signal.throwIfAborted()
-      if (method === 'runtime.tasks.list' && signal) {
-        return cloudRuntimeTransport.request<T>(method, params, deviceId, timeoutMs, signal)
-      }
       return isNativeModelRuntimeMethod(method) && hasNativeModelReference(params)
         ? invokeDesktopHost<T>(
             'modelConfiguration.requestRuntime',
@@ -401,7 +397,7 @@ export function createHybridWorkbenchServices(
               method,
               params,
               deviceId,
-              timeoutMs,
+              timeoutMs: optionsForRequest[0],
               expectedUserId: options.user.id,
               target: {
                 apiBaseUrl: options.apiBaseUrl,
@@ -411,12 +407,7 @@ export function createHybridWorkbenchServices(
             },
             account?.signal
           )
-        : cloudRuntimeTransport.request<T>(
-            method,
-            params,
-            deviceId,
-            ...(timeoutMs === undefined ? [] : [timeoutMs])
-          )
+        : cloudRuntimeTransport.request<T>(method, params, deviceId, ...optionsForRequest)
     },
   }
   const cloudServices = createBackendWorkbenchServices({
@@ -731,7 +722,8 @@ export function createHybridWorkbenchServices(
               method,
               params,
               logicalDeviceId,
-              RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS
+              RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS,
+              requestOptions?.signal
             )
           : cloudRuntimeIpc.request(method, params, logicalDeviceId)
       },

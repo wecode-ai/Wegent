@@ -14,10 +14,14 @@ import {
 } from '@/lib/feedbackDiagnostics'
 import { createCloudRuntimeIpcClient, RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS } from './runtimeIpc'
 
-vi.mock('@wegent/chat-core', () => ({
-  createCloudRuntimeIpcClient: vi.fn(() => ({ request: vi.fn(), dispose: vi.fn() })),
-  RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS: 15_000,
-}))
+vi.mock('@wegent/chat-core', async importOriginal => {
+  const { RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS } =
+    await importOriginal<typeof import('@wegent/chat-core')>()
+  return {
+    createCloudRuntimeIpcClient: vi.fn(() => ({ request: vi.fn(), dispose: vi.fn() })),
+    RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS,
+  }
+})
 
 describe('desktop runtime IPC adapter', () => {
   it('uses the shared client with the desktop socket configuration and records failed RPC diagnostics', async () => {
@@ -42,7 +46,7 @@ describe('desktop runtime IPC adapter', () => {
     token = null
     expect(options.getToken()).toBeNull()
     expect(client.dispose).toBe(sharedClient.dispose)
-    expect(RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS).toBe(15_000)
+    expect(RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS).toBe(46_000)
 
     const controller = new AbortController()
     controller.abort()

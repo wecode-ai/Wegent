@@ -59,7 +59,7 @@ import { ProjectWebActions } from './ProjectWebActions'
 import { canEditProjectSpaceIssue } from './projectSpaceSelection'
 import { StatusHistoryPopover } from './StatusHistoryPopover'
 import type { StartHumanTaskFromReplyInput } from './TaskActivityView'
-import { peerIssueActivity } from './peerIssueActivity'
+import { usePeerIssueActivity } from './peerIssueActivity'
 import { TaskActivityView } from './TaskActivityView'
 import { normalizeTaskDescription } from './taskDescription'
 import { TaskDescriptionEditor } from './TaskDescriptionEditor'
@@ -308,6 +308,7 @@ export function TodoEditor(props: TodoEditorProps) {
     []
   )
 
+  const peerIssueActivity = usePeerIssueActivity()
   const observer =
     props.mode === 'edit' &&
     props.project?.project_store === 'backend' &&

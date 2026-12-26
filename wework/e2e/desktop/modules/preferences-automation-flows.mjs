@@ -52,8 +52,8 @@ async function verifyInitialTelemetryConsent(control, sensitiveValues) {
           // Background plugin synchronization can finish after consent is accepted.
           plugin_auto_update_succeeded: true,
           telemetry_preference_changed: true,
-          // An automatic update can finish after consent and share the startup batch.
-          plugin_auto_update_succeeded: true,
+          // The visible collaboration tab starts observing only after consent.
+          collaboration_funnel: true,
         },
         event.event
       ),
@@ -61,6 +61,11 @@ async function verifyInitialTelemetryConsent(control, sensitiveValues) {
       `The initial telemetry request contained an unexpected event: ${event.event}`
     )
     assert.ok(event.properties && typeof event.properties === 'object')
+    const collaborationEntry = event.event === 'collaboration_funnel'
+    if (collaborationEntry) {
+      assert.equal(event.properties.step, 'entry_visible')
+      assert.equal(event.properties.source, 'unknown')
+    }
     if (event.event === 'plugin_auto_update_succeeded') {
       assert.equal(event.properties.domain, 'plugin')
     }
@@ -70,7 +75,8 @@ async function verifyInitialTelemetryConsent(control, sensitiveValues) {
     assert.equal(event.properties.telemetry_source, 'wework')
     for (const propertyName of Object.keys(event.properties)) {
       assert.equal(
-        TELEMETRY_SAFE_PROPERTY_KEYS.has(propertyName),
+        TELEMETRY_SAFE_PROPERTY_KEYS.has(propertyName) ||
+          (collaborationEntry && (propertyName === 'step' || propertyName === 'source')),
         true,
         `Telemetry sent a property outside the privacy allowlist: ${propertyName}`
       )
