@@ -40,12 +40,16 @@ export function newestIssue<I extends CollaborationIssue>(
   current: I | null | undefined,
   incoming: I,
 ): I {
-  return current?.id === incoming.id &&
+  return current && isNewerIssue(current, incoming) ? current : incoming
+}
+
+export function isNewerIssue(current: CollaborationIssue, incoming: CollaborationIssue) {
+  return (
+    current.id === incoming.id &&
     (current.version > incoming.version ||
       (current.version === incoming.version &&
         (current.content_revision ?? 0) > (incoming.content_revision ?? 0)))
-    ? current
-    : incoming
+  )
 }
 
 // Board, mutation and read responses omit the detail-only relationship projection.
