@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { chatReducer } from './chatReducer'
 import { projectAssistantTimeline } from './messagePresentation'
-import { collectMobileSubagents, mobileSubagentActive } from './mobileSubagents'
+import {
+  collectMobileSubagents,
+  mobileSubagentActive,
+  mobileSubagentSummary,
+} from './mobileSubagents'
 import { projectMobileRuntimeTranscript } from './runtimeTranscript'
 import { hydrateRuntimeTranscript } from './runtimeTranscriptHydration'
 
@@ -119,6 +123,7 @@ describe('Mobile subagent PC projection parity', () => {
   it('preserves native subagent identity, live child ownership, output updates and parent completion independence', () => {
     let state = history([
       rawAgent,
+      { ...rawAgent, id: 'peer-agent', agent_thread_id: 'peer-thread' },
       { id: 'parent-plan', type: 'plan', content: 'Plan', status: 'streaming' },
       {
         id: 'child-text',
@@ -158,7 +163,9 @@ describe('Mobile subagent PC projection parity', () => {
       expect.objectContaining({ id: 'parent-plan', content: 'Plan A B' })
     )
     apply('response.completed', {})
-    expect(collectMobileSubagents(state)[0]?.status).toBe('streaming')
+    const running = collectMobileSubagents(state)
+    expect(running[0]?.status).toBe('streaming')
+    expect(mobileSubagentSummary(state).active).toBe(2)
     apply('response.block.updated', {
       blockId: 'agent-block',
       updates: { output: 'Result', summary: 'Reviewed', agentStatus: 'done', status: 'done' },
@@ -169,7 +176,12 @@ describe('Mobile subagent PC projection parity', () => {
       agentStatus: 'done',
       status: 'done',
     })
-    expect(mobileSubagentActive(collectMobileSubagents(state)[0]!)).toBe(false)
+    const settled = collectMobileSubagents(state)
+    expect(mobileSubagentActive(settled[0]!)).toBe(false)
+    expect(settled[0]?.children).toBe(running[0]?.children)
+    expect(settled[1]).toBe(running[1])
+    expect(running[0]?.status).toBe('streaming')
+    expect(mobileSubagentSummary(state).active).toBe(1)
   })
 
   it('refreshes a child plan whose owner only appears in the nested copy', () => {

@@ -76,7 +76,7 @@ export function sameBlockLayout(before?: ChatProcessingBlock[], after?: ChatProc
   return before && after && layouts.has(before) && layouts.get(before) === layouts.get(after)
 }
 
-// Narrative edits cannot change the row's tool inputs or its child layout.
+// Narrative edits and agent status updates leave the row's tool inputs intact.
 // A nested copy may establish ownership even if this flat block has no parent ID.
 export function replaceBlockContents(
   source: ChatProcessingBlock[],
@@ -84,8 +84,21 @@ export function replaceBlockContents(
   block: ChatProcessingBlock
 ) {
   const next = editBlock(source, index, block)
+  const prior = source[index]!
+  if (prior.parentToolUseId !== block.parentToolUseId) return next
+  if (block.type === 'subagent') {
+    if (
+      prior.type !== 'subagent' ||
+      prior.id !== block.id ||
+      mobileSubagentId(prior) !== mobileSubagentId(block) ||
+      prior.children !== block.children
+    )
+      return next
+    retainLayout(source, next, block.id)
+    retainChildProjection(source, next, block.id, block)
+    return next
+  }
   if (block.type !== 'text' && block.type !== 'thinking' && block.type !== 'plan') return next
-  if (source[index]!.parentToolUseId !== block.parentToolUseId) return next
   retainLayout(source, next, block.id)
   const projection = projections.get(source)
   if (projection?.children.has(block.id))
@@ -206,12 +219,16 @@ function retainChildProjection(
     const key = mobileSubagentId(child)
     const prior = byId.get(key)
     if (prior?.id !== id) return
-    child = { ...prior, ...child, children: prior.children }
+    // A spawn projection owns its anchor, label and prompt. Only apply the
+    // mutable fields from the native block, keeping its projected children.
+    if (prior.anchorBlockId && !child.agentStatus) return
+    const { status, agentStatus, completedAt, durationMs, output, summary } = child
+    child = { ...prior, status, agentStatus, completedAt, durationMs, output, summary }
     byId.set(key, child)
     changed.push(key)
   }
   let position = children.get(id)
-  if (!position) return
+  if (!position && !changed.length) return
   while (position) {
     if (changed.length >= agents.order.length) return
     const key = position.parent
