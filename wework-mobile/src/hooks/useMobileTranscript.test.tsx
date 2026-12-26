@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MobileTransportError } from '@/services/mobileAbort'
 import { liveMessages, messageOrder } from '@/domain/transcriptRows'
 import { pendingMobileUserInput } from '@/domain/requestUserInput'
+import { requestUserInputResponseKey } from '../../../packages/chat-core/src/runtime-user-input'
 import { projectAssistantTimeline } from '@/domain/messagePresentation'
 import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
 import { collectMobileSubagents, mobileSubagentActive } from '@/domain/mobileSubagents'
@@ -628,6 +629,84 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       await state.reloadTranscript(first)
     })
     expect(state.messages[0]?.blocks?.[0]).toHaveProperty('renderPayload.response', response)
+  })
+
+  it('restores scoped answers and cancellations together without replaying every receipt per turn', async () => {
+    const questions: RuntimeTranscriptResponse = {
+      ...page(''),
+      messages: Array.from({ length: 8 }, (_, index) => ({
+        id: 'assistant-' + index,
+        subtaskId: 'turn-' + index,
+        role: 'assistant',
+        content: '',
+        status: 'completed',
+        blocks: [
+          {
+            type: 'tool',
+            id: 'q-' + index,
+            toolName: 'request_user_input',
+            status: 'pending',
+            renderPayload: {
+              kind: 'request_user_input',
+              requestId: 0,
+              interactionScope: 'turn-' + index,
+              questions: [{ id: 'choice', question: 'Choose' }],
+            },
+          },
+        ],
+      })),
+    }
+    getTranscript.mockResolvedValueOnce(questions)
+    await load()
+    await act(() => {
+      for (const [i, row] of questions.messages.entries()) {
+        const response = {
+          requestId: 0,
+          interactionScope: String(row.subtaskId),
+          answers: { choice: { answers: [String(i)] } },
+        }
+        state.dispatchToAddress(
+          first,
+          i % 2
+            ? { type: 'user-input-response', response }
+            : { type: 'user-input-cancelled', key: requestUserInputResponseKey(response)! }
+        )
+      }
+    })
+    getTranscript.mockResolvedValueOnce(page('Other')).mockResolvedValueOnce(questions)
+    await load()
+    await load()
+    const history = state.readMessages(first)
+    expect(history).toHaveLength(questions.messages.length)
+    let reads = 0
+    for (const [i, row] of history.entries()) {
+      expect(row.blocks?.[0]).toMatchObject({
+        renderPayload:
+          i % 2
+            ? { response: { answers: { choice: { answers: [String(i)] } } } }
+            : { interactionStatus: 'cancelled' },
+      })
+      const time = row.createdAt
+      Object.defineProperty(row, 'createdAt', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          reads++
+          return time
+        },
+      })
+    }
+    for (const name of ['response.created', 'response.completed']) {
+      reads = 0
+      await act(() =>
+        state.dispatchMessages({
+          type: 'stream',
+          event: { name, payload: { ...first, subtaskId: 'next', data: {} } },
+        })
+      )
+      expect(state.messages.at(-1)?.subtaskId).toBe('next')
+      expect(reads).toBeLessThanOrEqual(2 * history.length)
+    }
   })
 
   it('isolates devices with the same task ID and ignores a different page finishing late', async () => {
@@ -1926,6 +2005,60 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       expect(state.messages.map(row => row.content)).toEqual(['Fresh'])
     }
   )
+
+  it('retains an accepted queued prompt when a split reconnect races its first reply', async () => {
+    getTranscript.mockResolvedValueOnce({ ...page('Earlier'), threadId: 'root', running: false })
+    await load()
+    const queue = new FollowUpQueue(
+      {
+        api: { sendMessage: vi.fn().mockResolvedValue({ accepted: true }), guideTask: vi.fn() },
+        lifecycle: new RuntimeTaskLifecycleProjection(),
+        publish: vi.fn(),
+        captureReceipt: state.captureReceipt,
+      },
+      new FollowUpRegistry(),
+      first
+    )
+    queue.observe(false, undefined, true)
+    await act(async () => {
+      await queue.submit(
+        'queue',
+        pendingMessage('ask', 'Question', [], { modelName: 'model', options: {} })
+      )
+    })
+    expect(queue.getSnapshot()).toEqual([])
+    const delayed = deferred<RuntimeTranscriptResponse>()
+    getTranscript.mockReturnValueOnce(delayed.promise)
+    let request!: Promise<unknown>
+    await act(() => {
+      request = state.reloadTranscript(first, 'reconnect')
+    })
+    const append = (delta: string, offset: number) =>
+      act(() =>
+        state.dispatchMessages({
+          type: 'stream',
+          event: {
+            name: 'response.output_text.delta',
+            payload: {
+              ...first,
+              threadId: 'root',
+              subtaskId: 'turn',
+              clientUserMessageId: 'ask',
+              data: { item_id: 'text', delta, item_offset_chars: offset },
+            },
+          },
+        })
+      )
+    await append('!', 4)
+    expect(state.messages.at(-2)?.content).toBe('Question')
+    await act(async () => {
+      delayed.resolve(splitPage('tail', true))
+      await request
+    })
+    expect(state.messages.map(row => row.content)).toEqual(['Question', 'Done!'])
+    await append('?', 5)
+    expect(state.messages.map(row => row.content)).toEqual(['Question', 'Done!?'])
+  })
 
   it('keeps an accepted opening question before guidance from an older page', async () => {
     getTranscript.mockResolvedValueOnce(splitPage('tail', true))

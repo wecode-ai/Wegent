@@ -151,24 +151,29 @@ export function applyMobileUserInputResponse(
   )
 }
 
+export type MobileInputSettlement = RequestUserInputResponse | 'cancelled'
+
+function cancelInput(block: ChatToolBlock, key: string): ChatToolBlock {
+  if (
+    !isPendingRequestUserInputBlock(block) ||
+    requestUserInputPayloadKey(block.renderPayload) !== key
+  )
+    return block
+  return {
+    ...block,
+    status: 'done',
+    renderPayload: { ...block.renderPayload, interactionStatus: 'cancelled' },
+  }
+}
+
 export function settleMobileUserInput(messages: ChatMessage[], key: string): ChatMessage[] {
-  return updateSnapshotBlocks(messages, block => {
-    if (
-      !isPendingRequestUserInputBlock(block) ||
-      requestUserInputPayloadKey(block.renderPayload) !== key
-    )
-      return block
-    return {
-      ...block,
-      status: 'done',
-      renderPayload: { ...block.renderPayload, interactionStatus: 'cancelled' },
-    }
-  })
+  return updateSnapshotBlocks(messages, block => cancelInput(block, key))
 }
 
 export function reconcileMobileSnapshot(
   previous: ChatMessage[],
   snapshot: ChatMessage[],
+  settledInputs?: ReadonlyMap<string, MobileInputSettlement>,
   updateAgent?: UpdateAgent
 ): ChatMessage[] {
   let previousBlocks: Map<string, ChatToolBlock> | undefined
@@ -187,18 +192,29 @@ export function reconcileMobileSnapshot(
         }
       }
       const local = previousBlocks.get(block.id)
-      if (!local || local === block || !isRequestUserInputBlock(local)) return block
+      const key = requestUserInputPayloadKey(block.renderPayload)
       if (
-        requestUserInputPayloadKey(local.renderPayload) !==
-        requestUserInputPayloadKey(block.renderPayload)
-      )
-        return block
-      if (
-        local.renderPayload.interactionStatus === 'cancelled' &&
-        isPendingRequestUserInputBlock(block)
-      )
-        return local
-      return preserveRequestUserInputResponse(local, block) as ChatToolBlock
+        local &&
+        local !== block &&
+        isRequestUserInputBlock(local) &&
+        requestUserInputPayloadKey(local.renderPayload) === key
+      ) {
+        if (
+          local.renderPayload.interactionStatus === 'cancelled' &&
+          isPendingRequestUserInputBlock(block)
+        )
+          return local
+        const preserved = preserveRequestUserInputResponse(local, block)
+        if (preserved !== block) return preserved as ChatToolBlock
+      }
+      // An omitted question can reappear on a different page or in a new block.
+      // Restore only its own receipt during the existing snapshot pass.
+      if (!key) return block
+      const settled = settledInputs?.get(key)
+      if (!settled) return block
+      return settled === 'cancelled'
+        ? cancelInput(block, key)
+        : (applyRequestUserInputResponseToBlock(block, settled) as ChatToolBlock)
     },
     updateAgent
   )

@@ -316,6 +316,8 @@ export class FollowUpQueue {
         id: correction?.clientGuidanceId ?? message.id,
         role: 'user',
         status: mode === 'guide' ? 'pending' : 'completed',
+        // A split history page may arrive before the stream binds this receipt to its turn.
+        ...(mode !== 'guide' && !correction && { pendingDelivery: false }),
         ...(turnId && { turnId, subtaskId: turnId, taskId: address.taskId }),
         content: correction?.content ?? message.content,
         attachments: message.attachments,

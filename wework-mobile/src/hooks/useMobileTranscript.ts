@@ -7,13 +7,9 @@ import {
   type TranscriptEventScope,
 } from '@/domain/mobileMessageFields'
 import { userMessageIndices } from '@/domain/editableGuidance'
-import { resolveMobileUserInput } from '@/domain/requestUserInput'
+import { type MobileInputSettlement, resolveMobileUserInput } from '@/domain/requestUserInput'
 import { olderTranscriptPage, type TranscriptEdges } from '@/domain/runtimeTranscript'
-import {
-  changedStreamIndex,
-  createPreviewOverlay,
-  type PreviewOverlay,
-} from '@/domain/transcriptRows'
+import { createPreviewOverlay, type PreviewOverlay } from '@/domain/transcriptRows'
 import {
   excludeSupersededMessages,
   hydrateRuntimeTranscript,
@@ -60,7 +56,7 @@ interface ConversationSnapshot {
   buffered: ChatAction[]
   paginationGeneration: number
   supersededTurnIds: Set<string>
-  settledInputs: Map<string, ChatAction>
+  settledInputs: Map<string, MobileInputSettlement>
   hydrationMessages?: ChatMessage[]
   recovering?: boolean
   pending?: { threadId?: string | null; request: Promise<RuntimeTranscriptResponse | null> }
@@ -396,29 +392,16 @@ export function useMobileTranscript(
         )
           bindThread(entry, identity.threadId)
       }
-      const key =
-        action.type === 'user-input-response'
-          ? requestUserInputResponseKey(action.response)
-          : action.type === 'user-input-cancelled'
-            ? action.key
-            : null
-      if (key) entry.settledInputs.set(key, action)
+      if (action.type === 'user-input-response') {
+        const key = requestUserInputResponseKey(action.response)
+        if (key) entry.settledInputs.set(key, action.response)
+      } else if (action.type === 'user-input-cancelled') {
+        entry.settledInputs.set(action.key, 'cancelled')
+      }
       if (entry.hydrationMessages) entry.buffered.push(action)
-      const previous = entry.messages
-      entry.messages = chatReducer(previous, action)
+      entry.messages = chatReducer(entry.messages, action, entry.settledInputs)
       if (action.type === 'stream' && action.event.name === 'response.completed' && entry.loaded)
         void entry.store?.write(entry.messages)
-      // Row-only edits have already been checked for question changes by the reducer.
-      // History, new blocks and user bindings still need the accepted answers.
-      if (
-        !key &&
-        entry.messages !== previous &&
-        changedStreamIndex(entry.messages) === undefined &&
-        !(action.type === 'stream' && action.event.name === 'response.output_text.discarded')
-      ) {
-        for (const settled of entry.settledInputs.values())
-          entry.messages = chatReducer(entry.messages, settled)
-      }
       entry.touchedAt = Date.now()
       publish(address, entry)
     },
@@ -578,12 +561,11 @@ export function useMobileTranscript(
             superseded: entry.supersededTurnIds,
             changedThread,
             previousThreadId: previousThread,
+            settledInputs: entry.settledInputs,
             recovering,
             edges: entry.edges,
           })
           entry.messages = hydrated.messages
-          for (const settled of entry.settledInputs.values())
-            entry.messages = chatReducer(entry.messages, settled)
           entry.edges = hydrated.edges
           const reachedStart = transcript.hasMoreBefore === false && !transcript.beforeCursor
           if (!entry.loaded || changedThread || hydrated.resetPagination || reachedStart) {
@@ -674,11 +656,10 @@ export function useMobileTranscript(
             const prependHistory = (rows: ChatMessage[]) =>
               chatReducer(
                 superseded.size === previousSize ? rows : withdrawHistory(rows, superseded),
-                prepend
+                prepend,
+                entry.settledInputs
               )
             entry.messages = prependHistory(entry.messages)
-            for (const settled of entry.settledInputs.values())
-              entry.messages = chatReducer(entry.messages, settled)
             if (entry.hydrationMessages) {
               entry.hydrationMessages = prependHistory(entry.hydrationMessages)
             }

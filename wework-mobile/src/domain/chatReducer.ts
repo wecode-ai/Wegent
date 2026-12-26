@@ -39,6 +39,7 @@ import type {
 import {
   applyMobileUserInputResponse,
   isRequestUserInputBlock,
+  type MobileInputSettlement,
   pendingMobileUserInput,
   retainPendingMobileUserInput,
   reconcileMobileSnapshot,
@@ -124,7 +125,11 @@ function sameUserInput(before: ChatMessage, after: ChatMessage) {
   return !changed(before, after) && !changed(after, before)
 }
 
-export function chatReducer(state: ChatMessage[], action: ChatAction): ChatMessage[] {
+export function chatReducer(
+  state: ChatMessage[],
+  action: ChatAction,
+  settledInputs?: ReadonlyMap<string, MobileInputSettlement>
+): ChatMessage[] {
   if (
     (action.type === 'stream' && action.event.name === 'response.guidance.applied') ||
     (action.type === 'follow-up' && action.message.runtimeGuidance && !action.correction)
@@ -167,7 +172,10 @@ export function chatReducer(state: ChatMessage[], action: ChatAction): ChatMessa
     }
     // A binding may move the user. Subsequent projection updates existing
     // rows or inserts an assistant, never reorders the bound snapshot.
-    return retainMessageOrder(bound, resolveMobileUserInput(reconcileMobileSnapshot(state, next)))
+    return retainMessageOrder(
+      bound,
+      resolveMobileUserInput(reconcileMobileSnapshot(state, next, settledInputs))
+    )
   }
   const reduced = reduceChat(state, action)
   if (reduced === state) return state
@@ -176,6 +184,7 @@ export function chatReducer(state: ChatMessage[], action: ChatAction): ChatMessa
   const reconciled = reconcileMobileSnapshot(
     state,
     reduced,
+    settledInputs,
     removed?.size
       ? (block, index, source) => withoutSupersededChildren(block, index, source, removed)
       : undefined

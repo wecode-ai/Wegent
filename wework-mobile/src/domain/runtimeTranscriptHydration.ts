@@ -7,6 +7,7 @@ import {
 } from '../../../packages/chat-core/src/response-api-decoder'
 import { normalizeBlockStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
 import { chatReducer, type ChatAction } from './chatReducer'
+import type { MobileInputSettlement } from './requestUserInput'
 import { latestPageSource, latestTranscriptPage, type TranscriptEdges } from './runtimeTranscript'
 import { parentUpdates, pruneRetainedParent, refreshRetainedParent } from './transcriptChildren'
 import { UserMessageIndex, userMessageIndices } from './editableGuidance'
@@ -38,6 +39,7 @@ export function hydrateRuntimeTranscript(
     changedThread?: boolean
     previousThreadId?: string | null
     recovering?: boolean
+    settledInputs?: ReadonlyMap<string, MobileInputSettlement>
     edges?: TranscriptEdges
   } = {}
 ) {
@@ -138,16 +140,21 @@ export function hydrateRuntimeTranscript(
   })
   // Local sends can already have receipts before the first successful page.
   // A disjoint initial or recovery page precedes these live rows.
-  let messages = chatReducer(retained, {
-    type: 'merge-latest',
-    messages: incoming,
-    superseded,
-    splitReply,
-    beforeLive: firstOverlap < 0 && (!loaded || recovering),
-    commandExits: turns ? commandExits : undefined,
-    running: transcript.running,
-    recovery: recovering ? gaps : undefined,
-  })
+  const settledInputs = options.changedThread ? undefined : options.settledInputs
+  let messages = chatReducer(
+    retained,
+    {
+      type: 'merge-latest',
+      messages: incoming,
+      superseded,
+      splitReply,
+      beforeLive: firstOverlap < 0 && (!loaded || recovering),
+      commandExits: turns ? commandExits : undefined,
+      running: transcript.running,
+      recovery: recovering ? gaps : undefined,
+    },
+    settledInputs
+  )
   const statusByTurn = new Map<string, ChatMessage['status']>()
   const runningCommands = new Map<string, Set<string>>()
   for (const message of snapshot) {
@@ -212,11 +219,11 @@ export function hydrateRuntimeTranscript(
         continue
       if (subtaskId && isTextDelta(name)) {
         const replay = positionBufferedTextDelta(action, subtaskId, observedText, snapshotText)
-        if (replay) messages = chatReducer(messages, replay)
+        if (replay) messages = chatReducer(messages, replay, settledInputs)
         continue
       }
     }
-    messages = chatReducer(messages, action)
+    messages = chatReducer(messages, action, settledInputs)
   }
   return { messages, resetPagination, edges: latest.edges, firstTurn: latest.first }
 }
