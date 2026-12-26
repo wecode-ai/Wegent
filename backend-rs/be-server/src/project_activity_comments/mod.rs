@@ -14,7 +14,10 @@ pub(crate) use automation::{BoardComment, board_comment, stage_board_comment, va
 mod automation_journal;
 mod collaboration;
 mod delete;
-pub(crate) use collaboration::{MemberReply, manager_session, next_manager};
+pub(crate) use collaboration::{
+    MANAGER_TURN_LIMIT, ReplyRoute, manager_resume_id, manager_round_turn, manager_session,
+    next_manager,
+};
 mod external;
 mod mentions;
 mod push;
@@ -268,13 +271,22 @@ async fn add_activity_comment(
     project_id: &str,
     item_id: &str,
     #[auth] current_user: DeferredFlexibleUser,
+    #[header("authorization")] header: Option<&str>,
     body: Value,
 ) -> Result<Value, FastApiError> {
     let mut input = decode_body(body)?;
     input.validate()?;
     if input.collaboration.is_some() {
-        return collaboration::publish(state, &http, project_id, item_id, current_user, &input)
-            .await;
+        return collaboration::publish(
+            state,
+            &http,
+            project_id,
+            item_id,
+            current_user,
+            header,
+            &input,
+        )
+        .await;
     }
     let Some(identity) = input.stand_in.as_ref() else {
         return automation::publish(state, &http, project_id, item_id, current_user, &input).await;

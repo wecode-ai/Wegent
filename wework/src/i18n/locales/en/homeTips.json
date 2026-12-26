@@ -1256,6 +1256,11 @@
       "id": "groupProjectsByDevice",
       "module": "sidebar",
       "text": "To arrange projects across devices, open … next to Project spaces in the sidebar and turn off “Group by device”. Then drag projects into place."
+    },
+    {
+      "id": "issueTeamQuestion",
+      "module": "collab",
+      "text": "When an agent on a cloud Issue mentions you and waits for an answer, select Reply under the question to continue the original task."
     }
   ]
 }

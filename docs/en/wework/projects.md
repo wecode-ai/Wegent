@@ -756,6 +756,12 @@ Comments in the issue activity have two different execution semantics:
 - Sending a new top-level comment from the bottom composer creates a separate execution task from the issue title, description, attachments, and current project configuration. The new task can read the issue context, but it does not automatically inherit another execution task's conversation history.
 - Selecting **Reply** inside an execution activity continues the original execution task and model session owned by that activity. Use it to add requirements, ask follow-up questions, or request corrections without creating another parallel task.
 
+When a team needs your input on a cloud project Issue, the manager or an assigned member mentions you in the activity feed. Select **Reply** on the question. For example, if the manager asks who should get a new feature, your reply lets it delegate work in the same conversation. If a member later asks about the default setting, reply to that question to continue the existing assignment.
+
+The current round stays open while the team waits. Only a mentioned person who still has permission to run the agent can answer the question. Other people can join the discussion without resuming the work. A business answer does not grant permission to perform an action.
+
+If the system schedules a retry for the manager during status reconciliation, the retry uses your original answer. If the executor reports a failure directly or the system schedules no retry, the question returns to waiting while it is still current. Select **Reply** on that same question and answer again.
+
 The **Execution tasks** section lists these independent tasks separately. An increased task count normally means that a new top-level comment was sent; a thread reply adds another turn to the original task instead.
 
 In the web interface, execution-activity replies retain unsent queued content. If the runtime connection or status read fails, inspect the error and retry from the reply area. The reply continues the original task after the connection recovers and its current execution state is read. Events from the old connection cannot release queued replies during reconnection, and reconnection does not create a replacement task.

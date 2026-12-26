@@ -16,7 +16,7 @@ pub(crate) mod runner_annotation;
 pub(crate) mod runner_eligibility;
 mod runner_group_authority;
 mod statuses;
-pub(crate) use statuses::assignment_progress;
+pub(crate) use statuses::{assignment_progress, list_questions_sql};
 pub use statuses::{manager_round_finished, manager_round_outcomes};
 pub use wegent_backend_persistence::transaction_view::TransactionView;
 pub(crate) mod revocation;

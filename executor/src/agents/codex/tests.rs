@@ -3750,7 +3750,8 @@ fn default_mode_questions_are_disabled_only_in_collaboration_agent_threads() {
         request.extra.insert(
             "origin".into(),
             json!({
-                "type": "issue_dispatch", "dispatchRole": role, "initiatedBy": initiator
+                "type": "issue_dispatch", "dispatchRole": role, "initiatedBy": initiator,
+                "projectStore": "backend", "cloudProjectId": "12", "loopItemId": "ISSUE-1"
             }),
         );
         let config = CodexLaunchConfig::default();
@@ -3759,6 +3760,15 @@ fn default_mode_questions_are_disabled_only_in_collaboration_agent_threads() {
             thread_resume_params("existing", &request, &config),
         ] {
             assert_eq!(params["config"][key].as_bool(), expected);
+            let policy = params["developerInstructions"].as_str().unwrap();
+            assert_eq!(
+                policy.contains(WEWORK_HUMAN_INPUT_INSTRUCTIONS),
+                expected.is_none()
+            );
+            assert_eq!(
+                policy.contains("wait_for_reply=true"),
+                expected == Some(false)
+            );
         }
     }
     let ordinary = thread_start_params(&ExecutionRequest::default(), &CodexLaunchConfig::default());
@@ -4715,7 +4725,11 @@ fn github_cli_input_does_not_activate_official_connector_or_plugin_skill() {
         ),
         vec![text_input("GitHub (gh)".to_owned())]
     );
-    let instructions = codex_thread_developer_instructions("user settings", "task settings");
+    let instructions = codex_thread_developer_instructions(
+        "user settings",
+        "task settings",
+        WEWORK_HUMAN_INPUT_INSTRUCTIONS,
+    );
     assert!(instructions.contains(host_skills::INSTRUCTIONS));
     assert!(!instructions.contains("connectorSlug=wework-github-cli"));
     assert!(!instructions.contains("artifact declare --path"));
@@ -4729,7 +4743,8 @@ fn python_plugin_routing_is_present_only_on_managed_desktop_executors() {
     env::remove_var("WEWORK_PYTHON_RUNTIME_URL");
     env::remove_var("WEWORK_PYTHON_RUNTIME_TOKEN");
     assert!(
-        !codex_thread_developer_instructions("", "").contains(crate::plugin_python::INSTRUCTIONS)
+        !codex_thread_developer_instructions("", "", WEWORK_HUMAN_INPUT_INSTRUCTIONS)
+            .contains(crate::plugin_python::INSTRUCTIONS)
     );
     let mut request = ExecutionRequest::default();
     assert!(!crate::agents::build_claude_command(&request, "claude")
@@ -4740,7 +4755,7 @@ fn python_plugin_routing_is_present_only_on_managed_desktop_executors() {
         "WEWORK_PYTHON_RUNTIME_URL",
         "http://127.0.0.1:1234/runtime/python/ensure",
     );
-    let instructions = codex_thread_developer_instructions("", "");
+    let instructions = codex_thread_developer_instructions("", "", WEWORK_HUMAN_INPUT_INSTRUCTIONS);
     assert!(instructions.contains(crate::plugin_python::INSTRUCTIONS));
     assert!(instructions.contains(host_skills::INSTRUCTIONS));
     assert!(host_skills::INSTRUCTIONS.contains("visualization"));

@@ -19,6 +19,7 @@ use std::sync::Arc;
 use brz_mysql::MysqlTransaction as _;
 use brz_socket_io::ClientError;
 use serde_json::{Value, json};
+use wegent_project_coordination::project_execution::manager_reply::ManagerAnswer;
 
 use crate::socketio::device_lifecycle::publish_room_event;
 use crate::socketio::device_runtime_event::{
@@ -92,7 +93,7 @@ pub(crate) async fn accept(
     let accepted = payload.get("accepted").is_some_and(python_truthy);
     let error = payload.get("error").and_then(Value::as_str);
 
-    let Some(row) = execution_identity(state, execution_id).await? else {
+    let Some(row) = execution_identity(state, execution_id, accepted).await? else {
         return Ok(identity_mismatch());
     };
     if row.executor_owner_user_id != user_id
@@ -112,8 +113,11 @@ pub(crate) async fn accept(
 }
 
 /// One `loop_item_executions` identity row.
+#[derive(brz_mysql::FromMysqlRow)]
 struct ExecutionRow {
     id: i64,
+    loop_item_id: Option<String>,
+    answer_origin: Option<brz_mysql::Json<Value>>,
     executor_owner_user_id: i64,
     runtime_device_id: String,
     runtime_instance_id: String,
@@ -126,38 +130,28 @@ struct ExecutionRow {
 async fn execution_identity(
     state: &AppState,
     execution_id: i64,
+    accepted: bool,
 ) -> Result<Option<ExecutionRow>, ClientError> {
-    #[derive(brz_mysql::FromMysqlRow)]
-    struct Row {
-        id: i64,
-        executor_owner_user_id: i64,
-        runtime_device_id: String,
-        runtime_instance_id: String,
-        runtime_task_id: String,
-        status: String,
-        version: i64,
-    }
-    let row: Option<Row> = state
+    let origin = if accepted {
+        "NULL"
+    } else {
+        "CASE WHEN execution_scope LIKE 'comment:%' AND JSON_VALID(execution_payload) THEN JSON_OBJECT(
+            'manager_question_root_id', execution_payload->'$.origin_context.manager_question_root_id',
+            'collaboration_dispatch_execution_id', execution_payload->'$.origin_context.collaboration_dispatch_execution_id',
+            'dispatch_role', execution_payload->'$.origin_context.dispatch_role') END"
+    };
+    state
         .mysql
         .fetch_optional(
-            "SELECT id, executor_owner_user_id, runtime_device_id, runtime_instance_id, \
-             runtime_task_id, status, version FROM loop_item_executions WHERE id = ?",
+            format!("SELECT id, loop_item_id, executor_owner_user_id, runtime_device_id, runtime_instance_id,
+             runtime_task_id, status, version, {origin} AS answer_origin FROM loop_item_executions WHERE id = ?"),
             (execution_id,),
         )
         .await
         .map_err(|error| {
             tracing::error!(%error, execution_id, "runtime.tasks.accept identity read failed");
             internal_error()
-        })?;
-    Ok(row.map(|row| ExecutionRow {
-        id: row.id,
-        executor_owner_user_id: row.executor_owner_user_id,
-        runtime_device_id: row.runtime_device_id,
-        runtime_instance_id: row.runtime_instance_id,
-        runtime_task_id: row.runtime_task_id,
-        status: row.status,
-        version: row.version,
-    }))
+        })
 }
 
 /// Record Runtime acceptance. The first running event promotes the execution
@@ -211,10 +205,21 @@ async fn reject_claimed(
         .filter(|value| !value.is_empty())
         .unwrap_or("Executor rejected runtime task creation");
     let now = utc_now();
+    let answer = row
+        .answer_origin
+        .as_ref()
+        .and_then(|origin| ManagerAnswer::from_origin(row.id, &origin.0));
     let executed = state
         .mysql
         .with_transaction(async |transaction| {
-            transaction
+            if answer.is_some() {
+                runtime_projection::lifecycle::lock_issue_version(
+                    transaction,
+                    row.loop_item_id.as_deref(),
+                )
+                .await?;
+            }
+            let result = transaction
                 .execute(
                     "UPDATE loop_item_executions SET status='failed', error_message=?, \
                      execution_note='runtime_start_rejected', \
@@ -229,7 +234,13 @@ async fn reject_claimed(
                         row.version,
                     ),
                 )
-                .await
+                .await?;
+            if result.rows_affected == 1
+                && let Some(answer) = &answer
+            {
+                answer.restore(transaction).await?;
+            }
+            Ok(result)
         })
         .await
         .map_err(|error| {
