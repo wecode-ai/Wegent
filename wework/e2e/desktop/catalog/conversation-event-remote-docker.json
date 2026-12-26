@@ -49,6 +49,8 @@
     "wework/src/components/layout/useWorkbenchPaneSession*",
     "wework/src/components/layout/EnvironmentSummaryOverview*",
     "wework/src/components/chat/composer/GoalStatusBar*",
+    "wework/e2e/desktop/modules/conversation-event-calendar-store.mjs",
+    "wework/e2e/desktop/modules/conversation-event-docker-calendar.mjs",
     "wework/e2e/desktop/modules/conversation-event-docker.mjs",
     "wework/e2e/desktop/modules/conversation-event-docker-dingtalk.mjs",
     "wework/e2e/desktop/modules/conversation-event-model.mjs",
