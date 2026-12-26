@@ -1,3 +1,4 @@
+mod sidebar;
 use super::*;
 
 fn invalid() -> AppIpcError {
@@ -218,69 +219,6 @@ async fn project_settings(key: String, patch: Option<Value>) -> Result<Value, Ap
 }
 
 impl RuntimeWorkRpcHandler {
-    async fn sidebar_settings(
-        &self,
-        context: &ControlContext,
-        scope: &str,
-        key: String,
-        patch: Option<&Value>,
-    ) -> Result<Value, AppIpcError> {
-        let schema = json!({"pinned":{"type":"boolean"}});
-        validate_patch(&schema, patch)?;
-        let task = scope == "task_sidebar";
-        let id = if task {
-            let (local, thread, cloud) =
-                self.read_control_target(&json!({"conversation_id":key}), |link| {
-                    if patch.is_some() && restricted_execution(link) {
-                        return Err(control_target_restriction(
-                            &self.device_id,
-                            &link.local_task_id,
-                            link.runtime_handle.get("origin"),
-                        ));
-                    }
-                    Ok((
-                        link.local_task_id.clone(),
-                        link.thread_id.clone(),
-                        cloud_bound(link),
-                    ))
-                })??;
-            if cloud {
-                self.authorize_bound_control_task(context, &local).await?;
-            }
-            thread.filter(|id| !id.trim().is_empty()).unwrap_or(local)
-        } else {
-            key
-        };
-        let desired = patch.and_then(|fields| fields["pinned"].as_bool());
-        let pinned = tokio::task::spawn_blocking(move || {
-            let index = CodexGlobalProjectIndex::load();
-            let previous = if task {
-                index.pinned_thread_order(&id).is_some()
-            } else {
-                index
-                    .project_for_key(&id)
-                    .filter(|p| p.key == id)
-                    .ok_or_else(invalid)?
-                    .pinned
-            };
-            let Some(pinned) = desired.filter(|pin| *pin != previous) else {
-                return Ok(previous);
-            };
-            if task {
-                set_codex_global_thread_pinned(&id, pinned, None)
-            } else {
-                set_codex_global_project_pinned(&id, pinned, None)
-            }
-            .map_err(|_| {
-                AppIpcError::new("codex_global_state_error", "Could not save sidebar pin")
-            })?;
-            Ok::<_, AppIpcError>(pinned)
-        })
-        .await
-        .map_err(|_| AppIpcError::new("settings_unavailable", "Sidebar unavailable"))??;
-        Ok(json!({"schema":schema,"settings":{"pinned":pinned}}))
-    }
-
     async fn hook_settings(
         &self,
         args: &Value,

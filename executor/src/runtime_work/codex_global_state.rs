@@ -243,6 +243,10 @@ impl CodexGlobalProjectIndex {
         cached_codex_global_project_index()
     }
 
+    pub(crate) fn project_position(&self, key: &str) -> Option<usize> {
+        self.projects_by_key.get(key).copied()
+    }
+
     pub fn projects(&self) -> &[CodexGlobalProject] {
         &self.projects
     }
@@ -1143,6 +1147,10 @@ fn apply_codex_global_state_ops(
                 if let (Some(project_key), Some(thread_id)) =
                     (op.project_key.as_deref(), op.thread_id.as_deref())
                 {
+                    assign_thread_to_project_payload(payload, thread_id, project_key);
+                    if let Some(before_thread_id) = op.before_id.as_deref() {
+                        assign_thread_to_project_payload(payload, before_thread_id, project_key);
+                    }
                     reorder_project_thread_payload(
                         payload,
                         project_key,
@@ -1896,6 +1904,41 @@ fn set_project_appearance_payload(
     }
 }
 
+// Direct ordering must never create a project assignment, even if membership
+// changes between authorization and the serialized write.
+pub(crate) fn sort_existing_project_thread(
+    project_key: &str,
+    thread_id: &str,
+    before: Option<&str>,
+) -> Result<(), String> {
+    project_state_store::update(|payload| {
+        reorder_project_thread_payload(payload, project_key, thread_id, before, before.is_none());
+        Ok(((), true))
+    })
+}
+
+pub(crate) fn change_project_color(key: &str, color: Option<&str>) -> Result<(), String> {
+    project_state_store::update(|payload| {
+        let mut appearance = payload
+            .get(PROJECT_APPEARANCES_KEY)
+            .and_then(|items| items.get(key))
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(color) = color {
+            appearance.insert("color".into(), json!(color));
+        } else {
+            appearance.remove("color");
+        }
+        set_project_appearance_payload(
+            payload,
+            key,
+            (!appearance.is_empty()).then_some(Value::Object(appearance)),
+        );
+        Ok(((), true))
+    })
+}
+
 fn reorder_project_thread_payload(
     payload: &mut Map<String, Value>,
     project_key: &str,
@@ -1903,10 +1946,6 @@ fn reorder_project_thread_payload(
     before_thread_id: Option<&str>,
     insert_at_end: bool,
 ) {
-    assign_thread_to_project_payload(payload, thread_id, project_key);
-    if let Some(before_thread_id) = before_thread_id {
-        assign_thread_to_project_payload(payload, before_thread_id, project_key);
-    }
     let orders = payload
         .entry(SIDEBAR_PROJECT_THREAD_ORDERS_KEY.to_owned())
         .or_insert_with(|| Value::Object(Map::new()));

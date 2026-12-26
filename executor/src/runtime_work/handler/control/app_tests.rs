@@ -188,6 +188,36 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
                     assert_eq!(write,saved);
                 }
             }
+            // Manual sorting must never assign either conversation to the project.
+            let other=tempfile::tempdir().unwrap();
+            handler.upsert_local_project(json!({"projectKey":"other","name":"Other","roots":[other.path()]})).await.unwrap();
+            for (task,key) in [("moving","settings-test"),("anchor","settings-test"),("foreign","other")] {
+                let mut link=seed(&handler,task);
+                link.runtime_project_key=Some(key.into());
+                handler.store.upsert_task(link);
+            }
+            let order=|anchor:&str| json!({"scope":"task_sidebar","target":workbench_control::conversation_id(DEVICE,"moving"),"patch":{"before":workbench_control::conversation_id(DEVICE,anchor)}});
+            let ctx=context_for_device(DEVICE,"caller");
+            for invalid in ["moving","foreign"] {
+                assert_eq!(handler.control_workbench_settings(&ctx,order(invalid)).await.unwrap_err().code,"bad_request");
+            }
+            let sorted=tool(&runtime,&context,"update_workbench_settings",order("anchor")).await;
+            assert_eq!(sorted["settings"]["manualPosition"],0);
+            let index=CodexGlobalProjectIndex::load();
+            assert_eq!(index.thread_sort_order("settings-test","thread-anchor",0),1);
+            for thread in ["thread-moving","thread-anchor","thread-foreign"] {
+                assert!(index.sidebar_project_key_for_thread(thread).is_none());
+            }
+            let marker=json!({"kind":"emoji","emoji":"🌲"});
+            crate::runtime_work::codex_global_state::set_codex_global_project_appearance("settings-test",Some(json!({"marker":marker}))).unwrap();
+            for color in [json!("green"), Value::Null]{
+                let result=tool(&runtime,&context,"update_workbench_settings",json!({"scope":"project_sidebar","target":target,"patch":{"color":color}})).await;
+                assert_eq!(result["settings"]["color"],color);
+                let index=CodexGlobalProjectIndex::load();
+                assert_eq!(index.project_for_key("settings-test").unwrap().appearance.as_ref().unwrap()["marker"],marker);
+            }
+            let moved=tool(&runtime,&context,"update_workbench_settings",json!({"scope":"project_sidebar","target":target,"patch":{"before":"other"}})).await;
+            assert_eq!(moved["settings"]["position"],0);
             let hooks=tool(&runtime,&context,"get_workbench_settings",json!({"scope":"hook"})).await;
             assert!(hooks["settings"]["items"].is_array());
             let supervisor = tool(
