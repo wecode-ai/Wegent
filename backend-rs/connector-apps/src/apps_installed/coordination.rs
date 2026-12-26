@@ -9,7 +9,10 @@ use super::{
 };
 use brz_redis::{Redis, RedisService, SetExpiration, SetOptions};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::{
+    sync::{LazyLock, Mutex},
+    time::Duration,
+};
 use tokio::time::{Instant, timeout};
 
 tokio::task_local! {static REDIS:Option<RedisService>;}
@@ -77,25 +80,69 @@ redis.call('ZADD',KEYS[1],now+180000,ARGV[1])
 redis.call('EXPIRE',KEYS[1],181)
 return 1
 "#;
-pub(super) async fn enter(origin: &str) -> Result<Option<Lease>, McpError> {
+
+#[derive(Default)]
+struct WarningWindow {
+    next: Option<Instant>,
+    suppressed: u64,
+}
+
+impl WarningWindow {
+    fn record(&mut self, now: Instant) -> Option<u64> {
+        if self.next.is_some_and(|next| now < next) {
+            self.suppressed = self.suppressed.saturating_add(1);
+            return None;
+        }
+        self.next = Some(now + Duration::from_secs(60));
+        Some(std::mem::take(&mut self.suppressed))
+    }
+}
+
+fn warn_admission_failure(error: Option<brz_redis::ErrorKind>, discovery: bool) {
+    // An outage may affect every request. Keep one window per failure path per process.
+    static TIMEOUT: LazyLock<Mutex<WarningWindow>> = LazyLock::new(Default::default);
+    static REDIS_ERROR: LazyLock<Mutex<WarningWindow>> = LazyLock::new(Default::default);
+    let window = if error.is_some() {
+        &REDIS_ERROR
+    } else {
+        &TIMEOUT
+    };
+    let report = window
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .record(Instant::now());
+    if let Some(suppressed) = report {
+        // Raw Redis details may include sensitive data.
+        let reason = match error {
+            Some(kind) => format!("redis_eval_{kind:?}"),
+            None => "admission_timeout".to_owned(),
+        };
+        let budget_ms = BUDGET.as_millis();
+        tracing::warn!(
+            "MCP cluster admission unavailable, using process limits (reason={reason} budget_ms={budget_ms} discovery_permit={discovery} suppressed={suppressed})"
+        );
+    }
+}
+
+pub(super) async fn enter(origin: &str, discovery: bool) -> Result<Option<Lease>, McpError> {
     let (Some(redis), Some(owner)) = (redis(), owner()) else {
         return Ok(None);
     };
     let key = format!("wegent:mcp:active:{:x}", Sha256::digest(origin));
-    let allowed: Option<i64> = timeout(BUDGET, redis.eval(ENTER, [&key], [&owner]))
-        .await
-        .ok()
-        .and_then(Result::ok);
-    match allowed {
-        Some(1) => Ok(Some(Lease {
+    match timeout(BUDGET, redis.eval::<_, _, _, i64>(ENTER, [&key], [&owner])).await {
+        Ok(Ok(1)) => Ok(Some(Lease {
             redis,
             key,
             owner,
             cleanup: Some(FREE),
         })),
-        Some(_) => Err(super::admission::busy()),
-        None => {
-            tracing::warn!("MCP cluster admission unavailable, using process limits");
+        Ok(Ok(_)) => Err(super::admission::busy()),
+        Ok(Err(error)) => {
+            warn_admission_failure(Some(error.kind()), discovery);
+            Ok(None)
+        }
+        Err(_) => {
+            warn_admission_failure(None, discovery);
             Ok(None)
         }
     }
@@ -206,4 +253,15 @@ pub(super) async fn published(
             })
         })
         .collect()
+}
+
+#[test]
+fn admission_warning_reports_suppressed_failures_without_extending_the_window() {
+    let mut window = WarningWindow::default();
+    let start = Instant::now();
+    assert_eq!(window.record(start), Some(0));
+    assert_eq!(window.record(start), None);
+    assert_eq!(window.record(start + Duration::from_secs(59)), None);
+    assert_eq!(window.record(start + Duration::from_secs(60)), Some(2));
+    assert_eq!(window.record(start + Duration::from_secs(120)), Some(0));
 }
