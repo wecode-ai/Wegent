@@ -265,8 +265,10 @@ pnpm --filter wework wework:control stop --session <session-path>
 
 When adding, changing or retiring a user-facing feature, review the home tips.
 Edit both `src/i18n/locales/{zh-CN,en}/homeTips.json` files together. Keep the
-same stable IDs in the same order, with one concrete action per tip. Append new
-pairs or update outdated guidance in place. The app ships the catalogs with
+same stable IDs in the same order. Give each tip the same `module` key in both
+catalogs and localize its label under `modules`. Each tip appears on its own,
+so explain where to take one concrete action and what it does. Append new pairs
+or update outdated guidance in place. The app ships the catalogs with
 each release. Run `node scripts/check-home-tips.mjs` from `wework/` to check
 the working tree. Pre-push reminds authors about feature changes and validates
 changed catalogs in the pushed revision. Skipping the hook skips both checks.

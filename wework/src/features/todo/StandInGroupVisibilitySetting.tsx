@@ -68,6 +68,24 @@ export function StandInGroupVisibilitySetting({
   return (
     <SettingsRow
       className="mt-4 px-0"
+      layout="stacked"
+      headerAction={
+        <>
+          {pending && (
+            <span role="status" className="text-xs text-text-secondary">
+              {t(`standIn.${pending}`)}
+            </span>
+          )}
+          <SettingsSwitch
+            aria-label={label}
+            aria-describedby={descriptionId}
+            data-testid="stand-in-group-visibility"
+            checked={(account.groupVisibility ?? 'owners') === 'owners'}
+            disabled={disabled || !!pending || !!error}
+            onCheckedChange={checked => void update(checked ? 'owners' : 'private')}
+          />
+        </>
+      }
       label={label}
       description={
         <>
@@ -82,20 +100,6 @@ export function StandInGroupVisibilitySetting({
           />
         </>
       }
-    >
-      {pending && (
-        <span role="status" className="text-xs text-text-secondary">
-          {t(`standIn.${pending}`)}
-        </span>
-      )}
-      <SettingsSwitch
-        aria-label={label}
-        aria-describedby={descriptionId}
-        data-testid="stand-in-group-visibility"
-        checked={(account.groupVisibility ?? 'owners') === 'owners'}
-        disabled={disabled || !!pending || !!error}
-        onCheckedChange={checked => void update(checked ? 'owners' : 'private')}
-      />
-    </SettingsRow>
+    />
   )
 }

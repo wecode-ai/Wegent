@@ -518,7 +518,10 @@ pub async fn execution_on(
         &issue.title
     };
     let tail = execution_tail(status);
-    let body = if detail.trim().is_empty() {
+    // Execution results stay on the task. All notification channels share
+    // the same bounded preview, even for reports larger than a MySQL TEXT.
+    let detail = detail.trim();
+    let body = if detail.is_empty() {
         match status {
             "pending_approval" => "机器人任务已进入队列，需要你确认后才会开始执行。".into(),
             "waiting_runtime" => "任务已就绪，选择设备和模型后即可开始执行。".into(),
@@ -528,7 +531,7 @@ pub async fn execution_on(
             _ => "任务已取消。".into(),
         }
     } else {
-        detail.trim().into()
+        detail_preview(detail)
     };
     Ok(Some(
         create_on(

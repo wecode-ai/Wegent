@@ -1,992 +1,1266 @@
 {
+  "modules": {
+    "workbench": "Workbench",
+    "sidebar": "Task sidebar",
+    "composer": "Task composer",
+    "chat": "Task chat",
+    "questions": "AI questions",
+    "files": "Workspace · Files",
+    "review": "Code review",
+    "browser": "Built-in browser",
+    "collab": "Collaboration",
+    "assistants": "My assistants",
+    "scheduled": "Scheduled",
+    "plugins": "Plugins",
+    "notifications": "Notifications",
+    "cloud": "Cloud work",
+    "settings": "Settings"
+  },
   "items": [
     {
       "id": "mention",
-      "text": "Type @ to reference a conversation or Issue and pick up where you left off."
+      "module": "composer",
+      "text": "To pick up an earlier discussion, type @ and select a chat or a collaboration issue, then add your question."
     },
     {
       "id": "split",
-      "text": "Drag a task to a workbench edge to compare conversations."
+      "module": "workbench",
+      "text": "To compare two proposals side by side, drag a second task from the sidebar to the left or right edge of the open chat."
     },
     {
       "id": "myWork",
-      "text": "Open Collaboration → My work → Needs my action to focus on items awaiting you."
+      "module": "collab",
+      "text": "Open My work → Needs my action to see open issues assigned to you. By default, requests for a reply or approval come first."
     },
     {
       "id": "sideChat",
-      "text": "Open a temporary chat from the right workspace’s new tab menu to explore a side question."
+      "module": "workbench",
+      "text": "To explore a question separately, click + in the workspace to the right of your chat and choose Temporary chat."
     },
     {
       "id": "plugin",
-      "text": "Filter plugins by source before searching for a tool."
+      "module": "plugins",
+      "text": "To find a tool that comes with Wework, set Source to Built-in Plugins in the marketplace and search by name."
     },
     {
       "id": "skills",
-      "text": "Type / to choose a skill, then describe your task."
+      "module": "composer",
+      "text": "Type / to see available skills. Choose one and describe what it should work on and the result you want."
     },
     {
       "id": "center",
-      "text": "Drop a task in the center of a pane to replace that pane’s chat."
+      "module": "workbench",
+      "text": "In split view, drag a task from the sidebar to the center of a pane to replace just that chat and keep the others open."
     },
     {
       "id": "longChat",
-      "text": "Hover over a marker on the left of a long chat to preview a turn, then click to jump there."
+      "module": "chat",
+      "text": "To revisit an earlier exchange, hover over a marker on the left of the chat for a preview. Click it to jump there."
     },
     {
       "id": "follow",
-      "text": "Open My work → Following for open items you participate in but don’t own."
+      "module": "collab",
+      "text": "Open My work → Following to track open issues you’re involved in that someone else is handling."
     },
     {
       "id": "trust",
-      "text": "Review the publisher and trust prompt before installing a third-party plugin."
+      "module": "plugins",
+      "text": "Third-party plugins may read local files or send data elsewhere. Check the publisher and the trust notice before installing."
     },
     {
       "id": "plan",
-      "text": "Type /plan and select Plan mode to ask AI for a plan first."
+      "module": "composer",
+      "text": "To review an approach before starting work, type /plan, choose Plan mode and send your request."
     },
     {
       "id": "browserTab",
-      "text": "Use @ in the composer to identify the exact browser tab you want AI to analyze."
+      "module": "composer",
+      "text": "If you have several pages open in the built-in browser, type @ to select a tab and tell AI what to look for."
     },
     {
       "id": "groupReturn",
-      "text": "Click a task with a split badge to restore its pane group and focus that task."
+      "module": "sidebar",
+      "text": "Tasks with the same Split number share a layout. Click one to restore the whole group and focus that task."
     },
     {
       "id": "pencil",
-      "text": "With a project set up, click the pencil in My work to capture an item."
+      "module": "collab",
+      "text": "Once you have a project, click the pencil next to My work to record a new issue without opening the project board."
     },
     {
       "id": "trial",
-      "text": "Open a sample task in plugin details and adapt it before sending."
+      "module": "plugins",
+      "text": "Open an installed plugin and pick an example under Try these tasks. It fills in a draft you can edit before sending."
     },
     {
       "id": "manual",
-      "text": "Ask “Check the Wework manual for how to open a terminal” to find steps for this version."
+      "module": "chat",
+      "text": "For help finding a feature, ask AI a question like “Check the Wework manual. How do I open a terminal?”"
     },
     {
       "id": "lineBreak",
-      "text": "If Enter sends a message, use Shift + Enter to put requirements on a new line."
+      "module": "composer",
+      "text": "If Enter sends your message, press Shift + Enter to put your requirements on a new line in the same message."
     },
     {
       "id": "closePane",
-      "text": "Close the current pane from the title bar’s split menu."
+      "module": "workbench",
+      "text": "To keep only the chats you need, open Split pane actions in the title bar of the pane you want to close and choose Close split pane."
     },
     {
       "id": "fold",
-      "text": "Collapse the creation area in My work to keep the draft and attachments."
+      "module": "collab",
+      "text": "To check the list in My work, click Collapse the composer. Reopen it on the same page to resume your draft with its attachments."
     },
     {
       "id": "diffWrap",
-      "text": "Enable word wrap in Review to read long lines without scrolling sideways."
+      "module": "review",
+      "text": "If a line of code runs off the screen, click Toggle word wrap in the review toolbar to read it without scrolling sideways."
     },
     {
       "id": "auth",
-      "text": "If an installed plugin can’t access an app, check its authorization."
+      "module": "plugins",
+      "text": "If an installed plugin can’t access an app, open the plugin’s details and check the app’s sign-in status under App authorization."
     },
     {
       "id": "reference",
-      "text": "Click a reference before sending to open the original chat without losing your draft."
+      "module": "composer",
+      "text": "To check that you picked the right chat, click its reference in your draft. The original chat opens and your draft stays intact."
     },
     {
       "id": "sidebar",
-      "text": "The default Mac shortcut ⌘B hides the sidebar for a wider chat."
+      "module": "workbench",
+      "text": "To make more room for a long reply on Mac, press ⌘B to hide the left sidebar. Press the same default shortcut to show it again."
     },
     {
       "id": "toolLog",
-      "text": "Expand a completed tool summary to check the commands AI ran."
+      "module": "chat",
+      "text": "To check which commands AI ran, expand a completed tool call in its reply and review the execution details."
     },
     {
       "id": "narrow",
-      "text": "Use the top navigation to switch projects in a narrow collaboration window."
+      "module": "collab",
+      "text": "If the window is too narrow to show the sidebar, open Collaboration navigation at the top of the page to switch projects."
     },
     {
       "id": "authDevice",
-      "text": "Check app sign-in on the target device after switching execution devices."
+      "module": "plugins",
+      "text": "Open Plugins → Manage plugins → Manage by device, choose a device, then open App sign-in to check the account used there."
     },
     {
       "id": "issue",
-      "text": "Click an Issue reference in a message to locate it on the board."
+      "module": "chat",
+      "text": "Click an issue reference in a message to open the project board at that issue and check its progress."
     },
     {
       "id": "queuedEdit",
-      "text": "Choose More → Edit on a queued message to correct it without losing its place."
+      "module": "composer",
+      "text": "To fix a queued message, choose More → Edit next to it above the input box. Saving keeps its place in the queue."
     },
     {
       "id": "right",
-      "text": "On Mac, ⌥⌘B toggles the right workspace by default."
+      "module": "workbench",
+      "text": "To view files alongside a chat on Mac, press ⌥⌘B. This default shortcut shows or hides the workspace on the right."
     },
     {
       "id": "template",
-      "text": "Start from a project template to reuse a familiar division of work."
+      "module": "collab",
+      "text": "To start a project with predefined roles, open Projects → Templates, review the roles and choose Use template."
     },
     {
       "id": "calendarAsk",
-      "text": "Enable confirmation before actions in the assistant calendar and save to require approval for regular calendar tasks."
+      "module": "assistants",
+      "text": "To handle approvals for regular calendar tasks, enable Ask me before acting in Manage assistant → Connections → Calendar and save."
     },
     {
       "id": "config",
-      "text": "For installed plugins that support configuration, open the default configuration in plugin details."
+      "module": "plugins",
+      "text": "To change an installed plugin’s defaults, open its details and choose Plugin configuration → Default configuration if available."
     },
     {
       "id": "file",
-      "text": "Use + beside the composer to attach photos or files for analysis."
+      "module": "composer",
+      "text": "To ask AI about a report or screenshot, choose + → Add photos and files beside the input box and attach it to your question."
     },
     {
       "id": "bottom",
-      "text": "On Mac, ⌘J toggles the bottom panel by default."
+      "module": "workbench",
+      "text": "To check terminal output under a chat on Mac, press ⌘J. The same default shortcut hides the bottom panel again."
     },
     {
       "id": "shareAssistant",
-      "text": "Allow copying when sharing an assistant so a colleague can keep a personal copy."
+      "module": "assistants",
+      "text": "Select Allow recipient to copy under Sharing → Share an assistant or team so a colleague can keep a copy of your assistant."
     },
     {
       "id": "saveTemplate",
-      "text": "Save reusable settings as a template from project configuration sharing."
+      "module": "collab",
+      "text": "To reuse your team’s roles in a future project, go to Project settings → Configuration sharing → Save to my templates."
     },
     {
       "id": "disable",
-      "text": "Disable an unused plugin to keep it installed for later."
+      "module": "plugins",
+      "text": "Disable a plugin in Manage plugins to hide it from new chats. It stays installed so you can turn it back on later."
     },
     {
       "id": "remove",
-      "text": "Remove an unwanted attachment without deleting the original file."
+      "module": "composer",
+      "text": "Attached the wrong file? Remove it from your draft before sending. The original file stays on your computer."
     },
     {
       "id": "watchDoc",
-      "text": "If your connector supports document events, ask AI to resume when a specific document changes."
+      "module": "chat",
+      "text": "If the connected app supports document updates, send AI the link and ask it to summarize the changes when the document is updated."
     },
     {
       "id": "resize",
-      "text": "Drag the sidebar’s right edge to reveal longer task names."
+      "module": "sidebar",
+      "text": "If task names start with the same words, drag the right edge of the sidebar to the right to see more of each title."
     },
     {
       "id": "yaml",
-      "text": "Export project configuration as YAML to reuse it elsewhere."
+      "module": "collab",
+      "text": "To share a project setup, go to Project settings → Configuration sharing → Export configuration (YAML). Check the file before sending it."
     },
     {
       "id": "zip",
-      "text": "Import a ZIP from Create on the Plugins page and review it before installing."
+      "module": "plugins",
+      "text": "Have a plugin ZIP file? Open it via Create → Import plugin and check the source and contents in the preview before installing."
     },
     {
       "id": "childFromComment",
-      "text": "Turn a comment into a sub-Issue and assign it when a new action item comes up."
+      "module": "collab",
+      "text": "To track a follow-up separately, click Create child Issue under a comment, edit the suggested title and choose an assignee."
     },
     {
       "id": "draw",
-      "text": "Use the drawing tool under + to attach a layout sketch."
+      "module": "composer",
+      "text": "To show a layout, choose + → Draw and sketch where things go. Select Add to chat to attach the sketch to your message."
     },
     {
       "id": "arrows",
-      "text": "Tab to the sidebar divider and press Home or End to reach minimum or maximum width."
+      "module": "sidebar",
+      "text": "To resize the sidebar with the keyboard, press Tab to focus its right edge. Press Home for the minimum width or End for the maximum."
     },
     {
       "id": "assignment",
-      "text": "Export agent assignments separately from the project role editor."
+      "module": "collab",
+      "text": "In Agents → All projects, select a project. Use Edit roles → Configuration sharing on a project agent to export its saved roles."
     },
     {
       "id": "sideDraft",
-      "text": "Select a conclusion in side chat and add it to the main draft for editing."
+      "module": "workbench",
+      "text": "Select a passage in Temporary chat on the right and click Add to main chat draft to edit it in the main chat before sending."
     },
     {
       "id": "sketch",
-      "text": "Click a sketch thumbnail before sending to add annotations."
+      "module": "composer",
+      "text": "To annotate a sketch before sending it, click its thumbnail in your draft, choose Edit drawing and then Save drawing."
     },
     {
       "id": "discuss",
-      "text": "Use the question card’s discussion option to think through an answer."
+      "module": "questions",
+      "text": "If you’re unsure how to answer, choose Talk it through on the question card. Discuss the options on the right before submitting."
     },
     {
       "id": "invite",
-      "text": "Choose a role before clicking a search result to add a project member."
+      "module": "collab",
+      "text": "Cloud project admins can use Project members → People → Invite member. Pick a role first. Clicking a result adds that person immediately."
     },
     {
       "id": "quote",
-      "text": "Select a sentence in an AI reply and add it to the composer for a focused follow-up."
+      "module": "chat",
+      "text": "For a follow-up about one sentence, select it in the reply and add it to the input box. Type your question alongside the quote."
     },
     {
       "id": "connectors",
-      "text": "Manage Codex online connector loading under Settings → Integrations → Plugins."
+      "module": "settings",
+      "text": "After signing in to Codex with ChatGPT, turn on Load online connectors in Integrations → Plugins. Each app still needs authorization."
     },
     {
       "id": "exitPlan",
-      "text": "Close the Plan mode chip when you’re ready to proceed."
+      "module": "composer",
+      "text": "Once you approve the plan, click the × on the Plan mode label in the input box and ask AI to start the work."
     },
     {
       "id": "inbox",
-      "text": "Open your pending items to review questions awaiting your input."
+      "module": "workbench",
+      "text": "Choose + → Needs your input in the top tab bar to see AI questions and project issues waiting for you."
     },
     {
       "id": "browserLogin",
-      "text": "Take over the page to sign in. Enter passwords and verification codes only on the intended site."
+      "module": "browser",
+      "text": "When AI asks you to sign in, check the address first. Enter passwords and codes only on the intended site. Keep them out of chat."
     },
     {
       "id": "member",
-      "text": "Edit member responsibilities and move focus away to save."
+      "module": "collab",
+      "text": "In Project settings → Project members, describe each person’s role so AI can suggest an assignee. Click outside the field to save."
     },
     {
       "id": "lang",
-      "text": "Switch between Chinese and English in General settings."
+      "module": "settings",
+      "text": "Open General → Interface language to choose Chinese, English or Follow system. This changes the interface on this device only."
     },
     {
       "id": "goal",
-      "text": "Open the goal editor from + and define what counts as done."
+      "module": "composer",
+      "text": "For ongoing work, set a goal from the + menu. Tell AI what counts as done, such as “Fix sign-in and pass the related tests.”"
     },
     {
       "id": "skillRefresh",
-      "text": "Type $ again after installing a skill in Codex to refresh the list without reopening chat."
+      "module": "composer",
+      "text": "If a newly installed skill is missing from your Codex chat, type $ again to refresh the skill list without leaving the chat."
     },
     {
       "id": "notify",
-      "text": "Filter notifications by source to focus on tasks or collaboration."
+      "module": "notifications",
+      "text": "Click the bell at the top right and choose Task updates to check progress or Collaboration to see project notifications."
     },
     {
       "id": "rights",
-      "text": "Request use access to delegate to a cloud agent, or maintenance access to edit its description or instructions."
+      "module": "collab",
+      "text": "Ask the cloud agent’s owner to grant access under Access and sharing. To edit its description or instructions, ask to be a maintainer."
     },
     {
       "id": "undo",
-      "text": "Use Undo for the current turn and check whether later edits conflict."
+      "module": "chat",
+      "text": "To undo file changes from one reply, click Undo below it and check for conflicts with later edits."
     },
     {
       "id": "send",
-      "text": "Prefer Enter for new lines? Change the send shortcut in General settings."
+      "module": "settings",
+      "text": "To use Enter for new lines, go to General → Message send shortcut and choose ⌘ + Enter or Ctrl + Enter to send."
     },
     {
       "id": "supervise",
-      "text": "Set up supervision under + in a Codex task. Run an early check from the Environment panel."
+      "module": "composer",
+      "text": "Turn on supervision in the + menu to check that Codex stays on track. For an early check, choose Environment → Review now."
     },
     {
       "id": "origin",
-      "text": "Open a notification to see the original task in context."
+      "module": "notifications",
+      "text": "If a task alert needs more context, click the notification to return to the conversation and see what needs your attention."
     },
     {
       "id": "subagent",
-      "text": "Click a subagent activity in chat to inspect its tool calls and results on the right."
+      "module": "chat",
+      "text": "Click the subagent progress beside the elapsed time in chat to see all subagents in the right panel."
     },
     {
       "id": "running",
-      "text": "Set the default action for sending a message during a run in General settings."
+      "module": "settings",
+      "text": "Choose Send after response under General → Follow-up behavior to queue new messages by default while the AI is replying."
     },
     {
       "id": "reason",
-      "text": "Adjust reasoning effort for the task if your model supports it."
+      "module": "composer",
+      "text": "For complex tasks, choose a specific model that supports reasoning controls. Move its slider higher to give it more time to think."
     },
     {
       "id": "allRead",
-      "text": "Mark all as read updates notifications only. Pending questions still need your answers."
+      "module": "notifications",
+      "text": "Choose Mark all as read to clear unread indicators. Questions that still need answers remain in Needs your input."
     },
     {
       "id": "moveTask",
-      "text": "Use Move to project on a started task to regroup it on the same device without changing its working directory."
+      "module": "sidebar",
+      "text": "Right-click a started task and choose Move to project to regroup it on the same device. It still runs in its original folder."
     },
     {
       "id": "agent",
-      "text": "For a reusable agent, leave device and model selection until delegation."
+      "module": "collab",
+      "text": "In Agents → New agent, describe the work the agent handles. You can choose a device and model later for each assignment."
     },
     {
       "id": "access",
-      "text": "Choose Read-only in the permissions menu when you just want AI to inspect code."
+      "module": "composer",
+      "text": "For a code review without file edits, open the permissions menu beside the input box and select Read only before sending."
     },
     {
       "id": "channels",
-      "text": "Choose notification channels in notification center settings."
+      "module": "notifications",
+      "text": "Click the bell at the top right and open Notification settings to choose in-app, system or IM alerts for each category."
     },
     {
       "id": "timeZone",
-      "text": "Use the gear beside frequency in the assistant calendar to set a time zone for recurring work."
+      "module": "assistants",
+      "text": "In Manage assistant → Connections → Calendar, edit a recurring event and click the gear beside Frequency to set its time zone."
     },
     {
       "id": "milestone",
-      "text": "Set a milestone due date to track a group of deliverables."
+      "module": "collab",
+      "text": "To track a release, open Milestones in the project, create a milestone with a due date and link the relevant issues."
     },
     {
       "id": "downloadPath",
-      "text": "Choose a download folder in General settings to keep files together."
+      "module": "settings",
+      "text": "Choose a folder under General → Downloads → Location for new browser downloads and chat attachments. Existing files stay where they are."
     },
     {
       "id": "voice",
-      "text": "Dictate with the microphone and review the transcript before sending."
+      "module": "composer",
+      "text": "To dictate a request, click the microphone and speak. Stop recording and check the text in the input box before sending."
     },
     {
       "id": "assistantDevice",
-      "text": "Turn off cross-device Issue execution in the assistant’s runtime settings to keep work on its device."
+      "module": "assistants",
+      "text": "To keep Issue tasks on this assistant’s device, disable cross-device execution in Manage assistant → Execution environment and save."
     },
     {
       "id": "execution",
-      "text": "Open an Issue run to see the Issue and chat side by side."
+      "module": "collab",
+      "text": "To check the AI’s work against the original request, open a run in the issue’s Execution history to see the issue and chat side by side."
     },
     {
       "id": "askPath",
-      "text": "Ask where to save each download to keep project files separate."
+      "module": "settings",
+      "text": "To keep project files separate, turn on Ask where to save before downloading under General → Downloads and pick a folder each time."
     },
     {
       "id": "queue",
-      "text": "Queue your next instruction to send after the current reply."
+      "module": "composer",
+      "text": "To give AI its next instruction without interrupting, type your message and choose Send after current response from the send menu."
     },
     {
       "id": "scheduleTask",
-      "text": "Keep Wework running on the chosen device when a task under Scheduled is due."
+      "module": "scheduled",
+      "text": "When you schedule a personal task, check which device you selected. Wework needs to be running there when the task is due."
     },
     {
       "id": "full",
-      "text": "Open the full task from a run to access its complete toolbar."
+      "module": "collab",
+      "text": "Open a chat from the issue’s Execution history and click View execution at the top to use the full task toolbar."
     },
     {
       "id": "closeMilestone",
-      "text": "Check unfinished Issues separately before closing a milestone."
+      "module": "collab",
+      "text": "Before closing a milestone on the project’s Milestones page, check its linked issues. Closing it leaves unfinished issues open."
     },
     {
       "id": "limit",
-      "text": "Lower task concurrency in General settings if your computer is overloaded."
+      "module": "settings",
+      "text": "If several tasks slow down your computer, lower the Personal task concurrency limit in General → Runtime. Extra tasks will queue."
     },
     {
       "id": "standaloneIssue",
-      "text": "After signing in to the cloud, create an Issue in Collaboration without linking a project to delegate it independently."
+      "module": "collab",
+      "text": "For a one-off assignment, sign in to your cloud account, click New issue, keep No project selected and choose an assignee."
     },
     {
       "id": "guide",
-      "text": "Steer the current reply to refine your instructions mid-task."
+      "module": "composer",
+      "text": "To refine an answer in progress, type your instructions and choose Guide current response from the send menu."
     },
     {
       "id": "backIssue",
-      "text": "Use the return link at the bottom of a task to follow up in its Issue."
+      "module": "collab",
+      "text": "After opening a full task from an issue, click Back to issue at the bottom to ask a follow-up. Your task tab stays open."
     },
     {
       "id": "milestoneArchive",
-      "text": "Open the milestone archive to find archived Issues for a past release."
+      "module": "collab",
+      "text": "Looking for archived issues from a past release? Open its milestone under Milestones. View archive appears if it has archived issues."
     },
     {
       "id": "review",
-      "text": "Click Review below a reply’s file changes to inspect the diff for that turn."
+      "module": "chat",
+      "text": "To compare code before and after an edit, click Review in the file changes below the reply."
     },
     {
       "id": "background",
-      "text": "Enable background operation before closing the main window during work."
+      "module": "settings",
+      "text": "Turn on Keep running after closing the main window under General → Runtime so local tasks can continue. Quitting Wework stops them."
     },
     {
       "id": "interrupt",
-      "text": "Interrupting to send a new message stops the reply but keeps file changes already made."
+      "module": "composer",
+      "text": "Choose Interrupt and send now in the send menu to stop a reply and give new instructions. Any file edits already made stay in place."
     },
     {
       "id": "shareSelection",
-      "text": "Select text and choose Share with others. Check the highlighted excerpt before sharing it as an Issue."
+      "module": "chat",
+      "text": "To hand off part of a discussion, select the text and choose Share with others. Check the highlighted excerpt before sharing it as an issue."
     },
     {
       "id": "path",
-      "text": "Right-click the path in the Files panel and copy it to tell AI which file to inspect."
+      "module": "files",
+      "text": "To point AI to the right file, right-click the path above the preview, choose Copy path and paste it into chat."
     },
     {
       "id": "pinProject",
-      "text": "Pin a frequent project from its menu for quick sidebar access."
+      "module": "sidebar",
+      "text": "Right-click a code project you use often and choose Pin project to keep it near the top of the sidebar."
     },
     {
       "id": "sleep",
-      "text": "Enable sleep prevention during tasks before starting a long run."
+      "module": "settings",
+      "text": "Before a long task, enable Prevent sleep while tasks are running under General → Runtime to keep an idle computer awake."
     },
     {
       "id": "browserPause",
-      "text": "Pause AI in the right browser panel to take control, then resume when ready."
+      "module": "browser",
+      "text": "While AI is using a page, click an empty area of the page to pause it and take over. Click Return to AI when you’re done."
     },
     {
       "id": "pause",
-      "text": "Use Pause goal on the goal bar. Stopping the current reply alone can leave the goal active."
+      "module": "chat",
+      "text": "To pause an ongoing goal, click Pause goal near the input box. Stopping a single reply can leave the goal active."
     },
     {
       "id": "content",
-      "text": "Right-click a text file’s path in Files and choose Copy file contents to copy the full text."
+      "module": "files",
+      "text": "To copy a whole text file, open it, right-click the path above the preview and choose Copy file contents."
     },
     {
       "id": "rename",
-      "text": "Rename a project to shorten its sidebar label without moving any code."
+      "module": "sidebar",
+      "text": "To shorten a code project’s name, right-click it and choose Edit project or Rename project. The folder stays in place."
     },
     {
       "id": "pluginRepair",
-      "text": "If a plugin fails after installation, refresh its status in plugin management and follow the repair prompts."
+      "module": "plugins",
+      "text": "If a plugin shows the wrong install status, click the refresh icon at the top right of the marketplace to check and repair local plugins."
     },
     {
       "id": "performance",
-      "text": "Turn on performance recording in General settings to investigate slowdowns."
+      "module": "settings",
+      "text": "To investigate a slowdown, enable Record performance data under General → Runtime, then repeat the action to log CPU and memory use."
     },
     {
       "id": "markdown",
-      "text": "Paste Markdown and edit the table directly in the composer."
+      "module": "composer",
+      "text": "Paste a Markdown table into the input box, then click any cell to correct its contents before sending it to AI."
     },
     {
       "id": "saveAs",
-      "text": "To keep a copy of a local file, right-click its path in Files and choose Save as."
+      "module": "files",
+      "text": "To keep a copy of a local file, open it, right-click the path above the preview and choose Save as… to pick a destination."
     },
     {
       "id": "fixPr",
-      "text": "Open a failing PR or MR status in the sidebar and ask AI to continue fixing it in the same chat."
+      "module": "sidebar",
+      "text": "If a pull or merge request fails a check, click the PR or MR status next to the task and choose Continue fixing with AI in the same chat."
     },
     {
       "id": "color",
-      "text": "Assign different folder colors to similar projects to tell them apart."
+      "module": "sidebar",
+      "text": "To tell similarly named code projects apart, right-click a project and choose Change project color to recolor its folder icon."
     },
     {
       "id": "speed",
-      "text": "Click the main composer’s speed indicator for the last 20 measurements. Widen the window if it’s hidden."
+      "module": "composer",
+      "text": "Click the speed reading by the input box to compare output speed across the last 20 model calls. Widen the window if it’s hidden."
     },
     {
       "id": "cell",
-      "text": "Use Tab and Shift + Tab to move between table cells."
+      "module": "composer",
+      "text": "When editing a table in your draft, press Tab to move to the next cell or Shift + Tab to go back one cell."
     },
     {
       "id": "retryModel",
-      "text": "After a failed reply, switch models and retry without rewriting your request."
+      "module": "chat",
+      "text": "If a reply fails, choose Switch model and retry below the error to try the same request with a different model."
     },
     {
       "id": "ide",
-      "text": "Right-click a local file path in Files and choose an editor under Open with."
+      "module": "files",
+      "text": "To edit a local file in another app, right-click its path above the preview and choose an available editor under Open with."
     },
     {
       "id": "finder",
-      "text": "Open a local project folder in your file manager from its menu."
+      "module": "sidebar",
+      "text": "To find a local project’s code folder, right-click the project and choose Show in Finder on Mac or Show in Explorer on Windows."
     },
     {
       "id": "tableCopy",
-      "text": "Hover over a reply table to copy it as Markdown."
+      "module": "chat",
+      "text": "To reuse a table from a reply in a document, hover over it and click the copy button to copy the table as Markdown."
     },
     {
       "id": "issueNumber",
-      "text": "In Collaboration, press ⌘K or Ctrl+K, enter a full ID like WEG-123 and press Enter to open the Issue."
+      "module": "collab",
+      "text": "Know the issue ID? Press ⌘K on Mac or Ctrl+K on Windows or Linux, enter the full ID such as WEG-123 and press Enter to open it."
     },
     {
       "id": "tree",
-      "text": "Create a permanent worktree for long-running parallel Git development."
+      "module": "sidebar",
+      "text": "To work on two branches over time, right-click a supported Git project and choose Create permanent worktree for a separate folder."
     },
     {
       "id": "continuous",
-      "text": "Enable continuous mode in General, choose a supported model and click ∞ beside reasoning effort for this chat."
+      "module": "composer",
+      "text": "To guide AI as it works, enable Persistent mode in Settings → General → AI assistance. Choose a supported model and click ∞ by the slider."
     },
     {
       "id": "tableView",
-      "text": "Expand a wide table for a closer look. Press Esc to close it."
+      "module": "chat",
+      "text": "For a wider view of a table in a reply, hover over it and choose Expand table. Press Esc to return to the chat."
     },
     {
       "id": "recap",
-      "text": "Open the seven-day review in assistant memory to see suggestions based on recent work."
+      "module": "assistants",
+      "text": "Open Manage assistant → Memory → Past 7 days and select View work example to compare the feedback with the assistant’s original reply."
     },
     {
       "id": "remote",
-      "text": "For a mapped repository, right-click the path in Files to view the source on the hosting site."
+      "module": "files",
+      "text": "If a local file maps to a remote repository, right-click the path above its preview and choose Open in GitHub or Open in GitLab."
     },
     {
       "id": "archiveAll",
-      "text": "Archive all project chats after delivery and keep the repository."
+      "module": "sidebar",
+      "text": "When a code project wraps up, right-click it and choose Archive all chats. Confirm to archive its conversations and keep the repository."
     },
     {
       "id": "splitWork",
-      "text": "If an assistant groups unrelated requests, expand linked messages in the preview and split them into separate work."
+      "module": "assistants",
+      "text": "If two requests were grouped together, expand Related messages in the work preview and click Split on the message that belongs on its own."
     },
     {
       "id": "title",
-      "text": "Enable friendly titles to make the task list easier to scan."
+      "module": "settings",
+      "text": "Turn on Use friendly titles under General → AI assistance to let a model write short, descriptive titles for new tasks."
     },
     {
       "id": "link",
-      "text": "Click a URL in your draft to check the link before sending."
+      "module": "composer",
+      "text": "Click a URL in your draft to see link options. Open the page to check it’s the one you want before sending."
     },
     {
       "id": "external",
-      "text": "Open a page in your external browser from the toolbar. The built-in browser’s sign-in won’t transfer."
+      "module": "browser",
+      "text": "Click Open in external browser on the toolbar to view the page in your default browser. You may need to sign in again."
     },
     {
       "id": "browserNote",
-      "text": "In browser annotation mode, click a page element and submit a comment to add it to the task draft."
+      "module": "browser",
+      "text": "Click Annotate page on the toolbar and select the element you want AI to change. Submit your note to add it to the task draft."
     },
     {
       "id": "privacy",
-      "text": "Update usage sharing preferences at any time under General → Privacy."
+      "module": "settings",
+      "text": "Open General → Privacy and review Help improve Wework to decide whether to share app usage data. You can change this at any time."
     },
     {
       "id": "group",
-      "text": "In a personal Codex chat, turn a list into separate messages with Quick phrases → Send in order."
+      "module": "composer",
+      "text": "In a personal Codex chat, write your draft as a list. Choose Quick phrases → Send in order… to turn each item into a separate message."
     },
     {
       "id": "pageFind",
-      "text": "Choose Find in the browser menu to search just the current page."
+      "module": "browser",
+      "text": "To find a phrase on the current page, choose More actions → Find in page on the toolbar and type a keyword."
     },
     {
       "id": "fileTab",
-      "text": "Hold ⌘ or Ctrl while clicking a file in the Files sidebar to open it in another tab."
+      "module": "files",
+      "text": "To keep the current preview open, hold ⌘ on Mac or Ctrl on Windows or Linux and click another file in the file tree to open a new tab."
     },
     {
       "id": "transfer",
-      "text": "Select a new assignee in the Issue discussion and send a handoff note."
+      "module": "collab",
+      "text": "In the issue discussion, click Assign to and pick the next owner. Add a handoff note and click Send and update to reassign the issue."
     },
     {
       "id": "popup",
-      "text": "Set a pop-up shortcut in General settings to capture ideas quickly."
+      "module": "settings",
+      "text": "Set a Popout Window shortcut under General → Popout Window to capture an idea in Wework while using another app."
     },
     {
       "id": "phrase",
-      "text": "Save a message group as a quick phrase to reuse a sequence of instructions."
+      "module": "composer",
+      "text": "To reuse a series of instructions, choose Save as quick phrase in the message group. You can load all the steps together next time."
     },
     {
       "id": "diffLine",
-      "text": "Click a line number on the new side of a diff to see it in the source file."
+      "module": "review",
+      "text": "To see the surrounding code, click a line number on the new side of the comparison to jump to that line in the source file."
     },
     {
       "id": "matches",
-      "text": "Use Enter and Shift + Enter to move between page matches."
+      "module": "browser",
+      "text": "After typing a phrase in Find in page, press Enter to jump to the next match or Shift + Enter to go back one match."
     },
     {
       "id": "move",
-      "text": "Choose a destination lane in the discussion to move an Issue with a comment."
+      "module": "collab",
+      "text": "In the issue discussion, click Move to and pick a board column. Add a progress note, then click Send and update to move the card."
     },
     {
       "id": "shortcuts",
-      "text": "Check Settings → Shortcuts to see your current key bindings."
+      "module": "settings",
+      "text": "Forgot a key combination? In Personal → Shortcuts, search for the action by name to see its shortcut on this computer."
     },
     {
       "id": "exportText",
-      "text": "Export a conversation as Markdown with only the message text selected to get a single .md file."
+      "module": "chat",
+      "text": "To save the conversation as a single .md file, export it from the chat menu, choose Markdown and select only the message text."
     },
     {
       "id": "draft",
-      "text": "After returning to the composer, reopen the unfinished message group from Quick phrases."
+      "module": "composer",
+      "text": "To return to an unfinished message group from the regular input box, choose Quick phrases → Continue editing message group…"
     },
     {
       "id": "device",
-      "text": "Pick a phone preset in the device toolbar to preview a narrow layout."
+      "module": "browser",
+      "text": "To preview a page at phone width, choose More actions → Show device toolbar and select a phone preset."
     },
     {
       "id": "close",
-      "text": "Use the send dropdown to close an Issue with a final comment."
+      "module": "collab",
+      "text": "Write the outcome in the issue discussion. Click the arrow next to Send, choose Comment and close, then send to close the issue."
     },
     {
       "id": "expandPanel",
-      "text": "Expand the panel for a larger file preview and restore it to return to split view."
+      "module": "files",
+      "text": "For a larger file preview, click Expand panel in the right workspace title bar. Click Restore panel to see the chat alongside it again."
     },
     {
       "id": "root",
-      "text": "Set a worktree root to keep development copies together."
+      "module": "settings",
+      "text": "Set the Worktree root under Coding → Worktrees to keep new Git working copies in one folder without moving the original repository."
     },
     {
       "id": "answer",
-      "text": "Paste a screenshot into your answer when AI asks a question."
+      "module": "questions",
+      "text": "When AI asks about something on screen, paste a screenshot into the answer field on the question card and submit it with your reply."
     },
     {
       "id": "viewport",
-      "text": "Enter exact viewport dimensions to reproduce a layout issue."
+      "module": "browser",
+      "text": "To reproduce a layout issue at a specific size, choose More actions → Show device toolbar and enter the page width and height."
     },
     {
       "id": "multiModel",
-      "text": "Choose multiple models in a new standard Codex task to compare up to four answers side by side."
+      "module": "composer",
+      "text": "When starting a standard Codex task, choose Select multiple models to compare up to four answers to the same question side by side."
     },
     {
       "id": "reopen",
-      "text": "Reopen an Issue from the send menu if the problem returns."
+      "module": "collab",
+      "text": "If a resolved problem comes back, open the original issue and change the status below its title to In progress to keep tracking it."
     },
     {
       "id": "cleanup",
-      "text": "Review deletion limits before enabling automatic worktree cleanup."
+      "module": "settings",
+      "text": "Before enabling automatic cleanup in Coding → Worktrees, check how many worktrees Automatic deletion limit will keep."
     },
     {
       "id": "preset",
-      "text": "To submit your own answer after selecting a preset, press Enter in the answer field."
+      "module": "questions",
+      "text": "To replace a preset choice with your own answer, type in the question card’s answer field and press Enter to submit your text."
     },
     {
       "id": "waitBuild",
-      "text": "Give AI a GitHub Actions run link and ask it to report when that build finishes."
+      "module": "chat",
+      "text": "To follow a build, paste the link to a specific GitHub Actions run into the chat and ask AI to report the result when it finishes."
     },
     {
       "id": "comment",
-      "text": "Delete a misplaced comment using the action beneath your own post."
+      "module": "collab",
+      "text": "To remove your comment from an issue discussion, click Delete below it and confirm. Replies stay visible, but deletion is permanent."
     },
     {
       "id": "theme",
-      "text": "Choose the system theme in Appearance to follow light and dark mode changes."
+      "module": "settings",
+      "text": "Under Appearance → Theme, select System so Wework follows your computer’s light and dark modes."
     },
     {
       "id": "diagnose",
-      "text": "Expand error details after a failed reply to distinguish connection issues from rate limits."
+      "module": "chat",
+      "text": "If a reply fails, open Error details on the error card to look for a connection problem or a model rate limit."
     },
     {
       "id": "collapse",
-      "text": "Collapse a question and reopen it to finish your draft answer."
+      "module": "questions",
+      "text": "If you need time to check something, collapse the question card. Your draft answer and attachments will be there when you reopen it."
     },
     {
       "id": "bookmark",
-      "text": "Bookmark pages into project folders from the browser menu."
+      "module": "browser",
+      "text": "To group reference pages by project, choose More actions → Bookmark this page, enter the project name under Folder and save."
     },
     {
       "id": "archive",
-      "text": "Check subtasks and linked runs before archiving an Issue from its actions menu."
+      "module": "collab",
+      "text": "Before archiving an issue from the top-right Actions menu, check which subtasks will be archived and which linked runs will stop."
     },
     {
       "id": "agentExample",
-      "text": "Start with a sample in the agent’s one-time delegation form and adjust the deliverables before submitting."
+      "module": "collab",
+      "text": "Unsure what to ask an agent for? Open its details, choose Delegate once → Use example and edit the sample to describe what you need."
     },
     {
       "id": "retry",
-      "text": "Paste the attachment again if it fails to load in an answer."
+      "module": "questions",
+      "text": "If a file fails to load in your answer, paste it into the question card’s answer field again and wait for it to load before submitting."
     },
     {
       "id": "editMark",
-      "text": "Reopen the bookmark action to rename a saved page."
+      "module": "browser",
+      "text": "To rename a bookmark, open the saved page and choose More actions → Bookmark this page again. Edit the name and save."
     },
     {
       "id": "recover",
-      "text": "Restore an Issue from the project board archive to resume work."
+      "module": "collab",
+      "text": "To return an archived issue to the project board, open Archived on the board, find the issue and click Restore."
     },
     {
       "id": "connection",
-      "text": "Check the domain and signed-in account in Cloud work connection settings if expected devices are missing."
+      "module": "cloud",
+      "text": "Missing a device you used before? Open Connection settings at the top right and check that the cloud domain and account match."
     },
     {
       "id": "contrast",
-      "text": "Adjust the contrast slider in Appearance if text is hard to read."
+      "module": "settings",
+      "text": "If text blends into the background, open Appearance and adjust the Contrast slider until it’s easier to read."
     },
     {
       "id": "search",
-      "text": "Search tasks from the sidebar, then use arrow keys and Enter."
+      "module": "sidebar",
+      "text": "To find an earlier chat, click the magnifying glass above the task list and type a keyword. Use ↑ or ↓ to select it and Enter to open it."
     },
     {
       "id": "site",
-      "text": "Review AI access for the current site under site information."
+      "module": "browser",
+      "text": "Choose More actions → Site information and permissions to check whether AI can browse, interact with or download from this site."
     },
     {
       "id": "replyTab",
-      "text": "Press Tab to turn a gray reply suggestion into an editable draft before sending."
+      "module": "composer",
+      "text": "When a reply suggestion appears in gray, press Tab to add it to your draft. Review or edit the text before sending."
     },
     {
       "id": "view",
-      "text": "Project admins can create a shared board view and set it as the project default in the view menu."
+      "module": "collab",
+      "text": "Project admins can choose New view in the board’s view menu and set it as the project default so everyone starts with the same layout."
     },
     {
       "id": "accent",
-      "text": "Reset just the accent color to keep your custom font and background."
+      "module": "settings",
+      "text": "To undo a custom accent color, select Restore next to Restore theme accent in Appearance. Your font and background stay the same."
     },
     {
       "id": "more",
-      "text": "Expand a project and click Show more below its tasks to see up to 10 more at a time."
+      "module": "sidebar",
+      "text": "If an older chat is missing from an expanded project, click Show more at the bottom of its task list to see up to 10 more tasks."
     },
     {
       "id": "browserSpace",
-      "text": "Hold Space outside the editor to interact with the page, then release it to resume annotating."
+      "module": "browser",
+      "text": "To scroll while annotating a page, move focus outside the comment box and hold Space. Release it to keep annotating."
     },
     {
       "id": "print",
-      "text": "Choose Print from the browser menu to open the system print dialog."
+      "module": "browser",
+      "text": "To print the current page, choose More actions → Print… on the toolbar. Pick a printer and page range in the system dialog."
     },
     {
       "id": "base",
-      "text": "Return to the base board to see lanes in project status order."
+      "module": "collab",
+      "text": "To see progress in the project’s workflow order, choose Base board from the board’s view menu. Each column represents a status."
     },
     {
       "id": "spinner",
-      "text": "Expand a project with a spinner to see its running tasks."
+      "module": "sidebar",
+      "text": "A spinner beside a collapsed project means work is still in progress. Expand the project to see which tasks are running."
     },
     {
       "id": "reopenTab",
-      "text": "Focus the built-in browser and press ⌘/Ctrl + Shift + T to reopen a closed tab."
+      "module": "browser",
+      "text": "Closed a tab by mistake? Click the address bar and press ⌘⇧T on Mac or Ctrl+Shift+T on Windows or Linux to reopen it."
     },
     {
       "id": "shot",
-      "text": "Copy a screenshot of the visible page and paste it into chat."
+      "module": "browser",
+      "text": "To show AI a problem on the page, choose More actions → Copy viewport screenshot, then paste it into the chat."
     },
     {
       "id": "labels",
-      "text": "Select several board labels to see items matching any of them. The filter only affects your view."
+      "module": "collab",
+      "text": "Select several tags under All tags on the board toolbar to see issues with any of them. Your filter won’t change anyone else’s view."
     },
     {
       "id": "wallpaper",
-      "text": "Enable separate mode backgrounds to use different light and dark images."
+      "module": "settings",
+      "text": "In Appearance, turn on Use different light and dark backgrounds to pick a separate image for each mode."
     },
     {
       "id": "diffNote",
-      "text": "Select code in a diff and add a comment to ask AI for a targeted revision."
+      "module": "review",
+      "text": "To ask AI to revise specific lines, select them in the comparison, write your request and click Add comment. Send it from the chat."
     },
     {
       "id": "read",
-      "text": "Collapse read conversations from the task view menu."
+      "module": "sidebar",
+      "text": "To shorten the list, choose Task views → Collapse read conversations. Next time, click the icon to the left of the menu arrow."
     },
     {
       "id": "downloads",
-      "text": "Click Downloads on the browser toolbar to track transfers."
+      "module": "browser",
+      "text": "Click Downloads next to the address bar to track a large file. When the download finishes, click the file name to open it."
     },
     {
       "id": "description",
-      "text": "Click an empty Issue description to add context, goals and acceptance criteria."
+      "module": "collab",
+      "text": "If an issue only has a title, click the empty description and add context, a goal and how the assignee can tell the work is done."
     },
     {
       "id": "exportOffline",
-      "text": "Export a chat as HTML with text and images selected to view embedded pictures offline."
+      "module": "chat",
+      "text": "To read a chat offline, export it as HTML from the chat menu and select only text and images. The images are embedded in the same file."
     },
     {
       "id": "order",
-      "text": "Hover over a queued task to move it up or down."
+      "module": "sidebar",
+      "text": "To change which task runs next, hover over a queued task and click the up or down arrow to move it in the queue."
     },
     {
       "id": "cache",
-      "text": "Press ⌘/Ctrl + Shift + R in the browser to bypass the cache without clearing cookies."
+      "module": "browser",
+      "text": "If a page looks outdated, focus it and press ⌘⇧R on Mac or Ctrl+Shift+R elsewhere to bypass the cache and keep cookies."
     },
     {
       "id": "quickAnswer",
-      "text": "Expand a question alert in the upper-right corner to answer without switching views."
+      "module": "questions",
+      "text": "Expand an AI question alert in the upper-right corner of the window to answer it without switching back to the original task."
     },
     {
       "id": "subtask",
-      "text": "Click a card’s progress ring to see its subtask board. The count covers visible, unarchived direct children."
+      "module": "collab",
+      "text": "Click the progress ring on a board card to see its sub-issues. It counts only direct sub-issues in this project that are visible and unarchived."
     },
     {
       "id": "codex",
-      "text": "Sign in to your Codex subscription through account management in model settings."
+      "module": "settings",
+      "text": "To use your Codex subscription on a new computer, open Models → Codex subscription → Manage account and sign in through your browser."
     },
     {
       "id": "urgent",
-      "text": "Right-click an urgent queued task to move it to the front."
+      "module": "sidebar",
+      "text": "To prioritize an urgent task, right-click it in the queue and choose Move to front. Tasks already running continue."
     },
     {
       "id": "nextModel",
-      "text": "Switching models in an existing chat applies to the next message. The current reply keeps its model."
+      "module": "composer",
+      "text": "Click the model name by the input box to switch models for your next message. The original model finishes the current reply."
     },
     {
       "id": "models",
-      "text": "If fetching the model list fails, add a model manually in the same form."
+      "module": "settings",
+      "text": "If Models → Add model can’t retrieve the model list, choose Add model manually and enter the model ID from your provider."
     },
     {
       "id": "pin",
-      "text": "Pin a frequent task for quick access from the sidebar."
+      "module": "sidebar",
+      "text": "To keep a chat handy, right-click its task and choose Pin task. Open it from the Pinned section next time."
     },
     {
       "id": "history",
-      "text": "Browse history by date or set the source to AI to see pages it visited."
+      "module": "browser",
+      "text": "To check which pages AI visited, choose More actions → History, set Visit source to AI and browse the results by date."
     },
     {
       "id": "teamLead",
-      "text": "Create a team under My assistants, choose a lead and specify each member’s role."
+      "module": "assistants",
+      "text": "Under Teams → Create team, choose a lead assistant and describe each member’s role so the lead knows whom to assign work to."
     },
     {
       "id": "sort",
-      "text": "Sort a lane by priority, then by newest update to see recent changes first within each priority."
+      "module": "collab",
+      "text": "In a board column’s Sort by menu, sort by priority first, then by newest update to see recent changes first within each priority."
     },
     {
       "id": "test",
-      "text": "Test the connection before saving a new model configuration."
+      "module": "settings",
+      "text": "Under Models → Add model, expand a model and click Test connection to check authentication and tool calls before you save."
     },
     {
       "id": "unread",
-      "text": "Mark a conversation unread to revisit it later."
+      "module": "sidebar",
+      "text": "A dot beside a task that finished in the background means its reply is unread. Open the task to read it and clear the dot."
     },
     {
       "id": "quota",
-      "text": "If local Codex runs out of quota, check the recovery countdown instead of resubmitting."
+      "module": "composer",
+      "text": "When your local Codex subscription runs out of quota, check the countdown by the input box for the next quota check. No need to resubmit."
     },
     {
       "id": "tie",
-      "text": "Switch a lane to manual sorting before dragging cards to reorder them."
+      "module": "collab",
+      "text": "To drag cards into a different order within a board column, open that column’s Sort by menu and choose Manual order."
     },
     {
       "id": "restore",
-      "text": "Undo a single task archive within 8 seconds, or restore the task later from Settings."
+      "module": "sidebar",
+      "text": "Archived a task by mistake? Click Undo in the banner within 8 seconds, or restore it later from Settings → Archived tasks."
     },
     {
       "id": "calendar",
-      "text": "Drag any segment of a multi-day calendar item to reschedule the whole item."
+      "module": "collab",
+      "text": "To reschedule a multi-day issue, drag any part of its bar in the project’s Calendar. Both dates move together."
     },
     {
       "id": "labelLane",
-      "text": "Drag a card from a status lane to a label lane to add a label without changing status."
+      "module": "collab",
+      "text": "In a custom board view, drag a card from a status column to a tag column to add the tag without changing the issue’s status."
     },
     {
       "id": "online",
-      "text": "Online devices can be busy. Check their status before delegating."
+      "module": "cloud",
+      "text": "The Online list includes busy devices. Check a device’s status before assigning it a task to see whether it’s free."
     },
     {
       "id": "delegate",
-      "text": "Use the parent conversation’s arrow to show delegated chats."
+      "module": "sidebar",
+      "text": "When an assistant delegates work, click the arrow to the left of the original chat to show the related chats and check each one’s progress."
     },
     {
       "id": "gantt",
-      "text": "Drag either end of a Gantt bar to adjust a date, or its middle to shift the whole task."
+      "module": "collab",
+      "text": "In the project’s Gantt view, drag either end of a bar to change the start or end date. Drag the middle to shift both dates together."
     },
     {
       "id": "taskImage",
-      "text": "While local Codex is replying, you can steer it with a screenshot alone."
+      "module": "composer",
+      "text": "While local Codex is replying, paste a screenshot and choose Guide current response. The image can be your entire message."
     },
     {
       "id": "offline",
-      "text": "To find a missing device in Cloud work, clear the search and show all statuses and device types."
+      "module": "cloud",
+      "text": "Missing a device? Set the status to All, select Any type and clear the search box to include offline devices."
     },
     {
       "id": "find",
-      "text": "Find text in a chat with ⌘F or Ctrl+F on Windows and Linux."
+      "module": "chat",
+      "text": "To find an earlier message in the current chat, press ⌘F on Mac or Ctrl+F on Windows or Linux and enter a keyword."
     },
     {
       "id": "pdf",
-      "text": "Open a PDF in the right browser panel, select its tab with @ and ask AI to save it."
+      "module": "browser",
+      "text": "To save a PDF you’re viewing, type @ in the task input box, select the browser tab with the PDF and ask AI to save the file."
     },
     {
       "id": "predict",
-      "text": "To save model quota, disable next-reply prediction under General → AI assistance."
+      "module": "settings",
+      "text": "If you don’t use the gray suggestions in chat, turn off Predict the next reply under General → AI assistance to save model quota."
     },
     {
       "id": "range",
-      "text": "Set both dates for multi-day Issues. One date displays as a single day."
+      "module": "collab",
+      "text": "For a multi-day issue, set both dates below its title. With only one date, Calendar and Gantt show it as a single day."
     },
     {
       "id": "type",
-      "text": "Filter for registered computers using the type menu beside device search."
+      "module": "cloud",
+      "text": "Choose Registered computer from the Type menu beside device search to find registered computers matching the current status filter."
     },
     {
       "id": "workspace",
-      "text": "Choose the project above the composer before editing existing code."
+      "module": "composer",
+      "text": "To work on existing code, choose the project above the input box in a new task. Check the device and folder before sending your request."
     },
     {
       "id": "browserImage",
-      "text": "Right-click a web image to add it to the current draft."
+      "module": "browser",
+      "text": "To ask AI about a picture on a page, right-click it and choose Add Image to Draft. Add your question in the chat before sending."
     },
     {
       "id": "docs",
-      "text": "Use @ to select a Google Docs or Slides tab you can export, then ask AI for DOCX or PPTX."
+      "module": "browser",
+      "text": "With export access, select a tab using @ in the task input box. Ask AI to export Google Docs as DOCX or Slides as PPTX."
     },
     {
       "id": "grid",
-      "text": "After a bulk status change in table view, failed items stay selected so you can review and retry them."
+      "module": "collab",
+      "text": "Select rows in the project’s Table view to change their status together. Failed rows stay selected so you can check the errors and retry."
     },
     {
       "id": "tabSearch",
-      "text": "Type part of a page title in the address bar to switch to an open tab."
+      "module": "browser",
+      "text": "To find an open tab, type part of its title in the address bar. Use the arrow keys to select the tab and press Enter to switch to it."
     },
     {
       "id": "prefix",
-      "text": "Enter the start of a device ID or IP address to narrow the list."
+      "module": "cloud",
+      "text": "If devices have similar names, type the first few characters of a device ID or IP address in the search box to narrow the current list."
     },
     {
       "id": "standalone",
-      "text": "Leave the project unset to work in a separate workspace."
+      "module": "composer",
+      "text": "For a one-off task like organizing notes, leave the project unset when starting a task. AI will use a separate workspace."
     },
     {
       "id": "linkTask",
-      "text": "Link an existing task by title or number under My tasks in an Issue without rerunning it."
+      "module": "collab",
+      "text": "In issue details, open My tasks → Link existing task and search by title or ID to link a task without running it again."
     },
     {
       "id": "stage",
-      "text": "Stage individual hunks in Review to commit only selected changes."
+      "module": "review",
+      "text": "To prepare a partial commit, hover over a block of changes in Unstaged and click Stage to include just that block."
     },
     {
       "id": "hide",
-      "text": "Turn off project visibility in device details to hide its projects locally."
+      "module": "cloud",
+      "text": "In device details, turn off Show projects from this device on this computer to hide its projects locally without deleting them."
     },
     {
       "id": "recovery",
-      "text": "If the model can’t process chat history, choose Continue in new chat on the error card and add your request."
+      "module": "chat",
+      "text": "If AI can’t process the chat history, choose Continue in a new conversation. The new draft links to the old chat. Add your request and send."
     },
     {
       "id": "sheets",
-      "text": "Reference Google Sheets with @. XLSX exports the workbook. CSV uses the sheet in the URL or the first sheet."
+      "module": "browser",
+      "text": "Select a Google Sheets tab with @ in the task input box. Ask for XLSX for all sheets or CSV for the sheet in the URL (the first by default)."
     },
     {
       "id": "editLast",
-      "text": "After a local Claude Code reply finishes, use the pencil under your last message to edit and resend it."
+      "module": "chat",
+      "text": "After local Claude Code finishes replying, hover over your last message and click the pencil below it to edit and resend it."
     },
     {
       "id": "files",
-      "text": "In remote projects, include task attachments in a delivery snapshot so members can see them in project files."
+      "module": "collab",
+      "text": "When delivering a task in a remote project, select chat attachments for the delivery snapshot so members can see them in Files."
     },
     {
       "id": "schedule",
-      "text": "Add a one-time entry under Manage assistant → Connections → Calendar for that assistant to run."
+      "module": "assistants",
+      "text": "For a one-off task, open Manage assistant → Connections → Calendar, choose Add event and set the frequency to One time."
     },
     {
       "id": "model",
-      "text": "If no models are available, open model settings from the picker."
+      "module": "composer",
+      "text": "If you see No models available, open the model picker by the input box and go to model settings to add a model or sign in."
     },
     {
       "id": "worktreeArchive",
-      "text": "Save your changes before archiving a worktree task. Force archiving removes its worktree."
+      "module": "sidebar",
+      "text": "If a worktree has uncommitted changes, commit them or back them up elsewhere first. Force archive deletes the worktree and those changes."
     },
     {
       "id": "historyRun",
-      "text": "Check personal runs under Scheduled and assistant runs in that assistant’s Connections → Calendar."
+      "module": "scheduled",
+      "text": "Select a personal schedule to see Run history. For an assistant’s schedule, check Manage assistant → Connections → Calendar instead."
     },
     {
       "id": "board",
-      "text": "Click the board icon above the composer to locate your work item."
+      "module": "composer",
+      "text": "If your task is linked to an issue, click the board icon above the input box to locate that issue on the project board."
     },
     {
       "id": "localUrl",
-      "text": "Route web links to the system browser and localhost to the built-in browser in browser settings."
+      "module": "settings",
+      "text": "In Integrations → Browser, choose Default browser for web links and Wework for local addresses like localhost."
     },
     {
       "id": "stash",
-      "text": "With the system drag panel enabled, drag text to the stash and insert it later from Quick phrases."
+      "module": "composer",
+      "text": "With System drag panel on, drag text to Temporary stash. To insert it in a later draft, open Quick phrases → Stash."
     },
     {
       "id": "localProject",
-      "text": "Create a code project from an existing directory to use local sources."
+      "module": "sidebar",
+      "text": "To work with code already on your computer, click the add button by Projects, choose Local project and select the existing folder."
     },
     {
       "id": "memory",
-      "text": "Save general preferences as personal memories and scope specific instructions to one assistant."
+      "module": "assistants",
+      "text": "In Manage assistant → Memory, add a chat preference and choose whether it applies to all assistants or just one."
     },
     {
       "id": "summary",
-      "text": "Click the work item title above the composer to see Issue details."
+      "module": "composer",
+      "text": "Click the linked issue’s title above the input box to check its requirements. Click the title again to close the details."
     },
     {
       "id": "nameAssistant",
-      "text": "Name the assistant you want in chat when several could handle the work."
+      "module": "assistants",
+      "text": "When several assistants can help, ask for one by name in chat. Try “Ask my Weekly Report assistant to summarize this week’s progress.”"
     },
     {
       "id": "branch",
-      "text": "Search local branches in the composer’s branch menu. Selecting one checks it out on the execution device."
+      "module": "composer",
+      "text": "Search for a local Git branch in the branch menu by the input box. Selecting it switches branches on the device running your task."
     },
     {
       "id": "forget",
-      "text": "Use Forget in assistant memory to remove an outdated preference."
+      "module": "assistants",
+      "text": "In Manage assistant → Memory → All memories, choose Forget on an outdated preference and confirm. The original chat stays intact."
     },
     {
       "id": "project",
-      "text": "Use the project dropdown in the work item summary to link a project."
+      "module": "composer",
+      "text": "If the task isn’t linked to an issue yet, click the project name with a down arrow above the input box to choose a project to link."
     },
     {
       "id": "timer",
-      "text": "Ask AI to check again in five minutes in the same chat. Keep the execution device online."
+      "module": "chat",
+      "text": "To check progress later in the same chat, ask AI to “check again in 5 minutes” and keep the device running the task online."
     },
     {
       "id": "importBrowser",
-      "text": "Import HTML bookmarks without replacing existing ones. Passwords and sign-ins stay separate."
+      "module": "settings",
+      "text": "Under Integrations → Browser → Import browser data, add HTML bookmarks without replacing existing ones or importing passwords and sign-ins."
     },
     {
       "id": "pr",
-      "text": "In the task environment panel, the PR/MR icon shows request status and its corner badge shows check results."
+      "module": "workbench",
+      "text": "In the task’s Environment panel, the main icon shows the pull or merge request status. Its corner badge shows the automated check results."
     },
     {
       "id": "automation",
-      "text": "Scheduled project automation rules run on the server and can trigger while the desktop app is closed."
+      "module": "collab",
+      "text": "Set a schedule under Project settings → Automatic processing in a cloud project. The server triggers it even when Wework is closed."
     },
     {
       "id": "workdays",
-      "text": "For mainland China workdays including makeup weekends, choose Daily and enable the statutory workday filter."
+      "module": "scheduled",
+      "text": "Choose Daily and select Run only on mainland China statutory workdays to skip official days off and include working weekends."
     },
     {
       "id": "fileRefresh",
-      "text": "After AI edits an open file, refresh its preview to reload it without switching display modes."
+      "module": "files",
+      "text": "If AI edits an open file, click Refresh preview above the file to reload its contents and stay in source or preview mode."
     },
     {
       "id": "notificationFilter",
-      "text": "Choose the attention-only notification option for a scheduled task to skip routine updates."
+      "module": "scheduled",
+      "text": "To skip routine updates, open your scheduled task and set Notifications to Only when attention is needed."
     },
     {
       "id": "ganttSchedule",
-      "text": "Drag an unscheduled Issue from below the Gantt chart onto the timeline to set its dates."
+      "module": "collab",
+      "text": "To schedule an issue, open the project’s Gantt view and drag it from the unscheduled list below the chart to a date on the timeline."
     },
     {
       "id": "customMcp",
-      "text": "Choose Plugins → Create → Add MCP server to give Codex access to your tools on this device."
+      "module": "plugins",
+      "text": "To use your own tools with Codex on this device, choose Create → Add MCP server, save your trusted server’s details and start a new chat."
     },
     {
       "id": "linkProjectIssue",
-      "text": "Choose “Link existing sub-issue” in issue details, select another project, then search by title or ID."
+      "module": "collab",
+      "text": "Above the parent issue’s description, click Link existing sub-issue. Choose another project, look up the issue by title or ID and confirm."
     },
     {
       "id": "codeWorkspaceAssistants",
-      "text": "In a code workspace conversation you started, ask “List my personal assistants on this device” to see which ones are enabled."
+      "module": "chat",
+      "text": "In a code project chat you started, ask “Which personal assistants are on this device, and which are enabled?”"
+    },
+    {
+      "id": "groupProjectsByDevice",
+      "module": "sidebar",
+      "text": "To arrange projects across devices, open … next to Project spaces in the sidebar and turn off “Group by device”. Then drag projects into place."
+    },
+    {
+      "id": "issueTeamQuestion",
+      "module": "collab",
+      "text": "When an agent on a cloud Issue mentions you and waits for an answer, select Reply under the question to continue the original task."
     }
   ]
 }

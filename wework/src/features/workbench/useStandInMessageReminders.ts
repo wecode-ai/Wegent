@@ -1,3 +1,4 @@
+import { createStandInChatDirectory } from './standInChatDirectory'
 import { createStandInDirectChats } from './standInDirectChats'
 import type { DeviceInfo } from '@/types/api'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
@@ -34,8 +35,15 @@ export function useStandInMessageReminders(
   preferences: WeworkNotificationPreferences,
   devices: DeviceInfo[] | undefined,
   userId: number | undefined,
-  runtimeApi?: WorkbenchServices['runtimeWorkApi']
+  services?: Partial<
+    Pick<WorkbenchServices, 'runtimeWorkApi' | 'standInApi' | 'personalAssistantAccountApi'>
+  >
 ) {
+  const {
+    runtimeWorkApi: runtimeApi,
+    standInApi,
+    personalAssistantAccountApi: accountApi,
+  } = services ?? {}
   const receipts = store.messageReceipts
   const projected = useMemo<StandInMessageReminderIdentity[]>(
     () =>
@@ -64,13 +72,6 @@ export function useStandInMessageReminders(
     )
       setRoutes(projected)
   }
-  const directKeys = useMemo(() => {
-    const keys = new Set<string>()
-    if (!routes.length || userId == null || !devices) return keys
-    const chats = createStandInDirectChats<StandInMessageReminderIdentity>(devices, userId)
-    for (const item of routes) if (chats.add(item)) keys.add(item.key)
-    return keys
-  }, [routes, devices, userId])
   const inApp = Boolean(preferences.stand_in.in_app)
   const system = Boolean(preferences.stand_in.system)
   const source = useMemo(
@@ -78,8 +79,29 @@ export function useStandInMessageReminders(
     [receipts, runtimeApi]
   )
   const subscribe = useCallback(
-    (listener: () => void) => source.subscribe({ identities, directKeys, inApp, system }, listener),
-    [source, identities, directKeys, inApp, system]
+    (listener: () => void) => source.subscribe({ identities, inApp, system }, listener),
+    [source, identities, inApp, system]
   )
-  return useSyncExternalStore(subscribe, source.getSnapshot, source.getSnapshot)
+  const unreadMessageCounts = useSyncExternalStore(
+    subscribe,
+    source.getSnapshot,
+    source.getSnapshot
+  )
+  const directory = useMemo(
+    () => createStandInChatDirectory(userId, standInApi, accountApi),
+    [userId, standInApi, accountApi]
+  )
+  const direct = useMemo(() => {
+    if (!routes.length || userId == null || !devices) return
+    const chats = createStandInDirectChats<StandInMessageReminderIdentity>(devices, userId)
+    const byKey = new Map<string, StandInMessageReminderIdentity>()
+    for (const item of routes) if (chats.add(item)) byKey.set(item.key, item)
+    return { ...chats, byKey }
+  }, [routes, devices, userId])
+  const observeDirectory = useCallback(
+    (listener: () => void) => directory.subscribe(listener, direct, receipts),
+    [directory, direct, receipts]
+  )
+  const standInUnreadCount = useSyncExternalStore(observeDirectory, directory.getSnapshot)
+  return { unreadMessageCounts, standInUnreadCount }
 }

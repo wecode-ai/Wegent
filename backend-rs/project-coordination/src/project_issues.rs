@@ -747,24 +747,38 @@ pub async fn load(state: &IssueStore<'_>, project: &Node, id: &str, user: i64) -
             .map(Value::from)
             .collect(),
     );
-    let issue = state.mysql.with_transaction(async |tx| {
-        let existing = store::locked(tx, "task", id).await?;
-        let mut metadata = existing.as_ref().map(Node::meta).unwrap_or_else(|| json!({}));
+    // Missing adjacent Issue IDs share an InnoDB gap under REPEATABLE READ.
+    // Lock only existing rows. If two readers discover the same new Issue,
+    // the unique key picks the creator and both refresh the locked winner.
+    let issue = state.mysql.with_transaction_options(store::automation_write_options(), async |tx| {
+        let mut existing = store::locked(tx, "task", id).await?;
+        if existing.is_none() {
+            store::insert_once(tx, "task", json!({
+                "id": id, "cloud_project_id": project.id, "title": title,
+                "description": description, "status": status, "priority": priority,
+                "created_by_user_id": creator, "assignee_user_id": assigned_user,
+                "metadata":{"external_index":true,"security_level":security,"tags":tags}
+            })).await?;
+            existing = store::locked(tx, "task", id).await?;
+        }
+        let Some(row) = existing.filter(|row| row.cloud_project_id == project.id) else {
+            return Ok(None);
+        };
+        if row.title == title && row.description == description && row.status == status
+            && row.priority == priority && row.created_by_user_id == creator
+            && row.assignee_user_id == assigned_user && row.metadata.0["external_index"] == true
+            && row.metadata.0["security_level"] == security && row.metadata.0["tags"] == tags
+        {
+            return Ok(Some(row));
+        }
+        let mut metadata = row.meta();
         metadata["external_index"] = json!(true);
         metadata["security_level"] = json!(security);
         metadata["tags"] = tags;
-        if existing.is_some() {
-            tx.execute(
-                "UPDATE loop_items SET title=?,description=?,status=?,priority=?,created_by_user_id=?,assignee_user_id=?,metadata=? WHERE id=?",
-                (title, description, status, priority, creator, assigned_user, Json(metadata), id),
-            ).await?;
-        } else {
-            store::insert(tx, "task", json!({
-                "id": id, "cloud_project_id": project.id, "title": title,
-                "description": description, "status": status, "priority": priority,
-                "created_by_user_id": creator, "assignee_user_id": assigned_user, "metadata": metadata
-            })).await?;
-        }
+        tx.execute(
+            "UPDATE loop_items SET title=?,description=?,status=?,priority=?,created_by_user_id=?,assignee_user_id=?,metadata=? WHERE id=?",
+            (title, description, status, priority, creator, assigned_user, Json(metadata), id),
+        ).await?;
         // Dispatch needs the exact row just written, even before replication catches up.
         store::get_on(&mut &mut *tx, "task", id).await
     })

@@ -95,12 +95,14 @@ impl CodexAppServerClient {
         request: &ExecutionRequest,
         mut cancellation: oneshot::Receiver<()>,
     ) -> Result<Value, String> {
-        let mut launch_config = tokio::select! {
+        let launch_config = tokio::select! {
             biased;
             _ = &mut cancellation => return Ok(json!({"suggestion": null})),
             launch = prepare_codex_fork_launch_config(self, request, source_thread_id) => launch?,
         };
-        self.prepare_thread_policy(request, &mut launch_config)
+        // Prediction inherits the parent's instructions and tools. A cold resume
+        // restores only the transport and MCP bindings, never a new turn policy.
+        self.ensure_process_for_launch_config(&launch_config)
             .await?;
         self.predict_reply_with_launch_config(
             source_thread_id,

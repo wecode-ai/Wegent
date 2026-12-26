@@ -1,7 +1,11 @@
 import { normalizeTurnFileChanges } from '../../../packages/chat-core/src/turn-file-changes'
 import { normalizeProcessingBlock } from '../../../packages/chat-core/src/runtime-transcript-blocks'
 import { mergeRuntimeConversationItem } from '../../../packages/chat-core/src/runtime-turn-merge'
-import { settleWorkbenchProcessingBlock } from '../../../packages/chat-core/src/workbench-message-reducer'
+import { commandExecutionPayload } from '../../../packages/chat-core/src/command-execution'
+import {
+  mergeProcessingBlockUpdate,
+  settleWorkbenchProcessingBlock,
+} from '../../../packages/chat-core/src/workbench-message-reducer'
 import {
   finiteNumber,
   idValue,
@@ -48,7 +52,8 @@ export function mergeToolSnapshot(
     block.type !== 'tool' ||
     previous.toolName !== block.toolName ||
     previous.parentToolUseId !== block.parentToolUseId ||
-    previous.toolOutput == null
+    (previous.toolOutput == null &&
+      !(isTerminalBlockStatus(previous.status) && commandExecutionPayload(previous)))
   )
     return block
   return mergeRuntimeConversationItem(
@@ -261,5 +266,82 @@ export function normalizeFileChanges(value: unknown): ChatFileChangesSummary | u
     deletions,
     files,
     source: normalizeTurnFileChanges(summary.source ?? value),
+  }
+}
+
+export interface BlockUpdates {
+  content?: string
+  contentDelta?: string
+  contentOffset?: number
+  toolInput?: Record<string, unknown>
+  toolOutput?: unknown
+  toolOutputDelta?: string
+  renderPayload?: unknown
+  fileChanges?: ChatFileChangesSummary
+  status?: ChatBlockStatus
+  completedAt?: number
+  durationMs?: number
+  output?: string
+  summary?: string
+  parentToolUseId?: string
+  agentStatus?: 'running' | 'done' | 'interrupted'
+}
+
+export function applyMobileBlockUpdate(
+  block: ChatProcessingBlock,
+  updates: BlockUpdates
+): ChatProcessingBlock {
+  if (block.type === 'subagent') return mergeProcessingBlockUpdate(block, updates) as typeof block
+  const status = updates.status ?? block.status
+  const timing = {
+    ...(updates.parentToolUseId !== undefined && { parentToolUseId: updates.parentToolUseId }),
+    ...(updates.durationMs !== undefined && { durationMs: Math.max(0, updates.durationMs) }),
+    ...((updates.completedAt !== undefined || isTerminalBlockStatus(status)) && {
+      completedAt:
+        updates.completedAt ??
+        (updates.durationMs !== undefined
+          ? block.createdAt + Math.max(0, updates.durationMs)
+          : (block.completedAt ?? Date.now())),
+    }),
+  }
+  if (block.type === 'tool') {
+    return mergeProcessingBlockUpdate(block, {
+      ...timing,
+      status,
+      ...(updates.toolInput && { toolInput: updates.toolInput }),
+      ...(updates.toolOutput !== undefined && { toolOutput: updates.toolOutput }),
+      toolOutputDelta: updates.toolOutputDelta,
+      ...(updates.renderPayload !== undefined && { renderPayload: updates.renderPayload }),
+    }) as typeof block
+  }
+  if (block.type === 'file_changes') {
+    return {
+      ...block,
+      ...timing,
+      status,
+      ...(updates.fileChanges && { fileChanges: updates.fileChanges }),
+    }
+  }
+  if (
+    updates.contentDelta !== undefined &&
+    (block.type === 'thinking' || block.type === 'text' || block.type === 'plan')
+  ) {
+    const merged = mergeProcessingBlockUpdate(
+      { ...block, type: block.type },
+      { contentDelta: updates.contentDelta, contentOffset: updates.contentOffset }
+    )
+    return { ...merged, ...timing, status } as ChatProcessingBlock
+  }
+  return {
+    ...block,
+    ...timing,
+    status,
+    ...(updates.content !== undefined && {
+      content: updates.content,
+      contentOriginalChars: undefined,
+    }),
+    ...(updates.contentDelta !== undefined && {
+      content: `${block.content}${updates.contentDelta}`,
+    }),
   }
 }

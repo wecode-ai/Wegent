@@ -5,6 +5,8 @@ export const activityMessages: Record<
   "zh-CN": {
     "todo.coordinate_round": "办理本轮派工",
     "todo.round_waiting": "等待成员交付本轮结果",
+    'todo.round_waiting_for_reply': '等待{{name}}在原评论下回复',
+    'todo.round_recipient_separator': '、',
     "todo.round_recorded": "本轮已提交",
     "todo.round_no_members": "本次指派没有可分派的成员。你仍可提交事项决定。",
     "todo.delegate_round": "派发工作",
@@ -187,6 +189,8 @@ export const activityMessages: Record<
   en: {
     "todo.coordinate_round": "Coordinate this round",
     "todo.round_waiting": "Waiting for members to deliver this round",
+    'todo.round_waiting_for_reply': 'Waiting for {{name}} to reply in the original thread',
+    'todo.round_recipient_separator': ', ',
     "todo.round_recorded": "Round recorded",
     "todo.round_no_members": "This assignment has no eligible members. You can still submit an Issue decision.",
     "todo.delegate_round": "Dispatch work",

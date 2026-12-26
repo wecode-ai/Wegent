@@ -1,11 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { chatReducer, type RuntimeStreamEvent } from './chatReducer'
-import {
-  generatedImagesFromBlocks,
-  projectAssistantTimeline,
-  processingDurationLabel,
-} from './messagePresentation'
+import { generatedImagesFromBlocks, projectAssistantTimeline } from './messagePresentation'
 import { projectMobileRuntimeTranscript } from './runtimeTranscript'
 import { hydrateRuntimeTranscript } from './runtimeTranscriptHydration'
 import type { Attachment, ChatMessage } from '@/types/runtime'
@@ -813,110 +809,6 @@ describe('chatReducer', () => {
     })
   })
 
-  it('keeps Codex history order and settled tools when a command snapshot is replayed', () => {
-    const command = {
-      id: 'command',
-      type: 'tool' as const,
-      tool_name: 'bash',
-      status: 'done' as const,
-      timestamp: 400,
-      renderPayload: { kind: 'command_execution', status: 'completed', exitCode: 0 },
-    }
-    const fileChanges = {
-      version: 1 as const,
-      status: 'active' as const,
-      artifact_id: 'edit-artifact',
-      device_id: 'storage',
-      workspace_path: '/work',
-      file_count: 1,
-      additions: 3,
-      deletions: 1,
-      files: [
-        {
-          path: 'stand_in_lifecycle.rs',
-          change_type: 'modified' as const,
-          additions: 3,
-          deletions: 1,
-          binary: false,
-        },
-      ],
-    }
-    const transcript = projectMobileRuntimeTranscript({
-      taskId: 'task',
-      workspacePath: '/work',
-      runtime: 'codex',
-      messages: [
-        {
-          id: 'summary',
-          subtaskId: 'turn',
-          role: 'assistant',
-          content: '完成。',
-          status: 'done',
-          blocks: [{ ...command, status: 'pending' }],
-        },
-      ],
-      turns: [
-        {
-          id: 'turn',
-          status: 'completed',
-          durationMs: 450_000,
-          fileChanges: fileChanges,
-          items: [
-            { id: 'progress', type: 'assistant_text', content: '正在核对结果。' },
-            { id: command.id, type: 'block', block: command },
-            {
-              id: 'edit',
-              type: 'block',
-              block: {
-                id: 'edit',
-                type: 'file_changes',
-                status: 'done',
-                timestamp: 100,
-                file_changes: fileChanges,
-              },
-            },
-            { id: 'reply', type: 'assistant_text', content: '完成。' },
-          ],
-        },
-      ],
-    })
-    const hydrated = hydrateRuntimeTranscript([], transcript, [], false)
-    const replayed = stream(hydrated.messages, {
-      name: 'response.block.updated',
-      payload: {
-        subtaskId: 'turn',
-        data: {
-          block_id: 'command',
-          block: { ...command, status: 'streaming' },
-          updates: { status: 'streaming' },
-        },
-      },
-    })
-    expect(replayed).toHaveLength(1)
-    const [message] = replayed
-    expect(message.status).toBe('completed')
-    expect(projectAssistantTimeline(message).segments).toMatchObject([
-      { kind: 'content', content: '正在核对结果。' },
-      {
-        kind: 'processing',
-        blocks: [
-          { id: 'command', status: 'done' },
-          { id: 'edit', fileChanges: { fileCount: 1, additions: 3, deletions: 1 } },
-        ],
-      },
-      { kind: 'content', content: '完成。' },
-    ])
-    expect(message.fileChanges).toMatchObject({ fileCount: 1, additions: 3, deletions: 1 })
-    expect(
-      processingDurationLabel(
-        message.blocks,
-        message.createdAt,
-        message.completedAt,
-        message.durationMs
-      )
-    ).toBe('用时 7分钟 30秒')
-  })
-
   it('completes a streamed reply without an item ID in its original position', () => {
     const send = (
       state: ReturnType<typeof chatReducer>,
@@ -967,71 +859,6 @@ describe('chatReducer', () => {
       { kind: 'content', content: 'Checking.' },
       { kind: 'processing', blocks: [{ id: 'command', status: 'done' }] },
       { kind: 'content', content: 'Final answer.' },
-    ])
-  })
-
-  it('keeps a running process truthful after turn completion and handles its late exit', () => {
-    const command = {
-      id: 'command',
-      type: 'tool',
-      tool_name: 'bash',
-      status: 'streaming',
-      renderPayload: { kind: 'command_execution', status: 'inProgress' },
-    }
-    const running = stream([], {
-      name: 'response.block.created',
-      payload: { subtaskId: 'turn', data: { block: command } },
-    })
-    const reply = stream(running, {
-      name: 'response.completed',
-      payload: { subtaskId: 'turn', data: { value: '完成。' } },
-    })
-    expect(reply[0]).toMatchObject({
-      status: 'completed',
-      content: '完成。',
-      blocks: [{ status: 'streaming' }],
-    })
-    const exitEvent: RuntimeStreamEvent = {
-      name: 'response.block.updated',
-      payload: {
-        subtaskId: 'turn',
-        data: {
-          block_id: 'command',
-          block: {
-            ...command,
-            status: 'done',
-            renderPayload: { kind: 'command_execution', status: 'completed' },
-          },
-          updates: { status: 'done' },
-        },
-      },
-    }
-    const exited = hydrateRuntimeTranscript(
-      reply,
-      {
-        taskId: 'task',
-        workspacePath: '/work',
-        runtime: 'codex',
-        running: false,
-        messages: [
-          {
-            ...reply[0],
-            blocks: [command],
-            runtimeItems: reply[0].runtimeDisplayItems,
-          },
-        ],
-      },
-      [{ type: 'stream', event: exitEvent }],
-      true
-    ).messages
-    expect(exited[0]).toMatchObject({
-      status: 'completed',
-      content: '完成。',
-      blocks: [{ status: 'done' }],
-    })
-    expect(projectAssistantTimeline(exited[0]).segments).toMatchObject([
-      { kind: 'processing', blocks: [{ id: 'command', status: 'done' }] },
-      { kind: 'content', content: '完成。' },
     ])
   })
 

@@ -22,7 +22,7 @@ pub(super) use projection::{
     open_accepted_activity, owned_identity_ids, reload_execution,
 };
 
-pub(super) struct ProjectActivities;
+pub(crate) struct ProjectActivities;
 
 #[async_trait::async_trait]
 impl ProjectionActivities<MysqlTransactionService> for ProjectActivities {

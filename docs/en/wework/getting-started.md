@@ -23,7 +23,9 @@ If the initial privacy prompt appears, read the collection notice and choose **A
 
 ## Home tips
 
-Select **New task** in the sidebar. The tip above the main composer is selected by date. Choose **Next tip** to cycle through chat, collaboration, plugin and settings tips. New tips ship with app updates. Your draft stays intact. Tips are hidden in pop-out windows and existing conversations.
+Select **New task** in the sidebar to see a daily tip above the main composer. Each tip starts with the area it applies to. For example, the **Task sidebar** shows tasks waiting to run, while the **Task composer** shows messages waiting to be sent.
+
+Select **Next tip** to cycle through tips without losing your draft. In narrow panes, the button shows only a right arrow. New tips ship with app updates. Tips are hidden in pop-out windows and existing conversations.
 
 ## Run your first task
 

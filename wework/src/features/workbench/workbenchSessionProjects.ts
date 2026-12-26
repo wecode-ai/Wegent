@@ -67,7 +67,12 @@ export function createWorkbenchSessionProjects(owner: Owner) {
     const hasProjectDelta = !isIncremental
       ? entries.length > 0
       : changedProjects.length > 0 || removedProjectIds.length > 0
-    const projectsSignature = `${targetKey}\0[${entries.map(entry => entry.serialized).join(',')}]`
+    // Only the in-flight signature ignores snapshot order. New projects must
+    // reach the executor in the order in which they appeared in the catalog.
+    const projectsSignature = `${targetKey}\0[${entries
+      .map(entry => entry.serialized)
+      .sort()
+      .join(',')}]`
     return {
       isIncremental,
       entries,
@@ -117,9 +122,7 @@ export function createWorkbenchSessionProjects(owner: Owner) {
     void (async () => {
       const identity = await readIdentity()
       if (!owner.isHeld() || read !== remoteRead || !identity || !owner.canSyncRemote()) return
-      const projects = input
-        .getRemoteProjectRegistrations(identity)
-        .sort((a, b) => a.id.localeCompare(b.id))
+      const projects = input.getRemoteProjectRegistrations(identity)
       const retention = input.getRemoteHostRetention?.()
       const accountScope = retention?.accountScope ?? input.getRemoteAccountScope?.()
       if (!projects.length && !retention) {
@@ -175,9 +178,7 @@ export function createWorkbenchSessionProjects(owner: Owner) {
         assertLocalRuntimeSidebarIdentity(identity, await readIdentity())
         if (!current() || !attempt) return
         attempt.queued = false
-        const currentProjects = input
-          .getRemoteProjectRegistrations(identity)
-          .sort((a, b) => a.id.localeCompare(b.id))
+        const currentProjects = input.getRemoteProjectRegistrations(identity)
         const currentRetention = input.getRemoteHostRetention?.()
         const currentAccountScope =
           currentRetention?.accountScope ?? input.getRemoteAccountScope?.()

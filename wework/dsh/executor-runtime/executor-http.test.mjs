@@ -733,6 +733,18 @@ test('batches only complete events from the same executor read when requested', 
   assert.deepEqual(messages, [events.slice(0, 2), events[2]])
 })
 
+test('preserves UTF-8 and flushes a final event without a trailing newline', async () => {
+  const response = responseFixture()
+  const data = JSON.stringify(executorEvent(1, 'task.updated', { title: '标题' }))
+  const bytes = Buffer.from(data)
+  const split = bytes.indexOf('标') + 1
+  const chunks = [bytes.subarray(0, split), bytes.subarray(split)]
+  await handleExecutorEvents(executorEventRequest('?batch=1'), response, options =>
+    eventStreamFixture(options, { chunks })
+  )
+  assert.equal(response.body, `: connected\n\ndata: ${data}\n\n`)
+})
+
 test('starts a fresh browser event stream without replaying executor backlog', async () => {
   const request = executorEventRequest('?after=0&replay=0')
   const response = responseFixture()

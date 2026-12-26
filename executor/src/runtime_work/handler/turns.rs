@@ -2566,10 +2566,15 @@ impl RuntimeWorkRpcHandler {
         request: &ExecutionRequest,
         turn_id: Option<&str>,
     ) -> ExecutionRequest {
-        self.map_codex_event_request(local_task_id, request.clone(), turn_id)
+        if turn_id.is_some() {
+            self.store.refresh_index_from_disk_if_changed();
+        }
+        self.map_loaded_codex_event_request(local_task_id, request.clone(), turn_id)
     }
 
-    pub(super) fn map_codex_event_request(
+    // Notification routing refreshes the index before acquiring the route lock.
+    // Reuse that live index for the entire notification, including child routes.
+    pub(super) fn map_loaded_codex_event_request(
         &self,
         local_task_id: &str,
         mut request: ExecutionRequest,
@@ -2579,7 +2584,7 @@ impl RuntimeWorkRpcHandler {
         let continuation = turn_id.is_some_and(|turn_id| {
             request.subtask_id = turn_id.to_owned();
             // Resolve guidance and the opening turn against the same task revision.
-            self.store.read_task(local_task_id, |link| {
+            self.store.read_loaded_task(local_task_id, |link| {
                 let replies = &link.runtime_handle["standInGuidanceReplies"];
                 if replies["turnId"] == turn_id {
                     request

@@ -22,7 +22,13 @@ import {
 } from '../../../packages/chat-core/src/response-api-stream'
 import type { ProcessingBlock } from '../../../packages/chat-core/src/runtime-conversation'
 import type { ChatBlockStatus, ChatMessage, ChatProcessingBlock } from '@/types/runtime'
-import { isActiveStatus, isTerminalBlockStatus, sameNativeSubagent } from './mobileProcessingBlocks'
+import {
+  isActiveStatus,
+  isTerminalBlockStatus,
+  mergeToolSnapshot,
+  sameNativeSubagent,
+} from './mobileProcessingBlocks'
+import { commandExecutionPayload } from '../../../packages/chat-core/src/command-execution'
 import { insertMissingOrderedEntries } from '../../../packages/chat-core/src/ordered-conversation-entries'
 
 interface TurnSlots {
@@ -165,6 +171,40 @@ export function bindStreamUser(
   const user = { ...state[userIndex], subtaskId: identity.subtaskId, turnId: identity.subtaskId }
   const otherMessages = state.filter((_, index) => index !== userIndex)
   return [...otherMessages.slice(0, target), user, ...otherMessages.slice(target)]
+}
+
+// Visit just the incoming page. On prepend the retained row owns the reply,
+// but either page may have observed a command exit before the other.
+export function preserveCommandExits(state: ChatMessage[], page: ChatMessage[], prepend: boolean) {
+  const target = prepend ? state : page
+  let result = target
+  if (!state.length) return target
+  for (const [rowIndex, row] of page.entries()) {
+    if (row.role !== 'assistant' || !row.subtaskId || !row.blocks) continue
+    for (const [slot, block] of row.blocks.entries()) {
+      if (block.type !== 'tool' || isTerminalBlockStatus(block.status) !== prepend) continue
+      if (prepend && !commandExecutionPayload(block)) continue
+      const { index } = streamAssistantTarget(state, { subtaskId: row.subtaskId, itemId: block.id })
+      const live = state[index]
+      if (!live?.blocks || !sameMessageTurn(live, row)) continue
+      const at = blockPosition(live.blocks, block.id)
+      if (!at || at.parent) continue
+      const other = live.blocks[at.index]!
+      if (other.type !== 'tool' || isTerminalBlockStatus(other.status) === prepend) continue
+      if (!prepend && !commandExecutionPayload(other)) continue
+      const exited = prepend ? block : other
+      const pending = prepend ? other : block
+      const merged = mergeToolSnapshot(exited, pending)
+      if (merged === pending) continue
+      const owner = prepend ? index : rowIndex
+      if (result === target) result = target.slice()
+      const previous = target[owner]!
+      if (result[owner] === previous)
+        result[owner] = { ...previous, blocks: previous.blocks!.slice() }
+      result[owner]!.blocks![prepend ? at.index : slot] = merged
+    }
+  }
+  return result
 }
 
 function prependReplyItems(earlier: ChatMessage, live: ChatMessage, boundary: JoinedReply) {

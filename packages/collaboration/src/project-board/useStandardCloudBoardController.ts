@@ -4,6 +4,7 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { hasTooManyTags } from "../tagging";
+import type { IssueParticipationSource } from '../issueParticipation'
 import {
   buildStandardCloudBoardBreadcrumb,
   indexBoardHierarchy,
@@ -30,14 +31,11 @@ export interface ProjectBoardPosition {
   beforeItemId: string | null;
 }
 
-export interface StandardCloudBoardItem {
-  human_requests?: readonly import("../issueParticipation").IssueHumanRequest[];
+export interface StandardCloudBoardItem extends IssueParticipationSource {
   id: string;
   parent_id: string | null;
   can_view_detail?: boolean
   cloud_project_id?: string | number;
-  assignee_user_id?: number | null;
-  assignee_name?: string | null;
   assignee_agent_id?: string | null;
   assignee_agent_name?: string | null;
   assignee_team_id?: number | null;

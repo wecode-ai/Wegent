@@ -1,3 +1,4 @@
+import { waitForWorkbenchTask } from '../modules/workspace-flows.mjs'
 import { ensureProjectExpandedInActiveSidebar } from '../modules/project-sidebar.mjs'
 import { assertMovedProject, moveTaskToProject } from '../modules/task-project-move.mjs'
 import {
@@ -527,31 +528,23 @@ export function createDesktopScenario({
       })
 
       const renameInput = `[data-testid="rename-runtime-local-task-input-${taskId}"]`
-      const renameCloseButton = `[data-testid="rename-runtime-local-task-input-${taskId}-close-button"]`
-
-      await control.command('doubleClick', taskRow)
-      await control.command('waitFor', renameInput, {
-        visible: true,
-        timeoutMs: uiTimeoutMs,
-      })
-      const doubleClickSnapshot = JSON.parse(
-        await control.command('getWorkbenchDebugSnapshot', 'body')
-      )
-      assert.equal(
-        doubleClickSnapshot.workbench?.currentRuntimeTask?.taskId,
+      const connected = control.awaitReadyAfter(control.readyCount, WORKBENCH_READY_TIMEOUT_MS)
+      const [ready] = await Promise.all([connected, control.command('doubleClick', taskRow)])
+      assert.ok(ready.windowLabel.startsWith('workspace-'), 'Expected a separate workspace window')
+      const conversationWindow = {
+        command: (...args) => control.commandForWindow(ready.windowLabel, ...args),
+      }
+      control.activateWindow('main')
+      await waitForWorkbenchTask(
+        conversationWindow,
         taskId,
-        'Double-clicking a sidebar conversation did not open it before rename'
+        'New window opened the wrong conversation'
       )
-      await captureScreenshot(
-        control,
-        'running-conversation-history-00-double-click-rename.png',
-        'body'
-      )
-      await control.command('click', renameCloseButton)
-      await control.command('waitFor', renameInput, {
-        visible: false,
-        timeoutMs: uiTimeoutMs,
-      })
+      await waitForWorkbenchTask(control, taskId, 'Original window lost the selected conversation')
+      for (const target of [control, conversationWindow]) {
+        await target.command('waitFor', renameInput, { visible: false, timeoutMs: uiTimeoutMs })
+      }
+      await captureScreenshot(control, 'running-conversation-history-00-double-click.png', 'body')
 
       const moved = await verifyMoveToProject(control, {
         taskId,
@@ -678,7 +671,10 @@ export function createDesktopScenario({
             legacyTask
           )
           writeStoppedRunningHistoryFixtures(executorHome, [task, legacyTask], {
-            presentations: legacyReplies.map(presentation => ({ taskId: switchTaskId, presentation })),
+            presentations: legacyReplies.map(presentation => ({
+              taskId: switchTaskId,
+              presentation,
+            })),
           })
         },
       })

@@ -122,14 +122,22 @@ function updateSnapshotBlocks(
   updateAgent?: UpdateAgent
 ): ChatMessage[] {
   return messages.map(message => {
-    const blocks = message.blocks?.map((block, index, source) => {
+    const source = message.blocks
+    if (!source) return message
+    let blocks: ChatProcessingBlock[] | undefined
+    for (const [index, block] of source.entries()) {
       const type = block.type
-      if (type === 'tool') return update(block)
-      return updateAgent && type === 'subagent' ? updateAgent(block, index, source) : block
-    })
-    return blocks?.some((block, index) => block !== message.blocks?.[index])
-      ? { ...message, blocks }
-      : message
+      const next =
+        type === 'tool'
+          ? update(block)
+          : updateAgent && type === 'subagent'
+            ? updateAgent(block, index, source)
+            : block
+      if (next === block) continue
+      blocks ??= source.slice()
+      blocks[index] = next
+    }
+    return blocks ? { ...message, blocks } : message
   })
 }
 

@@ -1173,7 +1173,10 @@ pub(super) fn log_slow_runtime_collect_thread(
             ("archived", archived.to_string()),
             ("elapsed_ms", elapsed.to_string()),
             ("thread_id", thread_id.to_owned()),
-            ("thread_json_bytes", debug_json_len(thread).to_string()),
+            (
+                "thread_json_bytes",
+                crate::json_size::encoded_len(thread).to_string(),
+            ),
             ("local_task_id", link.local_task_id.clone()),
             ("workspace_path", link.workspace_path.clone()),
             ("status", link.status.clone()),
@@ -1208,7 +1211,10 @@ pub(super) fn log_slow_runtime_collect_thread_missing(
             ("archived", archived.to_string()),
             ("elapsed_ms", elapsed.to_string()),
             ("thread_id", thread_id.to_owned()),
-            ("thread_json_bytes", debug_json_len(thread).to_string()),
+            (
+                "thread_json_bytes",
+                crate::json_size::encoded_len(thread).to_string(),
+            ),
         ],
     );
 }
@@ -1220,13 +1226,6 @@ pub(super) fn log_slow_runtime_collect_thread_missing(
     _started_at: Instant,
     _thread: &Value,
 ) {
-}
-
-#[cfg(debug_assertions)]
-fn debug_json_len(value: &Value) -> usize {
-    serde_json::to_vec(value)
-        .map(|bytes| bytes.len())
-        .unwrap_or_default()
 }
 
 #[cfg(debug_assertions)]

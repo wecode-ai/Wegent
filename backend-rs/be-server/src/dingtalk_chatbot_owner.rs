@@ -118,41 +118,53 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
             tracing::warn!(channel_id, %error, "DingTalk notification binding update failed");
             return Ok(ChatbotOutcome::RetryBinding);
         }
+        let result = self.dispatch_chat(&message, &address).await;
+        if result.is_err() {
+            notifications::fence_unbound_delivery(self.redis, &message).await;
+        }
+        result
+    }
+
+    async fn dispatch_chat(
+        &self,
+        message: &ResolvedChatbotMessage,
+        address: &notifications::Reply,
+    ) -> Result<ChatbotOutcome> {
         let media = media::Media::download(self.state, self.primary_mysql, message.message()).await;
         if media.prompt().is_empty() {
             return address.send(self.state, "消息内容为空，请重新发送").await;
         }
         if !message.message().is_group() {
-            commands::touch(self.redis, &message).await?;
-            if let Some(reply) = runtime::answer_quoted(self.state, self.redis, &message).await? {
+            commands::touch(self.redis, message).await?;
+            if let Some(reply) = runtime::answer_quoted(self.state, self.redis, message).await? {
                 return address.send(self.state, &reply).await;
             }
         }
         if let Some(reply) =
-            commands::handle(self.state, self.primary_mysql, self.redis, &message).await?
+            commands::handle(self.state, self.primary_mysql, self.redis, message).await?
         {
             return address.send(self.state, &reply).await;
         }
         if !message.message().is_group()
-            && let Some(reply) = runtime::route(self.state, self.redis, &message, &media).await?
+            && let Some(reply) = runtime::route(self.state, self.redis, message, &media).await?
         {
             return address.send(self.state, &reply).await;
         }
-        let device = runtime::device(self.state, self.redis, &message).await?;
+        let device = runtime::device(self.state, self.redis, message).await?;
         let device_id = match &device {
             Some(runtime::Device::Reject(reason)) => return address.send(self.state, reason).await,
             Some(runtime::Device::Local(id)) => Some(id.as_str()),
             _ => None,
         };
-        let Some(turn) = LegacyDingTalkTurn::from_message(&message, media.prompt()) else {
+        let Some(turn) = LegacyDingTalkTurn::from_message(message, media.prompt()) else {
             return address.send(self.state, "消息内容为空，请重新发送").await;
         };
-        let conversation = Conversation::new(&message);
+        let conversation = Conversation::new(message);
         let selection = selection::resolve(
             self.state,
             self.primary_mysql,
             self.redis,
-            &message,
+            message,
             device_id,
             device.is_some(),
         )
@@ -172,7 +184,7 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
             attachment_ids: &ids,
         };
         let result = self
-            .persist(&message, &turn, &conversation, &selection, now, options)
+            .persist(message, &turn, &conversation, &selection, now, options)
             .await;
         if !matches!(result, Ok(Some(_))) {
             media::discard(self.state, message.user_id(), &ids).await;

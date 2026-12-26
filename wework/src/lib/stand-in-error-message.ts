@@ -98,9 +98,22 @@ const TRANSPORT_ERROR_CODES: Record<string, string> = {
   http_504: 'service_unavailable',
 }
 
+function standInErrorCode(error: unknown) {
+  return error && typeof error === 'object' && 'code' in error ? error.code : undefined
+}
+
+export function isStandInDeviceOffline(error: unknown): boolean {
+  const message = getErrorMessage(error, '').replace(/^Error: /, '')
+  return (
+    standInErrorCode(error) === 'device_offline' ||
+    LEGACY_ERROR_CODES[message] === 'device_offline' ||
+    DEVICE_ERROR_CODES[message.split(':')[0]] === 'device_offline'
+  )
+}
+
 /** Upgrade actions depend on structured error codes, never translated copy. */
 export function requiresStandInUpgrade(error: unknown): boolean {
-  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+  const code = standInErrorCode(error)
   return (
     code === 'executor_update_required' ||
     (typeof code === 'string' && TRANSPORT_ERROR_CODES[code] === 'executor_update_required')
@@ -115,7 +128,7 @@ const DEVICE_ERROR_CODES: Record<string, string> = {
 }
 
 export function isStandInDeviceUnreachable(error: unknown): boolean {
-  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+  const code = standInErrorCode(error)
   const message = getErrorMessage(error, '').replace(/^Error: /, '')
   const reason = DEVICE_ERROR_CODES[message.split(':')[0]]
   return (
@@ -188,7 +201,7 @@ export function getStandInErrorMessage(
     | 'load_environment_failed'
     | 'load_projects_failed' = 'failed'
 ): string {
-  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+  const code = standInErrorCode(error)
   const message = getErrorMessage(error, '').replace(/^Error: /, '')
   if (
     typeof code === 'string' &&

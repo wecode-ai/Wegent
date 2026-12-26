@@ -1,3 +1,4 @@
+import { createAccountObserver } from './assistantChatDirectory'
 import { runnerModelIdentity, type RunnerModelIdentity } from '@wegent/collaboration'
 import type { HttpClient } from './http'
 import type {
@@ -246,6 +247,9 @@ export function assistantDefinitionInputs(
 }
 
 export function createPersonalAssistantAccountApi(client: HttpClient) {
+  const accounts = createAccountObserver()
+  let nextReadId = 0
+  let lastReadId = 0
   let nextMutationId = 0
   let lastPublishedMutationId = 0
   let lastPublishedStopId = 0
@@ -269,13 +273,22 @@ export function createPersonalAssistantAccountApi(client: HttpClient) {
       lastPublishedMutationId = mutationId
     }
     lastPublishedRevision = assistant.revision
+    accounts.receive(assistant)
     publishPersonalAssistantAccount(assistant, api)
   }
   const api = {
+    subscribeAccounts: accounts.subscribe,
     async get(signal?: AbortSignal) {
-      return readAssistantAccount(
+      const readId = ++nextReadId
+      const mutation = lastPublishedMutationId
+      const account = readAssistantAccount(
         await client.get<AccountResponse>('/v1/personal-assistant', { signal })
       )
+      if (!signal?.aborted && mutation === lastPublishedMutationId && readId > lastReadId) {
+        lastReadId = readId
+        accounts.receive(account)
+      }
+      return account
     },
     async initialize(name: string, settings?: PersonalStandInSettings, defaultDevice?: string) {
       const mutationId = ++nextMutationId

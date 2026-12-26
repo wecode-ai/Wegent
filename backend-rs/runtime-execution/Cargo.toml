@@ -21,6 +21,7 @@ wegent-backend-persistence.workspace = true
 wegent-device-identity.workspace = true
 wegent-devices.workspace = true
 wegent-project-coordination.workspace = true
+wegent-protocol.workspace = true
 wegent-python-compat.workspace = true
 wegent-runtime-work.workspace = true
 

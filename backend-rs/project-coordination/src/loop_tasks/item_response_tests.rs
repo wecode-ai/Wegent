@@ -906,6 +906,22 @@ async fn cross_project_hierarchy_uses_the_relative_own_access_in_bounded_batches
 }
 
 #[test]
+fn only_a_new_question_after_the_last_manager_answer_is_visible() {
+    let mut root = json!({
+        "group":{"leader":{"kind":"agent","id":"7"}},
+        "manager_reply_execution_id":9,"manager_reply_comment_id":59,
+        "pending_reply":{
+            "thread":"thread","message_id":"question","question_id":60,
+            "recipients":[5],"recipient_names":{"5":"Lee"},
+            "waiting_since":"2026-11-08T02:00:00Z","execution_id":8
+        }
+    });
+    assert!(pending_reply(&root).is_some());
+    root["manager_reply_comment_id"] = json!(61);
+    assert!(pending_reply(&root).is_none());
+}
+
+#[test]
 fn round_assignee_and_owning_group_can_coexist_only_with_current_coordination() {
     let mut item = user_id_item(0, 7);
     let meta = metadata(json!({"collaboration_group":{"id":"2780179","name":"Team"}}));

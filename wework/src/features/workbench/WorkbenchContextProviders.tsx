@@ -79,8 +79,7 @@ const WorkbenchReminderProvider = memo(function WorkbenchReminderProvider({
     userId,
     lifecycleStore,
     lifecycleSnapshot,
-    standInApi: services.standInApi,
-    runtimeApi: services.runtimeWorkApi,
+    services,
     publish,
   })
   const { unreadTaskKeys, standInUnreadCount, markRuntimeTaskRead, unreadKeySource } =

@@ -16,6 +16,7 @@ mod collaborators;
 pub mod comments;
 pub mod issue_invitation;
 mod item;
+pub(crate) use item::enrich_external_list;
 pub use item::external_item;
 pub mod item_access;
 mod runtime_item;

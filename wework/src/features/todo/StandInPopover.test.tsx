@@ -1,9 +1,11 @@
+import type { HttpClient } from '@/api/http'
 import { captureActivePaneDiagnostics } from '@/components/layout/activePaneDiagnostics'
 import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { type ReactNode, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  createPersonalAssistantAccountApi,
   publishPersonalAssistantAccount,
   type PersonalAssistantAccount,
 } from '@/api/personalAssistantAccount'
@@ -876,6 +878,15 @@ it('shows and announces only the current chat count across sessions and device a
     ],
   })
   const store = new RuntimeTaskLifecycleStore('stand-in-session-badges')
+  let deviceId = 'cloud'
+  const accountApi = createPersonalAssistantAccountApi({
+    get: async () => ({
+      assistant: makeAccount([
+        { roleId: '@primary', name: 'Primary', deviceId: 'local' },
+        { roleId: 'reviewer', name: 'Reviewer', deviceId },
+      ]),
+    }),
+  } as unknown as HttpClient)
   const devices = [
     makeDevice('local', 'local'),
     makeDevice('cloud', 'cloud', { runtimeInstanceId: 'cloud-runtime' }),
@@ -886,7 +897,9 @@ it('shows and announces only the current chat count across sessions and device a
     unmount,
   } = renderHook(
     (userId: number) =>
-      useStandInMessageReminders(items, store, defaultNotificationPreferences, devices, userId),
+      useStandInMessageReminders(items, store, defaultNotificationPreferences, devices, userId, {
+        personalAssistantAccountApi: accountApi,
+      }),
     { initialProps: 7 }
   )
   act(() => {
@@ -903,9 +916,30 @@ it('shows and announces only the current chat count across sessions and device a
   expect(result.current.standInUnreadCount).toBe(0)
   changeOwner(7)
   expect(result.current.standInUnreadCount).toBe(1)
+  // The same role can leave an unread conversation on its previous device.
+  await act(async () => {
+    await accountApi.get()
+  })
+  act(() => {
+    store.messageReceipts.observe(
+      items[0].key,
+      [{ id: 'old', createdAt: Date.now() + 1, text: 'device-owned reply' }],
+      false
+    )
+  })
+  expect(result.current.standInUnreadCount).toBe(1)
   act(() => store.messageReceipts.markRead(items[2].key))
   expect(result.current.standInUnreadCount).toBe(0)
   expect(result.current.unreadMessageCounts.get(items[1].key)).toBe(1)
+  expect(result.current.unreadMessageCounts.get(items[0].key)).toBe(1)
+  // When the configured device is removed, the overview opens the role on the primary device.
+  deviceId = 'removed-device'
+  await act(async () => {
+    await accountApi.get()
+  })
+  expect(result.current.standInUnreadCount).toBe(1)
+  act(() => store.markRead(items[0].address))
+  expect(result.current.standInUnreadCount).toBe(0)
   unmount()
   const page = (
     <StandInOverviewPage

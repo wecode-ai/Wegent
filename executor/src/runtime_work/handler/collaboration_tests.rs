@@ -701,7 +701,9 @@ fn fresh_manager_preserves_direct_runtime_home_classification() {
 fn cloud_manager_payload_reuses_the_existing_session_with_a_separate_turn() {
     let command = command();
     let mut source = source_link();
-    source.runtime_handle["executionRequest"]["extra"]["origin"]["executionId"] = json!(91);
+    source.runtime_handle["origin"]["executionId"] = json!(91);
+    source.runtime_handle["origin"]["comment_trigger_message_id"] = json!("prior-reply");
+    source.runtime_handle["executionRequest"]["issue_comment_trigger_id"] = json!("prior-reply");
     let outcomes = vec![json!({
         "execution_id": "execution-1",
         "status": "completed",
@@ -716,6 +718,10 @@ fn cloud_manager_payload_reuses_the_existing_session_with_a_separate_turn() {
     assert!(!request.new_session);
     assert!(request.history.is_empty());
     assert_eq!(request.message_id, None);
+    assert!(!request.extra.contains_key("issue_comment_trigger_id"));
+    assert!(payload["origin"]
+        .get("comment_trigger_message_id")
+        .is_none());
     assert!(request.extra["origin"].get("executionId").is_none());
     assert!(payload["origin"].get("executionId").is_none());
     assert_eq!(request.system_prompt, "manager system instructions");
@@ -729,7 +735,7 @@ fn cloud_manager_payload_reuses_the_existing_session_with_a_separate_turn() {
         .as_str()
         .is_some_and(|prompt| prompt.contains("Issue: 根 Issue 标题")
             && prompt.contains("项目协作规则：每轮独立验收。")
-            && prompt.contains("\"result\": \"done\"")));
+            && prompt.contains("\"result\":\"done\"")));
     assert_eq!(payload["runtime"], "codex");
     assert_eq!(payload["workspacePath"], "/tmp/project");
     assert_eq!(

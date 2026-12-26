@@ -18,7 +18,6 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::protocol::ExecutionRequest;
@@ -1323,6 +1322,11 @@ async fn call_individual_tool(
         && auth_token.is_some()
         && (matches!(name, "create_space" | "send_notification")
             || (requested_project_id.is_some() && !is_locally_routed));
+    if name == "create_board_item" {
+        if let Err(message) = normalize_creation_arguments(&mut arguments, !should_use_backend) {
+            return text_result(message.into(), true);
+        }
+    }
     if matches!(name, "create_board_item" | "update_board_item")
         && collaborators::writes_participants(&arguments)
     {
@@ -2681,30 +2685,10 @@ async fn call_backend_tool(
                 body["reply_to_comment_id"] = target.clone();
             }
             let issue_grant = grant.filter(|grant| grant.item_id.as_deref() == Some(item));
-            let wait_for_reply = arguments["wait_for_reply"] == true;
-            if wait_for_reply && !issue_grant.is_some_and(|g|
-                g.role == Some(SpaceContextRole::Executor) && g.dispatch_id.is_some()) {
-                return Err("Only an assigned collaboration member can wait for an Issue reply".into());
-            }
-            if let Some((grant, dispatch_id)) = issue_grant
-                .filter(|grant| grant.role.is_some())
-                .and_then(|grant| grant.dispatch_id.as_deref().map(|id| (grant, id)))
-            {
-                let address = delivery_address(Some(grant)).map_err(|error| error.to_string())?;
-                let message_id = if wait_for_reply || body["reply_to_comment_id"].is_string() {
-                    let message_key =
-                        json!(["explicit-reply", body["reply_to_comment_id"], body["body"]]);
-                    format!("{:x}", Sha256::digest(message_key.to_string().as_bytes()))
-                } else {
-                    uuid::Uuid::new_v4().to_string()
-                };
-                body["collaboration"] = json!({
-                    "device_id": address.device_id,
-                    "task_id": address.task_id,
-                    "dispatch_id": dispatch_id,
-                    "message_id": message_id,
-                    "wait_for_reply": wait_for_reply
-                });
+            if let Some(source) = comments::collaboration_source(
+                issue_grant, &body, arguments["wait_for_reply"] == true,
+            )? {
+                body["collaboration"] = source;
             } else if let Some(address) = issue_grant
                 .and_then(|grant| delivery_address(Some(grant)).ok())
             {
@@ -3388,7 +3372,7 @@ fn build_tools() -> Vec<Value> {
         ),
         tool(
             "update_issue_status",
-            "Only the manager may record the parent Issue status after evaluating round results. Runs are already recorded in Issue activity. Use the optional comment for the status explanation; do not duplicate it with add_board_item_comment.",
+            "Only the manager may record the parent Issue status after evaluating round results. Reserve in_review for final review. For an intermediate decision in Backend collaboration, use add_board_item_comment with wait_for_reply=true instead. Runs are already recorded in Issue activity. Use the optional comment for the status explanation; do not duplicate it with add_board_item_comment.",
             json!({
                 "type": "object",
                 "properties": {
@@ -3483,12 +3467,20 @@ fn build_tools() -> Vec<Value> {
         ),
         tool(
             "create_board_item",
-            "Create a project Issue (事项) on a project-space board, not a standalone personal task or conversation. Invite users separately after creation with add_board_item_collaborator.",
+            "Create a project Issue (事项) on a project-space board, not a standalone personal task or conversation. Invite users separately after creation with add_board_item_collaborator. Set item.assignee_type (user, agent or group) and item.assignee_id (string) together, or use one typed assignee field. Backend projects request notifications for explicit human assignments by default unless item.notify_assignee=false. Native backend Issues support self-assignment notifications. Projects backed by external repositories exclude self from assignment notices. Separate creation alerts depend on IM preferences. Local projects record the assignment without sending a notification.",
             json!({
                 "type": "object",
                 "properties": {
                     "space_id": {"type": "string"},
-                    "item": {"type": "object"}
+                    "item": {"type": "object", "properties": {
+                        "assignee_type": {"enum": ["user", "agent", "group"]},
+                        "assignee_id": {"type":"string","minLength":1,"maxLength":64},
+                        "assignee_user_id": {"type":["integer","null"]},
+                        "assignee_agent_id": {"type":["string","null"]},
+                        "assignee_group_id": {"type":["string","null"]},
+                        "assignee_team_id": {"type":["integer","null"],"description":"Backend projects only."},
+                        "notify_assignee": {"type":"boolean","default":true}
+                    }}
                 },
                 "required": ["space_id", "item"]
             }),
@@ -4036,10 +4028,29 @@ fn validate_space_update(arguments: &mut Value) -> Result<(), String> {
     batch::validate(&definition["inputSchema"], arguments)
 }
 
+fn normalize_creation_arguments(arguments: &mut Value, local: bool) -> Result<(), &'static str> {
+    wegent_protocol::issue_creation::check_creation_envelope(arguments)?;
+    let item = if arguments.get("item").is_some() {
+        &mut arguments["item"]
+    } else {
+        arguments
+    };
+    if local {
+        wegent_protocol::issue_creation::normalize_local_creation_assignee(item)
+    } else {
+        wegent_protocol::issue_creation::normalize_creation_assignee(item)
+    }
+}
+
 fn parse_local_issue_creation(value: &Value) -> Result<super::TaskCreate, super::TaskRuntimeError> {
     if !value["automation_rule_id"].is_null() {
         return Err(super::TaskRuntimeError::Invalid(
             "unsupported_operation: automation_rule_id requires a backend project".into(),
+        ));
+    }
+    if !value["assignee_team_id"].is_null() {
+        return Err(super::TaskRuntimeError::Invalid(
+            "unsupported_operation: assignee_team_id requires a backend project".into(),
         ));
     }
     parse(value.clone())
@@ -5013,6 +5024,7 @@ mod tests {
                 assert_eq!(body["dispatch_id"], "dispatch-1");
                 assert_eq!(body["round_id"], "round-1");
                 assert_eq!(body["manager_runtime_task_id"], "manager-task");
+                assert_eq!(body["manager_turn_id"], "manager-task-execution-12");
                 assert_eq!(body["manager_agent_id"], "manager-agent");
                 assert_eq!(
                     body["items"][0],
@@ -5045,6 +5057,7 @@ mod tests {
         });
         let grant = SpaceContextGrant {
             task_id: "manager-task".to_owned(),
+            manager_turn_id: Some("manager-task-execution-12".into()),
             space_id: Some("12".to_owned()),
             item_id: Some("ISSUE-1".to_owned()),
             dispatch_id: Some("dispatch-1".to_owned()),

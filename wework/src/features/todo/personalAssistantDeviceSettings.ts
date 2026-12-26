@@ -1,3 +1,4 @@
+import { resolveAssistantExecutionDevice } from '@/api/assistantChatDirectory'
 import { ApiError } from '@/api/http'
 import {
   assistantNativeModel,
@@ -25,6 +26,8 @@ import {
 } from '@/desktop/localStoragePersistence'
 import { reportStandInError } from '@/lib/stand-in-error-message'
 import { dequal } from 'dequal'
+
+export { resolveAssistantExecutionDevice }
 
 export class PersonalAssistantSavePreflightError extends Error {}
 
@@ -107,17 +110,6 @@ async function preserveConflictingDefinitions(
       definitions: roles,
     })
   )
-}
-
-export function resolveAssistantExecutionDevice(
-  configured: string | undefined,
-  primary: string | undefined,
-  current: string,
-  isKnownDevice: (id: string) => boolean
-): string {
-  if (configured && isKnownDevice(configured)) return configured
-  if (primary && isKnownDevice(primary)) return primary
-  return current
 }
 
 function applyPortableSettings<T extends StandInIdentity | StandInRole>(

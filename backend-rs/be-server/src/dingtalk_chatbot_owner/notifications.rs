@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use wegent_channel_streaming::dingtalk_chatbot::ChatbotMessage;
 mod binding;
-pub(super) use binding::bind;
+pub(super) use binding::{bind, fence_unbound_delivery};
 
 pub(super) struct Reply {
     webhook: Option<String>,

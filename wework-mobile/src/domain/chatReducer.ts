@@ -31,8 +31,6 @@ import {
 } from './mobileMessageFields'
 import { fileChangesFromBlocks } from './mobileFileChanges'
 import type {
-  ChatBlockStatus,
-  ChatFileChangesSummary,
   ChatMessage,
   ChatProcessingBlock,
   RuntimeTranscriptMessage,
@@ -59,6 +57,7 @@ import {
   insertStreamUser,
   withUploadPreviews,
   mergeLatestMessages,
+  preserveCommandExits,
   nativeSubagentBlock,
   nativeSubagentStatusTarget,
   uniqueMessages,
@@ -66,8 +65,9 @@ import {
   type InterruptedRow,
   type StreamIdentity,
 } from './mobileMessageOrdering'
-import { mergeProcessingBlockUpdate } from '../../../packages/chat-core/src/workbench-message-reducer'
 import {
+  applyMobileBlockUpdate,
+  type BlockUpdates,
   finalizeBlocks,
   isActiveStatus,
   isTerminalBlockStatus,
@@ -110,24 +110,6 @@ export type ChatAction =
   | { type: 'user-delivered'; id: string }
   | { type: 'user-input-response'; response: RequestUserInputResponse }
   | { type: 'user-input-cancelled'; key: string }
-
-interface BlockUpdates {
-  content?: string
-  contentDelta?: string
-  contentOffset?: number
-  toolInput?: Record<string, unknown>
-  toolOutput?: unknown
-  toolOutputDelta?: string
-  renderPayload?: unknown
-  fileChanges?: ChatFileChangesSummary
-  status?: ChatBlockStatus
-  completedAt?: number
-  durationMs?: number
-  output?: string
-  summary?: string
-  parentToolUseId?: string
-  agentStatus?: 'running' | 'done' | 'interrupted'
-}
 
 function sameUserInput(before: ChatMessage, after: ChatMessage) {
   if (before.status !== after.status) return false
@@ -218,10 +200,14 @@ function reduceChat(
     }
     case 'replace':
       return uniqueMessages(transcriptMessages(action.messages))
-    case 'prepend':
-      return uniqueMessages(transcriptMessages(action.messages), state, action.boundary)
-    case 'merge-latest':
-      return mergeLatestMessages(state, transcriptMessages(action.messages), action)
+    case 'prepend': {
+      const page = transcriptMessages(action.messages)
+      return uniqueMessages(page, preserveCommandExits(state, page, true), action.boundary)
+    }
+    case 'merge-latest': {
+      const page = transcriptMessages(action.messages)
+      return mergeLatestMessages(state, preserveCommandExits(state, page, false), action)
+    }
     case 'user-delivered': {
       const index = userMessageIndex(state).position(action.id)
       if (index === undefined || !state[index]?.pendingDelivery) return state
@@ -711,62 +697,11 @@ function updateBlock(message: ChatMessage, blockId: string, updates: BlockUpdate
   const current = message.blocks[position.index]!
   if (updates.status && isTerminalBlockStatus(current.status) && isActiveStatus(updates.status))
     return message
-  function withUpdates(block: ChatProcessingBlock): ChatProcessingBlock {
-    if (block.type === 'subagent') return mergeProcessingBlockUpdate(block, updates) as typeof block
-    const status = updates.status ?? block.status
-    const timing = {
-      ...(updates.parentToolUseId !== undefined && { parentToolUseId: updates.parentToolUseId }),
-      ...(updates.durationMs !== undefined && { durationMs: Math.max(0, updates.durationMs) }),
-      ...((updates.completedAt !== undefined || isTerminalBlockStatus(status)) && {
-        completedAt:
-          updates.completedAt ??
-          (updates.durationMs !== undefined
-            ? block.createdAt + Math.max(0, updates.durationMs)
-            : (block.completedAt ?? Date.now())),
-      }),
-    }
-    if (block.type === 'tool') {
-      return mergeProcessingBlockUpdate(block, {
-        ...timing,
-        status,
-        ...(updates.toolInput && { toolInput: updates.toolInput }),
-        ...(updates.toolOutput !== undefined && { toolOutput: updates.toolOutput }),
-        toolOutputDelta: updates.toolOutputDelta,
-        ...(updates.renderPayload !== undefined && { renderPayload: updates.renderPayload }),
-      }) as typeof block
-    }
-    if (block.type === 'file_changes') {
-      return {
-        ...block,
-        ...timing,
-        status,
-        ...(updates.fileChanges && { fileChanges: updates.fileChanges }),
-      }
-    }
-    if (
-      updates.contentDelta !== undefined &&
-      (block.type === 'thinking' || block.type === 'text' || block.type === 'plan')
-    ) {
-      const merged = mergeProcessingBlockUpdate(
-        { ...block, type: block.type },
-        { contentDelta: updates.contentDelta, contentOffset: updates.contentOffset }
-      )
-      return { ...merged, ...timing, status } as ChatProcessingBlock
-    }
-    return {
-      ...block,
-      ...timing,
-      status,
-      ...(updates.content !== undefined && {
-        content: updates.content,
-        contentOriginalChars: undefined,
-      }),
-      ...(updates.contentDelta !== undefined && {
-        content: `${block.content}${updates.contentDelta}`,
-      }),
-    }
-  }
-  const blocks = replaceBlockContents(message.blocks, position.index, withUpdates(current))
+  const blocks = replaceBlockContents(
+    message.blocks,
+    position.index,
+    applyMobileBlockUpdate(current, updates)
+  )
   const updatedMessage = {
     ...clearError(message),
     blocks,

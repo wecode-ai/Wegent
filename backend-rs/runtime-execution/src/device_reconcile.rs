@@ -21,13 +21,14 @@ use crate::execution_aggregate::{
     AUTHORIZATION_REVOKED, DEFAULT_LEASE_SECONDS, EPOCH_TIME, ERROR_LIMIT, ExecutionRow,
     NOTE_LIMIT, set_automation_run_status, transition_terminal,
 };
-use crate::execution_intent::{retry_execution_payload, retry_runtime_task_id};
+use crate::execution_intent::{execution_intent, retry_runtime_task_id};
 use crate::loop_tasks::loop_repository::EXECUTION_COLUMNS;
-use crate::sql_support::StatementArg;
+use wegent_project_coordination::project_execution::manager_reply::ManagerAnswer;
 use wegent_runtime_work::RuntimeRpcServices;
 
 use super::runtime_projection::{self, lifecycle::Effects};
 
+mod retry;
 mod snapshots;
 use snapshots::read_snapshots;
 #[cfg(test)]
@@ -267,6 +268,7 @@ async fn read_reconciliation_rows(
             "SELECT {EXECUTION_COLUMNS} FROM loop_item_executions
              WHERE executor_owner_user_id=? AND runtime_device_id=? AND id>?
              AND status IN ('running','claimed','cancel_requested') AND runtime_task_id<>''
+             AND (execution_payload IS NULL OR LEFT(LTRIM(execution_payload),1)<>'{{' OR JSON_VALID(execution_payload))
              AND CAST(COALESCE(JSON_UNQUOTE(
                  CASE WHEN JSON_TYPE(JSON_EXTRACT(IF(JSON_VALID(execution_payload),
                      execution_payload,'{{}}'),'$.runtime_selection'))='OBJECT'
@@ -668,8 +670,17 @@ async fn observe_running<T: MysqlTransaction>(
         .execute(
             "UPDATE loop_item_executions SET status=?, observed_state='running', \
              sync_state='in_sync', error_message='', termination_reason='', observed_at=?, \
-             started_at=?, version=?, updated_at=? WHERE id=?",
-            (next_status, now, started_at, version, now, row.id),
+             started_at=?, heartbeat_at=?, lease_expires_at=?, version=?, updated_at=? WHERE id=?",
+            (
+                next_status,
+                now,
+                started_at,
+                now,
+                accepted_lease_expires_at(now),
+                version,
+                now,
+                row.id,
+            ),
         )
         .await?;
     set_automation_run_status(
@@ -682,7 +693,7 @@ async fn observe_running<T: MysqlTransaction>(
 }
 
 /// `row.lease_expires_at = now + timedelta(seconds=DEFAULT_LEASE_SECONDS)` for
-/// the accepted observation.
+/// an accepted or running observation.
 fn accepted_lease_expires_at(now: NaiveDateTime) -> NaiveDateTime {
     now + chrono::Duration::seconds(DEFAULT_LEASE_SECONDS)
 }
@@ -795,11 +806,18 @@ async fn fail_reconciled<T: MysqlTransaction>(
     if updated != 1 {
         return Ok(None);
     }
-    let effects = project_terminal(transaction, activities, row, "failed", error, now).await?;
+    let mut effects = project_terminal(transaction, activities, row, "failed", error, now).await?;
+    let intent = execution_intent(row.execution_payload.as_deref());
+    let answer = ManagerAnswer::from_origin(row.id, &intent["origin_context"]);
     if row.status_or_empty() != "cancel_requested"
         && row.retry_attempt.unwrap_or(0) < row.max_retries.unwrap_or(0)
     {
-        let retry_id = insert_retry_attempt(transaction, row, now).await?;
+        if let Some(answer) = &answer
+            && !answer.lock_current(transaction).await?
+        {
+            return Ok(Some(effects));
+        }
+        let retry_id = retry::insert_retry_attempt(transaction, row, &intent, now).await?;
         set_automation_run_status(
             transaction,
             row.automation_run_id.as_deref(),
@@ -807,74 +825,26 @@ async fn fail_reconciled<T: MysqlTransaction>(
             None,
         )
         .await?;
-        let runtime_task_id = retry_runtime_task_id(row.execution_payload.as_deref(), retry_id);
+        let runtime_task_id = retry_runtime_task_id(&intent, retry_id);
         transaction
             .execute(
                 "UPDATE loop_item_executions SET runtime_task_id=? WHERE id=?",
                 (runtime_task_id, retry_id),
             )
             .await?;
+        if let Some(answer) = answer {
+            answer.transfer(transaction, retry_id).await?;
+            if let Some(card) = effects.messages.first_mut() {
+                retry::rebind_comment(transaction, card, row.id, retry_id).await?;
+            }
+            effects.matched = runtime_projection::reload_execution(transaction, retry_id).await?;
+            effects.changed = true;
+        }
+    } else if let Some(answer) = answer {
+        answer.restore(transaction).await?;
+        effects.changed = true;
     }
     Ok(Some(effects))
-}
-
-/// `_new_retry_attempt`: one isolated queued attempt after Runtime proved the
-/// previous one ended.
-async fn insert_retry_attempt<T: MysqlTransaction>(
-    transaction: &mut T,
-    previous: &ExecutionRow,
-    now: NaiveDateTime,
-) -> MysqlResult<i64> {
-    let payload = retry_execution_payload(previous.execution_payload.as_deref());
-    let args: Vec<Option<StatementArg>> = vec![
-        previous.loop_item_id.clone().map(StatementArg::Str),
-        previous.cloud_project_id.clone().map(StatementArg::Str),
-        previous.executor_owner_user_id.map(StatementArg::Int),
-        previous.agent_id.clone().map(StatementArg::Str),
-        previous.team_id.map(StatementArg::Int),
-        previous.automation_run_id.clone().map(StatementArg::Str),
-        previous
-            .execution_environment
-            .clone()
-            .map(StatementArg::Str),
-        previous.execution_device_id.clone().map(StatementArg::Str),
-        previous.assigner_user_id.map(StatementArg::Int),
-        previous.priority_weight.map(StatementArg::Int),
-        Some(StatementArg::DateTime(now)),
-        Some(StatementArg::Int(previous.attempt_no.unwrap_or(0) + 1)),
-        Some(StatementArg::Int(previous.id)),
-        previous.execution_scope.clone().map(StatementArg::Str),
-        previous.execution_note.clone().map(StatementArg::Str),
-        Some(StatementArg::Str(
-            if previous
-                .approval_status
-                .as_deref()
-                .is_some_and(|value| !value.is_empty())
-            {
-                "approved".to_owned()
-            } else {
-                String::new()
-            },
-        )),
-        previous.approved_by_user_id.map(StatementArg::Int),
-        previous.approved_at.map(StatementArg::DateTime),
-        Some(StatementArg::Str(payload)),
-        Some(StatementArg::Int(previous.retry_attempt.unwrap_or(0) + 1)),
-        Some(StatementArg::Int(previous.max_retries.unwrap_or(0))),
-    ];
-    let inserted = transaction
-        .execute(
-            "INSERT INTO loop_item_executions (loop_item_id, cloud_project_id, \
-             executor_owner_user_id, agent_id, team_id, automation_run_id, execution_environment, \
-             execution_device_id, assigner_user_id, status, priority_weight, queued_at, attempt_no, \
-             previous_execution_id, execution_scope, execution_note, approval_status, \
-             approved_by_user_id, approved_at, execution_payload, retry_attempt, max_retries, \
-             observed_state, sync_state, error_message) \
-             VALUES (?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?,?,?,?,?,'unconfirmed','pending','')",
-            args,
-        )
-        .await?;
-    Ok(inserted.last_insert_id as i64)
 }
 
 /// One terminal outcome: the elected execution update plus its automation-run
@@ -909,8 +879,11 @@ async fn terminal<T: MysqlTransaction>(
     if updated != 1 {
         return Ok(None);
     }
+    if matches!(status, "failed" | "cancelled") {
+        row.restore_manager_question(transaction).await?;
+    }
     if status == "completed" && runtime_projection::is_collaboration_member(row) {
-        runtime_projection::record_member_result(transaction, row.id, content.unwrap_or_default())
+        runtime_projection::record_member_result(transaction, row, content.unwrap_or_default())
             .await?;
     }
     let effects = project_terminal(

@@ -4,6 +4,7 @@ import {
   isCancelledAssistantMessage,
   projectRuntimeAssistantDisplay,
 } from '../../../packages/chat-core/src/runtime-turn-projection'
+import { commandExecutionPayload } from '../../../packages/chat-core/src/command-execution'
 import { finalizeBlocks, isActiveStatus } from './mobileProcessingBlocks'
 import {
   blockPosition,
@@ -47,7 +48,7 @@ export type ToolActivityKind = DesktopToolActivityKind | 'web'
 
 export type MessageDisplayRow =
   | { type: 'narrative'; id: string; block: ChatNarrativeBlock }
-  | { type: 'tool'; id: string; block: ChatToolBlock; kind: ToolActivityKind }
+  | { type: 'tool'; id: string; block: ChatToolBlock; kind: ToolActivityKind; background?: boolean }
   | { type: 'file-changes'; id: string; block: ChatFileChangesBlock }
   | {
       type: 'tool-group'
@@ -66,6 +67,7 @@ export interface MessageDisplaySegment {
 }
 
 export interface ProcessingActivityStats {
+  backgroundCommands?: number
   command: number
   file: number
   search: number
@@ -81,6 +83,7 @@ export function buildMessageDisplayRows(
   options: {
     groupCompletedTools?: boolean
     showThinkingBlocks?: boolean
+    turnEnded?: boolean
     onNarrative?: (blockIndex: number, rowIndex: number) => void
   } = {}
 ): MessageDisplayRow[] {
@@ -136,7 +139,18 @@ export function buildMessageDisplayRows(
       const completed = block.status === 'done' || block.status === 'error'
       if (!groupCompletedTools || !completed || isStandaloneTool(block)) {
         flushCompletedTools()
-        rows.push({ type: 'tool', id: block.id, block, kind: getToolActivityKind(block) })
+        const background =
+          options.turnEnded &&
+          !completed &&
+          !block.parentToolUseId &&
+          commandExecutionPayload(block)?.status === 'inProgress'
+        rows.push({
+          type: 'tool',
+          id: block.id,
+          block,
+          kind: getToolActivityKind(block),
+          ...(background && { background }),
+        })
         continue
       }
 
@@ -285,6 +299,8 @@ export function timelineAnchors({ blocks, runtimeDisplayItems }: ChatMessage) {
 
 interface GroupLayout {
   showThinkingBlocks: boolean
+  // Only active tools can switch to background when the turn ends.
+  turnEnded?: boolean
   groups: MessageDisplaySegment[]
   positions: Map<number, { group: number; index: number }>
 }
@@ -314,14 +330,22 @@ function editProcessingBlock(
 export function buildMessageDisplaySegments(
   blocks: ChatProcessingBlock[] | undefined,
   finalContent: string,
-  showThinkingBlocks = false
+  showThinkingBlocks = false,
+  turnEnded = false
 ): MessageDisplaySegment[] {
   const source = blocks ?? []
   const cached = groupLayouts.get(source)
-  if (!finalContent && cached?.showThinkingBlocks === showThinkingBlocks) return cached.groups
+  if (
+    !finalContent &&
+    cached?.showThinkingBlocks === showThinkingBlocks &&
+    (cached.turnEnded === undefined || cached.turnEnded === turnEnded)
+  )
+    return cached.groups
   const segments: Array<{ kind: MessageDisplaySegment['kind']; blocks: ChatProcessingBlock[] }> = []
+  let hasActiveTool = false
 
   for (const block of source) {
+    if (block.type === 'tool' && isActiveStatus(block.status)) hasActiveTool = true
     const kind = isCollapsibleToolBlock(block) ? 'tool' : 'narrative'
     const previous = segments.at(-1)
     if (previous?.kind === kind) previous.blocks.push(block)
@@ -335,6 +359,7 @@ export function buildMessageDisplaySegments(
     const rows = buildMessageDisplayRows(segment.blocks, finalContent, {
       groupCompletedTools: segment.kind === 'tool',
       showThinkingBlocks,
+      turnEnded,
       onNarrative: (offset, index) =>
         positions.set(start + offset, { group: groups.length, index }),
     })
@@ -345,7 +370,13 @@ export function buildMessageDisplaySegments(
       groups.push({ id: `${segment.kind}:${anchor}`, anchor, kind: segment.kind, rows })
     }
   }
-  if (!finalContent) groupLayouts.set(source, { showThinkingBlocks, groups, positions })
+  if (!finalContent)
+    groupLayouts.set(source, {
+      showThinkingBlocks,
+      turnEnded: hasActiveTool ? turnEnded : undefined,
+      groups,
+      positions,
+    })
   return groups
 }
 
@@ -362,16 +393,18 @@ export function processingActivityStats(rows: MessageDisplayRow[]): ProcessingAc
 
   for (const row of rows) {
     if (row.type === 'tool-group') row.blocks.forEach(addTool)
-    else if (row.type === 'tool') addTool(row.block)
-    else if (row.type === 'file-changes') {
+    else if (row.type === 'tool') {
+      if (row.background) stats.backgroundCommands = (stats.backgroundCommands ?? 0) + 1
+      addTool(row.block)
+    } else if (row.type === 'file-changes') {
       stats.edit += row.block.fileChanges.fileCount || row.block.fileChanges.files.length
     }
   }
   return stats
 }
 
-export function processingSegmentTitle(rows: MessageDisplayRow[]): string {
-  const stats = processingActivityStats(rows)
+export function processingSegmentTitle(stats: ProcessingActivityStats): string {
+  if (stats.backgroundCommands) return `${stats.backgroundCommands} 条命令在后台运行`
   const toolCount = stats.command + stats.file + stats.search + stats.other
   const onlyEdits = stats.edit > 0 && toolCount === 0
   if (onlyEdits) return `编辑 ${stats.edit} 个文件`

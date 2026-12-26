@@ -47,7 +47,6 @@ function completedReplies(address: RuntimeTaskAddress): ReceivedAssistantMessage
 }
 
 interface ReminderObservation {
-  directKeys: ReadonlySet<string>
   identities: StandInMessageReminderIdentity[]
   inApp: boolean
   system: boolean
@@ -70,11 +69,10 @@ export function createStandInMessageReminderSource(
   >()
   let input: ReminderObservation = {
     identities: [],
-    directKeys: new Set(),
     inApp: false,
     system: false,
   }
-  let snapshot = { unreadMessageCounts: new Map<string, number>(), standInUnreadCount: 0 }
+  let snapshot = new Map<string, number>()
   let previousInput: ReminderObservation | undefined
   let revision = -1
   let unsubscribeReceipts: (() => void) | undefined
@@ -83,20 +81,13 @@ export function createStandInMessageReminderSource(
     previousInput = input
     revision = receipts.getSnapshot()
     const unreadMessageCounts = new Map<string, number>()
-    let standInUnreadCount = 0
     let changed = false
     for (const { key } of input.identities) {
       const count = receipts.unreadCount(key)
       unreadMessageCounts.set(key, count)
-      if (input.directKeys.has(key)) standInUnreadCount += count
-      if (snapshot.unreadMessageCounts.get(key) !== count) changed = true
+      if (snapshot.get(key) !== count) changed = true
     }
-    if (
-      changed ||
-      snapshot.unreadMessageCounts.size !== unreadMessageCounts.size ||
-      snapshot.standInUnreadCount !== standInUnreadCount
-    )
-      snapshot = { unreadMessageCounts, standInUnreadCount }
+    if (changed || snapshot.size !== unreadMessageCounts.size) snapshot = unreadMessageCounts
     return snapshot
   }
   const publish = () => {
@@ -183,7 +174,7 @@ export function createStandInMessageReminderSource(
           unsubscribeReceipts = undefined
           for (const entry of observed.values()) entry.stop()
           observed.clear()
-          input = { identities: [], directKeys: new Set(), inApp: false, system: false }
+          input = { identities: [], inApp: false, system: false }
         })
       }
     },

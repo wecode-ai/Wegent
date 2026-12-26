@@ -130,13 +130,22 @@
   },
   {
     "name": "create_board_item",
-    "description": "Tool: create_board_item\n\nCreate a board item and activate an assigned Wegent robot if present.\n\nArgs:\n    item (object, required)\n    space_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "description": "Tool: create_board_item\n\nCreate a board item and activate an assigned Wegent robot if present. Set item.assignee_type (user, agent or group) and item.assignee_id (string) together, or use one typed assignee field. Backend projects request notifications for explicit human assignments by default unless item.notify_assignee=false. Native backend Issues support self-assignment notifications. Projects backed by external repositories exclude self from assignment notices. Separate creation alerts depend on IM preferences.\n\nArgs:\n    item (object, required)\n    space_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
     "inputSchema": {
       "properties": {
         "item": {
           "additionalProperties": true,
           "title": "Item",
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "assignee_type": {"enum": ["user", "agent", "group"]},
+            "assignee_id": {"type":"string","minLength":1,"maxLength":64},
+            "assignee_user_id": {"type":["integer","null"]},
+            "assignee_agent_id": {"type":["string","null"]},
+            "assignee_group_id": {"type":["string","null"]},
+            "assignee_team_id": {"type":["integer","null"]},
+            "notify_assignee": {"type":"boolean","default":true}
+          }
         },
         "space_id": {
           "default": "",

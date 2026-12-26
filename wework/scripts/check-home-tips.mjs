@@ -6,12 +6,19 @@ const changed = revision ? readFileSync(0, 'utf8').split('\n') : []
 const pathFor = locale => `wework/src/i18n/locales/${locale}/homeTips.json`
 const locales = ['zh-CN', 'en']
 
+function isLocalized(value, locale) {
+  if (typeof value !== 'string') return false
+  return locale === 'zh-CN'
+    ? /\p{Script=Han}/u.test(value)
+    : /[a-z]/i.test(value) && !/\p{Script=Han}/u.test(value)
+}
+
 function readCatalog(locale) {
   const path = pathFor(locale)
   const raw = revision
     ? execFileSync('git', ['show', `${revision}:${path}`], { encoding: 'utf8' })
     : readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8')
-  const { items } = JSON.parse(raw)
+  const { modules, items } = JSON.parse(raw)
   if (!Array.isArray(items) || items.length < 200) {
     throw new Error(`${path} must contain at least 200 tips`)
   }
@@ -19,17 +26,15 @@ function readCatalog(locale) {
   const ids = new Set()
   const texts = new Map()
   for (const [index, item] of items.entries()) {
-    const { id, text } = item ?? {}
+    const { id, module, text } = item ?? {}
     if (typeof id !== 'string' || !id.trim() || ids.has(id)) {
       throw new Error(`${path} item ${index + 1}: missing or duplicate ID ${id}`)
     }
     ids.add(id)
-    const language = locale === 'zh-CN' ? /\p{Script=Han}/u : /[a-z]/i
-    if (
-      typeof text !== 'string' ||
-      !language.test(text) ||
-      (locale === 'en' && /\p{Script=Han}/u.test(text))
-    ) {
+    if (typeof module !== 'string' || !module.trim() || !isLocalized(modules?.[module], locale)) {
+      throw new Error(`${path}: missing or incorrect module for ${id}`)
+    }
+    if (!isLocalized(text, locale)) {
       throw new Error(`${path}: missing or incorrect language for ${id}`)
     }
     const key = text
@@ -62,9 +67,11 @@ function checkHomeTips() {
   }
   const [zh, en] = locales.map(readCatalog)
   if (zh.length !== en.length) throw new Error('Home tip counts differ across locales')
-  zh.forEach(({ id }, index) => {
+  zh.forEach(({ id, module }, index) => {
     if (en[index].id !== id)
       throw new Error(`Home tip ID mismatch at ${index + 1}: ${id} / ${en[index].id}`)
+    if (en[index].module !== module)
+      throw new Error(`Home tip module mismatch for ${id}: ${module} / ${en[index].module}`)
   })
   if (touched.length === 1)
     console.warn('Wework 首页技巧仅修改了一种语言，请确认另一种语言仍然准确。')
