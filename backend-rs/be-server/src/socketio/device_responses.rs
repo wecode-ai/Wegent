@@ -278,6 +278,18 @@ async fn process_remote_event(
         };
     };
     if let Some(status) = status {
+        if current_status == "CANCELLED"
+            && !task.0["metadata"]["labels"]["subscriptionId"].is_null()
+            && let Err(error) = crate::background_jobs::subscription::stop::acknowledge(
+                redis,
+                task_id,
+                subtask_id,
+                stream.attempt,
+            )
+            .await
+        {
+            tracing::warn!(%error, task_id, subtask_id, "could not acknowledge subscription stop");
+        }
         return deliver_remote_terminal(
             stream, state, runtime, user_id, device_id, event_name, data, &room, &mut event, status,
         )

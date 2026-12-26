@@ -198,6 +198,15 @@ pub async fn create_subtask_pair_with_executor_reference(
     .await
 }
 
+fn locked_reference(task: &MysqlRow) -> (ConsumedExecutorReference, Option<i64>) {
+    let document =
+        task_column::<brz_mysql::Json<Value>>(task, "json").map_or(Value::Null, |json| json.0);
+    (
+        consume_executor_reference(&document),
+        crate::task_store_subscription_reads::session_start_message_id(&document),
+    )
+}
+
 /// [`resolve_executor_reference`] on the caller's request transaction.
 pub async fn resolve_executor_reference_on(
     sql: &mut dyn RequestSql,
@@ -216,14 +225,7 @@ pub async fn resolve_executor_reference_on(
     let Some(task) = task else {
         return Ok(AssistantExecutor::default());
     };
-    let task_json = task_column::<brz_mysql::Json<Value>>(&task, "json").map(|json| json.0);
-    let consumed = match task_json {
-        Some(json) => consume_executor_reference(&json),
-        None => ConsumedExecutorReference {
-            executor: AssistantExecutor::default(),
-            stripped_json: None,
-        },
-    };
+    let (consumed, first) = locked_reference(&task);
     if let Some(stripped) = consumed.stripped_json {
         let updated_at = chrono::Local::now()
             .naive_local()
@@ -243,14 +245,12 @@ pub async fn resolve_executor_reference_on(
     if !consumed.executor.name.is_empty() {
         return Ok(consumed.executor);
     }
-    let Some(previous) = sql
-        .fetch_optional_row(
-            route,
-            &latest_assistant_executor_statement(subtasks_table),
-            vec![StatementArg::Int(task_id)],
-        )
-        .await?
-    else {
+    let mut arguments = vec![StatementArg::Int(task_id)];
+    if let Some(id) = first {
+        arguments.push(StatementArg::Int(id));
+    }
+    let statement = latest_bound_assistant_statement(subtasks_table, first.is_some());
+    let Some(previous) = sql.fetch_optional_row(route, &statement, arguments).await? else {
         return Ok(AssistantExecutor::default());
     };
     Ok(AssistantExecutor {
@@ -343,14 +343,7 @@ pub(crate) async fn resolve_executor_reference<T: MysqlTransaction>(
     let Some(task) = task else {
         return Ok(AssistantExecutor::default());
     };
-    let task_json = task_column::<brz_mysql::Json<Value>>(&task, "json").map(|json| json.0);
-    let consumed = match task_json {
-        Some(json) => consume_executor_reference(&json),
-        None => ConsumedExecutorReference {
-            executor: AssistantExecutor::default(),
-            stripped_json: None,
-        },
-    };
+    let (consumed, first) = locked_reference(&task);
     if let Some(stripped) = consumed.stripped_json {
         // `task.json = json_data`: the session flushes the changed column with
         // the model's `onupdate` timestamp.
@@ -368,13 +361,22 @@ pub(crate) async fn resolve_executor_reference<T: MysqlTransaction>(
     if !consumed.executor.name.is_empty() {
         return Ok(consumed.executor);
     }
-    let Some(previous) = transaction
-        .fetch_optional::<_, _, MysqlRow>(
-            latest_assistant_executor_statement(subtasks_table),
-            (task_id,),
-        )
-        .await?
-    else {
+    let previous: Option<MysqlRow> = if let Some(id) = first {
+        transaction
+            .fetch_optional(
+                latest_assistant_executor_since_statement(subtasks_table),
+                (task_id, id),
+            )
+            .await?
+    } else {
+        transaction
+            .fetch_optional(
+                latest_assistant_executor_statement(subtasks_table),
+                (task_id,),
+            )
+            .await?
+    };
+    let Some(previous) = previous else {
         return Ok(AssistantExecutor::default());
     };
     Ok(AssistantExecutor {

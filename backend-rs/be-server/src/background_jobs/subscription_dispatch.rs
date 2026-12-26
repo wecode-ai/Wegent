@@ -215,10 +215,11 @@ fn replay_budget(request: &ExecutionRequest) -> usize {
     // conservatively, leaving space for the current input and reserved output.
     const DEFAULT_REPLAY_BYTES: usize = 64 * 1024;
     let model = &request.model_config;
-    let size = |key: &str| model[key].as_u64().and_then(|n| usize::try_from(n).ok());
-    let window = size("model_context_window")
-        .or_else(|| size("context_window"))
-        .filter(|size| *size > 0);
+    let size = |key: &str| {
+        wegent_llm_proxy::model_config::positive_token_limit(model.get(key))
+            .and_then(|n| usize::try_from(n).ok())
+    };
+    let window = size("model_context_window").or_else(|| size("context_window"));
     let Some(window) = window else {
         return DEFAULT_REPLAY_BYTES;
     };
@@ -245,14 +246,15 @@ fn apply_previous_dialogue(
     {
         let message = message?;
         if message["content"].as_str().map_or(0, str::len) >= remaining {
-            continue;
+            break;
         }
         let encoded = serde_json::to_string(&message)?;
         let size = encoded.len() + usize::from(!replay.is_empty());
-        if size <= remaining {
-            replay.push(encoded);
-            remaining -= size;
+        if size > remaining {
+            break;
         }
+        replay.push(encoded);
+        remaining -= size;
     }
     if !replay.is_empty() {
         replay.reverse();
@@ -284,6 +286,27 @@ mod tests {
         request.prompt = json!("abc");
         request.system_prompt = "def".into();
         assert_eq!(replay_budget(&request), 762);
+        request.model_config =
+            json!({"model_context_window":0, "context_window":" 1024 ", "max_output_tokens":"256"});
+        assert_eq!(replay_budget(&request), 762);
+    }
+
+    #[test]
+    fn replay_never_skips_a_newer_message_to_fit_an_older_one() {
+        for content in ["x".repeat(200), "\\".repeat(50)] {
+            let mut prompt = json!("trigger");
+            let history = [
+                json!({"role":"assistant","content":content}),
+                json!({"role":"user","content":"old"}),
+            ];
+            apply_previous_dialogue(
+                &mut prompt,
+                history.into_iter().map(Ok),
+                REPLAY_WRAPPER_BYTES + 90,
+            )
+            .unwrap();
+            assert_eq!(prompt, "trigger");
+        }
     }
 
     #[test]

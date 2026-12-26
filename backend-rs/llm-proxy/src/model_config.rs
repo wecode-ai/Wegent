@@ -404,7 +404,7 @@ fn python_str(value: &Value) -> String {
 
 /// `positive_token_limit`: parse a positive token count without accepting
 /// booleans, matching the source's `int()` conversion.
-fn positive_token_limit(value: Option<&Value>) -> Option<i64> {
+pub fn positive_token_limit(value: Option<&Value>) -> Option<i64> {
     let parsed = match value? {
         Value::Bool(_) | Value::Null => return None,
         Value::Number(number) => number

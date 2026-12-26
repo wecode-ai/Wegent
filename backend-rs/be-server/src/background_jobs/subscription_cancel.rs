@@ -3,17 +3,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Cancel the previous turn before dispatching a bound subscription.
+use super::super::stop::Stop;
 use super::{AppState, context, model};
 use crate::transaction_outcome::{self, Completion};
 use anyhow::{Context, Result};
 use brz_mysql::{Json, MysqlRow, MysqlTransaction};
-use brz_redis::Redis;
 use serde_json::{Value, json};
 use wegent_backend_persistence::sql_support::quote_sql_literal;
 use wegent_task_store::{
     projection::task_column,
     task_store::{
-        MessageEditOwnership, owner_matches_task_id_labeled_statement, subtask_projection,
+        MessageEditOwnership, owner_matches_task_id_labeled_statement,
         task_for_update_first_statement,
     },
     task_store_subscription_reads::session_start_message_id,
@@ -21,27 +21,6 @@ use wegent_task_store::{
 
 fn sql_time(now: chrono::DateTime<chrono::Local>) -> String {
     model::iso(now.naive_local()).replace('T', " ")
-}
-
-async fn cancel_executor(app: &AppState, task: i64, user: i64, running: MysqlRow) -> Result<()> {
-    let subtask = running.get_at::<i64>(0)?;
-    let executor = running.get_at::<Option<String>>(8)?.unwrap_or_default();
-    if let Some(device) = executor.strip_prefix("device-") {
-        if let Some(redis) = app.redis.as_ref() {
-            let event = crate::socketio_emit::device_execution_message(
-                "task:cancel",
-                &json!({"task_id": task, "subtask_id": subtask}),
-                "/local-executor",
-                &format!("device:{user}:{device}"),
-            );
-            if let Err(error) = redis.publish::<_, _>("socketio", event).await {
-                tracing::warn!(%error, "subscription device cancellation publish failed");
-            }
-        }
-    } else {
-        wegent_execution_runtime::stream_state::cancel_stream(app.redis.as_ref(), subtask).await;
-    }
-    Ok(())
 }
 
 async fn task_update(table: &str, task: i64, mut value: Value) -> Result<Option<String>> {
@@ -96,10 +75,6 @@ pub(super) async fn cancel_scoped_task(
     let subtask_table = app.task_store.cleanup_subtask_table(task);
     let table = subtask_table.as_str();
     let filter = format!("{table}.task_id = {task} AND {table}.status IN ('PENDING', 'RUNNING')");
-    let select = format!(
-        "SELECT {} \nFROM {table} \nWHERE {filter}",
-        subtask_projection(table)
-    );
     let ownership = match tables.ownership {
         MessageEditOwnership::StatementFilter => format!(
             " AND {table}.task_id IN (SELECT tasks.id \nFROM tasks \nWHERE tasks.user_id = {user})"
@@ -144,7 +119,17 @@ pub(super) async fn cancel_scoped_task(
             }
             _ => {}
         }
-        let running = tx.fetch_optional(format!("{select}{ownership} \n LIMIT 1"), ()).await?;
+        // A pending assistant may inherit an executor name before binding.
+        // Cancelling it in SQL prevents binding, so no device receipt can arrive.
+        let active: Option<(i64, Option<String>, String)> = tx.fetch_optional(format!(
+            "SELECT id, executor_name, status FROM {table} WHERE {filter} \
+             {ownership} AND {table}.`role`='ASSISTANT' ORDER BY {table}.message_id DESC LIMIT 1 FOR UPDATE"
+        ), ()).await?;
+        let stop = active.filter(|(_, _, status)| status == "RUNNING")
+            .map(|(subtask, executor, _)| Stop {
+                task, user, subtask, executor,
+                attempt: wegent_execution_completion::delivery::device_attempt_id(&value, subtask),
+            });
         let update = task_update(&tables.tasks, task, value).await?;
         let completed = sql_time(chrono::Local::now());
         let updated = sql_time(chrono::Local::now());
@@ -152,15 +137,18 @@ pub(super) async fn cancel_scoped_task(
         if let Some(sql) = update {
             tx.execute(sql, ()).await?;
         }
-        Ok(Completion::Commit(Some(running)))
+        if let Some(stop) = &stop {
+            stop.schedule(app).await?;
+        }
+        Ok(Completion::Commit(Some(stop)))
     }, || anyhow::anyhow!("subscription task cancellation failed")).await?;
     let Some(running) = cancellation else {
         return Ok(false);
     };
-    // The event targets only the subtask selected and cancelled inside the
-    // transaction. Do not hold the task lock during Redis or runtime I/O.
-    if let Some(running) = running {
-        cancel_executor(app, task, user, running).await?;
+    if let Some(stop) = running
+        && let Err(error) = stop.send(app).await
+    {
+        tracing::warn!(%error, task, "subscription cancellation queued for redelivery");
     }
     Ok(true)
 }

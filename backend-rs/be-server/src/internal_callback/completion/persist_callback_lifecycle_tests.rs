@@ -28,6 +28,7 @@ pub(super) async fn verify_terminal_callbacks(writer: &MysqlService) -> anyhow::
     std::sync::Arc::get_mut(&mut app).unwrap().redis = Some(redis);
 
     verify_device_dispatch_persists_failure_without_redis(writer).await?;
+    crate::background_jobs::subscription::stop::verify_recovery(&app).await?;
     verify_subscription_cancel_lifecycle(writer, &app).await?;
     verify_cancel_access_and_device_routing(writer, &app).await?;
     verify_live_chat_cancel_preserves_registration(writer, &app).await?;

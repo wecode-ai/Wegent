@@ -118,6 +118,7 @@ async fn cutover_keeps_queue_refresh_and_migrated_jobs_only() -> anyhow::Result<
         "app.tasks.project_automation_tasks.execute_managed_project_automation",
         "app.tasks.project_automation_tasks.process_project_incoming_event",
         "app.tasks.robot_queue_tasks.scan_robot_queue",
+        "app.tasks.subscription_tasks.cancel_turn",
         "app.tasks.subscription_tasks.check_due_subscriptions",
         "app.tasks.subscription_tasks.execute_subscription_task",
         "app.tasks.video_tasks.poll_video_job",

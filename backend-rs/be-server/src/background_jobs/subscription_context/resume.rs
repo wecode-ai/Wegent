@@ -338,6 +338,13 @@ pub(super) async fn create(
             let hidden = task_column::<i64>(&row, "is_active") == Some(2);
             let raw_project_id = task_column::<i64>(&row, "project_id").filter(|id| *id > 0);
             let before = task_document(&row, owner)?;
+            ensure!(
+                !matches!(
+                    before["status"]["status"].as_str(),
+                    Some("PENDING" | "RUNNING" | "CANCELLING")
+                ),
+                "subscription task has another active turn"
+            );
             let mut doc = before.clone();
             let (bots, bot) = super::super::execution::bots(app, data).await?;
             let pending = chrono::Local::now();

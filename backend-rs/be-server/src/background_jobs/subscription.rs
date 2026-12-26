@@ -29,6 +29,8 @@ pub(crate) mod model;
 mod mysql_tests;
 #[path = "subscription_schedule.rs"]
 mod schedule;
+#[path = "subscription_stop.rs"]
+pub(crate) mod stop;
 pub(crate) use schedule::claim_wiki_slot;
 #[path = "subscription_state.rs"]
 pub(crate) mod state;
@@ -50,6 +52,7 @@ pub(super) fn register(
     registry: &mut BackgroundJobRegistry,
     state: Arc<AppState>,
 ) -> anyhow::Result<()> {
+    stop::register(registry, state.clone())?;
     let scan_state = state.clone();
     registry.register(SCAN, move |ctx, _| {
         let state = scan_state.clone();
