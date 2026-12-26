@@ -241,7 +241,7 @@ impl RuntimeWorkStore {
 
 type AssignmentScope = (String, i64);
 pub(super) type AssignmentStateCursor = (AssignmentScope, String);
-const STATE_BATCH: usize = 32;
+pub(super) const STATE_BATCH: usize = 32;
 
 pub(super) fn pending_scope(task: &RuntimeTaskLink) -> Option<AssignmentScope> {
     let (backend, owner) = receipt_scope(task)?;
@@ -329,12 +329,14 @@ impl RuntimeWorkStore {
                 rows = read("")?;
             }
             for (id, persisted) in rows {
-                let persisted = persisted.into_runtime();
-                let live = index
-                    .tasks
-                    .get(&id)
-                    .filter(|task| task.snapshot_revision == persisted.snapshot_revision);
-                tasks.push(receipt_task(live.unwrap_or(&persisted)));
+                if let Some(persisted) = persisted {
+                    let persisted = persisted.into_runtime();
+                    let live = index
+                        .tasks
+                        .get(&id)
+                        .filter(|task| task.snapshot_revision == persisted.snapshot_revision);
+                    tasks.push(receipt_task(live.unwrap_or(&persisted)));
+                }
                 last = Some(id);
             }
         } else if let Some(keys) = index.pending_assignment_states.get(&scope) {

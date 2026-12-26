@@ -83,7 +83,7 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| invalid("Subscription is required"))?;
         let link = self
             .store
-            .read_task(task, RuntimeTaskLink::shell_execution_snapshot)
+            .read_task(task, RuntimeTaskLink::event_identity_snapshot)
             .filter(|link| link.status != "archived" && !self.archived_link_is_deleted(link))
             .ok_or_else(|| invalid("Conversation not found"))?;
         let mut request = runtime_event_request_from_link(&link);

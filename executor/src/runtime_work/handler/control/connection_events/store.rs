@@ -297,6 +297,38 @@ fn empty_state() -> Value {
     json!({"version":1,"operations":{},"observations":{},"observers":{},"inquiries":{}})
 }
 
+// During an upgrade the task index is available before the more selective CI
+// indexes. Keep all predicates identical and only change the query plan. A
+// prepared query on an up-to-date store costs no extra schema reads.
+fn prepare_task_query<'db>(
+    db: &'db Connection,
+    sql: &str,
+) -> Result<rusqlite::CachedStatement<'db>, AppIpcError> {
+    const CI_INDEXES: [&str; 4] = [
+        "records_task_active",
+        "records_ci_settlement",
+        "records_task_binding",
+        "records_task_ci_waits",
+    ];
+    let error = match db.prepare_cached(sql) {
+        Ok(statement) => return Ok(statement),
+        Err(error) => error,
+    };
+    let missing = match &error {
+        rusqlite::Error::SqliteFailure(_, Some(msg))
+        | rusqlite::Error::SqlInputError { msg, .. } => msg.strip_prefix("no such index: "),
+        _ => None,
+    };
+    if !missing.is_some_and(|name| CI_INDEXES.contains(&name)) {
+        return Err(storage(error));
+    }
+    let mut early = sql.to_owned();
+    for name in CI_INDEXES {
+        early = early.replace(&format!("INDEXED BY {name}"), "INDEXED BY records_task");
+    }
+    db.prepare_cached(&early).map_err(storage)
+}
+
 fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError> {
     let mut state = empty_state();
     let now = now_ms();
@@ -341,7 +373,7 @@ fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError>
         #[cfg(test)]
         Scope::All => ("SELECT section,id,value FROM records", vec![]),
     };
-    let mut statement = connection.prepare(sql).map_err(storage)?;
+    let mut statement = prepare_task_query(connection, sql)?;
     let rows = statement
         .query_map(args.as_slice(), |row| {
             Ok((
@@ -366,8 +398,10 @@ const PENDING_CI_SQL: &str =
        AND CASE WHEN json_valid(value) THEN json_extract(value,'$.ci_settlement_pending')=1 ELSE 0 END)";
 
 pub(super) fn has_pending_ci_settlement(path: &Path, task: &str) -> Result<bool, AppIpcError> {
-    open(path)?
-        .query_row(PENDING_CI_SQL, [task], |row| row.get(0))
+    let db = open(path)?;
+    let mut statement = prepare_task_query(&db, PENDING_CI_SQL)?;
+    statement
+        .query_row([task], |row| row.get(0))
         .map_err(storage)
 }
 
@@ -504,8 +538,7 @@ pub(super) fn max_active_ci_wait_seq(
     binding: &str,
 ) -> Result<u64, AppIpcError> {
     use rusqlite::OptionalExtension;
-    let mut statement = transaction
-        .prepare_cached(
+    let mut statement = prepare_task_query(transaction,
             "SELECT CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata,'$.ci_wait_seq'),0) ELSE 0 END
             FROM records INDEXED BY records_task_ci_waits
             WHERE section='operations' AND active=1 AND task=?1
@@ -514,8 +547,7 @@ pub(super) fn max_active_ci_wait_seq(
             AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.wait_for_event')=1 ELSE 0 END
             ORDER BY CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata,'$.ci_wait_seq'),0) ELSE 0 END DESC, id DESC
             LIMIT 1",
-        )
-        .map_err(storage)?;
+        )?;
     let max_seq: Option<i64> = statement
         .query_row(params![task, binding], |row| row.get(0))
         .optional()
@@ -533,8 +565,7 @@ pub(super) fn another_ci_wait(
     binding: &str,
 ) -> Result<Option<(String, u64)>, AppIpcError> {
     use rusqlite::OptionalExtension;
-    let mut statement = transaction
-        .prepare_cached(
+    let mut statement = prepare_task_query(transaction,
             "SELECT id,
                     CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata,'$.ci_wait_seq'),0) ELSE 0 END
             FROM records INDEXED BY records_task_ci_waits
@@ -545,8 +576,7 @@ pub(super) fn another_ci_wait(
             AND id<>?3
             ORDER BY CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata,'$.ci_wait_seq'),0) ELSE 0 END ASC, id ASC
             LIMIT 1",
-        )
-        .map_err(storage)?;
+        )?;
     statement
         .query_row(params![task, binding, id], |row| {
             Ok((
@@ -574,8 +604,7 @@ pub(super) fn has_active_observed_ci_wait(
             |set| set.contains(candidate),
         )
     };
-    let mut statement = transaction
-        .prepare_cached(
+    let mut statement = prepare_task_query(transaction,
             "SELECT id FROM records INDEXED BY records_task_ci_waits
              WHERE section='operations' AND active=1 AND task=?1
                AND status IN ('preparing','armed','pending')
@@ -583,8 +612,7 @@ pub(super) fn has_active_observed_ci_wait(
                AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.wait_for_event')=1 ELSE 0 END
                AND CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata,'$.ci_wait_seq'),0) ELSE 0 END<=?3
              LIMIT ?4",
-        )
-        .map_err(storage)?;
+        )?;
     let mut rows = statement
         .query(params![task, binding, max_seq as i64, limit])
         .map_err(storage)?;
@@ -603,13 +631,33 @@ pub(super) fn update_and_read(
     update: impl FnOnce(&Transaction<'_>, &mut Value) -> Result<(), AppIpcError>,
     projection: Scope<'_>,
 ) -> Result<Value, AppIpcError> {
+    update_and_project(
+        path,
+        scope,
+        |tx, state| update(tx, state).map(|()| None),
+        projection,
+        std::convert::identity,
+    )
+}
+
+/// Determine the projection while holding the journal writer. A point update
+/// with a known delta does not need to read every other operation on the task.
+pub(super) fn update_and_project<T>(
+    path: &Path,
+    scope: Scope<'_>,
+    update: impl FnOnce(&Transaction<'_>, &mut Value) -> Result<Option<T>, AppIpcError>,
+    projection: Scope<'_>,
+    full: impl FnOnce(Value) -> T,
+) -> Result<T, AppIpcError> {
     let _writer = lock_writer();
     let mut connection = open(path)?;
     let transaction = connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(storage)?;
-    edit(&transaction, scope, |state| update(&transaction, state))?;
-    let projected = load(&transaction, projection)?;
+    let projected = match edit(&transaction, scope, |state| update(&transaction, state))? {
+        Some(delta) => delta,
+        None => full(load(&transaction, projection)?),
+    };
     transaction.commit().map_err(storage)?;
     Ok(projected)
 }
@@ -664,26 +712,24 @@ fn has_task_operation_indexes(connection: &Connection) -> Result<bool, AppIpcErr
         .map_err(storage)
 }
 
-fn ensure_task_operation_indexes_locked(connection: &mut Connection) -> Result<(), AppIpcError> {
-    if has_task_operation_indexes(connection)? {
-        return Ok(());
-    }
-    let transaction = connection
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(storage)?;
-    transaction
-        .execute_batch(TASK_OPERATION_INDEXES)
-        .map_err(storage)?;
-    transaction.commit().map_err(storage)?;
-    Ok(())
+pub(super) fn needs_preparation(path: &Path) -> Result<bool, AppIpcError> {
+    Ok(path.try_exists().map_err(storage)? && !has_task_operation_indexes(&open(path)?)?)
 }
 
 pub(in crate::runtime_work::handler) fn prepare_existing(path: &Path) -> Result<(), AppIpcError> {
     if !path.try_exists().map_err(storage)? {
         return Ok(());
     }
-    let _writer = lock_writer();
-    ensure_task_operation_indexes_locked(&mut open(path)?)
+    let db = open(path)?;
+    if !has_task_operation_indexes(&db)? {
+        // Release both locks between indexes. A partially completed upgrade
+        // resumes at the next maintenance pass via CREATE INDEX IF NOT EXISTS.
+        for statement in rusqlite::Batch::new(&db, TASK_OPERATION_INDEXES) {
+            let _writer = lock_writer();
+            statement.map_err(storage)?.execute([]).map_err(storage)?;
+        }
+    }
+    Ok(())
 }
 
 impl RuntimeWorkRpcHandler {

@@ -26,6 +26,7 @@ use super::local_execution::PersistedLocalExecution;
 use super::response::{RuntimeTaskLink, RuntimeWorkspaceLink};
 use super::util::normalize_workspace_path;
 
+mod ci_waits;
 mod indexed_tasks;
 pub(super) mod segment_retention;
 use indexed_tasks::IndexedTasks;
@@ -1202,6 +1203,16 @@ fn persisted_runtime_handle(runtime_handle: &Value, runtime: &str) -> Value {
         .map(|(key, value)| {
             let value = if key == issue_wakeups::KEY {
                 issue_wakeups::external_value(value)
+            } else if let (super::CONNECTION_EVENT_SUBSCRIPTIONS, Value::Array(items)) =
+                (key.as_str(), value)
+            {
+                Value::Array(
+                    items
+                        .iter()
+                        .filter(|item| !item.is_null())
+                        .cloned()
+                        .collect(),
+                )
             } else {
                 value.clone()
             };

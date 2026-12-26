@@ -1423,7 +1423,7 @@ impl RuntimeWorkRpcHandler {
             .queued_turns
             .clone();
         handler.project_quota_waits(&queued);
-        handler.prepare_connection_event_store();
+        handler.schedule_connection_event_indexes();
         handler.reconcile_command_recovery();
         handler.spawn_archived_delete_worker(archived_delete_rx);
         crate::workbench_control::register(&handler.device_id, Arc::new(handler.clone()));

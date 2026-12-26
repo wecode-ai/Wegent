@@ -314,7 +314,10 @@ fn matches_ci_origin(request: &ExecutionRequest, saved: &Value) -> bool {
     matches_tightened_confirmation(request.extra.get("origin"), Some(saved))
 }
 
-fn matches_ci_delegation(request: &ExecutionRequest, saved: &Value) -> bool {
+pub(in crate::runtime_work::handler::control) fn matches_ci_delegation(
+    request: &ExecutionRequest,
+    saved: &Value,
+) -> bool {
     matches_tightened_confirmation(
         request.extra.get("standInDelegation"),
         saved.get("standInDelegation"),
@@ -641,6 +644,35 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    // A valid Issue conversation retains its timer capability when Git access is revoked.
+    // Identity and account checks still apply, and storage/transport failures must propagate.
+    pub(super) async fn authorize_issue_event_listing(
+        &self,
+        context: &ControlContext,
+        link: &RuntimeTaskLink,
+    ) -> Result<bool, AppIpcError> {
+        match Box::pin(self.authorize_ci_task(context, link)).await {
+            Ok(()) => Ok(true),
+            Err(error)
+                if matches!(
+                    error.code.as_str(),
+                    "permission_denied"
+                        | "source_removed"
+                        | "stand_in_stopped"
+                        | "stand_in_role_stopped"
+                        | "invalid_assignment"
+                        | "issue_terminal"
+                        | "role_unavailable"
+                ) =>
+            {
+                self.check_ci_identity(context, link)?;
+                self.verify_ci_runtime_user(link).await?;
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     async fn issue_timer_operation(
         &self,
         context: &ControlContext,
@@ -655,13 +687,8 @@ impl RuntimeWorkRpcHandler {
                 Ok(Some(Some(json!({"items":[timer::provider()]}))))
             }
             "list_connection_event_providers" if args["provider_id"].is_null() => {
-                self.check_ci_identity(context, link)?;
-                self.verify_ci_runtime_user(link).await?;
                 let mut items = Vec::new();
-                if Box::pin(self.authorize_ci_task(context, link))
-                    .await
-                    .is_ok()
-                {
+                if Box::pin(self.authorize_issue_event_listing(context, link)).await? {
                     let mut catalog = call_scoped(
                         "catalog",
                         None,
@@ -694,12 +721,6 @@ impl RuntimeWorkRpcHandler {
                 Box::pin(self.authorize_connection_event_target(context, link)).await?;
                 Ok(Some(None))
             }
-            "list_connection_event_subscriptions" => {
-                self.check_ci_identity(context, link)?;
-                self.verify_ci_runtime_user(link).await?;
-                Box::pin(self.authorize_connection_event_target(context, link)).await?;
-                Ok(Some(None))
-            }
             _ => Ok(None),
         }
     }
@@ -712,7 +733,9 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Option<Value>, AppIpcError> {
         let link = self
             .store
-            .read_task(&context.task_id, RuntimeTaskLink::shell_execution_snapshot)
+            .read_task(&context.task_id, |link| {
+                link.event_control_snapshot(operation)
+            })
             .ok_or_else(denied)?;
         if operation == "cancel_connection_event_subscription" {
             // An owner may stop a bound wait even after the underlying Issue closes
@@ -772,7 +795,6 @@ impl RuntimeWorkRpcHandler {
                 self.check_current_ci_binding(&link)?;
                 Ok(None)
             }
-            "list_connection_event_subscriptions" => Ok(None),
             _ => Err(denied()),
         }
     }

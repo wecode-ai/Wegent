@@ -1,0 +1,329 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+//! Persist intermediate CI cancellations without rewriting the task's metadata blob.
+
+use super::*;
+use crate::runtime_work::CONNECTION_EVENT_SUBSCRIPTIONS;
+
+// A normal write has already folded the removals into the new revision. An
+// in-place migration of unrelated fields keeps the revision and its removals.
+pub(super) const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS runtime_work_ci_wait_removals (
+        task_id TEXT NOT NULL REFERENCES runtime_work_tasks(task_id) ON DELETE CASCADE,
+        wait_id TEXT NOT NULL,
+        binding TEXT NOT NULL,
+        subscription_key TEXT NOT NULL,
+        revision TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        PRIMARY KEY (task_id, wait_id)
+    ) STRICT, WITHOUT ROWID;
+    CREATE TRIGGER IF NOT EXISTS runtime_work_ci_waits_replaced
+    AFTER UPDATE OF metadata ON runtime_work_tasks
+    WHEN CASE WHEN EXISTS (
+        SELECT 1 FROM runtime_work_ci_wait_removals WHERE task_id = OLD.task_id
+    ) THEN json_extract(CAST(OLD.metadata AS TEXT), '$.snapshot_revision')
+        IS NOT json_extract(CAST(NEW.metadata AS TEXT), '$.snapshot_revision') END
+    BEGIN
+        DELETE FROM runtime_work_ci_wait_removals WHERE task_id = OLD.task_id;
+    END;
+";
+
+pub(super) fn migrate(db: &mut Connection) -> io::Result<()> {
+    let installed: bool = db
+        .query_row(
+            "SELECT count(*) = 2 FROM sqlite_schema WHERE
+             (type = 'table' AND name = 'runtime_work_ci_wait_removals') OR
+             (type = 'trigger' AND name = 'runtime_work_ci_waits_replaced')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(io::Error::other)?;
+    if !installed {
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(io::Error::other)?;
+        tx.execute_batch(SCHEMA).map_err(io::Error::other)?;
+        tx.commit().map_err(io::Error::other)?;
+    }
+    Ok(())
+}
+
+// Fetch a task and its deltas in one snapshot, including for binding-only readers.
+// The bulk loader below instead walks the sparse removal table just once.
+pub(super) const FOR_TASK: &str = "(SELECT CAST(json_group_array(json_array(
+        binding, wait_id, subscription_key, revision, generation)) AS BLOB)
+    FROM runtime_work_ci_wait_removals WHERE task_id = runtime_work_tasks.task_id)";
+
+impl TaskDatabase {
+    // The previous desktop release reads the base metadata directly. Materialize
+    // only dirty tasks on graceful shutdown, without changing their logical
+    // revision or emitting another change. An interrupted transaction leaves
+    // its durable removals intact.
+    pub(in crate::runtime_work::store) fn checkpoint_ci_waits(
+        &mut self,
+        deadline: Instant,
+    ) -> io::Result<()> {
+        self.checkpointing = true;
+        let mut after = String::new();
+        let mut failure = None;
+        while let Some(task_id) = self
+            .connection
+            .query_row(
+                "SELECT task_id FROM runtime_work_ci_wait_removals
+             WHERE task_id > ?1 ORDER BY task_id LIMIT 1",
+                [&after],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(io::Error::other)?
+        {
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "CI checkpoint deadline reached",
+                ));
+            }
+            if let Err(error) = self.checkpoint_ci_task(&task_id) {
+                failure.get_or_insert(error);
+            }
+            after = task_id;
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    fn checkpoint_ci_task(&mut self, id: &str) -> io::Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(io::Error::other)?;
+        let (task, _) = read_task_metadata(&tx, id)?.ok_or_else(invalid)?;
+        if task.local_task_id != id
+            || tx
+                .execute(
+                    "UPDATE runtime_work_tasks SET metadata=?2 WHERE task_id=?1",
+                    params![id, serde_json::to_vec(&task)?],
+                )
+                .map_err(io::Error::other)?
+                != 1
+        {
+            return Err(invalid());
+        }
+        tx.commit().map_err(io::Error::other)
+    }
+
+    pub(in crate::runtime_work::store) fn remove_ci_wait(
+        &mut self,
+        expected_generation: &mut u64,
+        task_id: &str,
+        binding: &str,
+        id: &str,
+        subscription_key: &str,
+        revision: &str,
+    ) -> io::Result<bool> {
+        // A cancellation racing shutdown must use the full projection.
+        if self.checkpointing {
+            return Ok(false);
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(io::Error::other)?;
+        let generation = advance_generation(&tx, *expected_generation)?;
+        let inserted = tx
+            .execute(
+                "INSERT INTO runtime_work_ci_wait_removals
+                 (task_id, binding, wait_id, subscription_key, revision, generation)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![task_id, binding, id, subscription_key, revision, generation],
+            )
+            .map_err(io::Error::other)?;
+        if inserted != 1 {
+            return Err(invalid());
+        }
+        record_change(&tx, generation, &[task_id], false)?;
+        record_turn_change(&tx, generation, None, None, false)?;
+        tx.commit().map_err(io::Error::other)?;
+        *expected_generation = generation;
+        Ok(true)
+    }
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "Inconsistent CI wait projection",
+    )
+}
+
+#[derive(serde::Deserialize)]
+struct Removal {
+    binding: String,
+    id: String,
+    key: String,
+    revision: String,
+    generation: u64,
+}
+
+fn apply(task: &mut PersistedRuntimeTask, bytes: &[u8]) -> io::Result<()> {
+    if bytes == b"[]" {
+        return Ok(());
+    }
+    let removals: Vec<Removal> = serde_json::from_slice(bytes)?;
+    let latest = removals
+        .iter()
+        .max_by_key(|r| r.generation)
+        .ok_or_else(invalid)?;
+    task.snapshot_revision = Some(latest.revision.clone());
+    let mut keys = HashMap::with_capacity(removals.len());
+    for removal in removals {
+        let waits = task
+            .runtime_handle
+            .get_mut("delegatedCiWait")
+            .and_then(|bindings| bindings.get_mut(&removal.binding))
+            .and_then(Value::as_object_mut)
+            .ok_or_else(invalid)?;
+        if waits.remove(&removal.id) != Some(Value::Bool(true))
+            || waits.is_empty()
+            || keys.insert(removal.key, false).is_some()
+        {
+            return Err(invalid());
+        }
+    }
+    remove_subscriptions(&mut task.runtime_handle, keys)
+}
+
+fn remove_subscriptions(handle: &mut Value, mut keys: HashMap<String, bool>) -> io::Result<()> {
+    let items = handle
+        .get_mut(CONNECTION_EVENT_SUBSCRIPTIONS)
+        .and_then(Value::as_array_mut)
+        .ok_or_else(invalid)?;
+    let mut valid = true;
+    items.retain(|item| {
+        let Some(seen) = item["subscription_key"]
+            .as_str()
+            .and_then(|key| keys.get_mut(key))
+        else {
+            return true;
+        };
+        valid &= !*seen
+            && item["wait_for_event"] == true
+            && matches!(
+                item["status"].as_str(),
+                Some("preparing" | "armed" | "pending")
+            );
+        *seen = true;
+        false
+    });
+    if !valid || !keys.values().all(|seen| *seen) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn apply_live(task: &mut PersistedRuntimeTask, bytes: &[u8]) -> bool {
+    if let Err(error) = apply(task, bytes) {
+        eprintln!("[runtime-work-store] isolating task with invalid CI wait removals: {error}");
+        return false;
+    }
+    true
+}
+
+fn blob<'a>(row: &'a rusqlite::Row<'_>, column: usize) -> io::Result<&'a [u8]> {
+    row.get_ref(column)
+        .map_err(io::Error::other)?
+        .as_blob()
+        .map_err(io::Error::other)
+}
+
+pub(super) fn decode_task(row: &rusqlite::Row<'_>) -> io::Result<Option<PersistedRuntimeTask>> {
+    let mut task = serde_json::from_slice(blob(row, 1)?)?;
+    Ok(apply_live(&mut task, blob(row, 2)?).then_some(task))
+}
+
+pub(super) fn restore(
+    db: &Connection,
+    index: &mut PersistedRuntimeWorkIndex,
+    live: bool,
+) -> io::Result<()> {
+    let mut query = db
+        .prepare(
+            "SELECT task_id, CAST(json_group_array(json_array(
+                 binding, wait_id, subscription_key, revision, generation)) AS BLOB)
+             FROM runtime_work_ci_wait_removals GROUP BY task_id",
+        )
+        .map_err(io::Error::other)?;
+    let mut rows = query.query([]).map_err(io::Error::other)?;
+    while let Some(row) = rows.next().map_err(io::Error::other)? {
+        let id: String = row.get(0).map_err(io::Error::other)?;
+        let Some(task) = index.tasks.get_mut(&id) else {
+            if !live {
+                return Err(invalid());
+            }
+            eprintln!("[runtime-work-store] orphaned CI wait removal");
+            continue;
+        };
+        let bytes = blob(row, 1)?;
+        if !live {
+            // A backup must never silently omit a task.
+            apply(task, bytes)?;
+        } else if !apply_live(task, bytes) {
+            index.tasks.remove(&id);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn corrupt_ci_removal_isolates_its_task_and_rejects_partial_export() {
+    use crate::runtime_work::store::assignment_tasks::STATE_BATCH;
+    let root = tempfile::tempdir().unwrap();
+    let legacy = root.path().join("index.json");
+    let path = root.path().join("runtime.sqlite");
+    let store = RuntimeWorkStore::open_device(legacy.clone(), &path, true);
+    for i in 0..=STATE_BATCH {
+        let mut task = RuntimeTaskLink::new_pending(
+            format!("task-{i:03}"),
+            root.path().to_string_lossy().into_owned(),
+            "Issue".into(),
+        );
+        task.runtime = "acp".into();
+        task.runtime_handle["origin"] = serde_json::json!({
+            "type":"issue_dispatch", "initiatedBy":"stand_in", "projectStore":"cloud",
+            "trigger":"assignment", "roundId":"direct", "assignmentId":"assignment",
+            "humanAssignmentId":"assignment", "backendUrl":"backend", "userId":7
+        });
+        store.try_upsert_task(task).unwrap();
+    }
+    drop(store);
+    let valid = format!("task-{STATE_BATCH:03}");
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO runtime_work_ci_wait_removals
+             (task_id, wait_id, binding, subscription_key, revision, generation)
+             SELECT task_id,'missing','scope','key','1',1 FROM runtime_work_tasks WHERE task_id<>?1",
+            [&valid],
+        )
+        .unwrap();
+    let reopened = RuntimeWorkStore::open_device(legacy, &path, false);
+    assert!(reopened.get_task(&valid).is_some());
+    assert!(reopened.get_task("task-000").is_none());
+    assert!(reopened
+        .pending_assignment_state_tasks("backend", 7)
+        .unwrap()
+        .is_empty());
+    let visible = reopened
+        .pending_assignment_state_tasks("backend", 7)
+        .unwrap();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].local_task_id, valid);
+    let db = TaskDatabase::open_migrated(&path).unwrap().unwrap();
+    assert_eq!(
+        db.export_legacy(&root.path().join("export.json"))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+}

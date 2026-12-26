@@ -103,6 +103,8 @@ pub(crate) const CONNECTION_EVENT_SUBSCRIPTIONS: &str = "connectionEventSubscrip
 pub(crate) struct TaskListEventHistory {
     shared: OnceLock<Arc<Mutex<Weak<Value>>>>,
     projected: Option<Arc<Value>>,
+    // Only shared across point removals. Every ordinary task mutation resets this index.
+    pub(super) slots: Option<Arc<std::collections::HashMap<String, usize>>>,
 }
 
 impl TaskListEventHistory {
@@ -603,6 +605,24 @@ impl RuntimeTaskLink {
 
     pub(crate) fn shell_execution_snapshot(&self) -> Self {
         self.execution_snapshot_without(&[])
+    }
+
+    pub(super) fn event_control_snapshot(&self, operation: &str) -> Self {
+        if operation == "cancel_connection_event_subscription" {
+            self.event_identity_snapshot()
+        } else {
+            self.shell_execution_snapshot()
+        }
+    }
+
+    // Cancellation checks the current identity and a single journal row.
+    // Never copy the frozen completion set or sibling payloads for that check.
+    pub(super) fn event_identity_snapshot(&self) -> Self {
+        self.execution_snapshot_without(&[
+            CONNECTION_EVENT_SUBSCRIPTIONS,
+            "delegatedCiWait",
+            "standInResult",
+        ])
     }
 
     fn execution_snapshot_without(&self, excluded: &[&str]) -> Self {

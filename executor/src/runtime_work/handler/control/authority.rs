@@ -65,10 +65,17 @@ impl RuntimeWorkRpcHandler {
             .store
             .read_retained_task(&context.task_id, |link| {
                 if required == ControlOperationAuthority::ScopedConnectionEvents {
-                    return workbench_control::delegated_ci_origin(&link.runtime_handle["origin"])
-                        != context.ci_only()
-                        || context.request.extra.get("standInDelegation")
-                            != link.runtime_handle["executionRequest"].get("standInDelegation");
+                    let saved = &link.runtime_handle["executionRequest"];
+                    let ci_only = context.ci_only();
+                    let matches = if ci_only {
+                        connection_events::ci::matches_ci_delegation(&context.request, saved)
+                    } else {
+                        context.request.extra.get("standInDelegation")
+                            == saved.get("standInDelegation")
+                    };
+                    return !matches
+                        || workbench_control::delegated_ci_origin(&link.runtime_handle["origin"])
+                            != ci_only;
                 }
                 use crate::runtime_work::util::{
                     external_work_kind_from_origin, saved_execution_origin,

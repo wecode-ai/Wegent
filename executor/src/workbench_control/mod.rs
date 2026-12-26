@@ -401,6 +401,11 @@ fn is_personal_issue_assignment(origin: &Value) -> bool {
 }
 
 pub(crate) trait ControlService: Send + Sync {
+    // Internal process lifecycle only. This is not an MCP operation.
+    fn checkpoint_ci_waits(&self, _deadline: std::time::Instant) -> std::io::Result<()> {
+        Ok(())
+    }
+
     fn call<'a>(
         &'a self,
         context: &'a ControlContext,
@@ -456,6 +461,22 @@ pub(crate) fn register(device: &str, service: Arc<dyn ControlService>) {
         .lock()
         .expect("control service registry poisoned")
         .insert(device.to_owned(), service);
+}
+
+pub(crate) fn checkpoint_ci_waits(deadline: std::time::Instant) -> std::io::Result<()> {
+    let devices: Vec<_> = services()
+        .lock()
+        .map_err(|_| std::io::Error::other("Control service registry poisoned"))?
+        .values()
+        .cloned()
+        .collect();
+    let mut failure = None;
+    for device in devices {
+        if let Err(error) = device.checkpoint_ci_waits(deadline) {
+            failure.get_or_insert(error);
+        }
+    }
+    failure.map_or(Ok(()), Err)
 }
 
 pub(crate) fn available(context: &ControlContext) -> bool {

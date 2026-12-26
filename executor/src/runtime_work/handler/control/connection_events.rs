@@ -16,7 +16,9 @@ pub(in crate::runtime_work::handler) use inquiries::InquiryIntake;
 mod observations;
 mod observers;
 mod poll_schedule;
+mod projection;
 pub(in crate::runtime_work::handler) use poll_schedule::INTERVAL_MS as CONNECTION_POLL_INTERVAL_MS;
+use projection::TaskProjection;
 mod refresh;
 mod resource_delivery;
 mod session;
@@ -311,6 +313,21 @@ impl RuntimeWorkRpcHandler {
         Ok(known)
     }
 
+    pub(in crate::runtime_work::handler) fn schedule_connection_event_indexes(&self) {
+        let pending = match event_store::needs_preparation(&self.event_subscription_path()) {
+            Ok(pending) => pending,
+            Err(error) => {
+                log_executor_event(
+                    "runtime connection event schema check failed",
+                    &[("code", error.code)],
+                );
+                true
+            }
+        };
+        self.connection_event_store_preparation_pending
+            .store(pending, Ordering::Release);
+    }
+
     pub(in crate::runtime_work::handler) fn prepare_connection_event_store(&self) {
         let previous = self
             .connection_event_store_preparation_pending
@@ -418,10 +435,11 @@ impl RuntimeWorkRpcHandler {
                 serde_json::to_string(superseded).map_err(|_| ci::projection_error())?,
             )
         };
-        let projected = event_store::update_and_read(
+        let projected = event_store::update_and_project(
             &self.event_subscription_path(),
             scope,
             |transaction, state| {
+                let mut delta = None;
                 for old_id in superseded {
                     let old = state["operations"]
                         .get_mut(*old_id)
@@ -539,12 +557,23 @@ impl RuntimeWorkRpcHandler {
                                     persisted["ci_settlement_waits"] = waits;
                                     Some(json!(id))
                                 } else {
+                                    if status == "cancelled" && superseded.is_empty() {
+                                        delta = self.cancellation_projection(
+                                            id,
+                                            previous,
+                                            record,
+                                            Some(other_id),
+                                        );
+                                    }
                                     Some(json!(false))
                                 }
                             }
                             Some(_) => Some(json!(false)),
                         }
                     } else {
+                        if status == "cancelled" && superseded.is_empty() {
+                            delta = self.cancellation_projection(id, previous, record, None);
+                        }
                         None
                     };
                     if let Some(owner) = owner {
@@ -554,12 +583,13 @@ impl RuntimeWorkRpcHandler {
                     }
                 }
                 state["operations"][id] = persisted;
-                Ok(())
+                Ok(delta)
             },
             event_store::Scope::TaskProjection(task),
+            TaskProjection::Full,
         )?;
         if let Some(task) = record["task_id"].as_str() {
-            let persisted = self.project_task_connection_subscriptions(&projection, projected);
+            let persisted = self.apply_task_projection(&projection, projected, id, record)?;
             drop(projection);
             if record["ci_binding"].is_string() {
                 // A confirmed deletion has no local result to settle. Keep any
@@ -592,95 +622,22 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
-    fn project_task_connection_subscriptions(
-        &self,
-        projection: &event_store::ProjectionGuard<'_>,
-        mut projected: Value,
-    ) -> bool {
-        let task = projection.task;
-        let Value::Object(mut operations) = projected["operations"].take() else {
-            unreachable!("event subscription projection always contains operations");
-        };
-        let mut waits = serde_json::Map::new();
-        let mut wait_seqs = serde_json::Map::new();
-        for (id, record) in &mut operations {
-            let seq = record
-                .as_object_mut()
-                .and_then(|fields| fields.remove("ci_wait_seq"))
-                .and_then(|value| value.as_u64())
-                .unwrap_or(0);
-            if let Some(Value::String(scope)) = record
-                .as_object_mut()
-                .and_then(|fields| fields.remove("ci_binding"))
-            {
-                if record["wait_for_event"] == true
-                    && matches!(
-                        record["status"].as_str(),
-                        Some("preparing" | "armed" | "pending")
-                    )
-                {
-                    // A native turn can finish while a journal write is in flight.
-                    // Bind its result to the immutable subscriptions it actually saw.
-                    let entry = wait_seqs.entry(scope.clone()).or_insert_with(|| json!(0));
-                    if seq > entry.as_u64().unwrap_or(0) {
-                        *entry = json!(seq);
-                    }
-                    waits.entry(scope).or_insert_with(|| json!({}))[id.as_str()] = json!(true);
-                }
-            }
-        }
-        let subscriptions = Value::Array(
-            crate::runtime_work::response::task_connection_subscriptions(operations.values()),
-        );
-        let mut changed = false;
-        let persisted = self.store.update_task_without_snapshot(task, |link| {
-            // Native completion may arrive after the projection removed the
-            // final wait. Only the command that saw that closure is affected.
-            if link
-                .runtime_handle
-                .get("delegatedCiWait")
-                .is_some_and(|previous| {
-                    ci::binding(link).is_some_and(|scope| {
-                        scope.as_str().is_some_and(|key| {
-                            previous[key].is_object() && !waits.contains_key(key)
-                        })
-                    })
-                })
-            {
-                link.runtime_handle["delegatedCiClosedCommand"] =
-                    link.runtime_handle["executionRequest"]["runtime_command_id"].clone();
-            }
-            if !waits.is_empty() {
-                link.runtime_handle["delegatedCiWait"] = Value::Object(waits);
-                link.runtime_handle["delegatedCiWaitSeq"] = Value::Object(wait_seqs);
-            } else if let Some(handle) = link.runtime_handle.as_object_mut() {
-                handle.remove("delegatedCiWait");
-                handle.remove("delegatedCiWaitSeq");
-            }
-            if link.runtime_handle["connectionEventSubscriptions"] != subscriptions {
-                link.runtime_handle["connectionEventSubscriptions"] = subscriptions;
-                changed = true;
-            }
-        });
-        if changed && persisted.is_some() {
-            emit_runtime_work_changed(&self.event_tx, &self.device_id, task);
-        }
-        persisted.is_some()
-    }
-
     pub(super) async fn control_connection_events(
         &self,
         context: &ControlContext,
         operation: &str,
         args: Value,
     ) -> Result<Value, AppIpcError> {
-        if !context.ci_only() && context.request.extra.contains_key("standInDelegation") {
+        let ci_only = context.ci_only();
+        if !ci_only && context.request.extra.contains_key("standInDelegation") {
             return Err(ci::denied());
         }
-        if context.ci_only() {
-            if !context.permits_ci(operation) {
-                return Err(ci::denied());
-            }
+        let listing = operation == "list_connection_event_subscriptions";
+        if ci_only && !context.permits_ci(operation) {
+            return Err(ci::denied());
+        }
+        // Authorize listing against the same task snapshot used for the scoped read below.
+        if ci_only && !listing {
             if let Some(result) = Box::pin(self.ci_operation(context, operation, &args)).await? {
                 return Ok(result);
             }
@@ -726,7 +683,7 @@ impl RuntimeWorkRpcHandler {
         let task = &context.task_id;
         let link = self
             .store
-            .read_task(task, RuntimeTaskLink::shell_execution_snapshot)
+            .read_task(task, |link| link.event_control_snapshot(operation))
             .ok_or_else(|| invalid("Conversation not found"))?;
         if operation == "start_temporary_connection" {
             self.authorize_control_target(context, &link).await?;
@@ -739,30 +696,42 @@ impl RuntimeWorkRpcHandler {
                 )
                 .await;
         }
-        if !context.ci_only() {
+        let mut timers_only = false;
+        if !ci_only {
             self.authorize_connection_event_target(context, &link)
                 .await?;
+        } else if listing {
+            if ci::allows_issue_timer(&link) {
+                timers_only = !Box::pin(self.authorize_issue_event_listing(context, &link)).await?;
+                Box::pin(self.authorize_connection_event_target(context, &link)).await?;
+            } else {
+                Box::pin(self.authorize_ci_task(context, &link)).await?;
+            }
         }
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
         let _guard = gate.lock().await;
-        if context.ci_only() {
+        if ci_only {
             if operation == "cancel_connection_event_subscription"
+                || timers_only
                 || (ci::allows_issue_timer(&link)
-                    && (operation == "list_connection_event_subscriptions"
-                        || (operation == "subscribe_connection_events"
-                            && args["source"]["providerId"] == timer::ID)))
+                    && operation == "subscribe_connection_events"
+                    && args["source"]["providerId"] == timer::ID)
             {
                 self.check_ci_identity(context, &link)?;
             } else {
                 self.check_ci_caller(context, &link)?;
             }
         }
-        if operation == "list_connection_event_subscriptions" {
+        if listing {
             let binding = ci::binding(&link);
+            if binding.is_some() != ci_only {
+                return Err(ci::denied());
+            }
             let scope = match (
                 ci::allows_issue_timer(&link),
                 binding.as_ref().and_then(Value::as_str),
             ) {
+                (true, _) if timers_only => event_store::Scope::TaskBinding(task, None),
                 (true, Some(scope)) => event_store::Scope::TaskBindingWithTimers(task, scope),
                 (_, scope) => event_store::Scope::TaskBinding(task, scope),
             };
@@ -771,7 +740,11 @@ impl RuntimeWorkRpcHandler {
                     .as_object()
                     .unwrap()
                     .values()
-                    .filter(|record| ci::matches_task_scope(record, &link))
+                    .filter(|record| if timers_only {
+                        ci::is_issue_timer_record(record, &link)
+                    } else {
+                        ci::matches_task_scope(record, &link)
+                    })
                     .map(public_subscription)
                     .collect::<Vec<_>>()}))
             });
@@ -795,7 +768,7 @@ impl RuntimeWorkRpcHandler {
             if !ci::matches_task_scope(&preview, &link) {
                 return Err(ci::denied());
             }
-            if context.ci_only() {
+            if ci_only {
                 Box::pin(self.authorize_connection_event_target(context, &link)).await?;
             }
             let goal_gate = self.task_send_gate(&format!("goal-status:{task}"));
@@ -837,7 +810,7 @@ impl RuntimeWorkRpcHandler {
             Box::pin(self.arm_event_subscription(&link, &records, &args, key, filter)).await?;
         // An idempotent arm can find a journal row committed just before a
         // failed task write. Never acknowledge it with a missing wait.
-        if context.ci_only()
+        if ci_only
             && args["source"]["providerId"] != timer::ID
             && subscription["wait_for_event"] == true
             && matches!(

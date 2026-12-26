@@ -35,6 +35,10 @@ fn conversation_reference_addresses(context: &Value) -> Option<&serde_json::Map<
 }
 
 impl ControlService for RuntimeWorkRpcHandler {
+    fn checkpoint_ci_waits(&self, deadline: std::time::Instant) -> std::io::Result<()> {
+        self.store.checkpoint_ci_waits(deadline)
+    }
+
     fn call<'a>(
         &'a self,
         context: &'a ControlContext,

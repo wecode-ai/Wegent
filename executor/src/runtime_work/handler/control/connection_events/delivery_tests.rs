@@ -742,6 +742,16 @@ url = git@git.example:other/repo.git
         .await
         .unwrap();
     assert_eq!(replay, subscribed);
+    if delegated && scoped && !gitlab {
+        let mut stricter = execution.clone();
+        stricter.extra.get_mut("standInDelegation").unwrap()["askBeforeAct"] = json!(true);
+        let stricter = ControlContext::for_connection_events(&stricter).unwrap();
+        let replay = handler
+            .control_operation(&stricter, "subscribe_connection_events", request.clone())
+            .await
+            .unwrap();
+        assert_eq!(replay, subscribed);
+    }
     if delegated {
         let mut checks = request.clone();
         checks["git_wait"] = json!("checks");
@@ -941,6 +951,14 @@ url = git@git.example:other/repo.git
     let input = starts[0]["params"]["input"].to_string();
     assert!(input.contains("Inspect the CI failure"));
     assert!(input.contains("fresh-status-sample"));
+    if assigned && execution.extra["origin"]["projectStore"] == "local" {
+        Box::pin(verify_reassigned_issue_listing(
+            &handler,
+            &control,
+            request.clone(),
+        ))
+        .await;
+    }
     if delegated {
         let finished = handler.store.get_task("caller").unwrap();
         assert!(finished.runtime_handle.get("delegatedCiWait").is_none());
@@ -956,6 +974,12 @@ url = git@git.example:other/repo.git
                 .await
                 .unwrap();
             assert_eq!(result["subscription"]["status"], "armed");
+        }
+        if let Some(db) = &sql {
+            Box::pin(verify_point_cancellations(
+                &handler, &control, &request, db, &database,
+            ))
+            .await;
         }
         handler.record_stand_in_completion_outbox("caller", "done");
         let interrupt_settlement = || {
@@ -1087,6 +1111,238 @@ url = git@git.example:other/repo.git
         .await
         .unwrap();
     server.abort();
+}
+
+async fn verify_point_cancellations(
+    handler: &RuntimeWorkRpcHandler,
+    control: &ControlContext,
+    request: &Value,
+    db: &rusqlite::Connection,
+    database: &std::path::Path,
+) {
+    // A previous release had the two recovery indexes only. Live operations
+    // must still work before and during an interrupted maintenance pass.
+    let path = handler.event_subscription_path();
+    let events = rusqlite::Connection::open(&path).unwrap();
+    events
+        .execute_batch(
+            "DROP INDEX records_task_active;
+         DROP INDEX records_task_binding;
+         DROP INDEX records_ci_settlement;
+         DROP INDEX records_task_ci_waits;
+         CREATE TABLE records_task_ci_waits (id INTEGER);",
+        )
+        .unwrap();
+    handler.schedule_connection_event_indexes();
+    let pending = || {
+        handler
+            .connection_event_store_preparation_pending
+            .load(Ordering::Acquire)
+    };
+    assert!(pending());
+    assert!(event_store::needs_preparation(&path).unwrap());
+    let early = handler
+        .control_operation(control, "list_connection_event_subscriptions", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        early["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["status"] == "armed")
+            .count(),
+        2
+    );
+    let arm = |key: &str| {
+        let mut args = request.clone();
+        args["subscription_key"] = json!(key);
+        handler.control_operation(control, "subscribe_connection_events", args)
+    };
+    for key in ["third", "fourth", "fifth", "sixth"] {
+        assert_eq!(arm(key).await.unwrap()["subscription"]["status"], "armed");
+    }
+    handler.record_stand_in_completion_outbox("caller", "done");
+    handler.prepare_connection_event_store();
+    assert!(pending());
+    events
+        .execute_batch("DROP TABLE records_task_ci_waits;")
+        .unwrap();
+    let open =
+        || RuntimeWorkStore::open_device(handler.store.index_path().to_owned(), database, false);
+    let peer = open();
+    let visible = |store: &RuntimeWorkStore| {
+        let task = store.get_task_summary("caller").unwrap();
+        let handle = &task.runtime_handle;
+        assert_eq!(handle["standInResult"]["status"], "waiting_ci");
+        assert_eq!(
+            handle["standInResult"]["ciWaits"]
+                .as_object()
+                .unwrap()
+                .len(),
+            6
+        );
+        let items = handle["connectionEventSubscriptions"].as_array().unwrap();
+        assert!(items.iter().all(Value::is_object));
+        let keys = items
+            .iter()
+            .filter(|item| item["status"] == "armed")
+            .map(|item| item["subscription_key"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ci::wait_ids(&task).unwrap().as_object().unwrap().len(),
+            keys.len()
+        );
+        for key in &keys {
+            assert_eq!(
+                ci::wait_ids(&task).unwrap()[handler.subscription_id("caller", key)],
+                true
+            );
+        }
+        (keys, task.snapshot_revision)
+    };
+    let (mut remaining, mut revision) = visible(&handler.store);
+    assert_eq!(remaining.len(), 6);
+    let cancel = |key: &str| {
+        handler.control_operation(
+            control,
+            "cancel_connection_event_subscription",
+            json!({"subscription_key":key}),
+        )
+    };
+    // Even with the task metadata write blocked, non-final cancellations must
+    // be durable, keep the original observation set and retain display order.
+    db.execute_batch(
+        "CREATE TRIGGER prevent_rewrite BEFORE UPDATE OF metadata ON runtime_work_tasks
+        WHEN NEW.task_id='caller' BEGIN SELECT RAISE(ABORT,'task rewrite'); END;",
+    )
+    .unwrap();
+    for key in ["sixth", "fourth", "third"] {
+        assert_eq!(
+            cancel(key).await.unwrap()["subscription"]["status"],
+            "cancelled"
+        );
+        if key == "sixth" {
+            handler.prepare_connection_event_store();
+            assert!(!pending());
+            assert!(!event_store::needs_preparation(&path).unwrap());
+        }
+        remaining.retain(|other| other != key);
+        let current = visible(&handler.store);
+        assert_eq!(current.0, remaining);
+        assert_ne!(current.1, revision);
+        revision = current.1.clone();
+        assert_eq!(visible(&peer), current);
+        cancel(key).await.unwrap();
+        assert_eq!(visible(&handler.store), current);
+    }
+    // A failed shutdown write must leave the removals available on restart.
+    let checkpoint =
+        || peer.checkpoint_ci_waits(std::time::Instant::now() + Duration::from_secs(5));
+    assert!(checkpoint().is_err());
+    assert_eq!(visible(&open()), visible(&handler.store));
+    db.execute_batch(
+        "DROP TRIGGER prevent_rewrite;
+        CREATE TRIGGER interrupt_point_cancel BEFORE INSERT ON runtime_work_ci_wait_removals
+        BEGIN SELECT RAISE(ABORT,'interrupted removal'); END;",
+    )
+    .unwrap();
+    checkpoint().unwrap();
+    // A reader that knows nothing about the side table sees the surviving
+    // subscriptions after shutdown, even if the task is still waiting.
+    let base: Vec<u8> = db
+        .query_row(
+            "SELECT metadata FROM runtime_work_tasks WHERE task_id='caller'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let saved: Value = serde_json::from_slice(&base).unwrap();
+    assert_eq!(
+        saved["runtime_handle"]["connectionEventSubscriptions"],
+        handler
+            .store
+            .get_task_summary("caller")
+            .unwrap()
+            .runtime_handle["connectionEventSubscriptions"]
+    );
+    assert_eq!(visible(&open()), visible(&handler.store));
+    assert_eq!(
+        cancel("fifth").await.unwrap_err().code,
+        "control_storage_failed"
+    );
+    assert_eq!(visible(&handler.store).0, remaining);
+    db.execute_batch("DROP TRIGGER interrupt_point_cancel")
+        .unwrap();
+    cancel("fifth").await.unwrap();
+    remaining.retain(|key| key != "fifth");
+    assert_eq!(visible(&open()).0, remaining);
+    assert_eq!(visible(&peer), visible(&handler.store));
+}
+
+async fn verify_reassigned_issue_listing(
+    handler: &RuntimeWorkRpcHandler,
+    control: &ControlContext,
+    mut request: Value,
+) {
+    request["git_wait"] = json!("checks");
+    request["subscription_key"] = json!("active-checks");
+    let armed = handler
+        .control_operation(control, "subscribe_connection_events", request)
+        .await
+        .unwrap();
+    assert_eq!(armed["subscription"]["status"], "armed");
+    let timer = handler
+        .control_operation(
+            control,
+            "list_connection_event_resources",
+            json!({"provider_id":timer::ID,"kind":"delay","query":"5"}),
+        )
+        .await
+        .unwrap();
+    handler
+        .control_operation(
+            control,
+            "subscribe_connection_events",
+            json!({"subscription_key":"reminder","source":timer["items"][0],"continuation":"Remind me"}),
+        )
+        .await
+        .unwrap();
+    let list =
+        || handler.control_operation(control, "list_connection_event_subscriptions", json!({}));
+    let before = list().await.unwrap();
+    assert_eq!(before["items"].as_array().unwrap().len(), 3, "{before}");
+
+    let origin = &control.request.extra["origin"];
+    let project = origin["cloudProjectId"].as_str().unwrap();
+    let id = origin["loopItemId"].as_str().unwrap();
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    // Reassigning back to the same person must not revive the old assignment.
+    for assignee in [8, 7] {
+        let version = store.get_task(project, id).unwrap().version;
+        store
+            .update_task(
+                project,
+                id,
+                serde_json::from_value(json!({"version":version,"assignee_user_id":assignee}))
+                    .unwrap(),
+            )
+            .unwrap();
+        let after = list().await.unwrap();
+        assert_eq!(after["items"].as_array().unwrap().len(), 1, "{after}");
+        assert_eq!(after["items"][0]["subscription_key"], "reminder");
+    }
+    for key in ["active-checks", "reminder"] {
+        let result = handler
+            .control_operation(
+                control,
+                "cancel_connection_event_subscription",
+                json!({"subscription_key":key}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result["subscription"]["status"], "cancelled");
+    }
 }
 
 #[test]
@@ -1992,12 +2248,22 @@ fn tightened_source_task_confirmation_preserves_ci_identity_and_blocks_relaxatio
     tightened.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(true);
     tightened.extra.get_mut("standInDelegation").unwrap()["askBeforeAct"] = json!(true);
     let context = ControlContext::for_connection_events(&tightened).unwrap();
+    handler
+        .validate_connection_events_context(&context)
+        .unwrap();
     handler.check_ci_identity(&context, &link).unwrap();
 
     // Altering any other standInDelegation field remains denied.
     let mut forged = tightened.clone();
     forged.extra.get_mut("standInDelegation").unwrap()["sourceMessageId"] = json!("msg-2");
     let forged_ctx = ControlContext::for_connection_events(&forged).unwrap();
+    assert_eq!(
+        handler
+            .validate_connection_events_context(&forged_ctx)
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
     assert_eq!(
         handler
             .check_ci_identity(&forged_ctx, &link)
@@ -2020,6 +2286,13 @@ fn tightened_source_task_confirmation_preserves_ci_identity_and_blocks_relaxatio
     );
     relaxed.extra.get_mut("standInDelegation").unwrap()["askBeforeAct"] = json!(false);
     let relaxed_ctx = ControlContext::for_connection_events(&relaxed).unwrap();
+    assert_eq!(
+        handler
+            .validate_connection_events_context(&relaxed_ctx)
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
     assert_eq!(
         handler
             .check_ci_identity(&relaxed_ctx, &strict_link)
