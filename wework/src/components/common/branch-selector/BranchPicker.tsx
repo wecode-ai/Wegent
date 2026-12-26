@@ -115,6 +115,7 @@ export function BranchPicker({
       side={composer ? 'top' : undefined}
       contentClassName="md:w-80 md:max-h-[min(480px,var(--available-height))]"
       accessibleLabel={accessibleLabel}
+      triggerTitle={label}
       searchPlaceholder={t('workbench.environment_branch_search', '搜索分支')}
       emptyLabel={t('workbench.environment_branch_empty_results', '没有匹配的分支')}
       triggerContent={

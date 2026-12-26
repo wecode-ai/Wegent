@@ -58,6 +58,7 @@ impl RuntimeWorkRpcHandler {
         if method == "runtime.coordination.contexts" {
             let store =
                 LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+            self.reconcile_personal_calendar(owner).await?;
             let settings = store
                 .personal_stand_in(owner, &self.device_id)
                 .map_err(settings_error)?;
@@ -305,7 +306,8 @@ impl RuntimeWorkRpcHandler {
                 id.to_owned(),
                 json!(LocalTaskStore::coordination_event_version(&raw)),
             );
-            let immediate = immediate_intake(&roles, event);
+            let immediate =
+                event["kind"] == "assistant_planning" || immediate_intake(&roles, event);
             let binding = match self
                 .coordination_binding(store, user, settings, event)
                 .await
@@ -516,10 +518,26 @@ impl RuntimeWorkRpcHandler {
                             "Assessment instructions are too long",
                         ));
                     }
+                    let mut prompt = prompt.to_owned();
+                    let mut roles = stand_in_identities(settings);
+                    let mut instructions = &settings["primary"]["preferences"];
+                    if selected
+                        .iter()
+                        .any(|event| event["kind"] == "assistant_planning")
+                    {
+                        prompt.push('\n');
+                        prompt.push_str(planning::INSTRUCTIONS);
+                        // Personal chat preferences never define planning responsibilities.
+                        instructions = &Value::Null;
+                        for role in &mut roles {
+                            role["sharedPreferences"] = Value::Null;
+                            role["preferences"] = Value::Null;
+                        }
+                    }
                     state["batchId"] = json!(id);
-                    state["snapshot"] = json!({"events":selected,"roles":stand_in_identities(settings),
+                    state["snapshot"] = json!({"events":selected,"roles":roles,
                         "works":self.coordination_works(store,user,settings).await?,
-                        "instructions":settings["primary"]["preferences"],"at":snapshot["now"]});
+                        "instructions":instructions,"at":snapshot["now"]});
                     (kind, json!({"eventIds":ids,"instructions":prompt}))
                 }
                 "continue_work" | "wait_for_work" => {
@@ -655,6 +673,58 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    pub(super) async fn prepare_coordination_assessment(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+        settings: &Value,
+        action: &Value,
+    ) -> Result<Value, AppIpcError> {
+        let id = task_id(user);
+        let command = required(action, "id")?;
+        let state = store
+            .stand_in_processing_state(user)
+            .map_err(settings_error)?;
+        if state["batchId"] != action["batchId"] || settings["primary"]["enabled"] == false {
+            return Err(AppIpcError::new(
+                "stale_context",
+                "Assessment batch was revoked",
+            ));
+        }
+        let mut config = if settings["primary"].is_object() {
+            settings["primary"].clone()
+        } else {
+            store
+                .materialize_implicit_primary(user, &self.device_id)
+                .map_err(settings_error)?;
+            let refreshed = store
+                .personal_stand_in(user, &self.device_id)
+                .map_err(settings_error)?;
+            if refreshed["primary"]["enabled"] == false {
+                return Err(AppIpcError::new(
+                    "stale_context",
+                    "Assessment batch was revoked",
+                ));
+            }
+            refreshed["primary"].clone()
+        };
+        config["userId"] = json!(user);
+        config["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":false});
+        let origin = json!({"runtimeTaskId":id,"type":"stand_in_coordinator","initiatedBy":"stand_in_coordinator","userId":user,"deviceId":self.device_id,"batchId":action["batchId"]});
+        let mut payload=self.prepare_background_stand_in_execution(json!({"taskId":id,"title":"助理后台统筹","message":action["arguments"]["instructions"],"origin":origin,"commandId":command,"clientUserMessageId":command,"automaticStandIn":true}),&config).await?;
+        payload["executionRequest"]["origin"] = origin;
+        payload["executionRequest"]["runtime_permission_profile"] = json!(":read-only");
+        let system = payload["executionRequest"]["system_prompt"]
+            .as_str()
+            .unwrap_or_default();
+        payload["executionRequest"]["system_prompt"] = json!(format!(
+            "{system}\n\n{BACKGROUND_SUGGESTION_INSTRUCTIONS}\n\n{}\n\n{}",
+            crate::task_runtime::mcp::connection_context::NOTIFICATION_INSTRUCTIONS,
+            crate::task_runtime::mcp::connection_context::COLLECTION_GAP_INSTRUCTIONS
+        ));
+        Ok(payload)
+    }
+
     /// Run one admitted assessment with the primary identity model and its existing batch receipt.
     pub(super) async fn execute_coordination_assessment(
         &self,
@@ -713,30 +783,9 @@ impl RuntimeWorkRpcHandler {
         if self.is_busy_local_task(&id) {
             return Ok(None);
         }
-        let state = store
-            .stand_in_processing_state(user)
-            .map_err(settings_error)?;
-        if state["batchId"] != action["batchId"] || settings["primary"]["enabled"] != true {
-            return Err(AppIpcError::new(
-                "stale_context",
-                "Assessment batch was revoked",
-            ));
-        }
-        let mut config = settings["primary"].clone();
-        config["userId"] = json!(user);
-        config["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":false});
-        let origin = json!({"runtimeTaskId":id,"type":"stand_in_coordinator","initiatedBy":"stand_in_coordinator","userId":user,"deviceId":self.device_id,"batchId":action["batchId"]});
-        let mut payload=self.prepare_background_stand_in_execution(json!({"taskId":id,"title":"助理后台统筹","message":action["arguments"]["instructions"],"origin":origin,"commandId":command,"clientUserMessageId":command,"automaticStandIn":true}),&config).await?;
-        payload["executionRequest"]["origin"] = origin.clone();
-        payload["executionRequest"]["runtime_permission_profile"] = json!(":read-only");
-        let system = payload["executionRequest"]["system_prompt"]
-            .as_str()
-            .unwrap_or_default();
-        payload["executionRequest"]["system_prompt"] = json!(format!(
-            "{system}\n\n{BACKGROUND_SUGGESTION_INSTRUCTIONS}\n\n{}\n\n{}",
-            crate::task_runtime::mcp::connection_context::NOTIFICATION_INSTRUCTIONS,
-            crate::task_runtime::mcp::connection_context::COLLECTION_GAP_INSTRUCTIONS
-        ));
+        let payload = self
+            .prepare_coordination_assessment(store, user, settings, action)
+            .await?;
         let result = if self.local_task_link(&id).is_some() {
             self.send_coordination_assessment(payload).await?
         } else {

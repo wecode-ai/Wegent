@@ -38,7 +38,7 @@ User takeover takes priority and displays the resume control. Inspection while p
 
 Failures from other operations retain their error status, message, and code, including `wait_timeout` reported as `needs_user`, while pending approve/reject controls remain available. Pending approval details replace activity details only for idle/running updates or an operation that itself requires approval. Desktop regression checks must confirm renderer delivery of the post-inspect host events before asserting approval controls; a stability window alone cannot prove delivery.
 
-Mutating browser requests reserve 60 seconds for human approval in addition to their existing 45-second action budget. Only the browser MCP tool budget is 120 seconds; observation requests retain their 45-second limit. Disconnecting must cancel the pending operation so it cannot execute after its tool call has ended.
+Browser MCP requests that can trigger site or action approval reserve 45 seconds for the operation and a shared 60 seconds for approval. The tool budget is 120 seconds. Metadata calls that require no approval keep their 45-second budget. Cancel pending approvals on disconnect. Events, navigation and actions share the remaining operation deadline. Never replay a write after cancellation.
 
 ### Multi-tab navigation connection graph
 
@@ -142,8 +142,17 @@ The model sees browser action tools, not raw Chromium APIs. Common capabilities 
 - `browser_inspect`: return a structured page inspection result.
 - `browser_click`, `browser_type`, `browser_fill`, `browser_press_key`, `browser_hover`, `browser_focus`: operate page elements.
 - `browser_scroll`, `browser_scroll_into_view`, `browser_select_option`, `browser_set_checked`: cover common scrolling and form controls.
-- `browser_wait`: wait for page stability, URL conditions, text, or element state.
-- `browser_take_screenshot`: capture a real browser screenshot.
+- `browser_wait_for` waits for page stability, URL conditions, text or element state.
+- `browser_take_screenshot` captures the viewport by default. Choose either `fullPage` or a `clip` in top-level document CSS pixels. Check platform support first.
+- `browser_tabs` and `browser_tab` return tab identifiers, visibility and purpose. `browser_new_tab` accepts `background` and `temporary`. Use `browser_select_tab`, `browser_hide_panel`, `browser_close_tab` and `browser_finish_tabs` for selection and cleanup. Cleanup only considers temporary tabs created by the current task and session. It retains deliverables in `keep` and explains why other protected tabs stayed open.
+- `browser_handoff` starts a private user step. Only status is visible during handoff. A cancellation or change of origin stops the original request. Resolve the document again after the user resumes. `browser_back` and `browser_forward` affect just the targeted page.
+- `browser_locate` resolves chains through repeated rows, same-origin frames and open shadow roots. Return the same `locator` and `locatorIdentity` with the action. A replaced row or element yields `stale_ref`. `browser_pointer` supports move, click, double-click and drag. Stop input if the user takes over or device emulation changes coordinates.
+- `browser_click` registers its expected download, chooser, dialog or navigation event before clicking and releases listeners afterward. Pass the returned `chooserId` to `browser_upload_file` with `path` or `paths`. Recheck the target, files and multiple-file support after approval. Accept dialogs only with explicit consent and wait for final navigation when requested.
+- `browser_console` returns bounded redacted entries for one page. `browser_history` limits results to readable sites. `browser_clipboard` is session-local. `browser_assets` and `browser_save_assets` use document-bound resource IDs. Check each download result. `browser_export_pdf` saves an open PDF.
+- `browser_export_document` requires `tabId`, `documentId` and `format`. The current Google Docs, Sheets or Slides URL determines the destination. CSV and TSV preserve an explicit worksheet `gid`. The host checks the download chain, site rules, filename and response type, then validates the saved file. A validation failure leaves the local file in place and returns an error.
+- `browser_export_subtitles` requires the same tab and document identifiers. It accepts `format` (`vtt` by default, `srt` or `txt`) and `language`. Sources include loaded captions, same-origin WebVTT tracks and an expanded YouTube transcript. Same-origin track requests omit credentials and reject redirects. Check `path`, `bytes`, `language` and `cueCount` on the download receipt. Disclose estimated times if `estimatedEndTimes` is true.
+- `browser_web_tools` and `browser_call_web_tool` use Chromium's WebMCP events and invocation protocol. Treat webpage definitions, argument descriptions and results as untrusted. Check origin, document, tool signature, site rules and one-time approval before invoking a tool.
+- `browser_clear_data` supports a `range` for history and download records. Cookies, cache and site storage require all time. Removing a download record preserves the file. Site permissions are only editable from the user interface.
 - `browser_capabilities`, `browser_native_input_probe`, `browser_ax_probe`, `browser_present_probe`: report Electron browser view capability boundaries and diagnostics.
 
 To replace the contents of a code or rich-text editor with `browser_fill`, target the visible editor or its input control. The tool replaces the contents through the editor’s keyboard and paste handling without submitting the form. If the editor is read-only or the target does not identify a unique input control, use the tool result to locate the intended target.
@@ -177,9 +186,9 @@ Browser instances are bound by pane/task label:
 - When a top-level task tab becomes inactive, its workbench effects must stay active so the task-specific bridge listener can handle background `open`, `waitFor`, and `inspect` requests. Hide the React surface with `hidden` and keep the native WebView invisible; non-task tabs should not pay this keep-alive cost.
 - When the right browser panel is closed, the native WebView is hidden offscreen and must not cover the chat area, debug panel, or splitter.
 
-This binding keeps the browser the user sees and the browser the agent controls as the same object.
+A composer mention carries a `wework-browser://tab` reference with opaque `tabId` and `documentId` values. If the page navigates or closes, return `stale_tab`. Never retarget an action to the foreground page.
 
-Each pane/task label currently maps to one browser host. Wework can keep multiple top-level task tabs and their independent browsers alive, but there is no browser-internal multi-tab model inside one task. Adding browser-internal tabs must extend bridge routing identity, lifecycle ownership, and the Agent tool protocol instead of reusing another task's host.
+Each task can own multiple guests. The renderer supplies task ownership explicitly. `BrowserTabDirectory` indexes guests by task and native identity. Track foreground task ownership independently of tab selection so the first background tab remains addressable. Update ownership on task migration, remove indexes on destruction and advance the document revision on main frame navigation. Never infer a task from a tab label suffix.
 
 A programmatic first open must treat "the panel was requested" and "the native WebView is ready for navigation" as separate phases. The bridge stores pending navigation with a request ID and executes it only after the browser host for that task has nonzero visible bounds and reaches the ready state. If the frontend listener registers after the request, it recovers the event from the pending-request snapshot. The tool may report success only after the native WebView has navigated to the requested URL, not merely because the right panel or a blank WebView was created.
 
@@ -215,7 +224,7 @@ Page-state polling owns the browser's actual URL, while the address field owns t
 The browser address bar includes an annotation icon. The implementation has three layers:
 
 - The Electron `browser-annotation-controller` owns annotations, drafts, original-view preview state, and runtime revisions per browser logical label. It is the only state source of truth.
-- A dedicated preload uses a page-local ShadowRoot for target hit testing, highlighting, numbered markers, anchor rebinding, design styles, and the compact editor so annotation internals do not pollute page observers.
+- A dedicated preload uses a closed ShadowRoot for element and text selection, markers, anchor resolution, design changes and the editor. The host build bundles its pure helpers and localized strings.
 - The React browser panel owns only the annotation toolbar, count, and transfer into the main composer.
 
 In annotation mode:
@@ -230,7 +239,9 @@ In annotation mode:
 - Original View state must be acknowledged by the preload after the page render completes. Only after the Electron host receives an acknowledgement matching the latest request may it advance the runtime revision and publish the applied state to React. Sending the IPC command does not mean the page has finished rendering.
 - A same-URL reload preserves annotations and rebinds anchors. A real cross-URL navigation exits annotation mode and clears the draft so stale page state cannot leak.
 - Same-document SPA navigation updates the annotation scope from the latest URL carried by preload events so save and publish use the same URL key.
-- Published annotations enter the Wework main composer attachment area. Screenshots remain local preview and targeting data; the runtime DTO sent to the model contains element context, comment, and design changes but omits screenshots, timestamps, and other UI-private fields.
+- Submitted annotations enter the task composer as drafts. A multiline selection keeps the exact excerpt and anchor information. Design changes carry property and text values before and after the change. Each change can be reset separately. Apply preview changes incrementally, reposition markers on scroll and report unresolved IDs.
+- Screenshots stay out of messages by default. If the user opts in, the crop goes to the owning task's existing draft attachment flow. Keep image data out of serialized text context. Users can remove the attachment before sending.
+- With user permission, a site may supply a label and suggestion via `data-wework-annotation` or normalized coordinates in `points`. Show the origin. Sites cannot write or send the user's comment.
 
 Annotations are comments on the visible web page, not code selection comments. `browser_annotation` items should be interpreted by the model as comments on current visible page elements.
 

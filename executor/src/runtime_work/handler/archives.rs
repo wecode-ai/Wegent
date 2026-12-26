@@ -517,6 +517,11 @@ impl RuntimeWorkRpcHandler {
             response["goal"] = self.get_claude_goal(&link).unwrap_or(Value::Null);
             return Ok(response);
         }
+        if link.runtime == "acp" {
+            let mut response = task_action_success(&link);
+            response["goal"] = Value::Null;
+            return Ok(response);
+        }
         let Some(thread_id) = codex_thread_id_from_link(&link) else {
             return Ok(task_goal_missing_session(&link));
         };

@@ -15,13 +15,14 @@ it('keeps creation retryable without persisting a project when resource prefligh
     .mockRejectedValueOnce(new Error('Configure a default model first'))
     .mockResolvedValueOnce(undefined)
   const onCreated = vi.fn()
+  const onCreationStep = vi.fn()
   const props = {
     targets: [{ location: 'local', create }],
     defaultLocation: 'local',
     allowDingTalkAITable: false,
     labels: projectCreateLabels['zh-CN'],
     onCreated,
-    resourceSetup: { validate, configure },
+    resourceSetup: { validate, configure, onCreationStep },
     onClose: vi.fn(),
   } as unknown as ProjectCreateDialogProps
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -36,6 +37,7 @@ it('keeps creation retryable without persisting a project when resource prefligh
   await act(async () => root.render(createElement(Harness)))
   act(() => result.current.commands.setName('Product'))
   await act(async () => result.current.commands.submit())
+  expect(onCreationStep).toHaveBeenCalledExactlyOnceWith('local', 'project_validation_failed')
   expect(create).not.toHaveBeenCalled()
   expect(configure).not.toHaveBeenCalled()
   expect(onCreated).not.toHaveBeenCalled()
@@ -43,6 +45,7 @@ it('keeps creation retryable without persisting a project when resource prefligh
   expect(result.current.state.error).toBe(projectCreateLabels['zh-CN'].preflightFailed)
   expect(result.current.state.canSubmit).toBe(true)
   await act(async () => result.current.commands.submit())
+  expect(onCreationStep).toHaveBeenLastCalledWith('local', 'project_configured')
   expect(validate).toHaveBeenCalledTimes(2)
   expect(validate.mock.calls[1][0]).toEqual(configure.mock.calls[0][1])
   expect(create).toHaveBeenCalledTimes(1)
@@ -58,13 +61,14 @@ it('opens the persisted project after setup fails instead of creating another pr
     throw new Error('Board version conflict')
   })
   const onCreated = vi.fn()
+  const onCreationStep = vi.fn()
   const props = {
     targets: [{ location: 'local', create }],
     defaultLocation: 'local',
     allowDingTalkAITable: false,
     labels: projectCreateLabels['zh-CN'],
     onCreated,
-    resourceSetup: { configure },
+    resourceSetup: { configure, onCreationStep },
     onClose: vi.fn(),
   } as unknown as ProjectCreateDialogProps
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -85,6 +89,7 @@ it('opens the persisted project after setup fails instead of creating another pr
   expect(onCreated).not.toHaveBeenCalled()
   act(() => result.current.commands.setLocation('cloud'))
   await act(async () => result.current.commands.submit())
+  expect(onCreationStep).toHaveBeenCalledExactlyOnceWith('local', 'project_setup_failed')
   expect(create).toHaveBeenCalledTimes(1)
   expect(configure).toHaveBeenCalledTimes(1)
   expect(onCreated).toHaveBeenCalledWith(project, 'local')

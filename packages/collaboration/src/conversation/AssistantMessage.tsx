@@ -1,3 +1,4 @@
+import { getProcessingAnchor, type OpenSubagent } from './blocks/subagentPresentation'
 import type {
   Attachment,
   RequestUserInputPayload,
@@ -8,7 +9,6 @@ import { recordComponentRenderDiagnostic } from './conversationDiagnostics'
 import type {
   ProcessingBlock,
   RuntimeConversationTurn,
-  SubagentBlock,
   WorkbenchMessage,
 } from '@wegent/chat-core/runtime-conversation'
 import { getRuntimeMessageActiveThinking } from '@wegent/chat-core/runtime-thinking'
@@ -45,7 +45,7 @@ import {
   splitProcessingBlocks,
   type RuntimeDisplaySegment,
 } from './assistantMessagePresentation'
-import { type HiddenRequestUserInputBlocks, ToolBlocksDisplay } from './blocks/ToolBlocksDisplay'
+import { ToolBlocksDisplay } from './blocks/ToolBlocksDisplay'
 import { WebSearchSourcesChip } from './blocks/WebSearchSources'
 import { getFileEditDurationsBySourceBlock } from './blocks/fileEditDurations'
 import {
@@ -96,8 +96,8 @@ interface AssistantMessageProps {
   onRequestUserInputSubmit?: (response: RequestUserInputResponse) => void
   onRequestUserInputIgnore?: (payload: RequestUserInputPayload) => void
   onOpenAssistantPlan?: (request: AssistantPlanOpenRequest) => void
-  onOpenSubagent?: (block: SubagentBlock) => void
-  hideRequestUserInputBlocks?: HiddenRequestUserInputBlocks
+  onOpenSubagent?: OpenSubagent
+  hideRequestUserInputBlocks?: boolean
   hiddenRequestUserInputIds?: ReadonlySet<string>
   onFork?: () => Promise<void> | void
 }
@@ -136,15 +136,19 @@ function retainProcessingSegments(
   })
 }
 
+function segmentAnchor(blocks: ProcessingBlock[]) {
+  return blocks.length ? getProcessingAnchor(blocks[0]) : undefined
+}
+
 function projectProcessingSegments(
   blocks: ProcessingBlock[],
   previous: ReturnType<typeof splitProcessingBlocks> = []
 ): ReturnType<typeof splitProcessingBlocks> {
   const segments = splitDisplayProcessingBlocks(blocks)
   if (!previous.length || segments === previous) return segments
-  const previousByBlock = new Map(previous.map(segment => [segment.blocks[0]?.id, segment]))
+  const previousByBlock = new Map(previous.map(segment => [segmentAnchor(segment.blocks), segment]))
   return segments.map(segment => {
-    const prior = previousByBlock.get(segment.blocks[0]?.id)
+    const prior = previousByBlock.get(segmentAnchor(segment.blocks))
     return prior?.kind === segment.kind &&
       prior.blocks.length === segment.blocks.length &&
       prior.blocks.every((block, index) => block === segment.blocks[index])
@@ -415,7 +419,7 @@ function AssistantMessageContent({
         const showInterToolThinking = isStreaming && !hasVisibleContent && index === lastToolSegment
         return (
           <ToolBlocksDisplay
-            key={`${segment.kind}:${segment.blocks[0]?.id}`}
+            key={`${segment.kind}:${segmentAnchor(segment.blocks)}`}
             blocks={segment.blocks}
             fileEditDurationsBySourceBlock={fileEditDurationsBySourceBlock}
             isStreaming={isStreaming}
@@ -429,7 +433,7 @@ function AssistantMessageContent({
                 : undefined
             }
             showSummary={segment.kind === 'tool'}
-            stateKey={`${processingStateKey}:${segment.blocks[0]?.id}`}
+            stateKey={`${processingStateKey}:${segmentAnchor(segment.blocks)}`}
             detailStateScopeKey={processingItemScopeKey}
             onOpenWorkspaceFile={onOpenWorkspaceFile}
             onRequestUserInputSubmit={onRequestUserInputSubmit}
@@ -478,7 +482,7 @@ function AssistantMessageContent({
           <div key={`processing:${segment.id}`} className="contents">
             {segments.map((processingSegment, processingIndex) => (
               <ToolBlocksDisplay
-                key={`${processingSegment.kind}:${processingSegment.blocks[0]?.id}`}
+                key={`${processingSegment.kind}:${segmentAnchor(processingSegment.blocks)}`}
                 blocks={processingSegment.blocks}
                 fileEditDurationsBySourceBlock={fileEditDurationsBySourceBlock}
                 isStreaming={isStreaming}
@@ -503,7 +507,7 @@ function AssistantMessageContent({
                     : undefined
                 }
                 showSummary={processingSegment.kind === 'tool'}
-                stateKey={`${processingStateKey}:ordered:${processingSegment.blocks[0]?.id}`}
+                stateKey={`${processingStateKey}:ordered:${segmentAnchor(processingSegment.blocks)}`}
                 detailStateScopeKey={processingItemScopeKey}
                 onOpenWorkspaceFile={onOpenWorkspaceFile}
                 onRequestUserInputSubmit={onRequestUserInputSubmit}

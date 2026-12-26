@@ -96,15 +96,7 @@ impl RuntimeWorkRpcHandler {
             serde_json::to_value(store.get_task(project, issue_id).map_err(settings_error)?)
                 .unwrap()
         } else {
-            let path = super::stand_in_issue_training::issue_path(&["v1", "loop-items", issue_id])?;
-            let response = self.get_cloud_issue_as(user, &path).await?;
-            if response.status() == reqwest::StatusCode::NOT_FOUND {
-                return Err(AppIpcError::new(
-                    "not_found",
-                    "Issue is no longer available",
-                ));
-            }
-            Self::read_runtime_response(reqwest::Method::GET, &path, response).await?
+            self.read_cloud_project_issue(user, issue_id).await?
         };
         if issue["cloud_project_id"] != project {
             return Err(AppIpcError::new(
@@ -113,6 +105,28 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         Ok(issue)
+    }
+
+    pub(super) async fn read_cloud_project_issue(
+        &self,
+        user: i64,
+        issue_id: &str,
+    ) -> Result<Value, AppIpcError> {
+        let path = super::stand_in_issue_training::issue_path(&["v1", "loop-items", issue_id])?;
+        let response = self.get_cloud_issue_as(user, &path).await?;
+        if response.status() == reqwest::StatusCode::FORBIDDEN {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Issue access was revoked",
+            ));
+        }
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(AppIpcError::new(
+                "not_found",
+                "Issue is no longer available",
+            ));
+        }
+        Self::read_runtime_response(reqwest::Method::GET, &path, response).await
     }
 
     pub(super) async fn get_cloud_issue_as(

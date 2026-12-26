@@ -139,12 +139,18 @@ export function StandInConnectionSettings({
   )
   const state = useSyncExternalStore(subscribe, model.getSnapshot, model.getSnapshot)
   const { view } = state
+  const matches = state.api === api && state.deviceId === deviceId && state.locale === i18n.language
+  const providers = matches ? state.providers : []
+  const loading = view !== 'time' && (matches ? state.loading : Boolean(api))
+  const visibleError = matches ? state.error : null
+  const provider = matches ? state.provider : undefined
   const scopeEditor =
     view === 'projects' ||
     view === 'time' ||
     view === STAND_IN_DINGTALK_PROVIDER ||
     view === EMAIL_PROVIDER ||
-    Boolean(view?.startsWith(GIT_CONNECTION_PREFIX))
+    Boolean(view?.startsWith(GIT_CONNECTION_PREFIX)) ||
+    Boolean(provider?.channel === 'email' || provider?.resourceSelection === 'list')
   const setView = model.setView
   const [scheduleEditorOpen, setScheduleEditorOpen] = useState(false)
   const scheduleEditorChanged = useCallback(
@@ -246,11 +252,6 @@ export function StandInConnectionSettings({
       requestLeave(action)
     },
   }))
-  const matches = state.api === api && state.deviceId === deviceId && state.locale === i18n.language
-  const providers = matches ? state.providers : []
-  const loading = view !== 'time' && (matches ? state.loading : Boolean(api))
-  const visibleError = matches ? state.error : null
-  const provider = matches ? state.provider : undefined
   const collaboration = effectiveProjectSource(role.collaboration)
   const calendarPolicy = role.calendar?.policy
   const updatesCurrentScope = hasConnectionDraft(role, savedConfiguration, view)
@@ -296,9 +297,9 @@ export function StandInConnectionSettings({
         : provider
           ? {
               icon:
-                provider.id === EMAIL_PROVIDER
+                provider.channel === 'email' || provider.id === EMAIL_PROVIDER
                   ? Mail
-                  : provider.id.startsWith(GIT_CONNECTION_PREFIX)
+                  : provider.channel === 'git' || provider.id.startsWith(GIT_CONNECTION_PREFIX)
                     ? GitBranch
                     : MessageSquare,
               title: provider.displayName,

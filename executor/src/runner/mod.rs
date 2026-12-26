@@ -347,7 +347,14 @@ pub(crate) fn result_event(
         ExecutionOutcome::WaitingForUserInput { stop_reason } => {
             builder.response_waiting_for_user_input(&stop_reason)
         }
-        ExecutionOutcome::Failed { message } => builder.error(&message, "runtime_error"),
+        ExecutionOutcome::Failed { message } => {
+            let info = wegent_protocol::chat_errors::classify_chat_error(None, Some(&message));
+            let code = match info.code {
+                "team_tool_permissions_conflict" => info.code,
+                _ => "runtime_error",
+            };
+            builder.error(&message, code)
+        }
         ExecutionOutcome::Cancelled { message } => builder.response_cancelled(&message),
         ExecutionOutcome::Running => return None,
     })

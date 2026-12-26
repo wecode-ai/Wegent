@@ -66,7 +66,29 @@ pub(crate) async fn agent_admission(
 
 pub(crate) enum Selection<'a> {
     Session(Option<(&'a str, &'a Value)>),
-    Manager(&'a Value),
+    GroupMember { leader: &'a Value, automatic: bool },
+}
+
+impl<'a> Selection<'a> {
+    fn apply(
+        self,
+        context: &mut Value,
+        config: &Value,
+        agent: &str,
+    ) -> (Option<(&'a str, &'a Value)>, bool) {
+        match self {
+            Self::Session(session) => (session, authority::truthy(&context["run_id"])),
+            Self::GroupMember { leader, automatic } => {
+                // Both kinds of leader use a run ID to deduplicate assignments.
+                // Only a human leader can make an interactive runner choice.
+                context["automatic"] = json!(automatic);
+                if config["runtime"] != "wegent" && config["execution_policy"].is_object() {
+                    context["runner_selection"] = member_selection(leader, config, agent);
+                }
+                (None, automatic)
+            }
+        }
+    }
 }
 
 /// Inherit only the choices allowed by the compiled member policy. A
@@ -143,15 +165,7 @@ pub(crate) async fn admit_agent(
             assigner
         });
     let config = agents::compile(state, agent, subject).await?;
-    let session = match selection {
-        Selection::Session(session) => session,
-        Selection::Manager(intent) => {
-            if config["runtime"] != "wegent" && config["execution_policy"].is_object() {
-                context["runner_selection"] = member_selection(intent, &config, &agent.id);
-            }
-            None
-        }
-    };
+    let (session, automatic) = selection.apply(&mut context, &config, &agent.id);
     if let Some((environment, model)) = session {
         apply_session_selection(&mut context, &config, environment, model);
     }
@@ -234,7 +248,7 @@ pub(crate) async fn admit_agent(
             issue,
             assigner,
             &context["runner_selection"],
-            authority::truthy(&context["run_id"]),
+            automatic,
             session.map(|(environment, _)| environment),
             false,
         )
@@ -336,6 +350,47 @@ pub(super) async fn lock_for_dispatch_on(
     Ok(Some((issue, attempt)))
 }
 
+pub(super) fn changed_since_creation(run: &Node, issue: &Node) -> bool {
+    creation_snapshot(run).is_some_and(|snapshot| assignment_changed(snapshot, issue))
+}
+
+pub(super) async fn sync_external_assignment(
+    state: &AppState,
+    project: &Node,
+    run: &Node,
+    issue: &Node,
+    kind: &str,
+    id: &str,
+    changed: bool,
+) -> Result<bool> {
+    // Provider labels are authoritative. Check them before replacing labels,
+    // then recheck the local journal under lock before admitting execution.
+    if matches!(
+        project.metadata.0["task_provider"].as_str(),
+        Some("github" | "gitlab")
+    ) {
+        if changed
+            || !issues::assign_external(
+                &state.project_issues(),
+                project,
+                issue,
+                kind,
+                id,
+                creation_snapshot(run).map(|_| run),
+            )
+            .await?
+        {
+            state
+                .mysql
+                .with_transaction(async |tx| skip_changed_assignment_on(tx, run).await)
+                .await?;
+            return Ok(false);
+        }
+        state.issue_page_cache.invalidate_project(&project.id);
+    }
+    Ok(true)
+}
+
 pub(super) async fn assign(
     state: &AppState,
     project: &Node,
@@ -414,30 +469,18 @@ pub(super) async fn assign(
             )
         }
     };
-    // Provider labels are authoritative. Check them before replacing labels,
-    // then recheck the local journal under lock before admitting execution.
-    if matches!(
-        project.metadata.0["task_provider"].as_str(),
-        Some("github" | "gitlab")
-    ) {
-        let creation = creation_snapshot(run);
-        if creation.is_some_and(|snapshot| assignment_changed(snapshot, &issue))
-            || !issues::assign_external(
-                &state.project_issues(),
-                project,
-                &issue,
-                kind,
-                &id,
-                creation.is_some(),
-            )
-            .await?
-        {
-            state
-                .mysql
-                .with_transaction(async |tx| skip_changed_assignment_on(tx, run).await)
-                .await?;
-            return Ok(());
-        }
+    if !sync_external_assignment(
+        state,
+        project,
+        run,
+        &issue,
+        kind,
+        &id,
+        changed_since_creation(run, &issue),
+    )
+    .await?
+    {
+        return Ok(());
     }
     let notify = true;
     let trigger = if kind == "agent" {
@@ -748,6 +791,30 @@ pub(crate) fn has_status(project: &Node, status: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn human_led_member_keeps_the_run_id_without_forcing_automatic_routing() {
+        let config = json!({"runtime":"codex","execution_policy":{"mode":"user_select"},"model_policy":{"mode":"fixed"}});
+        let choice = json!({"mode":"fixed","environment_id":"7"});
+        for automatic in [false, true] {
+            let mut context = json!({"run_id":"assignment"});
+            let leader = json!({"origin_context":{"runner_selection":{
+                "execution_policy":choice,"model":{"model_id":"not-allowed"}
+            }}});
+            let (_, routed_automatically) = Selection::GroupMember {
+                leader: &leader,
+                automatic,
+            }
+            .apply(&mut context, &config, "agent");
+            assert_eq!(routed_automatically, automatic);
+            assert_eq!(context["automatic"], automatic);
+            assert_eq!(context["run_id"], "assignment");
+            assert_eq!(
+                context["runner_selection"],
+                json!({"execution_policy":choice})
+            );
+        }
+    }
 
     #[test]
     fn manager_selection_obeys_member_policies_and_runtime() {

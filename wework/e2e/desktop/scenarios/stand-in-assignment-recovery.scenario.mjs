@@ -35,6 +35,55 @@ export function createDesktopScenario({
 }) {
   let cloud, user, other, otherToken, project, environment, settings
   const evidence = []
+  let heldResponse
+  async function verifyBusyRedelivery(issue, taskId, rpc) {
+    const path = `/v1/loop-items/${issue.id}`
+    const redeliver = async () => {
+      const { version } = await request(path)
+      return request(
+        path,
+        { version, assignee_user_id: user.id, notify_assignee: true, redeliver: true },
+        cloud.authToken,
+        'PATCH'
+      )
+    }
+    const gate = Promise.withResolvers()
+    heldResponse = gate
+    let assignmentId
+    try {
+      const first = await redeliver()
+      await until(
+        () => rpc('runtime.tasks.get', { taskId }),
+        ({ task }) =>
+          gate.started &&
+          task?.runtimeHandle.origin.assignmentId === first.human_task_binding.assignmentId,
+        'The first redelivery did not reach the model on the existing task'
+      )
+      assignmentId = (await redeliver()).human_task_binding.assignmentId
+      await until(
+        () => request(`${path}/assignments`),
+        ({ items }) => {
+          const row = items.find(item => item.id === assignmentId)
+          assert.notEqual(row?.dispatch_receipt?.state, 'failed', 'Busy turn reported as failed')
+          if (row?.dispatch_receipt?.reasonCode !== 'stand_in_busy') return false
+          assert.equal(row.dispatch_receipt.state, 'queued')
+          assert.ok(!row.stand_in_received_at, 'Waiting must not acknowledge execution')
+          return true
+        },
+        'The second redelivery did not queue behind the running turn'
+      )
+    } finally {
+      heldResponse = undefined
+      gate.resolve()
+    }
+    await until(
+      () => rpc('runtime.tasks.get', { taskId }),
+      ({ task }) =>
+        task?.runtimeHandle.origin.assignmentId === assignmentId && task.status === 'done',
+      'Queued redelivery did not complete automatically on the original task'
+    )
+    await record('busy-redelivery-completed', issue)
+  }
   async function request(path, body, token = cloud.authToken, method = body ? 'POST' : 'GET') {
     const response = await fetch(`${cloud.backendUrl}/api${path}`, {
       method,
@@ -86,6 +135,32 @@ export function createDesktopScenario({
       rows => rows.filter(row => row.body === RESULT && row.author === ROLE_NAME).length === count,
       `Expected ${count} persisted public result(s) before continuing the assignment flow`
     )
+  }
+  async function verifyExplicitOwnerAssignment() {
+    const path = `/v1/cloud-projects/${project.id}/loop-items`
+    const { cursor } = await request('/v1/stand-in-issue-events')
+    const created = await request(path, { title: 'Explicitly delegate to the default owner' })
+    assert.equal(String(created.assignee_user_id), String(user.id))
+    const assign = version =>
+      request(`${path}/${created.id}/assign`, {
+        version,
+        assigneeType: 'user',
+        assigneeId: String(user.id),
+      })
+    const assigned = await assign(created.version)
+    const identity = assigned.human_task_binding.assignmentId
+    assert.ok(identity)
+    await expectPublicResults(created, 1)
+    const current = await request(`/v1/loop-items/${created.id}`)
+    const repeated = await assign(current.version)
+    assert.equal(repeated.human_task_binding.assignmentId, identity)
+    const feed = await request(`/v1/stand-in-issue-events?after=${cursor}`)
+    const assignments = feed.events
+      .map(event => event.payload)
+      .filter(payload => payload.itemId === created.id && payload.assignmentId)
+    assert.deepEqual(assignments.map(payload => payload.assignmentId), [identity])
+    const notices = await request('/v1/wework-notifications?category=collaboration')
+    assert.ok(!notices.items.some(row => row.payload.assignmentId === identity))
   }
   async function verifyRepliesAfterAddressChange(control, rpc, issue, binding, original) {
     const profile = JSON.parse(
@@ -220,6 +295,10 @@ export function createDesktopScenario({
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
+      if (heldResponse) {
+        heldResponse.started = true
+        await heldResponse.promise
+      }
       const reply = latestModelInputText(body).includes(ADDRESS_CHANGE_PROMPT)
         ? ADDRESS_CHANGE_REPLY
         : RESULT
@@ -498,6 +577,8 @@ export function createDesktopScenario({
         thirdConversation.task
       )
 
+      await verifyBusyRedelivery(issue, secondTask, rpc)
+      await verifyExplicitOwnerAssignment()
       await verifyRoundStandInAssignment({
         cloud,
         request,

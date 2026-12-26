@@ -54,7 +54,6 @@ export interface AppPreferences {
   terminalContextInjectionEnabled: boolean
   contextCompactionThreshold: number
   experimentalFeaturesEnabled: boolean
-  collaborationExperienceEnabled: boolean
   localCodexSubscriptionEnabled: boolean
   persistentModeEnabled: boolean
   telemetryConsentAsked: boolean
@@ -146,7 +145,6 @@ export interface AppPreferencesPatch {
   terminalContextInjectionEnabled?: boolean
   contextCompactionThreshold?: number
   experimentalFeaturesEnabled?: boolean
-  collaborationExperienceEnabled?: boolean
   localCodexSubscriptionEnabled?: boolean
   persistentModeEnabled?: boolean
   telemetryConsentAsked?: boolean
@@ -203,7 +201,6 @@ export const defaultAppPreferences: AppPreferences = {
   terminalContextInjectionEnabled: true,
   contextCompactionThreshold: DEFAULT_CONTEXT_COMPACTION_THRESHOLD,
   experimentalFeaturesEnabled: false,
-  collaborationExperienceEnabled: false,
   localCodexSubscriptionEnabled: true,
   persistentModeEnabled: false,
   telemetryConsentAsked: false,
@@ -375,7 +372,6 @@ export function mergeAppPreferences(value: unknown): AppPreferences {
       typeof record.experimentalFeaturesEnabled === 'boolean'
         ? record.experimentalFeaturesEnabled
         : defaultAppPreferences.experimentalFeaturesEnabled,
-    collaborationExperienceEnabled: record.collaborationExperienceEnabled === true,
     persistentModeEnabled: record.persistentModeEnabled === true,
     localCodexSubscriptionEnabled:
       typeof record.localCodexSubscriptionEnabled === 'boolean'

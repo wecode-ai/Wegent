@@ -28,6 +28,7 @@ pub mod loop_item_pages;
 mod loop_items;
 pub mod loop_node_storage;
 pub mod loop_tasks;
+mod polling_provider;
 pub mod project_authority;
 pub mod project_change_requests;
 pub mod project_chat_message;
@@ -39,6 +40,7 @@ pub mod project_profile;
 pub mod project_routing_diagnostics;
 pub mod project_runner_recovery;
 pub mod project_store;
+pub use polling_provider::polling_provider_token;
 
 pub mod cloud_files;
 mod cloud_project_automations;

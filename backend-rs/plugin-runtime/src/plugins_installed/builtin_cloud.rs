@@ -57,6 +57,8 @@ struct ReconcileRequest {
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReconcileResponse {
+    #[serde(skip)]
+    pub(super) deferred: bool,
     created_count: usize,
     updated_count: usize,
     skipped_count: usize,
@@ -149,6 +151,7 @@ async fn reconcile_or_defer(
         .builtin_history
         .request(user_id, binding.record_id(), binding.canonical_id())?;
     Ok(ReconcileResponse {
+        deferred: true,
         skipped_count: builtin_plugin_names().len(),
         ..Default::default()
     })

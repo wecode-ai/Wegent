@@ -285,6 +285,22 @@ async function verifyReceiptPermissions(
     },
     403
   )
+  // An unbound queue receipt still requires a device owned by the recipient.
+  await http(
+    authToken,
+    ack,
+    'POST',
+    {
+      kind: 'stand_in_state',
+      device_id: 'unowned',
+      dispatch: {
+        state: 'queued',
+        reasonCode: 'stand_in_busy',
+        observedAt: new Date().toISOString(),
+      },
+    },
+    403
+  )
   const device = `receipt-device-${process.pid}`
   const bindingId = `receipt-binding-${process.pid}`
   const [issue] = await database.queryDatabase(

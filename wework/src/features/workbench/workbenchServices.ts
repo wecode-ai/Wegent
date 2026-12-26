@@ -204,6 +204,21 @@ export interface WorkbenchServices {
   >
   /** Read the current healthy local IPC identity, independently of the device catalog. */
   getLocalRuntimeSidebarIdentity?: () => Promise<LocalRuntimeSidebarIdentity | null>
+  tailRemoteDeviceLogs?: (
+    deviceId: string,
+    options?: { maxBytes?: number; timeoutMs?: number }
+  ) => Promise<{
+    deviceId: string
+    executorVersion?: string | null
+    os?: string | null
+    arch?: string | null
+    logs: Array<{
+      name: string
+      content: string
+      truncated?: boolean
+      sourceBytes?: number
+    }>
+  }>
   agentResourceApi?: ReturnType<typeof createAgentResourceApi>
   teamApi: ReturnType<typeof createTeamApi>
   modelApi: ModelApi
@@ -260,7 +275,8 @@ export interface WorkbenchServices {
   readProjectRuntimeTaskSnapshot?: ReturnType<typeof createProjectRuntimeTaskSnapshotReader>
   /** Backend-free execution ports for locally owned projects in a connected workbench. */
   localExecutionServices?: Pick<WorkbenchServices, 'runtimeWorkApi' | 'deviceApi'>
-  composerCatalogApi?: Pick<ReturnType<typeof createRuntimeComposerApi>, 'readCatalog'>
+  composerCatalogApi?: Pick<ReturnType<typeof createRuntimeComposerApi>, 'readCatalog'> &
+    Partial<Pick<ReturnType<typeof createRuntimeComposerApi>, 'readPluginImage'>>
   pluginApi?: ProjectPluginCatalogApi
   projectDevicePluginApi?: (deviceId: string) => ProjectDevicePluginApi
   automationApi?: AutomationApi

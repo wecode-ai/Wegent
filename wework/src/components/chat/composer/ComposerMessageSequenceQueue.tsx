@@ -143,7 +143,9 @@ function CombinedQueue({
         resumeQueueLabel={pausedQueue.resumeQueueLabel}
         onResumeQueue={pausedQueue.onResumeQueue}
         canDragQueuedMessage={isLocal}
-        canExpediteQueuedMessage={isLocal}
+        canExpediteQueuedMessage={id =>
+          isLocal(id) && conversation.canExpediteQueuedMessage?.(id) !== false
+        }
         onCancelQueuedMessage={id => {
           if (positions.has(id)) void mutate({ action: 'remove', id })
           else if (admissionIds.has(id)) admission?.onCancelQueuedMessage?.(id)

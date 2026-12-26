@@ -1,6 +1,7 @@
 //! Source discovery and bounded reads never grant subscriptions or collect credentials.
 use super::*;
 use crate::runtime_work::connection_host::{assistant_scope, call_scoped};
+use crate::task_runtime::stand_in_projection::SOURCE_IDENTITY_FIELDS;
 
 fn scope(identity: &StandInMcpIdentity) -> String {
     assistant_scope(
@@ -253,12 +254,14 @@ fn authorized_source(
 
 fn source_read_input(source: Value, arguments: &Value) -> Result<Value, String> {
     if !arguments.as_object().is_some_and(|fields| {
-        fields
-            .keys()
-            .all(|key| matches!(key.as_str(), "source" | "query" | "cursor"))
+        fields.iter().all(|(key, value)| {
+            matches!(key.as_str(), "source" | "query" | "cursor")
+                || (SOURCE_IDENTITY_FIELDS.contains(&key.as_str())
+                    && source.get(key) == Some(value))
+        })
     }) {
         return Err(
-            "source_read_input_invalid: Supply source, provider query and opaque cursor only"
+            "source_read_input_invalid: Use the authorized source and supply only its query or cursor"
                 .into(),
         );
     }
@@ -636,6 +639,22 @@ mod tests {
         let mut foreign = request;
         foreign["providerId"] = json!("@other/build-events/repositories");
         assert!(authorized_source(&settings, &identity(None), &foreign).is_err());
+    }
+
+    #[test]
+    fn read_identity_hints_cannot_change_the_authorized_source() {
+        let source = json!({"providerId":"builds","profile":"ci","kind":"repo","id":"one"});
+        let args =
+            json!({"providerId":"builds","source":{"kind":"repo","id":"one"},"query":{"limit":10}});
+        assert_eq!(
+            source_read_input(source.clone(), &args).unwrap(),
+            json!({"source":source,"query":{"limit":10}})
+        );
+        for field in ["providerId", "profile", "kind", "id", "transport", "scope"] {
+            let mut conflict = args.clone();
+            conflict[field] = json!("other");
+            assert!(source_read_input(source.clone(), &conflict).is_err());
+        }
     }
 
     #[test]

@@ -403,11 +403,18 @@ async fn queued_stand_in_turns_recheck_current_issue_execution_permission() {
     use axum::{routing::get, Json, Router};
 
     let root = tempfile::tempdir().unwrap();
-    let (mut handler, _, mut origin, _) = paused_issue_fixture(root.path());
+    let (mut handler, store, mut origin, _) = paused_issue_fixture(root.path());
     origin["projectStore"] = json!("cloud");
+    origin["deviceId"] = json!("mac");
     handler.store.update_task("issue-chat", |link| {
-        link.runtime_handle["origin"] = origin.clone()
+        link.runtime_handle = json!({"origin":origin,"executionRequest":{"user_id":7}});
     });
+    let identity = super::stand_in_task_permissions::issue_conversation_identity(&origin);
+    handler
+        .store
+        .bind_issue_conversation(&identity, "issue-chat")
+        .unwrap();
+    let owner = activation::owner_message(&activation::bound_specialist(&handler, &store));
     let mut request = ExecutionRequest::default();
     request.extra.insert("origin".into(), origin.clone());
     let issue = Arc::new(Mutex::new(json!({
@@ -438,8 +445,18 @@ async fn queued_stand_in_turns_recheck_current_issue_execution_permission() {
         .validate_project_coordinator_request(&request)
         .await
         .unwrap();
+    handler
+        .verify_saved_issue_role_launch(&owner)
+        .await
+        .unwrap();
     for permission in [json!(false), Value::Null] {
         issue.lock().unwrap()["permissions"]["execute"] = permission;
+        let error = handler
+            .verify_saved_issue_role_launch(&owner)
+            .await
+            .err()
+            .expect("Missing or revoked Issue execution permission");
+        assert_eq!(error.code, "permission_denied");
         assert_eq!(
             handler
                 .validate_project_coordinator_request(&request)
@@ -449,6 +466,10 @@ async fn queued_stand_in_turns_recheck_current_issue_execution_permission() {
         );
     }
     issue.lock().unwrap()["permissions"]["execute"] = json!(true);
+    handler
+        .verify_saved_issue_role_launch(&owner)
+        .await
+        .unwrap();
     handler
         .validate_project_coordinator_request(&request)
         .await

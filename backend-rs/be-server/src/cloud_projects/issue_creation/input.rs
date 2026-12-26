@@ -11,6 +11,9 @@ use crate::http_compat::FastApiError;
 #[derive(Debug, Deserialize)]
 pub(super) struct Input {
     pub(super) title: String,
+    /// Set only by the authenticated coordinator, never by board submissions.
+    #[serde(skip)]
+    pub(super) planned: bool,
     #[serde(default)]
     pub(super) description: String,
     pub(super) request_id: Option<String>,
@@ -167,7 +170,8 @@ impl Input {
     }
 
     pub(super) fn is_local_human_assignment(&self) -> bool {
-        self.assignee_agent_id.is_none()
+        !self.planned
+            && self.assignee_agent_id.is_none()
             && self.assignee_team_id.is_none()
             && self.assignee_group_id.is_none()
     }

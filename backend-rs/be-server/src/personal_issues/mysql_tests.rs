@@ -3,6 +3,7 @@ use super::*;
 use brz_mysql::{MysqlService, MysqlServiceOptions};
 use wegent_identity::flexible_auth::TransactionFlexibleUser;
 
+mod assignment_progress;
 mod shared_agents;
 
 fn user(id: i32) -> SessionUser {
@@ -235,10 +236,8 @@ async fn verify_assignment_auth(state: &std::sync::Arc<AppState>) -> anyhow::Res
         crate::auth::AppAuthenticator::new(state.authentication_services()),
     )
     .await?;
-    let url = format!(
-        "http://{}/api/v1/cloud-projects/1001/loop-items/missing/assign",
-        server.local_addr()?
-    );
+    let base = format!("http://{}/api/v1/cloud-projects", server.local_addr()?);
+    let url = format!("{base}/1001/loop-items/missing/assign");
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let serving = tokio::spawn(server.serve_until(async {
         let _ = stopped.await;
@@ -260,18 +259,96 @@ async fn verify_assignment_auth(state: &std::sync::Arc<AppState>) -> anyhow::Res
             .await?;
         assert_eq!(response.status().as_u16(), status);
     }
+    verify_member_dispatch(state, &format!("{base}/8123")).await?;
     let _ = stop.send(());
     serving.await??;
+    Ok(())
+}
+
+async fn verify_member_dispatch(state: &AppState, base: &str) -> anyhow::Result<()> {
+    let db = &state.mysql;
+    db.execute("INSERT INTO loop_items(id,resource_type,status,name,title,project_key,description,metadata,version,next_item_number,created_by_user_id,due_at)
+        VALUES ('8123','project','active','Dispatch','Dispatch','DIRECT','',JSON_OBJECT('membership_mode','restricted','task_provider','local'),1,1,7,'1970-01-01 00:00:01')",()).await?;
+    db.execute(
+        "INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,status,role)
+        VALUES ('CloudProject',8123,'workspace','2001','approved','Owner'),
+        ('CloudProject',8123,'user','8','approved','Developer'),
+        ('CloudProject',8123,'user','9','approved','Viewer')",
+        (),
+    )
+    .await?;
+    db.execute("INSERT INTO loop_items(id,resource_type,cloud_project_id,user_id,status,description,metadata,version,due_at)
+        VALUES ('private-review','project_assistant_roster','8123',8,'active','',JSON_OBJECT('role_id','review','endpoint_ref','local_wework:8:review','display_name','Reviewer'),1,'1970-01-01 00:00:01')",()).await?;
+    let owner = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &json!({
+            "sub":"Owner","exp":chrono::Utc::now().timestamp()+300
+        }),
+        &jsonwebtoken::EncodingKey::from_secret(state.auth.jwt_key.as_bytes()),
+    )?;
+    let http = brz_http::Client::new();
+    let roster = http
+        .get(format!("{base}/assistant-roster"))?
+        .bearer_auth(owner.clone())
+        .send()
+        .await?;
+    assert_eq!(roster.status().as_u16(), 200);
+    assert_eq!(roster.json::<Value>().await?, json!([]));
+    let send = async |body: &Value| -> anyhow::Result<(u16, Value)> {
+        let response = http
+            .post(format!("{base}/assistant-dispatches"))?
+            .bearer_auth(owner.clone())
+            .json(body)
+            .send()
+            .await?;
+        Ok((response.status().as_u16(), response.json::<Value>().await?))
+    };
+    let mut body = json!({"intentId":"request","goal":"Review before release","confirmationState":"confirmed",
+        "recipientType":"user","assignments":[{"userId":8,"brief":"Report risks"}]});
+    let mut private = body.clone();
+    private["assignments"][0]["rosterEntryId"] = json!("private-review");
+    assert_eq!(send(&private).await?.0, 409);
+    let mut invalid = body.clone();
+    invalid["assignments"][0]["userId"] = json!(9);
+    assert_eq!(send(&invalid).await?.0, 403);
+    let (status, result) = send(&body).await?;
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["replayed"], false);
+    assert_eq!(result["managerUserId"], 7);
+    assert_eq!(
+        result["children"],
+        json!([{"issueId":"DIRECT-2","userId":8,"status":"pending"}])
+    );
+    let (_, replay) = send(&body).await?;
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["children"], result["children"]);
+    body["goal"] = json!("Another request");
+    assert_eq!(send(&body).await?.0, 409);
+    let (count,):(i64,)=db.fetch_one("SELECT COUNT(*) FROM loop_items WHERE resource_type='stand_in_issue_event' AND user_id=8 AND JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.itemId'))='DIRECT-2'",()).await?;
+    assert_eq!(count, 1);
+    let (assignee, Json(metadata)): (i64, Json<Value>) = db
+        .fetch_one(
+            "SELECT assignee_user_id,metadata FROM loop_items WHERE id='DIRECT-2'",
+            (),
+        )
+        .await?;
+    assert_eq!(assignee, 8);
+    assert!(metadata.get("assistant_endpoint_ref").is_none());
+    assert!(metadata.get("assistant_autonomy_policy").is_none());
     Ok(())
 }
 
 async fn verify(mysql: MysqlService) {
     seed(&mysql).await;
     let state = crate::app_test_support::app(mysql.clone());
-    verify_assignment_auth(&state).await.unwrap();
-    let private = create_issue(&state, user(7), input("Private by default", None, vec![]))
-        .await
-        .unwrap();
+    let intent = crate::wework_auth_tokens::uuid4_hex().unwrap();
+    let dispatch = || {
+        let mut request = input("Private by default", None, vec![]);
+        request.request_id = Some(intent.clone());
+        create_issue(&state, user(7), request)
+    };
+    let private = dispatch().await.unwrap();
+    assert_eq!(dispatch().await.unwrap().id, private.id);
     let (stored_project, age_seconds, standalone_marker): (Option<String>, i64, Option<String>) = mysql
         .fetch_one(
             "SELECT NULLIF(cloud_project_id,''), TIMESTAMPDIFF(SECOND, created_at, DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 8 HOUR)), \
@@ -423,18 +500,25 @@ async fn verify(mysql: MysqlService) {
         (json!({"wework_notification_preferences":{"collaboration":{"system":false,"im":false}}}).to_string(),),
     ).await.unwrap();
     let before_comment = comment_clock(&mysql).await;
-    let posted = comment(
-        &state,
-        user(8),
-        &private.id,
-        CommentInput {
-            body: "A real participant update".into(),
-            mentioned_user_ids: vec![7, 7, 8],
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
+    let reply = |text: &str| {
+        comment(
+            &state,
+            user(8),
+            &private.id,
+            CommentInput {
+                body: text.into(),
+                request_id: Some(intent.clone()),
+                mentioned_user_ids: vec![7, 7, 8],
+                ..Default::default()
+            },
+        )
+    };
+    let posted = reply("A real participant update").await.unwrap();
+    assert_eq!(reply("A real participant update").await.unwrap(), posted);
+    assert_eq!(
+        reply("A changed payload").await.unwrap_err().status(),
+        StatusCode::CONFLICT
+    );
     let discussion = list_comments(&state, user(7), &private.id, message_view())
         .await
         .unwrap();
@@ -892,16 +976,24 @@ async fn verify(mysql: MysqlService) {
     assert_eq!(new_event["projectId"], "1001");
     assert_comment_timestamp(&mysql, new_event, before_project_comment).await;
     let since = (before_project_comment - chrono::Duration::seconds(1)).to_rfc3339();
-    let catchup = crate::stand_in_comment_events::test_query(
-        &state,
-        user(7),
-        json!({
-            "sources":[{"kind":"project","id":"1001","after":null,"since":since}],"limit":10
-        }),
-    )
-    .await;
+    use crate::stand_in_comment_events as comments;
+    let activation = json!({
+        "sources":[{"kind":"project","id":"1001","after":null,"since":since}],"limit":10
+    });
+    let catchup = comments::test_query(&state, user(7), activation.clone()).await;
     assert_eq!(catchup["sources"][0]["cursor"], json!(0));
     assert_eq!(catchup["sources"][0]["events"], json!([]));
+
+    let query = serde_json::from_value(activation).unwrap();
+    let (replay, _) =
+        comments::query_with_messages_on(&mut &mysql, 7, &query, comments::Activation::Replay)
+            .await
+            .unwrap();
+    assert_eq!(replay["sources"][0]["cursor"], 1);
+    assert_eq!(
+        replay["sources"][0]["events"],
+        new_project_feed["sources"][0]["events"]
+    );
 
     let removable = create_issue(&state, user(7), input("Delete", None, vec![8]))
         .await
@@ -1013,10 +1105,12 @@ async fn verify(mysql: MysqlService) {
     verify_project_group_invitations(&state).await;
     verify_shared_due_dates(&state, &mysql).await;
     verify_child_creation(&state).await;
+    assignment_progress::verify(&state).await;
     verify_assistant_reply_requires_execution_binding(&state).await;
     verify_project_collaborator_removal(&state).await;
     verify_comment_stream_commit_order(&state).await;
     verify_comment_retention(&state).await;
+    verify_assignment_auth(&state).await.unwrap();
 }
 
 fn stream_test_comment<'a>(issue: &'a str, id: &'a str) -> InsertMessage<'a> {
@@ -2202,7 +2296,9 @@ async fn verify_assistant_reservation(
     assert_eq!(own["standIn"]["taskId"], "stand-in-issue-runtime");
     let other_feed = crate::stand_in_comment_events::test_query(state, user(7), lookup).await;
     let other = &other_feed["sources"][0]["events"][0];
-    assert_eq!(other["standIn"]["roleId"], "review");
+    assert_eq!(other["standIn"]["userId"], "8");
+    assert_eq!(other["answerToAssignment"], assignment);
+    assert!(other["standIn"].get("roleId").is_none());
     assert!(other["standIn"]["deviceId"].is_null());
     assert!(other["standIn"]["taskId"].is_null());
     let replies = list_comments(state, user(7), id, Query(DiscussionQuery::default()))
@@ -2214,7 +2310,17 @@ async fn verify_assistant_reservation(
         .iter()
         .find(|reply| reply["assistant_name"].is_string())
         .unwrap();
-    assert_eq!(reply["assistant_name"], "Release reviewer");
+    assert_eq!(reply["assistant_name"], "AI");
+    let own_history = list_comments(state, user(8), id, Query(DiscussionQuery::default()))
+        .await
+        .unwrap();
+    assert!(
+        own_history
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["assistant_name"] == "Release reviewer")
+    );
     assert_eq!(reply["author_id"], 8);
     active
 }
@@ -2290,7 +2396,10 @@ async fn verify_assistant_reply_requires_execution_binding(state: &AppState) {
     .await
     .unwrap();
     assert_eq!(comments.as_array().unwrap().len(), 1);
-    assert_eq!(comments[0]["sender"]["name"], "Release reviewer");
+    assert_eq!(comments[0]["sender"]["name"], "AI");
+    assert_eq!(comments[0]["sender"]["id"], "stand-in:8");
+    assert_eq!(comments[0]["actorUserId"], "8");
+    assert!(!comments.to_string().contains("Release reviewer"));
     assert_eq!(comments[0]["sender"]["type"], "agent");
     assert!(comments[0]["runtimeAddress"].is_null());
     associate_project(

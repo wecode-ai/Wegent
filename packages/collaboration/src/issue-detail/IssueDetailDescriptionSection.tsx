@@ -19,6 +19,7 @@ export function IssueDetailDescriptionSection({
   onBeginEdit,
   onAddAttachments,
   onAddChild,
+  linkChild,
   children,
 }: {
   t: CollaborationTranslate
@@ -33,6 +34,7 @@ export function IssueDetailDescriptionSection({
   onBeginEdit(): void
   onAddAttachments(files: FileList): void
   onAddChild?: () => void
+  linkChild?: ReactNode
   children: ReactNode
 }) {
   const descriptionFiles = useRef<HTMLInputElement>(null)
@@ -58,7 +60,7 @@ export function IssueDetailDescriptionSection({
         ) : (
           <h2>{t('todo.issue_description_heading', '描述')}</h2>
         )}
-        <div className="desktop-issue-description-actions flex shrink-0 items-center gap-0.5">
+        <div className="desktop-issue-description-actions flex max-w-full shrink-0 flex-wrap items-center gap-0.5">
           {editable && readFirst && !editingContent && !bodyMissing ? (
             <ControlButton
               variant="unstyled"
@@ -106,9 +108,10 @@ export function IssueDetailDescriptionSection({
               onClick={onAddChild}
             >
               <Plus aria-hidden="true" size={14} />
-              <span>{t('todo.sub_issues_short', '子 Issue')}</span>
+              <span>{t('todo.create_child_issue', '创建子事项')}</span>
             </ControlButton>
           ) : null}
+          {linkChild}
         </div>
       </div>
       <div className="desktop-issue-description-card-body">{children}</div>

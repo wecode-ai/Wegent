@@ -1,5 +1,9 @@
 import { type PluginTrialGuide } from '@wegent/chat-core/composer-plugin-trial'
 import { includeDraftAttachmentGroup } from '@wegent/collaboration/composer'
+import {
+  attachExternalApproval,
+  type ExternalApproval,
+} from '@/features/todo/standInExternalApproval'
 import { runtimePaneQueue } from './runtimePaneQueues'
 import { pendingRequestUserInputPayload } from '@/components/layout/requestUserInputOverlay'
 import type { ChatSubmitOptions } from '@/components/chat/ChatInput'
@@ -97,6 +101,7 @@ interface TemporaryChatSendContext extends Pick<
   setGoalDraftActive: Dispatch<SetStateAction<boolean>>
   setAcceptedSourceMessageIds: TemporaryChatSessionCommands['setAcceptedSourceMessageIds']
   sessionCommands: TemporaryChatSessionCommands
+  takeExternalApproval?(): ExternalApproval | undefined
   onValidatedSubmit?(): void
   onValidSubmit?(): void
   onComposerMessageAdmitted?(id: string): void
@@ -195,10 +200,14 @@ export async function sendTemporaryChatMessage(
         sourceAttachmentId: options.draftAttachmentSourceId,
       })
     : captureAttachmentsForScope(instanceId)
-  const { content: message, attachments: messageAttachments } = composeImageMarkupMessage(
+  const { content, attachments: messageAttachments } = composeImageMarkupMessage(
     draftText,
     currentAttachments
   )
+  const externalApproval = standalone ? undefined : context.takeExternalApproval?.()
+  const message = externalApproval
+    ? attachExternalApproval(content, externalApproval, t('standIn.external.summary'))
+    : content
   const resetAttachments = () => {
     if (!standalone) sideChatProjectChat.resetAttachments()
   }
@@ -262,7 +271,10 @@ export async function sendTemporaryChatMessage(
         queuedMessage.id = submission.clientMessageId
       }
       const guideCurrentTurn =
-        !queuedMessage.startNewSession && paneStatus.isBusy && options.guideWhenBusy
+        !externalApproval &&
+        !queuedMessage.startNewSession &&
+        paneStatus.isBusy &&
+        options.guideWhenBusy
       conversationQueue.enqueue(queuedMessage)
       if (!standalone) context.onComposerMessageAdmitted?.(queuedMessage.id)
       const interrupt =
@@ -275,6 +287,7 @@ export async function sendTemporaryChatMessage(
           })
       const pending = conversationQueue.getSnapshot().find(item => item.id === queuedMessage.id)
       if (!sent && pending?.status !== 'queued') {
+        if (externalApproval) conversationQueue.cancel(queuedMessage.id)
         setError(pending?.error || t('workbench.project_chat_send_failed'))
         if (!transactionalDraft) restoreInput()
         restoreAttachments()

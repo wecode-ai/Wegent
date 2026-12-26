@@ -7,6 +7,13 @@ use std::{future::Future, pin::Pin};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Authenticated by the local endpoint, never decoded from RPC parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalEndpointRole {
+    Client,
+    Owner,
+}
+
 pub type TurnObserver = std::sync::Arc<dyn Fn(&crate::emitter::EventEnvelope) + Send + Sync>;
 
 /// Releases a suspended Shell interaction and returns the bound attempt and its terminal delivery.
@@ -156,6 +163,7 @@ pub trait RuntimeWorkHandler: Send + Sync {
     fn handle_app_runtime_rpc<'a>(
         &'a self,
         data: Value,
+        _role: LocalEndpointRole,
     ) -> BoxFuture<'a, Result<Value, AppIpcError>> {
         self.handle_runtime_rpc(data)
     }
@@ -188,7 +196,7 @@ pub trait RuntimeWorkHandler: Send + Sync {
     ) -> BoxFuture<'_, Result<AppIpcRuntimeResult, AppIpcError>> {
         let request = serde_json::json!({"method": "runtime.tasks.list", "payload": payload});
         Box::pin(async move {
-            self.handle_app_runtime_rpc(request)
+            self.handle_app_runtime_rpc(request, LocalEndpointRole::Client)
                 .await
                 .map(AppIpcRuntimeResult::Json)
         })

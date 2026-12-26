@@ -4577,6 +4577,12 @@ export function createLocalAppServices(
         throw new Error(`executor-not-local:${address.deviceId}`)
       return localCatalog.readCatalog({ ...address, deviceId }, forceRefresh)
     },
+    async readPluginImage(targetDeviceId, path) {
+      const deviceId = await getLocalDeviceId()
+      if (targetDeviceId !== LOCAL_DEVICE_ID && targetDeviceId !== deviceId)
+        throw new Error(`executor-not-local:${targetDeviceId}`)
+      return localCatalog.readPluginImage(deviceId, path)
+    },
   }
 
   const services = {

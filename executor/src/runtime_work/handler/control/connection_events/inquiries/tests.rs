@@ -163,6 +163,15 @@ async fn verify_terminal_issue_inquiry_lifecycle() {
 
 #[test]
 fn dingtalk_inquiry_protocol_preserves_rapid_reply_and_queues_original_runtime_task() {
+    verify_direct_inquiry(false);
+}
+
+#[test]
+fn project_dingtalk_inquiry_resumes_only_the_current_assignment() {
+    verify_direct_inquiry(true);
+}
+
+fn verify_direct_inquiry(project: bool) {
     let _test_lock = crate::test_env::lock();
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
             let root=tempfile::tempdir().unwrap();
@@ -194,9 +203,23 @@ fn dingtalk_inquiry_protocol_preserves_rapid_reply_and_queues_original_runtime_t
             settings["roles"]=json!([ordinary_role]);
             let settings=store.save_personal_stand_in(7,"inquiry-device",settings).unwrap();
             let identity=super::super::super::super::stand_in_conversations::scoped_conversation_task_id(7,None,&Value::Null).unwrap();
-            let task_id=handler.store.reserve_identity_conversation(&identity).unwrap();
-            let origin=json!({"type":"stand_in_identity","initiatedBy":"stand_in_identity","userId":7,"deviceId":"inquiry-device","standInId":null,"runtimeTaskId":task_id,"askBeforeAct":true});
-            handler.store.upsert_task(RuntimeTaskLink {local_task_id:task_id.clone(),runtime:"codex".into(),thread_id:Some(thread_id.into()),status:"done".into(),goal_status:Some("active".into()),workspace_path:root.path().to_str().unwrap().into(),runtime_handle:json!({"origin":origin,"executionRequest":{"user_id":7,"origin":origin},"modelSelection":{"modelName":"gpt-test","modelType":"runtime","options":{}}}),..Default::default()});
+            let task_id=if project { "project-member".to_owned() } else { handler.store.reserve_identity_conversation(&identity).unwrap() };
+            let origin=if project {
+                json!({"type":"board_task","projectStore":"backend","dispatchRole":"member",
+                    "dispatchId":"dispatch","assignment_id":"assignment","executionId":91,"cloudProjectId":"1001","loopItemId":"issue",
+                    "project_coordination":{"projectId":"1001","groupId":"101","commandId":"command-1",
+                    "userId":7,"deviceId":"inquiry-device","generation":"generation-1","inputDigest":"digest"}})
+            } else {
+                json!({"type":"stand_in_identity","initiatedBy":"stand_in_identity","userId":7,"deviceId":"inquiry-device","standInId":null,"runtimeTaskId":task_id,"askBeforeAct":true})
+            };
+            handler.store.upsert_task(RuntimeTaskLink {local_task_id:task_id.clone(),runtime:"codex".into(),thread_id:Some(thread_id.into()),status:"done".into(),goal_status:Some("active".into()),workspace_path:root.path().to_str().unwrap().into(),runtime_handle:json!({"origin":origin,"executionRequest":{"user_id":7,"origin":origin,"runtime_command_id":"ask"},"modelSelection":{"modelName":"gpt-test","modelType":"runtime","options":{}}}),..Default::default()});
+            if project {
+                handler.store.update_task(&task_id, |link| {
+                    link.runtime_handle["collaborationCoordinatorIdentity"] = json!({
+                        "authToken":"scoped-test","context":origin["project_coordination"]
+                    });
+                });
+            }
             let provider_source=source.clone();
             let collections=Arc::new(AtomicU64::new(0));
             let provider_collections=collections.clone();
@@ -229,6 +252,33 @@ fn dingtalk_inquiry_protocol_preserves_rapid_reply_and_queues_original_runtime_t
             }));
             let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address=listener.local_addr().unwrap();
+            let issue = Arc::new(Mutex::new(json!({
+                "id":"issue","cloud_project_id":"1001","status":"in_progress",
+                "permissions":{"execute":true},"coordination":{"dispatchId":"dispatch","assignments":[
+                    {"assignmentId":"assignment","executionId":91,"assigneeType":"agent","status":"running"}]}
+            })));
+            let current = issue.clone();
+            let issue_reads = Arc::new(AtomicU64::new(0));
+            let reads = issue_reads.clone();
+            let scope = origin["project_coordination"].clone();
+            let app = app.route("/api/users/me", axum::routing::get(|| async { axum::Json(json!({"id":7})) }))
+                .route("/api/v1/cloud-projects/1001/coordinator-bindings/101/commands/command-1/authorization",
+                    axum::routing::get(move |headers:axum::http::HeaderMap| async move {
+                        axum::Json(json!({"authorized":headers["authorization"] == "Bearer scoped-test","context":scope}))
+                    }))
+                .route("/api/v1/loop-items/issue", axum::routing::get(move || {
+                    reads.fetch_add(1, Ordering::SeqCst);
+                    let value = current.lock().unwrap().clone();
+                    async move { axum::Json(value) }
+                }));
+            if project {
+                handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
+                    backend_url: format!("http://{address}"),
+                    auth_token: "test".into(),
+                    authenticated_user_id: Some(7),
+                    ..Default::default()
+                })));
+            }
             let server=tokio::spawn(async move { axum::serve(listener,app).await.unwrap() });
             handler.configure_connection_host(json!({"url":format!("http://{address}/wework/connections/v1/rpc"),"token":"a".repeat(64)})).unwrap();
             let entered=Arc::new(tokio::sync::Notify::new());
@@ -255,13 +305,25 @@ fn dingtalk_inquiry_protocol_preserves_rapid_reply_and_queues_original_runtime_t
             }}));
             handler.register_stand_in_task_dispatcher();
             crate::task_runtime::mcp_http::ensure_space_mcp_http_endpoint().await.unwrap();
-            let request:ExecutionRequest=serde_json::from_value(json!({"task_id":task_id,"user_id":7,"origin":origin})).unwrap();
+            let request:ExecutionRequest=serde_json::from_value(json!({"task_id":task_id,"user_id":7,"origin":origin,"runtime_command_id":"ask","runtimeLocalTaskId":task_id,"runtimeDeviceId":"inquiry-device"})).unwrap();
             let config=crate::task_runtime::mcp::stand_in_mcp_client_config(&request).unwrap().unwrap();
+            if project {
+                assert!(crate::task_runtime::mcp::stand_in_identity(&request).is_none());
+                assert!(!config.auto_approve);
+            }
             let client=reqwest::Client::new();
             let init=client.post(&config.url).header("Authorization",&config.headers["Authorization"]).header("X-Wework-Mcp-Context",&config.headers["X-Wework-Mcp-Context"]).json(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).send().await.unwrap();
             let session=init.headers().get("mcp-session-id").unwrap().to_str().unwrap().to_owned();
             let init_body=init.json::<Value>().await.unwrap();
             assert!(init_body["result"]["instructions"].as_str().unwrap().contains("ask_dingtalk"));
+            if project {
+                let result=client.post(&config.url).header("Authorization",&config.headers["Authorization"])
+                    .header("X-Wework-Mcp-Context",&config.headers["X-Wework-Mcp-Context"])
+                    .header("mcp-session-id",&session).json(&json!({"jsonrpc":"2.0","id":7,"method":"tools/list","params":{}}))
+                    .send().await.unwrap().json::<Value>().await.unwrap();
+                let names:Vec<_>=result["result"]["tools"].as_array().unwrap().iter().map(|tool|tool["name"].as_str().unwrap()).collect();
+                assert_eq!(names,["find_dingtalk_inquiry_targets","ask_dingtalk","list_dingtalk_inquiries","close_dingtalk_inquiry"]);
+            }
             let call=client.post(&config.url).header("Authorization",&config.headers["Authorization"]).header("X-Wework-Mcp-Context",&config.headers["X-Wework-Mcp-Context"]).header("mcp-session-id",&session).json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ask_dingtalk","arguments":{"requestId":"question","source":source,"text":"What changed?"}}}));
             let mut task=tokio::spawn(async move {call.send().await.unwrap().json::<Value>().await.unwrap()});
             tokio::time::timeout(Duration::from_secs(5),async {
@@ -286,6 +348,28 @@ fn dingtalk_inquiry_protocol_preserves_rapid_reply_and_queues_original_runtime_t
             assert_eq!(opened["status"],"waiting");
             assert_eq!(opened["owning_goal"],goal_identity(&goal));
             assert_eq!(opened["seen_feedback"]["rapid"],"delivered");
+            if project {
+                let marker=&queued[0].request.extra["dingtalkInquiryFeedback"];
+                let command=marker["commandId"].as_str();
+                let mut link=handler.store.get_task_summary(&task_id).unwrap();
+                handler.validate_automatic_turn(&queued[0]).await.unwrap();
+                handler.validate_project_coordinator_request(&queued[0].request).await.unwrap();
+                let reads = issue_reads.load(Ordering::SeqCst);
+                handler.poll_dingtalk_inquiries(true).await.unwrap();
+                assert_eq!(issue_reads.load(Ordering::SeqCst),reads);
+                link.status="cancelled".into();
+                assert!(handler.validate_dingtalk_feedback_admission(&link,marker,command).is_err());
+                link.status="done".into();
+                link.runtime_handle["executionRequest"]["user_id"]=json!(8);
+                assert!(handler.validate_dingtalk_feedback_admission(&link,marker,command).is_err());
+                link.runtime_handle["executionRequest"]["user_id"]=json!(7);
+                issue.lock().unwrap()["coordination"]["assignments"][0]["executionId"]=json!(92);
+                assert!(handler.validate_dingtalk_feedback_current(&link,marker,command).await.is_err());
+                assert_eq!(handler.read_inquiry(&id).unwrap()["status"],"revoked");
+                assert_eq!(sends.load(Ordering::SeqCst),1);
+                server.abort();
+                return;
+            }
             // Archiving actually cancels the queued turn, but preserves monitoring
             // and subsequent feedback for the restorable conversation.
             let task_address=json!({"taskId":task_id,"workspacePath":root.path()});

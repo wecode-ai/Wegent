@@ -40,6 +40,7 @@ import {
 import { createPortal } from 'react-dom'
 import { StandInReport } from './StandInReport'
 import { StandInHandoffSession } from './StandInHandoff'
+import type { ExternalProjectDirectory } from './standInExternalApproval'
 import { StandInConversation } from './StandInConversation'
 import { StandInDeviceSelect } from './StandInDeviceSelect'
 import { StandInSettingsError, StandInSettingsHeader } from './StandInSettingsLayout'
@@ -57,6 +58,7 @@ import { StandInOnboarding } from './StandInOnboarding'
 import { StandInWelcome, type StandInStarterRequest } from './StandInWelcome'
 import { createStandInOverviewSource, standInOverviewSourceKey } from './standInOverviewSource'
 import { StandInPrimaryProfile } from './StandInPrimaryProfile'
+import { StandInGroupVisibilitySetting } from './StandInGroupVisibilitySetting'
 import { feedbackAttentionForRole, standInProcessingFailure } from './standInProcessingFailure'
 import { StandInProcessingNotice } from './StandInProcessingNotice'
 import { StandInProposalCard } from './StandInProposalCard'
@@ -86,7 +88,6 @@ export function StandInOverviewPage({
   starterHome = false,
   pendingStarter,
   onStarterRequestChange,
-  onOpenDashboard,
   reportOpen,
   onReportChange,
   initialWorkView = 'work',
@@ -99,6 +100,7 @@ export function StandInOverviewPage({
   headerActions,
   rightWorkspaceAction,
   primarySettingsActions,
+  groupVisibility,
   roleLifecycleActions,
   directoryErrorForDevice,
   isKnownAssistantDevice,
@@ -113,12 +115,12 @@ export function StandInOverviewPage({
   onSelectAssistantDevice,
   ...props
 }: Omit<SettingsProps, 'ref'> & {
+  projectDirectory?: Omit<ExternalProjectDirectory, 'projects'>
   onOpenTask?(address: RuntimeTaskAddress): Promise<void> | void
   initialPrimaryProfile?: boolean
   starterHome?: boolean
   pendingStarter?: StandInStarterRequest
   onStarterRequestChange?(request?: StandInStarterRequest): void
-  onOpenDashboard?(): void
   reportOpen?: boolean
   onReportChange?(open: boolean): void
   initialWorkView?: 'work' | 'scheduled' | 'create'
@@ -132,6 +134,7 @@ export function StandInOverviewPage({
   rightWorkspaceAction?: ReactNode
   stoppedContent?: ReactNode
   primarySettingsActions?: ReactNode
+  groupVisibility?: ComponentProps<typeof StandInPrimaryProfile>['groupVisibility']
   roleLifecycleActions?(definition: PersonalAssistantDefinition): ReactNode
   directoryErrorForDevice?: (deviceId: string) => string | undefined
   isKnownAssistantDevice?: (id: string) => boolean
@@ -996,17 +999,6 @@ export function StandInOverviewPage({
     >
       <main className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex flex-wrap items-start gap-2 border-b border-border px-5 py-2">
-          {onOpenDashboard && (
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              data-testid="stand-in-dashboard-open"
-              className="min-h-11 rounded-md px-2 hover:bg-muted md:min-h-8"
-              onClick={() => leavePanel(onOpenDashboard)}
-            >
-              {t('standIn.welcome.dashboard')}
-            </ControlButton>
-          )}
           <StandInNavigation
             conversationName={shared ? `${shared.name} · ${shared.owner_name}` : team?.name}
             roles={roles}
@@ -1185,6 +1177,9 @@ export function StandInOverviewPage({
             linkedConversationAvailable &&
             (team || shared || roleId || !resumeSetup) ? (
               <StandInConversation
+                externalProjects={
+                  props.projectDirectory && { ...props.projectDirectory, projects: props.projects }
+                }
                 findWork={team || shared ? undefined : findWork}
                 readOnly={stoppedConversation}
                 delegationPopover={
@@ -1554,6 +1549,9 @@ export function StandInOverviewPage({
                     <p className="text-sm text-text-secondary">
                       {t('standIn.workspace.execution_device_help')}
                     </p>
+                    {definition.roleId === '@primary' && !state.loading && groupVisibility && (
+                      <StandInGroupVisibilitySetting source={groupVisibility} />
+                    )}
                     {roleLifecycleActions?.(definition)}
                     <StandInSettingsError error={bindingError || null} />
                   </section>
@@ -1580,6 +1578,9 @@ export function StandInOverviewPage({
                   />
                 ) : profile === 'primary' && state.draft ? (
                   <StandInPrimaryProfile
+                    groupVisibility={groupVisibility}
+                    onVisibilitySaved={state.acceptVisibilityRevision}
+                    planning={processing.status?.planning}
                     inDrawer
                     ref={panelRef}
                     shortcuts={shortcuts}
@@ -1640,6 +1641,7 @@ export function StandInOverviewPage({
                   />
                 ) : (
                   <StandInSettingsPage
+                    planning={processing.status?.planning}
                     key={`${profile === 'create' ? '@create' : (roleId ?? '@default')}:${calendarRequest}`}
                     initialCalendar={calendarRequest > 0}
                     {...props}

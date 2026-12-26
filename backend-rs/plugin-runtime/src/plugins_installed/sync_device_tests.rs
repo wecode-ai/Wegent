@@ -10,6 +10,48 @@ use crate::plugins_installed::write_coordination::coordination_error;
 use serde_json::json;
 
 #[test]
+fn legacy_executor_must_match_the_live_personal_key_and_exact_runtime() {
+    use super::sync_device_reconcile::validate_legacy_route;
+    use crate::device_identity::{DeviceBinding, DeviceKindRow};
+    let binding = DeviceBinding::from_owned_record(7,&DeviceKindRow {
+        id: 17, name:"cloud".into(),json:json!({"spec":{"deviceType":"cloud","deviceId":"runtime-route","runtimeInstanceId":"instance"}})
+    }).unwrap();
+    let mut route = OnlineRoute {
+        binding,
+        runtime_device_id: "runtime-route".into(),
+        runtime_instance_id: Some("instance".into()),
+        socket_id: "socket".into(),
+        online: json!({"personal_key_id":42}),
+    };
+    assert_eq!(
+        validate_legacy_route("runtime-route", 42, &route, true),
+        Ok(())
+    );
+    assert_eq!(
+        validate_legacy_route("cloud", 42, &route, true),
+        Err("legacy_route_mismatch")
+    );
+    assert_eq!(
+        validate_legacy_route("runtime-route", 43, &route, true),
+        Err("legacy_key_mismatch")
+    );
+    assert_eq!(
+        validate_legacy_route("runtime-route", 42, &route, false),
+        Err("legacy_protocol")
+    );
+    route.online = json!({});
+    assert_eq!(
+        validate_legacy_route("runtime-route", 42, &route, true),
+        Err("legacy_key_mismatch")
+    );
+    route.runtime_instance_id = None;
+    assert_eq!(
+        validate_legacy_route("runtime-route", 42, &route, true),
+        Err("legacy_route_mismatch")
+    );
+}
+
+#[test]
 fn sync_query_matches_python_validation_result() {
     use brz_http_server::{EphemeralBytesArena, IntoHttpError, ResponseBody, StatusCode};
 

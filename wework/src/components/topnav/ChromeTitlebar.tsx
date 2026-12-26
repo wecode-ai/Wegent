@@ -3,6 +3,7 @@ import { cn } from '@/lib/utils'
 import { isDesktopRuntime, isElectronRuntime } from '@/lib/runtime-environment'
 import { getPlatform } from '@/lib/platform'
 import { TITLEBAR_ACTIONS_PORTAL_ID, TITLEBAR_RIGHT_PANEL_PORTAL_ID } from './TitlebarActionsPortal'
+import { usePortalTargetRef } from './workspaceTabPortalOwnership'
 import { TitlebarExtensionSlot } from '@extensions/titlebar'
 import { MacOSTitleBarDragRegion } from '@/components/layout/MacOSTitleBarDragRegion'
 import { WindowFrameControls } from '@/components/layout/WindowFrameControls'
@@ -31,6 +32,9 @@ export function ChromeTitlebar({
   const isDesktop = isDesktopRuntime()
   const platform = getPlatform()
   const [actionsWidth, actionsRef] = useElementWidth<HTMLDivElement>()
+  const afterTabsPortalRef = usePortalTargetRef('titlebar-after-tabs-portal')
+  const rightPanelPortalRef = usePortalTargetRef(TITLEBAR_RIGHT_PANEL_PORTAL_ID)
+  const actionsPortalRef = usePortalTargetRef(TITLEBAR_ACTIONS_PORTAL_ID)
   const fixedActionsWidth = 'var(--titlebar-fixed-actions-width, 0px)'
 
   return (
@@ -80,6 +84,7 @@ export function ChromeTitlebar({
         }
       />
       <div
+        ref={afterTabsPortalRef}
         id="titlebar-after-tabs-portal"
         data-testid="chrome-titlebar-after-tabs"
         className="electron-titlebar-interactive-region flex shrink-0 items-center"
@@ -101,6 +106,7 @@ export function ChromeTitlebar({
           }}
         >
           <div
+            ref={rightPanelPortalRef}
             id={TITLEBAR_RIGHT_PANEL_PORTAL_ID}
             data-testid="titlebar-right-panel"
             className="pointer-events-auto relative flex min-w-0 flex-1 self-stretch items-center"
@@ -121,6 +127,7 @@ export function ChromeTitlebar({
         >
           {showWorkspacePortals && (
             <div
+              ref={actionsPortalRef}
               id={TITLEBAR_ACTIONS_PORTAL_ID}
               data-testid="titlebar-actions"
               className="electron-titlebar-interactive-region pointer-events-auto flex h-full shrink-0 items-center justify-end gap-1 empty:hidden"

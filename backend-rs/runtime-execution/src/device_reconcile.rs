@@ -918,7 +918,7 @@ async fn terminal<T: MysqlTransaction>(
         activities,
         row,
         status,
-        content.unwrap_or(error),
+        row.stall_note(status).or(content).unwrap_or(error),
         now,
     )
     .await?;

@@ -22,6 +22,7 @@ use crate::ProjectState;
 use crate::board_snapshot::repository::{BoardSnapshotRepository, has_permission};
 use crate::http_compat::FastApiError;
 use crate::loop_tasks::http_error::HttpError;
+use crate::loop_tasks::issue_invitation::collaborator_exists;
 use crate::loop_tasks::item_response::{ProjectFacts, response_values_many};
 use crate::loop_tasks::loop_repository::{TaskItemFullRow, visible_item_filter_sql};
 use wegent_identity::flexible_auth::FlexibleUser;
@@ -39,6 +40,9 @@ pub struct LoopItemsQuery {
     pub assignee_id: Option<String>,
     #[serde(default)]
     pub execution_state: Option<String>,
+    /// Project only the fields needed to select a parent or child.
+    #[serde(default)]
+    pub hierarchy: bool,
 }
 
 /// FastAPI-style 422 for an unparsable `project_id` path parameter. The source
@@ -89,17 +93,19 @@ async fn loop_items(
         .await
         .map_err(HttpError::internal)?
         .ok_or_else(HttpError::cloud_project_not_found)?;
-    repository
-        .project_entity(project_number)
-        .await
-        .map_err(HttpError::internal)?;
+    if !params.hierarchy {
+        repository
+            .project_entity(project_number)
+            .await
+            .map_err(HttpError::internal)?;
+    }
     if !has_permission(&access.role, "Viewer") {
         return Err(HttpError::insufficient_permission().into());
     }
     let project = &access.project;
     let provider = project.task_provider();
 
-    if matches!(provider.as_str(), "github" | "gitlab") {
+    if !params.hierarchy && matches!(provider.as_str(), "github" | "gitlab") {
         // `external_loop_item_provider.list` calls `require_cloud_project_role`
         // again before listing issues.
         let list_access = repository
@@ -119,7 +125,7 @@ async fn loop_items(
             params.assignee_id.as_deref(),
         )
         .await?;
-        return Ok(LoopItemListResponse { items });
+        return Ok(LoopItemListResponse::Full { items });
     }
 
     // `loop_item_service.list_for_access` checks the provider and reuses access.
@@ -131,13 +137,28 @@ async fn loop_items(
         .into());
     }
 
-    let rows = list_local_items(
+    if params.hierarchy {
+        let items = list_local_items(
+            &state.mysql,
+            &project.id,
+            current_user.id,
+            &access.role,
+            project.default_issue_security(),
+            params,
+            &hierarchy_columns(current_user.id, &access.role),
+        )
+        .await?;
+        return Ok(LoopItemListResponse::Hierarchy { items });
+    }
+
+    let rows = list_local_items::<TaskItemFullRow>(
         &state.mysql,
         &project.id,
         current_user.id,
         &access.role,
         project.default_issue_security(),
         params,
+        crate::cloud_projects::LOOP_ITEMS_COLUMNS,
     )
     .await?;
 
@@ -161,27 +182,43 @@ async fn loop_items(
     .await
     .map_err(HttpError::into_fastapi)?;
 
-    Ok(LoopItemListResponse { items })
+    Ok(LoopItemListResponse::Full { items })
+}
+
+/// A Viewer can edit an individual native Issue by explicit invitation or
+/// current human assignment. No project role is inferred from either grant.
+fn hierarchy_columns(user: i32, role: &str) -> String {
+    let edit = if has_permission(role, "Developer") {
+        "TRUE".to_owned()
+    } else {
+        let invited = collaborator_exists("loop_items.id", &user.to_string());
+        format!("(COALESCE(loop_items.assignee_user_id = {user}, FALSE) OR {invited})")
+    };
+    format!(
+        "id, cloud_project_id, NULL AS project_name, COALESCE(sequence_number, 0) AS sequence_number, \
+         NULLIF(parent_id, '') AS parent_id, COALESCE(title, '') AS title, COALESCE(status, '') AS status, \
+         version, {edit} AS can_edit, TRUE AS can_view_detail, FALSE AS detail_loaded"
+    )
 }
 
 /// `loop_item_service.list_for_access`: the active `resource_type='task'` rows for the
 /// project, with the caller's visibility filter for non-maintainers and the
 /// assignee/execution filters.
-async fn list_local_items(
+async fn list_local_items<T: brz_mysql::FromMysqlRow + Send>(
     mysql: &impl brz_mysql::Mysql,
     project_id: &str,
     user_id: i32,
     role: &str,
     default_security: &str,
     params: &LoopItemsQuery,
-) -> Result<Vec<TaskItemFullRow>, HttpError> {
+    columns: &str,
+) -> Result<Vec<T>, HttpError> {
     let project_id = quote_sql_literal(project_id);
     let mut sql = format!(
-        "SELECT {} \nFROM loop_items \n\
+        "SELECT {columns} \nFROM loop_items \n\
          WHERE loop_items.cloud_project_id = {project_id} \
          AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
              ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))",
-        crate::cloud_projects::LOOP_ITEMS_COLUMNS
     );
     // `visible_item_filter(user_id, project)` for callers below Maintainer.
     if !has_permission(role, "Maintainer") {
@@ -201,7 +238,10 @@ async fn list_local_items(
                 sql.push_str(&format!(" AND loop_items.assignee_user_id = {assignee}"));
             }
             "agent" => {
-                sql.push_str(&format!(" AND loop_items.assignee_agent_id = '{id}'"));
+                sql.push_str(&format!(
+                    " AND loop_items.assignee_agent_id = {}",
+                    quote_sql_literal(id)
+                ));
             }
             "team" => {
                 let team: i64 = id.parse().map_err(|_| {
@@ -219,7 +259,8 @@ async fn list_local_items(
         sql.push_str(&format!(
             " AND loop_items.id IN (SELECT loop_item_executions.loop_item_id \
              FROM loop_item_executions \
-             WHERE loop_item_executions.status = '{execution_state}')"
+             WHERE loop_item_executions.status = {})",
+            quote_sql_literal(execution_state)
         ));
     }
     sql.push_str(
@@ -265,13 +306,14 @@ mod tests {
     #[tokio::test]
     async fn local_item_query_uses_the_project_string_id() {
         let mysql = crate::sql_test_support::KindQueryCapture::default();
-        list_local_items(
+        list_local_items::<TaskItemFullRow>(
             &mysql,
             "1007",
             27,
             "Maintainer",
             "open",
             &LoopItemsQuery::default(),
+            crate::cloud_projects::LOOP_ITEMS_COLUMNS,
         )
         .await
         .expect("capture local item query");

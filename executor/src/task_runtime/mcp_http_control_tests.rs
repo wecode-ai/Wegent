@@ -16,7 +16,7 @@ fn conversation_transport_dispatches_the_current_turn_context() {
         ) -> futures_util::future::BoxFuture<'a, Result<Value, crate::local::app_ipc::AppIpcError>>
         {
             Box::pin(async move {
-                let mut result = json!({"turn":context.request.subtask_id});
+                let mut result = json!({"turn":context.request.subtask_id, "owner":context.request.direct_owner_id});
                 if operation == "list_connection_event_providers" {
                     result["items"] = json!([]);
                     result["_meta"] = json!({"connectionEventProviderCatalog":{"items":[]}});
@@ -35,6 +35,7 @@ fn conversation_transport_dispatches_the_current_turn_context() {
             crate::workbench_control::register("transport-device", std::sync::Arc::new(CurrentTurn));
             let mut request = ExecutionRequest {
                 subtask_id: "first-turn".into(),
+                direct_owner_id: Some(7),
                 extra: serde_json::Map::from_iter([
                     ("runtimeDeviceId".into(), json!("transport-device")),
                     ("runtimeLocalTaskId".into(), json!("transport-task")),
@@ -49,9 +50,13 @@ fn conversation_transport_dispatches_the_current_turn_context() {
                 .send().await.unwrap();
             assert_eq!(init.status(), StatusCode::OK);
             let session = init.headers()[MCP_SESSION_ID_HEADER].to_str().unwrap().to_owned();
+            let handle = &first.headers["X-Wework-Mcp-Context"];
+            let previous_execution = retain_control_mcp_context(&first).unwrap().unwrap();
             request.subtask_id = "second-turn".into();
             let next = super::super::mcp::control_mcp_client_config(&request).unwrap().unwrap();
             assert_eq!(next, first);
+            // The previous turn can finish between registration and the next retain.
+            drop(previous_execution);
             let called = client.post(&next.url).bearer_auth(&endpoint.token)
                 .header(CONTEXT_HANDLE_HEADER, &next.headers["X-Wework-Mcp-Context"])
                 .header(MCP_SESSION_ID_HEADER, &session)
@@ -59,9 +64,8 @@ fn conversation_transport_dispatches_the_current_turn_context() {
                 .send().await.unwrap();
             assert_eq!(called.status(), StatusCode::OK);
             assert_eq!(called.json::<Value>().await.unwrap()["result"]["structuredContent"]["turn"], "second-turn");
-            let handle = &next.headers["X-Wework-Mcp-Context"];
-            let first_execution = retain_control_mcp_context(handle).unwrap().unwrap();
-            let overlapping_execution = retain_control_mcp_context(handle).unwrap().unwrap();
+            let first_execution = retain_control_mcp_context(&next).unwrap().unwrap();
+            let overlapping_execution = retain_control_mcp_context(&next).unwrap().unwrap();
             let registry = {
                 let running = running_endpoint().lock().unwrap();
                 std::sync::Arc::clone(&running.as_ref().unwrap().contexts)
@@ -99,9 +103,18 @@ fn conversation_transport_dispatches_the_current_turn_context() {
                 "second-turn"
             );
 
+            assert_eq!(active["result"]["structuredContent"]["owner"], 7);
             let turn_end = Instant::now();
             drop(overlapping_execution);
+            let idle = list_providers().await.unwrap().json::<Value>().await.unwrap();
+            assert_eq!(idle["result"]["structuredContent"]["turn"], "second-turn");
+            assert!(idle["result"]["structuredContent"]["owner"].is_null());
             assert!(registry.lock().unwrap().entries[handle].expires_at >= turn_end + CONTEXT_HANDLE_TTL);
+            // Preparing a transport alone must not reactivate a finished turn.
+            assert_eq!(super::super::mcp::control_mcp_client_config(&request).unwrap().unwrap(), first);
+            let prepared = list_providers().await.unwrap().json::<Value>().await.unwrap();
+            assert_eq!(prepared["result"]["structuredContent"]["turn"], "second-turn");
+            assert!(prepared["result"]["structuredContent"]["owner"].is_null());
             expire_idle_deadline();
             assert_eq!(
                 list_providers().await.unwrap().status(),
@@ -119,9 +132,117 @@ fn conversation_transport_dispatches_the_current_turn_context() {
                 "origin".into(),
                 json!({"type":"connection_work","userId":7}),
             );
-            assert!(super::super::mcp::control_mcp_client_config(&request)
+            let scoped = super::super::mcp::control_mcp_client_config(&request)
                 .unwrap()
+                .expect("restricted connection_work should mount scoped connection events");
+            assert_ne!(scoped.headers["X-Wework-Mcp-Context"], *handle);
+            let scoped_init = client
+                .post(&scoped.url)
+                .bearer_auth(&endpoint.token)
+                .header(
+                    CONTEXT_HANDLE_HEADER,
+                    &scoped.headers["X-Wework-Mcp-Context"],
+                )
+                .json(&json!({"jsonrpc":"2.0","id":10,"method":"initialize","params":{}}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(scoped_init.status(), StatusCode::OK);
+            let scoped_session = scoped_init.headers()[MCP_SESSION_ID_HEADER]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let scoped_init_body = scoped_init.json::<Value>().await.unwrap();
+            assert_eq!(
+                scoped_init_body["result"]["instructions"],
+                crate::workbench_control::CONNECTION_EVENT_INSTRUCTIONS
+            );
+            assert!(scoped_init_body["result"]["capabilities"]
+                .get("resources")
                 .is_none());
+            let scoped_tools = client
+                .post(&scoped.url)
+                .bearer_auth(&endpoint.token)
+                .header(
+                    CONTEXT_HANDLE_HEADER,
+                    &scoped.headers["X-Wework-Mcp-Context"],
+                )
+                .header(MCP_SESSION_ID_HEADER, &scoped_session)
+                .json(&json!({"jsonrpc":"2.0","id":11,"method":"tools/list","params":{}}))
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            let names: Vec<&str> = scoped_tools["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|tool| tool["name"].as_str())
+                .collect();
+            assert_eq!(
+                names,
+                crate::workbench_control::SCOPED_CONNECTION_EVENT_OPERATIONS
+            );
+            let scoped_allowed = client
+                .post(&scoped.url)
+                .bearer_auth(&endpoint.token)
+                .header(
+                    CONTEXT_HANDLE_HEADER,
+                    &scoped.headers["X-Wework-Mcp-Context"],
+                )
+                .header(MCP_SESSION_ID_HEADER, &scoped_session)
+                .json(&json!({
+                    "jsonrpc":"2.0","id":12,"method":"tools/call",
+                    "params":{"name":"list_connection_event_providers","arguments":{}}
+                }))
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            assert_eq!(scoped_allowed["result"]["isError"], false);
+            let scoped_denied = client
+                .post(&scoped.url)
+                .bearer_auth(&endpoint.token)
+                .header(
+                    CONTEXT_HANDLE_HEADER,
+                    &scoped.headers["X-Wework-Mcp-Context"],
+                )
+                .header(MCP_SESSION_ID_HEADER, &scoped_session)
+                .json(&json!({
+                    "jsonrpc":"2.0","id":13,"method":"tools/call",
+                    "params":{"name":"get_control_context","arguments":{}}
+                }))
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            assert_eq!(scoped_denied["result"]["isError"], true);
+            assert!(scoped_denied["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("permission_denied"));
+            let scoped_resources = client
+                .post(&scoped.url)
+                .bearer_auth(&endpoint.token)
+                .header(
+                    CONTEXT_HANDLE_HEADER,
+                    &scoped.headers["X-Wework-Mcp-Context"],
+                )
+                .header(MCP_SESSION_ID_HEADER, &scoped_session)
+                .json(&json!({"jsonrpc":"2.0","id":14,"method":"resources/list","params":{}}))
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            assert_eq!(scoped_resources["error"]["code"], -32601);
         });
 }
 

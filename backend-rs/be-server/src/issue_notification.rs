@@ -41,13 +41,38 @@ impl Notification {
         Ok(())
     }
 
+    const INSERT: &'static str = "INSERT INTO wework_notifications (id, user_id, actor_user_id, kind, title, body, url, payload, created_at, is_read, read_status_changed_at) VALUES ";
+
     fn insert_statement(&self) -> String {
+        format!("{}{}", Self::INSERT, self.insert_values())
+    }
+
+    pub(crate) async fn flush_many(
+        tx: &mut impl MysqlTransaction,
+        notices: &[Self],
+    ) -> MysqlResult<()> {
+        let rows: Vec<_> = notices
+            .iter()
+            .filter(|n| n.pending.stored())
+            .map(Self::insert_values)
+            .collect();
+        if !rows.is_empty() {
+            tx.execute(format!("{}{}", Self::INSERT, rows.join(",")), ())
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn into_pending(self) -> Pending {
+        self.pending
+    }
+
+    fn insert_values(&self) -> String {
         let fields = self.pending.fields();
         let value = |field: &str| mysql_literal(fields[field].as_str().unwrap_or_default());
         let created = self.created.format("%Y-%m-%d %H:%M:%S%.6f");
         format!(
-            "INSERT INTO wework_notifications (id, user_id, actor_user_id, kind, title, body, url, payload, \
-             created_at, is_read, read_status_changed_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, '{created}', 0, '{created}')",
+            "({}, {}, {}, {}, {}, {}, {}, {}, '{created}', 0, '{created}')",
             value("id"),
             fields["user_id"],
             self.actor,

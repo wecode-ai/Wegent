@@ -1,3 +1,4 @@
+import { getProcessingAnchor, type OpenSubagent } from './subagentPresentation'
 import { Fragment, memo, useCallback, useMemo, useState } from 'react'
 import { recordComponentRenderDiagnostic } from '../conversationDiagnostics'
 import { useConversationTranslation } from '../ConversationTranslation'
@@ -9,7 +10,6 @@ import {
 import type { RequestUserInputResponse } from '@wegent/chat-core/runtime'
 import type { ProcessingBlock, SubagentBlock } from './types'
 import {
-  isAsyncRequestUserInputPayload,
   isHiddenRequestUserInputBlock,
   isRequestUserInputBlock,
   isSettledRequestUserInputBlock,
@@ -63,8 +63,6 @@ const renderDefaultUserInput = (props: RequestUserInputCardProps) => (
   <RequestUserInputCard {...props} />
 )
 
-export type HiddenRequestUserInputBlocks = boolean | 'async'
-
 interface ToolBlocksDisplayProps {
   blocks: ProcessingBlock[]
   fileEditDurationsBySourceBlock?: FileEditDurationsByBlock
@@ -87,9 +85,9 @@ interface ToolBlocksDisplayProps {
   onRequestUserInputSubmit?: (response: RequestUserInputResponse) => void
   onRequestUserInputIgnore?: (payload: RequestUserInputPayload) => void
   onOpenAssistantPlan?: (request: AssistantPlanOpenRequest) => void
-  hideRequestUserInputBlocks?: HiddenRequestUserInputBlocks
+  hideRequestUserInputBlocks?: boolean
   hiddenRequestUserInputIds?: ReadonlySet<string>
-  onOpenSubagent?: (block: SubagentBlock) => void
+  onOpenSubagent?: OpenSubagent
 }
 
 export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
@@ -175,7 +173,8 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
         if (pendingSubagents.length === 0) return
         items.push({
           type: 'subagent_group',
-          id: `subagents:${pendingSubagents.map(block => block.id).join(':')}`,
+          // Appending a sibling must not remount agents that are already working.
+          id: `subagents:${getProcessingAnchor(pendingSubagents[0])}`,
           blocks: pendingSubagents,
         })
         pendingSubagents = []
@@ -219,10 +218,7 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
       const isUnansweredRequest = block.status !== 'error' && !isSettledRequestUserInputBlock(block)
       const shouldHidePendingRequest =
         isUnansweredRequest &&
-        (hideRequestUserInputBlocks === true ||
-          (hideRequestUserInputBlocks === 'async' &&
-            isAsyncRequestUserInputPayload(block.renderPayload)) ||
-          isHiddenRequestUserInputBlock(block, hiddenIds))
+        (hideRequestUserInputBlocks || isHiddenRequestUserInputBlock(block, hiddenIds))
       if (shouldHidePendingRequest) return
 
       flushRegularBlocks()

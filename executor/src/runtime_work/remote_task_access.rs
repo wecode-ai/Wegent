@@ -31,6 +31,8 @@ pub(crate) const TASK_METHODS: &[&str] = &[
     "runtime.tasks.cancel",
     "runtime.text.predict_reply",
     "runtime.text.cancel",
+    "runtime.composer.catalog.read",
+    "runtime.composer.plugin_image.read",
     "runtime.tasks.sequence.get",
     "runtime.tasks.sequence.append",
     "runtime.tasks.sequence.change",
@@ -238,6 +240,7 @@ impl RemoteTaskAccess {
                 | "runtime.tasks.project_snapshot"
         );
         if method == "runtime.runner.catalog"
+            || (method == "runtime.a2a.turn" && access_scope.is_none() && self.enabled())
             || (access_scope
                 == Some(wegent_protocol::assistant_share::ASSISTANT_SHARE_DEFINITION_SCOPE)
                 && method == wegent_protocol::assistant_share::ASSISTANT_SHARE_DEFINITION_METHOD)
@@ -301,6 +304,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a2a_requires_device_consent_and_rejects_unrelated_scopes() {
+        let home = tempfile::tempdir().unwrap();
+        let access = RemoteTaskAccess::new(home.path().join("settings.json"));
+        for enabled in [false, true] {
+            access.update(json!({"enabled":enabled})).unwrap();
+            assert_eq!(access.authorize("runtime.a2a.turn", None).is_ok(), enabled);
+            for scope in ["stand-in-role-task", "stand-in-owner", "project-session"] {
+                assert!(access.authorize("runtime.a2a.turn", Some(scope)).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn remote_cancellation_only_targets_remote_predictions() {
         let mut request = json!({"requestId":"reply-prediction-1"});
         let mut cancel = json!({"taskId":"reply-prediction-1"});
@@ -361,6 +377,9 @@ mod tests {
         assert!(existing_reader
             .authorize("runtime.tasks.send", None)
             .is_ok());
+        assert!(existing_reader
+            .authorize("runtime.diagnostics.tail_logs", None)
+            .is_err());
         assert!(!b.enabled());
         assert!(RemoteTaskAccess::new(a.path.clone()).enabled());
         a.update(json!({"enabled": false})).unwrap();
@@ -416,6 +435,8 @@ mod tests {
             "runtime.tasks.goal.clear",
             "runtime.text.predict_reply",
             "runtime.text.cancel",
+            "runtime.composer.catalog.read",
+            "runtime.composer.plugin_image.read",
             "runtime.worktrees.capabilities",
             "runtime.worktrees.preflight",
             "runtime.projects.upsert_local",

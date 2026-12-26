@@ -1,7 +1,50 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+use super::super::turns::{ControlAccountScope, StandInPermissionSource};
 use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ControlOperationAuthority {
+    ScopedConnectionEvents,
+    Personal,
+    DirectRead,
+    DirectConfiguration,
+}
+
+impl ControlOperationAuthority {
+    pub(super) fn desktop_scope(
+        self,
+        context: &ControlContext,
+        caller: &RuntimeTaskLink,
+    ) -> Option<ControlAccountScope> {
+        let handle = &caller.runtime_handle;
+        let request = &context.request;
+        let user = request.extra.get("user_id")?.as_i64()?;
+        if handle["executionRequest"]["user_id"] != user {
+            return None;
+        }
+        // A saved grant is bound to its original account. A direct turn can
+        // authorize a read independently, but cannot create or replace a grant.
+        if let Some(value) = handle.get("personalRuntimeControlScope") {
+            let StandInPermissionSource::ControlSavedTask(scope) =
+                StandInPermissionSource::from_queued_value(Some(value))
+            else {
+                return None;
+            };
+            return (handle["personalRuntimeControl"] == true && scope.user == user)
+                .then_some(scope);
+        }
+        if self == Self::DirectRead
+            && context.task_authority.is_none()
+            && request.direct_owner_id == Some(user)
+            && super::super::runtime_rpc::matching_task_owner(request, caller) == Some(user)
+        {
+            return ControlAccountScope::new(user);
+        }
+        None
+    }
+}
 
 impl RuntimeWorkRpcHandler {
     pub(super) fn validate_control_context(
@@ -11,15 +54,45 @@ impl RuntimeWorkRpcHandler {
         self.validate_control_origin(context, false)
     }
 
+    pub(super) fn validate_connection_events_context(
+        &self,
+        context: &ControlContext,
+    ) -> Result<(), AppIpcError> {
+        self.validate_control_authority(context, ControlOperationAuthority::ScopedConnectionEvents)
+    }
+
     pub(super) fn validate_control_origin(
         &self,
         context: &ControlContext,
         configuring: bool,
     ) -> Result<(), AppIpcError> {
-        if context.device_id != self.device_id
-            || !context.matches_request()
-            || (configuring && !workbench_control::direct_configuration_request(&context.request))
-        {
+        self.validate_control_authority(
+            context,
+            if configuring {
+                ControlOperationAuthority::DirectConfiguration
+            } else {
+                ControlOperationAuthority::Personal
+            },
+        )
+    }
+
+    pub(super) fn validate_control_authority(
+        &self,
+        context: &ControlContext,
+        required: ControlOperationAuthority,
+    ) -> Result<(), AppIpcError> {
+        let valid_request = match required {
+            ControlOperationAuthority::ScopedConnectionEvents => {
+                context.matches_connection_events_request()
+            }
+            ControlOperationAuthority::Personal => context.matches_request(),
+            ControlOperationAuthority::DirectRead
+            | ControlOperationAuthority::DirectConfiguration => {
+                context.matches_request()
+                    && workbench_control::direct_configuration_request(&context.request)
+            }
+        };
+        if context.device_id != self.device_id || !valid_request {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Invalid personal control context",
@@ -28,11 +101,18 @@ impl RuntimeWorkRpcHandler {
         let restricted = self
             .store
             .read_retained_task(&context.task_id, |link| {
+                if required == ControlOperationAuthority::ScopedConnectionEvents {
+                    return false;
+                }
                 use crate::runtime_work::util::{
                     external_work_kind_from_origin, saved_execution_origin,
                 };
                 let (origin, delegated_or_scheduled) = saved_execution_origin(&link.runtime_handle);
-                if configuring {
+                if matches!(
+                    required,
+                    ControlOperationAuthority::DirectRead
+                        | ControlOperationAuthority::DirectConfiguration
+                ) {
                     let execution = link
                         .runtime_handle
                         .get("executionRequest")

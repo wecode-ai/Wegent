@@ -315,10 +315,8 @@ async fn prepare_context(
         .get_active_task_any_owner(task_id)
         .await
         .map_err(database_error)?;
-    if task.is_none() {
-        return Err(task_not_found());
-    }
-    if !is_member(state, task_id, i64::from(user_id)).await? {
+    let task = task.ok_or_else(task_not_found)?;
+    if !is_member(state, &task, task_id, i64::from(user_id)).await? {
         return Err(task_not_found());
     }
     let blocks = collect_conversation_blocks(state, task_id).await?;
@@ -344,13 +342,12 @@ async fn prepare_context(
 }
 
 /// `task_member_service.is_member`: the owner passes without a membership read.
-async fn is_member(state: &AppState, task_id: i64, user_id: i64) -> Result<bool, FastApiError> {
-    let task = state
-        .task_store
-        .get_active_task_any_owner(task_id)
-        .await
-        .map_err(database_error)?;
-    let Some(task) = task else { return Ok(false) };
+pub(crate) async fn is_member(
+    state: &AppState,
+    task: &MysqlRow,
+    task_id: i64,
+    user_id: i64,
+) -> Result<bool, FastApiError> {
     let owner: i64 = task
         .get_required(
             task.columns()

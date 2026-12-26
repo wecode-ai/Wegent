@@ -5,9 +5,11 @@ import { join } from 'node:path'
 import { createCloudConfigModelService } from '../modules/cloud-config-model-service.mjs'
 import { queueCloudQuotaGoals } from '../modules/cloud-quota-goal-recovery.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
-import { verifyRestoredQueuedTask } from '../modules/interrupted-task-recovery.mjs'
+import {
+  openRecoveryTask,
+  verifyRestoredQueuedTask,
+} from '../modules/interrupted-task-recovery.mjs'
 import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
-import { ensureProjectExpandedInActiveSidebar } from '../modules/project-sidebar.mjs'
 import { queueTeamRestart } from '../modules/queue-team-restart.mjs'
 import { queueControlRestart } from '../modules/queued-control-restart.mjs'
 import {
@@ -98,7 +100,7 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
       const owner = await fetchJson(cloud.backendUrl + '/api/users/me', {
         headers: { Authorization: 'Bearer ' + cloud.authToken },
       })
-      await createSingleRootLocalProject(control, workspacePath, 'quota-recovery')
+      const projectId = await createSingleRootLocalProject(control, workspacePath, 'quota-recovery')
       const rpc = (method, params) =>
         requestExecutor(control, method, params, DEFAULT_STEP_TIMEOUT_MS)
       const cloudRpc = (method, params) =>
@@ -347,10 +349,7 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
         usageHold = undefined
         releaseUsage()
       }
-      // RPC-created tasks can be queued while their project is collapsed.
-      await ensureProjectExpandedInActiveSidebar(control, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
-      await control.command('waitFor', `[data-testid="runtime-local-task-row-${taskId}"]`)
-      await control.command('click', `[data-testid="runtime-local-task-row-${taskId}"]`)
+      await openRecoveryTask(control, projectId, taskId)
       await control.command('waitFor', '[data-testid="runtime-quota-wait-status"]')
       const cloudGoals = await queueCloudQuotaGoals({
         cloud,
@@ -577,8 +576,7 @@ export function createDesktopScenario({ workspacePath, resultDir }) {
       assert.equal((await task(stoppedPreparation.taskId)).threadId, preparation.threadId)
 
       const cancelled = await create('quota-cancel', 10, true)
-      await control.command('waitFor', '[data-testid="runtime-local-task-row-quota-cancel"]')
-      await control.command('click', '[data-testid="runtime-local-task-row-quota-cancel"]')
+      await openRecoveryTask(control, projectId, cancelled.taskId)
       await control.command('waitFor', '[data-testid="cancel-quota-recovery"]')
       await control.command('click', '[data-testid="cancel-quota-recovery"]')
       await waitForValue(

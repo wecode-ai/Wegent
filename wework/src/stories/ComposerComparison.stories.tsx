@@ -710,7 +710,17 @@ function RuntimeTokenMetricsPreview() {
       key: 'covered',
       label: t('runtimeSpeedAndCache'),
       snapshot: {
-        speed: { tokensPerSecond: 32.4, measuredCalls: 3, fallbackCalls: 1 },
+        speed: {
+          tokensPerSecond: 32.4,
+          peak: 40,
+          recent: [
+            { call: 1, tokensPerSecond: 36, estimated: false },
+            { call: 2, tokensPerSecond: 21, estimated: true },
+            { call: 3, tokensPerSecond: 40, estimated: false },
+          ],
+          measuredCalls: 3,
+          fallbackCalls: 1,
+        },
         averageTimeToFirstTokenMs: 800,
         usage: {
           cacheHitPercent: 99.06,
@@ -726,7 +736,13 @@ function RuntimeTokenMetricsPreview() {
       key: 'miss',
       label: t('runtimeCacheMiss'),
       snapshot: {
-        speed: { tokensPerSecond: 18.2, measuredCalls: 1, fallbackCalls: 0 },
+        speed: {
+          tokensPerSecond: 18.2,
+          peak: 18.2,
+          recent: [{ call: 1, tokensPerSecond: 18.2, estimated: false }],
+          measuredCalls: 1,
+          fallbackCalls: 0,
+        },
         averageTimeToFirstTokenMs: 1_200,
         usage: {
           cacheHitPercent: 0,
@@ -742,7 +758,16 @@ function RuntimeTokenMetricsPreview() {
       key: 'settled',
       label: t('runtimeSettled'),
       snapshot: {
-        speed: { tokensPerSecond: 27.8, measuredCalls: 2, fallbackCalls: 0 },
+        speed: {
+          tokensPerSecond: 27.8,
+          peak: 32,
+          recent: [
+            { call: 1, tokensPerSecond: 24, estimated: false },
+            { call: 2, tokensPerSecond: 32, estimated: false },
+          ],
+          measuredCalls: 2,
+          fallbackCalls: 0,
+        },
         averageTimeToFirstTokenMs: 640,
         usage: {
           cacheHitPercent: 84.2,

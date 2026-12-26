@@ -110,8 +110,19 @@ it('keeps streamed list rows mounted when inline Markdown arrives', async () => 
   expect(container.querySelectorAll('li')[1]).toBe(second)
   expect(second.querySelector('strong')?.textContent).toBe('continued')
 
+  await render('- First item\n- Second item')
+  expect(first.querySelector('p')).toBeNull()
+  await render('- First item\n\n- Second item')
+  expect(first.querySelector('p')?.textContent).toBe('First item')
+  await render('- First item\n\n- Revised item')
+  expect(second.querySelector('p')?.textContent).toBe('Revised item')
+  await render('- First item\n\n- **Revised item**')
+  expect(second.querySelector('strong')?.textContent).toBe('Revised item')
+
   await render('- First item\n\n- Second item', true)
   expect(container.querySelector('li')?.getAttribute('data-source-line')).toBe('1')
+  await render('- First item\n\n\n- Second item', true)
+  expect(container.querySelectorAll('li')[1]?.getAttribute('data-source-line')).toBe('4')
 })
 
 it('keeps a streamed list in its Markdown context across appends and rewrites', async () => {
@@ -271,6 +282,21 @@ it.each([
     expect(container.textContent).toContain('Actual new content.')
   }
 )
+
+it('preserves a half-open range when a streamed reply becomes final', async () => {
+  const content = 'Delivered in [2026-12-14, 2026-12-21) UTC.\n\nSee [report](https://example.test/)'
+  for (const isStreaming of [true, false]) {
+    await act(() =>
+      root.render(
+        <MarkdownServicesProvider value={browserMarkdownServices}>
+          <AssistantMarkdown content={content} isStreaming={isStreaming} />
+        </MarkdownServicesProvider>
+      )
+    )
+  }
+  expect(container.textContent).toContain('[2026-12-14, 2026-12-21) UTC.')
+  expect(container.textContent).not.toContain('streamdown:incomplete-link')
+})
 
 it('does not remeasure a single visible Markdown chunk when its stream ends', async () => {
   const content = 'First paragraph.\n\nSecond paragraph.'

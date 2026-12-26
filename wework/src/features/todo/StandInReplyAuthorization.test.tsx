@@ -2,9 +2,9 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import '@/i18n'
-import { StandInReplyAuthorization } from './StandInReplyAuthorization'
+import { type ReplySource, StandInReplyAuthorization } from './StandInReplyAuthorization'
 
-function fixture(askBeforeAct = true, disabled = false, email = false) {
+function fixture(askBeforeAct = true, disabled = false, source: ReplySource = 'dingtalk') {
   const policy = { automatic: true, askBeforeAct, immediate: false }
   const onChange = vi.fn()
   const user = userEvent.setup()
@@ -13,7 +13,7 @@ function fixture(askBeforeAct = true, disabled = false, email = false) {
       name="产品研发群"
       policy={policy}
       disabled={disabled}
-      email={email}
+      source={source}
       testId="source-reply-policy"
       onChange={onChange}
     />
@@ -53,8 +53,28 @@ describe('source reply authorization', () => {
     expect(onChange).not.toHaveBeenCalled()
   })
 
+  it('keeps tool approvals separate from a scoped custom connector grant', async () => {
+    const { toggle, user, onChange, policy } = fixture(true, false, 'custom')
+    const notice = screen.getByText(/任务沿用助理「运行环境」中的权限/)
+    expect(notice).toBeVisible()
+    expect(notice).toHaveTextContent('启动时身份验证失败会停止任务')
+    expect(notice).toHaveTextContent('需审批的工具调用也由你审核')
+    expect(notice).toHaveTextContent('权限服务拒绝凭证时也会停止任务')
+    expect(notice).toHaveTextContent('超过 2 秒时，改为只读并由你审核')
+    expect(screen.getAllByRole('switch')).toEqual([toggle])
+    await user.click(toggle)
+    const dialog = screen.getByRole('alertdialog')
+    expect(dialog).toHaveTextContent('产品研发群')
+    expect(dialog).toHaveTextContent('工具自身的审批仍然有效')
+    expect(dialog).toHaveTextContent('需审批的调用将交给 AI')
+    expect(dialog).toHaveTextContent('不会自动批准 Shell 命令')
+    expect(onChange).not.toHaveBeenCalled()
+    await user.click(within(dialog).getByTestId('source-reply-policy-allow-replies'))
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ ...policy, askBeforeAct: false })
+  })
+
   it('shows email-specific recipient constraints only for email sources', async () => {
-    const { toggle, user } = fixture(true, false, true)
+    const { toggle, user } = fixture(true, false, 'email')
     await user.click(toggle)
     const dialog = screen.getByRole('alertdialog', { name: '关闭发送前逐次确认？' })
     expect(dialog).toHaveTextContent('新收件人')

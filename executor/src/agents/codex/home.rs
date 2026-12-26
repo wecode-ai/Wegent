@@ -58,6 +58,18 @@ fn normalize_wework_codex_config(codex_home: &Path) -> Result<(), String> {
     let _publication = crate::local::personal_marketplace_lock::acquire_personal_marketplace_lock(
         &codex_home.join("plugins/cache/wework-personal"),
     )?;
+    if let Some(source) = crate::local::bundled_plugins::desktop_runtime_source() {
+        if let Err(error) = crate::local::plugin_cache::refresh_installed_local_plugin(
+            codex_home,
+            crate::local::bundled_plugins::MARKETPLACE_ID,
+            &source,
+        ) {
+            super::log_executor_event(
+                "could not refresh bundled runtime skills",
+                &[("error", error)],
+            );
+        }
+    }
     let config_path = codex_home.join("config.toml");
     let content = crate::local::codex_home::read_optional_config(&config_path)?;
     let mut document = content.parse::<DocumentMut>().map_err(|error| {
@@ -108,40 +120,6 @@ fn normalize_wework_codex_config(codex_home: &Path) -> Result<(), String> {
         return Ok(());
     }
     replace_config(&config_path, next_content)
-}
-
-pub(crate) fn read_wework_codex_user_instructions(codex_home: &Path) -> Result<String, String> {
-    use toml_edit::DocumentMut;
-
-    let config_path = codex_home.join("config.toml");
-    let content = match fs::read_to_string(&config_path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
-        Err(error) => {
-            return Err(format!(
-                "failed to read Codex config {}: {error}",
-                config_path.display()
-            ));
-        }
-    };
-    let document = content.parse::<DocumentMut>().map_err(|error| {
-        format!(
-            "failed to parse Codex config {}: {error}",
-            config_path.display()
-        )
-    })?;
-    let legacy_instructions = document
-        .get("instructions")
-        .and_then(|item| item.as_str())
-        .unwrap_or_default();
-    let developer_instructions = document
-        .get("developer_instructions")
-        .and_then(|item| item.as_str())
-        .unwrap_or_default();
-    Ok(select_wework_codex_user_instructions(
-        legacy_instructions,
-        developer_instructions,
-    ))
 }
 
 pub(crate) fn select_wework_codex_user_instructions(

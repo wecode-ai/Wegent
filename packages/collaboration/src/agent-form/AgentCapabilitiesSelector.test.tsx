@@ -4,12 +4,14 @@
 
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AgentCapabilitiesSelector,
   type AgentCapabilitiesLabels,
   type AgentCapabilitySkill,
 } from "./AgentCapabilitiesSelector";
+import { AgentMcpConnections, SharedMcpConnections } from './AgentMcpConnection'
+import { agentEditorMessages } from './agentEditorMessages'
 import { AgentMcpServices } from './AgentMcpServices'
 import { type AgentMcpDraft, parseAgentMcpServers, type UnifiedAgentPluginRef } from "./types";
 
@@ -94,6 +96,104 @@ function Harness() {
 }
 
 describe("AgentCapabilitiesSelector", () => {
+  it('cancels superseded service discovery and keeps OAuth support separate from login', async () => {
+    vi.useFakeTimers()
+    const fetchMetadata = vi.fn(async () => Response.json({
+      resource: 'https://example.org/mcp',
+      authorization_servers: ['https://login.example.org'],
+    }))
+    vi.stubGlobal('fetch', fetchMetadata)
+    try {
+      const field = { label: 'MCP', testId: 'agent-mcp', value: '{}', onChange: vi.fn() }
+      act(() => root.render(<AgentMcpServices busy={false} field={field} locale="en" />))
+      act(() => element('agent-mcp-add').click())
+      const address = element<HTMLInputElement>('agent-mcp-address')
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      for (const url of ['https://first.example.org', 'https://example.org/mcp']) {
+        act(() => {
+          setter.call(address, url)
+          address.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+      }
+      expect(fetchMetadata).not.toHaveBeenCalled()
+      await act(async () => { await vi.advanceTimersByTimeAsync(700) })
+      expect(fetchMetadata).toHaveBeenCalledTimes(1)
+      expect(element('agent-mcp-check-auth').textContent).toContain('OAuth sign-in supported')
+      expect(element('agent-mcp-account-status').textContent).toContain('unknown')
+    } finally {
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows independent sign-in actions for shared connectors absent from the personal catalog', async () => {
+    const slugs = ['umcp-' + 'a'.repeat(32), 'umcp-' + 'b'.repeat(32)]
+    const list = vi.fn(async (_signal: AbortSignal, scope?: string) =>
+      scope === slugs.join(',') ? slugs.map(slug => ({
+        slug, name: slug, auth_type: 'oauth2',
+        connection: { status: 'disconnected', external_account_name: null },
+      })) : []
+    )
+    const adapter = {
+      list,
+      manage: vi.fn(),
+      authorize: (slug: string) => <span data-testid={'authorize-' + slug} />,
+      disconnect: async () => {},
+    }
+    await act(async () => root.render(
+      <AgentMcpConnections.Provider value={adapter}>
+        <SharedMcpConnections adapter={adapter} slugs={slugs} labels={agentEditorMessages.en.mcp} />
+      </AgentMcpConnections.Provider>
+    ))
+    expect(list).toHaveBeenCalledTimes(1)
+    for (const slug of slugs) expect(element('authorize-' + slug)).toBeTruthy()
+  })
+
+  it('preserves HTTP headers through form edits and rejects duplicate names before serialization', () => {
+    const config = { type: 'streamable-http', url: 'https://example.org/mcp', headers: { 'X-Team': 'a' } }
+    let value: AgentMcpDraft = JSON.stringify({ docs: config })
+    const field = {
+      label: 'MCP',
+      testId: 'agent-mcp',
+      value,
+      onChange(next: AgentMcpDraft) {
+        value = next
+      },
+    }
+    function click(id: string) {
+      act(() => element('agent-mcp-' + id).click())
+    }
+    function fill(id: string, text: string) {
+      const input = element<HTMLInputElement>('agent-mcp-header-' + id)
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    act(() => root.render(<AgentMcpServices busy={false} field={field} locale="en" />))
+    click('docs-edit')
+    click('advanced')
+    expect(element('agent-mcp-advanced').getAttribute('aria-expanded')).toBe('true')
+    click('add-header')
+    expect(element<HTMLInputElement>('agent-mcp-header-0-value').type).toBe('text')
+    fill('1-key', 'Authorization')
+    expect(element<HTMLInputElement>('agent-mcp-header-1-value').type).toBe('password')
+    fill('1-value', 'example')
+    expect(element('agent-mcp-account-status').textContent).toContain('not verified')
+    fill('1-key', 'X-Team')
+    expect(element<HTMLInputElement>('agent-mcp-header-1-value').type).toBe('text')
+    fill('1-value', 'b')
+    click('apply')
+    expect(element('agent-mcp-editor').querySelector('[role="alert"]')).toBeTruthy()
+    fill('1-key', 'X-Group')
+    click('mode-json')
+    click('mode-address')
+    click('apply')
+    expect(parseAgentMcpServers(value)).toEqual({
+      docs: { ...config, headers: { 'X-Team': 'a', 'X-Group': 'b' } },
+    })
+  })
+
   it('rejects conflicting MCP imports atomically and keeps opaque service options intact', () => {
     const existing = { Review_Server: { command: 'review', env: { CUSTOM_NAME: 'fixture' } } }
     const added = { docs: { url: 'https://example.org/mcp' } }

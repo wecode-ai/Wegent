@@ -337,6 +337,9 @@ async fn mutate(
         // increment so concurrent device acknowledgements remain intact.
         protocol::touch_desired_state(&mut &mut *tx, user).await?;
     } else if intent.is_some() || row.is_active {
+        if row.is_active {
+            crate::plugins_installed::periodic_policy::advance(&mut state.json)?;
+        }
         protocol::write_sync_state_document(
             &mut &mut *tx,
             state.id,

@@ -1,11 +1,22 @@
+import { subscribeBusinessEvents } from '@/telemetry/businessEvents'
+import { telemetryFeatureForLocation } from '@/telemetry/routes'
+import type { PersonalIssuesApi } from '@/api/personalIssues'
+import {
+  createCollaborationVisit,
+  observeTaskSharing,
+  observeWorkspace,
+} from './collaborationTelemetry'
+import { initialLocation } from './weworkCollaborationRuntime'
 import { RunnerSelectionHost } from '@wegent/collaboration'
 import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { DEFAULT_WORK_ITEM_PROJECT_ID, type DeliveryApi } from '@/api/deliveries'
+import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
 import { ApiError } from '@/api/http'
 import { createLocalProjectChatAgentApi } from '@/api/local/localDelivery'
 import { createLocalDeliveryApi, projectRecords } from './WeworkCollaborationPlatform.testFixtures'
 import { createPersonalHomeTaskDraftStore } from './personalHomeTaskDrafts'
+import { createWorkingMethodsRefresh } from './workingMethodsRefresh'
 import { createWeworkProjectSession, type ProjectSessionInput } from './weworkProjectSession'
 import {
   CloudConnectionContext,
@@ -483,6 +494,206 @@ function createHomeDraft() {
 }
 
 describe('Wework collaboration workspace API', () => {
+  it('counts only visible Issue visits across deep-link hydration and keeps resource IDs local', () => {
+    expect(telemetryFeatureForLocation('/todo', '')).toBe('collaboration')
+    expect(
+      telemetryFeatureForLocation('/todo', '?projectId=' + DEFAULT_WORK_ITEM_PROJECT_ID)
+    ).not.toBe('collaboration')
+    const events: unknown[] = []
+    const unsubscribe = subscribeBusinessEvents(event => events.push(event))
+    try {
+      const visit = createCollaborationVisit()
+      const issue = { ...initialLocation, projectId: 'private', issueId: 'first' }
+      visit(issue, { workspaceActive: false })
+      expect(events).toEqual([])
+      visit(issue, {})
+      visit({ ...issue, workspaceId: 'resolved' }, {})
+      visit({ ...issue, issueId: 'second' }, {})
+      expect(events).toEqual(
+        Array(2).fill({
+          name: 'collaboration_view_opened',
+          properties: { source: 'local', view: 'issue' },
+        })
+      )
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('separates task share destinations without collecting content or identities', async () => {
+    const events: unknown[] = []
+    const unsubscribe = subscribeBusinessEvents(event => events.push(event))
+    const api = observeTaskSharing({
+      comment: async () => ({ id: 'comment' }),
+      addCollaborator: vi.fn().mockResolvedValue({}),
+      createShared: async () => ({
+        id: 'private',
+        title: 'private',
+        project_id: null,
+        restricted: false,
+      }),
+    } as unknown as PersonalIssuesApi)
+    try {
+      for (const [projectId, participants, action] of [
+        [undefined, [], 'task_share_private'],
+        [undefined, [2], 'task_share_invited'],
+        ['project', [2], 'task_share_project'],
+      ] as const) {
+        await api.createShared(
+          'request',
+          { device_id: 'device', task_id: 'task', title: 'private' },
+          {
+            title: 'title',
+            description: 'private',
+            participants: [...participants],
+            assignee_id: null,
+            archived: false,
+            status: 'pending',
+            priority: 'medium',
+            due_at: null,
+          },
+          [],
+          projectId
+        )
+        await Promise.resolve()
+        expect(events.splice(0)).toEqual(
+          ['requested', 'succeeded'].map(stage => ({
+            name: 'collaboration_action',
+            properties: { source: 'cloud', action, stage },
+          }))
+        )
+      }
+      // The same dialog remains open on the new issue after a non-project share.
+      await api.comment('private', 'private')
+      await api.addCollaborator('private', 2)
+      await Promise.resolve()
+      expect(events).toEqual([])
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('counts only direct handoffs to another account and separates refused shares', async () => {
+    const events: unknown[] = []
+    const unsubscribe = subscribeBusinessEvents(event => {
+      if (event.name === 'collaboration_funnel') events.push(event.properties)
+    })
+    const input = {
+      title: 'private',
+      description: 'private',
+      participants: [] as number[],
+      assignee_id: 1,
+      archived: false,
+      status: 'pending',
+      priority: 'medium',
+      due_at: null,
+    } as const
+    const source = { device_id: 'device', task_id: 'task', title: 'private' }
+    const createShared = vi.fn().mockResolvedValue({ id: 'private' })
+    const api = observeTaskSharing({ createShared } as unknown as PersonalIssuesApi, 1)
+    try {
+      await api.createShared('key', source, input, [], 'project')
+      await api.createShared(
+        'key',
+        source,
+        {
+          ...input,
+          resource_participants: [{ kind: 'agent', id: 2 }],
+        },
+        []
+      )
+      const shared = { ...input, participants: [2] }
+      await api.createShared('key', undefined, shared, [])
+      await Promise.resolve()
+      expect(events).toEqual([])
+      await api.createShared('key', source, shared, [])
+      createShared.mockRejectedValueOnce(new Error('private failure'))
+      await expect(api.createShared('key', source, shared, [])).rejects.toThrow('private failure')
+      expect(events).toEqual(
+        ['handoff_requested', 'handoff_succeeded', 'handoff_requested', 'handoff_failed'].map(
+          step => ({ source: 'cloud', step })
+        )
+      )
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('separates successful handoffs from status changes on an incoming issue', async () => {
+    const events: unknown[] = []
+    const unsubscribe = subscribeBusinessEvents(event => {
+      if (event.name === 'collaboration_funnel') events.push(event.properties)
+    })
+    const change = {
+      by_user_id: 2,
+      trigger: 'user_update',
+      from_status: 'pending',
+      to_status: 'completed',
+    }
+    const issue = {
+      created_by_user_id: 1,
+      status: 'completed',
+      status_history: [change],
+      assignee_user_id: 2,
+    }
+    const api = {
+      projects: {},
+      issues: { assign: async () => issue, update: async () => issue },
+    } as unknown as SharedWorkspaceApi
+    try {
+      const sender = observeWorkspace(api, 'cloud', 1)
+      const recipient = observeWorkspace(api, 'cloud', 2)
+      const assign = { version: 1, assigneeType: 'user', assigneeId: '2' } as const
+      await sender.issues.assign('project', 'issue', assign)
+      await sender.issues.assign('project', 'issue', { ...assign, assigneeId: '3' })
+      await recipient.issues.assign('project', 'issue', assign)
+      await sender.issues.update('issue', { version: 2, status: 'completed' })
+      await recipient.issues.update('issue', { version: 2, status: 'completed' })
+      await Promise.resolve()
+      expect(events).toEqual(
+        [
+          'handoff_requested',
+          'handoff_succeeded',
+          'handoff_requested',
+          'handoff_unconfirmed',
+          'peer_completed',
+        ].map(step => ({
+          source: 'cloud',
+          step,
+        }))
+      )
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('keeps the rejected comment promise and reports no comment text or error details', async () => {
+    const events: unknown[] = []
+    const unsubscribe = subscribeBusinessEvents(event => events.push(event))
+    try {
+      const failure = new Error('private failure')
+      const pending = Promise.reject(failure)
+      const api = observeWorkspace(
+        {
+          projects: {},
+          comments: { create: () => pending },
+        } as unknown as SharedWorkspaceApi,
+        'cloud'
+      )
+      const result = api.comments.create('private-id', 'private text')
+      expect(result).toBe(pending)
+      await expect(result).rejects.toBe(failure)
+      expect(events).toEqual(
+        ['requested', 'failed'].map(stage => ({
+          name: 'collaboration_action',
+          properties: { source: 'cloud', action: 'issue_comment', stage },
+        }))
+      )
+    } finally {
+      unsubscribe()
+    }
+  })
+
   it('opens the linked group execution with Issue scope when its device alias is unavailable', async () => {
     const project = { id: 'project', project_store: 'backend' } as ProjectSessionInput['project']
     const address = { deviceId: 'runtime-alias', taskId: 'group-member-task' }
@@ -1740,6 +1951,26 @@ describe('Wework collaboration workspace API', () => {
     ).toHaveAttribute('data-refresh-key', '2')
   })
 
+  it.each(['failed', 'cancelled'] as const)(
+    'refreshes saved responsibilities once when a review ends as %s after a write',
+    outcome => {
+      const store = new RuntimeTaskLifecycleStore('review-' + outcome)
+      const review = createWorkingMethodsRefresh(store)
+      const address = { deviceId: 'local', taskId: 'review' }
+      const snapshots: string[] = []
+      let saved = 'original'
+      const stop = review.subscribeWorkingMethods(() => snapshots.push(saved))
+      review.onReviewAddress(address)
+      store.turnStarted(address, 'turn-1')
+      saved = 'updated'
+      expect(snapshots).toEqual([])
+      store.turnSettled(address, 'turn-1', outcome)
+      store.executorSettled(address)
+      stop()
+      expect(snapshots).toEqual(['updated'])
+    }
+  )
+
   it('does not refresh a local board for unrelated tasks or unchanged execution status', async () => {
     vi.useFakeTimers()
     const lifecycleStore = new RuntimeTaskLifecycleStore('local-board-refresh-scope')
@@ -2616,8 +2847,10 @@ describe('Wework collaboration workspace API', () => {
     expect(listCloudIssues).not.toHaveBeenCalled()
   })
 
-  it('does not route local Issue lookup failures to the cloud API', async () => {
-    const localFailure = new ApiError('Local Issue storage is unavailable', 500)
+  it.each([
+    new ApiError('Local Issue storage is unavailable', 500),
+    new DshExecutorTransportError('runtime_unavailable', 'Local task not found', true),
+  ])('does not route local Issue lookup failures to the cloud API: %s', async localFailure => {
     const localDeliveryApi = {
       ...createLocalDeliveryApi(),
       getLoopItem: vi.fn().mockRejectedValue(localFailure),
@@ -2638,7 +2871,10 @@ describe('Wework collaboration workspace API', () => {
     expect(getCloudIssue).not.toHaveBeenCalled()
   })
 
-  it('uses the cloud API when a local Issue lookup reports not found', async () => {
+  it.each([
+    new ApiError('Issue not found', 404),
+    new DshExecutorTransportError('not_found', 'task not found'),
+  ])('uses the cloud API when a local Issue lookup reports not found: %s', async missing => {
     const cloudIssue = {
       id: 'cloud-issue',
       cloud_project_id: 'cloud-project',
@@ -2646,7 +2882,7 @@ describe('Wework collaboration workspace API', () => {
     }
     const localDeliveryApi = {
       ...createLocalDeliveryApi(),
-      getLoopItem: vi.fn().mockRejectedValue(new Error('Local task not found')),
+      getLoopItem: vi.fn().mockRejectedValue(missing),
     } as unknown as DeliveryApi
     const getCloudIssue = vi.fn().mockResolvedValue(cloudIssue)
     const api = createWeworkPlatformApi(

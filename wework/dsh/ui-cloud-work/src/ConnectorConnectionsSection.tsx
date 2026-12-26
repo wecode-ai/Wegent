@@ -78,9 +78,7 @@ function ConnectorConnectionsSession({ apiBaseUrl, token }: ConnectorConnections
                 data-testid={`connector-connection-${app.slug}`}
               >
                 <div className="min-w-0 grow basis-40">
-                  <p className="truncate text-sm font-medium text-text-primary">
-                    {app.runtime_name ?? app.name}
-                  </p>
+                  <p className="truncate text-sm font-medium text-text-primary">{app.name}</p>
                   <p className="mt-1 text-xs text-text-secondary">
                     {t(
                       expired
