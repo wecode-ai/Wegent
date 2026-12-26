@@ -68,15 +68,18 @@ async fn reject_device_queue_admission(cancelled: bool) -> String {
         ..ExecutionRequest::default()
     };
     let input = BridgeInput {
-        model_string: "test-model",
-        previous_response_id: None,
-        project_id: None,
+        response: wegent_responses_streaming::response_object::ResponseObject::in_progress(
+            TEST_TASK_ID,
+            TEST_CREATED_AT,
+            "test-model",
+            None,
+            None,
+        ),
         request_id: "request-id",
-        created_at: TEST_CREATED_AT,
         target_url: None,
     };
     let body =
-        stream_callback(&app, &request, &input, Some("test-device")).expect("callback bridge");
+        stream_callback(&app, &request, input, Some("test-device")).expect("callback bridge");
     let permits: Vec<_> = std::iter::from_fn(|| app.responses_dispatch.reserve()).collect();
     assert!(!permits.is_empty());
     let output = drain_stream(body).await;

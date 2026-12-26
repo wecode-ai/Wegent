@@ -39,28 +39,11 @@ pub struct ResponseObject {
 impl ResponseObject {
     /// The non-SSE executor response: `id = f"resp_{task_id}"`, `status
     /// "queued"`, the built `output`, and the always-null pending-input fields.
-    pub fn queued(
-        task_id: i64,
-        created_at: i64,
-        model: &str,
-        output: Vec<Value>,
-        previous_response_id: Option<String>,
-        project_id: Option<i64>,
-    ) -> Self {
-        let (pending_user_input, pending_user_input_payload) = extract_pending_user_input_state();
+    pub fn queued(self, output: Vec<Value>) -> Self {
         Self {
-            id: format!("resp_{task_id}"),
-            object: "response",
-            created_at,
             status: "queued",
-            error: None,
-            model: model.to_string(),
             output,
-            // `pending_user_input or None` / `pending_user_input_payload`.
-            pending_user_input: pending_user_input.then_some(true),
-            pending_user_input_payload,
-            previous_response_id,
-            project_id,
+            ..self
         }
     }
 }
@@ -82,6 +65,7 @@ impl ResponseObject {
         previous_response_id: Option<String>,
         project_id: Option<i64>,
     ) -> Self {
+        let (pending, pending_user_input_payload) = extract_pending_user_input_state();
         Self {
             id: format!("resp_{task_id}"),
             object: "response",
@@ -90,8 +74,8 @@ impl ResponseObject {
             error: None,
             model: model.to_string(),
             output: Vec::new(),
-            pending_user_input: None,
-            pending_user_input_payload: None,
+            pending_user_input: pending.then_some(true),
+            pending_user_input_payload,
             previous_response_id,
             project_id,
         }
@@ -138,14 +122,14 @@ mod tests {
 
     #[test]
     fn queued_object_matches_the_recorded_shape_and_order() {
-        let object = ResponseObject::queued(
+        let object = ResponseObject::in_progress(
             801_406_538_446_277,
             1_791_613_442,
             "ns-a#team-alpha",
-            Vec::new(),
             None,
             None,
-        );
+        )
+        .queued(Vec::new());
         assert_eq!(
             serde_json::to_value(&object).expect("serialize"),
             json!({
@@ -165,14 +149,14 @@ mod tests {
 
     #[test]
     fn queued_object_echoes_the_project_id_after_previous_response_id() {
-        let object = ResponseObject::queued(
+        let object = ResponseObject::in_progress(
             801_406_538_446_277,
             1_791_613_442,
             "ns-a#team-alpha",
-            Vec::new(),
             Some("resp_801406538446276".to_string()),
             Some(2584),
-        );
+        )
+        .queued(Vec::new());
         let rendered = serde_json::to_string(&object).expect("serialize");
         // The key serializes after `previous_response_id`.
         assert!(

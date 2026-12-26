@@ -34,16 +34,8 @@ pub fn format_sse_event(data: &Value) -> String {
 
 /// The two framing events (`response.created`, `response.in_progress`) for the
 /// streaming create response.
-pub fn framing_events(
-    task_id: i64,
-    created_at: i64,
-    model: &str,
-    previous_response_id: Option<String>,
-    project_id: Option<i64>,
-) -> Vec<Bytes> {
-    let response =
-        ResponseObject::in_progress(task_id, created_at, model, previous_response_id, project_id);
-    let response = serde_json::to_value(&response).expect("the response object serializes");
+pub fn framing_events(response: &ResponseObject) -> Vec<Bytes> {
+    let response = serde_json::to_value(response).expect("the response object serializes");
     let mut events = Vec::with_capacity(2);
     for (sequence_number, event_type) in
         [(0_i64, "response.created"), (1_i64, "response.in_progress")]
@@ -82,13 +74,13 @@ mod tests {
 
     #[test]
     fn framing_events_match_the_recorded_body() {
-        let events = framing_events(
+        let events = framing_events(&ResponseObject::in_progress(
             388_814_799_879_330,
             1_791_613_529,
             "default#live-topic-generator-poc-v9",
             None,
             None,
-        );
+        ));
         let first = String::from_utf8(events[0].to_vec()).unwrap();
         assert!(first.starts_with("data: {\"response\": {\"id\": \"resp_388814799879330\""));
         assert!(first.contains("\"status\": \"in_progress\""));
@@ -101,13 +93,13 @@ mod tests {
 
     #[test]
     fn a_follow_up_keeps_the_previous_response_id_and_literal_unicode() {
-        let events = framing_events(
+        let events = framing_events(&ResponseObject::in_progress(
             893_078_319_851_631,
             1_791_613_309,
             "tqt-weather#千问天气通#ali-qwen3.7-plus(公网)",
             Some("resp_893078319851631".to_string()),
             Some(2584),
-        );
+        ));
         let first = String::from_utf8(events[0].to_vec()).unwrap();
         // `ensure_ascii=False` keeps the Chinese literal.
         assert!(first.contains("千问天气通"));

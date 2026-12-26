@@ -700,13 +700,6 @@ async fn create_response_flow(
     // Task keeps its stored workspace refs, project id, and labels, while a new
     // Task carries the rewrite. The builder reads this snapshot directly.
     let task_json = setup.task_json.clone();
-    let task_project_id = setup.workspace_project_id;
-    // `_task_to_response_object`'s `task_dict["project_id"]`: the Task row's
-    // physical `project_id` column (`chat_session.py:157-166`), not
-    // `workspace_project_id`'s label fallback — a deleted project clears the
-    // column but keeps the label, and the echo must not resurrect it.
-    let response_project_id = setup.raw_project_id;
-
     // `_get_current_knowledge_base_refs` / `_get_inherited_knowledge_base_refs`
     // (`openapi_responses.py:237-254`): this request's normalized KB refs, else
     // the task's persisted API scopes. The inherited refs only feed
@@ -753,8 +746,6 @@ async fn create_response_flow(
         new_session,
         pipeline_confirm,
         model_string: &input.model,
-        task_project_id,
-        response_project_id,
         device_id,
         executor_name: &setup.assistant_executor_name,
         executor_namespace: &setup.assistant_executor_namespace,
