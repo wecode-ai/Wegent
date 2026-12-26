@@ -1,4 +1,8 @@
 import BTree, { EmptyBTree } from 'sorted-btree'
+import {
+  appendHistory,
+  prependHistory,
+} from '../../../packages/chat-core/src/runtime-history-pages'
 import type {
   ProcessingBlock,
   RuntimeConversationTurn as Turn,
@@ -14,10 +18,9 @@ import type { TranscriptEdges } from './runtimeTranscript'
 interface Child {
   turnId: string
   block: ProcessingBlock
-  next?: Child
 }
 export interface PendingChildren {
-  links: BTree<string, Child>
+  links: BTree<string, Child[]>
 }
 
 function key(session: number | undefined, id: string) {
@@ -25,19 +28,47 @@ function key(session: number | undefined, id: string) {
 }
 
 export function pendingChildren(turns: Turn[], later?: PendingChildren): PendingChildren {
-  let links: BTree<string, Child> = later?.links ?? EmptyBTree
-  // Walk backward so earlier pages prepend to the existing child order.
-  for (let i = turns.length - 1; i >= 0; i--) {
-    const turn = turns[i]!
+  const page = new Map<string, Child[]>()
+  for (const turn of turns) {
     if (!turn.id) continue
-    for (let j = turn.items.length - 1; j >= 0; j--) {
-      const item = turn.items[j]!
+    for (const item of turn.items) {
       if (item.type !== 'block') continue
       const block = item.block
       if (!block.parentToolUseId) continue
       const parent = key(turn.sessionOffset, block.parentToolUseId)
-      links = links.with(parent, { turnId: turn.id, block, next: links.get(parent) }, true)
+      const child = { turnId: turn.id, block }
+      const children = page.get(parent)
+      if (children) children.push(child)
+      else page.set(parent, [child])
     }
+  }
+  let links: BTree<string, Child[]> = later?.links ?? EmptyBTree
+  for (const [parent, children] of page) {
+    links = links.with(parent, prependHistory(children, links.get(parent) ?? [], 0), true)
+  }
+  return { links }
+}
+
+// A verified overlap preserves the older cursor. The prefix leaving the
+// latest page is now between previously fetched history and that overlap.
+export function advanceChildHistory(
+  previous: TranscriptEdges,
+  firstId: string,
+  refreshed: TranscriptEdges['latest']
+) {
+  const { olderChildren, latestChildren } = previous
+  if (!latestChildren?.links.size) return olderChildren
+  const moved = new Set<string>()
+  for (const id of previous.latest.keys()) {
+    if (id === firstId) break
+    if (id && !refreshed.has(id)) moved.add(id)
+  }
+  if (!moved.size) return olderChildren
+  let links: BTree<string, Child[]> = olderChildren?.links ?? EmptyBTree
+  for (const [parent, children] of latestChildren.links.entries()) {
+    const prefix = children.filter(child => moved.has(child.turnId))
+    if (prefix.length)
+      links = links.with(parent, appendHistory(links.get(parent) ?? [], prefix), true)
   }
   return { links }
 }
@@ -57,7 +88,7 @@ export function attachLaterChildren(
       const owner = key(turn.sessionOffset, item.block.id)
       const children: ProcessingBlock[] = []
       for (const source of [history, latest]) {
-        for (let link = source?.links.get(owner); link; link = link.next) {
+        for (const link of source?.links.get(owner) ?? []) {
           // The native turn merge handles children split inside the same turn.
           if (link.turnId !== turn.id && !superseded.has(link.turnId)) children.push(link.block)
         }
@@ -113,11 +144,11 @@ export function refreshRetainedParent(
     const block = row.blocks[index]!
     if (block.type !== 'subagent') continue
     const remove = new Set<string>()
-    for (let link = previous?.links.get(owner); link; link = link.next) {
+    for (const link of previous?.links.get(owner) ?? []) {
       if (refreshed.has(link.turnId) || superseded.has(link.turnId)) remove.add(link.block.id)
     }
     const children: ProcessingBlock[] = []
-    for (let link = latest?.links.get(owner); link; link = link.next) {
+    for (const link of latest?.links.get(owner) ?? []) {
       if (!superseded.has(link.turnId)) children.push(link.block)
     }
     if (!remove.size && !children.length) continue

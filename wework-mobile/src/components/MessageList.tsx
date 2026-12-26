@@ -458,8 +458,9 @@ const Message = memo(
     previous.onLongPress === next.onLongPress &&
     previous.onRequestUserInputSubmit === next.onRequestUserInputSubmit &&
     previous.onRequestUserInputSkip === next.onRequestUserInputSkip &&
-    previous.pendingInputKeys.size === next.pendingInputKeys.size &&
-    [...previous.pendingInputKeys].every(key => next.pendingInputKeys.has(key))
+    (previous.pendingInputKeys === next.pendingInputKeys ||
+      (previous.pendingInputKeys.size === next.pendingInputKeys.size &&
+        [...previous.pendingInputKeys].every(key => next.pendingInputKeys.has(key))))
 )
 
 function AssistantCopyAction({

@@ -1862,6 +1862,96 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     }
   )
 
+  it.each(['refresh', 'reconnect'] as const)(
+    'retains child order when the latest page advances before loading the owner on %s',
+    async reason => {
+      const output = (id: string, position: number, content = id) => ({
+        id,
+        position,
+        type: 'block' as const,
+        block: {
+          id,
+          type: 'text' as const,
+          parent_tool_use_id: 'worker',
+          content,
+          createdAt: position,
+          status: 'done' as const,
+        },
+      })
+      const owner = {
+        id: 'worker',
+        position: 1,
+        type: 'block' as const,
+        block: {
+          id: 'worker',
+          type: 'subagent' as const,
+          agent_thread_id: 'worker-thread',
+          createdAt: 1,
+          status: 'done' as const,
+        },
+      }
+      const turn = (
+        id: string,
+        position: number,
+        item?: typeof owner | ReturnType<typeof output>
+      ) => ({
+        id,
+        status: 'completed',
+        items: [
+          ...(item ? [item] : []),
+          { id: 'reply-' + id, position, type: 'assistant_text' as const, content: id },
+        ],
+      })
+      const read = (
+        turns: ReturnType<typeof turn>[],
+        cursor: string | null,
+        supersededTurnIds: string[] = []
+      ) =>
+        getTranscript.mockResolvedValueOnce(
+          projectMobileRuntimeTranscript({
+            ...page('', cursor),
+            threadId: 'root',
+            hasMoreBefore: !!cursor,
+            running: false,
+            messages: [],
+            turns,
+            supersededTurnIds,
+          })
+        )
+      const c = turn('C', 6, output('third', 5))
+      const d = turn('D', 8, output('fourth', 7))
+      const e = turn('E', 10, output('fifth', 9))
+      read([c, d, e], 'before-C')
+      await load()
+      read([turn('B', 4, output('second', 3))], 'before-B')
+      await act(() => state.loadMoreMessagesBefore())
+      const f = turn('F', 11)
+      const changed = turn('D', 8, output('fourth', 7, 'updated'))
+      for (const turns of [
+        [changed, e, f],
+        [changed, e, f],
+        [e, f, turn('G', 12)],
+      ]) {
+        read(turns, 'before-' + turns[0]!.id)
+        await act(async () => {
+          await state.reloadTranscript(first, reason)
+        })
+        expect(state.beforeCursor).toBe('before-B')
+      }
+      read([turn('A', 2, owner)], null, reason === 'reconnect' ? ['C'] : [])
+      await act(() => state.loadMoreMessagesBefore())
+      expect(
+        collectMobileSubagents(state.messages)[0]?.children?.map(
+          child => child.type === 'text' && child.content
+        )
+      ).toEqual(
+        reason === 'reconnect'
+          ? ['second', 'updated', 'fifth']
+          : ['second', 'third', 'updated', 'fifth']
+      )
+    }
+  )
+
   it('combines file edits from older pages with the final answer', async () => {
     getTranscript.mockResolvedValueOnce(splitPage('tail'))
     await load()

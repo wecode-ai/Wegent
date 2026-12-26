@@ -106,8 +106,8 @@ export function hydrateRuntimeTranscript(
     !first.runtimeClientUserMessageId
   let confirmedClient: ChatMessage['runtimeClientUserMessageId']
   const prompts = new Map<string, ChatMessage>()
-  const keep = (message: ChatMessage, index: number) => {
-    const turn = activeTurn(message)
+  const openingTurn = splitOpening ? first.subtaskId : undefined
+  const keep = (message: ChatMessage, index: number, turn: string | undefined) => {
     return (
       unboundLocalPrompt(message) ||
       snapshotIds.has(message.id) ||
@@ -127,21 +127,22 @@ export function hydrateRuntimeTranscript(
   }
   const retained: ChatMessage[] = []
   previous.forEach((message, index) => {
+    const turn = activeTurn(message)
     // A steer creates a new reply row, but only the first response may
     // identify its opening user. Carry proof across views of this turn only.
-    if (splitOpening && sameMessageTurn(message, first)) {
+    if (openingTurn && turn === openingTurn && sameMessageTurn(message, first)) {
       if (message.role === 'assistant') confirmedClient ??= message.runtimeClientUserMessageId
       if (message.role === 'user' && !message.runtimeGuidance && !snapshotIds.has(message.id))
         prompts.set(message.id, message)
     }
-    if (!keep(message, index)) return
+    if (!keep(message, index, turn)) return
     const slots = updates?.targets.get(message)
     if (slots)
       message = refreshRetainedParent(
         message,
         slots,
         edges?.latestChildren,
-        children,
+        latest.edges.latestChildren,
         latest.edges.latest,
         superseded
       )

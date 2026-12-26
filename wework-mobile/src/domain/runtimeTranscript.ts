@@ -14,7 +14,12 @@ import type {
 import { prependPositionedBlocks } from './positionedBlockPage'
 import { projectedAgent } from './mobileProcessingBlocks'
 import { mobileAssistantViewId } from './mobileGuidance'
-import { attachLaterChildren, pendingChildren, type PendingChildren } from './transcriptChildren'
+import {
+  advanceChildHistory,
+  attachLaterChildren,
+  pendingChildren,
+  type PendingChildren,
+} from './transcriptChildren'
 
 export interface TranscriptEdges {
   oldest?: Turn
@@ -174,17 +179,20 @@ export function latestTranscriptPage(
   const native = pageTurns.get(page.messages)
   let latest = native?.byId ?? new Map<string | null, Turn>()
   let first = native?.first
+  let olderChildren = previous?.olderChildren
   let gap: 'new-turn' | 'missing-items' | undefined
   if (native && first?.id && previous && (page.beforeCursor || page.hasMoreBefore)) {
     const known = previous.latest.get(first.id)
     const joined = restorePrefix(first, known, visible)
     if (!joined) gap = known ? 'missing-items' : 'new-turn'
-    else if (joined !== first) {
-      first = joined
-      latest = new Map(latest).set(joined.id, joined)
-      page = {
-        ...page,
-        messages: mobileRows(page, [joined, ...native.turns.slice(1)]),
+    else {
+      olderChildren = advanceChildHistory(previous, first.id, latest)
+      if (joined !== first) {
+        first = joined
+        latest = new Map(latest).set(joined.id, joined)
+        const turns = [joined, ...native.turns.slice(1)]
+        latestChildren = pendingChildren(turns)
+        page = { ...page, messages: mobileRows(page, turns) }
       }
     }
   }
@@ -193,7 +201,7 @@ export function latestTranscriptPage(
     latest,
     oldest: sameTurn(oldest, first) ? first : oldest,
     latestChildren,
-    olderChildren: previous?.olderChildren,
+    olderChildren,
   }
   return { page, first, gap, edges }
 }
