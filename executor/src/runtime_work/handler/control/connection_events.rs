@@ -174,25 +174,28 @@ impl RuntimeWorkRpcHandler {
         thread: &str,
         request: &mut ExecutionRequest,
     ) -> bool {
-        let (change_requests, scope, allows_timer) = self
+        // A portable Codex session can precede the local task. Unbound
+        // records still belong to that thread, but a CI wait needs a live grant.
+        let mut change_requests = None;
+        let restricted = self
             .store
             .read_task(task, |link| {
-                let change_requests =
-                    link.runtime_handle["changeRequests"]
-                        .as_array()
-                        .map(|urls| {
-                            urls.iter()
-                                .filter_map(Value::as_str)
-                                .filter_map(|url| canonical_pr(url).ok())
-                                .collect::<Vec<_>>()
-                        });
-                (
-                    change_requests,
-                    ci::binding(link),
-                    ci::allows_issue_timer(link),
-                )
+                change_requests = link.runtime_handle["changeRequests"]
+                    .as_array()
+                    .map(|urls| {
+                        urls.iter()
+                            .filter_map(Value::as_str)
+                            .filter_map(|url| canonical_pr(url).ok())
+                            .collect::<Vec<_>>()
+                    });
+                workbench_control::delegated_ci_origin(&link.runtime_handle["origin"])
+                    .then(|| link.event_identity_snapshot())
             })
-            .unwrap_or((None, None, false));
+            .flatten();
+        let delegated = request
+            .extra
+            .get("origin")
+            .is_some_and(workbench_control::delegated_ci_origin);
         let path = self.event_subscription_path();
         let task = task.to_owned();
         let thread = thread.to_owned();
@@ -203,12 +206,12 @@ impl RuntimeWorkRpcHandler {
                     .into_iter()
                     .flat_map(|records| records.values())
                     .filter(|record| {
-                        (record.get("ci_binding") == scope.as_ref()
-                            || (allows_timer
-                                && record.get("ci_binding").is_none()
-                                && record["source"]["providerId"] == timer::ID))
-                            && record["session"]["engine"] == "Codex"
+                        record["session"]["engine"] == "Codex"
                             && record["session"]["id"] == thread
+                            && restricted.as_ref().map_or_else(
+                                || !delegated && record.get("ci_binding").is_none(),
+                                |link| ci::can_read_subscription(record, link),
+                            )
                     })
                     .map(|record| {
                         let source = &record["source"];
@@ -329,9 +332,6 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(in crate::runtime_work::handler) fn prepare_connection_event_store(&self) {
-        let previous = self
-            .connection_event_store_preparation_pending
-            .load(Ordering::Acquire);
         let result = event_store::prepare_existing(&self.event_subscription_path());
         self.connection_event_store_preparation_pending
             .store(result.is_err(), Ordering::Release);
@@ -340,7 +340,12 @@ impl RuntimeWorkRpcHandler {
                 "runtime connection event store preparation failed",
                 &[("code", error.code)],
             );
-        } else if previous {
+        } else if self
+            .connection_event_recovery_deferred
+            .swap(false, Ordering::AcqRel)
+        {
+            // Only a deferred admission requires another recovery pass. Missing
+            // optional CI indexes alone never invalidate successful recovery.
             self.reconcile_command_recovery();
         }
     }
@@ -628,7 +633,10 @@ impl RuntimeWorkRpcHandler {
         args: Value,
     ) -> Result<Value, AppIpcError> {
         let ci_only = context.ci_only();
-        if !ci_only && context.request.extra.contains_key("standInDelegation") {
+        if !ci_only
+            && context.request.extra.contains_key("standInDelegation")
+            && !workbench_control::is_scoped_connection_event_operation(operation)
+        {
             return Err(ci::denied());
         }
         let listing = operation == "list_connection_event_subscriptions";
@@ -742,7 +750,7 @@ impl RuntimeWorkRpcHandler {
                     .filter(|record| if timers_only {
                         ci::is_issue_timer_record(record, &link)
                     } else {
-                        ci::matches_task_scope(record, &link)
+                        ci::can_read_subscription(record, &link)
                     })
                     .map(public_subscription)
                     .collect::<Vec<_>>()}))
@@ -785,6 +793,9 @@ impl RuntimeWorkRpcHandler {
             if !ci::matches_task_scope(&record, &link) {
                 return Err(ci::denied());
             }
+            if ci_only {
+                self.check_ci_identity(context, &link)?;
+            }
             record["status"] = json!("cancelled");
             self.save_event_subscription(&id, &record)?;
             self.remove_queued_event_continuation(&id, &record).await?;
@@ -794,6 +805,12 @@ impl RuntimeWorkRpcHandler {
                 .finish_cloud_connection_cancellation(&id, &mut record)
                 .await;
             self.stop_unbound_temporary_provider(&record).await?;
+            if ci_only
+                && (self.check_ci_identity(context, &link).is_err()
+                    || !ci::can_read_subscription(&record, &link))
+            {
+                return Ok(json!({"subscription":{"subscription_key":key,"status":"cancelled"}}));
+            }
             return Ok(json!({"subscription":public_subscription(&record)}));
         }
         let filter = conditions::resolve(&args)?;
@@ -924,96 +941,107 @@ impl RuntimeWorkRpcHandler {
         // Run durable inquiry polling concurrently with ordinary subscription
         // dispatch so a slow DingTalk status check never delays regular events.
         let inquiries = self.poll_dingtalk_inquiries(maintenance);
-        let subscriptions = async {
-            if maintenance
-                && self
-                    .connection_event_store_preparation_pending
-                    .load(Ordering::Acquire)
-            {
-                let handler = self.clone();
-                tokio::task::spawn_blocking(move || handler.prepare_connection_event_store())
-                    .await
-                    .map_err(|error| {
-                        AppIpcError::new("control_storage_failed", error.to_string())
-                    })?;
-            }
-            let records = event_store::read(
-                &self.event_subscription_path(),
-                event_store::Scope::ActiveOperations,
-                |state| {
-                    Ok(state["operations"]
-                        .as_object()
-                        .unwrap()
-                        .iter()
-                        .filter(|(_, record)| {
-                            if maintenance || local_timeout_due(record, now_ms()) {
-                                return true;
-                            }
-                            if record["status"] == "pending"
-                                && record["pending_wakeup"] == true
-                                && record["cloud_subscription"].is_null()
-                            {
-                                return true;
-                            }
-                            if !collect
-                                || record["status"] != "armed"
-                                || record["cloud_subscription"].is_object()
-                            {
-                                return false;
-                            }
-                            let source = record["observation_id"]
-                                .as_str()
-                                .and_then(|id| state["observations"].get(id));
-                            source.is_some_and(|source| {
-                                source["last_collected_at"] != record["last_collected_at"]
-                                    || source["error_code"] != record["error_code"]
-                                    || source["retry_pending"] != record["retry_pending"]
-                            })
-                        })
-                        .map(|(id, record)| (id.clone(), record.clone()))
-                        .collect::<serde_json::Map<String, Value>>())
-                },
-            )?;
-            let mut by_task = std::collections::BTreeMap::<String, Vec<_>>::new();
-            for (id, snapshot) in records {
-                let task = snapshot["task_id"].as_str().unwrap_or_default().to_owned();
-                by_task.entry(task).or_default().push((id, snapshot));
-            }
-            let mut workers = stream::iter(by_task)
-                .map(|(task, records)| async move {
-                    let mut project_observations = false;
-                    for (id, snapshot) in records {
-                        if let Err(error) = Box::pin(self.poll_subscription(
-                            &id,
-                            snapshot,
-                            &mut project_observations,
-                        ))
-                        .await
-                        {
-                            log_executor_event(
-                                "Conversation event processing deferred",
-                                &[("code", error.code)],
-                            );
-                        }
-                    }
-                    if project_observations {
-                        if let Err(error) =
-                            self.reconcile_task_projection(&event_store::lock_projection(&task))
-                        {
-                            log_executor_event(
-                                "Conversation event projection deferred",
-                                &[("code", error.code)],
-                            );
-                        }
-                    }
-                })
-                .buffer_unordered(4);
-            while workers.next().await.is_some() {}
-            Ok::<(), AppIpcError>(())
-        };
+        let subscriptions = self.dispatch_subscription_operations(maintenance, collect, None);
         let (inquiry_result, subscription_result) = tokio::join!(inquiries, subscriptions);
         inquiry_result?;
-        subscription_result?;
+        subscription_result
+    }
+
+    pub(in crate::runtime_work::handler) async fn dispatch_subscription_operations(
+        &self,
+        maintenance: bool,
+        collect: bool,
+        released_task: Option<&str>,
+    ) -> Result<(), AppIpcError> {
+        if maintenance
+            && self
+                .connection_event_store_preparation_pending
+                .load(Ordering::Acquire)
+        {
+            let handler = self.clone();
+            tokio::task::spawn_blocking(move || handler.prepare_connection_event_store())
+                .await
+                .map_err(|error| AppIpcError::new("control_storage_failed", error.to_string()))?;
+        }
+        let records = event_store::read(
+            &self.event_subscription_path(),
+            released_task.map_or(
+                event_store::Scope::ActiveOperations,
+                event_store::Scope::PendingTask,
+            ),
+            |state| {
+                Ok(state["operations"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .filter(|(_, record)| {
+                        if let Some(task) = released_task {
+                            return record["task_id"] == task
+                                && record["status"] == "pending"
+                                && record["ci_binding"].is_string()
+                                && record["pending_wakeup"] == true
+                                && record["cloud_subscription"].is_null();
+                        }
+                        if maintenance || local_timeout_due(record, now_ms()) {
+                            return true;
+                        }
+                        if record["status"] == "pending"
+                            && record["pending_wakeup"] == true
+                            && record["cloud_subscription"].is_null()
+                        {
+                            return true;
+                        }
+                        if !collect
+                            || record["status"] != "armed"
+                            || record["cloud_subscription"].is_object()
+                        {
+                            return false;
+                        }
+                        let source = record["observation_id"]
+                            .as_str()
+                            .and_then(|id| state["observations"].get(id));
+                        source.is_some_and(|source| {
+                            source["last_collected_at"] != record["last_collected_at"]
+                                || source["error_code"] != record["error_code"]
+                                || source["retry_pending"] != record["retry_pending"]
+                        })
+                    })
+                    .map(|(id, record)| (id.clone(), record.clone()))
+                    .collect::<serde_json::Map<String, Value>>())
+            },
+        )?;
+        let mut by_task = std::collections::BTreeMap::<String, Vec<_>>::new();
+        for (id, snapshot) in records {
+            let task = snapshot["task_id"].as_str().unwrap_or_default().to_owned();
+            by_task.entry(task).or_default().push((id, snapshot));
+        }
+        let mut workers = stream::iter(by_task)
+            .map(|(task, records)| async move {
+                let mut project_observations = false;
+                for (id, snapshot) in records {
+                    if let Err(error) =
+                        Box::pin(self.poll_subscription(&id, snapshot, &mut project_observations))
+                            .await
+                    {
+                        log_executor_event(
+                            "Conversation event processing deferred",
+                            &[("code", error.code)],
+                        );
+                    }
+                }
+                if project_observations {
+                    if let Err(error) =
+                        self.reconcile_task_projection(&event_store::lock_projection(&task))
+                    {
+                        log_executor_event(
+                            "Conversation event projection deferred",
+                            &[("code", error.code)],
+                        );
+                    }
+                }
+            })
+            .buffer_unordered(4);
+        while workers.next().await.is_some() {}
         Ok(())
     }
 

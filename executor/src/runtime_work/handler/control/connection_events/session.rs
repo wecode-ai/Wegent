@@ -47,12 +47,8 @@ pub(super) fn validate(record: &Value, link: &RuntimeTaskLink) -> Result<(), App
     if expected["engine"].as_str().is_none() || expected["id"].as_str().is_none_or(str::is_empty) {
         return Err(invalid("Event wait has no original native session binding"));
     }
-    if !ci::matches_task_scope(record, link) || expected["engine"].as_str() != engine(link) {
+    if !ci::can_read_subscription(record, link) || expected["engine"].as_str() != engine(link) {
         return Err(changed());
-    }
-    if record["ci_binding"].is_string() {
-        // The owner may have unlinked the sole authorized PR since arming.
-        ci::check_repository(link, &record["source"]).map_err(|_| changed())?;
     }
     if binding(link)? != *expected {
         return Err(changed());
@@ -99,7 +95,7 @@ impl RuntimeWorkRpcHandler {
             let current = if record.get("ci_binding").is_some() {
                 Some(
                     self.store
-                        .read_task(task, RuntimeTaskLink::shell_execution_snapshot)
+                        .read_task(task, RuntimeTaskLink::event_identity_snapshot)
                         .ok_or_else(ci::denied)?,
                 )
             } else {

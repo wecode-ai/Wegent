@@ -358,7 +358,8 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn notify_stand_in_completion(&self, id: &str, completion: StandInCompletion) {
-        if completion.waiting_ci {
+        if completion.waiting_ci && self.ci_turn_released.send(id.to_owned()).is_err() {
+            // The dispatcher may not have started yet. Keep one wakeup for it.
             self.connection_observation_wakeup.notify_one();
         }
         if let (Some((user, child_task_id)), Some(receipt)) =

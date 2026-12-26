@@ -35,13 +35,31 @@ impl RuntimeWorkRpcHandler {
             return;
         }
         let handler = self.clone();
+        let mut released = self.ci_turn_released.subscribe();
         runtime.spawn(async move {
             loop {
-                handler.connection_observation_wakeup.notified().await;
-                if let Err(error) = handler
-                    .dispatch_conversation_connection_events(false, false)
-                    .await
-                {
+                let task = tokio::select! {
+                    _ = handler.connection_observation_wakeup.notified() => None,
+                    next = released.recv() => match next {
+                        Ok(task) => Some(task),
+                        // Notifications are hints. Replay durable wakeups on overflow.
+                        Err(broadcast::error::RecvError::Lagged(_)) => None,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    },
+                };
+                let result = match task {
+                    Some(task) => {
+                        handler
+                            .dispatch_subscription_operations(false, false, Some(&task))
+                            .await
+                    }
+                    None => {
+                        handler
+                            .dispatch_conversation_connection_events(false, false)
+                            .await
+                    }
+                };
+                if let Err(error) = result {
                     log_executor_event("Connection event delivery failed", &[("code", error.code)]);
                 }
             }

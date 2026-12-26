@@ -10,7 +10,7 @@ impl RuntimeWorkRpcHandler {
         let task = context.task_id.as_str();
         let link = self
             .store
-            .read_task(task, RuntimeTaskLink::shell_execution_snapshot)
+            .read_task(task, RuntimeTaskLink::event_identity_snapshot)
             .ok_or_else(|| invalid("Conversation not found"))?;
         let ci_only = context.ci_only();
         if ci_only {
@@ -45,6 +45,9 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(invalid("This observation is no longer active"));
         }
+        if record["ci_binding"].is_string() {
+            ci::check_repository(&link, &record["source"])?;
+        }
         if record["cloud_registration"].is_object() || record["cloud_subscription"].is_object() {
             record["cloud_refresh_pending"] = json!(true);
             record["refresh_pending"] = json!(true);
@@ -68,6 +71,9 @@ impl RuntimeWorkRpcHandler {
                 record["retry_pending"] = observation["retry_pending"].clone();
             }
             record["refresh_pending"] = json!(false);
+        }
+        if ci_only {
+            self.check_current_ci_binding(&link)?;
         }
         self.save_event_subscription(&id, &record)?;
         Ok(json!({"subscription":public_subscription(&record)}))

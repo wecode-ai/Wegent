@@ -958,20 +958,9 @@ url = git@git.example:other/repo.git
             .lock()
             .unwrap()
             .has_queued_task("caller"));
-        use futures_util::FutureExt;
-        // Consume the capture notification, as a busy dispatcher would.
-        let wakeup = || {
-            handler
-                .connection_observation_wakeup
-                .notified()
-                .now_or_never()
-        };
-        let _ = wakeup();
+        let mut released = handler.ci_turn_released.subscribe();
         assert!(handler.finish_local_task("caller", turn, Some(thread.into()), "done"));
-        assert!(
-            wakeup().is_some(),
-            "yielding to CI must wake the dispatcher"
-        );
+        assert_eq!(released.try_recv().unwrap(), "caller");
         let waiting = handler.store.get_task("caller").unwrap();
         assert_eq!(
             waiting.runtime_handle["standInResult"]["status"],
@@ -1018,7 +1007,7 @@ url = git@git.example:other/repo.git
     }
     if delegated {
         // A pending event must start the next turn without a maintenance pass.
-        Box::pin(handler.dispatch_conversation_connection_events(false, false))
+        Box::pin(handler.dispatch_subscription_operations(false, false, Some("caller")))
             .await
             .unwrap();
     } else {

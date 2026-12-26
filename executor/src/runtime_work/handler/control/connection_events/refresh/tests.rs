@@ -217,72 +217,136 @@ fn desktop_ci_refresh_requires_current_assignment_and_cloud_task_access() {
         .build()
         .unwrap()
         .block_on(async {
-            let root = tempfile::tempdir().unwrap();
-            let _home = EnvGuard::home(root.path().to_str().unwrap());
-            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false")
-                .with_backend_device_route(Arc::new(Mutex::new(Some("app-record-83".into()))));
-            let source = json!({
-                "providerId":"@wegent/dsh-connection-git/github","profile":"[\"https://github.com\",\"7\"]",
-                "kind":"repository","id":"42","name":"org/repo","transport":"cli",
-                "monitoredObjects":[{"entityKind":"change_request","number":1}]
-            });
-            let counts = Arc::new(Mutex::new((0, 0)));
-            let app = ci_refresh_server(handler.clone(), source.clone(), counts.clone());
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            handler.configure_connection_host(json!({
-                "url":format!("http://{address}/wework/connections/v1/rpc"),"token":"a".repeat(64)
-            })).unwrap();
-            let connect = |session: &str| {
-                *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
-                    backend_url: format!("http://{address}"),
-                    auth_token: session.into(),
-                    authenticated_user_id: Some(7),
-                    ..Default::default()
-                });
-            };
-            connect("current");
-            let context = cloud_issue_context(&handler, root.path());
-            assert!(context.ci_only());
-            let armed = handler.call(&context, "subscribe_connection_events", json!({
+            verify_ci_refresh(false).await;
+            verify_ci_refresh(true).await;
+        });
+}
+
+async fn verify_ci_refresh(unlink: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let _home = EnvGuard::home(root.path().to_str().unwrap());
+    let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false")
+        .with_backend_device_route(Arc::new(Mutex::new(Some("app-record-83".into()))));
+    let source = json!({
+        "providerId":"@wegent/dsh-connection-git/github","profile":"[\"https://github.com\",\"7\"]",
+        "kind":"repository","id":"42","name":"org/repo","transport":"cli",
+        "monitoredObjects":[{"entityKind":"change_request","number":1}]
+    });
+    let counts = Arc::new(Mutex::new((0, 0)));
+    let app = ci_refresh_server(handler.clone(), source.clone(), counts.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    handler
+        .configure_connection_host(json!({
+            "url":format!("http://{address}/wework/connections/v1/rpc"),"token":"a".repeat(64)
+        }))
+        .unwrap();
+    let connect = |session: &str| {
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: format!("http://{address}"),
+            auth_token: session.into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        });
+    };
+    connect("current");
+    let context = cloud_issue_context(&handler, root.path());
+    assert!(context.ci_only());
+    let armed = handler
+        .call(
+            &context,
+            "subscribe_connection_events",
+            json!({
                 "subscription_key":"watch","source":source,"git_wait":"merge","wait_for_event":true,
                 "continuation":"Inspect CI"
-            })).await.unwrap();
-            assert_eq!(armed["subscription"]["status"], "armed");
-            let id = handler.subscription_id("task", "watch");
-            let saved = || event_store::read(
-                &handler.event_subscription_path(), event_store::Scope::Row("operations", &id),
-                |state| Ok(state["operations"][&id].clone())
-            ).unwrap();
-            assert!(saved()["ci_binding"].is_string());
-            let ipc = crate::local::app_ipc::AppIpcServer::new().with_runtime_work_handler(handler.clone());
-            let refresh = || ipc.dispatch("device.execute_command", json!({
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(armed["subscription"]["status"], "armed");
+    let id = handler.subscription_id("task", "watch");
+    let saved = || {
+        event_store::read(
+            &handler.event_subscription_path(),
+            event_store::Scope::Row("operations", &id),
+            |state| Ok(state["operations"][&id].clone()),
+        )
+        .unwrap()
+    };
+    assert!(saved()["ci_binding"].is_string());
+    let ipc = crate::local::app_ipc::AppIpcServer::new().with_runtime_work_handler(handler.clone());
+    let refresh = || {
+        ipc.dispatch(
+            "device.execute_command",
+            json!({
                 "command_key":"connection_observation_refresh","args":["task","watch"]
-            }));
-            for (session, checks, collections) in [
-                ("hidden", 1, 0),
-                ("current", 1, 1),
-                ("reassigned", 0, 0),
-                ("changed", 1, 0),
-            ] {
-                connect(session);
-                let before = saved();
-                let (checked, collected) = *counts.lock().unwrap();
-                let result = refresh().await;
-                if session == "current" {
-                    let receipt = result.unwrap();
-                    assert_eq!(receipt["stdout"]["subscription"]["resource_states"][0]["data"]["state"], "OPEN");
-                } else {
-                    assert_eq!(result.unwrap_err().code, "permission_denied", "{session}");
-                    assert_eq!(saved(), before, "{session}");
-                }
-                assert_eq!(*counts.lock().unwrap(), (checked + checks, collected + collections), "{session}");
-                assert!(handler.command_journal.lock().unwrap().is_empty());
-            }
-            server.abort();
-            let _ = server.await;
-        });
+            }),
+        )
+    };
+    if unlink {
+        handler
+            .store
+            .update_task_without_snapshot("task", |link| {
+                link.runtime_handle["changeRequests"] = json!([]);
+            })
+            .unwrap();
+        let before = saved();
+        let collected = counts.lock().unwrap().1;
+        assert_eq!(refresh().await.unwrap_err().code, "permission_denied");
+        assert_eq!(counts.lock().unwrap().1, collected);
+        assert_eq!(saved(), before);
+        let page = handler
+            .call(&context, "list_connection_event_subscriptions", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(page["items"], json!([]));
+        let cancelled = handler
+            .call(
+                &context,
+                "cancel_connection_event_subscription",
+                json!({"subscription_key":"watch"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            cancelled["subscription"],
+            json!({"status":"cancelled","subscription_key":"watch"})
+        );
+        assert_eq!(saved()["status"], "cancelled");
+        server.abort();
+        let _ = server.await;
+        return;
+    }
+    for (session, checks, collections) in [
+        ("hidden", 1, 0),
+        ("current", 1, 1),
+        ("reassigned", 0, 0),
+        ("changed", 1, 0),
+    ] {
+        connect(session);
+        let before = saved();
+        let (checked, collected) = *counts.lock().unwrap();
+        let result = refresh().await;
+        if session == "current" {
+            let receipt = result.unwrap();
+            assert_eq!(
+                receipt["stdout"]["subscription"]["resource_states"][0]["data"]["state"],
+                "OPEN"
+            );
+        } else {
+            assert_eq!(result.unwrap_err().code, "permission_denied", "{session}");
+            assert_eq!(saved(), before, "{session}");
+        }
+        assert_eq!(
+            *counts.lock().unwrap(),
+            (checked + checks, collected + collections),
+            "{session}"
+        );
+        assert!(handler.command_journal.lock().unwrap().is_empty());
+    }
+    server.abort();
+    let _ = server.await;
 }
 
 #[test]

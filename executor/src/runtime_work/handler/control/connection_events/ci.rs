@@ -283,6 +283,13 @@ pub(super) fn matches_task_scope(record: &Value, link: &RuntimeTaskLink) -> bool
     }
 }
 
+// Removing the last trusted PR must hide its observations while leaving
+// the task owner able to cancel the obsolete wait.
+pub(super) fn can_read_subscription(record: &Value, link: &RuntimeTaskLink) -> bool {
+    matches_task_scope(record, link)
+        && (record.get("ci_binding").is_none() || check_repository(link, &record["source"]).is_ok())
+}
+
 pub(in crate::runtime_work::handler) fn bound(record: &Value, link: &RuntimeTaskLink) -> bool {
     record["task_id"] == link.local_task_id
         && record["device_id"] == link.runtime_handle["origin"]["deviceId"]

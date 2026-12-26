@@ -720,6 +720,8 @@ pub struct RuntimeWorkRpcHandler {
     cloud_connection_observations: Arc<AtomicBool>,
     connection_dispatcher_started: Arc<AtomicBool>,
     connection_event_store_preparation_pending: Arc<AtomicBool>,
+    connection_event_recovery_deferred: Arc<AtomicBool>,
+    ci_turn_released: broadcast::Sender<String>,
     connection_subscribers: Arc<Mutex<stand_in_ingress::ConnectionSubscribers>>,
     connection_observation_wakeup: Arc<tokio::sync::Notify>,
 }
@@ -1413,6 +1415,8 @@ impl RuntimeWorkRpcHandler {
             cloud_connection_observations: Arc::new(AtomicBool::new(false)),
             connection_dispatcher_started: Arc::new(AtomicBool::new(false)),
             connection_event_store_preparation_pending: Arc::new(AtomicBool::new(false)),
+            connection_event_recovery_deferred: Arc::new(AtomicBool::new(false)),
+            ci_turn_released: broadcast::channel(64).0,
             connection_subscribers: Arc::new(Mutex::new(Default::default())),
             connection_observation_wakeup: Arc::new(tokio::sync::Notify::new()),
         };

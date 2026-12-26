@@ -61,6 +61,7 @@ pub(super) enum Scope<'a> {
     Replacement(&'a str, String),
     AwaitingEvent(&'a str),
     ActiveTaskWaits(&'a str),
+    PendingTask(&'a str),
     Waiting(&'a str),
     TaskProjection(&'a str),
     TaskEvents(&'a str),
@@ -348,6 +349,8 @@ fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError>
             AND id IN (SELECT value FROM json_each(?2) UNION ALL SELECT ?1)", vec![id,old]),
         Scope::AwaitingEvent(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 AND status IN ('preparing','armed')", vec![task]),
         Scope::ActiveTaskWaits(task) => (ACTIVE_TASK_WAITS_SQL, vec![task]),
+        Scope::PendingTask(task) => ("SELECT section,id,value FROM records INDEXED BY records_task_active
+            WHERE section='operations' AND active=1 AND task=?1 AND status='pending'", vec![task]),
         Scope::TaskProjection(task) => (TASK_PROJECTION_SQL, vec![task]),
         Scope::Waiting(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 AND waiting=1", vec![task]),
         Scope::TaskEvents(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 UNION ALL SELECT section,id,value FROM records WHERE section='observations' AND id IN (SELECT source FROM records WHERE section='operations' AND task=?1)", vec![task]),

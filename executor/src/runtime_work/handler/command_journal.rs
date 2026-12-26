@@ -965,6 +965,8 @@ impl RuntimeWorkRpcHandler {
         for (task_id, operations) in unconfirmed_event_admissions {
             let operation_refs = operations.iter().map(String::as_str).collect::<Vec<_>>();
             if let Err(error) = self.fail_event_goal_admissions(&task_id, &operation_refs) {
+                self.connection_event_recovery_deferred
+                    .store(true, Ordering::Release);
                 log_executor_event(
                     "connection event startup admission reconciliation deferred",
                     &[("task_id", task_id), ("error_code", error.code)],
