@@ -106,12 +106,16 @@ async fn forwarded_git_branch_queries_use_portable_commands() {
     };
     git(&["init"]);
     git(&["symbolic-ref", "HEAD", "refs/heads/feature/portable"]);
+    let other = tempfile::tempdir().unwrap();
+    git(&["init", "-b", "other", other.path().to_str().unwrap()]);
     let execute = |key: &'static str, command: &'static str, argv: Vec<&'static str>| {
         let path = root.path();
+        let foreign = other.path();
         async move {
             CommandHandler
                 .execute(CommandRequest::from_value(serde_json::json!({
-                    "command_key": key, "command": command, "argv": argv, "cwd": path
+                    "command_key": key, "command": command, "argv": argv, "cwd": path,
+                    "env":{"GIT_DIR":foreign.join(".git"), "GIT_WORK_TREE":foreign}
                 })))
                 .await
         }

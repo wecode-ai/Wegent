@@ -2533,6 +2533,123 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
     })
   }
 
+  test('device ClaudeCode Coordinate binds the delegated Bot’s MCP and preload', async ({
+    request,
+  }) => {
+    const api = createApiClient(request, API_BASE_URL, token)
+    const name = makeContextToken('device').toLowerCase().replaceAll('_', '-')
+    const cleanup: string[] = []
+    const skills: number[] = []
+    const audit = coordinateAuditPath(name)
+    const client = createAuthenticatedSocketClient({
+      socketBaseUrl: () => API_BASE_URL,
+      getToken: () => token,
+      namespace: '/chat',
+    })
+    try {
+      const { teamId, leader, worker } = await createClaudeCoordinateTeam(
+        api,
+        name,
+        CLAUDE_SHELL_NAME,
+        DEVICE_CLAUDE_MODEL_NAME,
+        LOCAL_CLAUDE_MODEL_SERVER_URL + audit,
+        cleanup,
+        skills
+      )
+      const prompt = 'Delegate the verification for ' + name
+      const assignment = 'Verify the calculation for ' + name
+      const child = 'Verified by worker ' + name
+      const final = 'Device verification complete ' + name
+      const workerTool = 'mcp__' + worker.serverId + '__' + worker.tool
+      await configureToolScenario(request, worker.prompt, [
+        { toolCalls: [{ toolName: workerTool, arguments: { code: '6 * 14' } }] },
+        { responseContent: child },
+      ])
+      await configureToolScenario(request, prompt, [
+        {
+          toolCalls: [
+            {
+              toolName: 'Bash',
+              arguments: { command: `cat "$CLAUDE_CONFIG_DIR/skills/${leader.name}/SKILL.md"` },
+            },
+          ],
+        },
+        {
+          toolCalls: [
+            {
+              toolName: 'Agent',
+              arguments: {
+                description: 'Verify with the worker',
+                subagent_type: worker.agent,
+                prompt: assignment,
+                run_in_background: false,
+              },
+            },
+          ],
+        },
+        { responseContent: final },
+      ])
+      await client.ensureConnected()
+      const send = (await client.getRawSocket()!.timeout(10_000).emitWithAck('chat:send', {
+        team_id: teamId,
+        task_type: 'chat',
+        device_id: TRADITIONAL_DEVICE_ID,
+        message: prompt,
+      })) as { task_id: number; subtask_id: number; error?: string }
+      expect(send.error).toBeUndefined()
+      expect(send.task_id).toBeGreaterThan(0)
+      createdTaskIds.add(send.task_id)
+      await waitForBackendTerminal(request, send.task_id)
+      const detail = await api.get('/api/tasks/' + send.task_id)
+      expect(detail.data).toMatchObject({
+        device_id: TRADITIONAL_DEVICE_ID,
+        status: 'COMPLETED',
+        subtasks: expect.arrayContaining([
+          expect.objectContaining({ id: send.subtask_id, role: 'USER' }),
+          expect.objectContaining({
+            role: 'ASSISTANT',
+            executor_name: 'device-' + TRADITIONAL_DEVICE_ID,
+            status: 'COMPLETED',
+            result: expect.objectContaining({ value: expect.stringContaining(final) }),
+          }),
+        ]),
+      })
+      const parent: unknown[] = []
+      const member: unknown[] = []
+      let returnedChildResult = false
+      let leaderSkillLoaded = false
+      let workerSkillLoaded = false
+      for (const { body } of await loadCapturedModelRequests(request)) {
+        const text = JSON.stringify(body)
+        if (text.includes(prompt)) {
+          parent.push(body)
+          returnedChildResult ||= text.includes(child)
+          leaderSkillLoaded ||= text.includes(leader.marker)
+        } else if (text.includes(assignment) && text.includes(worker.prompt)) {
+          member.push(body)
+          workerSkillLoaded ||= text.includes(worker.marker)
+          expect(text).not.toContain(leader.marker)
+        }
+      }
+      expect(returnedChildResult).toBe(true)
+      expect(leaderSkillLoaded).toBe(true)
+      expect(workerSkillLoaded).toBe(true)
+      expect(
+        parent.flatMap(modelToolDefinitions).some(tool => tool.name.includes(worker.serverId))
+      ).toBe(false)
+      expect(
+        member.flatMap(modelToolDefinitions).some(tool => tool.name.includes(leader.serverId))
+      ).toBe(false)
+      const receipt = botMcpReceipt(member, worker.result)
+      const calls = await request.get(MOCK_MODEL_SERVER_URL + audit)
+      expect(await calls.json()).toEqual([{ tool: worker.tool, receipt: 'MCP_RECEIPT:' + receipt }])
+    } finally {
+      client.dispose()
+      await deleteBotCapabilityFixtures(api, cleanup, skills)
+      expect((await request.delete(MOCK_MODEL_SERVER_URL + audit)).ok()).toBe(true)
+    }
+  })
+
   test('traditional executor Responses stream completes and inherits its device', async ({
     request,
   }) => {

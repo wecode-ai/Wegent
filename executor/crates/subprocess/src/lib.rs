@@ -555,18 +555,25 @@ pub fn kill_windows_process_tree(pid: u32) {
 pub fn spawn_program_parts(program: &str) -> (PathBuf, Vec<String>) {
     #[cfg(windows)]
     {
-        let search_path = env::var_os("PATH");
-        let program_path =
-            windows_batch::resolve_program_path(Path::new(program), search_path.as_deref());
-        if windows_batch::is_batch_file(&program_path) {
-            if let Some(target) = windows_batch::resolve_batch_target(&program_path) {
-                return (target.program, target.prefix_args);
-            }
-        }
-        (program_path, Vec::new())
+        spawn_program_parts_with_path(program, env::var_os("PATH").as_deref())
     }
     #[cfg(not(windows))]
     (PathBuf::from(program), Vec::new())
+}
+
+/// Resolve a Windows executable or batch shim using the child's search path.
+#[cfg(windows)]
+pub fn spawn_program_parts_with_path(
+    program: &str,
+    search_path: Option<&std::ffi::OsStr>,
+) -> (PathBuf, Vec<String>) {
+    let program_path = windows_batch::resolve_program_path(Path::new(program), search_path);
+    if windows_batch::is_batch_file(&program_path) {
+        if let Some(target) = windows_batch::resolve_batch_target(&program_path) {
+            return (target.program, target.prefix_args);
+        }
+    }
+    (program_path, Vec::new())
 }
 
 pub async fn run_prepared_command(
