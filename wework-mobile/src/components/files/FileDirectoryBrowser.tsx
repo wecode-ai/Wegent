@@ -5,6 +5,7 @@ import * as Clipboard from 'expo-clipboard'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller'
+import { mobileTokens } from '@/mobileTokens'
 import { workspaceParentPath } from '../../../../packages/chat-core/src/workspace-file-paths'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import type { RuntimeApi } from '@/services/runtimeApi'
@@ -45,6 +46,7 @@ export function FileDirectoryBrowser({
   onClose: () => void
 }) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const [query, setQuery] = useState('')
   const [pathDraft, setPathDraft] = useState(target.path)
   const [pathEditing, setPathEditing] = useState(false)
@@ -67,7 +69,7 @@ export function FileDirectoryBrowser({
       request.kind === 'workspace' || request.kind === 'git-diff'
         ? request.target.deviceId
         : request.kind === 'attachment'
-          ? request.attachment.workspace_file?.device_id
+          ? (request.attachment.workspace_file?.device_id ?? request.deviceId)
           : request.kind === 'diff'
             ? request.summary.device_id
             : undefined
@@ -127,7 +129,11 @@ export function FileDirectoryBrowser({
       />
     )
   return (
-    <KeyboardAvoidingView behavior="height" automaticOffset style={styles.body}>
+    <KeyboardAvoidingView
+      behavior="height"
+      automaticOffset
+      style={[styles.body, { backgroundColor: tokens.canvasMist }]}
+    >
       <FileBrowserHeader
         title={tab === 'recent' ? '最近打开' : '文件'}
         path={target.path}
@@ -135,7 +141,7 @@ export function FileDirectoryBrowser({
         onClose={onClose}
         actions={actions}
       />
-      <View style={[styles.tabs, { borderBottomColor: theme.colors.outlineVariant }]}>
+      <View style={styles.tabs}>
         <FileSegments
           value="files"
           onChange={value => setTab(value)}
@@ -219,82 +225,95 @@ export function FileDirectoryBrowser({
                 </View>
               ) : null
             }
-            renderItem={({ item }) => (
-              <View>
-                <Pressable
-                  testID={`file-entry-${item.path}`}
-                  accessibilityRole="button"
-                  accessibilityState={item.isDirectory ? { expanded: item.expanded } : undefined}
-                  style={({ pressed }) => [
-                    styles.row,
-                    { paddingLeft: 16 + item.depth * 20 },
-                    pressed && { backgroundColor: theme.colors.surfaceVariant },
-                  ]}
-                  onPress={() =>
-                    item.isDirectory
-                      ? tree.toggleFolder(item.path)
-                      : onNavigate({
-                          kind: 'file',
-                          request: { kind: 'workspace', target, path: item.path },
-                        })
-                  }
-                >
-                  <View style={styles.chevron}>
-                    {item.isDirectory ? (
-                      <Ionicons
-                        name={item.expanded ? 'chevron-down' : 'chevron-forward'}
-                        size={16}
-                        color={theme.colors.onSurfaceVariant}
-                      />
-                    ) : null}
-                  </View>
-                  <Ionicons
-                    name={item.isDirectory ? 'folder-outline' : 'document-outline'}
-                    size={20}
-                    color={theme.colors.onSurfaceVariant}
-                  />
-                  <View style={styles.grow}>
-                    <Text variant="bodyLarge" numberOfLines={1}>
-                      {item.name}
-                    </Text>
-                    {query.trim() ? (
-                      <Text
-                        numberOfLines={1}
-                        variant="bodySmall"
-                        style={{ color: theme.colors.onSurfaceVariant }}
-                      >
-                        {item.path}
-                      </Text>
-                    ) : null}
-                  </View>
-                  {item.loading ? (
-                    <ActivityIndicator size="small" testID={`files-loading-${item.path}`} />
-                  ) : null}
-                </Pressable>
+            renderItem={({ item, index }) => {
+              const isFirst = index === 0
+              const isLast = index === tree.entries.length - 1
+              return (
                 <View
                   style={[
-                    styles.rowDivider,
-                    {
-                      marginLeft: 52 + item.depth * 20,
-                      backgroundColor: theme.colors.outlineVariant,
-                    },
+                    styles.cardRowWrap,
+                    { backgroundColor: tokens.cardSurface },
+                    isFirst && styles.cardFirst,
+                    isLast && styles.cardLast,
                   ]}
-                />
-                {item.error ? (
-                  <ErrorNotice
-                    error={item.error}
-                    title="无法读取文件夹"
-                    testID={`files-folder-error-${item.path}`}
-                    retryTestID={`files-retry-${item.path}`}
-                    onRetry={() => tree.retryFolder(item.path)}
-                  />
-                ) : null}
-              </View>
-            )}
+                >
+                  <Pressable
+                    testID={`file-entry-${item.path}`}
+                    accessibilityRole="button"
+                    accessibilityState={item.isDirectory ? { expanded: item.expanded } : undefined}
+                    style={({ pressed }) => [
+                      styles.row,
+                      { paddingLeft: 14 + item.depth * 20 },
+                      pressed && { backgroundColor: theme.colors.surfaceVariant },
+                    ]}
+                    onPress={() =>
+                      item.isDirectory
+                        ? tree.toggleFolder(item.path)
+                        : onNavigate({
+                            kind: 'file',
+                            request: { kind: 'workspace', target, path: item.path },
+                          })
+                    }
+                  >
+                    <View style={styles.chevron}>
+                      {item.isDirectory ? (
+                        <Ionicons
+                          name={item.expanded ? 'chevron-down' : 'chevron-forward'}
+                          size={16}
+                          color={theme.colors.onSurfaceVariant}
+                        />
+                      ) : null}
+                    </View>
+                    <Ionicons
+                      name={item.isDirectory ? 'folder-outline' : 'document-outline'}
+                      size={20}
+                      color={theme.colors.onSurfaceVariant}
+                    />
+                    <View style={styles.grow}>
+                      <Text variant="bodyLarge" numberOfLines={1}>
+                        {item.name}
+                      </Text>
+                      {query.trim() ? (
+                        <Text
+                          numberOfLines={1}
+                          variant="bodySmall"
+                          style={{ color: theme.colors.onSurfaceVariant }}
+                        >
+                          {item.path}
+                        </Text>
+                      ) : null}
+                    </View>
+                    {item.loading ? (
+                      <ActivityIndicator size="small" testID={`files-loading-${item.path}`} />
+                    ) : null}
+                  </Pressable>
+                  {!isLast ? (
+                    <View
+                      style={[
+                        styles.rowDivider,
+                        {
+                          marginLeft: 48 + item.depth * 20,
+                          backgroundColor: tokens.separator,
+                        },
+                      ]}
+                    />
+                  ) : null}
+                  {item.error ? (
+                    <ErrorNotice
+                      error={item.error}
+                      title="无法读取文件夹"
+                      testID={`files-folder-error-${item.path}`}
+                      retryTestID={`files-retry-${item.path}`}
+                      onRetry={() => tree.retryFolder(item.path)}
+                    />
+                  ) : null}
+                </View>
+              )
+            }}
           />
           <LiquidGlassSurface
             colorScheme={theme.dark ? 'dark' : 'light'}
-            fallbackStyle={{ backgroundColor: theme.colors.elevation.level2 }}
+            fallbackStyle={{ backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder }}
             style={styles.searchPill}
             testID="files-search-surface"
           >
@@ -330,28 +349,42 @@ export function FileDirectoryBrowser({
               </Text>
             </View>
           }
-          renderItem={({ item }) => (
-            <Pressable
-              style={styles.recentRow}
-              testID={`recent-file-${item.key}`}
-              accessibilityRole="button"
-              onPress={() => onNavigate({ kind: 'file', request: item.request })}
-            >
-              <Ionicons name="time-outline" color={theme.colors.onSurfaceVariant} size={20} />
-              <View style={styles.grow}>
-                <Text variant="bodyMedium" numberOfLines={1}>
-                  {item.name}
-                </Text>
-                <Text
-                  numberOfLines={1}
-                  variant="bodySmall"
-                  style={{ color: theme.colors.onSurfaceVariant }}
-                >
-                  {item.path}
-                </Text>
-              </View>
-            </Pressable>
-          )}
+          renderItem={({ item, index }) => {
+            const isFirst = index === 0
+            const isLast = index === matchingRecent.length - 1
+            return (
+              <Pressable
+                style={[
+                  styles.recentRow,
+                  styles.cardRowWrap,
+                  { backgroundColor: tokens.cardSurface },
+                  isFirst && styles.cardFirst,
+                  isLast && styles.cardLast,
+                  !isFirst && {
+                    borderTopWidth: StyleSheet.hairlineWidth,
+                    borderTopColor: tokens.separator,
+                  },
+                ]}
+                testID={`recent-file-${item.key}`}
+                accessibilityRole="button"
+                onPress={() => onNavigate({ kind: 'file', request: item.request })}
+              >
+                <Ionicons name="time-outline" color={theme.colors.onSurfaceVariant} size={20} />
+                <View style={styles.grow}>
+                  <Text variant="bodyMedium" numberOfLines={1}>
+                    {item.name}
+                  </Text>
+                  <Text
+                    numberOfLines={1}
+                    variant="bodySmall"
+                    style={{ color: theme.colors.onSurfaceVariant }}
+                  >
+                    {item.path}
+                  </Text>
+                </View>
+              </Pressable>
+            )
+          }}
         />
       )}
     </KeyboardAvoidingView>
@@ -363,10 +396,12 @@ const styles = StyleSheet.create({
   grow: { flex: 1, minWidth: 0 },
   tabs: {
     paddingHorizontal: 16,
-    paddingTop: 6,
-    paddingBottom: 6,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingTop: 4,
+    paddingBottom: 10,
   },
+  cardRowWrap: { marginHorizontal: 16, overflow: 'hidden' },
+  cardFirst: { borderTopLeftRadius: 20, borderTopRightRadius: 20 },
+  cardLast: { borderBottomLeftRadius: 20, borderBottomRightRadius: 20 },
   pathRow: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -293,7 +293,10 @@ pub(super) struct IncrementalWrite<'a> {
     pub(super) revision: Option<TurnRevision<'a>>,
     pub(super) presentation: Option<(&'a Value, usize)>,
     pub(super) clear_messages: bool,
+    pub(super) allow_duplicate_message: bool,
+    pub(super) fallback_local_execution: Option<Option<&'a PersistedLocalExecution>>,
     pub(super) role_receipt: Option<&'a str>,
+    pub(super) removed_workspaces: &'a [String],
     pub(super) terminal_status: Option<PortableTurnStatus>,
     pub(super) changed: bool,
 }
@@ -663,6 +666,74 @@ impl TaskDatabase {
         self.replace_task_with_admission(expected_generation, previous, current, None)
     }
 
+    pub(super) fn replace_task_metadata(
+        &mut self,
+        expected_generation: &mut u64,
+        previous: &RuntimeTaskLink,
+        current: &RuntimeTaskLink,
+        has_messages: bool,
+        latest_message: Option<&Value>,
+    ) -> io::Result<()> {
+        if previous.local_task_id != current.local_task_id {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Metadata-only task write cannot change task_id",
+            ));
+        }
+        let generation = expected_generation
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("Runtime work storage generation exhausted"))?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(io::Error::other)?;
+        if tx
+            .execute(
+                "UPDATE runtime_work_import SET generation = ?1 WHERE generation = ?2",
+                params![generation, *expected_generation],
+            )
+            .map_err(io::Error::other)?
+            != 1
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Runtime work data changed on another writer",
+            ));
+        }
+        let next_keys: HashSet<_> = task_workspace(current).0.into_iter().collect();
+        for key in task_workspace(previous).0 {
+            if !next_keys.contains(&key) {
+                write_workspace_unlink(&tx, &key)?;
+            }
+        }
+        let id = &current.local_task_id;
+        let mut task = PersistedRuntimeTask::from_runtime(current);
+        task.local_execution =
+            PersistedLocalExecution::from_runtime_with_latest_message(current, latest_message);
+        if let Some(handle) = task.runtime_handle.as_object_mut() {
+            handle.remove("messages");
+            handle.remove("userMessagePresentations");
+        }
+        let receipts = task
+            .runtime_handle
+            .as_object_mut()
+            .and_then(|handle| handle.remove(ROLE_RECEIPTS_FIELD));
+        let persisted_has_messages =
+            has_messages && matches!(current.runtime.as_str(), "claude_code" | "acp");
+        tx.execute(
+            "INSERT INTO runtime_work_tasks(task_id, metadata, has_messages) VALUES (?1, ?2, ?3)
+             ON CONFLICT(task_id) DO UPDATE SET metadata = excluded.metadata, has_messages = excluded.has_messages",
+            params![id, serde_json::to_vec(&task)?, persisted_has_messages],
+        )
+        .map_err(io::Error::other)?;
+        import_role_receipts(&tx, id, receipts)?;
+        record_change(&tx, generation, &[id.as_str()], false)?;
+        record_turn_change(&tx, generation, None, None, false)?;
+        tx.commit().map_err(io::Error::other)?;
+        *expected_generation = generation;
+        Ok(())
+    }
+
     pub(super) fn create_scoped_task(
         &mut self,
         generation: &mut u64,
@@ -989,13 +1060,16 @@ impl TaskDatabase {
         expected_generation: &mut u64,
         metadata: &PersistedRuntimeTask,
         write: IncrementalWrite<'_>,
-    ) -> io::Result<Option<Option<usize>>> {
+    ) -> io::Result<Option<(Option<usize>, bool, bool)>> {
         let IncrementalWrite {
             turn,
             revision,
             presentation,
             clear_messages,
+            allow_duplicate_message,
+            fallback_local_execution,
             role_receipt,
+            removed_workspaces,
             terminal_status,
             changed,
         } = write;
@@ -1065,12 +1139,36 @@ impl TaskDatabase {
             .transpose()?
             .unwrap_or(false);
         if !changed && !inserted_receipt {
-            return Ok(Some(None));
+            return Ok(Some((None, false, false)));
         }
-        if let Some((operation, _, _)) = turn {
-            if !register_message_operation(&tx, id, operation)? {
-                return Ok(None);
+        let (turn, dropped_duplicate) = match turn {
+            Some((operation, turn_id, message)) => {
+                if register_message_operation(&tx, id, operation)? {
+                    (Some((operation, turn_id, message)), false)
+                } else if allow_duplicate_message {
+                    (None, true)
+                } else {
+                    return Ok(None);
+                }
             }
+            None => (None, false),
+        };
+        let fallback_metadata;
+        let persisted_metadata = if dropped_duplicate {
+            if let Some(fallback) = fallback_local_execution {
+                let mut cloned = metadata.clone();
+                cloned.local_execution = fallback.cloned();
+                fallback_metadata = cloned;
+                &fallback_metadata
+            } else {
+                metadata
+            }
+        } else {
+            metadata
+        };
+        let effective_clear = clear_messages && !dropped_duplicate;
+        for key in removed_workspaces {
+            write_workspace_unlink(&tx, key)?;
         }
         if tx
             .execute(
@@ -1078,8 +1176,8 @@ impl TaskDatabase {
                  has_messages = CASE WHEN ?2 THEN ?3 ELSE max(has_messages, ?3) END
                  WHERE task_id = ?4",
                 params![
-                    serde_json::to_vec(metadata)?,
-                    clear_messages,
+                    serde_json::to_vec(persisted_metadata)?,
+                    effective_clear,
                     turn.is_some(),
                     id
                 ],
@@ -1089,12 +1187,14 @@ impl TaskDatabase {
         {
             return Err(io::Error::other("Runtime work task is not materialized"));
         }
-        if clear_messages {
+        if effective_clear {
             tx.execute("DELETE FROM runtime_work_messages WHERE task_id = ?1", [id])
                 .map_err(io::Error::other)?;
         }
         let message_ordinal = if let Some((_, turn_id, message)) = turn {
-            let previous = tail.filter(|_| !clear_messages).map(|(ordinal, _)| ordinal);
+            let previous = tail
+                .filter(|_| !effective_clear)
+                .map(|(ordinal, _)| ordinal);
             let mut ordinal = next_message_ordinal(previous)?;
             if let Some(revision) = &revision {
                 visible_transcript::retire_turn(&tx, id, revision.source_turn_id)?;
@@ -1154,11 +1254,15 @@ impl TaskDatabase {
             generation,
             message_ordinal,
             presentation_index,
-            clear_messages,
+            effective_clear,
         )?;
         tx.commit().map_err(io::Error::other)?;
         *expected_generation = generation;
-        Ok(Some(presentation_index))
+        Ok(Some((
+            presentation_index,
+            message_ordinal.is_some(),
+            effective_clear,
+        )))
     }
 
     pub(super) fn shell_turn_replacement(

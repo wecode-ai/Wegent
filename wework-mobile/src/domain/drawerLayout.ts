@@ -15,3 +15,7 @@ export function drawerBottomOffset(safeAreaBottom: number, keyboardVisible: bool
   if (keyboardVisible) return DRAWER_EDGE_INSET
   return Math.max(safeAreaBottom, DRAWER_EDGE_INSET)
 }
+
+export function sidebarDrawerWidth(windowWidth: number): number {
+  return Math.min(360, Math.max(260, Math.round(windowWidth * 0.78)))
+}

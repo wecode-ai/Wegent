@@ -66,6 +66,7 @@ impl TaskListEncoder {
             raw.get().as_bytes(),
             APP_IPC_MAX_ENCODED_BYTES,
             "app_ipc",
+            None,
         );
         let encoding: Arc<RawValue> = serde_json::value::to_raw_value(&envelope)?.into();
         if raw_size <= TASK_LIST_ENCODING_CACHE_MAX_BYTES
@@ -171,7 +172,94 @@ impl<T: Serialize> Serialize for WithField<'_, T> {
     }
 }
 
-pub(super) fn encode_runtime_rpc_response(method: &str, response: Value) -> Value {
+const PLUGIN_IMAGE: &str = "runtime.composer.plugin_image.read";
+
+pub(super) struct SocketResponseEncoder<'a> {
+    method: &'a str,
+    icon_slot: Option<tokio::sync::SemaphorePermit<'static>>,
+}
+
+impl<'a> SocketResponseEncoder<'a> {
+    pub(super) async fn acquire(method: &'a str) -> Result<Self, tokio::sync::AcquireError> {
+        // Bound the full read, including the original 2 MiB file and its base64 copy.
+        static ICONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let icon_slot = if method == PLUGIN_IMAGE {
+            Some(ICONS.acquire().await?)
+        } else {
+            None
+        };
+        Ok(Self { method, icon_slot })
+    }
+
+    pub(super) async fn encode(self, response: Value) -> Value {
+        if let Some(permit) = self.icon_slot {
+            if response["bytesBase64"]
+                .as_str()
+                .is_some_and(|s| s.len() > RUNTIME_RPC_COMPRESSION_THRESHOLD_BYTES)
+            {
+                return tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    encode_runtime_rpc_response(PLUGIN_IMAGE, response)
+                })
+                .await
+                .unwrap_or_else(|_| {
+                    encoding_error_response(
+                        "plugin_image_read_failed",
+                        "Plugin image is unavailable",
+                    )
+                });
+            }
+        }
+        encode_runtime_rpc_response(self.method, response)
+    }
+}
+
+fn plugin_icon_preview(response: &Value) -> Result<Option<Value>, ()> {
+    use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+    use std::io::Cursor;
+
+    let format = match response["mimeType"].as_str() {
+        Some("image/png") => ImageFormat::Png,
+        Some("image/jpeg") => ImageFormat::Jpeg,
+        Some("image/bmp") => ImageFormat::Bmp,
+        _ => return Ok(None),
+    };
+    let bytes = BASE64_STANDARD
+        .decode(response["bytesBase64"].as_str().ok_or(())?)
+        .map_err(|_| ())?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(32 * 1024 * 1024);
+    let image = if format == ImageFormat::Png {
+        let decoder =
+            image::codecs::png::PngDecoder::with_limits(Cursor::new(bytes), limits.clone())
+                .map_err(|_| ())?;
+        if decoder.is_apng().map_err(|_| ())? {
+            return Ok(None);
+        }
+        limits.reserve(decoder.total_bytes()).map_err(|_| ())?;
+        DynamicImage::from_decoder(decoder).map_err(|_| ())?
+    } else {
+        let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+        reader.limits(limits);
+        reader.decode().map_err(|_| ())?
+    };
+    let mut png = Cursor::new(Vec::new());
+    image
+        .thumbnail(256, 256)
+        .into_rgba8()
+        .write_to(&mut png, ImageFormat::Png)
+        .map_err(|_| ())?;
+    // A 256 px RGBA8 icon fits the uncompressed socket budget including base64.
+    let data = BASE64_STANDARD.encode(png.into_inner());
+    if data.len() + 64 > RUNTIME_RPC_COMPRESSION_THRESHOLD_BYTES {
+        return Err(());
+    }
+    Ok(Some(json!({"mimeType":"image/png","bytesBase64":data})))
+}
+
+fn encode_runtime_rpc_response(method: &str, response: Value) -> Value {
     encode_json_response(
         "runtime:rpc",
         method,
@@ -218,7 +306,15 @@ fn encode_json_response(
         return response;
     }
 
-    compressed_response(log_prefix, method, &raw, max_encoded_bytes, error_prefix)
+    let icon = (method == PLUGIN_IMAGE && error_prefix == "runtime_rpc").then_some(&response);
+    compressed_response(
+        log_prefix,
+        method,
+        &raw,
+        max_encoded_bytes,
+        error_prefix,
+        icon,
+    )
 }
 
 // The wire path already owns the serialized result. Keep those bytes for plain
@@ -242,6 +338,7 @@ pub(crate) fn serialize_app_ipc_response(
             raw.get().as_bytes(),
             APP_IPC_MAX_ENCODED_BYTES,
             "app_ipc",
+            None,
         ))?;
         compressed.as_ref()
     } else {
@@ -301,6 +398,7 @@ fn compressed_response(
     raw: &[u8],
     max_encoded_bytes: usize,
     error_prefix: &str,
+    icon: Option<&Value>,
 ) -> Value {
     // Task inventories are frequently refreshed over the local pipe. Below
     // half the wire limit their uncompressed size leaves room for base64 and
@@ -346,6 +444,19 @@ fn compressed_response(
         .unwrap_or(usize::MAX);
 
     if envelope_bytes > max_encoded_bytes {
+        // Only replace an icon that cannot otherwise cross the socket.
+        if let Some(icon) = icon {
+            match plugin_icon_preview(icon) {
+                Ok(Some(preview)) => return preview,
+                Ok(None) => {}
+                Err(_) => {
+                    return encoding_error_response(
+                        "plugin_image_read_failed",
+                        "Plugin image is unavailable",
+                    )
+                }
+            }
+        }
         write_executor_error_line(&format_executor_log(
             &format!("{log_prefix} compressed response exceeds transport limit"),
             &[
@@ -572,6 +683,42 @@ mod tests {
         );
         assert!(encoded["rawBytes"].as_u64().unwrap() > 980_000);
         assert!(encoded["payload"].as_str().unwrap().len() < APP_IPC_MAX_ENCODED_BYTES);
+    }
+
+    #[tokio::test]
+    async fn remote_composer_icon_fits_socket_budget_without_changing_local_image() {
+        let pixels = deterministic_bytes(512 * 512 * 4);
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_raw(512, 512, pixels)
+            .unwrap()
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let response =
+            json!({"mimeType":"image/png","bytesBase64":BASE64_STANDARD.encode(png.into_inner())});
+        assert_eq!(
+            decode_test_payload(&encode_app_ipc_response(PLUGIN_IMAGE, response.clone())),
+            response
+        );
+        let icon = SocketResponseEncoder::acquire(PLUGIN_IMAGE)
+            .await
+            .unwrap()
+            .encode(response)
+            .await;
+        assert_eq!(icon["mimeType"], "image/png");
+        assert!(serde_json::to_vec(&icon).unwrap().len() < RUNTIME_RPC_MAX_ENCODED_BYTES);
+        let bytes = BASE64_STANDARD
+            .decode(icon["bytesBase64"].as_str().unwrap())
+            .unwrap();
+        let image = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (256, 256));
+        assert_eq!(
+            SocketResponseEncoder::acquire(PLUGIN_IMAGE)
+                .await
+                .unwrap()
+                .encode(icon.clone())
+                .await,
+            icon
+        );
     }
 
     #[test]

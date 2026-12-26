@@ -50,6 +50,11 @@ final class LocalRuntimeSupervisor {
   private var pending: [String: PendingRequest] = [:]
   private var workRequests: [String: String] = [:]
   private let workLeases = RuntimeWorkLeaseRevisions()
+  private struct PendingImport {
+    let destination: String
+    let inode: UInt64
+  }
+  private var pendingImports: [String: PendingImport] = [:]
 
   private var resources: URL? {
     Bundle.main.url(forResource: "WeworkLocalRuntimeResources", withExtension: "bundle")
@@ -526,6 +531,10 @@ final class LocalRuntimeSupervisor {
       let generation = self.generation
       self.workLeases.clear(generation: generation)
       self.state = "stopping"; self.publishStatus()
+      for file in self.pendingImports.values {
+        self.lifecycle.async { self.discardImport(file) }
+      }
+      self.pendingImports.removeAll()
       DispatchQueue.main.async { self.background.endAll(generation: generation) }
       self.startup.map { RuntimeFailure("runtime_stopped", "启动已取消").reject($0) }; self.startup = nil
       let callbacks = self.pending.values; self.pending.removeAll()
@@ -628,6 +637,28 @@ final class LocalRuntimeSupervisor {
     }
   }
 
+  // Consume the draft's receipts together so a stop cannot split a committed batch.
+  // Only the in-memory decision is synchronous. Guest I/O stays on the lifecycle queue.
+  func finishImports(accountScope: String, importIds: [String], keep: Bool) -> Bool {
+    queue.sync {
+      guard accountScope == scope else { return false }
+      let files = importIds.compactMap { pendingImports.removeValue(forKey: $0) }
+      guard keep && state == "running" && files.count == importIds.count else {
+        lifecycle.async { for file in files { self.discardImport(file) } }
+        return false
+      }
+      return true
+    }
+  }
+
+  private func discardImport(_ file: PendingImport) {
+    dispatchPrecondition(condition: .onQueue(lifecycle))
+    let result = file.destination.withCString { ww_runtime_discard_import($0, file.inode) }
+    if result != 0 {
+      logger.error("Failed to discard an unpublished import (\(result, privacy: .public))")
+    }
+  }
+
   func importFile(_ options: [String: Any], promise: Promise) {
     queue.async {
       guard self.checkScope(options, promise: promise) else { return }
@@ -638,7 +669,8 @@ final class LocalRuntimeSupervisor {
       }
       let generation = self.generation
       let filename = URL(fileURLWithPath: name).lastPathComponent
-      let destination = "/root/imports/\(UUID().uuidString)-\(filename)"
+      let importId = UUID().uuidString
+      let destination = "/root/imports/\(importId)-\(filename)"
       self.lifecycle.async {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
@@ -647,14 +679,23 @@ final class LocalRuntimeSupervisor {
           guard attributes[.type] as? FileAttributeType == .typeRegular else {
             throw RuntimeFailure("invalid_file", "只能导入普通文件")
           }
-          let result = source.path.withCString { input in destination.withCString { ww_runtime_import(input, $0) } }
-          guard result == 0 else { throw RuntimeFailure("file_import", "文件导入失败（\(result)）") }
-          self.queue.async {
-            guard generation == self.generation && self.state == "running" else {
-              RuntimeFailure("runtime_changed", "执行环境已切换").reject(promise); return
-            }
-            promise.resolve(["path": destination, "size": attributes[.size] as? NSNumber ?? 0])
+          var inode: UInt64 = 0
+          let result = source.path.withCString { input in
+            destination.withCString { ww_runtime_import(input, $0, &inode) }
           }
+          guard result == 0 else { throw RuntimeFailure("file_import", "文件导入失败（\(result)）") }
+          let file = PendingImport(destination: destination, inode: inode)
+          // Stop drains this queue before mounting a new profile, including rejected copies.
+          let staged = self.queue.sync {
+            guard generation == self.generation && self.state == "running" else { return false }
+            self.pendingImports[importId] = file
+            return true
+          }
+          guard staged else {
+            self.discardImport(file)
+            throw RuntimeFailure("runtime_changed", "执行环境已切换")
+          }
+          promise.resolve(["importId": importId, "path": destination, "size": attributes[.size] as? NSNumber ?? 0])
         } catch { (error as? RuntimeFailure ?? RuntimeFailure("file_import", error.localizedDescription)).reject(promise) }
       }
     }

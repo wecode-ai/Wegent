@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <string.h>
 #include "fs/fd.h"
 #include "fs/real.h"
@@ -9,11 +10,14 @@
 #include "kernel/task.h"
 #include "../../ios/RuntimeStorage.h"
 
-static void write_file(const char *path) {
+static uint64_t write_file(const char *path) {
     struct fd *fd = generic_open(path, O_WRONLY_ | O_CREAT_ | O_EXCL_, 0600);
     assert(!IS_ERR(fd));
     assert(fd->ops->write(fd, "retained", 8) == 8);
+    struct stat file;
+    assert(fstat(fd->real_fd, &file) == 0);
     assert(fd_close(fd) == 0);
+    return file.st_ino;
 }
 
 static bool exists(const char *path) {
@@ -25,6 +29,20 @@ int main(int argc, char **argv) {
     assert(argc == 2);
     assert(mount_root(&fakefs, argv[1]) == 0);
     assert(become_first_process() == 0);
+    if (!exists("/root/imports")) assert(generic_mkdirat(AT_PWD, "/root/imports", 0700) == 0);
+    const char *copy = "/root/imports/pending.txt";
+    const char *moved = "/root/imports/kept.txt";
+    uint64_t original = write_file(copy);
+    assert(generic_renameat(AT_PWD, copy, AT_PWD, moved) == 0);
+    uint64_t replacement = write_file(copy);
+    assert(ww_runtime_remove_import(copy, original) < 0);
+    assert(exists(copy) && exists(moved));
+    assert(ww_runtime_remove_import(copy, replacement) == 0);
+    assert(ww_runtime_remove_import(copy, replacement) == 0);
+    assert(!exists(copy) && exists(moved));
+    assert(generic_symlinkat(moved, AT_PWD, copy) == 0);
+    assert(ww_runtime_remove_import(copy, original) < 0);
+    assert(exists(copy) && exists(moved));
     const char *home = "/root/.wework-codex";
     assert(ww_runtime_clean_catalogs() == 0);
     assert(generic_mkdirat(AT_PWD, home, 0700) == 0);

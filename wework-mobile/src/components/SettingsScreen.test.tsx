@@ -38,6 +38,17 @@ vi.mock('@/services/phoneModelProviders', () => ({
   },
 }))
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
+vi.mock('react-native-svg', () => ({
+  __esModule: true,
+  default: 'Svg',
+  Circle: 'Circle',
+  Defs: 'Defs',
+  Ellipse: 'Ellipse',
+  Pattern: 'Pattern',
+  RadialGradient: 'RadialGradient',
+  Rect: 'Rect',
+  Stop: 'Stop',
+}))
 vi.mock('react-native', () => ({
   Platform: {
     get OS() {

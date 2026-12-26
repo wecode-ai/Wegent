@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native'
 import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
+import { mobileTokens } from '@/mobileTokens'
 import type { MobileAssistant } from '@/domain/mobileAssistant'
 import { assistantDeviceWritable, findAssistantDevice } from '@/domain/mobileAssistant'
 import type { RuntimePermissionMode } from '@/services/runtimePermissionPreference'
@@ -64,7 +65,8 @@ interface Props {
 
 export function AssistantProfileForm(props: Props) {
   const { assistant, devices, api } = props
-  const { colors } = useTheme()
+  const { colors, dark } = useTheme()
+  const tokens = mobileTokens(dark)
   const [name, setName] = useState(assistant?.name ?? '')
   const [prompt, setPrompt] = useState(
     assistant?.definitionPrompt ?? assistant?.settings?.prompt ?? ''
@@ -194,7 +196,7 @@ export function AssistantProfileForm(props: Props) {
 
   return (
     <View
-      style={[styles.page, { backgroundColor: colors.background, paddingTop: props.topInset }]}
+      style={[styles.page, { backgroundColor: tokens.canvasMist, paddingTop: props.topInset }]}
       testID="assistant-profile"
     >
       <View style={styles.header}>
@@ -600,10 +602,11 @@ export function GlassAction({
   testID?: string
 }) {
   const { colors, dark } = useTheme()
+  const tokens = mobileTokens(dark)
   return (
     <LiquidGlassSurface
       colorScheme={dark ? 'dark' : 'light'}
-      fallbackStyle={{ backgroundColor: colors.surface, borderColor: colors.outlineVariant }}
+      fallbackStyle={{ backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder }}
       style={styles.actionGlass}
     >
       <Pressable
@@ -615,16 +618,16 @@ export function GlassAction({
         style={[
           styles.action,
           selected && {
-            backgroundColor: colors.primaryContainer,
-            borderColor: colors.primary,
+            backgroundColor: tokens.primaryFill,
+            borderColor: tokens.primaryFill,
           },
         ]}
       >
         {loading ? (
-          <ActivityIndicator />
+          <ActivityIndicator color={selected ? tokens.primaryInk : colors.onSurface} />
         ) : (
           <>
-            {selected && <Ionicons name="checkmark" size={18} color={colors.onPrimaryContainer} />}
+            {selected && <Ionicons name="checkmark" size={18} color={tokens.primaryInk} />}
             <Text
               style={[
                 styles.actionLabel,
@@ -632,7 +635,7 @@ export function GlassAction({
                   color: disabled
                     ? colors.onSurfaceVariant
                     : selected
-                      ? colors.onPrimaryContainer
+                      ? tokens.primaryInk
                       : colors.onSurface,
                 },
               ]}

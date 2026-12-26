@@ -13,6 +13,8 @@ import {
   mobileOperableDevices,
   selectedOnlineDeviceId,
 } from '@/domain/deviceOrdering'
+import { attachmentFallbackMessage } from '@/domain/runtimeUserMessage'
+import { isPhoneLocalDeviceId } from '@/domain/phoneDeviceId'
 import { resolveMobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import {
   projectedRuntimeTaskRunning,
@@ -35,7 +37,7 @@ import { useMobileRuntimeSession, type MobileLocalRuntimeOptions } from './useMo
 import { useMobileProjectCreation } from './useMobileProjectCreation'
 import { useRuntimePermissionPreference } from './useRuntimePermissionPreference'
 import { useMobileTranscript } from './useMobileTranscript'
-import { useMobileModels } from './useMobileModels'
+import { mobileModelTarget, useMobileModels } from './useMobileModels'
 import { useRuntimeLifecycleEvents } from './useRuntimeLifecycleEvents'
 import { useRuntimeDeviceRefresh } from './useRuntimeDeviceRefresh'
 import { useListDiagnostics, useRuntimeWorkLists } from './useRuntimeWorkLists'
@@ -99,28 +101,65 @@ export function useMobileRuntime(
   const [devices, setDevices] = useState<DeviceInfo[]>([])
   const [currentAddress, setCurrentAddress] = useState<RuntimeTaskAddress | null>(null)
   const [currentTitle, setCurrentTitle] = useState('新会话')
-  const [selectedWorkspace, setSelectedWorkspace] = useState<RuntimeDeviceWorkspace | null>(null)
+  const [workspaceChoice, setSelectedWorkspace] = useState<RuntimeDeviceWorkspace | null>(null)
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null)
+  // Temporary list selection on disconnect must not retarget a project draft.
+  const workspaceOwner = currentAddress?.deviceId ?? selectedDeviceId
+  const selectedWorkspace =
+    worktreeWorkspaceDeviceId(workspaceChoice) === workspaceOwner ||
+    (currentAddress && workspaceChoice?.deviceId === currentAddress.deviceId)
+      ? workspaceChoice
+      : null
   const [allDevicesSelected, setAllDevicesSelected] = useState(false)
   const [cloudModels, setCloudModels] = useState<UnifiedModel[]>([])
-  const { permissionMode, selectPermissionMode } = useRuntimePermissionPreference()
+  const visibleDevices = useMemo(
+    () =>
+      cloudConnection.connected
+        ? devices
+        : devices.filter(device => local?.ownsDevice(device.device_id)),
+    [devices, cloudConnection.connected, local, local?.status.deviceId, local?.status.accountScope]
+  )
+  const target = mobileModelTarget({
+    address: currentAddress,
+    devices: visibleDevices,
+    selectedWorkspace,
+    selectedDeviceId,
+  })
+  const permissionScope = useMemo(
+    () =>
+      target.permissionDeviceId
+        ? JSON.stringify([
+            // Keep the existing signed-out phone key across Backend account changes.
+            target.isPhoneLocal ? null : backendIdentity,
+            target.isPhoneLocal ? 'phone' : 'remote',
+            target.permissionDeviceId,
+          ])
+        : null,
+    [backendIdentity, target.permissionDeviceId, target.isPhoneLocal]
+  )
+  const permissionPreference = useRuntimePermissionPreference(permissionScope)
   const { tasks, items } = useMemo(() => indexConversations(work), [work])
   const conversations = useMemo(
     () => projectConversationStatus(items, taskRunningByKey),
     [items, taskRunningByKey]
   )
   const currentTask = currentAddress ? tasks.get(runtimeTaskKey(currentAddress)) : undefined
-  const deviceModels = useMobileModels({
-    api,
-    devices,
-    address: currentAddress,
-    task: currentTask,
-    selectedDeviceId,
-    cloudModels: cloudConnection.connected ? cloudModels : [],
-    backendIdentity,
-    local,
-    permissionMode,
-  })
+  const deviceModels = useMobileModels(
+    {
+      api,
+      devices,
+      address: currentAddress,
+      task: currentTask,
+      selectedDeviceId,
+      selectedWorkspace,
+      cloudModels: cloudConnection.connected ? cloudModels : [],
+      backendIdentity,
+      local,
+      permissionMode: permissionPreference.permissionMode,
+      commandApproval: permissionPreference.commandApproval,
+    },
+    target
+  )
   const { models, selectedModel, selectedModelOptions, loadLocalModels, modelSelection } =
     deviceModels
   const [loading, setLoading] = useState(true)
@@ -146,23 +185,25 @@ export function useMobileRuntime(
     (
       error: string,
       address: RuntimeTaskAddress,
-      page?: 'older',
+      page?: 'older' | 'revoked',
       retry?: () => Promise<unknown>
     ) => {
+      if (page === 'revoked') clearFailure(`transcript-older:${runtimeTaskKey(address)}`)
+      const older = page === 'older'
       const phoneOwned = local?.ownsDevice(address.deviceId) ?? false
       const title =
         flattenConversations(workRef.current).find(
           item => runtimeTaskKey(item.address) === runtimeTaskKey(address)
         )?.title ?? '历史消息'
       reportFailure({
-        id: `transcript${page ? '-older' : ''}:${runtimeTaskKey(address)}`,
-        label: `${phoneOwned ? '本机' : '云设备'}会话 · ${title}${page ? ' · 更早消息' : ''}`,
+        id: `transcript${older ? '-older' : ''}:${runtimeTaskKey(address)}`,
+        label: `${phoneOwned ? '本机' : '云设备'}会话 · ${title}${older ? ' · 更早消息' : ''}`,
         error,
         phoneOwned,
         retry: retry ?? (() => transcriptRetry.current(address)),
       })
     },
-    [local, reportFailure]
+    [clearFailure, local, reportFailure]
   )
 
   const currentTaskRunning = currentAddress
@@ -213,6 +254,7 @@ export function useMobileRuntime(
     loadingMoreMessagesBefore,
     activate: activateTranscript,
     reset: resetTranscript,
+    discardDraft,
     fail: failTranscript,
     rename: renameTranscript,
     dispatchMessages,
@@ -221,7 +263,14 @@ export function useMobileRuntime(
     reloadTranscript,
     loadMoreMessagesBefore,
     retainDevices: retainTranscriptDevices,
-  } = useMobileTranscript(api, currentAddressRef, reportTranscriptFailure, observeTranscript)
+    revokeDevices,
+    forget: forgetTranscript,
+  } = useMobileTranscript(api, currentAddressRef, reportTranscriptFailure, observeTranscript, cache)
+
+  useLayoutEffect(
+    () => stream.subscribeAccessRevoked?.(id => revokeDevices(new Set([id]))),
+    [stream, revokeDevices]
+  )
 
   const userInput = useMobileUserInput({
     api,
@@ -261,7 +310,11 @@ export function useMobileRuntime(
       workRef.current = nextWork ?? EMPTY_WORK
       setWork(workRef.current)
       if (nextWork) setLoading(false)
-      setSelectedWorkspace(null)
+      setSelectedWorkspace(current =>
+        preferredDeviceId && worktreeWorkspaceDeviceId(current) === preferredDeviceId
+          ? current
+          : null
+      )
       void persistCache().catch(cause =>
         recordMobileDiagnosticFailure('Failed to cache selected device', cause)
       )
@@ -309,40 +362,75 @@ export function useMobileRuntime(
     emptyWork: EMPTY_WORK,
   })
 
+  const subscriptionRevision = useRef(0)
+  useLayoutEffect(
+    () =>
+      cache.subscribeRevocations(ids => {
+        const address = currentAddressRef.current
+        if (!address || !ids.has(address.deviceId)) return
+        subscriptionRevision.current++
+        unsubscribeRef.current?.()
+        unsubscribeRef.current = null
+      }),
+    [cache]
+  )
+
   const subscribe = useCallback(
-    async (address: RuntimeTaskAddress, waitForConnection = true) => {
+    (address: RuntimeTaskAddress, waitForConnection = true) => {
+      const revision = ++subscriptionRevision.current
+      const current = () =>
+        revision === subscriptionRevision.current &&
+        sameRuntimeAddress(currentAddressRef.current, address)
       unsubscribeRef.current?.()
       unsubscribeRef.current = null
-      const unsubscribe = await stream.subscribe(
+      const connection = stream.subscribe(
         address,
         event => {
-          if (!sameRuntimeAddress(currentAddressRef.current, address)) return
+          if (!current()) return
           dispatchMessages({
             type: 'stream',
             event,
           })
         },
         () =>
+          current() &&
           void reloadTranscript(address, stream.isAppDevice(address.deviceId)).catch(
             readFailureRecorded
           ),
         { waitForConnection }
       )
-      if (!sameRuntimeAddress(currentAddressRef.current, address)) {
-        unsubscribe()
-        throw new Error('会话已切换')
-      }
-      unsubscribeRef.current = unsubscribe
+      const ready = connection.then(unsubscribe => {
+        if (!current()) {
+          unsubscribe()
+          throw new Error('会话已切换')
+        }
+        unsubscribeRef.current = unsubscribe
+      })
+      return { ready, current }
     },
     [dispatchMessages, reloadTranscript, stream]
   )
 
+  const subscribeAndRead = useCallback(
+    async (
+      address: RuntimeTaskAddress,
+      waitForConnection = !stream.isAppDevice(address.deviceId)
+    ) => {
+      const { ready, current } = subscribe(address, waitForConnection)
+      try {
+        await ready
+      } catch (cause) {
+        if (current()) failTranscript(address, cause)
+        return
+      }
+      if (current()) await reloadTranscript(address).catch(readFailureRecorded)
+    },
+    [failTranscript, reloadTranscript, stream, subscribe]
+  )
+
   transcriptRetry.current = async address => {
-    if (
-      sameRuntimeAddress(currentAddressRef.current, address) &&
-      !stream.isAppDevice(address.deviceId)
-    )
-      await subscribe(address)
+    if (sameRuntimeAddress(currentAddressRef.current, address) && !unsubscribeRef.current)
+      return subscribeAndRead(address)
     await reloadTranscript(address)
   }
 
@@ -352,13 +440,18 @@ export function useMobileRuntime(
   }, [])
 
   const applyDevices = useCallback(
-    (inventory: DeviceInfo[]): string | null => {
+    (inventory: DeviceInfo[], accountChanged = false): string | null => {
       const currentInventory = withPhoneLocalDevice(inventory, local?.device())
       deviceInventoryRef.current = currentInventory
       api.clearPluginCatalogs()
       const operableDevices = mobileOperableDevices(currentInventory)
       const operableDeviceIds = operableDevices.map(device => device.device_id)
-      retainTranscriptDevices(operableDeviceIds)
+      const known = devicesRef.current.map(device => device.device_id)
+      for (const device of currentInventory) {
+        if (device.device_type === 'app' && device.execution_target_id)
+          known.push(device.execution_target_id)
+      }
+      retainTranscriptDevices(operableDeviceIds, known, accountChanged)
       devicesRef.current = operableDevices
       workByDeviceRef.current = runtimeWorkForDevices(workByDeviceRef.current, operableDeviceIds)
       setDevices(operableDevices)
@@ -406,13 +499,16 @@ export function useMobileRuntime(
     previousBackendIdentity.current = backendIdentity
     if (!local?.ownsDevice(preferredDeviceIdRef.current ?? undefined))
       preferredDeviceIdRef.current = null
+    setSelectedWorkspace(current =>
+      local?.ownsDevice(worktreeWorkspaceDeviceId(current) ?? undefined) ? current : null
+    )
     clearRemoteFailures()
     for (const [deviceId, revision] of workRequestRevisionRef.current) {
       if (!local?.ownsDevice(deviceId)) workRequestRevisionRef.current.set(deviceId, revision + 1)
     }
     applyModels([])
     // Revoke the old account's remote view before paint, retaining phone-owned work.
-    applyDevices([])
+    applyDevices([], true)
   }, [backendIdentity, applyModels, applyDevices, clearRemoteFailures, local])
 
   const onInitialCloudDevices = useCallback(
@@ -577,23 +673,9 @@ export function useMobileRuntime(
           candidate.workspacePath === item.address.workspacePath
       )
       setSelectedWorkspace(workspace ?? null)
-      try {
-        await subscribe(item.address, !stream.isAppDevice(item.address.deviceId))
-        await reloadTranscript(item.address)
-      } catch (cause) {
-        failTranscript(item.address, messageFrom(cause))
-      }
+      await subscribeAndRead(item.address)
     },
-    [
-      activateTranscript,
-      failTranscript,
-      local,
-      publishSelectedDevice,
-      reloadTranscript,
-      stream,
-      subscribe,
-      work,
-    ]
+    [activateTranscript, local, publishSelectedDevice, subscribeAndRead, work]
   )
 
   const startNewConversation = useCallback(
@@ -622,15 +704,29 @@ export function useMobileRuntime(
 
   const send = useCallback(
     async (rawMessage: string, options?: NewConversationOptions): Promise<boolean> => {
-      const message = rawMessage.trim()
-      if (!message || sending || currentTaskRunning) return false
+      const trimmedMessage = rawMessage.trim()
+      const hasAttachments = Boolean(options?.attachmentIds?.length || options?.attachments?.length)
+      if (
+        (!trimmedMessage && (!hasAttachments || options?.pursueGoal)) ||
+        sending ||
+        currentTaskRunning
+      )
+        return false
+      const message = trimmedMessage || attachmentFallbackMessage(options?.attachments)
+      const displayTitle = titleFrom(
+        trimmedMessage || options?.attachments?.[0]?.filename?.trim() || '图片消息'
+      )
       const userMessageId = Crypto.randomUUID()
       let sendTransition: RuntimeSendTransition | null = null
+      const selection = selectionRevisionRef.current
+      const draftIsCurrent = () =>
+        selectionRevisionRef.current === selection && !currentAddressRef.current
+      let pendingCreation = !currentAddressRef.current
       let provisionalAddress: RuntimeTaskAddress | null = null
       dispatchMessages({
         type: 'optimistic-user',
         id: userMessageId,
-        content: message,
+        content: trimmedMessage,
         attachments: options?.attachments,
         createdAt: Date.now(),
       })
@@ -644,12 +740,17 @@ export function useMobileRuntime(
           : undefined
         if (currentAddressRef.current) {
           const address = currentAddressRef.current
+          if (address.deviceId !== deviceModels.deviceId)
+            throw new Error('执行设备已切换，请重新发送')
           clearMobileTaskOutcome(address)
           sendTransition = lifecycle.sendRequested(address)
           publishTaskLifecycle()
-          await subscribe(address)
+          await subscribe(address).ready
           const response = await api.sendMessage(address, message, userMessageId, modelSelection, {
             attachmentIds: options?.attachmentIds,
+            ...(isPhoneLocalDeviceId(address.deviceId)
+              ? { localAttachments: options?.attachments }
+              : {}),
             initialGoal,
           })
           if (!response.accepted) throw new Error(response.error || '发送未被执行器接受')
@@ -668,6 +769,8 @@ export function useMobileRuntime(
         ) {
           throw new Error('此设备当前不支持新建会话，请检查电脑端开关和版本')
         }
+        if (requestedDeviceId !== deviceModels.deviceId)
+          throw new Error('执行设备已切换，请重新发送')
         const deviceId = requestedDeviceId
         const taskId = createRuntimeTaskId()
         const standaloneChatWorkspace =
@@ -679,7 +782,8 @@ export function useMobileRuntime(
           ? selectedWorkspace.workspacePath
           : standaloneChatWorkspace
             ? undefined
-            : await createConversationWorkspace(api, deviceId, message, taskId)
+            : await createConversationWorkspace(api, deviceId, message, taskId, draftIsCurrent)
+        if (!draftIsCurrent()) return false
         provisionalAddress = {
           deviceId,
           taskId,
@@ -694,11 +798,11 @@ export function useMobileRuntime(
         currentAddressRef.current = provisionalAddress
         setCurrentAddress(provisionalAddress)
         activateTranscript(provisionalAddress, { adoptDraft: true })
-        setCurrentTitle(titleFrom(message))
+        setCurrentTitle(displayTitle)
         clearMobileTaskOutcome(provisionalAddress)
         sendTransition = lifecycle.sendRequested(provisionalAddress)
         publishTaskLifecycle()
-        await subscribe(provisionalAddress)
+        await subscribe(provisionalAddress).ready
 
         const response = await api.createConversation({
           schemaVersion: 2,
@@ -709,11 +813,12 @@ export function useMobileRuntime(
           runtime: 'codex',
           message,
           clientUserMessageId: userMessageId,
-          title: titleFrom(message),
+          title: displayTitle,
           modelId: modelSelection.modelName,
           modelType: selectedModel.type,
           modelOptions: modelSelection.options ?? {},
           ...(options?.attachmentIds?.length ? { attachmentIds: options.attachmentIds } : {}),
+          ...(isPhoneLocalDeviceId(deviceId) ? { localAttachments: options?.attachments } : {}),
           ...(initialGoal ? { initialGoal } : {}),
           ...(options?.executionMode === 'git_worktree'
             ? {
@@ -729,6 +834,7 @@ export function useMobileRuntime(
             : {}),
         })
         if (!response.accepted) throw new Error(response.error || '新会话未被执行器接受')
+        pendingCreation = false
         const resolvedAddress = {
           ...provisionalAddress,
           taskId: response.taskId,
@@ -745,19 +851,13 @@ export function useMobileRuntime(
           currentAddressRef.current = resolvedAddress
           setCurrentAddress(resolvedAddress)
           activateTranscript(resolvedAddress)
-          if (response.taskId !== taskId) {
-            try {
-              await subscribe(resolvedAddress)
-              await reloadTranscript(resolvedAddress)
-            } catch (cause) {
-              failTranscript(resolvedAddress, messageFrom(cause))
-            }
-          }
+          if (response.taskId !== taskId) await subscribeAndRead(resolvedAddress, true)
         }
         void reloadWork(resolvedAddress.deviceId).catch(readFailureRecorded)
         dispatchToAddress(resolvedAddress, { type: 'user-delivered', id: userMessageId })
         return true
       } catch (cause) {
+        if (!sendTransition && selectionRevisionRef.current !== selection) return false
         if (sendTransition && lifecycle.sendRejected(sendTransition)) {
           if (sendTransition.previousRunning !== true) {
             recordMobileTaskOutcome(sendTransition.address, 'runtime.task.failed')
@@ -774,6 +874,7 @@ export function useMobileRuntime(
         )
           return false
         if (
+          pendingCreation &&
           provisionalAddress &&
           currentAddressRef.current?.deviceId === provisionalAddress.deviceId &&
           currentAddressRef.current.taskId === provisionalAddress.taskId
@@ -784,31 +885,33 @@ export function useMobileRuntime(
           setCurrentAddress(null)
         }
         const messageText = messageFrom(cause)
-        dispatchMessages({
-          type: 'fail',
-          id: `assistant-${currentAddressRef.current?.taskId ?? userMessageId}`,
-          error: messageText,
-        })
+        if (!pendingCreation)
+          dispatchMessages({
+            type: 'fail',
+            id: `assistant-${currentAddressRef.current?.taskId ?? userMessageId}`,
+            error: messageText,
+          })
         setError(messageText)
         return false
       } finally {
+        if (pendingCreation) discardDraft(userMessageId, provisionalAddress)
         setSending(false)
       }
     },
     [
       api,
       activateTranscript,
+      discardDraft,
       lifecycle,
       publishTaskLifecycle,
-      failTranscript,
-      reloadTranscript,
+      subscribeAndRead,
       reloadWork,
       renameTranscript,
       selectedDeviceId,
       selectedModel,
       selectedModelOptions,
       modelSelection,
-      permissionMode,
+      deviceModels.deviceId,
       selectedWorkspace,
       sending,
       subscribe,
@@ -843,11 +946,9 @@ export function useMobileRuntime(
   const resources = useComposerResources(
     api,
     local,
-    currentAddressRef,
-    devicesRef,
+    currentAddress,
     selectedWorkspace,
-    selectedDeviceId,
-    setError
+    target.deviceId
   )
 
   const projectActions = useProjectActions({
@@ -877,19 +978,13 @@ export function useMobileRuntime(
     setError,
   })
 
-  const visibleDevices = useMemo(
-    () =>
-      cloudConnection.connected
-        ? devices
-        : devices.filter(device => local?.ownsDevice(device.device_id)),
-    [devices, cloudConnection.connected, local, local?.status.deviceId, local?.status.accountScope]
-  )
   const { device } = deviceModels
   const available =
     device &&
     device.status !== 'offline' &&
     (cloudConnection.connected || local?.ownsDevice(device.device_id))
   const turn =
+    historyLoaded &&
     available &&
     !currentTaskRunning &&
     !sending &&
@@ -924,6 +1019,7 @@ export function useMobileRuntime(
     reloadWork,
     setCurrentTitle,
     clearCurrentConversation: startNewConversation,
+    forgetTranscript,
     setError,
     setConnectionError: readFailureRecorded,
   })
@@ -935,6 +1031,7 @@ export function useMobileRuntime(
   return {
     ...conversationActions,
     api,
+    subscribeRevocations: cache.subscribeRevocations,
     fileTarget,
     work,
     taskRunningByKey,
@@ -954,7 +1051,10 @@ export function useMobileRuntime(
     models,
     selectedModel,
     selectedModelOptions,
-    permissionMode,
+    ...permissionPreference,
+    ...(target.isPhoneLocal
+      ? { commandApproval: undefined, selectCommandApproval: undefined }
+      : {}),
     loading,
     conversationLoading: transcriptLoading,
     historyLoaded,
@@ -975,7 +1075,11 @@ export function useMobileRuntime(
     selectWorkspace: workspace => {
       selectionRevisionRef.current += 1
       const deviceId = worktreeWorkspaceDeviceId(workspace)
-      if (deviceId && deviceId !== preferredDeviceIdRef.current) publishSelectedDevice(deviceId)
+      if (
+        deviceId &&
+        (deviceId !== preferredDeviceIdRef.current || deviceId !== selectedDeviceIdRef.current)
+      )
+        publishSelectedDevice(deviceId)
       setSelectedWorkspace(workspace)
     },
     selectModel: deviceModels.selectModel,
@@ -983,7 +1087,6 @@ export function useMobileRuntime(
     loadLocalModels,
     modelsLoading: deviceModels.modelsLoading,
     modelsError: deviceModels.modelsError,
-    selectPermissionMode,
     send,
     stop,
     respondToUserInput: userInput.respondToUserInput,

@@ -11,11 +11,13 @@ import {
   type ToolActivityKind as DesktopToolActivityKind,
 } from '../../../packages/collaboration/src/conversation/blocks/toolBlockActivity'
 import {
+  getInputField,
+  isCommandToolName,
   isContextCompactionToolName,
+  isNodeReplToolName,
   isGuidanceToolName,
   isPatchApplyToolName,
 } from '../../../packages/collaboration/src/conversation/blocks/toolBlockKinds'
-import { formatDuration } from '../../../packages/collaboration/src/conversation/blocks/processingDuration'
 import { fileChangesSourceKey, mergeFileChangesSummaries } from './mobileFileChanges'
 import {
   getGeneratedImages,
@@ -217,6 +219,17 @@ export function generatedImagesFromBlocks(
   return getGeneratedImages(blocks ?? [], 'Generated image')
 }
 
+// Shell jobs may be grouped as searches or file reads. Keep the original input.
+export function toolCommand(block: ChatToolBlock): string | undefined {
+  const isScript = isNodeReplToolName(block.toolName)
+  if (!isScript && !isCommandToolName(block.toolName)) return
+  const keys = isScript ? ['code', 'javascript', 'source'] : ['command', 'cmd', 'commandLine']
+  for (const key of keys) {
+    const value = getInputField(block, key)
+    if (value?.trim()) return value
+  }
+}
+
 export function getToolActivityKind(block: ChatToolBlock): ToolActivityKind {
   return isWebSearchToolName(block.toolName) ? 'web' : getDesktopToolActivityKind(block)
 }
@@ -236,7 +249,21 @@ export function processingDurationLabel(
   const last = visible.at(-1)
   const end = messageCompletedAt ?? last?.completedAt ?? last?.createdAt ?? first
   const durationMs = duration ?? Math.max(0, end - first)
-  return durationMs < 1000 ? '处理完成' : `用时 ${formatDuration(durationMs)}`
+  return durationMs < 1000 ? '处理完成' : `用时 ${formatMobileDuration(durationMs)}`
+}
+
+function formatMobileDuration(durationMs: number): string {
+  const seconds = Math.floor(Math.max(durationMs, 0) / 1000)
+  const days = Math.floor(seconds / 86400)
+  const hours = Math.floor((seconds % 86400) / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+  const remainingSeconds = seconds % 60
+  const parts: string[] = []
+  if (days > 0) parts.push(`${days}天`)
+  if (hours > 0) parts.push(`${hours}小时`)
+  if (minutes > 0) parts.push(`${minutes}分钟`)
+  if (remainingSeconds > 0 || parts.length === 0) parts.push(`${remainingSeconds}秒`)
+  return parts.join(' ')
 }
 
 export function shouldCollapseCompletedProcessing(

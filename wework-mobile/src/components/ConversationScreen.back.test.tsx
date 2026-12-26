@@ -2,6 +2,7 @@ import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { useRuntimePermissionPreference } from '@/hooks/useRuntimePermissionPreference'
 import { ConversationScreen } from './ConversationScreen'
 import {
   worktreeCapability,
@@ -18,6 +19,7 @@ const environment = vi.hoisted(() => ({
   backHandlers: new Set<() => boolean>(),
   composerInset: { value: 0 },
   gestureEnabled: true,
+  alert: vi.fn(),
 }))
 
 const store = vi.hoisted(() => {
@@ -50,6 +52,9 @@ vi.mock('react-native', () => ({
   AccessibilityInfo: {
     addEventListener: () => ({ remove: vi.fn() }),
     isReduceMotionEnabled: async () => false,
+  },
+  Alert: {
+    alert: (...args: unknown[]) => environment.alert(...args),
   },
   Animated: {
     Value: class {
@@ -784,5 +789,288 @@ describe('conversation keyboard layout and model navigation', () => {
     expect(header().props.menu.props.address).toBe(address)
     expect(header().props.menu.props.compact).toBe(false)
     expect(header().props.menu.key).not.toBe(initialMenu.key)
+  })
+
+  it('requires post-dismiss floating confirmation sheet before enabling full-access on remote devices including existing standalone chats', async () => {
+    environment.platform = 'ios'
+    const onSelectPermissionMode = vi.fn()
+    const screenProps = {
+      ...props(),
+      isNew: false,
+      currentAddress: { deviceId: 'remote-pc', taskId: 'task-1' },
+      selectedDeviceId: null,
+      selectedWorkspace: null,
+      permissionMode: 'workspace-write' as const,
+      onSelectPermissionMode,
+      devices: [
+        {
+          id: 1,
+          device_id: 'mobile-local:phone',
+          name: '这台手机',
+          status: 'online' as const,
+          device_type: 'local' as const,
+          bind_shell: 'claudecode' as const,
+        },
+        {
+          id: 2,
+          device_id: 'remote-pc',
+          name: 'MacBook Pro',
+          status: 'online' as const,
+          device_type: 'remote' as const,
+          bind_shell: 'claudecode' as const,
+        },
+      ],
+    }
+    await act(() => {
+      renderer = create(<ConversationScreen {...screenProps} />)
+    })
+
+    const confirmModal = () => renderer.root.findAllByType('Modal' as never).at(-1)!
+    const choiceModal = () => renderer.root.findAllByType('Modal' as never).at(-2)!
+    expect(confirmModal().props.visible).toBe(false)
+
+    const openPermission = () => composer().props.secondaryLeadingAction.props.onPress()
+    await act(() => openPermission())
+    const fullAccessOption = renderer.root.findByProps({
+      testID: 'conversation-choice-full-access',
+    })
+    await act(() => {
+      fullAccessOption.props.onPress()
+      renderer.root.findByProps({ testID: 'conversation-choice-dismiss' }).props.onPress()
+    })
+
+    // Must not switch immediately or open the confirmation sheet while ChoiceSheet is still dismissing.
+    expect(onSelectPermissionMode).not.toHaveBeenCalled()
+    expect(confirmModal().props.visible).toBe(false)
+    expect(environment.alert).not.toHaveBeenCalled()
+
+    await act(() => choiceModal().props.onDismiss())
+    expect(confirmModal().props.visible).toBe(true)
+    const confirmTexts = renderer.root
+      .findByProps({ testID: 'full-access-confirm' })
+      .findAllByType('Text' as never)
+      .map(node => node.props.children)
+    expect(confirmTexts).toContain('MacBook Pro')
+
+    // Cancel closes the sheet without enabling full-access.
+    await act(() =>
+      renderer.root.findByProps({ testID: 'full-access-confirm-cancel' }).props.onPress()
+    )
+    expect(confirmModal().props.visible).toBe(false)
+    expect(onSelectPermissionMode).not.toHaveBeenCalled()
+
+    // Re-open and confirm enables full-access.
+    await act(() => openPermission())
+    await act(() =>
+      renderer.root.findByProps({ testID: 'conversation-choice-full-access' }).props.onPress()
+    )
+    await act(() => choiceModal().props.onDismiss())
+    expect(confirmModal().props.visible).toBe(true)
+    await act(() =>
+      renderer.root.findByProps({ testID: 'full-access-confirm-confirm' }).props.onPress()
+    )
+    expect(confirmModal().props.visible).toBe(false)
+    expect(onSelectPermissionMode).toHaveBeenCalledExactlyOnceWith('full-access')
+  })
+
+  it('skips full-access confirmation sheet on phone-local devices or when already full-access', async () => {
+    const onSelectPermissionMode = vi.fn()
+    const localProps = {
+      ...props(),
+      isNew: false,
+      currentAddress: { deviceId: 'mobile-local:phone', taskId: 'local-1' },
+      selectedDeviceId: 'remote-pc',
+      selectedWorkspace: null,
+      permissionMode: 'workspace-write' as const,
+      onSelectPermissionMode,
+      devices: [
+        {
+          id: 1,
+          device_id: 'remote-pc',
+          name: 'MacBook Pro',
+          status: 'online' as const,
+          device_type: 'remote' as const,
+          bind_shell: 'claudecode' as const,
+        },
+        {
+          id: 2,
+          device_id: 'mobile-local:phone',
+          name: '这台手机',
+          status: 'online' as const,
+          device_type: 'local' as const,
+          bind_shell: 'claudecode' as const,
+        },
+      ],
+    }
+    await act(() => {
+      renderer = create(<ConversationScreen {...localProps} />)
+    })
+    const confirmModal = () => renderer.root.findAllByType('Modal' as never).at(-1)!
+    await act(() => composer().props.secondaryLeadingAction.props.onPress())
+    await act(() =>
+      renderer.root.findByProps({ testID: 'conversation-choice-full-access' }).props.onPress()
+    )
+    expect(confirmModal().props.visible).toBe(false)
+    expect(onSelectPermissionMode).toHaveBeenCalledExactlyOnceWith('full-access')
+
+    onSelectPermissionMode.mockClear()
+    await act(() =>
+      renderer.update(
+        <ConversationScreen
+          {...localProps}
+          currentAddress={{ deviceId: 'remote-pc', taskId: 'remote-1' }}
+          permissionMode="full-access"
+        />
+      )
+    )
+    await act(() => composer().props.secondaryLeadingAction.props.onPress())
+    await act(() =>
+      renderer.root.findByProps({ testID: 'conversation-choice-full-access' }).props.onPress()
+    )
+    expect(confirmModal().props.visible).toBe(false)
+    expect(onSelectPermissionMode).toHaveBeenCalledExactlyOnceWith('full-access')
+  })
+
+  it('drops pending full-access confirmation when conversation switches before modal dismiss completes', async () => {
+    environment.platform = 'ios'
+    const onSelectPermissionMode = vi.fn()
+    const baseProps = {
+      ...props(),
+      isNew: false,
+      currentAddress: { deviceId: 'remote-pc', taskId: 'task-1' },
+      selectedDeviceId: 'remote-pc',
+      selectedWorkspace: null,
+      permissionMode: 'workspace-write' as const,
+      onSelectPermissionMode,
+      devices: [
+        {
+          id: 1,
+          device_id: 'remote-pc',
+          name: 'MacBook Pro',
+          status: 'online' as const,
+          device_type: 'remote' as const,
+          bind_shell: 'claudecode' as const,
+        },
+      ],
+    }
+    await act(() => {
+      renderer = create(<ConversationScreen {...baseProps} />)
+    })
+
+    const confirmModal = () => renderer.root.findAllByType('Modal' as never).at(-1)!
+    const choiceModal = () => renderer.root.findAllByType('Modal' as never).at(-2)!
+    await act(() => composer().props.secondaryLeadingAction.props.onPress())
+    await act(() =>
+      renderer.root.findByProps({ testID: 'conversation-choice-full-access' }).props.onPress()
+    )
+
+    // Switch conversation before ChoiceSheet's native Modal.onDismiss fires.
+    await act(() =>
+      renderer.update(
+        <ConversationScreen
+          {...baseProps}
+          currentAddress={{ deviceId: 'remote-pc', taskId: 'task-2' }}
+        />
+      )
+    )
+    await act(() => choiceModal().props.onDismiss())
+    expect(confirmModal().props.visible).toBe(false)
+    expect(onSelectPermissionMode).not.toHaveBeenCalled()
+  })
+
+  it('shows command approval radio choices in full-access confirmation and in the full-access permission menu', async () => {
+    environment.platform = 'ios'
+    let preference!: ReturnType<typeof useRuntimePermissionPreference>
+    function Harness() {
+      preference = useRuntimePermissionPreference('account/device')
+      return (
+        <ConversationScreen
+          {...baseProps}
+          permissionMode={preference.permissionMode}
+          commandApproval={preference.commandApproval}
+          onSelectPermissionMode={preference.selectPermissionMode}
+          onSelectCommandApproval={preference.selectCommandApproval}
+        />
+      )
+    }
+    const baseProps = {
+      ...props(),
+      isNew: false,
+      currentAddress: { deviceId: 'remote-pc', taskId: 'task-1' },
+      selectedDeviceId: 'remote-pc',
+      selectedWorkspace: null,
+      devices: [
+        {
+          id: 1,
+          device_id: 'remote-pc',
+          name: 'MacBook Pro',
+          status: 'online' as const,
+          device_type: 'remote' as const,
+          bind_shell: 'claudecode' as const,
+        },
+      ],
+    }
+    await act(() => {
+      renderer = create(<Harness />)
+    })
+    await act(() => preference.selectCommandApproval('automatic'))
+    await act(() => preference.selectPermissionMode('workspace-write'))
+
+    const confirmModal = () => renderer.root.findAllByType('Modal' as never).at(-1)!
+    const choiceModal = () => renderer.root.findAllByType('Modal' as never).at(-2)!
+
+    // Selecting full-access opens confirmation sheet with all 3 command approval options.
+    await act(() => composer().props.secondaryLeadingAction.props.onPress())
+    await act(() =>
+      renderer.root.findByProps({ testID: 'conversation-choice-full-access' }).props.onPress()
+    )
+    await act(() => choiceModal().props.onDismiss())
+    expect(confirmModal().props.visible).toBe(true)
+    expect(renderer.root.findByProps({ testID: 'full-access-confirm-option-manual' })).toBeTruthy()
+    expect(renderer.root.findByProps({ testID: 'full-access-confirm-option-ai' })).toBeTruthy()
+    expect(
+      renderer.root.findByProps({ testID: 'full-access-confirm-option-automatic' })
+    ).toBeTruthy()
+
+    await act(() =>
+      renderer.root.findByProps({ testID: 'full-access-confirm-option-manual' }).props.onPress()
+    )
+    let writes = 0
+    await store.setItemAsync.withImplementation(
+      async (key, value) => {
+        if (++writes > 1) throw new Error('second write interrupted')
+        store.values.set(key, value)
+      },
+      async () => {
+        await act(() =>
+          renderer.root.findByProps({ testID: 'full-access-confirm-confirm' }).props.onPress()
+        )
+      }
+    )
+    await act(() => renderer.update(<Harness key="restart" />))
+    expect(preference.permissionMode).toBe('full-access')
+    expect(preference.commandApproval).toBe('manual')
+    expect(writes).toBe(1)
+    store.setItemAsync.mockClear()
+
+    // Once full-access is active, the permission sheet lists all 3 command approval options,
+    // and switching to automatic requires confirmation.
+    await act(() => composer().props.secondaryLeadingAction.props.onPress())
+    await act(() => {
+      renderer.root
+        .findByProps({ testID: 'conversation-choice-command-approval-automatic' })
+        .props.onPress()
+      renderer.root.findByProps({ testID: 'conversation-choice-close' }).props.onPress()
+    })
+    await act(() => choiceModal().props.onRequestClose())
+    expect(preference.commandApproval).toBe('manual')
+    expect(store.setItemAsync).not.toHaveBeenCalled()
+    await act(() => choiceModal().props.onDismiss())
+    expect(confirmModal().props.visible).toBe(true)
+    await act(() =>
+      renderer.root.findByProps({ testID: 'full-access-confirm-confirm' }).props.onPress()
+    )
+    expect(preference.commandApproval).toBe('automatic')
+    expect(store.setItemAsync).toHaveBeenCalledOnce()
   })
 })

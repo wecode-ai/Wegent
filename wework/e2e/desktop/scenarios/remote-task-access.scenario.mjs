@@ -11,6 +11,7 @@ import {
   ACTIVE_WORKBENCH_SELECTOR,
   CLOUD_PUBLIC_MODEL_NAME,
   CLOUD_PUBLIC_MODEL_OPTIONS,
+  IMAGE_ARTIFACT_BASE64,
   createSingleRootLocalProject,
   selectE2EModel,
   resultDir,
@@ -23,7 +24,9 @@ import {
   streamingTextEvents,
 } from '../modules/response-protocol.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
+import { loadMobileLocalPayloadBuilders } from '../modules/mobile-local-payload-builders.mjs'
 import { createMobileRuntimeQuestions } from '../modules/mobile-runtime-questions.mjs'
+import { createMobileSubagentTranscript } from '../modules/mobile-subagent-transcript.mjs'
 import { verifyRemoteAntigravityModelSync } from '../modules/remote-model-sync.mjs'
 
 const TOGGLE = '[data-testid="remote-task-access-toggle"]'
@@ -94,6 +97,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
   let cloud
   let socket
   const mobileQuestions = createMobileRuntimeQuestions()
+  const mobileSubagent = createMobileSubagentTranscript()
   const gates = new Map(
     [CREATE_PROMPT, REMOTE_PROMPT].map(prompt => [
       prompt,
@@ -101,6 +105,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
     ])
   )
   return {
+    codexConfigToml: '[features.multi_agent_v2]\nenabled = true\n',
     requiresCloudEnvironment: true,
     setCloudEnvironment(value) {
       cloud = value
@@ -111,6 +116,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       const body = await readRequestBody(request)
       if (handleEmptyReplyPrediction(body, response)) return true
       if (await mobileQuestions.handleModel(body, response)) return true
+      if (await mobileSubagent.handleModel(request.headers, body, response)) return true
       const input = inputUserMessageTexts(body).join('\n')
       const prompt = [CREATE_PROMPT, REMOTE_PROMPT, LOCAL_PROMPT, PRIVATE_PROMPT].find(value =>
         input.includes(value)
@@ -155,6 +161,15 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       )
       await control.command('click', '[data-testid="new-chat-button"]')
       await selectE2EModel(control)
+      const imageName = 'mobile-preview.png'
+      await control.command('dropFile', ACTIVE_COMPOSER_SELECTOR, {
+        filename: imageName,
+        mimeType: 'image/png',
+        value: IMAGE_ARTIFACT_BASE64,
+      })
+      await control.command('waitFor', '[data-testid="attachment-badge"]', {
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: LOCAL_PROMPT })
       await control.command('clickWhenEnabled', '[data-testid="send-message-button"]')
       await control.command(
@@ -238,6 +253,15 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       const denied = await rpc('runtime.tasks.list')
       assert.equal(denied.ok, false)
       assert.equal(denied.error.code, 'remote_control_disabled')
+      const files = await loadMobileLocalPayloadBuilders()
+      const requestFile = async (method, params, target) => {
+        assert.equal(target, route)
+        const response = await rpc(method, params, target)
+        if (!response.ok) throw new Error(response.error?.code ?? 'Missing RPC result')
+        return decode(response.result)
+      }
+      const browse = path => files.browseProjectDirectory(requestFile, route, path)
+      await assert.rejects(browse(), /remote_control_disabled/)
       const createDenied = await rpc('runtime.tasks.create', {
         taskId: randomUUID(),
         message: CREATE_PROMPT,
@@ -404,6 +428,22 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       const history = await rpc('runtime.tasks.transcript', address)
       assert.equal(history.ok, true, JSON.stringify(history.error))
       assert.ok(JSON.stringify(decode(history.result)).includes(`${LOCAL_PROMPT}_COMPLETE`))
+      // Exercise the actual desktop upload, canonical transcript and Mobile file decoder.
+      const transcript = files.projectMobileRuntimeTranscript(decode(history.result))
+      const image = transcript.messages
+        .filter(message => message.role === 'user')
+        .flatMap(message => message.attachments ?? [])
+        .find(file => file.filename === imageName)
+      assert.ok(image && image.id < 0, 'Expected a device-only attachment')
+      const path = files.localAttachmentPath(image)
+      assert.ok(path)
+      const readImage = offset =>
+        files.readRecordedAttachment(requestFile, route, address.taskId, image.id, offset, path)
+      const bytes = []
+      await files.copyWorkspaceFileChunks(readImage, chunk => bytes.push(chunk), {
+        signal: AbortSignal.timeout(workbenchReadyTimeoutMs),
+      })
+      assert.deepEqual(Buffer.concat(bytes), Buffer.from(IMAGE_ARTIFACT_BASE64, 'base64'))
       const peerDenied = await rpc('runtime.tasks.list', {}, peer.execution_target_id)
       assert.equal(
         peerDenied.ok,
@@ -494,6 +534,14 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         'The phone-created conversation did not execute on the selected computer',
         workbenchReadyTimeoutMs
       )
+      const home = await browse()
+      assert.equal(home.path, home.homePath)
+      assert.equal(home.parentPath, null)
+      const documents = home.entries.find(entry => entry.name === 'Documents')
+      assert.ok(documents, 'The desktop task workspace must be visible in the project picker')
+      const folders = await browse(documents.path)
+      assert.equal(folders.parentPath, home.path)
+      assert.ok(folders.entries.some(entry => entry.name === 'Codex'))
       const createdLocalWork = JSON.parse(await control.command('getLocalRuntimeWork', 'body'))
       assert.ok(tasks(createdLocalWork).some(item => taskId(item) === createdTaskId))
 
@@ -534,6 +582,15 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         control,
         rpc,
         route,
+        models: targetCatalog.models,
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+
+      const subagent = await mobileSubagent.verify({
+        cloud,
+        rpc,
+        route,
+        peer,
         models: targetCatalog.models,
         timeoutMs: workbenchReadyTimeoutMs,
       })
@@ -581,6 +638,8 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       assert.equal(emailRevoked.error?.code, 'remote_control_disabled')
       const calendarRevoked = await rpc('runtime.automations.list')
       assert.equal(calendarRevoked.error?.code, 'remote_control_disabled')
+      await assert.rejects(browse(documents.path), /remote_control_disabled/)
+      await assert.rejects(readImage(0), /remote_control_disabled/)
       const revoked = await rpc('runtime.tasks.transcript', address)
       assert.equal(
         revoked.ok,
@@ -588,6 +647,33 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         'An already connected reader retained access after local revocation'
       )
       assert.equal(revoked.error.code, 'remote_control_disabled')
+      const deniedHistory = await fetch(`${cloud.backendUrl}/api/runtime-work/transcript`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${cloud.authToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify(address),
+        signal: AbortSignal.timeout(workbenchReadyTimeoutMs),
+      })
+      assert.equal(
+        deniedHistory.status,
+        403,
+        'Revoked history must report an access denial over HTTP'
+      )
+      const deniedSubagentHistory = await fetch(`${cloud.backendUrl}/api/runtime-work/transcript`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${cloud.authToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          ...subagent.address,
+          threadViewId: subagent.childThreadId,
+          includeFullContent: true,
+          transcriptProtocolVersion: 2,
+        }),
+        signal: AbortSignal.timeout(workbenchReadyTimeoutMs),
+      })
+      assert.equal(
+        deniedSubagentHistory.status,
+        403,
+        'Revoked subagent threadViewId reads must report an access denial over HTTP'
+      )
       const createRevoked = await rpc('runtime.tasks.create', {
         taskId: randomUUID(),
         message: CREATE_PROMPT,

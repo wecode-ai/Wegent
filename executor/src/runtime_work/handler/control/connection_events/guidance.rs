@@ -46,9 +46,8 @@ impl RuntimeWorkRpcHandler {
         let display = event_user_message_presentation(record);
         let mut presentation = display.clone();
         presentation["clientUserMessageId"] = json!(operation);
-        self.store.update_task(task, |link| {
-            append_runtime_handle_user_message_presentation(&mut link.runtime_handle, presentation);
-        });
+        self.store
+            .upsert_user_message_presentation(task, presentation, |_| {});
         let facts = prompt_text(&request.prompt);
         let mut guidance_context = ExecutionRequest::default();
         let thread = runtime_session_id_from_link(link)

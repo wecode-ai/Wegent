@@ -1,5 +1,8 @@
+import { submittedAttachment, uploadedImagePreview } from './mobileUploadPreview'
 import { describe, expect, it } from 'vitest'
-import { chatReducer, type ChatAction } from './chatReducer'
+import { chatReducer, type ChatAction, type RuntimeStreamEvent } from './chatReducer'
+import { projectAssistantTimeline } from './messagePresentation'
+import { projectMobileRuntimeTranscript } from './runtimeTranscript'
 import { hydrateRuntimeTranscript } from './runtimeTranscriptHydration'
 import type { RuntimeTranscriptResponse } from '@/types/runtime'
 
@@ -29,7 +32,187 @@ const delta: ChatAction = {
   },
 }
 
+function stream(state: ReturnType<typeof chatReducer>, event: RuntimeStreamEvent) {
+  return chatReducer(state, { type: 'stream', event })
+}
+
+function toolSnapshot(
+  id?: string,
+  status: 'pending' | 'done' = 'done',
+  content = 'Hel',
+  after?: string
+) {
+  const block = { id: 'command', type: 'tool', tool_name: 'bash', status } as const
+  return projectMobileRuntimeTranscript({
+    taskId: 'task',
+    workspacePath: '/work',
+    runtime: 'codex',
+    running: true,
+    messages: [],
+    runtimeTurns: [],
+    turns: [
+      {
+        id: 'turn',
+        status: 'inProgress',
+        items: [
+          ...(id ? [{ id, type: 'assistant_text' as const, content }] : []),
+          { id: block.id, type: 'block', block },
+          ...(after ? [{ id: 'note', type: 'assistant_text' as const, content: after }] : []),
+        ],
+      },
+    ],
+  })
+}
+
 describe('live user and assistant order', () => {
+  it('keeps streaming text by item while accepting tool progress and replacement items', () => {
+    const live = stream([], {
+      name: 'response.output_text.delta',
+      payload: { subtaskId: 'turn', data: { itemId: 'text', delta: 'Hello', offset: 0 } },
+    })
+    for (const id of ['text', 'replacement']) {
+      const snapshot = toolSnapshot(id)
+      const previous =
+        id === 'text'
+          ? live
+          : stream(live, {
+              name: 'response.block.created',
+              payload: {
+                subtaskId: 'turn',
+                data: {
+                  replacesItemId: 'text',
+                  block: { id: 'command', type: 'tool', tool_name: 'bash', status: 'pending' },
+                },
+              },
+            })
+      const { messages } = hydrateRuntimeTranscript(previous, snapshot, [], true)
+      const [message] = stream(messages, {
+        name: 'response.output_text.delta',
+        payload: { subtaskId: 'turn', data: { itemId: id, delta: id === 'text' ? '!' : 'p' } },
+      })
+      expect(projectAssistantTimeline(message).segments).toMatchObject([
+        { kind: 'content', content: id === 'text' ? 'Hello!' : 'Help' },
+        { kind: 'processing', blocks: [{ id: 'command', status: 'done' }] },
+      ])
+    }
+  })
+
+  it('keeps pre-read text and terminal tool progress across running history reads', () => {
+    const snapshot = toolSnapshot()
+    const delta = (text: string, offset: number) => ({
+      name: 'response.output_text.delta',
+      payload: { subtaskId: 'turn', data: { itemId: 'text', delta: text, offset } },
+    })
+    const first = hydrateRuntimeTranscript([], snapshot, [], false).messages
+    const block = { id: 'next', type: 'tool', tool_name: 'bash', status: 'done' }
+    const second = stream(first, {
+      name: 'response.block.created',
+      payload: { subtaskId: 'turn', data: { block } },
+    })
+    for (const previous of [[], first, second]) {
+      const live = stream(previous, delta('Hello', 0))
+      const stale = previous.length ? toolSnapshot(undefined, 'pending') : snapshot
+      const { messages } = hydrateRuntimeTranscript(live, stale, [], !!previous.length)
+      const [message] = stream(messages, delta('!', 5))
+      const ids = previous === second ? ['command', 'next'] : ['command']
+      expect(projectAssistantTimeline(message).segments).toMatchObject([
+        { kind: 'processing', blocks: ids.map(id => ({ id, status: 'done' })) },
+        { kind: 'content', content: 'Hello!' },
+      ])
+    }
+  })
+
+  it('keeps an independent reply after a tool across initial history and earlier text corrections', () => {
+    const before = toolSnapshot('before', 'done', 'Checking')
+    const corrected = toolSnapshot('before', 'done', 'Checked')
+    for (const mode of ['initial', 'empty', 'corrected']) {
+      const prior =
+        mode === 'corrected' ? hydrateRuntimeTranscript([], before, [], false).messages : []
+      const live = stream(prior, {
+        name: 'response.output_text.delta',
+        payload: { subtaskId: 'turn', data: { itemId: 'reply', delta: 'Live reply', offset: 0 } },
+      })
+      const previous =
+        mode === 'empty'
+          ? hydrateRuntimeTranscript(live, { ...before, messages: [] }, [], false).messages
+          : live
+      const first = hydrateRuntimeTranscript(previous, corrected, [], mode !== 'initial')
+      const updated = hydrateRuntimeTranscript(first.messages, corrected, [], true)
+      const [message] = stream(updated.messages, {
+        name: 'response.output_text.delta',
+        payload: { subtaskId: 'turn', data: { itemId: 'reply', delta: '!', offset: 10 } },
+      })
+      expect(projectAssistantTimeline(message).segments).toMatchObject([
+        { kind: 'content', content: 'Checked' },
+        { kind: 'processing', blocks: [{ id: 'command', status: 'done' }] },
+        { kind: 'content', content: 'Live reply!' },
+      ])
+    }
+  })
+
+  it('keeps independent text after a shared tool even if the page ends in different text', () => {
+    const start = toolSnapshot()
+    const first = hydrateRuntimeTranscript([], start, [], false).messages
+    const live = stream(first, {
+      name: 'response.output_text.delta',
+      payload: { subtaskId: 'turn', data: { itemId: 'reply', delta: 'Live reply' } },
+    })
+    const earlier = toolSnapshot(undefined, 'done', '', 'Earlier')
+    const updated = hydrateRuntimeTranscript(live, earlier, [], true)
+    const repeated = hydrateRuntimeTranscript(updated.messages, earlier, [], true)
+    expect(projectAssistantTimeline(repeated.messages[0]).segments.at(-1)).toMatchObject({
+      kind: 'content',
+      content: 'Earlier\n\nLive reply',
+    })
+  })
+
+  it('preserves distinct text identities and does not reopen a completed reply on stale reads', () => {
+    const live = stream([], {
+      name: 'response.output_text.delta',
+      payload: { subtaskId: 'turn', data: { itemId: 'reply', delta: 'Hello there' } },
+    })
+    const stale = toolSnapshot('early', 'done', 'Hello')
+    const hydrated = hydrateRuntimeTranscript(live, stale, [], false)
+    const extended = stream(hydrated.messages, {
+      name: 'response.output_text.delta',
+      payload: { subtaskId: 'turn', data: { itemId: 'reply', delta: '!' } },
+    })
+    expect(projectAssistantTimeline(extended[0]).segments.at(-1)).toMatchObject({
+      kind: 'content',
+      content: 'Hello there!',
+    })
+    const completed = stream(extended, {
+      name: 'response.completed',
+      payload: { subtaskId: 'turn', data: {} },
+    })
+    const refreshed = hydrateRuntimeTranscript(completed, toolSnapshot('reply'), [], true)
+    expect(refreshed.messages[0]).toMatchObject({
+      content: 'Hello\n\nHello there!',
+      status: 'completed',
+    })
+  })
+
+  it('keeps live output beyond a disjoint older running page but accepts a settled deletion', () => {
+    const live = stream([], {
+      name: 'response.output_text.delta',
+      payload: { subtaskId: 'turn', data: { itemId: 'reply', delta: 'Live' } },
+    })
+    const page = {
+      ...toolSnapshot(),
+      messages: [{ id: 'history', role: 'user', content: 'Earlier', subtaskId: 'history' }],
+    }
+    const refreshed = hydrateRuntimeTranscript(live, page, [], true)
+    expect(refreshed.messages.map(message => message.content)).toEqual(['Earlier', 'Live'])
+    expect(
+      hydrateRuntimeTranscript(
+        refreshed.messages,
+        { ...page, running: false },
+        [],
+        true
+      ).messages.map(message => message.content)
+    ).toEqual(['Earlier'])
+  })
+
   it('starts a separate assistant view after a new user boundary within the same runtime turn', () => {
     let messages = chatReducer([], {
       type: 'replace',
@@ -227,4 +410,46 @@ describe('live user and assistant order', () => {
     )
     expect(result.messages.map(message => message.role)).toEqual(['assistant', 'user'])
   })
+})
+
+it('keeps the picker preview only on the same hydrated user message and attachment', () => {
+  const file = {
+    id: 51,
+    filename: 'picked.png',
+    file_size: 23,
+    mime_type: 'image/png',
+    file_extension: '.png',
+    created_at: '',
+    status: 'ready' as const,
+  }
+  const sent = submittedAttachment({ ...file, previewUri: 'file:///picked.png' })
+  const live = chatReducer([], {
+    type: 'optimistic-user',
+    id: 'client-user',
+    content: 'Question',
+    attachments: [sent],
+    createdAt: 1,
+  })
+  const incoming = projectMobileRuntimeTranscript({
+    taskId: 'task',
+    workspacePath: '/work',
+    runtime: 'codex',
+    runtimeTurns: [],
+    turns: [],
+    messages: [
+      {
+        ...user,
+        role: 'user',
+        id: 'client-user',
+        attachments: [
+          { ...file, local_preview_url: 'file:///foreign.png' },
+          { ...file, id: 52 },
+        ],
+      },
+    ],
+  })
+  const hydrated = hydrateRuntimeTranscript(live, incoming, [], false)
+  const files = hydrated.messages.find(m => m.id === 'client-user')!.attachments!
+  expect(uploadedImagePreview(files[0])).toBe('file:///picked.png')
+  expect(uploadedImagePreview(files[1])).toBeUndefined()
 })

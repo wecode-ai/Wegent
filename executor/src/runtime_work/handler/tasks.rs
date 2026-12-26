@@ -299,12 +299,12 @@ impl RuntimeWorkRpcHandler {
         let mut applied = false;
         let link = self
             .store
-            .update_task(&link.local_task_id, |current| {
-                if expected_title.is_some_and(|expected| current.title != expected) {
+            .update_task_title(&link.local_task_id, |current, updated_at| {
+                if expected_title.is_some_and(|expected| current.as_str() != expected) {
                     return;
                 }
-                current.title = title.clone();
-                current.updated_at = now_ms();
+                *current = title.clone();
+                *updated_at = now_ms();
                 applied = true;
             })
             .ok_or_else(|| {
@@ -3314,44 +3314,44 @@ impl RuntimeWorkRpcHandler {
         old_client_message_id: Option<&str>,
         reverted: CodexThreadRevertResult,
     ) -> Result<(), AppIpcError> {
-        let updated = self
-            .store
-            .update_task_without_snapshot(local_task_id, |link| {
-                prune_reverted_turn_handle(
-                    &mut link.runtime_handle,
-                    before_turn_id,
-                    old_client_message_id,
-                );
-                if !link.runtime_handle.is_object() {
-                    link.runtime_handle = json!({});
-                }
-                if let Some(handle) = link.runtime_handle.as_object_mut() {
-                    handle.remove("cloudTranscript");
-                    match reverted.thread_path.as_deref() {
-                        Some(path) => {
-                            handle.insert("threadPath".to_owned(), json!(path));
+        let updated =
+            self.store
+                .update_task_without_snapshot_presentations(local_task_id, |link| {
+                    prune_reverted_turn_handle(
+                        &mut link.runtime_handle,
+                        before_turn_id,
+                        old_client_message_id,
+                    );
+                    if !link.runtime_handle.is_object() {
+                        link.runtime_handle = json!({});
+                    }
+                    if let Some(handle) = link.runtime_handle.as_object_mut() {
+                        handle.remove("cloudTranscript");
+                        match reverted.thread_path.as_deref() {
+                            Some(path) => {
+                                handle.insert("threadPath".to_owned(), json!(path));
+                            }
+                            None => {
+                                handle.remove("threadPath");
+                            }
                         }
-                        None => {
-                            handle.remove("threadPath");
+                        match reverted.previous_turn_id.as_deref() {
+                            Some(turn_id) => {
+                                handle.insert("lastTurnId".to_owned(), json!(turn_id));
+                            }
+                            None => {
+                                handle.remove("lastTurnId");
+                            }
                         }
                     }
-                    match reverted.previous_turn_id.as_deref() {
-                        Some(turn_id) => {
-                            handle.insert("lastTurnId".to_owned(), json!(turn_id));
-                        }
-                        None => {
-                            handle.remove("lastTurnId");
-                        }
+                    clear_transcript_snapshot_messages(&mut link.runtime_handle);
+                    clear_completed_transcript_messages(&mut link.runtime_handle);
+                    if let Some(state) = link.execution_state.as_mut() {
+                        state.latest_turn_id = reverted.previous_turn_id.clone();
+                        state.turn_id = None;
+                        state.request_turn_id = None;
                     }
-                }
-                clear_transcript_snapshot_messages(&mut link.runtime_handle);
-                clear_completed_transcript_messages(&mut link.runtime_handle);
-                if let Some(state) = link.execution_state.as_mut() {
-                    state.latest_turn_id = reverted.previous_turn_id.clone();
-                    state.turn_id = None;
-                    state.request_turn_id = None;
-                }
-            });
+                });
         if updated.is_none() {
             return Err(AppIpcError::new(
                 "task_not_found",
@@ -3469,12 +3469,8 @@ impl RuntimeWorkRpcHandler {
         if let Some(display) = presentation.as_mut() {
             display["guidance"] = json!(true);
             display["ensureVisible"] = json!(false);
-            self.store.update_task_without_snapshot(task, |link| {
-                append_runtime_handle_user_message_presentation(
-                    &mut link.runtime_handle,
-                    display.clone(),
-                );
-            });
+            self.store
+                .upsert_user_message_presentation(task, display.clone(), |_| {});
         }
         let mut result = self
             .deliver_guidance(guidance, None, owner_input, true, Some(input))
@@ -3482,13 +3478,14 @@ impl RuntimeWorkRpcHandler {
         match result["code"].as_str() {
             Some("no_active_turn" | "user_input_pending" | "conversation_context_mismatch") => {
                 if presentation.is_some() {
-                    self.store.update_task_without_snapshot(task, |link| {
-                        if let Some(messages) =
-                            link.runtime_handle["userMessagePresentations"].as_array_mut()
-                        {
-                            messages.retain(|message| message["clientUserMessageId"] != id);
-                        }
-                    });
+                    self.store
+                        .update_task_without_snapshot_presentations(task, |link| {
+                            if let Some(messages) =
+                                link.runtime_handle["userMessagePresentations"].as_array_mut()
+                            {
+                                messages.retain(|message| message["clientUserMessageId"] != id);
+                            }
+                        });
                 }
                 if let Some(command) = command {
                     self.persist_guidance_command(&command.key(), None).await?;
@@ -3498,13 +3495,12 @@ impl RuntimeWorkRpcHandler {
             _ if result["accepted"] == true => {
                 if let Some(mut presentation) = presentation {
                     presentation["turnId"] = result["turnId"].clone();
-                    self.store.update_task_without_snapshot(task, |link| {
-                        retain_stand_in_guidance_source(link, &result["turnId"], &presentation);
-                        append_runtime_handle_user_message_presentation(
-                            &mut link.runtime_handle,
-                            presentation,
-                        );
-                    });
+                    let source_display = presentation.clone();
+                    let turn_id = result["turnId"].clone();
+                    self.store
+                        .upsert_user_message_presentation(task, presentation, |link| {
+                            retain_stand_in_guidance_source(link, &turn_id, &source_display);
+                        });
                     emit_runtime_work_changed(&self.event_tx, &self.device_id, task);
                 }
                 if let Some(command) = command {
@@ -3882,12 +3878,8 @@ impl RuntimeWorkRpcHandler {
             presentation["restoreContent"] = json!(true);
             presentation["guidance"] = json!(true);
             presentation["runtimeGuidance"] = json!(true);
-            self.store.update_task_without_snapshot(task_id, |link| {
-                append_runtime_handle_user_message_presentation(
-                    &mut link.runtime_handle,
-                    presentation,
-                );
-            });
+            self.store
+                .upsert_user_message_presentation(task_id, presentation, |_| {});
         }
     }
 
@@ -4572,7 +4564,7 @@ impl RuntimeWorkRpcHandler {
         payload: &Value,
     ) {
         let presentation = user_message_presentation(payload);
-        let updated = self.store.update_task(local_task_id, |link| {
+        let apply_send_metadata = |link: &mut RuntimeTaskLink| {
             if link.thread_id.as_deref() != Some(thread_id) {
                 clear_completed_transcript_messages(&mut link.runtime_handle);
                 clear_transcript_snapshot_messages(&mut link.runtime_handle);
@@ -4585,14 +4577,6 @@ impl RuntimeWorkRpcHandler {
             if !preserve_identity_thread {
                 link.thread_id = (!thread_id.is_empty()).then(|| thread_id.to_owned());
             }
-            clear_runtime_handle_messages(link);
-            if let Some(presentation) = presentation.clone() {
-                append_runtime_handle_user_message_presentation(
-                    &mut link.runtime_handle,
-                    presentation,
-                );
-            }
-            apply_guidance_correction_presentation(&mut link.runtime_handle, payload);
             link.workspace_path = workspace_path.to_owned();
             link.ephemeral = link.ephemeral || request.ephemeral;
             if request.runtime_project_key.is_some() {
@@ -4614,8 +4598,30 @@ impl RuntimeWorkRpcHandler {
             if !super::automatic_turns::is_automatic_input(request) {
                 link.interaction_status = None;
             }
-        });
-        if updated.is_some() {
+        };
+        let updated = if guidance_correction(payload).is_none() {
+            self.store
+                .record_task_send(local_task_id, presentation.clone(), |link| {
+                    apply_send_metadata(link);
+                    !link.has_platform_history()
+                })
+                .is_some()
+        } else {
+            self.store
+                .update_task_without_snapshot_with_transcript(local_task_id, |link| {
+                    apply_send_metadata(link);
+                    clear_runtime_handle_messages(link);
+                    if let Some(presentation) = presentation.clone() {
+                        append_runtime_handle_user_message_presentation(
+                            &mut link.runtime_handle,
+                            presentation,
+                        );
+                    }
+                    apply_guidance_correction_presentation(&mut link.runtime_handle, payload);
+                })
+                .is_some()
+        };
+        if updated {
             return;
         }
 

@@ -1,6 +1,7 @@
 #ifndef WW_RUNTIME_H
 #define WW_RUNTIME_H
 #include <stddef.h>
+#include <stdint.h>
 
 struct ww_process;
 struct ww_transport_diagnostics {
@@ -20,7 +21,8 @@ int ww_runtime_output(struct ww_process *process);
 int ww_runtime_error(struct ww_process *process);
 int ww_runtime_wait(struct ww_process *process, int *status);
 int ww_runtime_stop(void);
-int ww_runtime_import(const char *source, const char *destination);
+int ww_runtime_import(const char *source, const char *destination, uint64_t *inode);
+int ww_runtime_discard_import(const char *destination, uint64_t inode);
 int ww_runtime_refresh_dns(void);
 void ww_runtime_release(struct ww_process *process);
 

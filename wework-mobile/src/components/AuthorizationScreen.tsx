@@ -1,15 +1,14 @@
 import { ErrorNotice } from './errors/ErrorNotice'
 import Ionicons from '@expo/vector-icons/Ionicons'
-import type { GlassColorScheme } from 'expo-glass-effect'
-import { LinearGradient } from 'expo-linear-gradient'
 import { useEffect, useState } from 'react'
 import { Image, Platform, Pressable, StyleSheet, View } from 'react-native'
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller'
 import { ActivityIndicator, Text, TextInput, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import Svg, { Circle, Defs, Ellipse, Pattern, RadialGradient, Rect, Stop } from 'react-native-svg'
 
 import type { AuthStatus } from '@/auth/useWegentAuth'
-import { LiquidGlassButton, LiquidGlassSurface } from './LiquidGlass'
+import { mobileTokens } from '@/mobileTokens'
 
 interface AuthorizationScreenProps {
   status: AuthStatus
@@ -20,15 +19,39 @@ interface AuthorizationScreenProps {
 }
 
 const capabilityItems = [
-  { icon: 'cloud-outline' as const, label: '云设备' },
-  { icon: 'sync-outline' as const, label: '会话同步' },
-  { icon: 'shield-checkmark-outline' as const, label: '安全授权' },
-]
+  {
+    icon: 'cloud-outline' as const,
+    label: '云设备',
+    description: '同步云设备、模型和会话',
+    lightBg: '#EBF4FF',
+    darkBg: 'rgba(10, 132, 255, 0.18)',
+    lightTint: '#0A84FF',
+    darkTint: '#64B5FF',
+  },
+  {
+    icon: 'sync-outline' as const,
+    label: '会话同步',
+    description: '随时查看进度，继续与桌面端协作',
+    lightBg: '#F3ECFF',
+    darkBg: 'rgba(139, 92, 246, 0.20)',
+    lightTint: '#7C3AED',
+    darkTint: '#B794F4',
+  },
+  {
+    icon: 'shield-checkmark-outline' as const,
+    label: '安全授权',
+    description: '使用 Wegent Web 安全授权，不在手机保存密码',
+    lightBg: '#E8F7EE',
+    darkBg: 'rgba(52, 199, 89, 0.18)',
+    lightTint: '#16A34A',
+    darkTint: '#4ADE80',
+  },
+] as const
 
 export function AuthorizationScreen(props: AuthorizationScreenProps) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const insets = useSafeAreaInsets()
-  const glassColorScheme: GlassColorScheme = theme.dark ? 'dark' : 'light'
   const working = props.status === 'initializing' || props.status === 'authorizing'
   const authorizing = props.status === 'authorizing'
   const configured = Boolean(props.backendUrl.trim())
@@ -52,145 +75,117 @@ export function AuthorizationScreen(props: AuthorizationScreenProps) {
     void props.onAuthorize().catch(() => undefined)
   }
 
-  const primaryTint = theme.dark ? 'rgba(248, 248, 248, 0.88)' : 'rgba(20, 20, 20, 0.9)'
-  const primaryLabelColor = theme.dark ? '#111111' : '#ffffff'
-  const cardFallback = {
-    backgroundColor: theme.dark ? 'rgba(28, 28, 28, 0.94)' : 'rgba(255, 255, 255, 0.88)',
-    borderColor: theme.colors.outlineVariant,
-  }
+  const dotColor = theme.dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.07)'
+  const primaryLabelColor = tokens.primaryInk
 
   return (
-    <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
-      <LinearGradient
-        colors={
-          theme.dark
-            ? ['rgba(255,255,255,0.08)', 'rgba(0,0,0,0)', 'rgba(0,0,0,0)']
-            : ['rgba(228,232,238,0.78)', 'rgba(255,255,255,0)', 'rgba(255,255,255,0)']
-        }
-        locations={[0, 0.46, 1]}
-        pointerEvents="none"
-        style={StyleSheet.absoluteFill}
-      />
-      <View
-        pointerEvents="none"
-        style={[
-          styles.ambientOrb,
-          styles.ambientOrbLeading,
-          { backgroundColor: theme.dark ? '#243044' : '#d7e2ef' },
-        ]}
-      />
-      <View
-        pointerEvents="none"
-        style={[
-          styles.ambientOrb,
-          styles.ambientOrbTrailing,
-          { backgroundColor: theme.dark ? '#292929' : '#ece7df' },
-        ]}
-      />
+    <View style={[styles.container, { backgroundColor: tokens.canvasMist }]}>
+      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        <Svg height="100%" width="100%">
+          <Defs>
+            <Pattern height="20" id="authDotGrid" patternUnits="userSpaceOnUse" width="20">
+              <Circle cx="10" cy="10" fill={dotColor} r="1.2" />
+            </Pattern>
+          </Defs>
+          <Rect fill="url(#authDotGrid)" height="100%" width="100%" />
+        </Svg>
+      </View>
 
       <KeyboardAwareScrollView
         bounces={false}
-        bottomOffset={24}
+        bottomOffset={28}
         contentContainerStyle={[
           styles.content,
           {
-            paddingTop: insets.top + 56,
-            paddingBottom: insets.bottom + 24,
+            paddingTop: Platform.OS === 'ios' ? 60 : insets.top + 48,
+            paddingBottom: Math.max(insets.bottom, 20) + 12,
           },
         ]}
-        keyboardShouldPersistTaps="handled"
         keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+        keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
         testID="authorization-form-scroll"
       >
         <View style={styles.hero}>
-          <Image
-            accessibilityLabel="Wework"
-            resizeMode="contain"
-            source={require('../../assets/wework-logo-transparent.png')}
-            style={styles.brandLogo}
-            testID="authorization-brand-logo"
-          />
+          <View style={styles.brandWrap}>
+            <Image
+              accessibilityLabel="Wework"
+              resizeMode="contain"
+              source={require('../../assets/wework-logo-transparent.png')}
+              style={styles.brandLogo}
+              testID="authorization-brand-logo"
+            />
+            <Svg height="16" style={styles.brandFloorShadow} width="76">
+              <Defs>
+                <RadialGradient cx="50%" cy="50%" id="authLogoShadow" rx="50%" ry="50%">
+                  <Stop
+                    offset="0%"
+                    stopColor={theme.dark ? '#FFFFFF' : '#0F172A'}
+                    stopOpacity={theme.dark ? '0.14' : '0.16'}
+                  />
+                  <Stop
+                    offset="100%"
+                    stopColor={theme.dark ? '#FFFFFF' : '#0F172A'}
+                    stopOpacity="0"
+                  />
+                </RadialGradient>
+              </Defs>
+              <Ellipse cx="38" cy="8" fill="url(#authLogoShadow)" rx="32" ry="6" />
+            </Svg>
+          </View>
 
-          <Text style={styles.eyebrow} variant="labelLarge">
-            WEGENT MOBILE
-          </Text>
-          <Text style={styles.title} variant="displaySmall">
+          <Text style={[styles.title, { color: theme.colors.onBackground }]}>
             连接 Wework 云设备
           </Text>
-          <Text
-            style={[styles.subtitle, { color: theme.colors.onSurfaceVariant }]}
-            variant="bodyLarge"
-          >
+          <Text style={[styles.subtitle, { color: theme.colors.onSurfaceVariant }]}>
             在手机上查看、继续和控制你的云端任务。
           </Text>
-
-          <View style={styles.capabilities}>
-            {capabilityItems.map(item => (
-              <View key={item.label} style={styles.capabilityItem}>
-                <Ionicons color={theme.colors.onSurfaceVariant} name={item.icon} size={17} />
-                <Text style={{ color: theme.colors.onSurfaceVariant }} variant="labelMedium">
-                  {item.label}
-                </Text>
-              </View>
-            ))}
-          </View>
         </View>
 
-        <LiquidGlassSurface
-          colorScheme={glassColorScheme}
-          fallbackStyle={cardFallback}
-          glassEffectStyle="regular"
-          isInteractive={false}
-          style={styles.connectionCard}
+        <View
+          style={[
+            styles.featureCard,
+            {
+              backgroundColor: tokens.cardSurface,
+              borderColor: tokens.cardBorder,
+              shadowOpacity: theme.dark ? 0.36 : 0.07,
+            },
+          ]}
           testID="authorization-card"
         >
-          <View style={styles.cardContent}>
-            <View style={styles.cardHeader}>
-              <View style={styles.cardHeaderCopy}>
-                <Text style={styles.cardTitle} variant="titleMedium">
-                  {authorizing ? '等待授权' : '登录并连接'}
-                </Text>
-                <Text style={{ color: theme.colors.onSurfaceVariant }} variant="bodyMedium">
-                  {authorizing ? '请在打开的 Wework 页面中完成授权' : '同步云设备、模型和会话'}
-                </Text>
-              </View>
-              <View style={[styles.lockBadge, { backgroundColor: theme.colors.surfaceVariant }]}>
-                {working ? (
-                  <ActivityIndicator color={theme.colors.onSurface} size={18} />
-                ) : (
-                  <Ionicons color={theme.colors.onSurface} name="lock-closed" size={17} />
-                )}
-              </View>
-            </View>
-
-            {configured && !configurationVisible ? (
-              <Pressable
-                accessibilityLabel="更改 Wegent 服务地址"
-                accessibilityRole="button"
-                disabled={working}
-                onPress={openConfiguration}
-                style={({ pressed }) => [
-                  styles.serverRow,
-                  { borderColor: theme.colors.outlineVariant },
-                  pressed && styles.pressed,
-                ]}
-                testID="authorization-server-change"
-              >
-                <Ionicons color={theme.colors.onSurfaceVariant} name="server-outline" size={19} />
-                <View style={styles.serverCopy}>
-                  <Text numberOfLines={1} variant="labelLarge">
-                    {displayHost(props.backendUrl)}
+          {capabilityItems.map((item, index) => (
+            <View key={item.label}>
+              {index > 0 ? (
+                <View style={[styles.rowDivider, { backgroundColor: tokens.separator }]} />
+              ) : null}
+              <View style={styles.featureRow}>
+                <View
+                  style={[
+                    styles.iconSquircle,
+                    { backgroundColor: theme.dark ? item.darkBg : item.lightBg },
+                  ]}
+                >
+                  <Ionicons
+                    color={theme.dark ? item.darkTint : item.lightTint}
+                    name={item.icon}
+                    size={19}
+                  />
+                </View>
+                <View style={styles.featureCopy}>
+                  <Text style={[styles.featureTitle, { color: theme.colors.onSurface }]}>
+                    {item.label}
                   </Text>
-                  <Text style={{ color: theme.colors.onSurfaceVariant }} variant="bodySmall">
-                    Wegent 服务
+                  <Text style={[styles.featureDesc, { color: theme.colors.onSurfaceVariant }]}>
+                    {item.description}
                   </Text>
                 </View>
-                <Text style={{ color: theme.colors.onSurfaceVariant }} variant="labelMedium">
-                  更改
-                </Text>
-              </Pressable>
-            ) : (
+              </View>
+            </View>
+          ))}
+
+          {!configured || configurationVisible ? (
+            <>
+              <View style={[styles.fullDivider, { backgroundColor: tokens.separator }]} />
               <View style={styles.configuration}>
                 <TextInput
                   autoCapitalize="none"
@@ -201,59 +196,87 @@ export function AuthorizationScreen(props: AuthorizationScreenProps) {
                   mode="outlined"
                   onChangeText={props.onBackendUrlChange}
                   onSubmitEditing={handleAuthorize}
-                  outlineColor={theme.colors.outlineVariant}
+                  outlineColor={tokens.cardBorder}
+                  outlineStyle={styles.backendInputOutline}
                   placeholder="https://wegent.example.com"
                   returnKeyType="go"
                   style={styles.backendInput}
                   testID="backend-address"
                   value={props.backendUrl}
                 />
-                <Text style={{ color: theme.colors.onSurfaceVariant }} variant="bodySmall">
+                <Text style={[styles.configHint, { color: theme.colors.onSurfaceVariant }]}>
                   可填写 Backend 根地址或 /api 地址
                 </Text>
               </View>
-            )}
+            </>
+          ) : null}
+        </View>
 
-            {props.error ? (
-              <ErrorNotice error={props.error} title="未能完成登录" testID="authorization-error" />
-            ) : null}
-
-            <LiquidGlassButton
-              accessibilityLabel={authorizing ? '等待 Wework 授权' : '登录并连接'}
-              colorScheme={glassColorScheme}
-              contentStyle={styles.primaryButtonContent}
-              disabled={working}
-              fallbackStyle={{
-                backgroundColor: theme.dark ? '#f5f5f5' : '#181818',
-                borderColor: theme.dark ? '#ffffff' : '#181818',
-              }}
-              glassEffectStyle="regular"
-              onPress={handleAuthorize}
-              style={styles.primaryButton}
-              testID="authorize-login"
-              tintColor={primaryTint}
-            >
-              {working ? (
-                <ActivityIndicator color={primaryLabelColor} size={18} />
-              ) : (
-                <Ionicons color={primaryLabelColor} name="arrow-forward" size={20} />
-              )}
-              <Text
-                style={[styles.primaryButtonLabel, { color: primaryLabelColor }]}
-                variant="labelLarge"
-              >
-                {authorizing ? '等待 Wework 授权' : configured ? '登录并连接' : '继续'}
-              </Text>
-            </LiquidGlassButton>
-
-            <View style={styles.securityNote}>
-              <Ionicons color={theme.colors.onSurfaceVariant} name="shield-checkmark" size={14} />
-              <Text style={{ color: theme.colors.onSurfaceVariant }} variant="bodySmall">
-                使用 Wegent Web 安全授权，不在手机保存密码
-              </Text>
-            </View>
+        {props.error ? (
+          <View style={styles.errorWrap}>
+            <ErrorNotice error={props.error} title="未能完成登录" testID="authorization-error" />
           </View>
-        </LiquidGlassSurface>
+        ) : null}
+
+        <View style={styles.actions}>
+          <Pressable
+            accessibilityLabel={authorizing ? '等待 Wework 授权' : '登录并连接'}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: working }}
+            disabled={working}
+            onPress={handleAuthorize}
+            style={({ pressed }) => [
+              styles.primaryPill,
+              { backgroundColor: tokens.primaryFill },
+              working && styles.disabled,
+              pressed && styles.pressed,
+            ]}
+            testID="authorize-login"
+          >
+            {working ? (
+              <ActivityIndicator color={primaryLabelColor} size={18} />
+            ) : (
+              <Ionicons color={primaryLabelColor} name="arrow-forward" size={19} />
+            )}
+            <Text style={[styles.primaryPillLabel, { color: primaryLabelColor }]}>
+              {authorizing ? '等待 Wework 授权' : configured ? '登录并连接' : '继续'}
+            </Text>
+          </Pressable>
+
+          {configured && !configurationVisible ? (
+            <Pressable
+              accessibilityLabel="更改 Wegent 服务地址"
+              accessibilityRole="button"
+              disabled={working}
+              onPress={openConfiguration}
+              style={({ pressed }) => [
+                styles.secondaryPill,
+                {
+                  backgroundColor: tokens.cardSurface,
+                  borderColor: tokens.cardBorder,
+                },
+                working && styles.disabled,
+                pressed && styles.pressed,
+              ]}
+              testID="authorization-server-change"
+            >
+              <Ionicons color={theme.colors.onSurface} name="server-outline" size={17} />
+              <Text
+                numberOfLines={1}
+                style={[styles.secondaryPillLabel, { color: theme.colors.onSurface }]}
+              >
+                {displayHost(props.backendUrl)}
+              </Text>
+              <Text style={[styles.changeTag, { color: theme.colors.onSurfaceVariant }]}>更改</Text>
+            </Pressable>
+          ) : null}
+
+          <Text style={[styles.footnote, { color: theme.colors.onSurfaceVariant }]}>
+            {authorizing
+              ? '请在打开的 Wework 页面中完成授权'
+              : '可随时在设置中切换服务器或管理已连接设备'}
+          </Text>
+        </View>
       </KeyboardAwareScrollView>
     </View>
   )
@@ -270,92 +293,154 @@ function displayHost(value: string): string {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, overflow: 'hidden' },
+  container: { flex: 1 },
   content: {
     flexGrow: 1,
-    justifyContent: 'space-between',
-    gap: 48,
+    justifyContent: 'center',
     paddingHorizontal: 22,
+    gap: 24,
   },
-  ambientOrb: {
-    position: 'absolute',
-    width: 260,
-    height: 260,
-    borderRadius: 130,
-    opacity: 0.42,
+  hero: {
+    alignItems: 'center',
+    paddingHorizontal: 8,
   },
-  ambientOrbLeading: { top: -104, left: -116 },
-  ambientOrbTrailing: { top: 128, right: -184 },
-  hero: { alignItems: 'center', paddingHorizontal: 8 },
+  brandWrap: {
+    alignItems: 'center',
+    marginBottom: 20,
+  },
   brandLogo: {
-    width: 124,
-    height: 124,
-    marginBottom: 28,
+    width: 92,
+    height: 92,
   },
-  eyebrow: { letterSpacing: 1.7, opacity: 0.5, marginBottom: 10 },
-  title: { textAlign: 'center', fontWeight: '600', letterSpacing: -0.8 },
-  subtitle: {
-    maxWidth: 360,
+  brandFloorShadow: {
+    marginTop: 4,
+  },
+  title: {
+    fontSize: 28,
+    lineHeight: 35,
+    fontWeight: '700',
+    letterSpacing: -0.6,
     textAlign: 'center',
-    lineHeight: 26,
-    marginTop: 12,
   },
-  capabilities: {
+  subtitle: {
+    maxWidth: 300,
+    marginTop: 10,
+    fontSize: 15,
+    lineHeight: 22,
+    textAlign: 'center',
+  },
+  featureCard: {
+    width: '100%',
+    maxWidth: 420,
+    alignSelf: 'center',
+    borderRadius: 24,
+    borderWidth: 1,
+    paddingHorizontal: 18,
+    paddingVertical: 6,
+    shadowColor: '#000000',
+    shadowRadius: 20,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 4,
+  },
+  featureRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    flexWrap: 'wrap',
-    gap: 18,
-    marginTop: 28,
+    gap: 14,
+    paddingVertical: 14,
   },
-  capabilityItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  connectionCard: {
-    width: '100%',
-    maxWidth: 440,
-    alignSelf: 'center',
-    borderRadius: 30,
-    overflow: 'hidden',
-  },
-  cardContent: { padding: 20, gap: 16 },
-  cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 16 },
-  cardHeaderCopy: { flex: 1, gap: 3 },
-  cardTitle: { fontWeight: '600' },
-  lockBadge: {
+  iconSquircle: {
     width: 38,
     height: 38,
-    borderRadius: 19,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
-  serverRow: {
-    minHeight: 62,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 18,
-    paddingHorizontal: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
+  featureCopy: {
+    flex: 1,
+    gap: 3,
+  },
+  featureTitle: {
+    fontSize: 15.5,
+    lineHeight: 21,
+    fontWeight: '600',
+  },
+  featureDesc: {
+    fontSize: 13.5,
+    lineHeight: 19,
+  },
+  rowDivider: {
+    height: StyleSheet.hairlineWidth,
+    marginLeft: 52,
+  },
+  fullDivider: {
+    height: StyleSheet.hairlineWidth,
+  },
+  configuration: {
+    paddingTop: 14,
+    paddingBottom: 12,
+    gap: 8,
+  },
+  backendInput: {
+    backgroundColor: 'transparent',
+  },
+  backendInputOutline: {
+    borderRadius: 14,
+  },
+  configHint: {
+    fontSize: 12.5,
+    lineHeight: 17,
+    paddingHorizontal: 2,
+  },
+  errorWrap: {
+    width: '100%',
+    maxWidth: 420,
+    alignSelf: 'center',
+  },
+  actions: {
+    width: '100%',
+    maxWidth: 420,
+    alignSelf: 'center',
     gap: 12,
   },
-  serverCopy: { flex: 1, gap: 1 },
-  configuration: { gap: 7 },
-  backendInput: { width: '100%', backgroundColor: 'transparent' },
-  primaryButton: { width: '100%', height: 52, borderRadius: 26 },
-  primaryButtonContent: {
-    width: '100%',
-    height: '100%',
+  primaryPill: {
+    height: 52,
     borderRadius: 26,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 9,
-    paddingHorizontal: 18,
+    gap: 8,
   },
-  primaryButtonLabel: { fontWeight: '700' },
-  securityNote: {
+  primaryPillLabel: {
+    fontSize: 16.5,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+  },
+  secondaryPill: {
+    height: 50,
+    borderRadius: 25,
+    borderWidth: 1,
+    paddingHorizontal: 18,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 8,
   },
-  pressed: { opacity: 0.7 },
+  secondaryPillLabel: {
+    fontSize: 15,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  changeTag: {
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  footnote: {
+    marginTop: 4,
+    fontSize: 12.5,
+    lineHeight: 18,
+    textAlign: 'center',
+  },
+  pressed: { opacity: 0.78 },
+  disabled: { opacity: 0.55 },
 })

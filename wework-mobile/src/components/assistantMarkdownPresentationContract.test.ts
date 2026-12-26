@@ -24,7 +24,7 @@ describe('assistant markdown presentation contract', () => {
     expect(markdown).toContain('enableTaskListItemToggle={false}')
     expect(markdown).toContain('streamingAnimation={streaming}')
     expect(markdown).toContain('codeBlock: {')
-    expect(markdown).toContain('itemSpacing: muted ? 2 : 6')
+    expect(markdown).toContain('itemSpacing: muted ? 3 : 8')
     expect(markdown).not.toContain('react-native-markdown-display')
   })
 })

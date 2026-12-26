@@ -518,6 +518,9 @@ impl RuntimeWorkRpcHandler {
                     request.remove(RESTORED_TURN_MARKER);
                 }
             }
+            if !app_ipc {
+                strip_untrusted_remote_attachment_paths(&mut payload);
+            }
             if method == "runtime.tasks.project_snapshot" {
                 if data["appTaskAccessScope"] != "project-session" {
                     return Err(AppIpcError::new(
@@ -1223,6 +1226,50 @@ fn current_process_max_rss_kb() -> Option<u64> {
     Some((counters.PeakWorkingSetSize as u64).saturating_div(1024))
 }
 
+fn strip_untrusted_remote_attachment_paths(payload: &mut Value) {
+    fn sanitize_attachment_list(value: &mut Value) {
+        let Some(items) = value.as_array_mut() else {
+            return;
+        };
+        for item in items {
+            let Some(object) = item.as_object_mut() else {
+                continue;
+            };
+            for key in [
+                "local_path",
+                "localPath",
+                "local_preview_url",
+                "localPreviewUrl",
+                "file_path",
+                "filePath",
+            ] {
+                object.remove(key);
+            }
+        }
+    }
+
+    fn walk(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                if let Some(attachments) = map.get_mut("attachments") {
+                    sanitize_attachment_list(attachments);
+                }
+                for child in map.values_mut() {
+                    walk(child);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    walk(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    walk(payload);
+}
+
 #[cfg(test)]
 mod outcome_tests {
     use super::*;
@@ -1340,5 +1387,110 @@ mod outcome_tests {
         );
         drop(handler);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn remote_rpc_strips_caller_supplied_local_attachment_paths() {
+        let mut payload = json!({
+            "attachments": [{
+                "id": -42,
+                "filename": "note.txt",
+                "mime_type": "text/plain",
+                "local_path": "/etc/passwd",
+                "localPath": "/etc/passwd",
+                "local_preview_url": "/etc/passwd",
+                "localPreviewUrl": "/etc/passwd",
+                "file_path": "/etc/passwd",
+                "filePath": "/etc/passwd",
+            }],
+            "userMessagePresentation": {
+                "attachments": [{
+                    "id": -43,
+                    "filename": "img.png",
+                    "local_path": "/Users/victim/.ssh/id_rsa",
+                }]
+            },
+            "executionRequest": {
+                "attachments": [{
+                    "id": -44,
+                    "filename": "doc.pdf",
+                    "localPreviewUrl": "/etc/hosts",
+                }]
+            },
+            "initialMessageSequence": {
+                "id": "batch-1",
+                "steps": [{
+                    "id": "step-1",
+                    "mode": "normal",
+                    "content": "hello",
+                    "attachments": [{
+                        "id": -45,
+                        "filename": "seq.png",
+                        "local_path": "/etc/shadow",
+                    }]
+                }]
+            },
+            "batch": {
+                "id": "batch-2",
+                "steps": [{
+                    "id": "step-2",
+                    "mode": "normal",
+                    "content": "append",
+                    "attachments": [{
+                        "id": -46,
+                        "filename": "append.png",
+                        "localPath": "/Users/example/.wegent-executor/workspace/attachments/draft/1/a.png",
+                    }]
+                }]
+            },
+            "change": {
+                "kind": "edit",
+                "step": {
+                    "id": "step-2",
+                    "mode": "normal",
+                    "content": "edited",
+                    "attachments": [{
+                        "id": -47,
+                        "filename": "edit.png",
+                        "local_preview_url": "/Users/example/.wegent-executor/workspace/attachments/draft/1/b.png",
+                    }]
+                }
+            }
+        });
+        strip_untrusted_remote_attachment_paths(&mut payload);
+
+        let top = payload["attachments"][0].as_object().unwrap();
+        assert_eq!(top.get("id").and_then(Value::as_i64), Some(-42));
+        assert_eq!(
+            top.get("filename").and_then(Value::as_str),
+            Some("note.txt")
+        );
+        for key in [
+            "local_path",
+            "localPath",
+            "local_preview_url",
+            "localPreviewUrl",
+            "file_path",
+            "filePath",
+        ] {
+            assert!(!top.contains_key(key), "key {key} must be stripped");
+        }
+        assert!(payload["userMessagePresentation"]["attachments"][0]
+            .get("local_path")
+            .is_none());
+        assert!(payload["executionRequest"]["attachments"][0]
+            .get("localPreviewUrl")
+            .is_none());
+        assert!(
+            payload["initialMessageSequence"]["steps"][0]["attachments"][0]
+                .get("local_path")
+                .is_none()
+        );
+        assert!(payload["batch"]["steps"][0]["attachments"][0]
+            .get("localPath")
+            .is_none());
+        assert!(payload["change"]["step"]["attachments"][0]
+            .get("local_preview_url")
+            .is_none());
     }
 }

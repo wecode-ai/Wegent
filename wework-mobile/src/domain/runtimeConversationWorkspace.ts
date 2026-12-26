@@ -1,3 +1,9 @@
+import { normalizeWorkspaceSeparators } from '../../../packages/chat-core/src/workspace-file-contract'
+
+export function projectDirectoryName(path: string) {
+  return normalizeWorkspaceSeparators(path).split('/').filter(Boolean).at(-1) ?? path
+}
+
 const DEFAULT_CONVERSATION_WORKSPACE_NAME = 'new-chat'
 const MAX_CONVERSATION_WORKSPACE_NAME_LENGTH = 20
 const PARENT_TRAVERSAL_ERROR = 'Workspace path cannot contain parent traversal'
@@ -11,9 +17,11 @@ export async function createConversationWorkspace(
   deviceApi: ConversationWorkspaceDeviceApi,
   deviceId: string,
   message: string,
-  taskId: string
+  taskId: string,
+  isCurrent?: () => boolean
 ): Promise<string> {
   const homeDirectory = await deviceApi.getHomeDirectory(deviceId)
+  if (isCurrent && !isCurrent()) throw new Error('会话已切换')
   const workspacePath = buildConversationWorkspacePath(homeDirectory, message, taskId)
   await deviceApi.createDirectory(deviceId, workspacePath)
   return workspacePath

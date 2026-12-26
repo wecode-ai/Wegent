@@ -160,7 +160,7 @@ describe('creating a conversation on the only computer', () => {
     await act(async () => {
       await queue.expedite(id, 'guide')
     })
-    expect(mocks.guideTask).toHaveBeenLastCalledWith(address, 'now', id, [42])
+    expect(mocks.guideTask).toHaveBeenLastCalledWith(address, 'now', id, { attachmentIds: [42] })
     expect(queue.getSnapshot()).toEqual([])
     expect(state.running).toBe(true)
     expect(state.messages[0]).toMatchObject({ runtimeGuidance: true, content: 'now' })
@@ -182,6 +182,63 @@ describe('creating a conversation on the only computer', () => {
     expect(state.messages[1]?.blocks?.[0]?.status).toBe('done')
     await act(complete)
     expect(mocks.sendMessage).not.toHaveBeenCalled()
+  })
+
+  it('only forces guidance for the executing persistent turn while the work list is idle', async () => {
+    function QueueHarness() {
+      state = useMobileRuntime(config, 7)
+      return null
+    }
+    const work = workFor('app-record-11')
+    const task = work.chats[0]!.tasks[0]!
+    task.running = false
+    task.executionState = {
+      phase: 'idle',
+      revision: '1',
+      turnId: null,
+      latestTurnId: 'last',
+      outcome: 'succeeded',
+    }
+    mocks.listWork.mockResolvedValue(work)
+    mocks.transcript.mockResolvedValue({ taskId: 'task', running: false, messages: [] })
+    await act(() => {
+      renderer = create(<QueueHarness />)
+    })
+    await act(() => state.openConversation(state.conversations[0]!))
+    const emit = (name: string, payload: Record<string, unknown>) =>
+      mocks.lifecycleSubscribe.mock.lastCall![0](state.currentAddress, { name, payload })
+    for (const reasoning of ['persistent', 'high', 'persistent', 'high']) {
+      const persistent = reasoning === 'persistent'
+      await act(() => state.selectModel(state.selectedModel!, { reasoning }))
+      await act(async () => {
+        expect(await state.send('Continue')).toBe(true)
+      })
+      const modelSelection = mocks.sendMessage.mock.lastCall![3]
+      expect(modelSelection.options.reasoning).toBe(reasoning)
+      expect(state.followUp!.behavior).toBe('queue')
+      const subtaskId = String(mocks.sendMessage.mock.calls.length)
+      const runningList = state.conversations
+      await act(() => emit('response.created', { subtaskId, data: { task: { modelSelection } } }))
+      expect(state.conversations).toBe(runningList)
+      expect(state.followUp!.behavior).toBe(persistent ? 'send-only' : 'queue')
+      await act(() =>
+        state.selectModel(state.selectedModel!, { reasoning: persistent ? 'high' : 'persistent' })
+      )
+      await act(() => emit('response.in_progress', { subtaskId }))
+      expect(state.followUp!.behavior).toBe(persistent ? 'send-only' : 'queue')
+      if (persistent) {
+        mocks.randomUUID.mockReturnValueOnce('guide-' + subtaskId)
+        await act(async () => {
+          await state.followUp!.submit('guide', 'steer', [])
+        })
+        expect(state.messages).toContainEqual(
+          expect.objectContaining({ runtimeGuidance: true, subtaskId })
+        )
+      }
+      await act(() => emit('response.completed', { subtaskId, modelSelection }))
+      expect(state.followUp!.behavior).toBe('queue')
+    }
+    expect(mocks.guideTask).toHaveBeenCalledTimes(2)
   })
 
   it('sends between goal turns and guides a live turn even before the work list updates', async () => {
@@ -220,12 +277,9 @@ describe('creating a conversation on the only computer', () => {
       const queue = actions.queue!
       await queue.expedite(queue.getSnapshot()[0]!.id, 'guide')
     })
-    expect(mocks.guideTask).toHaveBeenCalledExactlyOnceWith(
-      address,
-      'steer',
-      expect.any(String),
-      []
-    )
+    expect(mocks.guideTask).toHaveBeenCalledExactlyOnceWith(address, 'steer', expect.any(String), {
+      attachmentIds: [],
+    })
     expect(mocks.sendMessage).toHaveBeenCalledOnce()
   })
 
@@ -302,7 +356,7 @@ describe('creating a conversation on the only computer', () => {
           state.currentAddress,
           expect.stringContaining('updated'),
           expect.any(String),
-          [42]
+          { attachmentIds: [42] }
         )
         expect(state.messages[0]!.content).toBe('old')
         expect(state.messages.at(-1)?.runtimeGuidance).toBe(true)
@@ -821,6 +875,26 @@ describe('creating a conversation on the only computer', () => {
     expect(mocks.preflight).not.toHaveBeenCalled()
   })
 
+  it('cannot change a cached computer grant while the connection is unavailable', async () => {
+    await mount()
+    await act(() => state.selectPermissionMode('workspace-write', 'manual'))
+    for (let cycle = 0; cycle < 2; cycle++) {
+      await act(() => {
+        mocks.cloudConnection = { connected: false, error: new Error('Socket unavailable') }
+        mocks.cloudListeners.forEach(listener => listener())
+      })
+      expect(state.devices).toEqual([])
+      await act(() => state.selectPermissionMode('full-access', 'automatic'))
+      expect(state.permissionMode).toBe('read-only')
+      await act(() => {
+        mocks.cloudConnection = { connected: true, error: null }
+        mocks.cloudListeners.forEach(listener => listener())
+      })
+      expect(state.permissionMode).toBe('workspace-write')
+      expect(state.commandApproval).toBe('manual')
+    }
+  })
+
   it('shows an App conversation from history while its realtime connection is unavailable', async () => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     await mount()
@@ -841,6 +915,44 @@ describe('creating a conversation on the only computer', () => {
     expect(state.messages.map(message => message.content)).toEqual(['Latest page'])
     expect(state.conversationLoading).toBe(false)
     expect(state.connectionError).toBe('Socket unavailable')
+  })
+
+  it('retries from the latest page when access is revoked during an older-page retry', async () => {
+    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+    await mount()
+    const item = state.conversations[0]!
+    mocks.transcript.mockResolvedValue({
+      taskId: item.address.taskId,
+      beforeCursor: 'previous',
+      messages: [{ id: 'latest', role: 'user', content: 'latest' }],
+    })
+    await act(() => state.openConversation(item))
+    mocks.transcript.mockRejectedValueOnce(new Error('offline'))
+    await act(() => state.loadMoreMessagesBefore())
+    const [, oldListener] = mocks.conversationSubscribe.mock.calls.at(-1)!
+    const late = () =>
+      oldListener({
+        name: 'response.output_text.delta',
+        payload: {
+          taskId: item.address.taskId,
+          subtaskId: 'turn',
+          data: { delta: 'late', offset: 0 },
+        },
+      })
+    const older = state.failures.find(failure => failure.id.startsWith('transcript-older:'))!
+    mocks.transcript.mockRejectedValueOnce(Object.assign(new Error('revoked'), { status: 403 }))
+    await act(() => state.retryFailure(older))
+    await act(late)
+    expect(state.messages).toEqual([])
+    expect(state.failures.some(failure => failure.id === older.id)).toBe(false)
+    await act(() =>
+      state.retryFailure(state.failures.find(failure => failure.id.startsWith('transcript:'))!)
+    )
+    expect(mocks.transcript).toHaveBeenLastCalledWith(item.address)
+    await act(late)
+    expect(mocks.conversationSubscribe.mock.calls.at(-1)![1]).not.toBe(oldListener)
+    expect(state.messages.map(message => message.content)).toEqual(['latest'])
+    expect(state.failures.some(failure => failure.id.startsWith('transcript'))).toBe(false)
   })
 
   it('catches up after an App history request that started before the socket connected', async () => {
@@ -885,6 +997,76 @@ describe('creating a conversation on the only computer', () => {
     expect(state.conversationLoading).toBe(false)
     expect(mocks.transcript).toHaveBeenCalledOnce()
   })
+
+  it.each(['resolves', 'rejects'])(
+    'preserves a reopened conversation when its previous subscription %s',
+    async outcome => {
+      mocks.devices.mockResolvedValue({ items: [socketDevice] })
+      mocks.listWork.mockResolvedValue(workFor(socketDevice.device_id))
+      await act(() => {
+        renderer = create(<Harness />)
+      })
+      const item = state.conversations[0]!
+      const message = (id: string) => [
+        { id, role: 'user', content: id, status: 'completed', createdAt: 1000 },
+      ]
+      const preview = message('cached')
+      const latest = message('latest')
+      mocks.transcript.mockResolvedValue({ taskId: item.address.taskId, messages: latest })
+      const write = vi.fn()
+      mocks.preview.mockReturnValue({ address: item.address, read: async () => preview, write })
+      const lastToFinish = deferred<void>()
+      const old = deferred<void>()
+      const current = deferred<void>()
+      mocks.subscribeReady
+        .mockReturnValueOnce(lastToFinish.promise)
+        .mockReturnValueOnce(old.promise)
+        .mockReturnValueOnce(current.promise)
+      let firstOpen!: Promise<void>
+      let oldOpen!: Promise<void>
+      let currentOpen!: Promise<void>
+      await act(async () => {
+        firstOpen = state.openConversation(item)
+        oldOpen = state.openConversation(item)
+        currentOpen = state.openConversation(item)
+      })
+      try {
+        expect(state.messages).toEqual(preview)
+        await act(async () => {
+          if (outcome === 'resolves') old.resolve()
+          else old.reject(new Error('Old subscription unavailable'))
+          await oldOpen
+        })
+        expect(state.messages).toEqual(preview)
+        expect(write).not.toHaveBeenCalled()
+        expect(state.conversationLoading).toBe(true)
+        expect(state.failures).toEqual([])
+        expect(mocks.transcript).not.toHaveBeenCalled()
+        await act(async () => {
+          current.resolve()
+          await currentOpen
+        })
+        expect(state.messages).toEqual(latest)
+        await act(async () => {
+          if (outcome === 'resolves') lastToFinish.resolve()
+          else lastToFinish.reject(new Error('Late subscription failure'))
+          await firstOpen
+        })
+      } finally {
+        await act(async () => {
+          lastToFinish.resolve()
+          old.resolve()
+          current.resolve()
+          await Promise.all([firstOpen, oldOpen, currentOpen])
+        })
+      }
+      expect(mocks.transcript).toHaveBeenCalledExactlyOnceWith(item.address)
+      expect(state.messages).toEqual(latest)
+      expect(state.historyLoaded).toBe(true)
+      expect(state.conversationLoading).toBe(false)
+      expect(state.failures).toEqual([])
+    }
+  )
 
   it('does not end another conversation loading when an old subscription fails', async () => {
     mocks.devices.mockResolvedValue({ items: [socketDevice] })
@@ -1065,6 +1247,34 @@ describe('creating a conversation on the only computer', () => {
     expect(state.messages).toEqual([])
   })
 
+  it.each(['homeDirectory', 'createDirectory'] as const)(
+    'ignores a retired draft while %s is pending',
+    async operation => {
+      mocks.devices.mockResolvedValue({ items: [socketDevice] })
+      const pending = deferred<string>()
+      mocks[operation].mockReturnValueOnce(pending.promise)
+      await act(() => {
+        renderer = create(<Harness />)
+      })
+      await act(() => state.startNewConversation())
+      let sent!: Promise<boolean>
+      await act(async () => {
+        sent = state.send('old draft')
+      })
+      expect(mocks[operation]).toHaveBeenCalledOnce()
+      await act(() => state.startNewConversation())
+      await act(async () => {
+        pending.resolve('/home/example')
+        expect(await sent).toBe(false)
+      })
+      if (operation === 'homeDirectory') expect(mocks.createDirectory).not.toHaveBeenCalled()
+      expect(mocks.create).not.toHaveBeenCalled()
+      expect(state.currentAddress).toBeNull()
+      expect(state.messages).toEqual([])
+      expect(state.error).toBeNull()
+    }
+  )
+
   it.each(['cloud', 'remote'] as const)(
     'creates on a %s device through the existing PC home_dir and mkdir_p flow',
     async deviceType => {
@@ -1121,6 +1331,7 @@ describe('creating a conversation on the only computer', () => {
       expect(mocks.create).not.toHaveBeenCalled()
       expect(state.currentAddress).toBeNull()
       expect(state.error).toBe('Device directory unavailable')
+      expect(state.messages).toEqual([])
       expect(state.sending).toBe(false)
     }
   )
@@ -1351,13 +1562,27 @@ describe('creating a conversation on the only computer', () => {
   })
 
   it('clears the provisional conversation when task creation is rejected', async () => {
-    mocks.create.mockResolvedValue({ accepted: false, error: 'Access revoked' })
+    mocks.create.mockResolvedValueOnce({ accepted: false, error: 'Access revoked' })
+    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     await mount()
+    await act(() => state.startNewConversation(state.work.chats[0]))
     await act(async () => {
       expect(await state.send('你好')).toBe(false)
     })
     expect(state.currentAddress).toBeNull()
     expect(state.error).toBe('Access revoked')
     expect(state.sending).toBe(false)
+    expect(state.messages).toEqual([])
+    expect(state.selectedWorkspace?.workspacePath).toBe('/work')
+    await act(async () => {
+      expect(
+        await state.send('retry', { executionMode: 'git_worktree', worktreeBranch: 'topic' })
+      ).toBe(true)
+    })
+    expect(mocks.create.mock.calls[1]![0]).toMatchObject({
+      workspacePath: '/work',
+      execution: { workspace: { source: 'git_worktree', branch: 'topic' } },
+    })
+    expect(state.messages.map(message => message.content)).toEqual(['retry'])
   })
 })

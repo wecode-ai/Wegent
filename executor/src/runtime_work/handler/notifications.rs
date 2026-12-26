@@ -733,15 +733,7 @@ impl RuntimeWorkRpcHandler {
             return;
         };
         self.store
-            .update_task_without_snapshot(local_task_id, |link| {
-                if !link.running
-                    && link.completed_at.is_none()
-                    && link.updated_at > thread_updated_at
-                {
-                    link.updated_at = thread_updated_at;
-                    link.completed_at = Some(thread_updated_at);
-                }
-            });
+            .repair_legacy_activity_time(local_task_id, thread_updated_at);
     }
 
     #[cfg(test)]
@@ -944,7 +936,7 @@ impl RuntimeWorkRpcHandler {
             begin_pending_codex_notification_replays(&mut routing, &[thread_id.to_owned()]);
         drop(routing);
 
-        self.store.update_task(&local_task_id, |link| {
+        self.store.update_task_thread(&local_task_id, |link| {
             link.thread_id = Some(thread_id.to_owned());
             clear_runtime_handle_messages(link);
             link.updated_at = now_ms();

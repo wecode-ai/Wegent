@@ -1,4 +1,5 @@
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
+import { scheduleDeferredLoad } from '@/lib/scheduleDeferredLoad'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import type { WorkbenchServices } from './workbenchServices'
 import { getRuntimeConversationTurns } from './runtimeConversationCache'
@@ -124,7 +125,7 @@ function activeHandlers(coordinator: Coordinator): RuntimeConversationStreamHand
 }
 
 function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers {
-  return createRuntimeConversationStreamHandlers({
+  const handlers = {
     getTurns: getRuntimeConversationTurns,
     onMessageAction: (...args) => activeHandlers(coordinator)?.onMessageAction(...args),
     onGuidanceApplied: (...args) => activeHandlers(coordinator)?.onGuidanceApplied?.(...args),
@@ -165,7 +166,55 @@ function createDelegatingHandlers(coordinator: Coordinator): ChatStreamHandlers 
       activeHandlers(coordinator)?.onAssistantRecovered?.(...args)
       clearRuntimeTokenMetrics(address)
     },
+  } satisfies RuntimeConversationStreamHandlers
+  return import.meta.env.VITE_WEWORK_E2E === 'true'
+    ? profileConversationStarts(handlers)
+    : createRuntimeConversationStreamHandlers(handlers)
+}
+
+// Use the same renderer clock as executor-turn-delivery-timing. A replay may
+// skip some phases, so record only callbacks that actually ran.
+function profileConversationStarts(
+  handlers: RuntimeConversationStreamHandlers & { getTurns: typeof getRuntimeConversationTurns }
+): ChatStreamHandlers {
+  let timing: Record<string, number> | undefined
+  const stream = createRuntimeConversationStreamHandlers({
+    ...handlers,
+    onRuntimeTurnUpdated: (...args) => {
+      if (timing) timing.routedAt = performance.now()
+      handlers.onRuntimeTurnUpdated?.(...args)
+    },
+    getTurns: address => {
+      if (timing) timing.lookupAt = performance.now()
+      const turns = handlers.getTurns(address)
+      if (timing) timing.lookupEndedAt = performance.now()
+      return turns
+    },
+    onAssistantStart: (...args) => {
+      if (timing) timing.assistantAt = performance.now()
+      handlers.onAssistantStart?.(...args)
+      if (timing) timing.assistantEndedAt = performance.now()
+    },
   })
+  const dispatch = stream.onRuntimeTurnUpdated
+  stream.onRuntimeTurnUpdated = payload => {
+    const outer = timing
+    const current = payload.status === 'started' ? { startedAt: performance.now() } : undefined
+    timing = current
+    try {
+      dispatch?.(payload)
+    } finally {
+      timing = outer
+      if (current) {
+        const endedAt = performance.now()
+        if (endedAt - current.startedAt >= 16)
+          scheduleDeferredLoad(() =>
+            logRuntimeTaskCreateStage('slow-conversation-start', { ...current, endedAt })
+          )
+      }
+    }
+  }
+  return stream
 }
 
 function logCoordinatorStage(action: string, details: Record<string, unknown> = {}): void {

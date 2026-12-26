@@ -68,7 +68,14 @@ describe('PC task model synchronization', () => {
         expect.objectContaining({ taskId: 'task', threadId: 'pc-native-thread' }),
         'Continue the PC task',
         'user-message-id',
-        { ...selection, options: { ...selection.options, permissionMode: 'full-access' } },
+        {
+          ...selection,
+          options: {
+            ...selection.options,
+            permissionMode: 'full-access',
+            commandApproval: 'ai',
+          },
+        },
         {}
       )
     }

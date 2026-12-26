@@ -12,12 +12,14 @@ import {
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller'
 import { Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { mobileTokens } from '@/mobileTokens'
 import type { WegentAuthState } from '@/auth/useWegentAuth'
 import type { LocalRuntime, LocalRuntimeProfile, LocalRuntimeStatus } from '@/services/localRuntime'
 import { confirmNativeAction, showErrorAlert } from '@/services/errorAlerts'
 import { phoneLocalModels, type PhoneLocalModel } from '@/services/phoneLocalModels'
 import { usePhoneModelProviders } from '@/hooks/usePhoneModelProviders'
 import { AuthorizationScreen } from './AuthorizationScreen'
+import { BackendAccountConnectedView } from './BackendAccountConnectedView'
 import { LocalRuntimeSettings } from './LocalRuntimeSettings'
 import { ErrorNotice } from './errors/ErrorNotice'
 import { useReplyPredictionPreference } from '@/hooks/useReplyPredictionPreference'
@@ -38,19 +40,26 @@ export function SettingsPage({
   keyboard?: boolean
 }) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const insets = useSafeAreaInsets()
   const Container = keyboard ? KeyboardAwareScrollView : ScrollView
+  const topPadding = Platform.OS === 'ios' ? 10 : insets.top + 8
   return (
-    <View style={[styles.screen, { backgroundColor: theme.colors.background }]}>
+    <View style={[styles.screen, { backgroundColor: tokens.canvasMist }]}>
       <Container
         keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={[
           styles.content,
-          { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 24 },
+          { paddingTop: topPadding, paddingBottom: insets.bottom + 28 },
         ]}
         testID={keyboard ? 'settings-form-scroll' : 'settings-page-scroll'}
       >
+        {Platform.OS === 'ios' ? (
+          <View style={styles.grabberRow}>
+            <View style={[styles.grabber, { backgroundColor: tokens.sheetHandle }]} />
+          </View>
+        ) : null}
         <View style={[styles.header, close && styles.closeHeader]}>
           {!close && (
             <SettingsIcon
@@ -66,17 +75,30 @@ export function SettingsPage({
             </Text>
           )}
           {close ? (
-            <SettingsIcon
-              name="close"
-              label="关闭设置"
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="完成"
               onPress={onBack}
+              style={({ pressed }) => [
+                styles.donePill,
+                {
+                  backgroundColor: tokens.cardSurface,
+                  borderColor: tokens.cardBorder,
+                  shadowOpacity: theme.dark ? 0.28 : 0.08,
+                },
+                pressed && styles.donePillPressed,
+              ]}
               testID="close-settings"
-              filled
-            />
+            >
+              <Text style={[styles.doneLabel, { color: theme.colors.onSurface }]}>完成</Text>
+            </Pressable>
           ) : (
             <View style={styles.icon} />
           )}
         </View>
+        {close ? (
+          <Text style={[styles.largeTitle, { color: theme.colors.onBackground }]}>{title}</Text>
+        ) : null}
         {children}
       </Container>
     </View>
@@ -112,15 +134,21 @@ function SettingsIcon({
 
 export function SettingsGroup({ title, children }: { title: string; children: ReactNode }) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   return (
     <View style={styles.section}>
       <Text
-        variant="titleSmall"
+        variant="labelMedium"
         style={[styles.sectionTitle, { color: theme.colors.onSurfaceVariant }]}
       >
         {title}
       </Text>
-      <View style={[styles.group, { backgroundColor: theme.colors.surfaceVariant }]}>
+      <View
+        style={[
+          styles.group,
+          { backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder },
+        ]}
+      >
         {children}
       </View>
     </View>
@@ -131,6 +159,7 @@ export function SettingsRow({
   label,
   detail,
   icon,
+  iconBg,
   onPress,
   testID,
   separator = false,
@@ -139,35 +168,44 @@ export function SettingsRow({
   label: string
   detail?: string
   icon: React.ComponentProps<typeof Ionicons>['name']
+  iconBg?: string
   onPress: () => void
   testID: string
   separator?: boolean
   disabled?: boolean
 }) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   return (
     <View>
-      {separator && (
-        <View style={[styles.separator, { backgroundColor: theme.colors.outlineVariant }]} />
-      )}
+      {separator && <View style={[styles.separator, { backgroundColor: tokens.separator }]} />}
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ disabled }}
         disabled={disabled}
         onPress={onPress}
         testID={testID}
-        style={[styles.row, disabled && { opacity: 0.45 }]}
+        style={({ pressed }) => [
+          styles.row,
+          pressed && { backgroundColor: tokens.rowHighlight },
+          disabled && { opacity: 0.45 },
+        ]}
       >
-        <Ionicons name={icon} size={23} color={theme.colors.onSurface} />
+        <View style={[styles.rowIconBadge, { backgroundColor: iconBg ?? tokens.compactTagBg }]}>
+          <Ionicons name={icon} size={17} color={iconBg ? '#ffffff' : theme.colors.onSurface} />
+        </View>
         <Text variant="bodyLarge" style={styles.rowLabel}>
           {label}
         </Text>
         {detail && (
-          <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
-            {detail}
-          </Text>
+          <Text style={[styles.rowDetail, { color: theme.colors.onSurfaceVariant }]}>{detail}</Text>
         )}
-        <Ionicons name="chevron-forward" size={17} color={theme.colors.onSurfaceVariant} />
+        <Ionicons
+          name="chevron-forward"
+          size={15}
+          color={theme.colors.onSurfaceVariant}
+          style={{ opacity: 0.55 }}
+        />
       </Pressable>
     </View>
   )
@@ -187,6 +225,7 @@ export function SettingsAction({
   secondary?: boolean
 }) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   return (
     <Pressable
       accessibilityRole="button"
@@ -197,13 +236,14 @@ export function SettingsAction({
         styles.action,
         {
           opacity: disabled ? 0.45 : 1,
-          backgroundColor: secondary ? theme.colors.surfaceVariant : theme.colors.onSurface,
+          backgroundColor: secondary ? tokens.compactTagBg : tokens.primaryFill,
+          borderColor: secondary ? tokens.cardBorder : tokens.primaryFill,
         },
       ]}
     >
       <Text
         variant="labelLarge"
-        style={{ color: secondary ? theme.colors.onSurface : theme.colors.surface }}
+        style={{ color: secondary ? theme.colors.onSurface : tokens.primaryInk }}
       >
         {children}
       </Text>
@@ -298,19 +338,32 @@ export function SettingsScreen({
       0)
   return (
     <SettingsPage title="设置" onBack={onClose} close>
-      <View style={styles.profile}>
-        <Ionicons
-          accessible
-          accessibilityLabel="个人头像"
-          name="person-circle"
-          size={72}
-          color={theme.colors.onSurfaceVariant}
+      <SettingsGroup title="账号">
+        <SettingsRow
+          icon="cloud-outline"
+          iconBg="#007AFF"
+          label={auth.user ? 'Wegent 账号' : '登录 Wegent'}
+          detail={auth.user?.user_name}
+          onPress={onBackend}
+          testID="settings-backend"
         />
-        {auth.user?.full_name && <Text variant="bodyMedium">{auth.user.full_name}</Text>}
-      </View>
-      <View style={[styles.intro, { backgroundColor: theme.colors.surfaceVariant }]}>
+      </SettingsGroup>
+      <View
+        style={[
+          styles.intro,
+          {
+            backgroundColor: mobileTokens(theme.dark).cardSurface,
+            borderColor: mobileTokens(theme.dark).cardBorder,
+          },
+        ]}
+      >
+        <View style={[styles.introIcon, { backgroundColor: '#5856D6' }]}>
+          <Ionicons name="sparkles" size={18} color="#ffffff" />
+        </View>
         <View style={styles.introCopy}>
-          <Text variant="titleMedium">使用你的模型</Text>
+          <Text variant="titleSmall" style={styles.introTitle}>
+            {auth.user?.full_name ? `${auth.user.full_name} · 使用你的模型` : '使用你的模型'}
+          </Text>
           <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
             登录 OpenAI 或添加模型服务
           </Text>
@@ -321,7 +374,8 @@ export function SettingsScreen({
       </View>
       <SettingsGroup title="模型与执行">
         <SettingsRow
-          icon="options-outline"
+          icon="hardware-chip-outline"
+          iconBg="#5856D6"
           label="模型与账号"
           detail={modelCount ? `${modelCount} 个模型` : undefined}
           onPress={onModels}
@@ -329,6 +383,7 @@ export function SettingsScreen({
         />
         <SettingsRow
           icon="phone-portrait-outline"
+          iconBg="#34C759"
           label="本机执行"
           separator
           detail={
@@ -345,20 +400,13 @@ export function SettingsScreen({
         />
       </SettingsGroup>
       <ReplyPredictionSettings />
-      <SettingsGroup title="账号">
-        <SettingsRow
-          icon="cloud-outline"
-          label={auth.user ? 'Wegent 账号' : '登录 Wegent'}
-          detail={auth.user?.user_name}
-          onPress={onBackend}
-          testID="settings-backend"
-        />
-      </SettingsGroup>
       <SettingsGroup title="隐私">
         <TelemetryPrivacySettings />
         <SettingsRow
           icon="shield-checkmark-outline"
+          iconBg="#32ADE6"
           label="隐私政策"
+          separator
           onPress={onPrivacy}
           testID="settings-privacy-policy"
         />
@@ -461,6 +509,7 @@ export function BackendLoginScreen({
   onClose: () => void
 }) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const insets = useSafeAreaInsets()
   const [error, setError] = useState<unknown>(null)
   const mounted = useRef(true)
@@ -471,53 +520,54 @@ export function BackendLoginScreen({
     }
   }, [])
   useEffect(() => () => auth.cancelLogin(), [auth.cancelLogin])
-  if (auth.user && auth.config)
+
+  const topHeaderOffset = Platform.OS === 'ios' ? 10 : insets.top + 8
+
+  if (auth.user && auth.config) {
     return (
-      <SettingsPage title="Wegent 账号" onBack={onClose}>
-        <SettingsGroup title="已连接">
-          <View style={styles.accountDetails}>
-            <Text variant="titleMedium">{auth.user.full_name || auth.user.user_name}</Text>
-            <Text selectable variant="bodyMedium">
-              {auth.config.backendUrl}
-            </Text>
-          </View>
-        </SettingsGroup>
-        <SettingsAction
-          testID="disconnect-backend"
-          secondary
-          onPress={() => {
-            void auth
-              .logout()
-              .then(() => {
-                if (mounted.current) onClose()
-              })
-              .catch(cause => setError(cause))
-          }}
-        >
-          退出 Wegent 登录
-        </SettingsAction>
-        {error != null && <ErrorNotice error={error} testID="backend-logout-error" />}
-      </SettingsPage>
+      <BackendAccountConnectedView
+        backendUrl={auth.config.backendUrl}
+        error={error}
+        fullName={auth.user.full_name}
+        onBack={onClose}
+        onDisconnect={() => {
+          void auth
+            .logout()
+            .then(() => {
+              if (mounted.current) onClose()
+            })
+            .catch(cause => setError(cause))
+        }}
+        userName={auth.user.user_name}
+      />
     )
+  }
+
   return (
-    <View style={[styles.screen, { backgroundColor: theme.colors.background }]}>
+    <View style={[styles.screen, { backgroundColor: tokens.canvasMist }]}>
       <AuthorizationScreen
         {...auth}
         backendUrl={auth.backendUrl}
         onBackendUrlChange={auth.setBackendUrl}
         onAuthorize={auth.login}
       />
-      <View style={[styles.loginClose, { top: insets.top + 8 }]}>
-        <SettingsIcon
-          name="close"
-          label="关闭登录"
-          onPress={() => {
-            auth.cancelLogin()
-            onClose()
-          }}
-          testID="backend-login-close"
-          filled
-        />
+      <View pointerEvents="box-none" style={[styles.loginHeaderOverlay, { top: topHeaderOffset }]}>
+        {Platform.OS === 'ios' ? (
+          <View style={styles.grabberRow}>
+            <View style={[styles.grabber, { backgroundColor: tokens.sheetHandle }]} />
+          </View>
+        ) : null}
+        <View style={styles.loginBackRow}>
+          <SettingsIcon
+            name="chevron-back"
+            label="关闭登录"
+            onPress={() => {
+              auth.cancelLogin()
+              onClose()
+            }}
+            testID="backend-login-close"
+          />
+        </View>
       </View>
     </View>
   )
@@ -533,48 +583,110 @@ export const settingsStyles = StyleSheet.create({
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  content: { flexGrow: 1, paddingHorizontal: 20, gap: 20 },
-  header: { minHeight: 48, flexDirection: 'row', alignItems: 'center' },
-  closeHeader: { justifyContent: 'flex-end' },
-  title: { flex: 1, textAlign: 'center' },
+  content: { flexGrow: 1, paddingHorizontal: 16, gap: 18 },
+  grabberRow: { alignItems: 'center', marginBottom: -8 },
+  grabber: { width: 36, height: 4, borderRadius: 2 },
+  header: { minHeight: 44, flexDirection: 'row', alignItems: 'center' },
+  closeHeader: { justifyContent: 'flex-end', marginBottom: -6 },
+  donePill: {
+    height: 36,
+    paddingHorizontal: 16,
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000000',
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
+  },
+  donePillPressed: { opacity: 0.72 },
+  doneLabel: { fontSize: 15.5, fontWeight: '600', letterSpacing: -0.2 },
+  largeTitle: {
+    fontSize: 34,
+    lineHeight: 40,
+    fontWeight: '700',
+    letterSpacing: -0.8,
+    paddingHorizontal: 4,
+    marginBottom: -2,
+    includeFontPadding: false,
+  },
+  title: { flex: 1, textAlign: 'center', fontWeight: '600' },
   icon: {
-    minWidth: 48,
-    minHeight: 48,
-    borderRadius: 24,
+    minWidth: 44,
+    minHeight: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  profile: { minHeight: 124, alignItems: 'center', justifyContent: 'center', gap: 8 },
   intro: {
-    borderRadius: 28,
-    padding: 20,
+    borderRadius: 22,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
-    marginBottom: 12,
+    gap: 12,
   },
-  introCopy: { flex: 1, minWidth: 0, gap: 5 },
-  section: { gap: 10 },
-  sectionTitle: { marginHorizontal: 20 },
-  group: { borderRadius: 26, overflow: 'hidden' },
+  introIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  introCopy: { flex: 1, minWidth: 0, gap: 2 },
+  introTitle: { fontSize: 15.5, fontWeight: '600', letterSpacing: -0.2 },
+  section: { gap: 8 },
+  sectionTitle: {
+    marginHorizontal: 14,
+    fontSize: 13.5,
+    fontWeight: '500',
+    letterSpacing: -0.1,
+  },
+  group: {
+    borderRadius: 22,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
-    minHeight: 62,
-    paddingHorizontal: 20,
-    paddingVertical: 16,
+    gap: 12,
+    minHeight: 54,
+    paddingHorizontal: 16,
+    paddingVertical: 11,
   },
-  rowLabel: { flex: 1 },
-  separator: { height: StyleSheet.hairlineWidth, marginLeft: 56, marginRight: 20 },
+  rowIconBadge: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rowLabel: { flex: 1, fontSize: 17, letterSpacing: -0.3, includeFontPadding: false },
+  rowDetail: { fontSize: 16, letterSpacing: -0.2, includeFontPadding: false },
+  separator: { height: StyleSheet.hairlineWidth ?? 1, marginLeft: 58, marginRight: 16 },
   action: {
-    borderRadius: 24,
-    paddingHorizontal: 20,
-    paddingVertical: 14,
-    minHeight: 48,
+    borderRadius: 20,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    minHeight: 36,
     justifyContent: 'center',
     alignItems: 'center',
   },
   accountDetails: { padding: 20, gap: 10 },
-  loginClose: { position: 'absolute', right: 20 },
+  loginHeaderOverlay: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    paddingHorizontal: 16,
+  },
+  loginBackRow: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 8,
+  },
 })

@@ -32,6 +32,7 @@ import { completedContent, eventBase } from '../../../packages/chat-core/src/res
 import { resolveCompletedAssistantItemId } from '../../../packages/chat-core/src/runtime-turn-updates'
 import {
   bindStreamUser,
+  withDisplayItems,
   mergeLatestMessages,
   uniqueMessages,
   updateStreamAssistant as updateAssistant,
@@ -56,7 +57,11 @@ export type ChatAction =
   | { type: 'follow-up'; message: ChatMessage; correction?: boolean }
   | { type: 'replace'; messages: RuntimeTranscriptMessage[] }
   | { type: 'prepend'; messages: RuntimeTranscriptMessage[] }
-  | { type: 'merge-latest'; messages: RuntimeTranscriptMessage[] }
+  | {
+      type: 'merge-latest'
+      messages: RuntimeTranscriptMessage[]
+      running?: boolean
+    }
   | ({ type: 'optimistic-user' } & Pick<
       ChatMessage,
       'id' | 'content' | 'createdAt' | 'attachments' | 'questionReplies'
@@ -145,9 +150,9 @@ function reduceChat(
     case 'replace':
       return uniqueMessages(transcriptMessages(action.messages))
     case 'prepend':
-      return uniqueMessages([...transcriptMessages(action.messages), ...state])
+      return uniqueMessages(transcriptMessages(action.messages), state)
     case 'merge-latest':
-      return mergeLatestMessages(state, transcriptMessages(action.messages))
+      return mergeLatestMessages(state, transcriptMessages(action.messages), action.running)
     case 'user-delivered':
       return state.map(message =>
         message.id === action.id ? { ...message, pendingDelivery: false } : message
@@ -446,15 +451,6 @@ function upsertDisplayItem(
   return items.flatMap((current, itemIndex) =>
     itemIndex === index ? [item] : current.id === item.id ? [] : [current]
   )
-}
-
-function withDisplayItems(items: DisplayItem[]) {
-  return {
-    runtimeDisplayItems: items,
-    content: items
-      .flatMap(item => (item.type === 'assistant_text' ? [item.content] : []))
-      .join('\n\n'),
-  }
 }
 
 function completeAssistantOutput(

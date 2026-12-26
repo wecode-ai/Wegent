@@ -10,6 +10,7 @@ interface Options {
   currentAddress: MutableRefObject<RuntimeTaskAddress | null>
   reloadWork: (deviceId: string) => Promise<unknown>
   setCurrentTitle: (title: string) => void
+  forgetTranscript: (address: RuntimeTaskAddress) => void
   clearCurrentConversation: () => void
   setError: (error: string) => void
   setConnectionError: (error: string) => void
@@ -22,6 +23,7 @@ export function useConversationActions({
   reloadWork,
   setCurrentTitle,
   clearCurrentConversation,
+  forgetTranscript,
   setError,
   setConnectionError,
 }: Options) {
@@ -67,6 +69,7 @@ export function useConversationActions({
   const archiveConversation = useCallback(
     async (address: RuntimeTaskAddress) => {
       const { cleanupError } = await archiveMobileConversation(api, address)
+      forgetTranscript(address)
       if (
         currentAddress.current?.deviceId === address.deviceId &&
         currentAddress.current.taskId === address.taskId
@@ -76,7 +79,7 @@ export function useConversationActions({
       // The accepted archive is complete even if refreshing the list fails.
       await refreshAfterAction(address.deviceId)
     },
-    [api, work, currentAddress, clearCurrentConversation, refreshAfterAction, setError]
+    [api, currentAddress, clearCurrentConversation, forgetTranscript, refreshAfterAction, setError]
   )
 
   return { setConversationPinned, renameConversation, archiveConversation }

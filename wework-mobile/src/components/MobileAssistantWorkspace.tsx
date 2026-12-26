@@ -13,6 +13,7 @@ import {
 } from 'react-native'
 import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { mobileTokens } from '@/mobileTokens'
 import {
   DRAWER_DOCK_HEIGHT,
   DRAWER_DOCK_HORIZONTAL_INSET,
@@ -78,7 +79,8 @@ export function MobileAssistantWorkspace({
   onModelPicker(): void
   onOpenTask(item: ConversationItem): void
 }) {
-  const { colors } = useTheme()
+  const { colors, dark } = useTheme()
+  const tokens = mobileTokens(dark)
   const insets = useSafeAreaInsets()
   const focused = useIsFocused()
   const tabActive = useContext(WorkbenchTabActiveContext) ?? true
@@ -364,7 +366,7 @@ export function MobileAssistantWorkspace({
 
   return (
     <View
-      style={[styles.page, { backgroundColor: colors.background }]}
+      style={[styles.page, { backgroundColor: tokens.canvasMist }]}
       testID="workbench-assistant"
     >
       <ScrollView
@@ -396,30 +398,43 @@ export function MobileAssistantWorkspace({
         {directory.assistants.length === 0 && !loading && (
           <Text>点击右上角创建助理，或登录后查看 PC 上的助理。</Text>
         )}
-        {otherConversations.map(({ assistant, item }) => {
-          const available = deviceAvailable(assistant)
-          return (
-            <Pressable
-              style={styles.row}
-              key={JSON.stringify([assistantKey(assistant), item?.address.taskId ?? null])}
-              accessibilityRole="button"
-              onPress={() => chat(assistant, item)}
-              testID={
-                item
-                  ? `assistant-conversation-${item.address.taskId}`
-                  : `assistant-empty-conversation-${assistant.id}`
-              }
-            >
-              <AssistantAvatar index={avatarOf(assistant)} size={40} />
-              <View style={styles.rowBody}>
-                <Text>{item?.title ?? assistant.name}</Text>
-                <Text style={{ color: colors.onSurfaceVariant }}>
-                  {!available ? '执行设备不可用' : item ? assistant.name : '暂无消息'}
-                </Text>
-              </View>
-            </Pressable>
-          )
-        })}
+        {otherConversations.length > 0 ? (
+          <View
+            style={[
+              styles.rowsCard,
+              { backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder },
+            ]}
+          >
+            {otherConversations.map(({ assistant, item }, index) => {
+              const available = deviceAvailable(assistant)
+              return (
+                <View key={JSON.stringify([assistantKey(assistant), item?.address.taskId ?? null])}>
+                  {index > 0 ? (
+                    <View style={[styles.rowSeparator, { backgroundColor: tokens.separator }]} />
+                  ) : null}
+                  <Pressable
+                    style={styles.row}
+                    accessibilityRole="button"
+                    onPress={() => chat(assistant, item)}
+                    testID={
+                      item
+                        ? `assistant-conversation-${item.address.taskId}`
+                        : `assistant-empty-conversation-${assistant.id}`
+                    }
+                  >
+                    <AssistantAvatar index={avatarOf(assistant)} size={40} />
+                    <View style={styles.rowBody}>
+                      <Text variant="titleSmall">{item?.title ?? assistant.name}</Text>
+                      <Text variant="bodySmall" style={{ color: colors.onSurfaceVariant }}>
+                        {!available ? '执行设备不可用' : item ? assistant.name : '暂无消息'}
+                      </Text>
+                    </View>
+                  </Pressable>
+                </View>
+              )
+            })}
+          </View>
+        ) : null}
       </ScrollView>
       <View pointerEvents="box-none" style={[styles.header, { top }]}>
         <WorkbenchGlassButton
@@ -477,9 +492,26 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
   },
-  list: { paddingHorizontal: 22, gap: 14 },
+  list: { paddingHorizontal: 16, gap: 14 },
   hero: { alignItems: 'center', paddingVertical: 12, gap: 10 },
-  row: { flexDirection: 'row', minHeight: 60, alignItems: 'center', gap: 13 },
+  rowsCard: {
+    borderRadius: 20,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  rowSeparator: {
+    height: StyleSheet.hairlineWidth ?? 1,
+    marginLeft: 66,
+    marginRight: 16,
+  },
+  row: {
+    flexDirection: 'row',
+    minHeight: 62,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    alignItems: 'center',
+    gap: 12,
+  },
   rowBody: { flex: 1, minHeight: 48, justifyContent: 'center', gap: 3 },
   dock: {
     position: 'absolute',

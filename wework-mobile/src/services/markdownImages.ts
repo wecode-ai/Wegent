@@ -1,6 +1,7 @@
 import { getMarkdownAttachmentId } from '../../../packages/collaboration/src/markdown/assistantMarkdownLinks'
 import { mobileAttachmentRequest, resolveMobileFileLink } from '@/domain/mobileFiles'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
+import type { MobileFileRequest } from '@/types/files'
 import type { MobileFileStore } from './mobileFileStore'
 import { mobileAbortError, throwIfAborted } from './mobileAbort'
 
@@ -18,17 +19,11 @@ export function resolveMarkdownResource(
 }
 
 // Bound automatic device reads across all mounted messages, leaving manual previews independent.
-export function createMarkdownImageLoader(store: MobileFileStore) {
+export function createBoundedImageLoader(store: MobileFileStore) {
   const waiting = new Set<() => void>()
   let active = 0
-  return async (
-    href: string,
-    owner: MobileWorkspaceFileTarget | null,
-    apiBaseUrl: string,
-    signal: AbortSignal
-  ) => {
+  return async (request: MobileFileRequest, signal: AbortSignal) => {
     throwIfAborted(signal)
-    const request = resolveMarkdownResource(href, owner, apiBaseUrl)
     if (active >= 2) {
       await new Promise<void>((resolve, reject) => {
         const cancel = () => {
@@ -46,7 +41,7 @@ export function createMarkdownImageLoader(store: MobileFileStore) {
     } else active++
     try {
       throwIfAborted(signal)
-      const lease = await store.acquire(request, { signal, complete: true })
+      const lease = await store.acquire(request, { signal, complete: true, image: true })
       if (!lease.document.mimeType.startsWith('image/') || !lease.document.size) {
         store.invalidate(request, lease.document.uri)
         lease.release()
@@ -58,5 +53,21 @@ export function createMarkdownImageLoader(store: MobileFileStore) {
       if (next) next()
       else active--
     }
+  }
+}
+
+export function createMarkdownImageLoader(
+  store: MobileFileStore,
+  loadRequest = createBoundedImageLoader(store)
+) {
+  return async (
+    href: string,
+    owner: MobileWorkspaceFileTarget | null,
+    apiBaseUrl: string,
+    signal: AbortSignal
+  ) => {
+    throwIfAborted(signal)
+    const request = resolveMarkdownResource(href, owner, apiBaseUrl)
+    return loadRequest(request, signal)
   }
 }

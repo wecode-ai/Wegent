@@ -49,6 +49,15 @@ export function mobileCreatableDevices(devices: readonly DeviceInfo[]): DeviceIn
   )
 }
 
+export function mobileConfigurationDevice(
+  candidates: readonly DeviceInfo[],
+  workspaceDeviceId: string | null | undefined,
+  selectedDeviceId: string | null
+) {
+  const id = workspaceDeviceId ?? selectedOnlineDeviceId(candidates, selectedDeviceId)
+  return candidates.find(device => device.device_id === id)
+}
+
 export function mobileProjectCreatableDevices(devices: readonly DeviceInfo[]): DeviceInfo[] {
   return mobileCreatableDevices(devices)
 }

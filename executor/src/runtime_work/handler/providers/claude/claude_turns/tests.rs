@@ -774,7 +774,7 @@ async fn claude_completed_and_follow_up_turns_survive_store_restart() {
         handler.record_shell_user_message("claude-1", "/tmp/project", &request,
             &json!({"message": format!("request {turn}"), "clientUserMessageId": format!("user-{turn}")}), None);
         let settlement = TurnSettlement::from_outcome(Ok(&outcome)).unwrap();
-        handler.store.update_task("claude-1", |link| {
+        handler.store.update_task_with_transcript("claude-1", |link| {
             assert!(settlement.project_assistant_message(link, &request,
                 vec![json!({"id": format!("tool-{turn}"), "type":"tool", "tool_name":"pwd", "tool_output":"/tmp/project", "status":"done"})]).is_none());
         });

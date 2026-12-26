@@ -47,7 +47,7 @@ pub(super) fn settle_local_execution_link(
     }
 }
 
-fn apply_terminal_execution_state(
+pub(super) fn apply_terminal_execution_state(
     link: &mut RuntimeTaskLink,
     thread_id: Option<String>,
     status: &str,

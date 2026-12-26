@@ -128,19 +128,155 @@ describe('native request-user-input card', () => {
     expect(find('request-user-input-sheet')).toHaveLength(0)
   })
 
-  it('preserves a custom draft when closing and reopening the sheet', async () => {
+  it('allows selecting an option and submitting directly inside the inline card', async () => {
+    const props = await render()
+    expect(find('request-user-input-sheet')).toHaveLength(0)
+    expect(
+      find('request-user-input-inline-option-choice-0')[0]!.props.accessibilityState.checked
+    ).toBe(true)
+    await act(() => find('request-user-input-inline-option-choice-1')[0]!.props.onPress())
+    expect(props.onRequestUserInputSubmit).not.toHaveBeenCalled()
+    await act(() => find('request-user-input-inline-submit')[0]!.props.onPress())
+    expect(props.onRequestUserInputSubmit).toHaveBeenCalledWith({
+      requestId: 0,
+      itemId: undefined,
+      interactionScope: 'turn-one',
+      answers: { choice: { answers: ['two'] } },
+    })
+  })
+
+  it('shows the exact command and submits only an explicit approval decision', async () => {
+    const command = "printf '%s' '$&'\n  git status --short"
+    const submit = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true)
+    await render({
+      onRequestUserInputSubmit: submit,
+      block: {
+        ...block,
+        renderPayload: {
+          ...payload,
+          interactionKind: 'approval',
+          approvalKind: 'command',
+          command,
+          questions: [
+            {
+              id: '__codex_approval',
+              question: 'command',
+              options: [{ label: 'allow_once' }, { label: 'decline' }],
+            },
+          ],
+        },
+      },
+    })
+    const text = () =>
+      renderer.root.findAllByType('Text' as never).map(node => node.children.join(''))
+    expect(text()).toContain(`是否允许运行此命令？\n${command}`)
+    expect(text()).toContain('仅允许一次')
+    expect(find('request-user-input-inline-submit')).toHaveLength(0)
+    expect(find('request-user-input-open')).toHaveLength(0)
+    expect(find('request-user-input-inline-skip')).toHaveLength(0)
+    expect(submit).not.toHaveBeenCalled()
+    await act(() => find('request-user-input-inline-option-__codex_approval-0')[0]!.props.onPress())
+    expect(submit).toHaveBeenCalledWith({
+      requestId: 0,
+      interactionScope: 'turn-one',
+      answers: { __codex_approval: { answers: ['allow_once'] } },
+    })
+    expect(find('request-user-input-inline-error')).toHaveLength(1)
+    await act(() => find('request-user-input-inline-option-__codex_approval-1')[0]!.props.onPress())
+    expect(submit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        answers: { __codex_approval: { answers: ['decline'] } },
+      })
+    )
+    expect(text()).toContain('拒绝')
+    expect(find('request-user-input-inline-option-__codex_approval-0')).toHaveLength(0)
+  })
+
+  it('keeps tool approvals explicit and sends the original decision value', async () => {
+    const props = await render({
+      block: {
+        ...block,
+        renderPayload: {
+          ...payload,
+          interaction_kind: 'mcp_form',
+          toolKind: 'delete',
+          toolArguments: { locations: [{ path: '/project/docs/notes.txt' }] },
+          questions: [
+            {
+              id: '__mcp_approval',
+              question: 'Tool',
+              options: [
+                { label: 'Allow', value: 'yes' },
+                { label: 'Decline', value: 'no' },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    expect(find('request-user-input-inline-submit')).toHaveLength(0)
+    expect(
+      renderer.root.findAllByType('Text' as never).map(node => node.children.join(''))
+    ).toContain('删除文件 /project/docs/notes.txt')
+    await act(() => find('request-user-input-inline-option-__mcp_approval-1')[0]!.props.onPress())
+    expect(props.onRequestUserInputSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        answers: { __mcp_approval: { answers: ['no'] } },
+      })
+    )
+  })
+
+  it('preserves a custom draft when closing and reopening the sheet without allowing hidden inline submission', async () => {
+    const submit = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true)
+    const props = await render({ onRequestUserInputSubmit: submit })
+    for (const draft of ['Different direction', 'Revised direction']) {
+      await open()
+      await act(() => find('request-user-input-custom-choice')[0]!.props.onChangeText(draft))
+      if (draft === 'Different direction') {
+        await act(() => find('request-user-input-submit')[0]!.props.onPress())
+      }
+      await act(() => find('request-user-input-close')[0]!.props.onPress())
+      const inlineSubmit = find('request-user-input-inline-submit')[0]!
+      expect(inlineSubmit.props.disabled).toBe(true)
+      expect(inlineSubmit.props.accessibilityState.disabled).toBe(true)
+      const inlineText = inlineSubmit
+        .findAllByType('Text' as never)
+        .map(node => node.children.join(''))
+      expect(inlineText).toContain('提交答案')
+      expect(inlineText).not.toContain('重试提交')
+      const callsBefore = submit.mock.calls.length
+      await act(() => inlineSubmit.props.onPress())
+      expect(submit).toHaveBeenCalledTimes(callsBefore)
+      if (draft === 'Different direction') {
+        await act(() => find('request-user-input-inline-option-choice-1')[0]!.props.onPress())
+        expect(find('request-user-input-inline-submit')[0]!.props.disabled).toBe(false)
+      }
+    }
+    await open()
+    expect(find('request-user-input-custom-choice')[0]!.props.value).toBe('Revised direction')
+    await act(() => find('request-user-input-submit')[0]!.props.onPress())
+    expect(props.onRequestUserInputSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ answers: { choice: { answers: ['Revised direction'] } } })
+    )
+  })
+
+  it('re-enables inline submission after selecting a visible option following a deferred custom draft', async () => {
     const props = await render()
     await open()
     await act(() =>
-      find('request-user-input-custom-choice')[0]!.props.onChangeText('Different direction')
+      find('request-user-input-custom-choice')[0]!.props.onChangeText('Hidden custom draft')
     )
     await act(() => find('request-user-input-close')[0]!.props.onPress())
-    await open()
-    expect(find('request-user-input-custom-choice')[0]!.props.value).toBe('Different direction')
-    await act(() => find('request-user-input-submit')[0]!.props.onPress())
-    expect(props.onRequestUserInputSubmit).toHaveBeenCalledWith(
-      expect.objectContaining({ answers: { choice: { answers: ['Different direction'] } } })
-    )
+    expect(find('request-user-input-inline-submit')[0]!.props.disabled).toBe(true)
+    await act(() => find('request-user-input-inline-option-choice-1')[0]!.props.onPress())
+    expect(find('request-user-input-inline-submit')[0]!.props.disabled).toBe(false)
+    await act(() => find('request-user-input-inline-submit')[0]!.props.onPress())
+    expect(props.onRequestUserInputSubmit).toHaveBeenCalledWith({
+      requestId: 0,
+      itemId: undefined,
+      interactionScope: 'turn-one',
+      answers: { choice: { answers: ['two'] } },
+    })
   })
 
   it.each(['ios', 'android'])(

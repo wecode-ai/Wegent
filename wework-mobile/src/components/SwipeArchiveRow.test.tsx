@@ -123,4 +123,17 @@ describe('left-swipe archive affordance', () => {
     expect(props.onClose).toHaveBeenCalledOnce()
     expect(props.onArchive).not.toHaveBeenCalled()
   })
+  it('uses the provided grouped card background and drops inner corner rounding when grouped', async () => {
+    await act(() =>
+      renderer.update(<SwipeArchiveRow {...props} backgroundColor="#17181c" grouped />)
+    )
+    const root = renderer.root.find(
+      node => node.type === ('View' as React.ElementType) && node.props.testID === 'swipe-row'
+    )
+    expect(root.props.style).toEqual(
+      expect.arrayContaining([expect.objectContaining({ borderRadius: 0 })])
+    )
+    const animated = renderer.root.findByType('AnimatedView' as never)
+    expect(animated.props.style).toEqual(expect.objectContaining({ backgroundColor: '#17181c' }))
+  })
 })

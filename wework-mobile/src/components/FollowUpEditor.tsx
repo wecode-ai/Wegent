@@ -67,7 +67,7 @@ export function FollowUpEditor({
           <Button
             testID="follow-up-edit-save"
             loading={saving}
-            disabled={saving || (!value.trim() && !allowEmpty) || value === content}
+            disabled={saving || (value.trim() ? value === content : !allowEmpty)}
             onPress={save}
           >
             {action}

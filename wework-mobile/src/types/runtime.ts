@@ -186,7 +186,12 @@ export interface RuntimeTranscriptResponse {
   beforeCursor?: string | null
 }
 
-export interface RuntimeCreateRequest {
+export interface RuntimeAttachmentInput {
+  attachmentIds?: number[]
+  localAttachments?: Attachment[]
+}
+
+export interface RuntimeCreateRequest extends RuntimeAttachmentInput {
   schemaVersion: 2
   deviceId: string
   workspacePath?: string
@@ -199,15 +204,13 @@ export interface RuntimeCreateRequest {
   modelId: string
   modelType: ModelType
   modelOptions: ModelOptions
-  attachmentIds?: number[]
   initialGoal?: RuntimeGoalCreateInput
   execution?: {
     workspace: { source: 'git_worktree'; branch?: string }
   }
 }
 
-export interface RuntimeSendOptions {
-  attachmentIds?: number[]
+export interface RuntimeSendOptions extends RuntimeAttachmentInput {
   interrupt?: boolean
   guidanceCorrection?: import('../../../packages/chat-core/src/runtime-task-api-types').RuntimeGuidanceCorrection
   queueIfBusy?: boolean
@@ -230,6 +233,13 @@ export interface RuntimeAttachment {
 }
 
 export interface RuntimeUploadAsset {
+  stageLocalImport?: (
+    runtime: import('@/services/localRuntime').LocalRuntime,
+    generation: number,
+    importId: string,
+    register: () => void
+  ) => void
+  signal?: AbortSignal
   uri: string
   name: string
   mimeType: string

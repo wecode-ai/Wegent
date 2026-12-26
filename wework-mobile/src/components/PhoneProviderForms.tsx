@@ -10,6 +10,7 @@ import {
 import { phoneLocalModels } from '@/services/phoneLocalModels'
 import type { LocalRuntime } from '@/services/localRuntime'
 import { confirmNativeAction, showErrorAlert } from '@/services/errorAlerts'
+import { mobileTokens } from '@/mobileTokens'
 import { SettingsAction, settingsStyles } from './SettingsScreen'
 
 export function ProviderField({
@@ -34,9 +35,12 @@ export function ProviderField({
   multiline?: boolean
 }) {
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   return (
     <View style={settingsStyles.field}>
-      <Text variant="labelLarge">{label}</Text>
+      <Text variant="labelLarge" style={{ color: theme.colors.onSurfaceVariant }}>
+        {label}
+      </Text>
       <TextInput
         testID={id}
         accessibilityLabel={label}
@@ -52,7 +56,11 @@ export function ProviderField({
         placeholderTextColor={theme.colors.onSurfaceVariant}
         style={[
           styles.input,
-          { color: theme.colors.onSurface, backgroundColor: theme.colors.surfaceVariant },
+          {
+            color: theme.colors.onSurface,
+            backgroundColor: tokens.cardSurface,
+            borderColor: tokens.cardBorder,
+          },
         ]}
       />
     </View>
@@ -225,8 +233,9 @@ export function useProviderDraftGuard(dirty: boolean, busy: boolean, onBack: () 
 
 const styles = StyleSheet.create({
   input: {
-    minHeight: 52,
-    borderRadius: 14,
+    minHeight: 50,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 14,
     paddingVertical: 12,
     fontSize: 16,

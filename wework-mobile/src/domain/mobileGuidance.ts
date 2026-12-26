@@ -1,3 +1,4 @@
+import { activeMessage, applyActivityDelta } from './messageActivity'
 import {
   createResponseApiStreamState,
   emitResponseApiEvent,
@@ -48,13 +49,14 @@ export function projectMobileGuidance(
     if (existing.attachments?.length || !incoming.attachments?.length) return messages
     const next = messages.slice()
     next[index] = { ...existing, attachments: incoming.attachments }
-    return next
+    return applyActivityDelta(messages, next, 0)
   }
   const user = { ...existing, ...incoming, content: existing?.content || incoming.content }
   const next = messages.slice()
   next[index] = user
   const turn = user.subtaskId
-  if (!turn) return next
+  let delta = activeMessage(user) - activeMessage(existing)
+  if (!turn) return applyActivityDelta(messages, next, delta)
   const block = projectedGuidanceBlock(
     {
       id: user.id,
@@ -75,10 +77,11 @@ export function projectMobileGuidance(
         blocks: [block, ...after.blocks.slice(1)],
       }
     }
-    return next
+    return applyActivityDelta(messages, next, delta)
   }
   const before = next[index - 1]
   if (before?.role === 'assistant' && before.subtaskId === turn) {
+    delta -= activeMessage(before)
     next[index - 1] = { ...before, status: 'completed', runtimeGuidanceSplitBefore: true }
   }
   next.splice(index + 1, 0, {
@@ -95,5 +98,5 @@ export function projectMobileGuidance(
     blocks: [block],
     runtimeDisplayItems: [{ type: 'block', id: block.id }],
   })
-  return next
+  return applyActivityDelta(messages, next, delta + activeMessage(next[index + 1]))
 }

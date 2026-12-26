@@ -34,3 +34,9 @@ export {
 export { RuntimeTaskLifecycleProjection } from '../../wework-mobile/src/domain/runtimeTaskLifecycle.ts'
 export { remoteMessages } from '../../wework-mobile/src/services/remoteMessages.ts'
 export { hydrateRuntimeTranscript } from '../../wework-mobile/src/domain/runtimeTranscriptHydration.ts'
+export {
+  browseProjectDirectory,
+  localAttachmentPath,
+  readRecordedAttachment,
+  copyWorkspaceFileChunks,
+} from '../../wework-mobile/src/services/mobileRemoteFiles.ts'

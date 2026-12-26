@@ -11,9 +11,9 @@ import type { MobileAssistant } from '@/domain/mobileAssistant'
 import { assistantConversationItem } from '@/domain/mobileAssistant'
 import { modelLabel } from '@/domain/modelSelection'
 import type { MobileRuntimeState } from '@/hooks/useMobileRuntime'
+import { attachmentFallbackMessage } from '@/domain/runtimeUserMessage'
 import { showErrorAlert } from '@/services/errorAlerts'
 import type { ConversationItem } from '@/types/runtime'
-import { localRuntimeAttachments } from '../../../packages/chat-core/src/runtime-attachments'
 import { selectedModelExecutionFields } from '../../../packages/collaboration/src/controls/runtimeModelSelection'
 import { ChatComposer, type ComposerSendOptions } from './ChatComposer'
 import { ConversationEdgeMask } from './ConversationEdgeMask'
@@ -67,14 +67,15 @@ export function AssistantConversationScreen(props: Props) {
   const send = async (message: string, options: ComposerSendOptions) => {
     if (!active || !deviceAvailable || sendingRef.current || !assistant.deviceId) return false
     if (item) return activeTask ? runtime.send(message, options) : false
-    if (options.attachmentIds.length) {
-      showErrorAlert(new Error('该执行器的助理首条消息不支持云端附件，请先发送文字创建会话。'))
-      return false
-    }
     if (options.pursueGoal) {
       showErrorAlert(new Error('请先发送首条消息，再在会话中设置目标。'))
       return false
     }
+    const trimmedMessage = message.trim()
+    const outgoingMessage =
+      trimmedMessage ||
+      (options.attachments.length ? attachmentFallbackMessage(options.attachments) : '')
+    if (!outgoingMessage) return false
     sendingRef.current = true
     setSending(true)
     try {
@@ -82,7 +83,7 @@ export function AssistantConversationScreen(props: Props) {
         assistant.ownerId,
         assistant.deviceId,
         assistant.id,
-        message,
+        outgoingMessage,
         {
           ...(runtime.selectedDeviceId === assistant.deviceId && runtime.selectedModel
             ? selectedModelExecutionFields(runtime.selectedModel, runtime.selectedModelOptions)
@@ -91,12 +92,17 @@ export function AssistantConversationScreen(props: Props) {
             ? { assistantPrompt: assistant.definitionPrompt }
             : {}),
           clientUserMessageId: randomUUID(),
-          attachments: localRuntimeAttachments(options.attachments),
+          attachmentIds: options.attachmentIds,
+          localAttachments: options.attachments,
         }
       )
       if (address.deviceId !== assistant.deviceId || !address.taskId)
         throw new Error('助理返回了不匹配的会话地址')
-      const conversation = assistantConversationItem(address, message.trim(), '')
+      const conversation = assistantConversationItem(
+        address,
+        trimmedMessage || options.attachments[0]?.filename?.trim() || '图片消息',
+        ''
+      )
       props.onAccepted(conversation)
       return true
     } catch (error) {
@@ -198,7 +204,13 @@ export function AssistantConversationScreen(props: Props) {
             })
           }
           onSend={send}
-          conversationKey={JSON.stringify([assistant.deviceId, assistant.id, item?.address.taskId])}
+          conversationKey={JSON.stringify([
+            assistant.ownerId,
+            assistant.deviceId,
+            assistant.id,
+            item?.address.taskId,
+          ])}
+          attachmentScopeKey={JSON.stringify([assistant.ownerId, assistant.deviceId, assistant.id])}
           followUp={active && activeTask && deviceAvailable ? runtime.followUp : undefined}
           onStop={() => (activeTask ? runtime.stop() : Promise.resolve(false))}
           onSetPlanMode={() =>

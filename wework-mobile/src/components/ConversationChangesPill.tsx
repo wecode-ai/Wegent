@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react'
 import { useFocusEffect } from '@react-navigation/native'
 import { AppState, StyleSheet, View } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
+import { mobileTokens } from '@/mobileTokens'
 import type { MobileWorkspaceChanges } from '@/types/workspaceGit'
 import { WorkspaceNotGitRepositoryError } from '@/services/mobileWorkspaceGit'
 import { LiquidGlassButton } from './LiquidGlass'
@@ -18,6 +19,7 @@ type ChangesState = {
 export function ConversationChangesPill({ revision }: { revision: string }) {
   const preview = useMobileFilePreview()
   const theme = useTheme()
+  const tokens = mobileTokens(theme.dark)
   const [state, setState] = useState<ChangesState | null>(null)
   const target = preview?.target
   const loadChanges = preview?.loadChanges
@@ -87,8 +89,8 @@ export function ConversationChangesPill({ revision }: { revision: string }) {
         colorScheme={theme.dark ? 'dark' : 'light'}
         contentStyle={styles.content}
         fallbackStyle={{
-          backgroundColor: theme.colors.surface,
-          borderColor: theme.colors.outlineVariant,
+          backgroundColor: tokens.cardSurface,
+          borderColor: tokens.cardBorder,
         }}
         hitSlop={{ top: 7, bottom: 7 }}
         onPress={() => preview.openChangesBrowser()}
@@ -104,10 +106,10 @@ export function ConversationChangesPill({ revision }: { revision: string }) {
         </Text>
         {current?.status === 'ready' ? (
           <>
-            <Text style={[styles.label, { color: theme.dark ? '#72c879' : '#3b8c3c' }]}>
+            <Text style={[styles.label, { color: tokens.additions }]}>
               +{current.changes.additions}
             </Text>
-            <Text style={[styles.label, { color: theme.dark ? '#ff858b' : '#cf4658' }]}>
+            <Text style={[styles.label, { color: tokens.deletions }]}>
               −{current.changes.deletions}
             </Text>
           </>

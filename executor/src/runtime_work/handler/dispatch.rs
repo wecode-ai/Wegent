@@ -855,6 +855,9 @@ impl RuntimeWorkRpcHandler {
             "runtime.workspaces.open" => {
                 boxed_rpc(move || async move { self.open_workspace(payload).await })
             }
+            "runtime.projects.browse_directories" => {
+                boxed_rpc(move || async move { self.browse_project_directories(payload).await })
+            }
             "runtime.projects.upsert_local" => {
                 boxed_rpc(move || async move { self.upsert_local_project(payload).await })
             }

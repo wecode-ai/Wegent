@@ -2,7 +2,9 @@ import { useDiagramParts } from './useDiagramParts'
 import { MermaidDiagram } from './MermaidDiagram'
 import { ErrorNotice } from './errors/ErrorNotice'
 import { useMarkdownImages, useMarkdownSections, type MarkdownSection } from './useMarkdownImages'
+import { mobileTokens } from '@/mobileTokens'
 import { showErrorAlert } from '@/services/errorAlerts'
+import Ionicons from '@expo/vector-icons/Ionicons'
 import * as Clipboard from 'expo-clipboard'
 import { memo, useCallback, useMemo, useRef } from 'react'
 import {
@@ -86,94 +88,111 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     )
   }, [onOutputCopied])
   const copyCode = useCallback(() => onOutputCopied?.('code_block'), [onOutputCopied])
-  const imageFileLinks = useMemo(() => {
+  // extractMarkdownLinks only accepts destinations ending in ')'. Reuse the parsed
+  // links when a stream appends prose after the last complete destination.
+  const linkSource = useMemo(() => content.slice(0, content.lastIndexOf(')') + 1), [content])
+  const { imageFileLinks, githubLinks } = useMemo(() => {
     const images = new Map<string, { href: string; title: string }>()
-    for (const link of extractMarkdownLinks(content)) {
+    const github = new Map<string, { href: string; label: string }>()
+    for (const link of extractMarkdownLinks(linkSource)) {
       const target = classifyMarkdownLink(link.href)
       if (
         target.kind === 'file' &&
         /\.(apng|avif|bmp|gif|ico|jpe?g|png|svg|tiff?|webp)(?:[?#]|$)/i.test(target.path)
-      )
+      ) {
         images.set(link.href, link)
+        continue
+      }
+      const match = link.href.match(
+        /^https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/(pull|issues)\/(\d+)(?:[/?#].*)?$/i
+      )
+      if (match) {
+        const kind = match[1]!.toLowerCase() === 'pull' ? 'PR' : 'Issue'
+        const num = match[2]!
+        const label = link.title.trim() || `${kind} #${num}`
+        github.set(link.href, { href: link.href, label })
+      }
     }
-    return [...images.values()]
-  }, [content])
+    return { imageFileLinks: [...images.values()], githubLinks: [...github.values()] }
+  }, [linkSource])
+  const tokens = mobileTokens(theme.dark)
   const markdownStyle = useMemo<MarkdownStyle>(() => {
     const textColor = muted ? theme.colors.onSurfaceVariant : theme.colors.onBackground
     const subtleSurface = theme.colors.elevation.level2
+    const inlineCodeBg = theme.dark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(15, 23, 42, 0.055)'
     return {
       paragraph: {
         color: textColor,
-        fontSize: muted ? 15 : 17,
-        lineHeight: muted ? 23 : 27,
+        fontSize: muted ? 14 : 15.5,
+        lineHeight: muted ? 21 : 23.5,
         marginTop: 0,
-        marginBottom: muted ? 8 : 12,
+        marginBottom: muted ? 8 : 11,
       },
       h1: {
         color: textColor,
-        fontSize: muted ? 18 : 22,
-        lineHeight: muted ? 26 : 30,
-        fontWeight: '600',
-        marginTop: 8,
-        marginBottom: 12,
-      },
-      h2: {
-        color: textColor,
         fontSize: muted ? 17 : 20,
-        lineHeight: muted ? 25 : 28,
-        fontWeight: '600',
+        lineHeight: muted ? 24 : 27,
+        fontWeight: '700',
         marginTop: 8,
         marginBottom: 10,
       },
-      h3: {
+      h2: {
         color: textColor,
         fontSize: muted ? 16 : 18,
-        lineHeight: muted ? 24 : 26,
-        fontWeight: '600',
-        marginTop: 6,
-        marginBottom: 8,
+        lineHeight: muted ? 23 : 25,
+        fontWeight: '700',
+        marginTop: 8,
+        marginBottom: 9,
       },
-      h4: { color: textColor, fontSize: 17, lineHeight: 25, fontWeight: '600' },
-      h5: { color: textColor, fontSize: 16, lineHeight: 24, fontWeight: '600' },
+      h3: {
+        color: textColor,
+        fontSize: muted ? 15 : 16.5,
+        lineHeight: muted ? 22 : 23.5,
+        fontWeight: '700',
+        marginTop: 6,
+        marginBottom: 7,
+      },
+      h4: { color: textColor, fontSize: 15.5, lineHeight: 22, fontWeight: '700' },
+      h5: { color: textColor, fontSize: 15, lineHeight: 21, fontWeight: '600' },
       h6: {
         color: theme.colors.onSurfaceVariant,
-        fontSize: 15,
-        lineHeight: 23,
+        fontSize: 14,
+        lineHeight: 20,
         fontWeight: '600',
       },
       strong: { color: textColor },
       em: { color: textColor },
       list: {
         color: textColor,
-        fontSize: muted ? 15 : 17,
-        lineHeight: muted ? 23 : 27,
+        fontSize: muted ? 14 : 15.5,
+        lineHeight: muted ? 21 : 23.5,
         marginTop: 0,
-        marginBottom: muted ? 8 : 12,
-        marginLeft: 20,
-        markerMinWidth: 16,
+        marginBottom: muted ? 8 : 11,
+        marginLeft: 14,
+        markerMinWidth: 14,
         gapWidth: 8,
-        itemSpacing: muted ? 2 : 6,
-        bulletSize: muted ? 4 : 5,
-        bulletColor: theme.colors.onSurfaceVariant,
+        itemSpacing: muted ? 3 : 8,
+        bulletSize: muted ? 3 : 3.2,
+        bulletColor: textColor,
         markerColor: theme.colors.onSurfaceVariant,
       },
       code: {
         color: theme.colors.onSurface,
-        backgroundColor: subtleSurface,
-        borderColor: theme.colors.outlineVariant,
-        fontSize: muted ? 14 : 15,
+        backgroundColor: inlineCodeBg,
+        borderColor: 'transparent',
+        fontSize: muted ? 12.5 : 13.5,
       },
       codeBlock: {
         color: theme.colors.onSurface,
         backgroundColor: subtleSurface,
         borderColor: theme.colors.outlineVariant,
         borderWidth: StyleSheet.hairlineWidth,
-        borderRadius: 10,
+        borderRadius: 12,
         padding: 12,
-        fontSize: 14,
-        lineHeight: 21,
+        fontSize: 13.5,
+        lineHeight: 20,
         marginTop: 2,
-        marginBottom: 14,
+        marginBottom: 12,
         syntaxColors: theme.dark
           ? {
               keyword: '#c792ea',
@@ -204,26 +223,26 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
         color: theme.colors.onSurfaceVariant,
         borderColor: theme.colors.outline,
         borderWidth: 3,
-        gapWidth: 12,
+        gapWidth: 10,
         backgroundColor: theme.colors.elevation.level1,
-        borderRadius: 8,
+        borderRadius: 10,
         padding: 10,
         marginTop: 0,
-        marginBottom: 12,
-        fontSize: muted ? 15 : 17,
-        lineHeight: muted ? 23 : 27,
+        marginBottom: 11,
+        fontSize: muted ? 14 : 15.5,
+        lineHeight: muted ? 21 : 23.5,
       },
-      link: { color: theme.colors.primary, underline: true },
+      link: { color: tokens.accentInk, underline: false },
       thematicBreak: {
         color: theme.colors.outlineVariant,
         height: StyleSheet.hairlineWidth,
         marginTop: 8,
-        marginBottom: 14,
+        marginBottom: 12,
       },
       table: {
         color: textColor,
-        fontSize: 15,
-        lineHeight: 22,
+        fontSize: 14,
+        lineHeight: 20,
         headerBackgroundColor: subtleSurface,
         headerTextColor: textColor,
         rowEvenBackgroundColor: theme.colors.background,
@@ -245,7 +264,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
       },
       image: { maxHeight: 320, resizeMode: 'contain', borderRadius: 10, marginBottom: 14 },
     }
-  }, [muted, theme.colors, theme.dark])
+  }, [muted, theme.colors, theme.dark, tokens.accentInk])
 
   return (
     <>
@@ -260,6 +279,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
           onCodeCopied={onOutputCopied && copyCode}
         />
       ))}
+      {githubLinks.length ? <GitHubReferenceChips links={githubLinks} /> : null}
       {imageFileLinks.length ? <ImageFileLinks links={imageFileLinks} /> : null}
     </>
   )
@@ -375,6 +395,49 @@ const MarkdownPart = memo(function MarkdownPart({
   )
 })
 
+const GitHubReferenceChips = memo(
+  function GitHubReferenceChips({ links }: { links: { href: string; label: string }[] }) {
+    const filePreview = useMobileFilePreview()
+    const theme = useTheme()
+    const tokens = mobileTokens(theme.dark)
+    const chipBg = theme.dark ? 'rgba(110, 180, 255, 0.12)' : 'rgba(10, 102, 194, 0.065)'
+    const openUrl = (url: string) => {
+      if (filePreview) return filePreview.openLink(url)
+      void Linking.openURL(url).catch(error => showErrorAlert(error, { title: '无法打开链接' }))
+    }
+    return (
+      <View style={styles.githubChips}>
+        {links.map((link, index) => (
+          <Pressable
+            key={link.href}
+            accessibilityRole="link"
+            accessibilityLabel={`在 GitHub 中打开 ${link.label}`}
+            onPress={() => openUrl(link.href)}
+            style={({ pressed }) => [
+              styles.githubChip,
+              { backgroundColor: chipBg },
+              pressed && styles.githubChipPressed,
+            ]}
+            testID={`markdown-github-link-${index}`}
+          >
+            <Ionicons name="logo-github" size={12} color={tokens.accentInk} />
+            <Text numberOfLines={1} style={[styles.githubChipText, { color: tokens.accentInk }]}>
+              {link.label}
+            </Text>
+            <Ionicons name="open-outline" size={11} color={tokens.accentInk} />
+          </Pressable>
+        ))}
+      </View>
+    )
+  },
+  (before, after) =>
+    before.links === after.links ||
+    (before.links.length === after.links.length &&
+      before.links.every(
+        (link, i) => link.href === after.links[i]?.href && link.label === after.links[i]?.label
+      ))
+)
+
 function ImageFileLinks({ links }: { links: { href: string; title: string }[] }) {
   const filePreview = useMobileFilePreview()
   const theme = useTheme()
@@ -399,6 +462,24 @@ function ImageFileLinks({ links }: { links: { href: string; title: string }[] })
 
 const styles = StyleSheet.create({
   container: { width: '100%' },
+  githubChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: -2,
+    marginBottom: 8,
+  },
+  githubChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 10,
+    maxWidth: '100%',
+  },
+  githubChipPressed: { opacity: 0.72 },
+  githubChipText: { fontSize: 12, fontWeight: '500', letterSpacing: -0.1, flexShrink: 1 },
   imageLinks: { gap: 8, marginBottom: 12 },
   imageLink: { borderRadius: 10, padding: 12 },
 })

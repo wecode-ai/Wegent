@@ -383,6 +383,9 @@ async fn read_packet(
     };
     let mut payload = transcript_payload(request, &address);
     if identity_only {
+        if let Some(object) = payload.as_object_mut() {
+            object.remove("threadId");
+        }
         payload["identityOnly"] = Value::Bool(true);
     }
     let allow_app_device_task_reading = services.im_question || request.project_session.is_some();
@@ -663,7 +666,7 @@ async fn call_transcript_rpc(
         RUNTIME_TASKS_TRANSCRIPT_METHOD,
         allow_app_device_task_reading,
     )
-    .ok_or_else(|| rpc_failure(REMOTE_CONTROL_DISABLED_MESSAGE))?;
+    .ok_or_else(|| FastApiError::forbidden(REMOTE_CONTROL_DISABLED_MESSAGE))?;
 
     let mut request = serde_json::json!({
         "method": RUNTIME_TASKS_TRANSCRIPT_METHOD,
@@ -726,6 +729,10 @@ fn rpc_failure(message: impl Into<String>) -> FastApiError {
 fn raise_runtime_rpc_failure(result: &Value) -> Result<(), FastApiError> {
     if result.get("success") != Some(&Value::Bool(false)) {
         return Ok(());
+    }
+    // The executor can observe a revocation before the gateway receives the device update.
+    if result.get("code").and_then(Value::as_str) == Some("remote_control_disabled") {
+        return Err(FastApiError::forbidden(REMOTE_CONTROL_DISABLED_MESSAGE));
     }
     let detail = result
         .get("error")
@@ -799,6 +806,12 @@ mod tests {
         let error = raise_runtime_rpc_failure(&json!({"success": false, "error": "boom"}))
             .expect_err("failure");
         assert_eq!(error.detail_message(), Some("boom"));
+        assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
+        let revoked = raise_runtime_rpc_failure(&json!({
+            "success": false, "code": "remote_control_disabled", "error": "disabled"
+        }))
+        .expect_err("executor denied remote access");
+        assert_eq!(revoked.status(), StatusCode::FORBIDDEN);
     }
 
     #[test]

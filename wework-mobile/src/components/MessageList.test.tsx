@@ -1,3 +1,5 @@
+import { submittedAttachment } from '@/domain/mobileUploadPreview'
+import * as Clipboard from 'expo-clipboard'
 import { chatReducer } from '@/domain/chatReducer'
 import { KeyboardAwareLegendList } from '@legendapp/list/keyboard'
 import type { LegendListRef } from '@legendapp/list/react-native'
@@ -44,6 +46,7 @@ vi.mock('react-native', () => ({
       Array.isArray(style) ? Object.assign({}, ...style.flat(Infinity).filter(Boolean)) : style,
   },
   View: 'View',
+  Image: 'Image',
   ScrollView: 'ScrollView',
   Pressable: 'Pressable',
 }))
@@ -67,6 +70,14 @@ vi.mock('@legendapp/list/keyboard', () => ({
   },
 }))
 vi.mock('react-native-paper', () => ({
+  Portal: 'Portal',
+  TextInput: 'TextInput',
+  Button: 'Button',
+  Dialog: Object.assign(({ children }: React.PropsWithChildren) => children, {
+    Title: 'Title',
+    Content: 'Content',
+    Actions: 'Actions',
+  }),
   Text: 'Text',
   ActivityIndicator: 'ActivityIndicator',
   useTheme: () => ({ colors: { surfaceVariant: 'gray', onSurfaceVariant: 'gray' } }),
@@ -164,6 +175,63 @@ describe('conversation waiting, streaming and native list integration (PC contra
     expect(await action('last')).toBe('修改并继续')
     await render(messages, { running: true, followUp })
     expect(await action('last')).toBe('追加纠正')
+  })
+
+  it('previews, copies filenames and corrects guidance without a text bubble', async () => {
+    const file = {
+      id: 1,
+      filename: 'notes.txt',
+      file_size: 5,
+      mime_type: 'text/plain',
+      status: 'ready' as const,
+      file_extension: '.txt',
+      created_at: '',
+    }
+    const image = {
+      ...file,
+      id: 2,
+      filename: 'photo.png',
+      mime_type: 'image/png',
+      file_extension: '.png',
+    }
+    const messages = chatReducer([], {
+      type: 'replace',
+      messages: [
+        {
+          role: 'user',
+          id: 'files',
+          content: 'Attached files:\n- notes.txt\n- photo.png',
+          attachments: [file, image],
+          runtimeGuidance: true,
+        },
+        { role: 'assistant', id: 'reply', content: 'Done', status: 'done' },
+      ],
+    })
+    const openAttachment = vi.fn()
+    preview.current = { target: null, openAttachment } as unknown as MobileFilePreviewActions
+    const followUp = { canGuide: true, submit: vi.fn(), correct: vi.fn() }
+    await render(messages, { running: false, followUp })
+    const menu = () => renderer!.root.findByType('MessageContextMenu' as never).props
+    const press = (id: number) =>
+      act(() =>
+        button('message-attachment-files-' + id).props.onLongPress({
+          nativeEvent: { pageX: 10, pageY: 15 },
+        })
+      )
+    await act(() => button('message-attachment-files-2').props.onPress())
+    expect(openAttachment).toHaveBeenCalledExactlyOnceWith(image)
+    await press(2)
+    await act(() => menu().onCopy())
+    expect(Clipboard.setStringAsync).toHaveBeenLastCalledWith('photo.png')
+    await press(1)
+    expect(menu().correction.label).toBe('修改并继续')
+    await act(() => menu().correction.open())
+    expect(renderer!.root.findByProps({ testID: 'follow-up-edit-input' }).props.value).toBe('')
+    const save = renderer!.root.findByProps({ testID: 'follow-up-edit-save' })
+    expect(save.props.disabled).toBe(false)
+    await act(() => save.props.onPress())
+    expect(followUp.correct).toHaveBeenCalledExactlyOnceWith(messages[0], '', false)
+    expect(openAttachment).toHaveBeenCalledOnce()
   })
 
   it('shows empty history only after a successful read, without cloud onboarding on failure', async () => {
@@ -502,6 +570,25 @@ describe('conversation waiting, streaming and native list integration (PC contra
     expect(list().extraData.onRequestUserInputSubmit).toBe(onRequestUserInputSubmit)
   })
 
+  it('tracks non-tail activity through interleaved replies and completion without a running snapshot', async () => {
+    let state = chatReducer([], { type: 'replace', messages: [] })
+    for (const [subtaskId, name, active] of [
+      ['one', 'response.output_text.delta', true],
+      ['two', 'response.output_text.delta', true],
+      ['two', 'response.completed', true],
+      ['one', 'response.completed', false],
+      ['three', 'response.output_text.delta', true],
+      ['three', 'response.completed', false],
+    ] as const) {
+      state = chatReducer(state, {
+        type: 'stream',
+        event: { name, payload: { subtaskId, data: { delta: 'hello' } } },
+      })
+      await render(state, { running: false })
+      expect(list().maintainScrollAtEnd).toMatchObject({ on: { itemLayout: active } })
+    }
+  })
+
   it.each([true, false])(
     'follows streaming row growth immediately when running=%s',
     async running => {
@@ -512,7 +599,10 @@ describe('conversation waiting, streaming and native list integration (PC contra
         'First line\n\nSecond line\n\nDone',
       ]) {
         await render([user, { ...assistant, content }], { running })
-        expect(list().maintainScrollAtEnd).toMatchObject({ animated: false })
+        expect(list().maintainScrollAtEnd).toMatchObject({
+          animated: false,
+          on: { itemLayout: true },
+        })
       }
       await render(
         [user, { ...assistant, content: 'First line\n\nSecond line\n\nDone', status: 'completed' }],
@@ -522,7 +612,10 @@ describe('conversation waiting, streaming and native list integration (PC contra
       )
 
       expect(boundary.scrollMessageToEnd).not.toHaveBeenCalled()
-      expect(list().maintainScrollAtEnd).toMatchObject({ animated: false })
+      expect(list().maintainScrollAtEnd).toMatchObject({
+        animated: false,
+        on: { itemLayout: false },
+      })
       expect(list().onContentSizeChange).toBeUndefined()
     }
   )
@@ -607,15 +700,19 @@ describe('conversation waiting, streaming and native list integration (PC contra
 
   it('waits for a user scroll when the latest page already fills the screen', async () => {
     const onLoadMoreBefore = vi.fn(async () => {})
-    listRef.current = {
-      getState: () => ({
-        isAtStart: true,
-        contentLength: 700,
-        scrollLength: 600,
-        listen: () => () => {},
-      }),
-    } as unknown as LegendListRef
+    const layout = {
+      dataKey: 'device:task:1',
+      isAtStart: true,
+      contentLength: 180,
+      scrollLength: 600,
+      listen: () => () => {},
+    }
+    listRef.current = { getState: () => layout } as unknown as LegendListRef
     await render([user, assistant], { beforeCursor: 'older', onLoadMoreBefore })
+    await act(() => list().onContentSizeChange(320, 180))
+    expect(onLoadMoreBefore).not.toHaveBeenCalled()
+    layout.contentLength = 1200
+    await act(() => list().onReady())
     await act(() => list().onStartReached())
     expect(onLoadMoreBefore).not.toHaveBeenCalled()
 
@@ -740,5 +837,330 @@ describe('conversation waiting, streaming and native list integration (PC contra
     await act(() => list().onStartReached())
     expect(onLoadMoreBefore).toHaveBeenCalledOnce()
     expect(boundary.scrollMessageToEnd).not.toHaveBeenCalled()
+  })
+
+  it('aligns attachments by message role and does not infer cache status from local_preview_url', async () => {
+    const image = {
+      id: 99,
+      filename: 'shot.png',
+      file_size: 42,
+      mime_type: 'image/png',
+      status: 'ready' as const,
+      file_extension: '.png',
+      created_at: '2026-12-22T00:00:00Z',
+      local_preview_url: '/remote/pc/shot.png',
+    }
+    await render([
+      { ...user, attachments: [image] },
+      { ...assistant, attachments: [image] },
+    ])
+    const userWrap = renderer!.root.findByProps({ testID: 'message-attachments-user' })
+    const assistantWrap = renderer!.root.findByProps({ testID: 'message-attachments-assistant' })
+    expect(userWrap.props.style).toEqual(
+      expect.arrayContaining([expect.objectContaining({ alignItems: 'flex-end' })])
+    )
+    expect(assistantWrap.props.style).toEqual(
+      expect.arrayContaining([expect.objectContaining({ alignItems: 'flex-start' })])
+    )
+    expect(JSON.stringify(renderer!.toJSON())).not.toMatch(/已缓存|待加载|未加载/)
+  })
+
+  it('paginates stacked image attachments and reflects real leased MobileFileStore cache state', async () => {
+    const first = {
+      id: 101,
+      filename: 'first.png',
+      file_size: 40,
+      mime_type: 'image/png',
+      status: 'ready' as const,
+      file_extension: '.png',
+      created_at: '2026-12-22T00:00:00Z',
+    }
+    const second = {
+      id: 102,
+      filename: 'second.png',
+      file_size: 50,
+      mime_type: 'image/png',
+      status: 'ready' as const,
+      file_extension: '.png',
+      created_at: '2026-12-22T00:00:01Z',
+    }
+    const cache = new Map<number, string>([[101, 'file:///cache/first.png']])
+    const listeners = new Map<number, Set<() => void>>()
+    const notify = (id: number) => {
+      for (const listener of [...(listeners.get(id) ?? [])]) listener()
+    }
+    const releases = new Map<number, ReturnType<typeof vi.fn>>()
+    const openAttachment = vi.fn()
+    const invalidateAttachmentCache = vi.fn()
+    const cachedAttachmentUri = vi.fn(
+      (attachment: { id: number }) => cache.get(attachment.id) ?? null
+    )
+    const subscribeAttachmentCache = vi.fn((attachment: { id: number }, listener: () => void) => {
+      const set = listeners.get(attachment.id) ?? new Set<() => void>()
+      set.add(listener)
+      listeners.set(attachment.id, set)
+      return () => {
+        set.delete(listener)
+      }
+    })
+    const acquireCachedAttachment = vi.fn((attachment: { id: number; filename: string }) => {
+      const uri = cache.get(attachment.id)
+      if (!uri) return null
+      const release = vi.fn()
+      releases.set(attachment.id, release)
+      return {
+        document: {
+          name: attachment.filename,
+          path: attachment.filename,
+          mimeType: 'image/png',
+          size: 40,
+          uri,
+          kind: 'binary' as const,
+        },
+        release,
+      }
+    })
+    preview.current = {
+      target: null,
+      openBrowser: vi.fn(),
+      openChangesBrowser: vi.fn(),
+      loadChanges: vi.fn(),
+      openFile: vi.fn(),
+      openLink: vi.fn(),
+      openWorkspaceFile: vi.fn(),
+      openAttachment,
+      acquireImage: vi.fn(),
+      cachedAttachmentUri,
+      subscribeAttachmentCache,
+      acquireCachedAttachment,
+      invalidateAttachmentCache,
+      openChanges: vi.fn(),
+    }
+    await render([{ ...user, attachments: [first, second] }])
+    expect(acquireCachedAttachment).toHaveBeenCalledTimes(1)
+    expect(
+      renderer!.root
+        .findByProps({ testID: 'message-image-cache-state-user-101' })
+        .findByType('Text' as never).props.children
+    ).toBe('已缓存')
+    expect(
+      renderer!.root.findByProps({ testID: 'message-image-cached-user-101' }).props.source
+    ).toEqual({ uri: 'file:///cache/first.png' })
+
+    // Re-rendering with cloned attachment objects must not release or re-acquire the active lease.
+    await render([{ ...user, attachments: [{ ...first }, { ...second }] }])
+    expect(acquireCachedAttachment).toHaveBeenCalledTimes(1)
+    expect(releases.get(101)).not.toHaveBeenCalled()
+
+    // Paging to an uncached image releases the previous lease and shows uncached immediately.
+    await act(() => button('message-image-next-user').props.onPress())
+    expect(releases.get(101)).toHaveBeenCalledOnce()
+    expect(
+      renderer!.root
+        .findByProps({ testID: 'message-image-cache-state-user-102' })
+        .findByType('Text' as never).props.children
+    ).toBe('未加载')
+    expect(renderer!.root.findAllByProps({ testID: 'message-image-cached-user-102' })).toHaveLength(
+      0
+    )
+
+    // Reactive cache population updates the visible image and acquires a disk lease.
+    await act(() => {
+      cache.set(102, 'file:///cache/second.png')
+      notify(102)
+    })
+    expect(
+      renderer!.root
+        .findByProps({ testID: 'message-image-cache-state-user-102' })
+        .findByType('Text' as never).props.children
+    ).toBe('已缓存')
+    expect(
+      renderer!.root.findByProps({ testID: 'message-image-cached-user-102' }).props.source
+    ).toEqual({ uri: 'file:///cache/second.png' })
+
+    // Image decode failure releases the lease, invalidates the broken cached file, and falls back to placeholder.
+    await act(() =>
+      renderer!.root.findByProps({ testID: 'message-image-cached-user-102' }).props.onError()
+    )
+    expect(releases.get(102)).toHaveBeenCalledOnce()
+    expect(invalidateAttachmentCache).toHaveBeenCalledWith(second, 'file:///cache/second.png')
+    expect(
+      renderer!.root
+        .findByProps({ testID: 'message-image-cache-state-user-102' })
+        .findByType('Text' as never).props.children
+    ).toBe('未加载')
+
+    await act(() => button('message-attachment-user-102').props.onPress())
+    expect(openAttachment).toHaveBeenCalledWith(second)
+  })
+
+  it('omits the empty user text bubble for image-only messages and auto-loads previewable images', async () => {
+    const image = {
+      id: 201,
+      filename: 'shot.png',
+      file_size: 40,
+      mime_type: 'image/png',
+      status: 'ready' as const,
+      file_extension: '.png',
+      created_at: '2026-12-23T00:00:00Z',
+    }
+    const desktopOnly = {
+      id: -1,
+      filename: 'local.png',
+      file_size: 40,
+      mime_type: 'image/png',
+      status: 'ready' as const,
+      file_extension: '.png',
+      created_at: '2026-12-23T00:00:00Z',
+      local_path: '/Users/me/.wework/local.png',
+    }
+    const cache = new Map<number, string>()
+    const listeners = new Map<number, Set<() => void>>()
+    const notify = (id: number) => {
+      for (const listener of [...(listeners.get(id) ?? [])]) listener()
+    }
+    const acquireAttachmentImage = vi.fn(async (attachment: { id: number; filename: string }) => {
+      const uri = `file:///cache/${attachment.filename}`
+      cache.set(attachment.id, uri)
+      notify(attachment.id)
+      return {
+        document: {
+          name: attachment.filename,
+          path: attachment.filename,
+          mimeType: 'image/png',
+          size: 40,
+          uri,
+          kind: 'binary' as const,
+        },
+        release: vi.fn(),
+      }
+    })
+    preview.current = {
+      target: null,
+      openBrowser: vi.fn(),
+      openChangesBrowser: vi.fn(),
+      loadChanges: vi.fn(),
+      openFile: vi.fn(),
+      openLink: vi.fn(),
+      openWorkspaceFile: vi.fn(),
+      openAttachment: vi.fn(),
+      acquireImage: vi.fn(),
+      isAttachmentPreviewable: attachment => attachment.id > 0,
+      cachedAttachmentUri: attachment => cache.get(attachment.id) ?? null,
+      subscribeAttachmentCache: (attachment, listener) => {
+        const set = listeners.get(attachment.id) ?? new Set<() => void>()
+        set.add(listener)
+        listeners.set(attachment.id, set)
+        return () => set.delete(listener)
+      },
+      acquireAttachmentImage,
+      openChanges: vi.fn(),
+    }
+
+    const submitted = submittedAttachment({ ...image, previewUri: 'file:///photo.png' })
+    await render([{ ...user, id: 'img-only', content: '   ', attachments: [submitted] }])
+    const picked = renderer!.root.findByProps({ testID: 'message-image-cached-img-only-201' })
+    expect(picked.props.source).toEqual({ uri: 'file:///photo.png' })
+    expect(acquireAttachmentImage).not.toHaveBeenCalled()
+    await act(() => picked.props.onError())
+    await render([{ ...user, id: 'img-only', content: '   ', attachments: [image] }])
+    // Outer user container keeps message-img-only without rendering an empty Pressable bubble.
+    expect(renderer!.root.findByProps({ testID: 'message-img-only' }).type).toBe('View')
+    expect(acquireAttachmentImage).toHaveBeenCalledTimes(1)
+    expect(
+      renderer!.root.findByProps({ testID: 'message-image-cached-img-only-201' }).props.source
+    ).toEqual({ uri: 'file:///cache/shot.png' })
+
+    // Unpreviewable desktop-local attachment does not trigger remote fetch and labels clearly.
+    await render([{ ...user, id: 'desktop-img', content: '', attachments: [desktopOnly] }])
+    expect(acquireAttachmentImage).toHaveBeenCalledTimes(1)
+    expect(
+      renderer!.root
+        .findByProps({ testID: 'message-image-cache-state-desktop-img--1' })
+        .findByType('Text' as never).props.children
+    ).toBe('仅桌面端可见')
+  })
+
+  it('halts automatic re-downloads when a freshly fetched image fails to decode and invalidates cache', async () => {
+    const corruptImage = {
+      id: 301,
+      filename: 'broken.svg',
+      file_size: 40,
+      mime_type: 'image/svg+xml',
+      status: 'ready' as const,
+      file_extension: '.svg',
+      created_at: '2026-12-23T00:00:00Z',
+    }
+    const cache = new Map<number, string>()
+    const listeners = new Map<number, Set<() => void>>()
+    const notify = (id: number) => {
+      for (const listener of [...(listeners.get(id) ?? [])]) listener()
+    }
+    let attempt = 0
+    const acquireAttachmentImage = vi.fn(async (attachment: { id: number; filename: string }) => {
+      attempt += 1
+      const uri = `file:///cache/run-${attempt}/${attachment.filename}`
+      cache.set(attachment.id, uri)
+      notify(attachment.id)
+      return {
+        document: {
+          name: attachment.filename,
+          path: attachment.filename,
+          mimeType: 'image/svg+xml',
+          size: 40,
+          uri,
+          kind: 'binary' as const,
+        },
+        release: vi.fn(),
+      }
+    })
+    const invalidateAttachmentCache = vi.fn((attachment: { id: number }, uri: string) => {
+      if (cache.get(attachment.id) !== uri) return
+      cache.delete(attachment.id)
+      notify(attachment.id)
+    })
+    preview.current = {
+      target: { deviceId: 'pc-1', path: '/repo', taskId: 'task-1' },
+      openBrowser: vi.fn(),
+      openChangesBrowser: vi.fn(),
+      loadChanges: vi.fn(),
+      openFile: vi.fn(),
+      openLink: vi.fn(),
+      openWorkspaceFile: vi.fn(),
+      openAttachment: vi.fn(),
+      acquireImage: vi.fn(),
+      isAttachmentPreviewable: () => true,
+      cachedAttachmentUri: attachment => cache.get(attachment.id) ?? null,
+      subscribeAttachmentCache: (attachment, listener) => {
+        const set = listeners.get(attachment.id) ?? new Set<() => void>()
+        set.add(listener)
+        listeners.set(attachment.id, set)
+        return () => set.delete(listener)
+      },
+      acquireAttachmentImage,
+      invalidateAttachmentCache,
+      openChanges: vi.fn(),
+    }
+
+    await render([{ ...user, id: 'broken-img', content: '', attachments: [corruptImage] }])
+    expect(acquireAttachmentImage).toHaveBeenCalledTimes(1)
+    expect(
+      renderer!.root.findByProps({ testID: 'message-image-cached-broken-img-301' }).props.source
+    ).toEqual({ uri: 'file:///cache/run-1/broken.svg' })
+
+    // Decode failure evicts the broken cache file AND must not trigger a re-download loop.
+    await act(() =>
+      renderer!.root.findByProps({ testID: 'message-image-cached-broken-img-301' }).props.onError()
+    )
+    expect(invalidateAttachmentCache).toHaveBeenCalledWith(
+      corruptImage,
+      'file:///cache/run-1/broken.svg'
+    )
+    expect(acquireAttachmentImage).toHaveBeenCalledTimes(1)
+    expect(
+      renderer!.root
+        .findByProps({ testID: 'message-image-cache-state-broken-img-301' })
+        .findByType('Text' as never).props.children
+    ).toBe('未加载')
   })
 })

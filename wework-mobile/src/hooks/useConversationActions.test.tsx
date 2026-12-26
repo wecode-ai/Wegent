@@ -17,6 +17,7 @@ describe('conversation mutations', () => {
   const api = { renameRuntimeTask: vi.fn(), setRuntimeTaskPinned: vi.fn() }
   const reloadWork = vi.fn()
   const setCurrentTitle = vi.fn()
+  const forgetTranscript = vi.fn()
   const clearCurrentConversation = vi.fn()
   const setError = vi.fn()
   const setConnectionError = vi.fn()
@@ -50,6 +51,7 @@ describe('conversation mutations', () => {
       reloadWork,
       setCurrentTitle,
       clearCurrentConversation,
+      forgetTranscript,
       setError,
       setConnectionError,
     })
@@ -96,6 +98,7 @@ describe('conversation mutations', () => {
   it('clears the archived conversation and reports cleanup failure without reversing success', async () => {
     archive.mockResolvedValue({ cleanupError: 'cleanup failed' })
     await actions.archiveConversation(address)
+    expect(forgetTranscript).toHaveBeenCalledWith(address)
     expect(clearCurrentConversation).toHaveBeenCalledOnce()
     expect(setError).toHaveBeenCalledWith('cleanup failed')
     expect(reloadWork).toHaveBeenCalledWith('device')
@@ -103,6 +106,7 @@ describe('conversation mutations', () => {
   it('does not clear the conversation when archival is rejected', async () => {
     archive.mockRejectedValue(new Error('rejected'))
     await expect(actions.archiveConversation(address)).rejects.toThrow('rejected')
+    expect(forgetTranscript).not.toHaveBeenCalled()
     expect(clearCurrentConversation).not.toHaveBeenCalled()
   })
   it('reports refresh failure after accepted archive without repeating the mutation', async () => {

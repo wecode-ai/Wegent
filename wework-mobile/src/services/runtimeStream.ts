@@ -29,7 +29,7 @@ import {
   TRANSCRIPT_TIMEOUT_MS,
 } from './mobileTranscriptTransfer'
 import { decodeRuntimeResult } from './runtimeRpcResult'
-import { mobileAbortError, throwIfAborted } from './mobileAbort'
+import { MobileTransportError, mobileAbortError, throwIfAborted } from './mobileAbort'
 import { isPhoneLocalDeviceId, type LocalRuntime } from './localRuntime'
 import type {
   RuntimeDeviceCommandRequest,
@@ -76,6 +76,19 @@ export class RuntimeStream {
   private connectionDiagnostic?: ReturnType<typeof beginMobileDiagnostic>
   private cloudConnection: CloudConnectionSnapshot = { connected: false, error: null }
   private readonly cloudConnectionListeners = new Set<() => void>()
+  private readonly accessRevocations = new Set<(id: string) => void>()
+
+  subscribeAccessRevoked(listener: (id: string) => void) {
+    this.accessRevocations.add(listener)
+    return () => {
+      this.accessRevocations.delete(listener)
+    }
+  }
+
+  notifyAccessRevoked(deviceId: string) {
+    for (const listener of this.accessRevocations) listener(deviceId)
+  }
+
   private scopedEventCount = 0
   private readonly localSubscriptions: (() => void)[] = []
 
@@ -462,9 +475,9 @@ export class RuntimeStream {
         reject(error)
       }
       const onAbort = () => fail(mobileAbortError())
-      const onDisconnect = () => fail(new Error(`${method} 连接已断开`))
+      const onDisconnect = () => fail(new MobileTransportError(`${method} 连接已断开`))
       const timeout = setTimeout(() => {
-        fail(new Error(`${method} 请求超时`))
+        fail(new MobileTransportError(`${method} 请求超时`))
       }, timeoutMs)
       this.pendingRemote.add(fail)
       signal?.addEventListener('abort', onAbort, { once: true })
@@ -492,6 +505,20 @@ export class RuntimeStream {
           }
           if (ack.ok === false || ack.error) {
             fail(Object.assign(new Error(runtimeRequestError(ack)), { code: ack.error?.code }))
+            if (
+              ack.error?.code === 'remote_control_disabled' &&
+              revision === this.backendRevision &&
+              ![params, params.address].some(
+                scope =>
+                  isRecord(scope) &&
+                  (scope.projectSession != null ||
+                    scope.project_session != null ||
+                    scope.issueExecution != null ||
+                    scope.issue_execution != null)
+              )
+            ) {
+              this.notifyAccessRevoked(deviceId)
+            }
             return
           }
           void decodeRuntimeResult(ack.result).then(result => {

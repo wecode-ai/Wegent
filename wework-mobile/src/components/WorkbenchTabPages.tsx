@@ -11,6 +11,7 @@ import { useState, type ComponentProps } from 'react'
 import { Platform, StyleSheet, View } from 'react-native'
 import { useTheme } from 'react-native-paper'
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
+import { mobileTokens } from '@/mobileTokens'
 import {
   WorkbenchGlassButton,
   WorkbenchGlassDock,
@@ -33,13 +34,14 @@ export function WorkbenchAppsScreen({
   const floatingTop = aligned
     ? drawerTopPadding(insets.top) + (DRAWER_HEADER_HEIGHT - DRAWER_HEADER_BUTTON_SIZE) / 2
     : undefined
-  const { colors } = useTheme()
+  const { dark } = useTheme()
+  const tokens = mobileTokens(dark)
   const [sidebarVisible, setSidebarVisible] = useState(false)
 
   return (
     <SafeAreaView
       edges={aligned ? ['left', 'right'] : ['top', 'left', 'right']}
-      style={[styles.page, { backgroundColor: colors.background }]}
+      style={[styles.page, { backgroundColor: tokens.canvasMist }]}
       testID="workbench-apps"
     >
       <WorkbenchPageControls floatingTop={floatingTop}>
