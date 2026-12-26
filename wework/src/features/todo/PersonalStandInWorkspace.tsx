@@ -25,6 +25,11 @@ import { saveBlobToDownloads } from '@/lib/blobDownload'
 import { findWorkbenchDevice, getWorkbenchDeviceIds } from '@/lib/workbench-device'
 import type { DeviceInfo, RuntimeTaskAddress, User } from '@/types/api'
 import type { CollaborationProject } from '@wegent/collaboration'
+import {
+  CollapsiblePanel,
+  CollapsibleRoot,
+  CollapsibleTrigger,
+} from '@wegent/collaboration/controls/Collapsible'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { dequal } from 'dequal'
@@ -559,17 +564,20 @@ function AccountStandInWorkspace({
         >
           {blocked && (
             <>
-              <details className="mt-3 text-sm text-text-secondary" open={!offline}>
-                <summary
-                  className="w-fit cursor-pointer py-1 max-md:py-3"
-                  data-testid="stand-in-device-switch-help"
-                >
+              <CollapsibleRoot
+                key={offline ? 'offline' : 'available'}
+                className="mt-3 text-sm text-text-secondary"
+                defaultOpen={!offline}
+              >
+                <CollapsibleTrigger data-testid="stand-in-device-switch-help">
                   {t('standIn.instance.switch_help')}
-                </summary>
-                <p className="mt-1 leading-relaxed">
-                  {t('standIn.workspace.execution_device_help')}
-                </p>
-              </details>
+                </CollapsibleTrigger>
+                <CollapsiblePanel>
+                  <p className="mt-1 leading-relaxed">
+                    {t('standIn.workspace.execution_device_help')}
+                  </p>
+                </CollapsiblePanel>
+              </CollapsibleRoot>
               {!embedded && binding?.status === 'unavailable' && groupVisibility && (
                 <div className="mt-6 border-t border-border">
                   <StandInGroupVisibilitySetting source={groupVisibility} />
