@@ -27,6 +27,7 @@ await mkdir(chatTarget, { recursive: true })
 for (const entry of [
   'browser-annotation.ts',
   'model-connection-probe.ts',
+  'request-cache.ts',
   'runtime-ipc.ts',
   'runtime-transcript-transport.ts',
   'socket/authenticatedSocketClient.ts',
@@ -36,6 +37,6 @@ for (const entry of [
   await mkdir(dirname(target), { recursive: true })
   const text = (await readFile(source, 'utf8'))
     .replaceAll('"./socket"', '"./socket/authenticatedSocketClient.js"')
-    .replaceAll('"./runtime-transcript-transport"', '"./runtime-transcript-transport.js"')
+    .replace(/from (['"])\.\/(runtime-transcript-transport|request-cache)\1/g, "from './$2.js'")
   await writeFile(target, text)
 }

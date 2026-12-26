@@ -163,13 +163,32 @@ describe('local Codex startup admission', () => {
     }
   )
 
-  test('keeps runtime readiness after a native transcript abort', async () => {
+  test('skips transcript IPC when the read was already cancelled', async () => {
     await ensureLocalExecutorStarted()
     await ensureBundledPluginInstalled('smart-app-builder')
     const controller = new AbortController()
     controller.abort()
+    requestMock.mockClear()
+
+    await expect(
+      requestLocalExecutor('runtime.tasks.transcript', { taskId: 'task-1' }, undefined, {
+        signal: controller.signal,
+      })
+    ).rejects.toBe(controller.signal.reason)
+    expect(requestMock).not.toHaveBeenCalled()
+    await ensureLocalExecutorStarted()
+    expect(describeDshExecutor).toHaveBeenCalledOnce()
+  })
+
+  test('keeps runtime readiness after a native transcript abort', async () => {
+    await ensureLocalExecutorStarted()
+    await ensureBundledPluginInstalled('smart-app-builder')
+    const controller = new AbortController()
     const error = new DOMException('The operation was aborted', 'AbortError')
-    requestMock.mockRejectedValueOnce(error)
+    requestMock.mockImplementationOnce(async () => {
+      controller.abort()
+      throw error
+    })
 
     await expect(
       requestLocalExecutor('runtime.tasks.transcript', { taskId: 'task-1' }, undefined, {
@@ -188,8 +207,10 @@ describe('local Codex startup admission', () => {
     await ensureLocalExecutorStarted()
     await ensureBundledPluginInstalled('smart-app-builder')
     const controller = new AbortController()
-    controller.abort()
-    requestMock.mockRejectedValueOnce(new Error('IPC disconnected'))
+    requestMock.mockImplementationOnce(async () => {
+      controller.abort()
+      throw new Error('IPC disconnected')
+    })
 
     await expect(
       requestLocalExecutor('runtime.tasks.transcript', { taskId: 'task-1' }, undefined, {

@@ -3,6 +3,7 @@ import { telemetryFeatureForLocation } from '@/telemetry/routes'
 import type { PersonalIssuesApi } from '@/api/personalIssues'
 import {
   createCollaborationVisit,
+  observePersonalIssues,
   observeTaskSharing,
   observeWorkspace,
 } from './collaborationTelemetry'
@@ -573,7 +574,7 @@ describe('Wework collaboration workspace API', () => {
     }
   })
 
-  it('counts only direct handoffs to another account and separates refused shares', async () => {
+  it('distinguishes confirmed assignments, unverified shares and refused shares', async () => {
     const events: unknown[] = []
     const unsubscribe = subscribeBusinessEvents(event => {
       if (event.name === 'collaboration_funnel') events.push(event.properties)
@@ -589,7 +590,12 @@ describe('Wework collaboration workspace API', () => {
       due_at: null,
     } as const
     const source = { device_id: 'device', task_id: 'task', title: 'private' }
-    const createShared = vi.fn().mockResolvedValue({ id: 'private' })
+    const createShared = vi.fn().mockResolvedValue({
+      id: 'private',
+      title: 'private',
+      project_id: null,
+      restricted: false,
+    })
     const api = observeTaskSharing({ createShared } as unknown as PersonalIssuesApi, 1)
     try {
       await api.createShared('key', source, input, [], 'project')
@@ -609,10 +615,48 @@ describe('Wework collaboration workspace API', () => {
       await api.createShared('key', source, shared, [])
       createShared.mockRejectedValueOnce(new Error('private failure'))
       await expect(api.createShared('key', source, shared, [])).rejects.toThrow('private failure')
+      const original = { id: 'issue', version: 2, assignee_user_id: 1, status: 'pending' }
+      const stale = deferred<typeof original>()
+      const saved = Promise.resolve({ id: 'issue', assignee_id: 2, status: 'pending' })
+      const personal = observePersonalIssues(
+        {
+          issueDetail: () => stale.promise,
+          updateDetail: async () => ({ detail: { ...original, version: 3 } }),
+          updateWithParticipants: () => saved,
+          create: async () => ({
+            creator_id: 1,
+            assignee_id: 1,
+            people: { 1: 'Owner', 2: 'A', 3: 'B', 5: 'C' },
+            metadata: { participants: [2, 3, 5], direct_participants: [5, 2, 3] },
+          }),
+        } as unknown as PersonalIssuesApi,
+        1
+      )
+      // A detail read started before a save can resolve after the saved revision.
+      const pendingRead = personal.issueDetail('issue')
+      await personal.updateDetail('issue', { version: 2, title: 'edited' })
+      stale.resolve(original)
+      await pendingRead
+      const update = personal.updateWithParticipants('issue', {
+        ...shared,
+        assignee_id: 2,
+        version: 3,
+      })
+      expect(update).toBe(saved)
+      await update
+      await personal.create({ ...input, participants: [3, 5, 2] })
+      await Promise.resolve()
       expect(events).toEqual(
-        ['handoff_requested', 'handoff_succeeded', 'handoff_requested', 'handoff_failed'].map(
-          step => ({ source: 'cloud', step })
-        )
+        [
+          'handoff_requested',
+          'handoff_unconfirmed',
+          'handoff_requested',
+          'handoff_failed',
+          'handoff_requested',
+          'handoff_succeeded',
+          'handoff_requested',
+          'handoff_succeeded',
+        ].map(step => ({ source: 'cloud', step }))
       )
     } finally {
       unsubscribe()
@@ -649,6 +693,17 @@ describe('Wework collaboration workspace API', () => {
       await recipient.issues.assign('project', 'issue', assign)
       await sender.issues.update('issue', { version: 2, status: 'completed' })
       await recipient.issues.update('issue', { version: 2, status: 'completed' })
+      // A conflict retry can re-read a completion made in another window by the same user.
+      const detail = { ...issue, id: 'personal', version: 3 }
+      const personal = observePersonalIssues(
+        {
+          issueDetail: async () => detail,
+          updateDetail: async () => ({ detail: { ...detail, version: 4 } }),
+        } as unknown as PersonalIssuesApi,
+        2
+      )
+      await personal.issueDetail('personal')
+      await personal.updateDetail('personal', { version: 3, status: 'completed' })
       await Promise.resolve()
       expect(events).toEqual(
         [
