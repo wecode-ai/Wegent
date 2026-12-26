@@ -2059,3 +2059,44 @@ fn open_device_waits_for_active_migration_and_opens_sqlite_instead_of_legacy_jso
     assert!(!opened.persistence_unavailable);
     assert_eq!(opened.get_task("legacy-task").unwrap().title, "Legacy task");
 }
+
+#[test]
+fn pending_side_inputs_follow_same_length_transcript_replacement() {
+    let directory = tempfile::tempdir().unwrap();
+    let index_path = directory.path().join("index.json");
+    let store = RuntimeWorkStore::new(index_path);
+    let mut task = RuntimeTaskLink::new_pending_with_runtime(
+        "side".into(),
+        "/tmp/workspace".into(),
+        "Side chat".into(),
+        "acp",
+    );
+    task.ephemeral = true;
+    task.runtime_handle["executorSession"] = serde_json::json!({
+        "pendingFork": {"taskId": "parent", "parentSessionId": "session"}
+    });
+    task.runtime_handle["messages"] = serde_json::json!([
+        {"id": "first", "role": "user", "turnId": "turn-a", "content": "First"}
+    ]);
+    store.upsert_task(task);
+
+    let replay = store
+        .pending_side_input("side", "turn-a")
+        .expect("initial turn is indexed");
+    assert_eq!(replay["turnId"], "turn-a");
+
+    // Replace the only user row without changing the row count.
+    store
+        .update_task("side", |task| {
+            task.runtime_handle["messages"] = serde_json::json!([
+                {"id": "second", "role": "user", "turnId": "turn-b", "content": "Second"}
+            ]);
+        })
+        .unwrap();
+
+    let replay = store
+        .pending_side_input("side", "turn-b")
+        .expect("replaced row must be re-indexed");
+    assert_eq!(replay["turnId"], "turn-b");
+    assert!(store.pending_side_input("side", "turn-a").is_none());
+}

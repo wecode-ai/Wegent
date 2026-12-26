@@ -672,6 +672,10 @@ export function createDesktopScenario({
         }
       )
       await control.command('fill', sideInput, { value: replyPrompt(sideReply) })
+      await control.command('waitFor', `${sidePanel} ${testId('send-message-button')}:enabled`, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('press', sideInput, { key: 'Enter' })
       await control.command('waitFor', sidePanel + ' ' + ASSISTANT, {
         text: sideReply,
