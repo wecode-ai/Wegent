@@ -325,24 +325,24 @@ impl RuntimeWorkRpcHandler {
         let intake = store
             .pending_stand_in_events(user)
             .map_err(settings_error)?;
-        let mut busy_calendars: HashSet<String> = self
-            .automation_store
-            .list_runs(None)
-            .into_iter()
-            .filter(|run| run.status == AutomationRunStatus::Running)
-            .map(|run| run.automation_id)
-            .collect();
-        busy_calendars.extend(
-            intake
-                .iter()
-                .filter(|event| {
-                    event["kind"] == "calendar"
-                        && event["id"]
-                            .as_str()
-                            .is_some_and(|id| outstanding.contains(id))
-                })
-                .filter_map(|event| event["automationId"].as_str().map(str::to_owned)),
-        );
+        let mut busy_calendars = HashSet::new();
+        let mut checked = HashSet::new();
+        for event in intake.iter().filter(|event| event["kind"] == "calendar") {
+            let Some(id) = event["automationId"].as_str() else {
+                continue;
+            };
+            if event["id"]
+                .as_str()
+                .is_some_and(|key| outstanding.contains(key))
+                || (checked.insert(id)
+                    && self
+                        .automation_store
+                        .calendar_running(id)
+                        .map_err(|error| AppIpcError::new("calendar_store_error", error))?)
+            {
+                busy_calendars.insert(id.to_owned());
+            }
+        }
         let mut pending: Vec<Value> = intake
             .into_iter()
             .filter(|event| {
@@ -448,7 +448,7 @@ impl RuntimeWorkRpcHandler {
                 if calendar {
                     events = super::stand_in_calendar::serialize_calendar_intake(
                         events,
-                        busy_calendars.clone(),
+                        &busy_calendars,
                     );
                 }
                 if events.len() == 100 {

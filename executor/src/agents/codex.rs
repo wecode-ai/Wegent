@@ -1773,13 +1773,14 @@ impl CodexAppServerClient {
         // process admission and before constructing any native thread params.
         self.ensure_process_for_launch_config(launch).await?;
         if request.extra.get("enable_tools") != Some(&Value::Bool(false)) {
-            if launch.resolve_project_search {
+            if let Some(tool) = launch.project_search_tool.take() {
                 let params = json!({"cwd": request.cwd(), "includeLayers": false});
                 // A slow optional read must not hold up a turn for the full RPC timeout.
                 let result = self
                     .read_existing_with_timeout("config/read", params, 1)
                     .await;
                 launch.inherit_search_mode(
+                    tool,
                     result.as_ref().ok().and_then(|value| value.get("config")),
                 );
             }
@@ -5278,7 +5279,7 @@ fn initialize_params() -> Value {
 #[derive(Debug, Clone, Default)]
 struct CodexLaunchConfig {
     plugins: plugin_selection::PluginSelection,
-    resolve_project_search: bool,
+    project_search_tool: Option<plugin_selection::NativeTool>,
     manager: Option<Arc<manager_tools::ManagerTools>>,
     config_overrides: Vec<String>,
     thread_config: Map<String, Value>,
@@ -6901,12 +6902,7 @@ fn configure_managed_mcp_server(
     launch: &mut CodexLaunchConfig,
 ) {
     if server_name == crate::workbench_control::SERVER_NAME {
-        let execution = config
-            .headers
-            .get("X-Wework-Mcp-Context")
-            .ok_or_else(|| "Wework control MCP context is unavailable".to_owned())
-            .and_then(|handle| crate::task_runtime::mcp_http::retain_control_mcp_context(handle));
-        match execution {
+        match crate::task_runtime::mcp_http::retain_control_mcp_context(&config) {
             Ok(execution) => launch.control_mcp_execution = execution.map(Arc::new),
             Err(_) => {
                 runtime_capabilities::mcp_environment::log_server_unavailable(

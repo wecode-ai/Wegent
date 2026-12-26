@@ -105,7 +105,7 @@ pub(in crate::runtime_work) fn receipt_pending(task: &RuntimeTaskLink) -> bool {
 }
 
 impl RuntimeWorkRpcHandler {
-    pub(super) fn record_assignment_start_failure(
+    pub(super) fn record_assignment_start_outcome(
         &self,
         config: &Value,
         issue: &Value,
@@ -122,12 +122,17 @@ impl RuntimeWorkRpcHandler {
         let Some(connection) = self.backend_connection_snapshot()? else {
             return Ok(());
         };
+        let dispatch = if error.code == "stand_in_busy" {
+            json!({"state":"queued","reasonCode":"stand_in_busy","observedAt":chrono::Utc::now()})
+        } else {
+            json!({"state":"failed","reasonCode":"execution_rejected",
+                "failureCode":error.code,"observedAt":chrono::Utc::now()})
+        };
         LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?
             .queue_assignment_receipt(&json!({
                 "projectId":config["projectId"],"issueId":issue["id"],"assignmentId":binding["assignmentId"],
                 "userId":config["userId"],"deviceId":self.cloud_device_id()?,"backendUrl":connection.backend_url,
-                "taskId":null,"dispatch":{"state":"failed","reasonCode":"execution_rejected",
-                    "failureCode":error.code,"observedAt":chrono::Utc::now()},
+                "taskId":null,"dispatch":dispatch,
             })).map_err(settings_error)
     }
 

@@ -605,7 +605,12 @@ impl AutomationStore {
         };
         let now = Utc::now();
         let mut automation_id = None;
-        for run in state.runs.iter_mut().map(|stored| &mut stored.run) {
+        let AutomationState {
+            runs,
+            calendar_index,
+            ..
+        } = &mut *state;
+        for run in runs.iter_mut().map(|stored| &mut stored.run) {
             if run.coordination.is_none()
                 && run.task_id.as_deref() == Some(task_id)
                 && matches!(
@@ -616,6 +621,7 @@ impl AutomationStore {
                 run.status = status;
                 run.error = error.clone();
                 run.updated_at = now;
+                calendar_index.update_active_run(run);
                 automation_id = Some(run.automation_id.clone());
             }
         }
@@ -675,6 +681,7 @@ impl AutomationStore {
                 run.error =
                     Some("Executor restarted before the automation run could finish".into());
                 run.updated_at = now;
+                next.calendar_index.update_active_run(run);
                 reconciled += 1;
             }
         }

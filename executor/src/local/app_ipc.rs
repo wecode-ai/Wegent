@@ -206,13 +206,8 @@ const APP_IPC_RENDERER_METHODS: &[&str] = &[
 ];
 const APP_IPC_WRITE_BUFFER_CAPACITY: usize = 8192;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LocalEndpointRole {
-    Client,
-    Owner,
-}
 pub use wegent_execution_contracts::ipc::{
-    AppIpcError, BackendConnectionHandler, RuntimeWorkHandler,
+    AppIpcError, BackendConnectionHandler, LocalEndpointRole, RuntimeWorkHandler,
 };
 
 #[derive(Clone)]
@@ -1195,7 +1190,7 @@ impl AppIpcServer {
                 ));
             };
             return handler
-                .handle_app_runtime_rpc(json!({"method": method, "payload": params}))
+                .handle_app_runtime_rpc(json!({"method": method, "payload": params}), role)
                 .await;
         }
 

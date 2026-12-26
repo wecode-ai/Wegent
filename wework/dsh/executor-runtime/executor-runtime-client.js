@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { LocalEndpointTransport } from './local-endpoint-transport.js'
+import { decodeResponse, LocalEndpointTransport } from './local-endpoint-transport.js'
 import { isCancellableRuntimeRead } from './read-cancellation.js'
 
 // Bound the identity handoff below the renderer's slow-start warning.
@@ -26,6 +26,8 @@ export class ExecutorRuntimeClient extends EventEmitter {
     this.transport = options.transport
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
     this.pending = new Map()
+    // A Client transport failure cannot settle a request on Electron's Owner pipe.
+    this.ownerPending = new Map()
     this.reconnect = null
     this.description = null
     this.negotiationPromise = null
@@ -92,7 +94,9 @@ export class ExecutorRuntimeClient extends EventEmitter {
     this.backgroundAttach = false
     this.description = null
     this.negotiationPromise = null
-    this.failPending(new ExecutorRuntimeError('runtime_stopped', 'Executor runtime stopped', true))
+    const stopped = new ExecutorRuntimeError('runtime_stopped', 'Executor runtime stopped', true)
+    this.failPending(stopped)
+    this.failPending(stopped, this.ownerPending)
     await this.transport.stop()
   }
 
@@ -134,7 +138,7 @@ export class ExecutorRuntimeClient extends EventEmitter {
         new ExecutorRuntimeError('request_cancelled', 'Executor read cancelled')
       )
     }
-    if (this.pending.has(id)) {
+    if (this.pending.has(id) || this.ownerPending.has(id)) {
       return Promise.reject(
         new ExecutorRuntimeError(
           'duplicate_request_id',
@@ -142,18 +146,20 @@ export class ExecutorRuntimeClient extends EventEmitter {
         )
       )
     }
+    const requests = options.submitTaskInput ? this.ownerPending : this.pending
     return new Promise((resolve, reject) => {
+      const fail = error => {
+        if (!requests.delete(id)) return
+        cleanup()
+        reject(error)
+      }
       const cancel = () => {
         this.cancelRead(id)
-        this.rejectPending(
-          id,
-          new ExecutorRuntimeError('request_cancelled', 'Executor read cancelled')
-        )
+        fail(new ExecutorRuntimeError('request_cancelled', 'Executor read cancelled'))
       }
       const timer = setTimeout(() => {
         if (cancellable) this.cancelRead(id)
-        this.rejectPending(
-          id,
+        fail(
           new ExecutorRuntimeError('request_timeout', `Executor request ${method} timed out`, true)
         )
       }, timeoutMs)
@@ -162,13 +168,29 @@ export class ExecutorRuntimeClient extends EventEmitter {
         clearTimeout(timer)
         signal?.removeEventListener('abort', cancel)
       }
-      this.pending.set(id, { resolve, reject, cleanup })
+      requests.set(id, { resolve, reject, cleanup })
       signal?.addEventListener('abort', cancel, { once: true })
       try {
+        if (options.submitTaskInput) {
+          // Keep renderer authorization, request lifetime and duplicate checks on the same path.
+          const reply = response => {
+            if (requests.get(id)?.resolve !== resolve) return
+            this.handleMessage(decodeResponse({ type: 'response', id, ...response }), requests)
+          }
+          options
+            .submitTaskInput()
+            .then(result => reply({ ok: true, result }))
+            .catch(error =>
+              reply({
+                ok: false,
+                error: { ...error?.details, code: error?.code, message: error?.message },
+              })
+            )
+          return
+        }
         this.transport.send({ type: 'request', id, method, params })
       } catch (error) {
-        this.rejectPending(
-          id,
+        fail(
           new ExecutorRuntimeError(
             'transport_unavailable',
             error instanceof Error ? error.message : String(error),
@@ -190,14 +212,6 @@ export class ExecutorRuntimeClient extends EventEmitter {
         error_type: error instanceof Error ? error.name : typeof error,
       })
     }
-  }
-
-  rejectPending(id, error) {
-    const pending = this.pending.get(id)
-    if (!pending) return
-    this.pending.delete(id)
-    pending.cleanup()
-    pending.reject(error)
   }
 
   async negotiate() {
@@ -227,12 +241,12 @@ export class ExecutorRuntimeClient extends EventEmitter {
     return negotiation
   }
 
-  handleMessage(message) {
+  handleMessage(message, requests = this.pending) {
     if (message?.type === 'response' && typeof message.id === 'string') {
-      const pending = this.pending.get(message.id)
+      const pending = requests.get(message.id)
       if (!pending) return
       pending.cleanup()
-      this.pending.delete(message.id)
+      requests.delete(message.id)
       if (message.ok) {
         pending.resolve(message.result)
       } else {
@@ -291,12 +305,12 @@ export class ExecutorRuntimeClient extends EventEmitter {
     )
   }
 
-  failPending(error) {
-    for (const pending of this.pending.values()) {
+  failPending(error, requests = this.pending) {
+    for (const pending of requests.values()) {
       pending.cleanup()
       pending.reject(error)
     }
-    this.pending.clear()
+    requests.clear()
   }
 }
 

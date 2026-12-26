@@ -35,6 +35,55 @@ export function createDesktopScenario({
 }) {
   let cloud, user, other, otherToken, project, environment, settings
   const evidence = []
+  let heldResponse
+  async function verifyBusyRedelivery(issue, taskId, rpc) {
+    const path = `/v1/loop-items/${issue.id}`
+    const redeliver = async () => {
+      const { version } = await request(path)
+      return request(
+        path,
+        { version, assignee_user_id: user.id, notify_assignee: true, redeliver: true },
+        cloud.authToken,
+        'PATCH'
+      )
+    }
+    const gate = Promise.withResolvers()
+    heldResponse = gate
+    let assignmentId
+    try {
+      const first = await redeliver()
+      await until(
+        () => rpc('runtime.tasks.get', { taskId }),
+        ({ task }) =>
+          gate.started &&
+          task?.runtimeHandle.origin.assignmentId === first.human_task_binding.assignmentId,
+        'The first redelivery did not reach the model on the existing task'
+      )
+      assignmentId = (await redeliver()).human_task_binding.assignmentId
+      await until(
+        () => request(`${path}/assignments`),
+        ({ items }) => {
+          const row = items.find(item => item.id === assignmentId)
+          assert.notEqual(row?.dispatch_receipt?.state, 'failed', 'Busy turn reported as failed')
+          if (row?.dispatch_receipt?.reasonCode !== 'stand_in_busy') return false
+          assert.equal(row.dispatch_receipt.state, 'queued')
+          assert.ok(!row.stand_in_received_at, 'Waiting must not acknowledge execution')
+          return true
+        },
+        'The second redelivery did not queue behind the running turn'
+      )
+    } finally {
+      heldResponse = undefined
+      gate.resolve()
+    }
+    await until(
+      () => rpc('runtime.tasks.get', { taskId }),
+      ({ task }) =>
+        task?.runtimeHandle.origin.assignmentId === assignmentId && task.status === 'done',
+      'Queued redelivery did not complete automatically on the original task'
+    )
+    await record('busy-redelivery-completed', issue)
+  }
   async function request(path, body, token = cloud.authToken, method = body ? 'POST' : 'GET') {
     const response = await fetch(`${cloud.backendUrl}/api${path}`, {
       method,
@@ -246,6 +295,10 @@ export function createDesktopScenario({
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
+      if (heldResponse) {
+        heldResponse.started = true
+        await heldResponse.promise
+      }
       const reply = latestModelInputText(body).includes(ADDRESS_CHANGE_PROMPT)
         ? ADDRESS_CHANGE_REPLY
         : RESULT
@@ -524,6 +577,7 @@ export function createDesktopScenario({
         thirdConversation.task
       )
 
+      await verifyBusyRedelivery(issue, secondTask, rpc)
       await verifyExplicitOwnerAssignment()
       await verifyRoundStandInAssignment({
         cloud,

@@ -5424,6 +5424,11 @@
     "aitable_refreshing": "正在刷新",
     "aitable_loaded": "已同步",
     "dispatch": {
+      "previous_turn": "上一轮仍在处理中，结束后将自动执行。",
+      "workspace_unavailable": "执行设备上的工作目录不可用，请检查助理设置。",
+      "workspace_not_git": "工作目录不是 Git 仓库，请检查助理设置。",
+      "execution_rejected": "助理未能启动，请检查执行环境后重试。",
+      "runtime_failed": "执行过程中出错，请查看会话中的错误信息。",
       "queued": "助理排队中",
       "waiting_device": "等待设备上线",
       "blocked_policy": "尚未开启自动处理",

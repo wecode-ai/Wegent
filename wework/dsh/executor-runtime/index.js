@@ -17,6 +17,12 @@ export const inject = ['webServer', 'sessions', 'weworkDesktop', 'weworkRequestS
 const BASE_PATH = '/wework/executor/v1'
 const MAX_REQUEST_BODY_BYTES = 1024 * 1024
 const RPC_BODY_TIMEOUT_MS = 15_000
+const TASK_INPUT_METHODS = new Set([
+  'runtime.tasks.create',
+  'runtime.tasks.send',
+  'runtime.tasks.rollback',
+  'runtime.tasks.interrupt_and_send',
+])
 const HTTP_ERROR_STATUS = new Map([
   ['invalid_json', 400],
   ['invalid_params', 400],
@@ -45,7 +51,8 @@ export async function apply(ctx) {
     await client.start()
     ctx.effect(() => () => client.stop(), 'wework-executor-runtime: transport')
   }
-  const cloudSync = ctx.weworkDesktop.weworkSync
+  const desktop = ctx.weworkDesktop
+  const cloudSync = desktop.weworkSync
   const transcriptSource = Object.freeze({
     read: (turn, options) => exportExecutorTranscript(client, turn, options),
     summarize: turn => readExecutorTurn(client, turn),
@@ -87,7 +94,7 @@ export async function apply(ctx) {
     }, 'wework-executor-runtime: session projection')
   }
   register(ctx, BASE_PATH, (req, res) => describe(req, res, client))
-  register(ctx, `${BASE_PATH}/rpc`, (req, res) => handleExecutorRpc(req, res, client, cloudSync))
+  register(ctx, `${BASE_PATH}/rpc`, (req, res) => handleExecutorRpc(req, res, client, desktop))
   register(ctx, `${BASE_PATH}/plugin-image`, (req, res) => handlePluginImage(req, res, client))
   register(ctx, `${BASE_PATH}/events`, (req, res) =>
     unavailable || (deferred && !client.started)
@@ -320,7 +327,7 @@ export async function handlePluginImage(req, res, client) {
   }
 }
 
-export async function handleExecutorRpc(req, res, client, cloudSync) {
+export async function handleExecutorRpc(req, res, client, desktop) {
   if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
   const startedAt = Date.now()
   let requestId = requestIdFromRequest(req)
@@ -381,9 +388,13 @@ export async function handleExecutorRpc(req, res, client, cloudSync) {
     })
     observeRpcResponse(res, requestId, method, startedAt, diagnostic)
     if (req.aborted || res.destroyed) controller.abort()
+    const cloudSync = desktop?.weworkSync
     const execute = () =>
       client.request(method, body.params, undefined, requestId, {
         ...(isCancellableRuntimeRead(method) ? { signal: controller.signal } : {}),
+        ...(TASK_INPUT_METHODS.has(method)
+          ? { submitTaskInput: () => desktop.runtime.submitTaskInput(method, body.params) }
+          : {}),
       })
     const result =
       method === 'runtime.tasks.archive'

@@ -35,6 +35,10 @@ fn issue_work_prompt(source: &str, issue: &Value, trigger_message: Option<&str>)
     prompt
 }
 
+fn previous_turn_busy() -> AppIpcError {
+    AppIpcError::new("stand_in_busy", "The previous Issue turn is still running")
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) fn assignment_handled_by_another_role(
         &self,
@@ -447,7 +451,17 @@ impl RuntimeWorkRpcHandler {
             })).map_err(super::stand_in::settings_error)?;
             return Ok(());
         }
-        let (result, phase) = match self.prepare_stand_in_task(config, issue, binding).await {
+        // Avoid preparing a workspace while the same Issue conversation is occupied.
+        // create_stand_in_task repeats the check under its gate after preparation.
+        let prepared = if binding["dispatchRoundId"] == "direct"
+            && config["manual"] != true
+            && self.is_busy_local_task(&task_id)
+        {
+            Err(previous_turn_busy())
+        } else {
+            self.prepare_stand_in_task(config, issue, binding).await
+        };
+        let (result, phase) = match prepared {
             Ok(payload) => (
                 self.create_stand_in_task(config, issue, binding, payload)
                     .await,
@@ -457,13 +471,25 @@ impl RuntimeWorkRpcHandler {
         };
         if let Err(start_error) = &result {
             if let Err(error) =
-                self.record_assignment_start_failure(config, issue, binding, start_error)
+                self.record_assignment_start_outcome(config, issue, binding, start_error)
             {
                 log_executor_event(
-                    "Assignment failure receipt persistence failed",
+                    "Assignment start receipt persistence failed",
                     &[("code", error.code)],
                 );
             }
+        }
+        if result
+            .as_ref()
+            .is_err_and(|error| error.code == "stand_in_busy")
+        {
+            self.log_stand_in_decision(
+                config,
+                issue,
+                "dispatch_deferred",
+                json!({"taskId":task_id}),
+            );
+            return result;
         }
         let reason = if result.is_ok() {
             "dispatch_completed"
@@ -530,10 +556,7 @@ impl RuntimeWorkRpcHandler {
             )
             .map_err(|error| AppIpcError::new("stand_in_settings", error.to_string()))?;
         if retry && self.is_busy_local_task(&task_id) {
-            return Err(AppIpcError::new(
-                "stand_in_busy",
-                "The previous Issue turn is still running",
-            ));
+            return Err(previous_turn_busy());
         }
         self.accept_stand_in_assignment(config, issue, binding)
             .await?;

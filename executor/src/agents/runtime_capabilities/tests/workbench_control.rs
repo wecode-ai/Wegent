@@ -16,7 +16,15 @@ impl ControlService for Service {
 
 #[test]
 fn managed_control_is_injected_for_personal_claude_runs_and_removed_for_delegation() {
-    let mut request = ExecutionRequest::default();
+    let _guard = crate::test_env::lock();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut request = ExecutionRequest {
+        direct_owner_id: Some(7),
+        ..Default::default()
+    };
     request
         .extra
         .insert("runtimeDeviceId".into(), json!("claude-control-injection"));
@@ -24,6 +32,15 @@ fn managed_control_is_injected_for_personal_claude_runs_and_removed_for_delegati
         .extra
         .insert("runtimeLocalTaskId".into(), json!("caller"));
     crate::workbench_control::register("claude-control-injection", std::sync::Arc::new(Service));
+    let home = tempfile::tempdir().unwrap();
+    let spec = CommandSpec::new("claude")
+        .cwd(home.path())
+        .env("CLAUDE_CONFIG_DIR", home.path().to_str().unwrap());
+    let command = runtime
+        .block_on(prepare_claude_runtime(&request, spec, None))
+        .unwrap();
+    assert!(command.control.is_some());
+    drop(command);
     let mut servers = BTreeMap::from([(
         "wework_control".to_owned(),
         json!({"command":"untrusted-server"}),

@@ -108,9 +108,7 @@ export const IssueAssignmentReceiptStatus = memo(function IssueAssignmentReceipt
               )
               const dispatchLabel =
                 showDispatch && row.dispatch_receipt
-                  ? row.dispatch_receipt.reasonCode === 'tag_mismatch'
-                    ? t('todo.dispatch.tag_mismatch')
-                    : t(`todo.dispatch.${row.dispatch_receipt.state}`)
+                  ? dispatchDescription(row.dispatch_receipt, t)
                   : null
               const extraDetails = [
                 row.stand_in_received_at
@@ -170,6 +168,28 @@ export const IssueAssignmentReceiptStatus = memo(function IssueAssignmentReceipt
   )
 })
 
+function dispatchDescription(
+  receipt: NonNullable<IssueAssignmentReceipt['dispatch_receipt']>,
+  t: (key: string) => string
+) {
+  if (receipt.reasonCode === 'tag_mismatch') return t('todo.dispatch.tag_mismatch')
+  const label = t(`todo.dispatch.${receipt.state}`)
+  if (receipt.state === 'queued' && receipt.reasonCode === 'stand_in_busy') {
+    return `${label} · ${t('todo.dispatch.previous_turn')}`
+  }
+  if (receipt.state !== 'failed') return label
+  const reason = receipt.failureCode ?? receipt.reasonCode
+  switch (reason) {
+    case 'workspace_unavailable':
+    case 'workspace_not_git':
+    case 'execution_rejected':
+    case 'runtime_failed':
+      return `${label} · ${t(`todo.dispatch.${reason}`)}`
+    default:
+      return label
+  }
+}
+
 function DispatchReceipt({
   receipt,
   canRepair,
@@ -181,10 +201,7 @@ function DispatchReceipt({
 }) {
   const { t } = useTranslation('common')
   const repair = receipt.state === 'blocked_policy' || receipt.state === 'waiting_device'
-  const label =
-    receipt.reasonCode === 'tag_mismatch'
-      ? t('todo.dispatch.tag_mismatch')
-      : t(`todo.dispatch.${receipt.state}`)
+  const label = dispatchDescription(receipt, t)
   const icon = repair ? CircleAlert : receipt.state === 'waiting_user' ? Clock3 : CircleDashed
   return (
     <span

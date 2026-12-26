@@ -147,7 +147,7 @@ async fn only_verified_local_app_chat_creation_persists_personal_control() {
     *handler.backend_connection.lock().unwrap() = Some(connection);
     *handler.verified_connection_owner.lock().unwrap() = Some((key, None));
     handler
-        .handle_app_runtime_rpc(create("denied", 7))
+        .handle_app_runtime_rpc(create("denied", 7), LocalEndpointRole::Owner)
         .await
         .unwrap();
     *handler.verified_connection_owner.lock().unwrap() = Some((key, Some(7)));
@@ -156,12 +156,42 @@ async fn only_verified_local_app_chat_creation_persists_personal_control() {
     spoofed["payload"]["personalRuntimeControl"] = json!(true);
     spoofed["payload"]["personalRuntimeControlScope"] = json!({"controlUserId":7});
     handler.handle_runtime_rpc(spoofed).await.unwrap();
+    let client =
+        crate::local::app_ipc::AppIpcServer::new().with_runtime_work_handler(handler.clone());
+    let mut project = create("client-project", 7);
+    project["payload"]["executionRequest"]["runtime_project_key"] = json!("code");
+    client
+        .dispatch("runtime.tasks.create", project["payload"].take())
+        .await
+        .unwrap();
+    let mut project = create("owner-project", 7);
+    project["payload"]["executionRequest"]["runtime_project_key"] = json!("code");
     handler
-        .handle_app_runtime_rpc(create("other-account", 8))
+        .handle_app_runtime_rpc(project, LocalEndpointRole::Owner)
+        .await
+        .unwrap();
+    for (id, expected) in [("client-project", None), ("owner-project", Some(7))] {
+        let mut turn = handler
+            .turn_scheduler
+            .lock()
+            .unwrap()
+            .queued_turns
+            .iter()
+            .find(|turn| turn.local_task_id == id)
+            .unwrap()
+            .clone();
+        turn.restore_direct_owner();
+        assert_eq!(turn.request.direct_owner_id, expected, "{id}");
+        assert!(
+            handler.local_task_link(id).unwrap().runtime_handle["personalRuntimeControl"].is_null()
+        );
+    }
+    handler
+        .handle_app_runtime_rpc(create("other-account", 8), LocalEndpointRole::Owner)
         .await
         .unwrap();
     handler
-        .handle_app_runtime_rpc(create("verified", 7))
+        .handle_app_runtime_rpc(create("verified", 7), LocalEndpointRole::Owner)
         .await
         .unwrap();
     for task in ["denied", "untrusted", "other-account", "verified"] {

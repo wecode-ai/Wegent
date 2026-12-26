@@ -2,6 +2,7 @@ import type { BrowserDataRange, BrowserRule } from '../shared/browser-profile.js
 import { DevelopmentPreferencesStore } from './development-cloud.js'
 import { LOCAL_PROXY_SETTINGS_STORAGE_KEY } from '../shared/local-proxy-config.js'
 import { registerModelConfigurationCapabilities } from './model-configuration-capabilities.js'
+import { isTaskInputMethod } from './model-interface-runtime.js'
 import { openInExternalBrowser } from './external-browser.js'
 import type { ModelConfigurationStore } from './model-configuration-store.js'
 import {
@@ -267,6 +268,7 @@ export interface ElectronDesktopServices {
   modelConfiguration?: ModelConfigurationStore
   syncLocalModels?: () => Promise<void>
   requestModelRuntime?: (input: Record<string, unknown>) => Promise<unknown>
+  submitTaskInput?: (method: string, params: Record<string, unknown>) => Promise<unknown>
   registerMcpAppCleanup?: (cleanup: () => Promise<void>) => void
   executorPid?: () => number | null
   requestMcpApp?: (payload: Record<string, unknown>) => Promise<unknown>
@@ -1642,6 +1644,16 @@ export function createElectronCapabilityRouter(
       context.deferUntilResponseSent(e2eHost.scheduleCoreDshRestart)
     }
     return updated
+  })
+  router.register('runtime.submitTaskInput', (params, context) => {
+    const method = rawStringParam(params, 'method')
+    if (context.principal !== WEWORK_APP_PRINCIPAL || !isTaskInputMethod(method)) {
+      throw new HostCapabilityError('capability_denied', 'Expected a desktop task input')
+    }
+    if (!desktopServices.submitTaskInput) {
+      throw new HostCapabilityError('runtime_not_ready', 'Local execution is unavailable')
+    }
+    return desktopServices.submitTaskInput(method, recordParam(params, 'params'))
   })
   router.register('weworkSync.accountScope', params => {
     if (!desktopServices.weworkSyncAccountScope) {

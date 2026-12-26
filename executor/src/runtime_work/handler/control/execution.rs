@@ -24,9 +24,18 @@ impl RuntimeWorkRpcHandler {
         &self,
         context: &ControlContext,
     ) -> Result<Option<super::super::turns::ControlAccountScope>, AppIpcError> {
+        self.control_account_scope_for(context, ControlOperationAuthority::DirectConfiguration)
+            .await
+    }
+
+    pub(super) async fn control_account_scope_for(
+        &self,
+        context: &ControlContext,
+        required: ControlOperationAuthority,
+    ) -> Result<Option<super::super::turns::ControlAccountScope>, AppIpcError> {
         use super::super::turns::{ControlAccountScope, StandInPermissionSource};
 
-        if let Some(connection) = self.desktop_control_connection(context).await? {
+        if let Some(connection) = self.desktop_control_connection(context, required).await? {
             return Ok(ControlAccountScope::from_connection(&connection));
         }
         let Some(user) = context
