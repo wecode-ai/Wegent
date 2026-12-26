@@ -1716,6 +1716,62 @@ fn reassigned_stand_in_issue_allows_scoped_timer_while_blocking_ci_waits() {
                 .extra
                 .insert(ci::TIMER_EVENT_MARKER.into(), json!(true));
             assert!(ci::is_ci_input(&stand_in_task));
+
+            // Independent-Issue comment conversations (publicConversation: false) also
+            // retain scoped wework/timer while denying GitHub/GitLab CI waits.
+            let private_issue_origin = json!({
+                "type": "issue_dispatch",
+                "projectStore": "independent",
+                "initiatedBy": "stand_in",
+                "standInId": "@primary",
+                "userId": 7,
+                "deviceId": "control-test-device",
+                "runtimeTaskId": "private-issue",
+                "publicConversation": false,
+                "trigger": "comment",
+                "loopItemId": "issue-private-comment"
+            });
+            let mut private_link = seed(&handler, "private-issue");
+            private_link.runtime_handle = json!({
+                "runtime": "codex",
+                "origin": private_issue_origin,
+                "executionRequest": {
+                    "user_id": 7,
+                    "bot": [{"shell_type": "Codex"}],
+                    "model_config": {"model_id": "gpt-test", "api_key": "synthetic-key"}
+                }
+            });
+            let mut private_exec = runtime_event_request_from_link(&private_link);
+            crate::runtime_work::api_context::inject_current_session(
+                &mut private_exec,
+                "control-test-device",
+                "private-issue",
+            );
+            let private_control = ControlContext::for_connection_events(&private_exec).unwrap();
+            assert!(private_control.ci_only());
+            handler.store.upsert_task(private_link);
+            let private_timer = handler
+                .control_operation(
+                    &private_control,
+                    "list_connection_event_resources",
+                    json!({"provider_id": timer::ID, "kind": "delay", "query": "0.05"}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(private_timer["items"][0]["providerId"], timer::ID);
+            let private_ci_denied = handler
+                .control_operation(
+                    &private_control,
+                    "list_connection_event_resources",
+                    json!({
+                        "provider_id": "@wegent/dsh-connection-git/github",
+                        "kind": "repository",
+                        "query": json!({"instance":"https://github.com","repository":"org/repo","monitoredObjects":[{"entityKind":"change_request","number":1}]}).to_string()
+                    }),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(private_ci_denied.code, "permission_denied");
             server.abort();
         });
 }

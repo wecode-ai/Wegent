@@ -2896,7 +2896,8 @@ impl RuntimeWorkRpcHandler {
                 _ = self.wait_for_issue_grant_cancellation(&turn) => None,
                 result = tokio::time::timeout(ISSUE_ACCOUNT_GRANT_TIMEOUT,
                     async {
-                        self.authorize_queued_ci(&turn.local_task_id, &turn.request).await?;
+                        self.authorize_queued_ci(&turn.local_task_id, &turn.request, true)
+                            .await?;
                         match self.bound_issue_account_role(&turn.local_task_id) {
                             Some(role) => self.read_issue_account_grant(role).await.map(Some),
                             None => Ok(None),
@@ -3013,16 +3014,39 @@ impl RuntimeWorkRpcHandler {
         } else {
             Some(Ok(None))
         };
-        // Credential restoration must not bypass the specialist's Issue check.
+        // Credential restoration must not bypass the specialist's Issue check
+        // or the queued CI binding checks.
         let grant = if revalidate_role && matches!(grant, Some(Ok(_))) {
-            self.wait_for_saved_issue_role_launch(&turn, &mut restore_permit)
-                .await
-                .map(|result| {
-                    result.map(|launch| {
-                        role_launch = Some(launch);
-                        None
-                    })
-                })
+            let ci_ok = if super::control::connection_events::ci::is_ci_input(&turn.request) {
+                tokio::select! {
+                    biased;
+                    _ = self.wait_for_issue_grant_cancellation(&turn) => None,
+                    result = tokio::time::timeout(
+                        ISSUE_ACCOUNT_GRANT_TIMEOUT,
+                        self.authorize_queued_ci(&turn.local_task_id, &turn.request, false),
+                    ) => {
+                        Some(result.unwrap_or_else(|_| Err(AppIpcError::new(
+                            "cloud_unavailable",
+                            "Timed out verifying CI wait authority",
+                        ))))
+                    }
+                }
+            } else {
+                Some(Ok(()))
+            };
+            match ci_ok {
+                None => None,
+                Some(Err(error)) => Some(Err(error)),
+                Some(Ok(())) => self
+                    .wait_for_saved_issue_role_launch(&turn, &mut restore_permit)
+                    .await
+                    .map(|result| {
+                        result.map(|launch| {
+                            role_launch = Some(launch);
+                            None
+                        })
+                    }),
+            }
         } else {
             grant
         };

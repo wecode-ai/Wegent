@@ -377,6 +377,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         task: &str,
         request: &ExecutionRequest,
+        verify_issue_role: bool,
     ) -> Result<(), AppIpcError> {
         let link = self
             .store
@@ -395,13 +396,23 @@ impl RuntimeWorkRpcHandler {
             task,
         );
         let context = self.event_context(&execution, &link)?;
-        self.authorize_ci_task(&context, &link).await
+        self.authorize_ci_task_inner(&context, &link, verify_issue_role)
+            .await
     }
 
     pub(super) async fn authorize_ci_task(
         &self,
         context: &ControlContext,
         link: &RuntimeTaskLink,
+    ) -> Result<(), AppIpcError> {
+        self.authorize_ci_task_inner(context, link, true).await
+    }
+
+    async fn authorize_ci_task_inner(
+        &self,
+        context: &ControlContext,
+        link: &RuntimeTaskLink,
+        verify_issue_role: bool,
     ) -> Result<(), AppIpcError> {
         self.check_ci_caller(context, link)?;
         let origin = &link.runtime_handle["origin"];
@@ -411,6 +422,9 @@ impl RuntimeWorkRpcHandler {
         }
         self.validate_stand_in_lifecycle(&context.request, &context.task_id)?;
         if origin["type"] == "issue_dispatch" {
+            if !crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin) {
+                return Err(denied());
+            }
             let store = self
                 .issue_store_pool
                 .open(&self.task_store_path)
@@ -465,7 +479,7 @@ impl RuntimeWorkRpcHandler {
             {
                 return Err(denied());
             }
-            if intent.get(roles::ISSUE_GRANT).is_some() {
+            if verify_issue_role && intent.get(roles::ISSUE_GRANT).is_some() {
                 self.verify_saved_issue_role_for_ci(&context.task_id)
                     .await?;
             }

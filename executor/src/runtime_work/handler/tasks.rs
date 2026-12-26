@@ -2374,6 +2374,9 @@ impl RuntimeWorkRpcHandler {
             }
         }
         apply_runtime_payload_metadata(&mut request, &payload);
+        if let Some(receipt) = self.prepare_resource_event_request(&local_task_id, &mut request)? {
+            return Ok(MessageDispatch::Completed(receipt));
+        }
         if let Err(error) = self.resolve_local_model_reference(&mut request, &local_task_id) {
             // No native command has been admitted at this point. Report a definite
             // rejection for a missing CI model, preserving uncertain transport errors.
@@ -2386,9 +2389,6 @@ impl RuntimeWorkRpcHandler {
                 })));
             }
             return Err(error);
-        }
-        if let Some(receipt) = self.prepare_resource_event_request(&local_task_id, &mut request)? {
-            return Ok(MessageDispatch::Completed(receipt));
         }
         if let Some(link) = existing_link.as_ref() {
             super::mcp_apps::append_model_context(&mut request, link);

@@ -257,8 +257,20 @@ fn ci_task(request: &ExecutionRequest, device: &str, task: &str) -> bool {
     {
         return false;
     }
-    if crate::task_runtime::personal_stand_in::supports_issue_role_delegation(origin) {
-        return origin["runtimeTaskId"] == task && !request.extra.contains_key("standInDelegation");
+    if origin["type"] == "issue_dispatch" {
+        let project_valid = match origin["projectStore"].as_str() {
+            Some("independent") => origin["cloudProjectId"].is_null(),
+            Some("local" | "cloud") => origin["cloudProjectId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty()),
+            _ => false,
+        };
+        return origin["runtimeTaskId"] == task
+            && origin["loopItemId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty())
+            && project_valid
+            && !request.extra.contains_key("standInDelegation");
     }
     let Some(delegation) = request.extra.get("standInDelegation") else {
         return false;

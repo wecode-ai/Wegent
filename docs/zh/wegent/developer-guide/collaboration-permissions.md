@@ -453,7 +453,7 @@ sequenceDiagram
 
 本人从人工指派的 Issue 发起的个人会话可使用 `wework_control`，包括在原会话中订阅 PR 状态。工具注册和调用使用同一身份判断，调用时还校验 Runtime 保存的来源。该身份要求有效的项目、Issue 和人工指派绑定，显式派发角色及助理来源优先按各自权限处理。`dispatchId` 在人工指派中用于关联指派记录。PR 订阅仍须通过现有会话授权和连接资源校验。经用户明确授权，受限会话（包括独立事项、助理接单的事项、外部/委派/定时助理任务、项目智能体、协作小组及项目自动化派工）与非完整访问的 Antigravity（ACP）会话可挂载仅限当前会话作用域的 `wework_control` 连接事件子集（`list_connection_event_providers`、`list_connection_event_resources`、`subscribe_connection_events`、`list_connection_event_subscriptions`、`cancel_connection_event_subscription`），并按原生会话绑定（含 `Codex`、`ClaudeCode`、`Acp`）完成事件监听、唤醒续跑、刷新与云端恢复；跨会话个人控制工具、`invoke_capability`、临时连接启动与 `direct_configuration` 配置能力继续对受限会话拒绝，受限 Antigravity 会话亦不因挂载事件子集而放行本地文件或命令自动审批。事件载荷始终视为不可信数据，续跑沿用原会话绑定与既有执行权限，不提升权限。桌面 `project-assignment-notification` 检查点重启原生 Codex 后从 Issue 重新打开已有会话，经原生 MCP 创建订阅，再经已安装的测试连接源投递 PR 检查事件，验证原会话及绑定恢复。`collaboration-remote-group-coordinate` 检查点验证受委托的项目负责人在原生工具目录中仅能看到上述 5 个本会话事件工具而没有个人控制能力，且对其持久化会话发出的订阅取消请求按会话作用域校验。CP01–CP20 保持不变。
 
-助理接单的 Issue 和委派任务使用上述工具时，只能在原会话中等待已授权的 GitHub 或 GitLab 事件（`git_wait`、`wait_for_event=true`）。仅在本人直接请求或已核验的 Issue 指派下，新建一级专家任务时才可通过 `delegate_role_task.ciChangeRequest` 显式授权一个 HTTPS PR 或 MR 地址。该任务即使没有工作目录也可等待这一项的检查或合并状态，已有仓库和其他绑定不能扩大范围。消息里的链接不授予权限，续聊和嵌套委派不能另设目标。
+助理接单的 Issue 和委派任务使用上述工具访问外部连接源时，只能在原会话中等待已授权的 GitHub 或 GitLab 事件（`git_wait`、`wait_for_event=true`）；助理接单的 Issue 会话同时保留原会话作用域的内置 `wework/timer` 定时唤醒能力（仍校验会话归属与当前云端任务权限，不放行外部连接源，也不向委派任务开放）。仅在本人直接请求或已核验的 Issue 指派下，新建一级专家任务时才可通过 `delegate_role_task.ciChangeRequest` 显式授权一个 HTTPS PR 或 MR 地址。该任务即使没有工作目录也可等待这一项的检查或合并状态，已有仓库和其他绑定不能扩大范围。消息里的链接不授予权限，续聊和嵌套委派不能另设目标。
 
 未指定目标时，只能等待任务已绑定的 PR/MR 或工作目录中已登记仓库的事件。Executor 在首个模型回合前，按 Git `origin` 的实例地址和仓库路径保存指纹。之后修改远端地址不能增加授权。订阅和唤醒时复核任务、设备、当前指派或委派尝试及目标资源。授权失效时拒绝续跑，不开放通用事件或个人控制权限。
 

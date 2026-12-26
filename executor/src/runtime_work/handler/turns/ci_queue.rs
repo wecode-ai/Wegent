@@ -95,16 +95,21 @@ impl RuntimeWorkRpcHandler {
                         == crate::runtime_work::stand_in_result::completion_generation(
                             &link.runtime_handle,
                         );
-                    let waiting = same_turn && result["status"] == "waiting_ci";
+                    let settled_status = same_turn.then(|| result["status"].as_str()).flatten();
+                    let completed_on_turn = matches!(
+                        settled_status,
+                        Some("waiting_ci" | "done" | "cancelled" | "failed")
+                    );
+                    let outcome = match settled_status {
+                        Some("waiting_ci" | "done") => "succeeded",
+                        Some("failed") => "failed",
+                        _ => "cancelled",
+                    };
                     let native = native_execution_state(link);
                     if link.status == "active"
                         && native.is_none()
                         && link.runtime == "codex"
-                        && same_turn
-                        && matches!(
-                            result["status"].as_str(),
-                            Some("waiting_ci" | "cancelled" | "failed")
-                        )
+                        && completed_on_turn
                     {
                         // Codex queue liveness is not persisted. The bound result
                         // proves that this precise turn already completed.
@@ -114,7 +119,7 @@ impl RuntimeWorkRpcHandler {
                     {
                         return;
                     }
-                    settle_native_execution(link, if waiting { "succeeded" } else { "cancelled" });
+                    settle_native_execution(link, outcome);
                 })
                 .ok_or_else(ci::projection_error)?;
         }
