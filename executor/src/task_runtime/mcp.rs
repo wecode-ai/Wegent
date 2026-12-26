@@ -3480,7 +3480,7 @@ fn build_tools() -> Vec<Value> {
         ),
         tool(
             "create_board_item",
-            "Create a project Issue (事项) on a project-space board, not a standalone personal task or conversation. Invite users separately after creation with add_board_item_collaborator. Set item.assignee_type (user, agent or group) and item.assignee_id (string) together, or use one typed assignee field. In backend projects, explicit human assignments notify by default, including self, unless item.notify_assignee=false. Local projects record the assignment without sending a notification.",
+            "Create a project Issue (事项) on a project-space board, not a standalone personal task or conversation. Invite users separately after creation with add_board_item_collaborator. Set item.assignee_type (user, agent or group) and item.assignee_id (string) together, or use one typed assignee field. Backend projects request notifications for explicit human assignments by default unless item.notify_assignee=false. Native backend Issues support self-assignment notifications. GitHub and GitLab projects exclude self from assignment notices. Separate creation alerts depend on IM preferences. Local projects record the assignment without sending a notification.",
             json!({
                 "type": "object",
                 "properties": {
