@@ -391,6 +391,7 @@ export const WorkspaceTabSurface = memo(function WorkspaceTabSurface({
               composerAppsSourceActive={active && !iframe}
               debugSnapshotEnabled={active && nativeWorkbenchActive}
               consumePluginTrials={active && !iframe}
+              temporaryProjectSession={!nextSurfaceHistory.hasMountedProvider}
               loadTaskComposerCatalogs={nextSurfaceHistory.hasMountedProvider}
               publishDebugSnapshots={active && !iframe}
               syncCoreDshModels={

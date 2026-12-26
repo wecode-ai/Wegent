@@ -72,13 +72,14 @@ function ProjectConfirmation({ source }: { source: ReturnType<typeof createProje
       async (_, args, current, verify, confirm, expiresAt) => {
         const { manageProject } = await import('./manageProject')
         return current().run(async () => {
-          await current().prepare(expiresAt)
+          const needsInventory = args.target !== undefined || args.patch !== undefined
+          await current().prepare(expiresAt, needsInventory)
           const read = () => current().current()
           return manageProject(
             args,
             read,
             async () => {
-              await current().prepare(expiresAt)
+              await current().prepare(expiresAt, needsInventory)
               await verify()
             },
             confirm

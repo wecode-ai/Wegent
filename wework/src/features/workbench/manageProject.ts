@@ -1,7 +1,6 @@
 import { isAbsoluteWorkspacePath } from '@/lib/workspace-paths'
 import { findProjectMetadataDeviceWorkspace } from './workbenchRuntimeHelpers'
 import { InvalidServiceInput, type ServiceRequest } from '@/desktop/workbenchService'
-import { getLocalRuntimeStateDeviceId } from '@/lib/runtime-project-state'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import {
   projectEditingCapabilities,
@@ -18,7 +17,7 @@ import {
   projectRoots,
 } from '@/lib/project-editing-save'
 import { findWorkbenchDevice } from '@/lib/workbench-device'
-import type { ProjectControlInput } from './projectSource'
+import { projectDeviceId, type ProjectControlInput } from './projectSource'
 import { findRuntimeWorkProject } from '@/lib/workspace-target'
 
 const nameRule = { type: 'string', minLength: 1 }
@@ -66,7 +65,7 @@ function directories(value: unknown) {
 type Read = () => ProjectControlInput
 function resolve(read: Read, target: string) {
   const { devices, runtimeWork } = read().state
-  const id = getLocalRuntimeStateDeviceId(devices)
+  const id = projectDeviceId(devices)
   const device = id && findWorkbenchDevice(devices, id)
   if (!device) invalid()
   const work = findOwnedRuntimeProject(runtimeWork, device, target, devices)
@@ -130,7 +129,7 @@ export async function manageProject(
   confirm: (input: { name: string; roots: string[]; editing?: boolean }) => Promise<boolean>
 ) {
   if (target === undefined) {
-    const deviceId = getLocalRuntimeStateDeviceId(read().state.devices)
+    const deviceId = projectDeviceId(read().state.devices)
     if (!deviceId) invalid()
     if (!patch) return { schema: create, settings: { deviceId } }
     const name = nameOf(patch.name)
@@ -139,7 +138,7 @@ export async function manageProject(
     await verify()
     if (!(await confirm({ name, roots }))) return { schema: create, settings: { cancelled: true } }
     await verify()
-    if (getLocalRuntimeStateDeviceId(read().state.devices) !== deviceId) invalid()
+    if (projectDeviceId(read().state.devices) !== deviceId) invalid()
     const saved = await read().createLocalRuntimeProject({ deviceId, name, roots })
     return {
       schema: edit,

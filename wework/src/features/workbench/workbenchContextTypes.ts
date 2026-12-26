@@ -620,5 +620,6 @@ export interface WorkbenchProviderProps {
   publishDebugSnapshots?: boolean
   syncCoreDshModels?: boolean
   syncRemoteProjects?: boolean
+  temporaryProjectSession?: boolean
   syncRuntimeTaskLifecycle?: boolean
 }

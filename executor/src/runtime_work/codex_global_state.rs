@@ -646,16 +646,22 @@ pub(crate) fn upsert_codex_global_local_project(
                 .get(LOCAL_PROJECTS_KEY)
                 .and_then(|v| v.get(&project_key))
                 .ok_or_else(|| "Project no longer exists".to_owned())?;
-            let roots = payload
-                .get(PROJECT_WRITABLE_ROOTS_KEY)
-                .and_then(|v| v.get(&project_key))
-                .and_then(Value::as_array)
-                .ok_or_else(|| "Missing project roots".to_owned())?;
+            let (key, name, roots) = local_project_fields(
+                &project_key,
+                project,
+                payload
+                    .get(PROJECT_WRITABLE_ROOTS_KEY)
+                    .and_then(Value::as_object),
+            );
             let expected_roots = expected["roots"]
                 .as_array()
                 .ok_or_else(|| "Missing expected roots".to_owned())?;
-            if project["name"] != expected["name"]
-                || !roots.iter().map(|root| &root["path"]).eq(expected_roots)
+            if key != project_key
+                || expected["name"] != name
+                || expected_roots.is_empty()
+                || !roots.eq(expected_roots
+                    .iter()
+                    .map(|v| v.as_str().unwrap_or_default()))
                 || (expected.get("defaultProjectSpace").is_some()
                     && project["defaultProjectSpace"] != expected["defaultProjectSpace"])
             {
@@ -1370,6 +1376,30 @@ fn project_state_loaded_from_payload(payload: &Map<String, Value>) -> bool {
         || payload.contains_key(REMOTE_PROJECTS_KEY)
 }
 
+fn local_project_fields<'a>(
+    project_key: &str,
+    project: &Value,
+    writable_roots: Option<&'a Map<String, Value>>,
+) -> (String, String, impl Iterator<Item = String> + 'a) {
+    let key = project
+        .get("id")
+        .and_then(clean_string)
+        .unwrap_or_else(|| project_key.to_owned());
+    let name = project
+        .get("name")
+        .and_then(clean_string)
+        .unwrap_or_else(|| key.clone());
+    let roots = writable_roots
+        .and_then(|items| items.get(&key).or_else(|| items.get(project_key)))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|root| root.get("path").and_then(clean_string))
+        .map(|path| normalize_workspace_path(&path))
+        .filter(|path| !path.is_empty());
+    (key, name, roots)
+}
+
 fn local_projects_from_payload(payload: &Map<String, Value>) -> Vec<CodexGlobalProject> {
     let writable_roots = payload
         .get(PROJECT_WRITABLE_ROOTS_KEY)
@@ -1380,25 +1410,10 @@ fn local_projects_from_payload(payload: &Map<String, Value>) -> Vec<CodexGlobalP
         .into_iter()
         .flatten()
         .map(|(project_key, project)| {
-            let key = project
-                .get("id")
-                .and_then(clean_string)
-                .unwrap_or_else(|| project_key.to_owned());
-            let name = project
-                .get("name")
-                .and_then(clean_string)
-                .unwrap_or_else(|| key.clone());
+            let (key, name, roots) = local_project_fields(project_key, project, writable_roots);
+            let roots = roots.collect::<Vec<_>>();
             let default_project_space = project.get("defaultProjectSpace").cloned();
             let ai_settings = project.get("aiSettings").cloned();
-            let roots = writable_roots
-                .and_then(|items| items.get(&key).or_else(|| items.get(project_key)))
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|root| root.get("path").and_then(clean_string))
-                .map(|path| normalize_workspace_path(&path))
-                .filter(|path| !path.is_empty())
-                .collect::<Vec<_>>();
             CodexGlobalProject {
                 key: key.clone(),
                 workspace_path: roots.first().cloned().unwrap_or_else(|| key.clone()),

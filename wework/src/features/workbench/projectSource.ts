@@ -1,4 +1,5 @@
 import { createContext, useContext, useSyncExternalStore } from 'react'
+import { getLocalRuntimeStateDeviceId } from '@/lib/runtime-project-state'
 import type { WorkbenchPaneContextValue } from './workbenchContextTypes'
 export type ProjectControlInput = Pick<
   WorkbenchPaneContextValue,
@@ -12,6 +13,15 @@ export type ProjectControlInput = Pick<
   state: Pick<WorkbenchPaneContextValue['state'], 'devices' | 'user' | 'runtimeWork'>
 }
 
+const localDevices = new WeakMap<ProjectControlInput['state']['devices'], string | null>()
+export function projectDeviceId(devices: ProjectControlInput['state']['devices']) {
+  const cached = localDevices.get(devices)
+  if (cached !== undefined) return cached
+  const id = getLocalRuntimeStateDeviceId(devices)
+  localDevices.set(devices, id)
+  return id
+}
+
 // One account owns the request. Only the active surface supplies committed actions.
 export function createProjectSource(ownershipKey: string) {
   let requested = false
@@ -22,8 +32,10 @@ export function createProjectSource(ownershipKey: string) {
     if (!input) throw new Error('Project inventory unavailable')
     return input
   }
-  function ready() {
-    return Boolean(input?.state.runtimeWork && input.state.devices.length)
+  function ready(needsInventory: boolean) {
+    return Boolean(
+      input && (!needsInventory || input.state.runtimeWork) && projectDeviceId(input.state.devices)
+    )
   }
   function changed() {
     for (const listener of listeners) listener()
@@ -44,7 +56,7 @@ export function createProjectSource(ownershipKey: string) {
     },
     attach(next: ProjectControlInput) {
       input = next
-      if (ready()) wake?.()
+      wake?.()
       return () => {
         if (input === next) input = undefined
       }
@@ -56,8 +68,8 @@ export function createProjectSource(ownershipKey: string) {
         listeners.delete(listener)
       }
     },
-    async prepare(expiresAt: number) {
-      if (ready()) return
+    async prepare(expiresAt: number, needsInventory: boolean) {
+      if (ready(needsInventory)) return
       if (wake) throw new Error('Project service busy')
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(
@@ -68,6 +80,7 @@ export function createProjectSource(ownershipKey: string) {
           Math.min(7500, expiresAt - Date.now())
         )
         wake = () => {
+          if (!ready(needsInventory)) return
           clearTimeout(timer)
           wake = undefined
           resolve()
