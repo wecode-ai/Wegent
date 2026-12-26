@@ -98,10 +98,24 @@ export function createWorkspaceTab(
   overrides: Partial<WorkspaceTab> = {}
 ): WorkspaceTab {
   const contentRoute = overrides.contentRoute ?? defaultContentRoute(kind)
+  return createWorkspaceRouteTab(
+    kind,
+    contentRoute,
+    overrides.title ?? workspaceTabTitle(kind, contentRoute, labels),
+    overrides
+  )
+}
+
+export function createWorkspaceRouteTab(
+  kind: WorkspaceTabKind,
+  contentRoute: string,
+  title: string,
+  overrides: Pick<Partial<WorkspaceTab>, 'id' | 'fixed'> = {}
+): WorkspaceTab {
   return {
     id: overrides.id ?? newTabId(kind),
     kind,
-    title: overrides.title ?? workspaceTabTitle(kind, contentRoute, labels),
+    title,
     contentRoute,
     fixed: overrides.fixed ?? false,
   }
@@ -129,6 +143,12 @@ export function workspaceTabRoute(tab: WorkspaceTab): string {
   return `${tab.contentRoute}${separator}${params.toString()}`
 }
 
+export const SESSION_WINDOW_PREFIX = 'workspace-session-'
+
+export function workspaceTabsStorage(scope: string) {
+  return scope.startsWith(SESSION_WINDOW_PREFIX) ? sessionStorage : localStorage
+}
+
 export function workspaceTabsStorageKey(scope: string): string {
   return `${WORKSPACE_TABS_STORAGE_PREFIX}${scope}`
 }
@@ -138,7 +158,7 @@ export function persistWorkspaceTabs(
   tabs: WorkspaceTab[],
   activeTabId: string
 ): void {
-  localStorage.setItem(
+  workspaceTabsStorage(scope).setItem(
     workspaceTabsStorageKey(scope),
     JSON.stringify({
       activeTabId,

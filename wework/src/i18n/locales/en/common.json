@@ -1082,6 +1082,7 @@
     "conversation_project_details": "Show project details",
     "conversation_workspace": "Workspace",
     "rename_chat": "Rename chat",
+    "conversation_window_failed": "Could not open the conversation in a new window. Try again.",
     "rename_chat_description": "Keep it short and easy to recognize",
     "chat_name": "Chat name",
     "remove_project": "Remove",

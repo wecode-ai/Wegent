@@ -1080,6 +1080,7 @@
     "conversation_project_details": "展开项目信息",
     "conversation_workspace": "工作目录",
     "rename_chat": "重命名会话",
+    "conversation_window_failed": "无法在新窗口中打开会话，请重试。",
     "rename_chat_description": "保持简短且易于识别",
     "chat_name": "会话名称",
     "remove_project": "移除",
