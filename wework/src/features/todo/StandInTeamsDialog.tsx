@@ -15,8 +15,7 @@ import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { useState } from 'react'
 import { StandInReviewDialog } from './StandInReviewDialog'
 import { UsersRound } from 'lucide-react'
-import { IconButton } from '@wegent/collaboration/controls/IconButton'
-import { Tooltip } from '@/components/ui/tooltip'
+import { StandInToolbarAction } from './StandInToolbarAction'
 
 type TeamControlProps = Omit<Parameters<typeof StandInTeamsDialog>[0], 'onClose'> & {
   active: boolean
@@ -35,18 +34,15 @@ export function StandInTeamControl({
   const [open, setOpen] = useState(false)
   return (
     <>
-      <Tooltip label={t('standIn.teams.title')} side="bottom" align="end">
-        <IconButton
-          aria-label={t('standIn.teams.title')}
-          aria-expanded={open}
-          aria-current={selected ? 'page' : undefined}
-          data-testid="stand-in-teams-open"
-          aria-haspopup="dialog"
-          onClick={() => beforeOpen(() => setOpen(true))}
-        >
-          <UsersRound aria-hidden="true" className="size-4" />
-        </IconButton>
-      </Tooltip>
+      <StandInToolbarAction
+        icon={UsersRound}
+        label={t('standIn.teams.title')}
+        aria-expanded={open}
+        aria-current={selected ? 'page' : undefined}
+        data-testid="stand-in-teams-open"
+        aria-haspopup="dialog"
+        onClick={() => beforeOpen(() => setOpen(true))}
+      />
       {active && open && (
         <StandInTeamsDialog
           {...props}

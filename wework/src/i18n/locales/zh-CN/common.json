@@ -7600,7 +7600,7 @@
       "receive_participating_issues_help": "接收参与人名单里有我的项目事项，覆盖所有项目。",
       "receive_independent_issues": "独立事项",
       "default_processing": "新项目默认",
-      "role_help": "可以直接找任一助理，也可以让默认助理帮你分派工作。"
+      "role_help": "直接与助理对话，或让默认助理分派工作"
     },
     "memory": {
       "title": "记忆",

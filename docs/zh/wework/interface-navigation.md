@@ -57,7 +57,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 配置热搜数据源与模型 | 协作 → 云端项目 → 工作台 → 热搜选题台 → 设备同步 | 开启实验性功能并安装相应版本的项目管理员可用，见[热搜选题与设备同步](./projects.md#project-trends-sync)。 |
 | 打开 Issue 关联对象 | 协作 → 云端项目 → Issue 详情 → 关联业务对象 | 选择可用的工作台入口，见[项目工作台](./projects.md#project-workbenches)。 |
 | 创建项目并选择协作者 | 协作 → 个人分组或业务分组 → … → 新建项目 → 项目协作者 → 添加协作者 | 可选人员或智能体。见[项目与工作区](./projects.md#workspace-resource-controls) |
-| 查看使用技巧 | 左侧栏 → 新建任务 → 下一条技巧 | [首页使用技巧](./getting-started.md#home-tips) |
+| 查看使用技巧 | 左侧栏 → 新建任务 → 下一条技巧（窄栏中为向右箭头） | [首页使用技巧](./getting-started.md#home-tips) |
 | 新建任务 / 新对话               | 左侧栏 → 新建任务                                                                          | [快速开始](./getting-started.md)                                                                                                                                                                                                                                |
 | 搜索历史任务                    | 左侧栏上方 → 放大镜                                                                        | 左侧栏展开后查找搜索图标                                                                                                                                                                                                                                        |
 | 当前对话内查找 | 任务、临时聊天或助理对话 → 按 `⌘F`（Windows / Linux 为 `Ctrl+F`）；内置浏览器 → 工具栏 … → 查找 | 焦点决定查找目标，但内置浏览器全宽展开时，即使焦点不在浏览器内也会由 `⌘F` / `Ctrl+F` 打开页内查找；浏览器内 macOS 用 `⌘G` / `Shift+⌘G`，Windows / Linux 用 `Ctrl+G` / `Shift+Ctrl+G` 或 `F3` / `Shift+F3` 切换匹配项，按 `Esc` 关闭。见[工作台](./workbench.md)、[内置浏览器](./browser.md)和[个人助理](./personal-stand-in.md)。 |
@@ -137,6 +137,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 接收我参与的事项 | 我的助理 → 助理详情 → 管理助理 → 连接 → 协作项目 → 添加接收范围 → 我参与的事项 | 保存后，接收参与人名单中有自己的事项发来的分配或 @。见[助理连接](./personal-stand-in.md)。 |
 | 接收事项评论 | 我的助理 → 助理详情 → 管理助理 → 连接 → 协作项目 → 已选接收范围 → 普通评论 | 保存后，接收本人负责且助理已接手的未完成事项或范围内全部事项的新评论。见[助理连接](./personal-stand-in.md)。 |
 | 个人助理                        | 左侧栏 → 我的助理                                                                          | 未连接时，点击 **连接云端** 在当前页面打开弹窗。首次使用时显示默认助理，可从顶部点击 **添加助理** 选择创建模板。版本不兼容时可从错误提示前往云端工作查看设备情况，见[个人助理](./personal-stand-in.md)                                                                                                                                                               |
+| 选择助理或分派工作 | 我的助理 → 对话顶部的助理列表 | 选择助理直接对话，或请默认助理分派工作。见[把工作交给其他助理](./personal-stand-in.md#assistant-role-delegation)。 |
 | 查看助理任务和委派 | 我的助理 → 选择助理 → 右上角任务与委派 | 在按钮下方的浮层查看任务和委派记录。通过助理详情浮层可查看进行中的委派。见[个人助理](./personal-stand-in.md#assistant-role-delegation)。 |
 | 助理团队                        | 左侧栏 → 我的助理 → 团队                                                    | 创建、编辑或打开个人助理团队，见[组建助理团队](./personal-stand-in.md#assistant-teams)。                                                                                                                                                                        |
 | 分享助理或团队 | 左侧栏 → 我的助理 → 分享 | 选择助理、团队和接收人，或查看收到的分享。见[分享助理或团队](./personal-stand-in.md#assistant-sharing)。 |
