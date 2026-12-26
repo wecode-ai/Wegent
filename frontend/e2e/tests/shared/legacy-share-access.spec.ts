@@ -232,3 +232,42 @@ test('legacy URLs require existing access while newly issued opaque shares stay 
   state('revoked')
   for (const status of await readStatuses(owner)) expect([400, 403, 404]).toContain(status)
 })
+
+test('task invite metadata counts the owner and only active non-copied members', async ({
+  request,
+  shareState: { prefix, state },
+}) => {
+  const owner = createApiClient(request)
+  expect((await owner.login(ADMIN_USER.username, ADMIN_USER.password, 1)).status).toBe(200)
+  const fixture = state<Fixture>('seed')
+  const token = encodeURIComponent(fixture.tokens.TaskInvite.replace('%2B%3D', '%2b%3d'))
+  const info = '/api/tasks/invite/info?token='
+  const expectCount = async (count: number) => {
+    const response = await owner.get(info + token)
+    expect(response.status).toBe(200)
+    expect(response.data).toMatchObject({
+      task_id: fixture.task_id,
+      task_title: prefix,
+      team_name: prefix + '-Team',
+      inviter_name: ADMIN_USER.username,
+      member_count: count,
+    })
+  }
+
+  await expectCount(1)
+  expect((await owner.get(info + prefix + '-invalid')).status).toBe(400)
+  state('approved')
+  await expectCount(2)
+  state('copied')
+  await expectCount(1)
+  state('old-writer')
+  await expectCount(1)
+  state('personal')
+  const join = await owner.post('/api/tasks/invite/join?token=' + token)
+  expect(join.status).toBe(400)
+  expect(join.data).toMatchObject({ detail: 'This task is not a group chat' })
+  state('expired')
+  const expired = await owner.get(info + token)
+  expect(expired.status).toBe(400)
+  expect(expired.data).toMatchObject({ detail: 'Share link has expired or is inactive' })
+})
