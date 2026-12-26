@@ -52,7 +52,7 @@ impl Invitation {
         // Old writers stored the locator either raw or URL-quoted. Probe
         // the unique share_token index first, then verify the digest because
         // the column collation is case insensitive.
-        let raw = token.replace("%2B", "+").replace("%3D", "=");
+        let raw = wegent_identity::share_token::decode_share_token(token).into_owned();
         let plus = raw.replace('+', "%2B");
         let equals = raw.replace('=', "%3D");
         let quoted = plus.replace('=', "%3D");
@@ -111,8 +111,8 @@ async fn info(
             let count: i64 = tx
                 .fetch_one(
                     "SELECT COUNT(*) FROM resource_members WHERE resource_type='Task' \
-            AND resource_id=? AND status='approved' AND copied_resource_id=0",
-                    (task.id,),
+            AND resource_id=? AND status='approved' AND copied_resource_id=0 AND NOT (entity_type='user' AND entity_id=?)",
+                    (task.id,task.user_id.to_string()),
                 )
                 .await
                 .map_err(internal)?;

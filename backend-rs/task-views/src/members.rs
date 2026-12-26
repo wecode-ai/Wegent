@@ -152,6 +152,9 @@ async fn task_members(
         .map_err(internal)?;
     for row in rows {
         let user_id = row.resource_members_user_id;
+        if user_id == task_owner_id {
+            continue;
+        }
         let username = active_name(state, user_id).await?;
         let invited_by = row.resource_members_invited_by_user_id;
         let inviter = if invited_by > 0 {

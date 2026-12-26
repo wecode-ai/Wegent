@@ -118,7 +118,10 @@ pub(super) async fn approve(
     inviter: i64,
     join: bool,
 ) -> Result<Option<Membership>, FastApiError> {
-    if join && task.user_id == target {
+    if task.user_id == target {
+        if !join {
+            return Err(bad_request("User is already a member"));
+        }
         return Ok(None);
     }
     let existing: Option<Existing> = tx
@@ -250,6 +253,8 @@ mod tests {
             async |tx| {
                 let group = Group::load(tx, "tasks", 9, true).await?.unwrap();
                 group.require_group()?;
+                assert!(approve(tx, &group, 1, 1, true).await?.is_none());
+                assert!(approve(tx, &group, 1, 1, false).await.is_err());
                 assert!(approve(tx, &group, 7, 1, true).await?.is_none());
                 let error = approve(tx, &group, 7, 1, false).await.err().unwrap();
                 assert_eq!(

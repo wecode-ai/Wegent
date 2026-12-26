@@ -21,7 +21,7 @@ pub(super) struct Group {
     pub spec_group: i64,
     team_name: Option<String>,
     team_namespace: String,
-    team_owner: i64,
+    team_owner: Option<i64>,
 }
 
 #[derive(FromMysqlRow)]
@@ -45,7 +45,7 @@ impl Group {
              COALESCE(NULLIF(json->>'$.spec.title', 'null'), NULLIF(name,''), 'Untitled') AS title, \
              IF(json->'$.spec.is_group_chat' = true, 1, 0) AS spec_group, \
              NULLIF(json->>'$.spec.teamRef.name','null') AS team_name, \
-             CAST(COALESCE(NULLIF(json->>'$.spec.teamRef.user_id','null'),user_id) AS SIGNED) AS team_owner, \
+             CAST(NULLIF(json->>'$.spec.teamRef.user_id','null') AS SIGNED) AS team_owner, \
              COALESCE(json->>'$.spec.teamRef.namespace','default') AS team_namespace \
              FROM `{table}` WHERE id = ? AND kind = 'Task' AND is_active IN (1,2){suffix}"
         ), (id,)).await.map_err(internal)
@@ -83,15 +83,38 @@ impl Group {
         let Some(name) = self.team_name.as_deref().filter(|s| !s.is_empty()) else {
             return Ok((0, None));
         };
-        let team: Option<Team> = state
-            .mysql
-            .fetch_optional(
-                "SELECT id, json->>'$.spec.displayName' AS display_name FROM kinds \
+        let team: Option<Team> = if let Some(owner) = self.team_owner {
+            state
+                .mysql
+                .fetch_optional(
+                    "SELECT id, json->>'$.spec.displayName' AS display_name FROM kinds \
              WHERE kind='Team' AND name=? AND namespace=? AND user_id=? AND is_active=1 LIMIT 1",
-                (name, self.team_namespace.as_str(), self.team_owner),
-            )
-            .await
-            .map_err(internal)?;
+                    (name, self.team_namespace.as_str(), owner),
+                )
+                .await
+                .map_err(internal)?
+        } else {
+            let store = wegent_capabilities::task_skills::kinds::KindCacheStore::new(
+                &state.mysql,
+                state.redis.as_ref(),
+                state.erp.as_ref(),
+                &state.entity_resolvers,
+            );
+            store
+                .resolve_team(self.user_id, &self.team_namespace, name)
+                .await
+                .map_err(internal)?
+                .map(|row| Team {
+                    id: row.kinds_id,
+                    display_name: row
+                        .kinds_json
+                        .0
+                        .to_value()
+                        .pointer("/spec/displayName")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned),
+                })
+        };
         let id = team.as_ref().map_or(0, |t| t.id);
         Ok((
             id,
