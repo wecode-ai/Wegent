@@ -741,7 +741,16 @@ impl RuntimeWorkRpcHandler {
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
         let _guard = gate.lock().await;
         if context.ci_only() {
-            self.check_ci_caller(context, &link)?;
+            if operation == "cancel_connection_event_subscription"
+                || (ci::allows_issue_timer(&link)
+                    && (operation == "list_connection_event_subscriptions"
+                        || (operation == "subscribe_connection_events"
+                            && args["source"]["providerId"] == timer::ID)))
+            {
+                self.check_ci_identity(context, &link)?;
+            } else {
+                self.check_ci_caller(context, &link)?;
+            }
         }
         if operation == "list_connection_event_subscriptions" {
             let binding = ci::binding(&link);

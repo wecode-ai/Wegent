@@ -606,6 +606,15 @@ pub(super) enum ControlConnectionReadiness {
     Resolved,
 }
 
+pub(super) fn ci_requires_control_account(request: &ExecutionRequest) -> bool {
+    super::control::connection_events::ci::is_ci_input(request)
+        && request
+            .extra
+            .get("origin")
+            .and_then(|origin| origin["userId"].as_i64())
+            .is_some_and(|user| user > 0)
+}
+
 impl ControlConnectionReadiness {
     pub(super) fn from_connection(
         connection: Option<&ConnectionConfig>,
@@ -613,6 +622,11 @@ impl ControlConnectionReadiness {
     ) -> Self {
         match connection {
             None => Self::Disconnected,
+            Some(connection)
+                if connection.backend_url.is_empty() || connection.auth_token.is_empty() =>
+            {
+                Self::Disconnected
+            }
             Some(connection)
                 if owner_cache.is_some_and(|cache| {
                     super::runtime_owner::usable_owner_credential(connection)
@@ -636,6 +650,9 @@ impl ControlConnectionReadiness {
                 .get(SAVED_TASK_GRANT_ACCOUNT)
                 .is_some_and(|account| account["issueIdentity"].is_string())
                 && needs_restored_issue_credentials(request);
+        }
+        if ci_requires_control_account(request) {
+            return matches!(self, Self::Disconnected);
         }
         let StandInPermissionSource::ControlSavedTask(scope) =
             StandInPermissionSource::queued_account(request)
@@ -2891,7 +2908,7 @@ impl RuntimeWorkRpcHandler {
         let grant = if !revalidate_role
             && super::control::connection_events::ci::is_ci_input(&turn.request)
         {
-            tokio::select! {
+            let checked = tokio::select! {
                 biased;
                 _ = self.wait_for_issue_grant_cancellation(&turn) => None,
                 result = tokio::time::timeout(ISSUE_ACCOUNT_GRANT_TIMEOUT,
@@ -2905,7 +2922,20 @@ impl RuntimeWorkRpcHandler {
                     }) => {
                     Some(result.unwrap_or_else(|_| Err(AppIpcError::new("cloud_unavailable", "Timed out verifying CI wait authority"))))
                 }
+            };
+            if matches!(&checked, Some(Err(error)) if error.code == "cloud_unavailable")
+                && self
+                    .turn_scheduler
+                    .lock()
+                    .expect("turn scheduler poisoned")
+                    .waiting_for_control_account(&turn)
+            {
+                drop(restore_permit);
+                self.park_waiting_prepared_turn(turn).await;
+                self.quota_wake.notify_one();
+                return false;
             }
+            checked
         } else if refresh_credentials {
             let used_restore_permit = restore_permit.take().is_some();
             let mut uncredentialed = turn.request.clone();
@@ -3034,6 +3064,18 @@ impl RuntimeWorkRpcHandler {
             } else {
                 Some(Ok(()))
             };
+            if matches!(&ci_ok, Some(Err(error)) if error.code == "cloud_unavailable")
+                && self
+                    .turn_scheduler
+                    .lock()
+                    .expect("turn scheduler poisoned")
+                    .waiting_for_control_account(&turn)
+            {
+                drop(restore_permit);
+                self.park_waiting_prepared_turn(turn).await;
+                self.quota_wake.notify_one();
+                return false;
+            }
             match ci_ok {
                 None => None,
                 Some(Err(error)) => Some(Err(error)),

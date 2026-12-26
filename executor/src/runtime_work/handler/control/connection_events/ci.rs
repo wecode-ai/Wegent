@@ -311,16 +311,18 @@ fn matches_ci_origin(request: &ExecutionRequest, saved: &Value) -> bool {
 }
 
 impl RuntimeWorkRpcHandler {
-    pub(super) fn check_current_ci_binding(
-        &self,
-        link: &RuntimeTaskLink,
-    ) -> Result<(), AppIpcError> {
+    fn current_ci_identity_matches(&self, link: &RuntimeTaskLink, require_active: bool) -> bool {
         self.store
             .read_task(&link.local_task_id, |current| {
-                // Cancelling the last CI wait leaves the conversation available
-                // for idempotent cancellation and a new explicit wait.
-                !matches!(current.status.as_str(), "archived" | "cancelled")
-                    && roles::role_assignment_status(current) != "failed"
+                let status_ok = if require_active {
+                    // Cancelling the last CI wait leaves the conversation available
+                    // for idempotent cancellation and a new explicit wait.
+                    !matches!(current.status.as_str(), "archived" | "cancelled")
+                        && roles::role_assignment_status(current) != "failed"
+                } else {
+                    current.status != "archived"
+                };
+                status_ok
                     && current.thread_id == link.thread_id
                     && current.runtime_handle[REPOSITORIES] == link.runtime_handle[REPOSITORIES]
                     && current.runtime_handle["changeRequests"]
@@ -331,12 +333,19 @@ impl RuntimeWorkRpcHandler {
                     && current.runtime_handle["executionRequest"]["standInDelegation"]
                         == link.runtime_handle["executionRequest"]["standInDelegation"]
             })
-            .filter(|ok| *ok)
-            .map(|_| ())
+            .unwrap_or(false)
+    }
+
+    pub(super) fn check_current_ci_binding(
+        &self,
+        link: &RuntimeTaskLink,
+    ) -> Result<(), AppIpcError> {
+        self.current_ci_identity_matches(link, true)
+            .then_some(())
             .ok_or_else(denied)
     }
 
-    pub(super) fn check_ci_caller(
+    pub(super) fn check_ci_identity(
         &self,
         context: &ControlContext,
         link: &RuntimeTaskLink,
@@ -354,6 +363,17 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
+        self.current_ci_identity_matches(link, false)
+            .then_some(())
+            .ok_or_else(denied)
+    }
+
+    pub(super) fn check_ci_caller(
+        &self,
+        context: &ControlContext,
+        link: &RuntimeTaskLink,
+    ) -> Result<(), AppIpcError> {
+        self.check_ci_identity(context, link)?;
         self.check_current_ci_binding(link)
     }
 
@@ -366,7 +386,7 @@ impl RuntimeWorkRpcHandler {
             invalid("Conversation no longer permits connection event subscriptions")
         })?;
         if context.ci_only() {
-            self.check_ci_caller(&context, link)?;
+            self.check_ci_identity(&context, link)?;
         } else {
             self.validate_connection_events_context(&context)?;
         }
@@ -621,12 +641,12 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Option<Option<Value>>, AppIpcError> {
         match operation {
             "list_connection_event_providers" if args["provider_id"] == timer::ID => {
-                self.check_ci_caller(context, link)?;
+                self.check_ci_identity(context, link)?;
                 self.verify_ci_runtime_user(link).await?;
                 Ok(Some(Some(json!({"items":[timer::provider()]}))))
             }
             "list_connection_event_providers" if args["provider_id"].is_null() => {
-                self.check_ci_caller(context, link)?;
+                self.check_ci_identity(context, link)?;
                 self.verify_ci_runtime_user(link).await?;
                 let mut items = Vec::new();
                 if Box::pin(self.authorize_ci_task(context, link))
@@ -652,12 +672,12 @@ impl RuntimeWorkRpcHandler {
                 )?)))
             }
             "list_connection_event_resources" if args["provider_id"] == timer::ID => {
-                self.check_ci_caller(context, link)?;
+                self.check_ci_identity(context, link)?;
                 self.verify_ci_runtime_user(link).await?;
                 Ok(Some(Some(timer::resources(args)?)))
             }
             "subscribe_connection_events" if args["source"]["providerId"] == timer::ID => {
-                self.check_ci_caller(context, link)?;
+                self.check_ci_identity(context, link)?;
                 self.verify_ci_runtime_user(link).await?;
                 if args.get("git_wait").is_some() {
                     return Err(denied());
@@ -666,7 +686,7 @@ impl RuntimeWorkRpcHandler {
                 Ok(Some(None))
             }
             "list_connection_event_subscriptions" => {
-                self.check_ci_caller(context, link)?;
+                self.check_ci_identity(context, link)?;
                 self.verify_ci_runtime_user(link).await?;
                 Box::pin(self.authorize_connection_event_target(context, link)).await?;
                 Ok(Some(None))
@@ -686,8 +706,9 @@ impl RuntimeWorkRpcHandler {
             .read_task(&context.task_id, RuntimeTaskLink::shell_execution_snapshot)
             .ok_or_else(denied)?;
         if operation == "cancel_connection_event_subscription" {
-            // An owner may stop a bound wait even after the underlying Issue closes.
-            self.check_ci_caller(context, &link)?;
+            // An owner may stop a bound wait even after the underlying Issue closes
+            // or the last native turn ended in failed/cancelled state.
+            self.check_ci_identity(context, &link)?;
             self.verify_ci_runtime_user(&link).await?;
             return Ok(None);
         }

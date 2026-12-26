@@ -230,7 +230,22 @@ pub(super) async fn close(
                 .unwrap()
                 .is_none());
         } else if sole {
-            // Exercise startup order: the scheduler runs before event maintenance.
+            // Exercise startup order: before backend_connection connects, a signed-in
+            // queued CI turn parks instead of failing; once resolved, the scheduler
+            // rejects the cancelled subscription before event maintenance runs.
+            handler.drain_queued_turns().await.unwrap();
+            assert_eq!(queue().len(), 1);
+            let connection = ConnectionConfig {
+                backend_url: "https://backend.invalid".into(),
+                auth_token: "test-session".into(),
+                authenticated_user_id: Some(7),
+                ..Default::default()
+            };
+            *handler.backend_connection.lock().unwrap() = Some(connection.clone());
+            *handler.verified_connection_owner.lock().unwrap() = Some((
+                crate::runtime_work::handler::runtime_owner::connection_owner_key(&connection),
+                Some(7),
+            ));
             assert_eq!(
                 handler.drain_queued_turns().await.unwrap_err().code,
                 "subscription_cancelled"

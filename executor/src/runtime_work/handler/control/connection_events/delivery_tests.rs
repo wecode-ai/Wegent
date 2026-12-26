@@ -1772,6 +1772,106 @@ fn reassigned_stand_in_issue_allows_scoped_timer_while_blocking_ci_waits() {
                 .await
                 .unwrap_err();
             assert_eq!(private_ci_denied.code, "permission_denied");
+
+            // A failed or cancelled prior turn on a stand-in Issue conversation must not
+            // trap a wework/timer in an error loop or block UI cancellation of timers/CI waits.
+            for prior_status in ["failed", "cancelled"] {
+                let timer_key = format!("timer-after-{prior_status}");
+                let ci_key = format!("ci-after-{prior_status}");
+                handler.store.update_task("caller", |link| {
+                    link.status = prior_status.into();
+                });
+                let armed_after = handler
+                    .control_operation(
+                        &control,
+                        "subscribe_connection_events",
+                        json!({
+                            "subscription_key": timer_key,
+                            "source": source,
+                            "continuation": "Timer after prior turn failure"
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(armed_after["subscription"]["status"], "armed");
+                let ui_cancelled_timer = handler
+                    .cancel_connection_subscription_from_ui(json!({
+                        "taskId": "caller",
+                        "subscriptionKey": timer_key
+                    }))
+                    .await
+                    .unwrap();
+                assert_eq!(ui_cancelled_timer["subscription"]["status"], "cancelled");
+
+                let ci_id = handler.subscription_id("caller", &ci_key);
+                let saved_link = handler.store.get_task("caller").unwrap();
+                handler
+                    .save_event_subscription(
+                        &ci_id,
+                        &json!({
+                            "subscription_key": ci_key,
+                            "task_id": "caller",
+                            "device_id": "control-test-device",
+                            "ci_binding": ci::binding(&saved_link).unwrap(),
+                            "session": session::binding(&saved_link).unwrap(),
+                            "source": {"providerId": "@wegent/dsh-connection-git/github", "name": "org/repo"},
+                            "status": "armed",
+                            "wait_for_event": true,
+                            "continuation": "Check CI"
+                        }),
+                    )
+                    .unwrap();
+                let ui_cancelled_ci = handler
+                    .cancel_connection_subscription_from_ui(json!({
+                        "taskId": "caller",
+                        "subscriptionKey": ci_key
+                    }))
+                    .await
+                    .unwrap();
+                assert_eq!(ui_cancelled_ci["subscription"]["status"], "cancelled");
+
+                let deliver_key = format!("timer-deliver-{prior_status}");
+                handler
+                    .control_operation(
+                        &control,
+                        "subscribe_connection_events",
+                        json!({
+                            "subscription_key": deliver_key,
+                            "source": source,
+                            "continuation": "Deliver after failed turn"
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                let deliver_id = handler.subscription_id("caller", &deliver_key);
+                let mut deliver_rec = event_store::read(
+                    &handler.event_subscription_path(),
+                    event_store::Scope::Row("operations", &deliver_id),
+                    |state| Ok(state["operations"][&deliver_id].clone()),
+                )
+                .unwrap();
+                deliver_rec["source"]["enabledAfter"] = json!("2020-01-01T00:00:00Z");
+                handler
+                    .save_event_subscription(&deliver_id, &deliver_rec)
+                    .unwrap();
+                let deliver_snap = event_store::read(
+                    &handler.event_subscription_path(),
+                    event_store::Scope::Row("operations", &deliver_id),
+                    |state| Ok(state["operations"][&deliver_id].clone()),
+                )
+                .unwrap();
+                handler
+                    .poll_conversation_subscription(&deliver_id, deliver_snap)
+                    .await
+                    .unwrap();
+                let delivered_after = event_store::read(
+                    &handler.event_subscription_path(),
+                    event_store::Scope::Row("operations", &deliver_id),
+                    |state| Ok(state["operations"][&deliver_id].clone()),
+                )
+                .unwrap();
+                assert_eq!(delivered_after["status"], "delivered");
+            }
             server.abort();
         });
 }

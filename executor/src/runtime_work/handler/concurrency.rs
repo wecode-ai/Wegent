@@ -939,6 +939,7 @@ impl RuntimeTurnScheduler {
         let restored_remote_delegation = self.is_restored_remote_delegation(turn);
         if !restored_remote_delegation
             && !super::turns::StandInPermissionSource::has_account_scope(&turn.request)
+            && !super::turns::ci_requires_control_account(&turn.request)
         {
             return false;
         }
