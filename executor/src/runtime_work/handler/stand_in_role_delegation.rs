@@ -809,7 +809,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Option<(RuntimeTaskLink, Value)>, AppIpcError> {
         let Some(actor) = self
             .store
-            .read_task(task_id, RuntimeTaskLink::shell_execution_snapshot)
+            .read_task(task_id, RuntimeTaskLink::event_identity_snapshot)
             .filter(|link| link.runtime_handle["origin"]["type"] == "stand_in_task")
         else {
             return Ok(None);
@@ -1503,7 +1503,7 @@ impl RuntimeWorkRpcHandler {
         }
         let mut metadata = delegation_metadata(&actor, actor_role, role_id)?;
         if let Some(target) = args.get(ci::TARGET) {
-            // Only an owner turn or verified assignment can issue a new grant.
+            // Only the owner or a verified self-assignment can issue a new grant.
             // A result, mention or delegated child cannot mint another one.
             if name != "delegate_role_task"
                 || args.get("taskId").is_some()
@@ -1511,7 +1511,9 @@ impl RuntimeWorkRpcHandler {
                 || role_id == "@primary"
                 || !(identity_conversation
                     || (issue_delegation
-                        && issue_scope::trusted_issue_dispatch(&actor, caller_command)))
+                        && issue_context.as_ref().is_some_and(|issue| {
+                            issue_scope::trusted_ci_dispatch(&actor, caller_command, issue)
+                        })))
             {
                 return Err(denied());
             }

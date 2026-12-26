@@ -1517,6 +1517,27 @@ async fn verify_point_cancellations(
         WHEN NEW.task_id='caller' BEGIN SELECT RAISE(ABORT,'task rewrite'); END;",
     )
     .unwrap();
+    // Interrupt only the receipt acknowledgement, after the point removal
+    // committed. Recovery must acknowledge it without projecting siblings.
+    events
+        .execute_batch(
+            "CREATE TRIGGER interrupt_ack BEFORE UPDATE ON records
+         WHEN NEW.section='operations' AND NEW.status='cancelled'
+           AND json_extract(OLD.value,'$.ci_settlement_pending')=1
+           AND json_extract(NEW.value,'$.ci_settlement_pending') IS NULL
+         BEGIN SELECT RAISE(ABORT,'receipt interrupted'); END;",
+        )
+        .unwrap();
+    assert_eq!(
+        cancel("sixth").await.unwrap_err().code,
+        "control_storage_failed"
+    );
+    events.execute_batch("DROP TRIGGER interrupt_ack").unwrap();
+    assert!(event_store::has_pending_ci_settlement(&path, "caller").unwrap());
+    Box::pin(handler.dispatch_conversation_connection_events(true, false))
+        .await
+        .unwrap();
+    assert!(!event_store::has_pending_ci_settlement(&path, "caller").unwrap());
     for key in ["sixth", "fourth", "third"] {
         assert_eq!(
             cancel(key).await.unwrap()["subscription"]["status"],

@@ -858,6 +858,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ci_grants_require_the_current_owner_or_a_self_assignment() {
+        let mut actor = RuntimeTaskLink::new_pending("parent".into(), "".into(), "Issue".into());
+        let wake = super::super::super::stand_in_execution::assignment_wake_command(
+            "parent",
+            &json!("issue-1"),
+        );
+        actor.runtime_handle = json!({
+            "origin":{"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,
+                "runtimeTaskId":"parent","userId":7,"deviceId":"mac","standInId":"role",
+                "projectStore":"cloud","cloudProjectId":"project","loopItemId":"issue",
+                "trigger":"assignment","humanAssignmentId":"issue-1","assignedByOwner":true},
+            "executionRequest":{"runtime_command_id":wake, (ISSUE_COORDINATION_COMMAND):wake,
+                "standInAutomatic":true}
+        });
+        let mut issue = json!({"assignment_history":[{"by_user_id":7}]});
+        assert!(issue_scope::trusted_ci_dispatch(
+            &actor,
+            Some(&wake),
+            &issue
+        ));
+        issue["assignment_history"] = json!([{"by_user_id":7},{"by_user_id":8}]);
+        assert!(!issue_scope::trusted_ci_dispatch(
+            &actor,
+            Some(&wake),
+            &issue
+        ));
+        assert!(!issue_scope::trusted_ci_dispatch(
+            &actor,
+            Some(&wake),
+            &Value::Null
+        ));
+        actor.runtime_handle["executionRequest"] = json!({
+            "runtime_command_id":"direct", (ISSUE_COORDINATION_COMMAND):"direct"
+        });
+        assert!(issue_scope::trusted_ci_dispatch(
+            &actor,
+            Some("direct"),
+            &issue
+        ));
+        assert!(!issue_scope::trusted_ci_dispatch(
+            &actor,
+            Some(&wake),
+            &issue
+        ));
+    }
+
+    #[test]
     fn coordination_retains_formal_assignment_across_mentions_but_rejects_reassignment() {
         let mut origin = json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"runtimeTaskId":"parent","userId":7,"deviceId":"mac","standInId":"role","projectStore":"local","cloudProjectId":"project","loopItemId":"issue","trigger":"assignment","humanAssignmentId":"issue-1"});
         let scope = issue_coordination_scope(&origin).unwrap();

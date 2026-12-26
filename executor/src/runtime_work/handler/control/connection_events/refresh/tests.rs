@@ -251,6 +251,7 @@ fn desktop_ci_refresh_requires_current_assignment_and_cloud_task_access() {
             verify_ci_refresh(RefreshCase::Reassignment).await;
             verify_ci_refresh(RefreshCase::Unlink).await;
             verify_ci_refresh(RefreshCase::RevokedBeforeWakeup).await;
+            verify_ci_refresh(RefreshCase::DisconnectedBeforeRevocation).await;
         });
 }
 
@@ -258,6 +259,7 @@ enum RefreshCase {
     Reassignment,
     Unlink,
     RevokedBeforeWakeup,
+    DisconnectedBeforeRevocation,
 }
 
 async fn verify_ci_refresh(case: RefreshCase) {
@@ -271,7 +273,8 @@ async fn verify_ci_refresh(case: RefreshCase) {
         "monitoredObjects":[{"entityKind":"change_request","number":1}]
     });
     let counts = Arc::new(Mutex::new((0, 0)));
-    let deliver = matches!(case, RefreshCase::RevokedBeforeWakeup);
+    let disconnected = matches!(case, RefreshCase::DisconnectedBeforeRevocation);
+    let deliver = disconnected || matches!(case, RefreshCase::RevokedBeforeWakeup);
     let database = root.path().join("runtime.sqlite");
     if deliver {
         handler.store =
@@ -347,6 +350,35 @@ async fn verify_ci_refresh(case: RefreshCase) {
         refresh().await.unwrap();
         assert_eq!(saved()["status"], "pending");
         let db = rusqlite::Connection::open(&database).unwrap();
+        if disconnected {
+            *handler.backend_connection.lock().unwrap() = None;
+            db.execute_batch(
+                "CREATE TABLE health_writes (task TEXT);
+                 CREATE TRIGGER count_health_writes AFTER UPDATE OF metadata ON runtime_work_tasks
+                 WHEN NEW.task_id='task' BEGIN INSERT INTO health_writes VALUES (NEW.task_id); END;"
+            ).unwrap();
+            for _ in 0..2 {
+                Box::pin(handler.dispatch_conversation_connection_events(true, false))
+                    .await
+                    .unwrap();
+                let task = handler.store.get_task("task").unwrap();
+                let waits = task.runtime_handle["connectionEventSubscriptions"]
+                    .as_array()
+                    .unwrap();
+                assert_eq!(waits.len(), 3);
+                assert!(waits
+                    .iter()
+                    .all(|item| item["status"] == "pending"
+                        && item["error_code"] == "cloud_unavailable"));
+                assert_eq!(
+                    db.query_row("SELECT count(*) FROM health_writes", [], |row| row
+                        .get::<_, i64>(0))
+                        .unwrap(),
+                    1
+                );
+                assert!(handler.command_journal.lock().unwrap().is_empty());
+            }
+        }
         // With access revoked, no intermediate observation should be
         // published. Only the final removal can replace the task metadata.
         db.execute_batch(
@@ -357,7 +389,7 @@ async fn verify_ci_refresh(case: RefreshCase) {
         ).unwrap();
         connect("hidden");
         let checks = counts.lock().unwrap().0;
-        Box::pin(handler.dispatch_conversation_connection_events(false, false))
+        Box::pin(handler.dispatch_conversation_connection_events(disconnected, false))
             .await
             .unwrap();
         assert_eq!(counts.lock().unwrap().0, checks + 3);

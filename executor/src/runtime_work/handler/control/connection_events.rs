@@ -131,8 +131,11 @@ fn local_timeout_due(record: &Value, now: i64) -> bool {
 }
 
 fn local_ci_wakeup(record: &Value) -> bool {
-    record["pending_wakeup"] == true
-        && record["status"] == "pending"
+    record["pending_wakeup"] == true && local_ci_pending(record)
+}
+
+fn local_ci_pending(record: &Value) -> bool {
+    record["status"] == "pending"
         && record["ci_binding"].is_string()
         && record["cloud_subscription"].is_null()
         && record["waiting_goal"].is_null()
@@ -556,6 +559,11 @@ impl RuntimeWorkRpcHandler {
                         }
                         if let Some(waits) = previous.get("ci_settlement_waits") {
                             persisted["ci_settlement_waits"] = waits.clone();
+                        }
+                        // A previous repair may have projected other cancellations
+                        // in this batch. Still acknowledge each durable receipt.
+                        if stored == false && status == "cancelled" && superseded.is_empty() {
+                            delta = self.cancellation_projection(id, previous, record, None);
                         }
                         Some(stored.clone())
                     } else if prior_status != Some(status) {
@@ -1313,12 +1321,15 @@ impl RuntimeWorkRpcHandler {
         &self,
         id: &str,
         record: Value,
-        local_batch: Option<&mut bool>,
+        mut local_batch: Option<&mut bool>,
     ) -> Result<(), AppIpcError> {
         let cloud = local_batch.is_none();
         let local_wakeup = local_ci_wakeup(&record);
+        let pending = (!cloud && local_ci_pending(&record) && record["operation_id"].is_null())
+            .then(|| record.clone());
         if let Err(error) =
-            Box::pin(self.collect_conversation_subscription(id, record, local_batch)).await
+            Box::pin(self.collect_conversation_subscription(id, record, local_batch.as_deref_mut()))
+                .await
         {
             let mut record = event_store::read(
                 &self.event_subscription_path(),
@@ -1350,6 +1361,10 @@ impl RuntimeWorkRpcHandler {
             }
             if revoked {
                 record["status"] = json!("cancelled");
+            } else if let (Some(project), Some(previous)) = (local_batch, pending) {
+                // A transient failure does not remove this wait. Preserve a newer
+                // capture or cancellation and publish health once for this task.
+                return self.stage_ci_observation(id, previous, record, project);
             }
             self.save_event_subscription(id, &record)?;
             if revoked {
@@ -1369,7 +1384,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         let task = record["task_id"].as_str().unwrap().to_owned();
         let observing_ci = record["ci_binding"].is_string() && record["status"] == "armed";
-        let identity_only = observing_ci || local_ci_wakeup(&record);
+        let identity_only = observing_ci || local_ci_pending(&record);
         let Some(link) = self
             .store
             .read_task(&task, |link| {
@@ -1440,7 +1455,11 @@ impl RuntimeWorkRpcHandler {
             }
         }
         drop(guard);
-        let claim_after_access = local_ci_wakeup(&record) && link.interaction_status.is_none();
+        // A retry after a temporary failure has already consumed pending_wakeup.
+        // Don't clear its error on disk before authorization has succeeded.
+        let claim_after_access = local_ci_pending(&record)
+            && (record["pending_wakeup"] == true || record["operation_id"].is_null())
+            && link.interaction_status.is_none();
         if record["source"]["providerId"] != timer::ID
             && record["wake_reason"] != "timeout"
             && record["cloud_subscription"].is_null()
@@ -1487,25 +1506,7 @@ impl RuntimeWorkRpcHandler {
                 }
             }
             if let (Some(project), Some(previous)) = (deferred, previous) {
-                // Health updates do not change the set of waits. Never overwrite a
-                // concurrent capture, cancellation or replacement with this snapshot.
-                if previous != record {
-                    let _projection = event_store::lock_projection(&task);
-                    event_store::update(
-                        &self.event_subscription_path(),
-                        event_store::Scope::Row("operations", id),
-                        |state| {
-                            if state["operations"][id] == previous {
-                                state["operations"][id] = record;
-                            }
-                            Ok(())
-                        },
-                    )?;
-                    *project = true;
-                } else if !*project && !self.ci_observation_current(&task, id, &previous) {
-                    *project = true;
-                }
-                return Ok(());
+                return self.stage_ci_observation(id, previous, record, project);
             }
             if !claim_after_access {
                 self.save_event_subscription(id, &record)?;

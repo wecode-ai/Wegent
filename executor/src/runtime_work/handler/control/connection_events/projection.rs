@@ -8,6 +8,37 @@ pub(super) enum TaskProjection {
 }
 
 impl RuntimeWorkRpcHandler {
+    // Health updates do not change the set of waits. Never overwrite a
+    // concurrent capture, cancellation or replacement with this snapshot.
+    pub(super) fn stage_ci_observation(
+        &self,
+        id: &str,
+        previous: Value,
+        record: Value,
+        project: &mut bool,
+    ) -> Result<(), AppIpcError> {
+        let task = previous["task_id"]
+            .as_str()
+            .ok_or_else(ci::projection_error)?;
+        if previous != record {
+            let _projection = event_store::lock_projection(task);
+            event_store::update(
+                &self.event_subscription_path(),
+                event_store::Scope::Row("operations", id),
+                |state| {
+                    if state["operations"][id] == previous {
+                        state["operations"][id] = record;
+                    }
+                    Ok(())
+                },
+            )?;
+            *project = true;
+        } else if !*project && !self.ci_observation_current(task, id, &previous) {
+            *project = true;
+        }
+        Ok(())
+    }
+
     // A journal write may have survived an interrupted task write. Verify just
     // this wait against the live projection before scheduling a full repair.
     pub(super) fn ci_observation_current(&self, task: &str, id: &str, record: &Value) -> bool {
