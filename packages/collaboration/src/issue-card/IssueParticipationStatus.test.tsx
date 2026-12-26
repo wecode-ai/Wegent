@@ -121,13 +121,13 @@ describe('Issue participation status', () => {
       expect(markup('in_review', [], 'zh-CN', undefined, fullCard)).toContain('>李四</span>')
     }
   )
-  it('uses the stand-in icon with the actual role name', () => {
+  it('marks delegated work without revealing the private role from a legacy server', () => {
     const html = markup('in_progress', [], 'zh-CN', 'running', true, {
       kind: 'stand_in',
       name: '研发助理',
     })
     expect(html).toContain('data-processing-kind="stand_in"')
-    expect(html).toContain('>研发助理</span>')
-    expect(html).not.toContain('>助理处理<')
+    expect(html).not.toContain('研发助理')
+    expect(html).toContain('>助理处理<')
   })
 })

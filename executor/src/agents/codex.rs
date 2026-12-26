@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use tokio::{
     io::AsyncWriteExt,
     process::{ChildStdin, Command},
-    sync::{broadcast, mpsc, oneshot, Mutex},
+    sync::{broadcast, mpsc, oneshot, Mutex, OwnedMutexGuard},
     time::{timeout, timeout_at, Instant},
 };
 
@@ -158,6 +158,7 @@ pub(super) use stand_in_approval::uses_source_reviewer as uses_assistant_tool_re
 mod child;
 mod exit_confirmation;
 pub use exit_confirmation::AgentShutdownError;
+mod plugin_selection;
 #[path = "codex/plugin_skills.rs"]
 mod plugin_skills;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -183,6 +184,7 @@ pub(crate) use diagnostics::redact_diagnostic_text;
 use diagnostics::{json_scalar_field, json_string_field};
 #[cfg(test)]
 use home::prepare_wework_codex_home;
+use home::CODEX_HOME_ENV;
 use home::WEGENT_CODEX_HOME_ENV;
 #[cfg(test)]
 use home::WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV;
@@ -190,7 +192,6 @@ pub(crate) use home::{
     executor_home, prepare_provider_migration, provider_state_is_current, replace_config,
     select_wework_codex_user_instructions, wework_codex_home,
 };
-use home::{read_wework_codex_user_instructions, CODEX_HOME_ENV};
 use plugin_skills::PluginSkillResolver;
 mod collaboration;
 mod effective_instructions;
@@ -822,15 +823,12 @@ impl CodexAppServerClient {
             .dispatch_request(request_id, method, params, admission)
             .await?;
 
-        with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown_requested, async {
-            response_rx.await.map_err(|_| {
-                if shutdown_requested.load(Ordering::Acquire) {
-                    CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
-                } else {
-                    "codex app-server response channel closed".to_owned()
-                }
-            })?
-        })
+        with_rpc_timeout_or_shutdown(
+            method,
+            timeout_seconds,
+            &shutdown_requested,
+            receive_rpc_response(response_rx, &shutdown_requested),
+        )
         .await
     }
 
@@ -889,18 +887,36 @@ impl CodexAppServerClient {
     }
 
     async fn request_existing(&self, method: &str, params: Value) -> Result<Value, String> {
-        let timeout_seconds = codex_rpc_timeout_seconds();
-        let response_rx = self.start_existing_request(method, params).await?;
-        let shutdown_requested = self.state.shutdown_flag();
+        let (id, handle, response) = self
+            .prepare_request_with_process(false, None, method, &params)
+            .await?;
+        Self::send_request_and_wait(
+            method,
+            params,
+            codex_rpc_timeout_seconds(),
+            id,
+            handle,
+            response,
+            None,
+        )
+        .await
+    }
 
-        with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown_requested, async {
-            response_rx.await.map_err(|_| {
-                if shutdown_requested.load(Ordering::Acquire) {
-                    CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
-                } else {
-                    "codex app-server response channel closed".to_owned()
-                }
-            })?
+    async fn read_existing_with_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        timeout_seconds: u64,
+    ) -> Result<Value, String> {
+        debug_assert!(auth_mode::request_is_read_only(method));
+        let shutdown = self.state.shutdown_flag();
+        with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown, async {
+            let (id, handle, response) = self
+                .prepare_request_with_process(false, None, method, &params)
+                .await?;
+            let _read = handle.pending_request(id);
+            handle.dispatch_request(id, method, params, None).await?;
+            receive_rpc_response(response, &shutdown).await
         })
         .await
     }
@@ -1315,7 +1331,7 @@ impl CodexAppServerClient {
         let transport = self.existing_process().await?;
         if transport.notifications.process_generation == generation {
             transport
-                .answer_server_interaction_with(id, || {
+                .write_server_interaction(transport.lock_stdin().await?, id, || {
                     let decision = if cancelled() { "decline" } else { "accept" };
                     json!({"decision": decision})
                 })
@@ -1382,6 +1398,14 @@ impl CodexAppServerClient {
     }
 
     async fn existing_process(&self) -> Result<CodexAppServerHandle, String> {
+        self.with_existing_process(CodexAppServerProcess::handle)
+            .await
+    }
+
+    async fn with_existing_process<T>(
+        &self,
+        inspect: impl FnOnce(&CodexAppServerProcess) -> T,
+    ) -> Result<T, String> {
         let mut state = self.state.lock().await;
         if state
             .process
@@ -1391,11 +1415,11 @@ impl CodexAppServerClient {
             stop_codex_app_server_process(&mut state, None).await;
         }
         state.ensure_process_start_allowed()?;
-        Ok(state
+        state
             .process
             .as_ref()
-            .ok_or_else(|| "codex app-server is not running".to_owned())?
-            .handle())
+            .map(inspect)
+            .ok_or_else(|| "codex app-server is not running".to_owned())
     }
 
     async fn mark_thread_active(&self, thread_id: &str) {
@@ -1608,15 +1632,7 @@ impl CodexAppServerClient {
             "thread/unsubscribe",
             timeout_seconds,
             &shutdown_requested,
-            async {
-                response_rx.await.map_err(|_| {
-                    if shutdown_requested.load(Ordering::Acquire) {
-                        CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
-                    } else {
-                        "codex app-server response channel closed".to_owned()
-                    }
-                })?
-            },
+            receive_rpc_response(response_rx, &shutdown_requested),
         )
         .await;
         match result {
@@ -1757,6 +1773,16 @@ impl CodexAppServerClient {
         // process admission and before constructing any native thread params.
         self.ensure_process_for_launch_config(launch).await?;
         if request.extra.get("enable_tools") != Some(&Value::Bool(false)) {
+            if launch.resolve_project_search {
+                let params = json!({"cwd": request.cwd(), "includeLayers": false});
+                // A slow optional read must not hold up a turn for the full RPC timeout.
+                let result = self
+                    .read_existing_with_timeout("config/read", params, 1)
+                    .await;
+                launch.inherit_search_mode(
+                    result.as_ref().ok().and_then(|value| value.get("config")),
+                );
+            }
             host_skills::configure(&codex_home_for_launch_config(launch), launch);
         }
         effective_instructions::publish(request, launch)
@@ -2252,6 +2278,20 @@ struct CodexAppServerHandle {
 }
 
 impl CodexAppServerHandle {
+    // Never interrupt a partial frame or terminate a shared process on behalf of
+    // one caller. A stalled writer must still let queued requests time out.
+    async fn lock_stdin(&self) -> Result<OwnedMutexGuard<ChildStdin>, String> {
+        if let Ok(writer) = Arc::clone(&self.stdin).try_lock_owned() {
+            return Ok(writer);
+        }
+        timeout(
+            Duration::from_secs(codex_rpc_timeout_seconds()),
+            Arc::clone(&self.stdin).lock_owned(),
+        )
+        .await
+        .map_err(|_| self.transport_error("timed out waiting for the Codex stdin writer".into()))
+    }
+
     fn pending_request(&self, request_id: u64) -> PendingCodexRequest {
         PendingCodexRequest {
             request_id: Some(request_id),
@@ -2266,48 +2306,32 @@ impl CodexAppServerHandle {
         params: Value,
         admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<(), String> {
-        let message = json!({"method": method, "id": request_id, "params": params});
-        if edits_native_marketplace(method) && admission.is_none() {
-            // A cancelled queue wait must release the config writer. Once admitted,
-            // finish the entire frame even if the IPC caller stops waiting.
-            let queued = self.pending_request(request_id);
-            let line = Self::encode_message(message)?;
-            let mut writer = Arc::clone(&self.stdin).lock_owned().await;
-            return tokio::spawn(async move {
-                queued.handle.write_line(&mut writer, &line).await?;
-                queued.dispatched();
-                Ok(())
-            })
-            .await
-            .map_err(|error| format!("Codex marketplace dispatch failed: {error}"))?;
-        }
-        let result = self.write_admitted_message(message, admission).await;
-        if result.is_err() {
-            self.remove_pending(request_id).await;
-        }
-        result
+        let queued = self.pending_request(request_id);
+        let line =
+            Self::encode_message(json!({"method": method, "id": request_id, "params": params}))?;
+        let writer = self.admitted_stdin(admission).await?;
+        self.write_frame(writer, line, Some(queued)).await
     }
 
     async fn write_message(&self, message: Value) -> Result<(), String> {
-        self.write_admitted_message(message, None).await
+        let line = Self::encode_message(message)?;
+        self.write_frame(self.lock_stdin().await?, line, None).await
     }
 
-    async fn write_admitted_message(
+    async fn admitted_stdin(
         &self,
-        message: Value,
         admission: Option<&CodexScopedInputAdmission>,
-    ) -> Result<(), String> {
-        let line = Self::encode_message(message)?;
+    ) -> Result<OwnedMutexGuard<ChildStdin>, String> {
         let Some(admission) = admission else {
-            return self.write_line(&mut *self.stdin.lock().await, &line).await;
+            return self.lock_stdin().await;
         };
         for _ in 0..SCOPED_ADMISSION_ATTEMPTS {
             admission.prepare().await?;
-            let mut writer = self.stdin.lock().await;
+            let writer = self.lock_stdin().await?;
             // This is the dispatch admission point. A changed index or busy
             // lifecycle gate must be resolved without holding the native writer.
             if (admission.try_admit)()? {
-                return self.write_line(&mut writer, &line).await;
+                return Ok(writer);
             }
         }
         Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned())
@@ -2332,13 +2356,35 @@ impl CodexAppServerHandle {
         }
     }
 
-    async fn write_line(&self, stdin: &mut ChildStdin, line: &[u8]) -> Result<(), String> {
-        stdin.write_all(line).await.map_err(|error| {
-            self.transport_error(format!("failed to write codex JSON-RPC message: {error}"))
-        })?;
-        stdin.flush().await.map_err(|error| {
-            self.transport_error(format!("failed to flush codex JSON-RPC message: {error}"))
-        })
+    async fn write_frame(
+        &self,
+        mut stdin: OwnedMutexGuard<ChildStdin>,
+        line: Vec<u8>,
+        queued: Option<PendingCodexRequest>,
+    ) -> Result<(), String> {
+        let mut write = Box::pin(async move {
+            stdin
+                .write_all(&line)
+                .await
+                .map_err(|error| format!("failed to write codex JSON-RPC message: {error}"))?;
+            stdin
+                .flush()
+                .await
+                .map_err(|error| format!("failed to flush codex JSON-RPC message: {error}"))?;
+            if let Some(request) = queued {
+                request.dispatched();
+            }
+            Ok(())
+        });
+        // Most frames fit immediately. If the pipe blocks, let the same write
+        // finish with the lock held even when its caller is cancelled.
+        let result = match futures_util::poll!(write.as_mut()) {
+            std::task::Poll::Ready(result) => result,
+            std::task::Poll::Pending => tokio::spawn(write)
+                .await
+                .map_err(|error| format!("Codex JSON-RPC dispatch failed: {error}"))?,
+        };
+        result.map_err(|error| self.transport_error(error))
     }
 
     async fn remove_pending(&self, request_id: u64) {
@@ -2384,17 +2430,23 @@ impl CodexAppServerHandle {
         let transport = self.clone();
         let message = message.clone();
         tokio::spawn(async move {
-            tokio::select! {
+            // Expiry belongs to the transport, not to an individual RPC. A
+            // resolved interaction or process closure drops the settlement sender.
+            let writer = tokio::select! {
+                biased;
                 _ = wait_for_settlement => return,
-                _ = tokio::time::sleep_until(deadline) => {}
-            }
+                writer = async {
+                    tokio::time::sleep_until(deadline).await;
+                    Arc::clone(&transport.stdin).lock_owned().await
+                } => writer,
+            };
             let result = if native_approval {
                 codex_approval_result(&message, &Value::Null).expect("known approval method")
             } else {
                 json!({"action": "cancel"})
             };
             match transport
-                .answer_server_interaction(&request_id, result)
+                .write_server_interaction(writer, &request_id, || result)
                 .await
             {
                 Ok(true) => {
@@ -2434,21 +2486,21 @@ impl CodexAppServerHandle {
         request_id: &Value,
         result: Value,
     ) -> Result<bool, String> {
-        self.answer_server_interaction_with(request_id, || result)
+        self.write_server_interaction(self.lock_stdin().await?, request_id, || result)
             .await
     }
 
-    async fn answer_server_interaction_with(
+    async fn write_server_interaction(
         &self,
+        writer: OwnedMutexGuard<ChildStdin>,
         request_id: &Value,
         result: impl FnOnce() -> Value,
     ) -> Result<bool, String> {
-        let mut stdin = self.stdin.lock().await;
         if !self.take_server_interaction(request_id) {
             return Ok(false);
         }
         let line = Self::encode_message(json!({"id": request_id, "result": result()}))?;
-        self.write_line(&mut stdin, &line).await?;
+        self.write_frame(writer, line, None).await?;
         Ok(true)
     }
 }
@@ -3116,6 +3168,7 @@ async fn drive_codex_turn(
         let request = &prepared.request;
         let awaits_initial_goal_turn = initial_thread_goal.is_some() && !request.ephemeral;
         client.prepare_thread_policy(request, &mut launch_config).await?;
+        ensure_codex_turn_not_cancelled(&mut cancellation)?;
         if let Some(admission) = event_goal.as_ref() {
             admission.before_resume(client, &launch_config).await?;
         }
@@ -3199,7 +3252,7 @@ async fn drive_codex_turn(
                 thread_fields.push(("operation", operation.to_owned()));
                 thread_fields.extend(mcp_thread_config_fields(&params));
                 log_executor_event("codex shared thread request started", &thread_fields);
-                let (response, restarted) = client
+                let (mut response, restarted) = client
                     .request_for_launch_config_with_recovery_decision(
                         operation,
                         params,
@@ -3238,6 +3291,7 @@ async fn drive_codex_turn(
                     }
                 }
                 resolved_model = native_activity::model_identity(&response);
+                launch_config.plugins.inherit(&mut response);
                 thread_fields.push(("thread_id", thread_id.clone()));
                 log_executor_event(if private_owner.is_some() { "codex thread request finished" } else { "codex shared thread request finished" }, &thread_fields);
                 thread_id
@@ -3293,13 +3347,13 @@ async fn drive_codex_turn(
                 )
             }
         };
+        let resolved_model = native_activity::reporting_model_identity(
+            resolved_model,
+            launch_config.thread_model.take(),
+            launch_config.inference_model_provider.as_deref(),
+        );
         launch_config.thread_model = resolved_model.0.clone();
         if let Some(callback) = thread_started {
-            let resolved_model = native_activity::reporting_model_identity(
-                resolved_model,
-                codex_request_model(request),
-                launch_config.inference_model_provider.as_deref(),
-            );
             callback(thread_id.clone(), resolved_model.0, resolved_model.1)?;
         }
         notify_thread_started(notifications.as_ref(), &thread_id);
@@ -3423,7 +3477,12 @@ async fn drive_codex_turn(
         }
         // A one-shot native process can exit immediately after emitting turn/completed.
         // Hold its mailbox while delivering the buffered turn, including after EOF.
-        let runtime_notifications = client.existing_process().await?.notifications;
+        let runtime_notifications = client.with_existing_process(|process| {
+            launch_config.plugins.model_supports_hosted_tools = launch_config.thread_model
+                .as_deref()
+                .is_some_and(|model| process.child.supports_hosted_tools(model));
+            process.notifications.clone()
+        }).await?;
         let wait_for_goal_continuation = state.goal_is_active();
         let expected_client_user_message_id = request_client_user_message_id(request);
         let mcp_tool_approval = codex_mcp_tool_approval(request);
@@ -5133,6 +5192,19 @@ fn signal_codex_app_server_child(child: &mut CodexAppServerChild) {
     let _ = child.start_kill();
 }
 
+async fn receive_rpc_response(
+    response: oneshot::Receiver<Result<Value, String>>,
+    shutdown: &AtomicBool,
+) -> Result<Value, String> {
+    response.await.map_err(|_| {
+        if shutdown.load(Ordering::Acquire) {
+            CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+        } else {
+            "codex app-server response channel closed".to_owned()
+        }
+    })?
+}
+
 async fn with_rpc_timeout_or_shutdown<T>(
     operation: &str,
     timeout_seconds: u64,
@@ -5205,6 +5277,8 @@ fn initialize_params() -> Value {
 
 #[derive(Debug, Clone, Default)]
 struct CodexLaunchConfig {
+    plugins: plugin_selection::PluginSelection,
+    resolve_project_search: bool,
     manager: Option<Arc<manager_tools::ManagerTools>>,
     config_overrides: Vec<String>,
     thread_config: Map<String, Value>,
@@ -5314,13 +5388,19 @@ fn build_codex_launch_config_with_route_scope(
     let instance_home = super::instance_home::request_home(request);
     let has_instance_home = instance_home.is_some();
     let codex_home = instance_home.clone().unwrap_or_else(wework_codex_home);
+    let (user_config, _) = native_provider::read_config(&codex_home)?;
     let mut launch_config = CodexLaunchConfig {
         auth_mode: (!has_instance_home
             && is_official_codex_model(&request.model_config)
             && home::codex_subscription_enabled())
         .then_some(CodexAuthMode::LocalSubscription),
         thread_config,
-        user_developer_instructions: read_wework_codex_user_instructions(&codex_home)?,
+        user_developer_instructions: select_wework_codex_user_instructions(
+            user_config["instructions"].as_str().unwrap_or_default(),
+            user_config["developer_instructions"]
+                .as_str()
+                .unwrap_or_default(),
+        ),
         runtime_policy_root: Some(codex_home.join("runtime-policies")),
         effort: reasoning.effort.clone(),
         summary: reasoning.summary.clone(),
@@ -5369,22 +5449,25 @@ fn build_codex_launch_config_with_route_scope(
     launch_config
         .config_overrides
         .extend(codex_model_config_overrides(&request.model_config));
-    launch_config
-        .config_overrides
-        .extend(project_plugin_config_overrides(request));
-
     if let Some(model) = &model {
         launch_config
             .config_overrides
             .push(format!("model={model}"));
     }
-
+    launch_config.thread_model = model;
     provider_routing::configure_request_provider(
         &mut launch_config,
         request,
+        &user_config,
         route_scope,
         gateway_credentials,
     )?;
+    launch_config
+        .config_overrides
+        .extend(project_plugin_config_overrides(
+            request,
+            &mut launch_config.plugins,
+        ));
 
     mcp_config::configure_task_mcp(request, &mut launch_config)?;
 
@@ -5821,8 +5904,11 @@ fn codex_model_config_overrides(model_config: &Value) -> Vec<String> {
     overrides
 }
 
-fn project_plugin_config_overrides(request: &ExecutionRequest) -> Vec<String> {
-    request
+fn project_plugin_config_overrides(
+    request: &ExecutionRequest,
+    selection: &mut plugin_selection::PluginSelection,
+) -> Vec<String> {
+    let ids = request
         .extra
         .get("project_plugin_ids")
         .or_else(|| request.extra.get("projectPluginIds"))
@@ -5838,9 +5924,12 @@ fn project_plugin_config_overrides(request: &ExecutionRequest) -> Vec<String> {
                     || matches!(character, '-' | '_' | '.' | '@' | '/')
             })
         })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .map(|plugin_id| format!("{}=true", toml_key_path(&["plugins", plugin_id, "enabled"]),))
+        .collect::<BTreeSet<_>>();
+    ids.into_iter()
+        .map(|plugin_id| {
+            selection.keep_available(plugin_id);
+            format!("{}=true", toml_key_path(&["plugins", plugin_id, "enabled"]))
+        })
         .collect()
 }
 
@@ -6869,11 +6958,7 @@ fn append_managed_mcp_config(
         format!("{key}.url={}", toml_value(&config.url)),
         format!(
             "{key}.tool_timeout_sec={}",
-            if server_name == crate::workbench_control::SERVER_NAME {
-                crate::workbench_control::read_budget::TOOL_TIMEOUT_SECONDS
-            } else {
-                crate::task_runtime::mcp::SPACE_MCP_TOOL_TIMEOUT_SECONDS
-            }
+            crate::task_runtime::mcp::managed_tool_timeout_seconds(server_name)
         ),
     ]);
     for (header_name, header_value) in config.headers {
@@ -8058,6 +8143,7 @@ fn turn_start_params(
 ) -> Value {
     let mut params = serde_json::Map::new();
     params.insert("threadId".to_owned(), Value::String(thread_id.to_owned()));
+    launch_config.plugins.apply(&input, &mut params);
     params.insert("input".to_owned(), Value::Array(input));
     if let Some(client_user_message_id) = request_client_user_message_id(request) {
         params.insert(
@@ -8417,7 +8503,7 @@ fn response_id(message: &Value) -> Option<u64> {
     message.get("id").and_then(Value::as_u64)
 }
 
-fn response_result(message: Value) -> Result<Value, String> {
+fn response_result(mut message: Value) -> Result<Value, String> {
     if let Some(error) = message.get("error") {
         let message = error
             .get("message")
@@ -8433,7 +8519,10 @@ fn response_result(message: Value) -> Result<Value, String> {
         }
         return Err(message);
     }
-    Ok(message.get("result").cloned().unwrap_or_else(|| json!({})))
+    Ok(message
+        .get_mut("result")
+        .map(Value::take)
+        .unwrap_or_else(|| json!({})))
 }
 
 fn request_user_input_result(response: Value) -> Value {

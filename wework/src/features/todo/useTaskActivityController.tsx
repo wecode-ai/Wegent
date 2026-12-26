@@ -123,6 +123,7 @@ export function useTaskActivityController({
   project,
   task,
   currentUserId,
+  onCommentPersisted,
   onTaskRead,
   onTaskUpdated,
   projectChatAgentApi,
@@ -747,10 +748,18 @@ export function useTaskActivityController({
         ? indexIssueDiscussion(
             structuralTimeline,
             new Set([chatCurrentUserId, currentUserId].filter(id => id != null).map(String)),
-            discussionMemberNames
+            discussionMemberNames,
+            activityTranslate('activity.delegated_by_assistant')
           )
         : null,
-    [structuralTimeline, chatCurrentUserId, currentUserId, discussionMemberNames, separateHistory]
+    [
+      structuralTimeline,
+      chatCurrentUserId,
+      currentUserId,
+      discussionMemberNames,
+      separateHistory,
+      activityTranslate,
+    ]
   )
   const discussionOrder = useMemo(
     () => discussionIndex?.projectOrder(discussionTimeline),
@@ -1074,6 +1083,7 @@ export function useTaskActivityController({
         })
         persisted = true
         if (!isCurrent()) return { ok: true, persisted: true }
+        onCommentPersisted?.()
         activity.receiveMessages([message])
         void persistConversationAttachments(reply.attachments ?? [])
         await onStartHumanTaskFromReply({
@@ -1101,6 +1111,7 @@ export function useTaskActivityController({
         models: availableModels,
         onPersisted: () => {
           if (!isCurrent()) return
+          onCommentPersisted?.()
           followCard(card.root.messageId)
           void persistConversationAttachments(reply.attachments ?? [])
         },
@@ -1182,6 +1193,7 @@ export function useTaskActivityController({
       })
       persisted = true
       if (!isCurrent()) return true
+      onCommentPersisted?.()
       followCard(message.messageId)
       activity.receiveMessages([message])
       setNewCommentDraft('')
@@ -1272,6 +1284,8 @@ export function useTaskActivityController({
     requestDialogs,
     acceptTask,
     activeUserId,
+    cancelExternalTask:
+      projectLocation === 'cloud' ? services.agentResourceApi?.cancelExternalTask : undefined,
     activity,
     discussion,
     revealFirstUnread,

@@ -11,7 +11,7 @@ export type ReadWorkspaceFileChunk = (
   workspaceRoot: string
 ) => Promise<WorkspaceFileChunkResponse>
 
-function decodeBase64Chunk(value: string): Uint8Array<ArrayBuffer> {
+export function decodeBase64Chunk(value: string): Uint8Array<ArrayBuffer> {
   const decoded = atob(value)
   const bytes = new Uint8Array(decoded.length)
   for (let index = 0; index < decoded.length; index += 1) {

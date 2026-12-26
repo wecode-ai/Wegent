@@ -72,6 +72,20 @@ const SPACE_MCP_LOG_FILE: &str = "space-mcp.log";
 pub const SPACE_CONTEXT_GRANT_ENV: &str = "WEWORK_SPACE_CONTEXT_GRANT";
 const SPACE_CONTEXT_GRANT_TTL_SECONDS: i64 = 60 * 60;
 pub(crate) const SPACE_MCP_TOOL_TIMEOUT_SECONDS: u64 = 60;
+pub(crate) const COORDINATED_REPLY_SECONDS: u64 = 255;
+
+pub(crate) fn managed_tool_timeout_seconds(name: &str) -> u64 {
+    match name {
+        crate::workbench_control::SERVER_NAME => {
+            crate::workbench_control::read_budget::TOOL_TIMEOUT_SECONDS
+        }
+        // MCP clients set deadlines per server. Allow the coordinated call
+        // 15s for submission and 15s to finish authorization and delivery.
+        STAND_IN_MCP_SERVER_NAME => COORDINATED_REPLY_SECONDS + 30,
+        _ => SPACE_MCP_TOOL_TIMEOUT_SECONDS,
+    }
+}
+
 static SPACE_MCP_LOG_WRITE_ERROR_REPORTED: AtomicBool = AtomicBool::new(false);
 #[cfg(not(test))]
 static ACTIVE_SPACE_CONTEXT_GRANT: OnceLock<Option<SpaceContextGrant>> = OnceLock::new();
@@ -1305,6 +1319,15 @@ async fn call_individual_tool(
         && collaborators::writes_participants(&arguments)
     {
         return text_result(collaborators::INVITATION_GUIDE.into(), true);
+    }
+    if !should_use_backend && matches!(name, "create_board_item" | "update_board_item") {
+        if let Some(project) = requested_project_id.as_deref() {
+            let item = arguments.get("item").unwrap_or(&arguments);
+            if let Err(error) = parent_issue::authorize_local_write(runtime, context, project, item)
+            {
+                return text_result(error, true);
+            }
+        }
     }
     if matches!(
         name,
@@ -2650,12 +2673,17 @@ async fn call_backend_tool(
                 body["reply_to_comment_id"] = target.clone();
             }
             let issue_grant = grant.filter(|grant| grant.item_id.as_deref() == Some(item));
+            let wait_for_reply = arguments["wait_for_reply"] == true;
+            if wait_for_reply && !issue_grant.is_some_and(|g|
+                g.role == Some(SpaceContextRole::Executor) && g.dispatch_id.is_some()) {
+                return Err("Only an assigned collaboration member can wait for an Issue reply".into());
+            }
             if let Some((grant, dispatch_id)) = issue_grant
                 .filter(|grant| grant.role.is_some())
                 .and_then(|grant| grant.dispatch_id.as_deref().map(|id| (grant, id)))
             {
                 let address = delivery_address(Some(grant)).map_err(|error| error.to_string())?;
-                let message_id = if body["reply_to_comment_id"].is_string() {
+                let message_id = if wait_for_reply || body["reply_to_comment_id"].is_string() {
                     let message_key =
                         json!(["explicit-reply", body["reply_to_comment_id"], body["body"]]);
                     format!("{:x}", Sha256::digest(message_key.to_string().as_bytes()))
@@ -2666,7 +2694,8 @@ async fn call_backend_tool(
                     "device_id": address.device_id,
                     "task_id": address.task_id,
                     "dispatch_id": dispatch_id,
-                    "message_id": message_id
+                    "message_id": message_id,
+                    "wait_for_reply": wait_for_reply
                 });
             } else if let Some(address) = issue_grant
                 .and_then(|grant| delivery_address(Some(grant)).ok())

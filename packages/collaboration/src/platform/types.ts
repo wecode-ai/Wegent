@@ -18,10 +18,11 @@ import type {
   ProjectCreateCollaborationGroupGenerationEvent,
   ProjectCreateGenerationModelCatalog,
   ProjectCreateGenerationProgressPhase,
+  ProjectCreateResourceSetup,
 } from "../project-create/types";
 
 export type InitialIssueAssignee =
-  | import("./personalIssuesApi").IssueResourceInvitation
+  | (import("./personalIssuesApi").IssueResourceInvitation & { instanceId?: string })
   | { kind: "human"; id: number; name: string };
 export type CollaborationPlatformView = "spaces" | "resources";
 export type CollaborationDomain = "local" | "cloud";
@@ -65,6 +66,7 @@ export interface CollaborationPlatformLocation {
 
 export interface CollaborationPlatformHostAdapter {
   onInvitedIssueViewed?(): void;
+  onProjectCreationStep?: ProjectCreateResourceSetup["onCreationStep"];
   sidebarHeaderActions?: ReactNode;
   mainRef?: React.Ref<HTMLElement>;
   renderProjectWorkbench?(project: CollaborationProject, native: ReactNode): ReactNode;
@@ -103,6 +105,7 @@ export interface CollaborationPlatformHostAdapter {
     ): void;
   }): ReactNode;
   createIndependentIssue?(): void;
+  agentInstances?: import("./agentInstance").AgentInstances;
   delegateIssue?(assignee: InitialIssueAssignee, projectId?: string): void;
   renderIssueList?(props: {
     scope: "assigned" | "created" | "participating";

@@ -10,6 +10,7 @@ mod mutation;
 mod project_team;
 mod routing;
 pub mod schedule;
+mod subscriptions;
 mod triggers;
 mod write;
 

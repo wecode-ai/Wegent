@@ -1,3 +1,4 @@
+import { issueGroupLabel } from '../issueGroupLabel'
 import { DialogSurface } from '../controls/DialogSurface'
 import { Textarea as ControlTextarea } from '../controls/Textarea'
 import { TextField as ControlInput } from '../controls/TextField'
@@ -362,7 +363,7 @@ function formatOperationTime(locale: CollaborationLocale, value: string): string
 function workItemOwner(item: WorkspaceMyWorkItem, messages: PlatformMessages) {
   if (item.assignee_group_id) {
     return {
-      name: item.assignee_group_name || messages.group,
+      name: issueGroupLabel(item, { group: messages.group }) ?? messages.group,
       kind: messages.group,
       icon: UsersRound,
     }

@@ -12,6 +12,8 @@ pub(crate) mod managed;
 pub(crate) mod managed_jobs;
 #[path = "robot_manager_failures.rs"]
 mod manager_failures;
+#[path = "robot_reports.rs"]
+pub(crate) mod reports;
 pub(crate) use wegent_project_coordination::project_execution as model;
 #[path = "robot_projection.rs"]
 pub(crate) mod projection;

@@ -1,3 +1,4 @@
+import { getProcessingAnchor, type OpenSubagent } from './subagentPresentation'
 import { Fragment, memo, useCallback, useMemo, useState } from 'react'
 import { recordComponentRenderDiagnostic } from '../conversationDiagnostics'
 import { useConversationTranslation } from '../ConversationTranslation'
@@ -86,7 +87,7 @@ interface ToolBlocksDisplayProps {
   onOpenAssistantPlan?: (request: AssistantPlanOpenRequest) => void
   hideRequestUserInputBlocks?: boolean
   hiddenRequestUserInputIds?: ReadonlySet<string>
-  onOpenSubagent?: (block: SubagentBlock) => void
+  onOpenSubagent?: OpenSubagent
 }
 
 export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
@@ -172,7 +173,8 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
         if (pendingSubagents.length === 0) return
         items.push({
           type: 'subagent_group',
-          id: `subagents:${pendingSubagents.map(block => block.id).join(':')}`,
+          // Appending a sibling must not remount agents that are already working.
+          id: `subagents:${getProcessingAnchor(pendingSubagents[0])}`,
           blocks: pendingSubagents,
         })
         pendingSubagents = []

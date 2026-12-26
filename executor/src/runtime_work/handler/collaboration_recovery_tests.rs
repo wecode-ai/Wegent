@@ -117,3 +117,69 @@ async fn an_archived_or_replaced_manager_stops_before_the_next_request() {
             .is_err());
     }
 }
+
+#[tokio::test]
+async fn device_key_registers_without_secrets_then_refreshes_through_original_connection() {
+    let root = tempfile::tempdir().unwrap();
+    let registered = Arc::new(AtomicUsize::new(0));
+    let app = Router::new()
+        .route(
+            "/api/v1/cloud-projects/7/executions/assignment-status",
+            post(
+                |State(count): State<Arc<AtomicUsize>>, Json(body): Json<Value>| async move {
+                    if body["refresh_runtime_profiles"] == true {
+                        return StatusCode::UNAUTHORIZED;
+                    }
+                    count.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                },
+            ),
+        )
+        .with_state(registered.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let handler = round_handler(root.path(), &backend);
+    handler
+        .backend_connection
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .auth_token = "wg-test-device".into();
+    let cmd = command();
+    handler.store.upsert_task(source_link());
+    handler.persist_cloud_collaboration_round(&cmd).unwrap();
+    let attempts = AtomicUsize::new(0);
+    let relay: Arc<wegent_execution_contracts::ipc::DeviceRoleRelay> = Arc::new(
+        move |request, _| {
+            assert_eq!(registered.load(Ordering::SeqCst), 1);
+            assert_eq!(request["method"], "runtime.collaboration.manager_profiles");
+            assert_eq!(request["params"]["dispatch_task_id"], "dispatch-task-1");
+            assert_eq!(request["params"]["runtime_task_id"], "manager-task-1");
+            let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                if attempt == 0 {
+                    return Err("connection interrupted".to_owned());
+                }
+                Ok(
+                    json!({"id":request["id"],"ok":true,"result":{"manager_model_config":{"model":"renewed"}}}),
+                )
+            })
+        },
+    );
+    *handler.device_role_relay.lock().unwrap() =
+        Some(crate::runtime_work::reader::DeviceRoleConnection {
+            backend,
+            relay: Arc::downgrade(&relay),
+        });
+    let profiles = tokio::time::timeout(
+        Duration::from_secs(5),
+        handler.publish_fresh_cloud_manager(&cmd, &cmd.manager_runtime_task_id, true),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(profiles["manager_model_config"]["model"], "renewed");
+    server.abort();
+}

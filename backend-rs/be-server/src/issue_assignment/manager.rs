@@ -81,6 +81,32 @@ fn choices(intent: &Value, id: &str, config: &Value) -> Option<Value> {
     (result != json!({})).then_some(result)
 }
 
+/// Resolve device aliases once for both the resumed session and the signed reply.
+pub(crate) async fn require_dispatch_devices(
+    tx: &mut Tx,
+    state: &AppState,
+    dispatch: &Execution,
+    devices: &[&str],
+) -> Result<(), FastApiError> {
+    if devices.iter().all(|id| *id == dispatch.runtime_device_id) {
+        return Ok(());
+    }
+    let aliases = wegent_device_identity::owned_device_identity_ids(
+        &TransactionView::new(tx, &state.mysql),
+        dispatch.executor_owner_user_id,
+        &dispatch.runtime_device_id,
+    )
+    .await
+    .map_err(assignment_write_error)?;
+    if devices
+        .iter()
+        .any(|id| !aliases.iter().any(|alias| alias == *id))
+    {
+        return Err(denied());
+    }
+    Ok(())
+}
+
 impl Manager {
     pub(super) async fn prepare(
         &self,
@@ -154,6 +180,7 @@ impl Manager {
                 tx,
                 state,
                 &dispatch,
+                &item,
                 root.as_ref().ok_or_else(denied)?,
                 i64::from(user),
             ))
@@ -191,69 +218,112 @@ impl Manager {
         )
     }
 
-    async fn require_reply(
+    async fn authorized_reply(
         &self,
         tx: &mut Tx,
         state: &AppState,
         dispatch: &Execution,
-        root: &Message,
+        issue: &store::Node,
         user: i64,
-    ) -> Result<(), FastApiError> {
+        device: &str,
+    ) -> Result<(Execution, String), FastApiError> {
+        use crate::socketio::device_pull_claim::{QUEUE_EXECUTION_COLUMNS, QueueExecutionRow};
         if self.task != Some(0) || dispatch.execution_environment == "wegent" {
             return Err(denied());
         }
-        let reply: Option<Execution> = tx
+        let queued: QueueExecutionRow = tx
             .fetch_optional(
-                format!("SELECT {COLUMNS} FROM loop_item_executions WHERE id=? FOR UPDATE"),
+                format!("SELECT {QUEUE_EXECUTION_COLUMNS} FROM loop_item_executions WHERE id=? FOR UPDATE"),
                 (self.execution,),
             )
             .await
-            .map_err(assignment_write_error)?;
-        let reply = reply.ok_or_else(denied)?;
+            .map_err(assignment_write_error)?.ok_or_else(denied)?;
+        let reply = queued.execution();
+        let parent = dispatch.context();
         let origin = reply.context();
         let trigger = origin["comment_trigger_message_id"]
             .as_str()
             .filter(|s| !s.is_empty())
             .ok_or_else(denied)?;
-        let scope: Option<(String,)> = tx
-            .fetch_optional(
-                "SELECT execution_scope FROM loop_item_executions WHERE id=?",
-                (reply.id,),
-            )
-            .await
-            .map_err(assignment_write_error)?;
-        if reply.cloud_project_id != dispatch.cloud_project_id
+        if parent["dispatch_protocol_version"] != 2
+            || reply.cloud_project_id != dispatch.cloud_project_id
             || reply.loop_item_id != dispatch.loop_item_id
-            || dispatch.context()["manager_agent_id"] != reply.agent_id
+            || parent["manager_agent_id"] != reply.agent_id
             || reply.executor_owner_user_id != dispatch.executor_owner_user_id
             || reply.assigner_user_id != user
             || reply.runtime_device_id.is_empty()
             || dispatch.runtime_device_id.is_empty()
             || origin["dispatch_role"] != "manager"
             || origin["collaboration_dispatch_execution_id"] != dispatch.id
-            || origin["dispatch_id"] != dispatch.context()["dispatch_id"]
+            || origin["dispatch_id"] != parent["dispatch_id"]
             || origin["comment_user_id"] != user
             || reply.runtime_task_id.is_empty()
             || origin["comment_continue_task_id"] != reply.runtime_task_id
-            || scope != Some((format!("comment:{trigger}"),))
-            || !authority::authorized_on(state, &mut &mut *tx, &reply, None)
+            || queued.execution_scope != format!("comment:{trigger}")
+            || !authority::authorized_on(state, &mut &mut *tx, &reply, Some(issue))
                 .await
                 .map_err(|_| FastApiError::internal())?
         {
             return Err(denied());
         }
-        if reply.runtime_device_id != dispatch.runtime_device_id
-            && !wegent_device_identity::owned_device_identity_ids(
-                &TransactionView::new(tx, &state.mysql),
-                dispatch.executor_owner_user_id,
-                &dispatch.runtime_device_id,
-            )
-            .await
-            .map_err(assignment_write_error)?
-            .contains(&reply.runtime_device_id)
-        {
+        require_dispatch_devices(tx, state, dispatch, &[device, &reply.runtime_device_id]).await?;
+        Ok((reply, trigger.to_owned()))
+    }
+
+    /// A signed comment continuation runs as the commenter, on the original
+    /// manager's device. Only its own active queue turn can decide the Issue.
+    pub(crate) async fn decision_trigger(
+        &self,
+        tx: &mut Tx,
+        board: &board::Board<'_>,
+        dispatch: &Execution,
+        issue: &store::Node,
+        session: (&str, &str),
+        turn: &str,
+    ) -> Result<i64, FastApiError> {
+        if self.batch != Some(0) {
             return Err(denied());
         }
+        let (device, runtime) = session;
+        let user = i64::from(board.actor.id);
+        let (reply, trigger) = self
+            .authorized_reply(tx, board.state, dispatch, issue, user, device)
+            .await?;
+        if !active_reply_turn(
+            &reply.status,
+            &reply.runtime_task_id,
+            reply.id,
+            runtime,
+            turn,
+        ) {
+            return Err(denied());
+        }
+        let (id,): (i64,) = tx.fetch_optional(
+            format!("SELECT id FROM project_chat_messages WHERE message_id=? AND project_id=? AND task_id=? AND sender_type='user' AND sender_id=? AND {} FOR UPDATE",store::LIVE),
+            (trigger,dispatch.cloud_project_id.as_str(),dispatch.loop_item_id.as_str(),user.to_string()),
+        ).await.map_err(assignment_write_error)?.ok_or_else(denied)?;
+        Ok(id)
+    }
+
+    async fn require_reply(
+        &self,
+        tx: &mut Tx,
+        state: &AppState,
+        dispatch: &Execution,
+        issue: &store::Node,
+        root: &Message,
+        user: i64,
+    ) -> Result<(), FastApiError> {
+        let (reply, trigger) = self
+            .authorized_reply(
+                tx,
+                state,
+                dispatch,
+                issue,
+                user,
+                &dispatch.runtime_device_id,
+            )
+            .await?;
         let active = &root.metadata.0["manager_reply_execution_id"];
         if let Some(id) = self.batch.filter(|n| *n != 0) {
             let row: Option<Message> = tx
@@ -271,7 +341,7 @@ impl Manager {
                 || batch.project_id != dispatch.cloud_project_id
                 || batch.task_id != dispatch.loop_item_id
                 || batch.agent_id != reply.agent_id
-                || batch.metadata.0["dispatch_id"] != origin["dispatch_id"]
+                || batch.metadata.0["dispatch_id"] != dispatch.context()["dispatch_id"]
                 || batch.metadata.0["manager_reply_execution_id"] != reply.id
                 || batch.metadata.0["coordination_round_id"].is_null()
             {
@@ -299,29 +369,11 @@ impl Manager {
             return Err(denied());
         }
         if root.status != "active" {
-            let decision = &root.metadata.0["final_decision"];
-            let item = store::get_on(&mut &mut *tx, "task", &dispatch.loop_item_id)
-                .await
-                .map_err(assignment_write_error)?
-                .ok_or_else(denied)?;
-            let reason: Option<(String,)> = tx
-                .fetch_optional(
-                    "SELECT termination_reason FROM loop_item_executions WHERE id=?",
-                    (dispatch.id,),
-                )
-                .await
-                .map_err(assignment_write_error)?;
-            if root.status != "completed"
-                || dispatch.status != "completed"
-                || reason != Some(("manager_status_decision".into(),))
-                || item.status != "in_review"
-                || decision["response"]["item"]["status"] != "in_review"
-                || decision["comment_id"]
-                    .as_i64()
-                    .map_or(trigger.created_at <= root.updated_at, |id| trigger.id <= id)
-            {
+            if root.status != "completed" {
                 return Err(denied());
             }
+            require_review_followup(tx, dispatch, issue, root.id, &root.metadata.0, trigger.id)
+                .await?;
         }
         tx.execute(
             "UPDATE project_chat_messages SET status='active',\
@@ -335,6 +387,42 @@ impl Manager {
     }
 }
 
+/// Only a newer, authenticated manager reply can follow a review handoff.
+/// Both assignment and status decisions hold the Issue, dispatch and root locks.
+pub(crate) async fn require_review_followup(
+    tx: &mut Tx,
+    dispatch: &Execution,
+    issue: &store::Node,
+    root_id: i64,
+    root: &Value,
+    trigger: i64,
+) -> Result<(), FastApiError> {
+    let decision = &root["final_decision"];
+    let boundary = decision["comment_id"]
+        .as_i64()
+        .or_else(|| decision["review_after_id"].as_i64());
+    if dispatch.status != "completed"
+        || issue.status != "in_review"
+        || decision["response"]["item"]["status"] != "in_review"
+        || boundary.is_some_and(|id| trigger <= id)
+    {
+        return Err(denied());
+    }
+    let allowed: Option<(i64,)> = tx.fetch_optional(
+        "SELECT id FROM loop_item_executions WHERE id=? AND termination_reason='manager_status_decision'
+         AND (? OR EXISTS (SELECT 1 FROM project_chat_messages r JOIN project_chat_messages c ON c.id=?
+                           WHERE r.id=? AND c.created_at>r.updated_at))",
+        (dispatch.id, boundary.is_some(), trigger, root_id),
+    ).await.map_err(assignment_write_error)?;
+    allowed.map(|_| ()).ok_or_else(denied)
+}
+
+fn active_reply_turn(status: &str, task: &str, execution: i64, runtime: &str, turn: &str) -> bool {
+    matches!(status, "running" | "claimed")
+        && task == runtime
+        && turn == format!("{task}-execution-{execution}")
+}
+
 impl Handoff {
     pub(super) fn dispatch_id(&self) -> i64 {
         self.dispatch.id
@@ -345,22 +433,6 @@ impl Handoff {
         tx: &mut Tx,
         state: &AppState,
     ) -> MysqlResult<Option<projection::Effects>> {
-        let row = self.dispatch;
-        let now = chrono::Utc::now().naive_utc();
-        let changed = tx
-            .execute(
-                "UPDATE loop_item_executions SET status='completed',completed_at=?,\
-             lease_expires_at='1970-01-01 00:00:01',observed_state='completed',\
-             sync_state='in_sync',observed_at=?,termination_reason='manager_assignment',\
-             version=version+1,updated_at=? WHERE id=? AND status=? AND version=?",
-                (now, now, now, row.id, row.status.as_str(), row.version),
-            )
-            .await?;
-        if changed.rows_affected != 1 {
-            return Err(MysqlError::InvalidQuery {
-                reason: VERSION_CONFLICT.into(),
-            });
-        }
         if let Some(id) = self.root {
             tx.execute(
                 "UPDATE project_chat_messages SET status='completed' WHERE id=?",
@@ -368,9 +440,74 @@ impl Handoff {
             )
             .await?;
         }
-        projection::terminal_on(tx, state, &row, "completed", "", "", now, true)
+        complete_manager_dispatch(tx, state, &self.dispatch, None)
             .await
             .map(Some)
+    }
+}
+
+/// Settle only the locked dispatch version; a comment continuation owns
+/// a separate execution and must finish through its normal Runtime events.
+pub(crate) async fn complete_manager_dispatch(
+    tx: &mut Tx,
+    state: &AppState,
+    row: &Execution,
+    decision: Option<&str>,
+) -> MysqlResult<projection::Effects> {
+    let (reason, note) = match decision {
+        Some(reason) => (
+            "manager_status_decision",
+            Some(reason.chars().take(500).collect::<String>()),
+        ),
+        None => ("manager_assignment", None),
+    };
+    let now = chrono::Utc::now().naive_utc();
+    let changed = tx
+            .execute(
+                "UPDATE loop_item_executions SET status='completed',completed_at=?,\
+             lease_expires_at='1970-01-01 00:00:01',observed_state='completed',\
+             sync_state='in_sync',observed_at=?,termination_reason=?,execution_note=COALESCE(?,execution_note),\
+             version=version+1,updated_at=? WHERE id=? AND status=? AND version=?",
+                (now, now, reason, note.as_deref(), now, row.id, row.status.as_str(), row.version),
+            )
+            .await?;
+    if changed.rows_affected != 1 {
+        return Err(MysqlError::InvalidQuery {
+            reason: VERSION_CONFLICT.into(),
+        });
+    }
+    projection::terminal_on(
+        tx,
+        state,
+        row,
+        "completed",
+        "",
+        note.as_deref().unwrap_or_default(),
+        now,
+        true,
+    )
+    .await
+}
+
+#[test]
+fn manager_decision_requires_the_active_reply_execution_and_its_session() {
+    for status in ["running", "claimed"] {
+        assert!(active_reply_turn(
+            status,
+            "manager",
+            4,
+            "manager",
+            "manager-execution-4"
+        ));
+    }
+    for (status, runtime, turn) in [
+        ("completed", "manager", "manager-execution-4"),
+        ("cancelled", "manager", "manager-execution-4"),
+        ("running", "another", "manager-execution-4"),
+        ("running", "manager", "manager-execution-1"),
+        ("running", "manager", "another-execution-4"),
+    ] {
+        assert!(!active_reply_turn(status, "manager", 4, runtime, turn));
     }
 }
 

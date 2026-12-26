@@ -219,7 +219,7 @@ export function DesktopWorkbenchPaneView({
     reviewState,
     browserStates,
     setRightPanelExpanded,
-    setSelectedSubagentConversationId,
+    setSelectedSubagentActivityId,
     setTemporaryChatAddresses,
     setFileWorkspaceDirty,
     subagentConversations,
@@ -566,7 +566,7 @@ export function DesktopWorkbenchPaneView({
                   selectedSubagentBlock ? (
                     <SubagentConversationPanel
                       block={selectedSubagentBlock}
-                      onBack={() => setSelectedSubagentConversationId(null)}
+                      onBack={() => setSelectedSubagentActivityId(null)}
                       onOpenSubagent={openSubagentConversation}
                       onOpenWorkspaceFile={openWorkspaceFileFromMessage}
                       transcriptMessages={selectedSubagentTranscript?.messages}

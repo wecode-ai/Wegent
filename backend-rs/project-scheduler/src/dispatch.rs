@@ -15,7 +15,7 @@ use wegent_backend_persistence::sql_support::StatementArg;
 use wegent_device_identity as devices;
 use wegent_project_coordination::{project_authority as authority, project_issues as issues};
 
-pub(super) async fn run(state: &Scheduler<'_>, rule: &Node, run: &Node) -> Result<()> {
+pub async fn run(state: &Scheduler<'_>, rule: &Node, run: &Node) -> Result<()> {
     if !matches!(run.status.as_str(), "pending" | "queued") {
         return Ok(());
     }

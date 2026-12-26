@@ -6,7 +6,7 @@ import {
 import type { WorkingMethodsReview } from './workingMethodsReview'
 import { leaveWorkbench } from '@wegent/collaboration/project-workbench'
 import type { InitialIssueAssignee } from '@wegent/collaboration/platform'
-import { reportInvitedIssueViewed } from '@/telemetry/businessEvents'
+import { reportInvitedIssueViewed, trackBusinessEvent } from '@/telemetry/businessEvents'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -194,9 +194,10 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
     : null
   const [appliedFocus, setAppliedFocus] = useState<{ scope: string; key: string | null }>()
   const personal = useCloudIssueApis(cloudConnection)?.personal
+  const cloudUserId = cloudConnection.user?.id
   const personalIssuesApi = useMemo(
-    () => (personal ? observePersonalIssues(personal) : null),
-    [personal]
+    () => (personal ? observePersonalIssues(personal, cloudUserId) : null),
+    [personal, cloudUserId]
   )
   const templateScope = `${templateBackend}:${cloudConnection.user?.id ? 'account' : 'local'}:${templateOwnerId}`
   if (
@@ -231,6 +232,14 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
     setIndependentSelection({
       scope: templateScope,
       selection,
+      assignee:
+        selection &&
+        independentSelection.scope === templateScope &&
+        independentSelection.assignee?.kind === 'agent' &&
+        independentSelection.assignee.instanceId &&
+        (independentSelection.selection === null || independentSelection.selection === selection)
+          ? independentSelection.assignee
+          : undefined,
       delegated:
         selection != null &&
         independentSelection.scope === templateScope &&
@@ -288,7 +297,10 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
     [templateScope]
   )
   const cloudApi = props.services.sharedWorkspaceApi
-  const api = useMemo(() => cloudApi && observeWorkspace(cloudApi, 'cloud'), [cloudApi])
+  const api = useMemo(
+    () => cloudApi && observeWorkspace(cloudApi, 'cloud', cloudUserId),
+    [cloudApi, cloudUserId]
+  )
   const details = props.services.projectSpaceDetailServices
   const observedDetails = useMemo(
     () => ({
@@ -484,10 +496,12 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
     navigation.getSnapshot,
     navigation.getSnapshot
   )
-  const setLocation: Dispatch<SetStateAction<CollaborationPlatformLocation>> = next =>
-    navigation.updateLocation(
-      typeof next === 'function' ? next(navigation.getSnapshot().location) : next
-    )
+  const setLocation: Dispatch<SetStateAction<CollaborationPlatformLocation>> = next => {
+    const current = navigation.getSnapshot().location
+    const target = typeof next === 'function' ? next(current) : next
+    if (target.projectId && target.projectId !== current.projectId) navigation.navigate(target)
+    else navigation.updateLocation(target)
+  }
   const navigatePlatform = useCallback<typeof navigation.navigate>(
     (...args) => {
       const current = navigation.getSnapshot().location
@@ -679,6 +693,8 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
             mainRef: setMainPanel,
             settingsPages: DesktopProjectSettingsPages,
             onInvitedIssueViewed: reportInvitedIssueViewed,
+            onProjectCreationStep: (source, step) =>
+              queueMicrotask(() => trackBusinessEvent('collaboration_funnel', { source, step })),
             convertLocalProjectToCloud: project => {
               migration.select(project)
               if (!cloudConnection.isConnected) setCloudLoginIntent('general')
@@ -687,6 +703,7 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
             issueHomeDraft,
             templateStore,
             templateNavigation: true,
+            agentInstances: personalIssuesApi?.agentInstances,
             delegateIssue: (assignee, projectId) =>
               personalIssuesApi
                 ? setIndependentSelection({

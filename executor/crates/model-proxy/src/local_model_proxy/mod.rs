@@ -255,6 +255,11 @@ impl LocalModelProxyUpstream {
         self.is_official_chatgpt_codex() && self.api_key.is_empty()
     }
 
+    pub fn forwards_hosted_tools(&self) -> bool {
+        self.api_format == "openai-responses"
+            && self.codex_request_mode != CodexRequestMode::Standard
+    }
+
     fn responses_tool_capabilities(&self) -> ResponsesToolCapabilities {
         if self.codex_request_mode == CodexRequestMode::Standard {
             return ResponsesToolCapabilities {

@@ -85,7 +85,7 @@ export interface DesktopPaneWorkspaceSnapshot {
   rightPanelTabs: RightWorkspacePanelTab[]
   closedBrowserTabs: ClosedBrowserTab[]
   selectedAssistantPlan: SelectedAssistantPlan | null
-  selectedSubagentConversationId: string | null
+  selectedSubagentActivityId: string | null
   subagentTranscripts: Record<string, SubagentTranscriptState>
   rightPanelExtensionTabs: Partial<
     Record<RightWorkspaceExtensionTab, RightWorkspaceExtensionTabState>
@@ -261,9 +261,9 @@ export function createDesktopPaneWorkspaceState(initial: DesktopPaneWorkspaceSna
     setSelectedAssistantPlan: (
       value: SetStateAction<DesktopPaneWorkspaceSnapshot['selectedAssistantPlan']>
     ) => update('selectedAssistantPlan', value),
-    setSelectedSubagentConversationId: (
-      value: SetStateAction<DesktopPaneWorkspaceSnapshot['selectedSubagentConversationId']>
-    ) => update('selectedSubagentConversationId', value),
+    setSelectedSubagentActivityId: (
+      value: SetStateAction<DesktopPaneWorkspaceSnapshot['selectedSubagentActivityId']>
+    ) => update('selectedSubagentActivityId', value),
     setSubagentTranscripts: (
       value: SetStateAction<DesktopPaneWorkspaceSnapshot['subagentTranscripts']>
     ) => update('subagentTranscripts', value),
@@ -382,7 +382,7 @@ export function createDesktopPaneWorkspaceStateForPane(
     })(),
     closedBrowserTabs: [],
     selectedAssistantPlan: initialWorkspaceState?.selectedAssistantPlan ?? null,
-    selectedSubagentConversationId: null,
+    selectedSubagentActivityId: null,
     subagentTranscripts: {},
     rightPanelExtensionTabs: initialWorkspaceState?.rightPanelExtensionTabs ?? {},
     temporaryChatAddresses: initialWorkspaceState?.temporaryChatAddresses ?? {},

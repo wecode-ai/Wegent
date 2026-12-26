@@ -14,7 +14,12 @@ test('authenticates the registered host routes before any capability dispatch', 
     stop() {},
     describe: () => ({
       protocolVersion: 1,
-      capabilities: ['app.getVersion', 'secureStorage.get', 'secureStorage.set'],
+      capabilities: [
+        'app.getVersion',
+        'secureStorage.get',
+        'secureStorage.set',
+        'browser.projectPost',
+      ],
     }),
     invoke: async () => {
       invocations += 1
@@ -84,7 +89,7 @@ test('requests bounded DSH exit when the Electron host disconnects', () => {
   assert.deepEqual(exits, [0])
 })
 
-test('denies secret reads, writes and deletes over HTTP even for authenticated same-origin requests', async t => {
+test('denies browser session POST and secret reads, writes and deletes over HTTP even for authenticated same-origin requests', async t => {
   const routes = new Map()
   const cleanups = []
   let invocations = 0
@@ -111,10 +116,15 @@ test('denies secret reads, writes and deletes over HTTP even for authenticated s
     effect: factory => cleanups.push(factory()),
   })
   t.after(() => cleanups.reverse().forEach(cleanup => cleanup?.()))
-  for (const operation of ['get', 'set', 'delete']) {
+  for (const capability of [
+    'secureStorage.get',
+    'secureStorage.set',
+    'secureStorage.delete',
+    'browser.projectPost',
+  ]) {
     const req = Readable.from([
       JSON.stringify({
-        capability: `secureStorage.${operation}`,
+        capability,
         params: { key: 'model.key', value: 'replacement' },
       }),
     ])

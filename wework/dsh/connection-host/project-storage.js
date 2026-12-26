@@ -2,19 +2,36 @@ import { mkdir, opendir, readFile, readdir, rename, rm, writeFile } from 'node:f
 import { join } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
 
+import { postGrant, preparePost } from './project-post.js'
+
 const queues = new Map()
 // Only immutable per-revision grants are cached. Recheck the small active header for every request.
 const grants = new Map()
 
-function grantIndex({ definition, automatic = [] }) {
+function grantIndex({ definition, automatic = [], postValues }) {
   check(Array.isArray(automatic), 'permission')
   const enabled = new Set(automatic)
   const index = new Map()
-  for (const { id, url, review } of definition.actions ?? []) {
-    check(!index.has(slug(id)) && typeof url === 'string' && url)
+  let sources
+  for (const action of definition.actions ?? []) {
+    const { id, url, review, kind } = action
+    check(!index.has(slug(id)))
     check(review === undefined || review === 'required')
     check(!review || !enabled.has(id), 'permission')
-    index.set(id, { url, automatic: enabled.has(id) })
+    if (kind === 'browserPost') {
+      sources ??= new Map(definition.sources?.map(source => [source.id, source]))
+      check(typeof definition.program === 'string' && sources.size === definition.sources?.length)
+      const post = postGrant(action, sources, postValues)
+      index.set(id, {
+        url: kind,
+        post,
+        grant: hash([post.target, action.fields]),
+        automatic: enabled.has(id),
+      })
+    } else {
+      check(kind === undefined && typeof url === 'string' && url)
+      index.set(id, { url, automatic: enabled.has(id) })
+    }
   }
   for (const id of enabled) check(index.has(id), 'permission')
   return index
@@ -314,6 +331,7 @@ export function projectStorage(root, scope, signal) {
         model: body.model,
         modelLabel: body.modelLabel,
         automatic: body.automatic,
+        postValues: body.postValues,
         installation: body.installation,
       }
       await mkdir(records(id), { recursive: true, mode: 0o700 })
@@ -434,43 +452,61 @@ export function projectStorage(root, scope, signal) {
     return join(records(id), 'event-' + key + '.json')
   }
   async function receipts(body) {
-    await active(body)
+    const installed = await active(body)
+    let destinations
     check(Array.isArray(body.events))
     const index = new Map(body.events.map(event => [event.eventId, event.digest]))
     return batch(signal, [...index.keys()], async key => {
       const prior = await read(receipt(body.id, key), null)
       check(!prior || prior.digest === index.get(key), 'conflict')
+      if (prior?.grant) {
+        // A changed account or destination cannot inherit a successful send, even after reinstall.
+        destinations ??= installedGrants(body.id, installed.revision)
+        check((await destinations).get(prior.action)?.grant === prior.grant, 'conflict')
+      }
       return prior?.status
     })
   }
-  async function destinationFor(body) {
-    const { definition, revision } = await active(body)
-    const event = body.payload
-    const path = content(body.id, revision)
+  async function installedGrants(id, revision) {
+    const path = content(id, revision)
     let index = grants.get(path)
     if (!index) {
       const item = await read(path, null)
-      check(item?.revision === revision && item.definition?.id === definition.id, 'changed')
+      check(item?.revision === revision && item.definition?.id === id, 'changed')
       index = grantIndex(item)
       remember(path, index)
     }
+    return index
+  }
+  async function destinationFor(body) {
+    const { definition, revision, lastRun } = await active(body)
+    const event = body.payload
+    const index = await installedGrants(body.id, revision)
     const destination = index.get(event.id)
     check(
       destination && typeof event.key === 'string' && event.key.trim() && event.key.length <= 256,
       'permission'
     )
     const eventId = hash([scope, definition.id, destination.url, event.id, event.key])
-    return { destination, eventId }
+    return { destination, eventId, lastRun }
   }
   async function receiptStatus(body) {
-    const { eventId } = await destinationFor(body)
+    const { eventId, destination } = await destinationFor(body)
     const entry = await read(receipt(body.id, eventId), null)
+    check(!entry || entry.grant === destination.grant, 'conflict')
     return entry?.status ?? 'none'
   }
-  async function deliver(body, send) {
+  async function postResult(body) {
+    const { destination, eventId } = await destinationFor(body)
+    check(destination.post, 'permission')
+    const entry = await read(receipt(body.id, eventId), null)
+    check(!entry || entry.grant === destination.grant, 'conflict')
+    return { status: entry?.status ?? 'none', ...entry?.result }
+  }
+  async function deliver(body, send, browserPost) {
     return serial(records(body.id), async () => {
       const event = body.payload
-      const { destination, eventId } = await destinationFor(body)
+      const { destination, eventId, lastRun } = await destinationFor(body)
       check(event.integration === body.id && event.eventId === eventId, 'permission')
       const reviewed = body.reviewed
       check(
@@ -483,10 +519,12 @@ export function projectStorage(root, scope, signal) {
       const path = receipt(body.id, event.eventId)
       const prior = await read(path, null)
       const digest = hash(event.body)
-      check(!prior || prior.digest === digest, 'conflict')
+      const { post, grant } = destination
+      const signature = post ? { digest, grant, action: event.id } : { digest }
+      check(!prior || (prior.digest === digest && prior.grant === grant), 'conflict')
       if (reviewed === 'decline') {
         check(!prior, 'changed')
-        await write(path, { digest, status: 'declined' })
+        await write(path, { ...signature, status: 'declined' })
         return null
       }
       check(prior?.status !== 'declined', 'changed')
@@ -494,9 +532,38 @@ export function projectStorage(root, scope, signal) {
       // A normal confirmation cannot double as permission to retry a lost response.
       if (prior) check(reviewed === 'pending', 'unconfirmed')
       else check(reviewed !== 'pending', 'changed')
-      await write(path, { digest, status: 'pending' })
-      await send(destination.url, event)
-      await write(path, { digest, status: 'sent' })
+      if (post) {
+        // A connection loss after dispatch can never authorize a second POST.
+        check(!prior, 'unconfirmed')
+        check(browserPost, 'deviceCapability')
+        check(
+          lastRun?.outcome === 'started' &&
+            (reviewed === 'ready'
+              ? lastRun.mode === 'confirm'
+              : ['sync', 'review'].includes(lastRun.mode)),
+          'permission'
+        )
+        const request = preparePost(post, event.body)
+        request.batch = hash([scope, body.id, body.revision, lastRun.at, event.id, grant])
+        request.keepPage = body.keepPage === true && reviewed === undefined
+        signal?.throwIfAborted()
+        await write(path, { ...signature, status: 'pending' })
+        if (signal?.aborted) {
+          await rm(path)
+          signal.throwIfAborted()
+        }
+        const response = await browserPost(request, signal)
+        if (response?.notSent === true) {
+          await rm(path)
+          check(false, response.error === 'browserAccount' ? 'browserAccount' : 'browserBlocked')
+        }
+        check(response?.result, 'unconfirmed')
+        await write(path, { ...signature, status: 'sent', result: response.result })
+      } else {
+        await write(path, { digest, status: 'pending' })
+        await send(destination.url, event)
+        await write(path, { digest, status: 'sent' })
+      }
       return null
     })
   }
@@ -514,6 +581,7 @@ export function projectStorage(root, scope, signal) {
     finish,
     deliver,
     receiptStatus,
+    postResult,
     receipts,
   }
 }

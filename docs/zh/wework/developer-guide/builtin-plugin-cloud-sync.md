@@ -30,11 +30,13 @@ Backend 和 standalone 镜像构建会运行 `scripts/stage-cloud-builtin-plugin
 
 ### 无变化的周期请求
 
-只有带 `trigger=periodic` 的自动核对可以复用完整快照的成功回执。后端先完成鉴权、设备别名解析和内置策略检查，再比较账号期望版本、设备绑定、下发代次和插件授权状态。命中时返回 `unchanged: true`，不分配新代次，也不发送插件 RPC。注册、手动同步和独立技能或 MCP 同步仍走原流程。
+显式周期请求（`trigger=periodic`）和通过来源校验的旧版定时请求可以复用完整快照的成功回执。后端先完成鉴权、设备别名解析和内置策略检查，再比较账号期望版本、设备绑定、下发代次和插件授权状态。命中时返回 `unchanged: true`，不分配新代次，也不发送插件 RPC。注册、手动同步和独立技能或 MCP 同步仍走原流程。
 
 当前仅复用带有完整 v2 快照确认的回执。策略查询最多读取 33 条安装记录。超过 32 项、依赖动态授权或无法确认安装状态时，后端执行完整核对。
 
 旧 Runtime 可以省略健康信息。新 Runtime 从当前后端、账号和设备的 Manifest 读取完整应用记录，周期请求附带 `healthy`，健康时还附带 `applied_revision`。本地记录异常或发现运行目录缺失会触发完整核对。轮转检查不读取包内容，深层损坏仍由完整审计和执行前校验发现。成功回执满 24 小时后，下一次周期请求执行完整审计。
+
+按 `source` 分组，对比相同时间窗口内的命中率、HTTP P50/P95、ACK 等待和 RPC 次数。`plugin_reconcile_http.periodic` 仅标记显式周期请求。旧版个人密钥请求若符合空 POST 特征（仅按顺序携带 `device_id`、`reconcile=true`，无 JSON 内容类型或 User-Agent），记为 `legacy_candidate`。候选仍需匹配在线连接的个人密钥 ID、设备路由和运行实例，并支持 v2。结合 `hit` 和 `reason` 判断结果。其他无触发标记的密钥对账记为 `unmarked_key`，包括带 JSON 内容类型的主动对账。非对账同步在 `plugin_sync_http` 中记为 `manual`。
 
 按时间窗口统计 `plugin_periodic_reconcile` 中的命中比例、未命中原因和强制修复次数。用 `plugin_sync_rpc_publish` 统计含重发在内的发布尝试，分别观察 `plugin_reconcile_http.http_elapsed_ms` 和 `plugin_sync_rpc_ack.ack_elapsed_ms`。按 Pod 对照共享队列的 `runtime:rpc queue is full; the call is dropped` 日志，队列丢弃数涵盖其他 RPC。
 

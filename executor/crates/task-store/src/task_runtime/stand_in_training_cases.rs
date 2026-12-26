@@ -1,21 +1,21 @@
 //! Training and approval recheck the same evidence inside the current database snapshot.
 use super::*;
 
+const CAPACITY: i64 = 1000;
+
 pub(super) fn is_cloud_issue(source: &Value) -> bool {
     source["providerId"] == super::super::personal_stand_in::ISSUE_COMMENTS_PROVIDER
         && source["profile"] == "cloud"
 }
 
-/// Issue an idempotent case key only while the same learning role can still use this evidence.
-pub(super) fn verified_memory_key(
+/// Authorize evidence in the same database snapshot that will store it.
+pub(super) fn verify_training_grant(
     connection: &Connection,
     settings: &Value,
-    user: i64,
     device: &str,
     input: &Value,
-) -> Result<String, TaskRuntimeError> {
-    let evidence = &input["evidence"];
-    let case = &evidence["trainingCase"];
+) -> Result<(), TaskRuntimeError> {
+    let case = &input["evidence"]["trainingCase"];
     if !settings["lifecycle"]["status"].is_null()
         || !stand_in_identities(settings).iter().any(|role| {
             role["executionDeviceId"] == device
@@ -32,10 +32,10 @@ pub(super) fn verified_memory_key(
             "Training case scope is no longer available".into(),
         ));
     }
-    Ok(training_memory_key(user, evidence))
+    Ok(())
 }
 
-fn training_memory_key(user: i64, evidence: &Value) -> String {
+pub(super) fn training_memory_key(user: i64, evidence: &Value) -> String {
     let case = &evidence["trainingCase"];
     let source_record = json!([
         user,
@@ -64,7 +64,6 @@ pub(super) fn reserve_memory_slot(
     user: i64,
     case: Option<&Value>,
 ) -> Result<(), TaskRuntimeError> {
-    const CAPACITY: i64 = 1000;
     let Some(case) = case else {
         let count: i64 = connection.query_row(
             "SELECT count(*) FROM loop_items WHERE resource_type='stand_in_memory' AND json_extract(metadata,'$.userId')=?1
@@ -77,24 +76,39 @@ pub(super) fn reserve_memory_slot(
         }
         return Ok(());
     };
+    trim_training_cases(
+        connection,
+        user,
+        case["kind"] == "observation",
+        CAPACITY - 1,
+    )
+}
+
+fn trim_training_cases(
+    connection: &Connection,
+    user: i64,
+    observations: bool,
+    keep: i64,
+) -> Result<(), TaskRuntimeError> {
     // Keep the most recently collected cases. Panel edits lose their case evidence and
     // become ordinary memories. Source observations rotate separately from Ghost evidence.
-    let mut query = connection.prepare_cached(
-        "SELECT id FROM loop_items WHERE resource_type='stand_in_memory' AND json_extract(metadata,'$.userId')=?1
+    let oldest: String = connection.prepare_cached(
+        "SELECT json_group_array(id) FROM (
+         SELECT id FROM loop_items WHERE resource_type='stand_in_memory' AND json_extract(metadata,'$.userId')=?1
          AND json_type(metadata,'$.evidence.trainingCase')='object'
          AND (json_extract(metadata,'$.evidence.trainingCase.kind') IS 'observation')=?3
-         ORDER BY created_at DESC,id DESC LIMIT -1 OFFSET ?2")?;
-    let oldest = query
-        .query_map(
-            params![user, CAPACITY - 1, case["kind"] == "observation"],
-            |row| row.get::<_, String>(0),
-        )?
-        .collect::<Result<Vec<_>, _>>()?;
-    for id in oldest {
-        super::super::stand_in_ghost_proposals::forget_evidence(connection, user, &id)?;
+         ORDER BY created_at DESC,id DESC LIMIT -1 OFFSET ?2)")?
+        .query_row(params![user, keep, observations], |row| row.get(0))?;
+    if oldest != "[]" {
+        super::super::stand_in_ghost_proposals::forget_evidence_batch(connection, user, &oldest)?;
+        // Drive the delete from the small eviction list, not the resource type index.
         connection.execute(
-            "DELETE FROM loop_items WHERE id=?1 AND resource_type='stand_in_memory'",
-            [id],
+            "DELETE FROM loop_items WHERE rowid IN (
+                SELECT item.rowid FROM json_each(?1) ids
+                CROSS JOIN loop_items item ON item.id=ids.value
+                WHERE item.resource_type='stand_in_memory' AND json_extract(item.metadata,'$.userId')=?2
+             )",
+            params![oldest, user],
         )?;
     }
     Ok(())
@@ -132,6 +146,86 @@ pub(in super::super) fn local_issue_visible(
 }
 
 impl LocalTaskStore {
+    /// Store a case whose source, speaker, sequence and text the runtime verified.
+    pub fn save_verified_training_memory(
+        &self,
+        user: i64,
+        device: &str,
+        input: Value,
+    ) -> Result<Value, TaskRuntimeError> {
+        self.save_memory_with_evidence(user, device, input, true)
+    }
+
+    /// All verified replies on a page share one grant and one capacity check.
+    pub fn save_verified_training_demonstrations(
+        &self,
+        user: i64,
+        device: &str,
+        evidence: Vec<Value>,
+    ) -> Result<(), TaskRuntimeError> {
+        use super::super::personal_stand_in::training_memory_scope;
+        let Some(first) = evidence.first() else {
+            return Ok(());
+        };
+        let binding = &first["trainingCase"];
+        let source = &binding["source"];
+        // Remote project ACLs cannot be checked when replaying stored text.
+        if is_cloud_issue(source) {
+            return Ok(());
+        }
+        if !source.is_object()
+            || evidence.iter().any(|item| {
+                let case = &item["trainingCase"];
+                case["kind"] != "demonstration"
+                    || case["roleId"] != binding["roleId"]
+                    || case["source"] != *source
+                    || item["taskId"] != first["taskId"]
+            })
+        {
+            return Err(TaskRuntimeError::Invalid(
+                "Demonstrations must belong to one source and role".into(),
+            ));
+        }
+        let scope = training_memory_scope(source);
+        let rows: Vec<_> = evidence
+            .into_iter()
+            .filter_map(|mut item| {
+                item["trainingCase"]["evidenceOnly"] = json!(true);
+                let key =
+                    Self::training_memory_write_key(user, item["excerpt"].as_str()?, &item).ok()?;
+                let mut input = json!({"scope":scope,"sourceTaskId":item["taskId"]});
+                input["evidence"] = item;
+                Some((key, input))
+            })
+            .collect();
+        let Some((_, first)) = rows.first() else {
+            return Ok(());
+        };
+        let mut guard = self.connection()?;
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let settings = read_personal(&tx, user, device)?;
+        if !valid_scope(&settings, &scope) {
+            return Err(TaskRuntimeError::Invalid(
+                "Invalid demonstration scope".into(),
+            ));
+        }
+        verify_training_grant(&tx, &settings, device, first)?;
+        let mut added = false;
+        for (key, input) in rows {
+            let content = validate_memory_content(input["evidence"]["excerpt"].as_str())?;
+            match Self::save_memory_row(&tx, user, &input, content, Some(key), true) {
+                Ok((_, inserted)) => added |= inserted,
+                Err(TaskRuntimeError::MemorySuppressed) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        if added {
+            trim_training_cases(&tx, user, false, CAPACITY)?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
     /// Validate model input before the executor records a durable pending review write.
     pub fn training_memory_write_key(
         user: i64,
@@ -408,6 +502,23 @@ mod tests {
             )
             .unwrap();
         assert_eq!(status, "obsolete");
+        db.execute_batch(
+            r#"INSERT INTO loop_items(id,resource_type,user_id,status,metadata,created_at,updated_at)
+               VALUES ('round','ghost_evaluation',7,'unchanged','{"judgments":[],"evidence":[{"id":"case-3"}]}','0','0'),
+                      ('kept','ghost_evaluation',7,'pending','{"evidence":[{"id":"case-4"}]}','0','0')"#,
+        ).unwrap();
+        trim_training_cases(&db, 7, false, CAPACITY - 2).unwrap();
+        for id in ["case-2", "case-3"] {
+            assert!(get_item_from(&db, id, "stand_in_memory").unwrap().is_none());
+        }
+        let evaluation = |id| {
+            get_item_from(&db, id, "ghost_evaluation")
+                .unwrap()
+                .unwrap()
+                .metadata
+        };
+        assert!(evaluation("round")["judgments"].is_null());
+        assert_eq!(evaluation("kept")["evidence"][0]["id"], "case-4");
     }
 
     #[test]
@@ -549,9 +660,31 @@ mod tests {
             .unwrap()
             .is_empty());
         assert!(matches!(
-            store.save_verified_training_memory(7, "mac", input),
+            store.save_verified_training_memory(7, "mac", input.clone()),
             Err(TaskRuntimeError::MemorySuppressed)
         ));
+        let original = input["evidence"].clone();
+        let mut fresh = original.clone();
+        fresh["messageId"] = json!("m3");
+        fresh["excerpt"] = json!("Ask which release is affected.");
+        fresh["trainingCase"]["expected"] = fresh["excerpt"].clone();
+        let mut ungranted = fresh.clone();
+        ungranted["trainingCase"]["roleId"] = json!("@primary");
+        assert!(store
+            .save_verified_training_demonstrations(7, "mac", vec![fresh.clone(), ungranted])
+            .is_err());
+        assert!(store.stand_in_memories(7).unwrap().is_empty());
+        store
+            .save_verified_training_demonstrations(7, "mac", vec![original, fresh.clone(), fresh])
+            .unwrap();
+        let retained = store.stand_in_memories(7).unwrap();
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0]["evidence"]["messageId"], "m3");
+        assert_eq!(retained[0]["content"], "Ask which release is affected.");
+        assert!(store
+            .recall_stand_in_memories(7, "mac", Some(&role), Some(&scope))
+            .unwrap()
+            .is_empty());
         config["roles"][0]["connections"][0]["excludedResources"] =
             json!([{"id":"one","name":"One group"}]);
         store.save_personal_stand_in(7, "mac", config).unwrap();

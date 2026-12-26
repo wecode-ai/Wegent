@@ -1,0 +1,47 @@
+{
+  "revision": "bf523619da80",
+  "parents": [
+    "c4f29d1e803b"
+  ],
+  "source": "20261225_bf523619da80_execution_binding_indexes",
+  "upgrade": [
+    {
+      "sql": [
+        "CREATE INDEX idx_loop_items_task_binding ON loop_items (resource_type, task_user_id, task_id, device_id)"
+      ],
+      "when": {
+        "query": "SELECT COUNT(s.INDEX_NAME) AS n FROM information_schema.TABLES t LEFT JOIN information_schema.STATISTICS s ON s.TABLE_SCHEMA=t.TABLE_SCHEMA AND s.TABLE_NAME=t.TABLE_NAME AND s.INDEX_NAME='idx_loop_items_task_binding' WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_NAME='loop_items' AND t.TABLE_TYPE='BASE TABLE' GROUP BY t.TABLE_NAME HAVING n=0 OR (n=4 AND SUM( CAST(s.INDEX_NAME AS BINARY)='idx_loop_items_task_binding' AND CAST(s.COLUMN_NAME AS BINARY)=ELT(s.SEQ_IN_INDEX,'resource_type','task_user_id','task_id','device_id') AND s.NON_UNIQUE=1 AND s.INDEX_TYPE='BTREE' AND s.IS_VISIBLE='YES' AND s.COLLATION='A' AND s.SUB_PART IS NULL AND s.EXPRESSION IS NULL AND OCTET_LENGTH(s.INDEX_COMMENT)=0 AND OCTET_LENGTH(s.COMMENT)=0 )=4)",
+        "nonzero": false
+      }
+    },
+    {
+      "sql": [
+        "CREATE INDEX idx_exec_runtime_device_status ON loop_item_executions (executor_owner_user_id, runtime_device_id, status)"
+      ],
+      "when": {
+        "query": "SELECT COUNT(s.INDEX_NAME) AS n FROM information_schema.TABLES t LEFT JOIN information_schema.STATISTICS s ON s.TABLE_SCHEMA=t.TABLE_SCHEMA AND s.TABLE_NAME=t.TABLE_NAME AND s.INDEX_NAME='idx_exec_runtime_device_status' WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_NAME='loop_item_executions' AND t.TABLE_TYPE='BASE TABLE' GROUP BY t.TABLE_NAME HAVING n=0 OR (n=3 AND SUM( CAST(s.INDEX_NAME AS BINARY)='idx_exec_runtime_device_status' AND CAST(s.COLUMN_NAME AS BINARY)=ELT(s.SEQ_IN_INDEX,'executor_owner_user_id','runtime_device_id','status') AND s.NON_UNIQUE=1 AND s.INDEX_TYPE='BTREE' AND s.IS_VISIBLE='YES' AND s.COLLATION='A' AND s.SUB_PART IS NULL AND s.EXPRESSION IS NULL AND OCTET_LENGTH(s.INDEX_COMMENT)=0 AND OCTET_LENGTH(s.COMMENT)=0 )=3)",
+        "nonzero": false
+      }
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "DROP INDEX idx_exec_runtime_device_status ON loop_item_executions"
+      ],
+      "when": {
+        "query": "SELECT COUNT(s.INDEX_NAME) AS n FROM information_schema.TABLES t LEFT JOIN information_schema.STATISTICS s ON s.TABLE_SCHEMA=t.TABLE_SCHEMA AND s.TABLE_NAME=t.TABLE_NAME AND s.INDEX_NAME='idx_exec_runtime_device_status' WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_NAME='loop_item_executions' AND t.TABLE_TYPE='BASE TABLE' GROUP BY t.TABLE_NAME HAVING n=0 OR (n=3 AND SUM( CAST(s.INDEX_NAME AS BINARY)='idx_exec_runtime_device_status' AND CAST(s.COLUMN_NAME AS BINARY)=ELT(s.SEQ_IN_INDEX,'executor_owner_user_id','runtime_device_id','status') AND s.NON_UNIQUE=1 AND s.INDEX_TYPE='BTREE' AND s.IS_VISIBLE='YES' AND s.COLLATION='A' AND s.SUB_PART IS NULL AND s.EXPRESSION IS NULL AND OCTET_LENGTH(s.INDEX_COMMENT)=0 AND OCTET_LENGTH(s.COMMENT)=0 )=3)",
+        "nonzero": true
+      }
+    },
+    {
+      "sql": [
+        "DROP INDEX idx_loop_items_task_binding ON loop_items"
+      ],
+      "when": {
+        "query": "SELECT COUNT(s.INDEX_NAME) AS n FROM information_schema.TABLES t LEFT JOIN information_schema.STATISTICS s ON s.TABLE_SCHEMA=t.TABLE_SCHEMA AND s.TABLE_NAME=t.TABLE_NAME AND s.INDEX_NAME='idx_loop_items_task_binding' WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_NAME='loop_items' AND t.TABLE_TYPE='BASE TABLE' GROUP BY t.TABLE_NAME HAVING n=0 OR (n=4 AND SUM( CAST(s.INDEX_NAME AS BINARY)='idx_loop_items_task_binding' AND CAST(s.COLUMN_NAME AS BINARY)=ELT(s.SEQ_IN_INDEX,'resource_type','task_user_id','task_id','device_id') AND s.NON_UNIQUE=1 AND s.INDEX_TYPE='BTREE' AND s.IS_VISIBLE='YES' AND s.COLLATION='A' AND s.SUB_PART IS NULL AND s.EXPRESSION IS NULL AND OCTET_LENGTH(s.INDEX_COMMENT)=0 AND OCTET_LENGTH(s.COMMENT)=0 )=4)",
+        "nonzero": true
+      }
+    }
+  ]
+}

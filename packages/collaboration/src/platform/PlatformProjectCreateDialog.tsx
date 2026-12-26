@@ -136,6 +136,7 @@ export function renderPlatformProjectCreateDialog({
               : undefined
           }
           resourceSetup={{
+            onCreationStep: host.onProjectCreationStep,
             modelHost: host.projectAgentConfiguration,
             location: projectCreateLocation,
             currentUser: host.currentUser ?? {
@@ -301,7 +302,7 @@ export function renderPlatformProjectCreateDialog({
               }
               creation.assertProjectCreationActive()
               if (selection.template) {
-                await configureTemplateProject(
+                const routingEnabled = await configureTemplateProject(
                   api,
                   project.id,
                   selection.template,
@@ -310,7 +311,15 @@ export function renderPlatformProjectCreateDialog({
                   resolvedTemplate.createdBindings,
                   project
                 )
-                return api.projects.get(project.id)
+                const configured = await api.projects.get(project.id)
+                host.onProjectCreationStep?.(projectCreateLocation, 'template_configured')
+                if (typeof routingEnabled === 'boolean') {
+                  host.onProjectCreationStep?.(
+                    projectCreateLocation,
+                    routingEnabled ? 'routing_enabled' : 'routing_disabled'
+                  )
+                }
+                return configured
               }
               const roots = templateGroups.filter(group => group.leader.kind === 'agent')
               if (roots.length === 1) {

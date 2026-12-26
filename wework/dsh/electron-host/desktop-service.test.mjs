@@ -3,6 +3,24 @@ import test from 'node:test'
 import { ElectronHostError } from './electron-host-client.js'
 import { createWeworkDesktopService } from './desktop-service.js'
 
+test('cancellation during navigation consumes the private ticket without posting', async () => {
+  const abort = new AbortController()
+  let sent = false
+  const { service } = createWeworkDesktopService({
+    async invoke(_capability, params) {
+      if (params.phase === 'prepare') {
+        abort.abort()
+        return { ticket: 'once' }
+      }
+      sent = params.phase === 'send'
+      return { notSent: !sent }
+    },
+  })
+  const response = await service.browser.projectPost({}, abort.signal)
+  assert.equal(response.notSent, true)
+  assert.equal(sent, false)
+})
+
 test('maps the typed desktop service to narrow Electron capabilities', async () => {
   const invocations = []
   const client = {

@@ -86,6 +86,7 @@ describe('createLocalProjectChatClient', () => {
       const subscription = await client.subscribe('p1', 't1', 0, vi.fn())
       const message = subscription.snapshot.messages[0]
       expect(message.type).toBe('agent_chunk')
+      expect(message.metadata.execution_dispatch).not.toBe('comment_only')
       expect(message.actorUserId).toBe('8')
       expect(message.content).toBe(id === 7 ? 'private output' : '')
       expect(message.runtimeAddress).toEqual(

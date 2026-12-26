@@ -215,6 +215,7 @@ pub(in crate::plugins_installed) async fn hit<Q: MysqlExecutor>(
     };
     let reason = decision.err().unwrap_or("unchanged");
     tracing::info!(
+        source = crate::plugins_installed::sync_device::source(),
         hit = decision.is_ok(),
         reason,
         forced_repair = reason == "local_unhealthy",

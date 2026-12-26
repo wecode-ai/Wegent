@@ -354,8 +354,9 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         revisions: Vec<PluginRevision>,
     ) -> MysqlResult<()> {
         self.verify_owned().await?;
-        // `_guard_flush` updates each dirty row by its expected identity; the
-        // source never re-reads the row before the write-revision CAS.
+        // All revision CAS writes share one transaction. Fence the entire batch
+        // before and after the writes so a lost lease rolls back every row
+        // without reading every Redis token again for each installation.
         for expected in &revisions {
             self.advance_plugin_revision(tx, expected).await?;
         }

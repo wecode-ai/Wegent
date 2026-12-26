@@ -183,6 +183,7 @@ export function WeworkSharedProject({
       ...api,
       projects: {
         ...api.projects,
+        listForIssueHierarchy: () => api.projects.list(),
         list: async () => {
           if (hasFullWorkspaceAccess && workspaceId) return api.projects.list(workspaceId)
           const accessibleProjects = await api.projects.list()
@@ -358,7 +359,7 @@ export function WeworkSharedProject({
           if (next.issueId) recordIssueOpen(next.issueId)
           setLocation(current => ({
             ...current,
-            workspaceId,
+            workspaceId: next.projectId === project.id ? workspaceId : null,
             workspaceView: 'projects',
             projectId: next.projectId,
             projectView: next.view,

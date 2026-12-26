@@ -103,15 +103,7 @@ export function GeneralFixedWorkspaceTabs({
                   data-testid={`general-fixed-tab-up-${tab.id}`}
                   disabled={disabled || index === 0}
                   onClick={() => {
-                    void onSave(
-                      moveFixedTab(
-                        fixedWorkspaceTabs,
-                        fixedWorkspaceTabs.findIndex(item => item.id === tab.id),
-                        fixedWorkspaceTabs.findIndex(
-                          item => item.id === fixedWorkspaceTabs[index - 1]?.id
-                        )
-                      )
-                    )
+                    void onSave(moveFixedTab(fixedWorkspaceTabs, index, index - 1))
                   }}
                   className="flex h-11 w-11 items-center justify-center rounded hover:bg-muted disabled:opacity-30 md:h-6 md:w-6"
                   aria-label={t('workbench.move_up', '上移')}
@@ -124,15 +116,7 @@ export function GeneralFixedWorkspaceTabs({
                   data-testid={`general-fixed-tab-down-${tab.id}`}
                   disabled={disabled || index === fixedWorkspaceTabs.length - 1}
                   onClick={() => {
-                    void onSave(
-                      moveFixedTab(
-                        fixedWorkspaceTabs,
-                        fixedWorkspaceTabs.findIndex(item => item.id === tab.id),
-                        fixedWorkspaceTabs.findIndex(
-                          item => item.id === fixedWorkspaceTabs[index + 1]?.id
-                        )
-                      )
-                    )
+                    void onSave(moveFixedTab(fixedWorkspaceTabs, index, index + 1))
                   }}
                   className="flex h-11 w-11 items-center justify-center rounded hover:bg-muted disabled:opacity-30 md:h-6 md:w-6"
                   aria-label={t('workbench.move_down', '下移')}

@@ -260,3 +260,13 @@ pnpm --filter wework wework:control stop --session <session-path>
 - Keep the local runtime and desktop UI isolated from a developer's normal Codex home. Do not copy or log credentials.
 - Local coding tasks and desktop workbench behavior must remain functional when the cloud connection is unavailable; do not hide primary-path state or synchronization bugs behind fallback behavior.
 - Keep project-space conversation semantics identical for cloud and local projects. Ordinary task comments retain one independent executor session per top-level activity thread; replies continue that session. Project stand-ins instead retain one conversation per user, role, project store, project and Issue: assignments and mentions only wake it, and public root-agent messages become separate comments. Cloud and local storage differences must not change these user-visible boundaries or expose private transcripts.
+
+## Home tips
+
+When adding, changing or retiring a user-facing feature, review the home tips.
+Edit both `src/i18n/locales/{zh-CN,en}/homeTips.json` files together. Keep the
+same stable IDs in the same order, with one concrete action per tip. Append new
+pairs or update outdated guidance in place. The app ships the catalogs with
+each release. Run `node scripts/check-home-tips.mjs` from `wework/` to check
+the working tree. Pre-push reminds authors about feature changes and validates
+changed catalogs in the pushed revision. Skipping the hook skips both checks.

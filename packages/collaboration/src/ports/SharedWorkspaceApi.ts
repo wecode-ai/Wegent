@@ -108,6 +108,8 @@ export interface WorkspaceMessageImportInput {
 }
 
 export interface WorkspaceIssueListFilters {
+  hierarchy?: boolean;
+  signal?: AbortSignal;
   assigneeType?: "user" | "agent" | "team";
   assigneeId?: string | number;
   executionState?: string;
@@ -312,50 +314,17 @@ export interface CollaborationGroupUpdateInput extends Partial<Omit<Collaboratio
   version: number;
 }
 
-export interface ProjectAssistantRosterEntry {
-  id: string;
-  projectId: string;
-  userId: number;
-  userName: string;
-  roleId: string;
-  endpointRef: string;
-  endpointKind: "local_wework" | "cloud_device" | "wegent_agent";
-  displayName: string;
-  enabled: boolean;
-  capabilityTags: string[];
-  autonomyPolicy: Record<string, unknown>;
-  availability: "online" | "offline" | "unknown";
-  version: number;
-}
-
-export interface ProjectAssistantRosterInput {
-  userId: number;
-  roleId: string;
-  endpointRef: string;
-  displayName: string;
-  enabled: boolean;
-  capabilityTags?: string[];
-  autonomyPolicy?: Record<string, unknown>;
-  availability?: "online" | "offline" | "unknown";
-  version?: number;
-}
-
-export interface ProjectAssistantDispatchInput {
+export interface ProjectMemberDispatchInput {
   intentId: string;
   goal: string;
-  riskLevel: "low" | "medium" | "high";
-  description?: string;
-  dueAt?: string;
-  managerUserId?: number;
   confirmationState: "confirmed";
   assignments: Array<{
-    rosterEntryId?: string;
     userId: number;
     brief: string;
   }>;
 }
 
-export interface ProjectAssistantDispatchResult {
+export interface ProjectMemberDispatchResult {
   dispatchId: string;
   intentId: string;
   rootIssueId: string;
@@ -363,7 +332,6 @@ export interface ProjectAssistantDispatchResult {
   children: Array<{
     issueId: string;
     userId: number;
-    rosterEntryId: string;
     status: string;
   }>;
   replayed: boolean;
@@ -558,6 +526,7 @@ export interface SharedWorkspaceProjectsApi {
   /** Identifies local project reads even when the list is empty or unavailable. */
   location?: "local" | "cloud";
   list(workspaceId?: string): Promise<CollaborationProject[]>;
+  listForIssueHierarchy?(): Promise<CollaborationProject[]>;
   get(projectId: string, signal?: AbortSignal): Promise<CollaborationProject>;
   create(input: WorkspaceProjectCreateInput): Promise<CollaborationProject>;
   update(
@@ -605,17 +574,10 @@ export interface SharedWorkspaceProjectsApi {
     input: CollaborationGroupUpdateInput,
   ): Promise<import("../types").CollaborationGroup>;
   removeCollaborationGroup?(projectId: string, groupId: string): Promise<void>;
-  listAssistantRoster?(
+  createMemberDispatch?(
     projectId: string,
-  ): Promise<ProjectAssistantRosterEntry[]>;
-  saveAssistantRosterEntry?(
-    projectId: string,
-    input: ProjectAssistantRosterInput,
-  ): Promise<ProjectAssistantRosterEntry>;
-  createAssistantDispatch?(
-    projectId: string,
-    input: ProjectAssistantDispatchInput,
-  ): Promise<ProjectAssistantDispatchResult>;
+    input: ProjectMemberDispatchInput,
+  ): Promise<ProjectMemberDispatchResult>;
   backfillAssistantParticipations?(
     projectId: string,
     input?: { dryRun?: boolean },
@@ -1307,6 +1269,7 @@ export interface SharedWorkspaceApi {
   runtime?: SharedWorkspaceRuntimeApi;
   /** Live project threads, when supported by the host. */
   activity?: import("@wegent/chat-core").ProjectChatClient;
+  cancelExternalTask?(message: import("@wegent/chat-core").ProjectChatMessage): Promise<void>;
   workspaces?: SharedCollaborationWorkspacesApi;
   resources?: SharedCollaborationResourcesApi;
   gitRepositories?: SharedWorkspaceGitRepositoriesApi;
