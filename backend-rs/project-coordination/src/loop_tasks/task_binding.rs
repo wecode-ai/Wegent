@@ -113,17 +113,23 @@ pub async fn reserve_on(
     Ok(None)
 }
 
-async fn unlink(tx: &mut impl MysqlTransaction, id: &str) -> MysqlResult<()> {
-    let now = chrono::Utc::now();
-    tx.execute(
-        format!(
-            "UPDATE loop_items SET unlinked_at='{}', updated_at=now() WHERE loop_items.id = {}",
-            now.format("%Y-%m-%d %H:%M:%S%.6f"),
-            q(id)
-        ),
-        (),
-    )
-    .await?;
+/// End all live bindings in the caller's device identity set in one statement.
+pub async fn unlink_on(
+    tx: &mut impl MysqlTransaction,
+    user: i32,
+    device: &str,
+    task: &str,
+    item: Option<&str>,
+) -> MysqlResult<()> {
+    let aliases = owned_device_aliases_on(tx, user, device).await?;
+    if aliases.is_empty() {
+        return Ok(());
+    }
+    let ids = binding_device_literals(aliases);
+    let scope = item
+        .map(|id| format!(" AND loop_item_id={}", q(id)))
+        .unwrap_or_default();
+    tx.execute(format!("UPDATE loop_items SET unlinked_at=UTC_TIMESTAMP(6),updated_at=NOW() WHERE resource_type='execution' AND task_user_id=? AND task_id=? AND device_id IN ({ids}) AND {LIVE} AND {LINKED}{scope}"),(user,task)).await?;
     Ok(())
 }
 
@@ -191,35 +197,60 @@ pub async fn bind_on(
     user: i32,
     input: &TaskBindingInput<'_>,
 ) -> MysqlResult<String> {
+    bind_context_on(tx, &item.cloud_project_id, &item.id, user, input).await
+}
+
+pub async fn bind_project_on(
+    tx: &mut impl MysqlTransaction,
+    project: &str,
+    user: i32,
+    input: &TaskBindingInput<'_>,
+) -> MysqlResult<String> {
+    bind_context_on(tx, project, "", user, input).await
+}
+
+async fn bind_context_on(
+    tx: &mut impl MysqlTransaction,
+    project: &str,
+    item_id: &str,
+    user: i32,
+    input: &TaskBindingInput<'_>,
+) -> MysqlResult<String> {
     let aliases = owned_device_aliases_on(tx, user, input.device_id).await?;
     let ids = binding_device_literals(aliases);
     let rows:Vec<MysqlRow>=tx.fetch_all(format!(
         "SELECT {CLOUD_CONTEXT_COLUMNS} FROM loop_items WHERE loop_items.task_id = {} AND {LINKED} AND {LIVE} AND loop_items.task_user_id = {user} AND loop_items.device_id IN ({ids}) AND loop_items.resource_type IN ('execution') ORDER BY loop_items.linked_at DESC, loop_items.id DESC FOR UPDATE",q(input.task_id)
     ),()).await?;
-    for row in rows.iter().skip(1) {
-        unlink(tx, &row.get_required::<String>("loop_items_id")?).await?;
-    }
     let existing = if let Some(row) = rows.first() {
-        if row.get::<String>("loop_items_loop_item_id")?.as_ref() == Some(&item.id) {
-            Some(row)
-        } else {
-            unlink(tx, &row.get_required::<String>("loop_items_id")?).await?;
-            None
-        }
+        let same = row
+            .get::<String>("loop_items_loop_item_id")?
+            .unwrap_or_default()
+            == item_id
+            && (!item_id.is_empty()
+                || row.get::<String>("loop_items_cloud_project_id")?.as_deref() == Some(project));
+        same.then_some(row)
     } else {
         None
     };
+    let stale = rows
+        .iter()
+        .skip(usize::from(existing.is_some()))
+        .map(|r| r.get_required::<String>("loop_items_id").map(|id| q(&id)))
+        .collect::<MysqlResult<Vec<_>>>()?;
+    if !stale.is_empty() {
+        tx.execute(format!("UPDATE loop_items SET unlinked_at=UTC_TIMESTAMP(6),updated_at=NOW() WHERE resource_type='execution' AND id IN ({})",stale.join(",")),()).await?;
+    }
     let linked = if existing.is_none() {
         Some(chrono::Utc::now())
     } else {
         None
     };
-    let add_member = if item.cloud_project_id.is_empty() {
+    let add_member = if item_id.is_empty() || project.is_empty() {
         false
     } else {
         // The actor is the collaborator. Project EXECUTE already requires Viewer or higher.
-        let _: MysqlRow = tx.fetch_one(format!("SELECT {WORKSPACE_ID_COLUMN}, {LOOP_ITEMS_COLUMNS} FROM loop_items WHERE loop_items.id = {} AND loop_items.resource_type IN ('project')",q(&item.cloud_project_id)),()).await?;
-        let member:Option<MysqlRow>=tx.fetch_optional(format!("SELECT {CLOUD_CONTEXT_COLUMNS} FROM loop_items WHERE loop_items.loop_item_id = {} AND loop_items.user_id = {user} AND loop_items.resource_type IN ('collaborator') LIMIT 1",q(&item.id)),()).await?;
+        let _: MysqlRow = tx.fetch_one(format!("SELECT {WORKSPACE_ID_COLUMN}, {LOOP_ITEMS_COLUMNS} FROM loop_items WHERE loop_items.id = {} AND loop_items.resource_type IN ('project')",q(project)),()).await?;
+        let member:Option<MysqlRow>=tx.fetch_optional(format!("SELECT {CLOUD_CONTEXT_COLUMNS} FROM loop_items WHERE loop_items.loop_item_id = {} AND loop_items.user_id = {user} AND loop_items.resource_type IN ('collaborator') LIMIT 1",q(item_id)),()).await?;
         member.is_none()
     };
     // Source stages the binding mutation until flush. Resolve the project
@@ -247,7 +278,6 @@ pub async fn bind_on(
         let mut fields = BTreeMap::from([
             ("id", q(&id)),
             ("resource_type", "'execution'".into()),
-            ("loop_item_id", q(&item.id)),
             ("task_user_id", user.to_string()),
             ("linked_by_user_id", user.to_string()),
             ("task_id", q(input.task_id)),
@@ -260,8 +290,11 @@ pub async fn bind_on(
                     .to_string()),
             ),
         ]);
-        if !item.cloud_project_id.is_empty() {
-            fields.insert("cloud_project_id", q(&item.cloud_project_id));
+        if !item_id.is_empty() {
+            fields.insert("loop_item_id", q(item_id));
+        }
+        if !project.is_empty() {
+            fields.insert("cloud_project_id", q(project));
         }
         if let Some(title) = input.task_title {
             fields.insert("task_title", q(title));
@@ -283,7 +316,7 @@ pub async fn bind_on(
                 BTreeMap::from([
                     ("id", q(&key)),
                     ("resource_type", "'collaborator'".into()),
-                    ("loop_item_id", q(&item.id)),
+                    ("loop_item_id", q(item_id)),
                     ("user_id", user.to_string()),
                     ("added_by_user_id", user.to_string()),
                     ("source", "'task'".into()),

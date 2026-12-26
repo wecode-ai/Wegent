@@ -98,24 +98,7 @@ async fn local_attachment_content(
     attachment_id: &str,
     reader: &Reader,
 ) -> Result<(Vec<u8>, String, String), HttpError> {
-    // `_get_attachment`: `db.get(LoopItemAttachment, attachment_id)`.
-    let attachment = get_attachment(mysql, attachment_id)
-        .await
-        .map_err(HttpError::internal)?
-        .ok_or_else(attachment_not_found)?;
-
-    // `self.get(db, attachment.loop_item_id, user_id)`. A null/orphan
-    // `loop_item_id` matches no item row and is the source's 404.
-    let item_id = attachment
-        .loop_item_id
-        .as_deref()
-        .ok_or_else(HttpError::todo_not_found)?;
-    let item = get_task_item(mysql, item_id)
-        .await
-        .map_err(HttpError::internal)?
-        .ok_or_else(HttpError::todo_not_found)?;
-    authorize_read(mysql, &item, reader).await?;
-
+    let attachment = authorized_attachment(mysql, attachment_id, reader, false).await?;
     // `delivery_storage.get_bytes(attachment.object_key)`.
     let object_key = attachment
         .object_key
@@ -143,7 +126,7 @@ async fn local_attachment_content(
     Ok((content, content_type, filename))
 }
 
-fn content_disposition(filename: &str) -> String {
+pub(crate) fn content_disposition(filename: &str) -> String {
     if filename.bytes().all(|c| (32..=126).contains(&c)) {
         let escaped = filename.replace('\\', "\\\\").replace('"', "\\\"");
         format!("inline; filename=\"{escaped}\"")
@@ -180,6 +163,102 @@ mod tests {
         assert_eq!(
             content_disposition("image.png"),
             "inline; filename=\"image.png\""
+        );
+    }
+}
+
+async fn authorized_attachment(
+    mysql: &impl brz_mysql::Mysql,
+    attachment_id: &str,
+    reader: &Reader,
+    edit: bool,
+) -> Result<super::repository::AttachmentContentRow, HttpError> {
+    // `_get_attachment`: `db.get(LoopItemAttachment, attachment_id)`.
+    let attachment = get_attachment(mysql, attachment_id)
+        .await
+        .map_err(HttpError::internal)?
+        .ok_or_else(attachment_not_found)?;
+
+    // `self.get(db, attachment.loop_item_id, user_id)`. A null/orphan
+    // `loop_item_id` matches no item row and is the source's 404.
+    let item_id = attachment
+        .loop_item_id
+        .as_deref()
+        .ok_or_else(HttpError::todo_not_found)?;
+    let item = get_task_item(mysql, item_id)
+        .await
+        .map_err(HttpError::internal)?
+        .ok_or_else(HttpError::todo_not_found)?;
+    if edit && item.project().is_some() {
+        super::upload::require_edit(mysql, &item, reader.user.id).await?;
+    } else {
+        authorize_read(mysql, &item, reader).await?;
+    }
+    Ok(attachment)
+}
+
+#[brz_http_server::get("/api/v1/loop-item-attachments/:attachment_id/access", group = project_coordination)]
+async fn access_loop_item_attachment(
+    #[inject(state)] state: &ProjectState,
+    #[inject(mysql)] mysql: brz_mysql::RequestMysql<'_>,
+    attachment_id: &str,
+    #[auth] user: crate::auth::SessionUser,
+) -> Result<serde_json::Value, HttpError> {
+    if attachment_id.starts_with("gitlab-") {
+        let (item_id, _) = external::decode_attachment_id(attachment_id)?;
+        external::require_external_access(state, &item_id, &user).await?;
+    } else {
+        let reader = Reader {
+            user: FlexibleUser(user.0),
+            session: true,
+        };
+        authorized_attachment(&mysql, attachment_id, &reader, false).await?;
+    }
+    Ok(
+        serde_json::json!({"url": format!("wegent://attachments/{attachment_id}"), "expires_in_seconds": 0}),
+    )
+}
+
+#[brz_http_server::delete("/api/v1/loop-item-attachments/:attachment_id", group = project_coordination)]
+async fn delete_loop_item_attachment(
+    #[inject(state)] state: &ProjectState,
+    #[inject(mysql)] mysql: brz_mysql::RequestMysql<'_>,
+    #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
+    attachment_id: &str,
+    #[auth] reader: Reader,
+) -> Result<brz_http_server::Response, crate::http_compat::FastApiError> {
+    use brz_mysql::Mysql;
+    if attachment_id.starts_with("gitlab-") {
+        external::feedback::delete_by_id(
+            &state.external_issue_reads(&http),
+            None,
+            reader.user.id,
+            attachment_id,
+        )
+        .await?;
+    } else {
+        let row = authorized_attachment(&mysql, attachment_id, &reader, true).await?;
+        if let Some(key) = row.object_key.as_deref().filter(|k| !k.is_empty()) {
+            delivery_storage::delete_object(&http, key)
+                .await
+                .map_err(|_| internal_error())?;
+        }
+        mysql.execute("DELETE FROM loop_items WHERE id=? AND loop_item_id=? AND resource_type='attachment'",
+            (attachment_id, row.loop_item_id.as_deref().ok_or_else(HttpError::todo_not_found)?)).await.map_err(HttpError::internal)?;
+    }
+    Ok(brz_http_server::Response::empty(StatusCode::NO_CONTENT))
+}
+
+#[test]
+fn attachment_access_and_removal_registered() {
+    let routes = crate::registered_routes();
+    for (path, method) in [
+        ("/api/v1/loop-item-attachments/:attachment_id/access", 2),
+        ("/api/v1/loop-item-attachments/:attachment_id", 1),
+    ] {
+        assert!(
+            routes.iter().any(|(p, m)| *p == path && m & method != 0),
+            "{path}"
         );
     }
 }

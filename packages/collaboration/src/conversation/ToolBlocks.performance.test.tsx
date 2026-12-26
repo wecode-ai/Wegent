@@ -9,6 +9,7 @@ import * as presentation from './assistantMessagePresentation'
 import * as diagnostics from './conversationDiagnostics'
 import * as references from './codexReferences'
 import { ToolBlocksDisplay } from './blocks/ToolBlocksDisplay'
+import { getMessageLayoutSignature } from './messagePretextLayout'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import * as activity from './blocks/ProcessingActivity'
 import * as labels from './blocks/toolBlockLabels'
@@ -67,6 +68,81 @@ function tool(status: ToolBlock['status'] = 'done'): ToolBlock {
     ...(status === 'done' ? { completedAt: Date.now() } : {}),
   }
 }
+
+it('invalidates replaced blocks without walking hidden tool results to measure a row', () => {
+  const output = {
+    get contents() {
+      throw new Error('read hidden payload')
+    },
+  }
+  const block = { ...tool(), toolOutput: output }
+  const message: WorkbenchMessage = {
+    id: 'reply',
+    role: 'assistant',
+    status: 'done',
+    content: '',
+    createdAt: new Date().toISOString(),
+    blocks: [block],
+  }
+  const signature = getMessageLayoutSignature(message)
+  expect(getMessageLayoutSignature({ ...message, blocks: [block] })).toBe(signature)
+  const ordinary = { ...message, blocks: [tool()] }
+  expect(getMessageLayoutSignature(structuredClone(ordinary))).toBe(
+    getMessageLayoutSignature(ordinary)
+  )
+  const withText = (text: string) =>
+    getMessageLayoutSignature({ ...message, blocks: [{ ...block, toolOutput: text }] })
+  expect(withText('line')).not.toBe(withText('a\nbc'))
+  const long = 'x'.repeat(4096)
+  expect(withText(long + 'line')).not.toBe(withText(long + 'a\nbc'))
+})
+
+it('keeps a parallel assignment focused and selectable as the runtime assigns its thread', () => {
+  const images = { identity: () => '', load: vi.fn(), download: vi.fn() }
+  const open = vi.fn()
+  const spawn: ToolBlock = {
+    id: 'spawn-1',
+    subtaskId: 1,
+    type: 'tool',
+    toolName: 'spawnAgent',
+    toolInput: { prompt: 'Review changes' },
+    status: 'streaming',
+    createdAt: Date.now(),
+  }
+  const update = (blocks: ToolBlock[]) => {
+    const message: WorkbenchMessage = {
+      id: 'reply',
+      role: 'assistant',
+      status: 'streaming',
+      content: '',
+      createdAt: new Date().toISOString(),
+      blocks,
+      runtimeDisplayItems: blocks.map(({ id }) => ({ id, type: 'block' })),
+    }
+    render(
+      <AssistantMessage
+        message={message}
+        imageServices={images}
+        devices={[]}
+        onOpenSubagent={open}
+      />
+    )
+  }
+
+  update([spawn])
+  const first = container.querySelector<HTMLButtonElement>(
+    '[data-testid="subagent-activity-chip"]'
+  )!
+  first.focus()
+  act(() => first.click())
+  update([
+    { ...spawn, status: 'done', toolOutput: { agentId: 'thread-1' } },
+    { ...spawn, id: 'spawn-2' },
+  ])
+  expect(document.activeElement).toBe(first)
+  act(() => first.click())
+  expect(open.mock.calls).toEqual([['spawn-1'], ['spawn-1']])
+})
 
 describe('processing clock render isolation', () => {
   it('keeps tool presentation stable while separate reasoning updates remain visible', () => {

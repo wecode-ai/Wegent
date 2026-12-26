@@ -793,7 +793,7 @@ fn dispatch(
             return;
         }
         Some("callback") => {}
-        Some("emit") => {
+        Some("emit" | "disconnect") => {
             if let Ok(sink) = emit_sink.lock()
                 && let Some(sink) = sink.as_ref()
             {

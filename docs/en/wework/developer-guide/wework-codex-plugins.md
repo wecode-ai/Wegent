@@ -12,12 +12,18 @@ In the desktop sidebar, the plugin entry is fixed as the third primary action: N
 
 - The header shows marketplaces, installed plugins, and search.
 - The top-right refresh button reloads the current marketplace.
-- The create entry opens a Codex plugin creator-style page.
-- The management entry opens the installed plugin, skill, and app enablement and uninstall view.
+- The Create menu includes options to create a plugin and add an MCP server.
+- The management view covers installed plugins, skills, apps, and custom MCP servers on this device.
 
 Plugin marketplaces are not split into local and cloud modes. Wework shows the OpenAI official marketplace returned by Codex app-server by default and lets users add multiple named marketplaces. Custom marketplaces can come from GitHub repositories, remote addresses, or local `marketplace.json` files/directories. When no marketplace is available, Wework shows a welcome page that guides the user to add a custom marketplace or open management.
 
 Codex plugin runtime configuration is available under Settings → Integrations → Plugins and currently exposes the remote Apps / Connectors switch. Settings no longer includes a standalone worktree management page or an action panel that migrates Claude and Codex skill directories into shared symlinks. Worktree lifecycle is managed by conversation flows, while skill and plugin content is managed through the plugin pages and Codex app-server.
+
+### Custom MCP servers
+
+The Create menu and the MCP tab in plugin management share the [custom MCP editor](../plugins-and-skills.md#custom-mcp). Servers live in the local Codex user configuration, independently of plugin installation and cloud sync. The executor extracts list summaries or a single server's details from the user layer of `config/read`, excluding host-managed servers. It checks whether a name is taken before creation.
+
+For writes, the executor builds one TOML key path from the server name and submits the change through `config/batchWrite` with `expectedVersion` and `reloadUserConfig: true`. A version conflict requires reloading the configuration to avoid overwriting concurrent edits.
 
 ### Boundary between Codex plugins and Wework plugins
 
@@ -198,6 +204,14 @@ Plugins that the user has not selected are not injected into ordinary conversati
 
 When the user clicks "Try in chat" from plugin detail or marketplace rows, Wework writes one plugin mention according to the Codex protocol instead of writing both plugin and skill mentions. The trial content is placed into a new chat draft, and related templates are shown above the composer. After the user sends the message, the message bubble still renders `plugin://` mentions as badges so protocol strings are not shown as plain text.
 
+### Native tools and plugin selection
+
+Before `turn/start`, the executor combines route capabilities, project bindings, and structured plugin or skill references in `PluginSelection`. Each alternative registers its full plugin ID and native availability through `prefer_native`. The runtime updates `disabledPluginIds` for the turn while preserving unrelated exclusions and global settings. Empty input continues an interrupted turn with its original selection.
+
+The task's `web_search` setting takes precedence. Otherwise the executor reuses the active Codex Home configuration. When project settings may apply, Codex resolves them through `config/read` using the working directory and project trust settings. Thread reloads and plugin selection use the same search mode. The plugin stays available when native search is disabled or support is unknown.
+
+Routes with standalone search prefer it by default. Hosted search requires an explicit search setting and support from the provider, transport and active process's model profile. Direct custom providers can declare hosted web access with `capabilities.external_web_access = true`. Responses Lite supports only client tools, so it keeps the plugin available when there is no standalone search endpoint.
+
 ### Bundled Web Search Success Regression
 
 Bundled Web search **protocol integration E2E** reuses the existing `builtin-web-search` desktop checkpoint. After preparing the existing desktop E2E dependencies and application build, run from the repository root:
@@ -206,7 +220,7 @@ Bundled Web search **protocol integration E2E** reuses the existing `builtin-web
 pnpm --filter wework e2e:desktop --segment builtin-web-search
 ```
 
-The [scenario](../../../../wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs) covers configuration inspection, unconfigured-service failure, successful search, and conversation continuation. The [search API fixture](../../../../wework/e2e/desktop/modules/search-api-fixture.mjs) reuses a loopback HTTP route on the existing `DesktopE2EServer` and returns a test response following the SearXNG JSON protocol. This case simulates the search API and model service. Electron, Codex, the production MCP tool, HTTP transport, search-result normalization, model-context delivery, and the desktop UI execute their real flows.
+The [scenario](../../../../wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs) first verifies that an untagged turn exposes native search and omits the bundled search skill and tools, without sending a search request. It then selects the plugin explicitly in the same thread for configuration inspection, unconfigured-service failure, successful search, and conversation continuation. The [search API fixture](../../../../wework/e2e/desktop/modules/search-api-fixture.mjs) reuses a loopback HTTP route on the existing `DesktopE2EServer` and returns a test response following the SearXNG JSON protocol. This case simulates the search API and model service. Electron, Codex, the production MCP tool, HTTP transport, search-result normalization, model-context delivery, and the desktop UI execute their real flows.
 
 Before the MCP call, the model fixture verifies that the context does not contain the test response's unique snippet or source URL. On the subsequent model request, it reads the actual MCP output, validates the query, provider, retrieval time, and expected result, then generates the assistant response from the returned title, snippet, and URL. The scenario waits for those values and the source link to appear in the assistant's prose and verifies that successful search and the follow-up message retain the original task and Codex thread.
 

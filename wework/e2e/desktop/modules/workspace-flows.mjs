@@ -903,6 +903,86 @@ async function verifyWorkspaceDocumentTabs(control) {
     },
     'Closing the added project-space document tab did not preserve the original tabs'
   )
+
+  const initialTaskTabTestIds = workspaceTabIds(initialSnapshot, 'task')
+  await control.command('click', '[data-testid="workspace-tab-add"]')
+  await control.command('waitFor', '[data-testid="workspace-tab-add-menu"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', '[data-testid="workspace-tab-add-task"]')
+  const openedTaskSnapshot = await waitForSnapshot(
+    control,
+    snapshot => workspaceTabIds(snapshot, 'task').length === initialTaskTabTestIds.length + 1,
+    'Adding a second task tab did not create a distinct tab'
+  )
+  const addedTaskTabTestId = workspaceTabIds(openedTaskSnapshot, 'task').find(
+    testId => !initialTaskTabTestIds.includes(testId)
+  )
+  assert.ok(addedTaskTabTestId, 'The newly added task tab could not be identified')
+  const addedTaskTabId = addedTaskTabTestId.slice('workspace-tab-'.length)
+  await control.command(
+    'waitFor',
+    `[data-testid="workspace-tab-select-${addedTaskTabId}"][aria-selected="true"]`,
+    {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    }
+  )
+  const secondTaskHeader = `[data-testid="workspace-tab-content-${addedTaskTabId}"] [data-testid="workbench-main-header"]`
+  const secondTaskRightPanelToggle = `${secondTaskHeader} [data-testid="toggle-right-workspace-panel-button"]`
+  await control.command(
+    'waitFor',
+    `${secondTaskHeader} [data-testid="workbench-split-actions"] [data-testid^="workbench-pane-menu-"]`,
+    { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  )
+  await control.command(
+    'waitFor',
+    `${secondTaskHeader} [data-testid="toggle-bottom-workspace-panel-button"]`,
+    { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  )
+  await control.command('waitFor', secondTaskRightPanelToggle, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', secondTaskRightPanelToggle)
+  const secondTaskChatOption = `[data-testid="workspace-tab-content-${addedTaskTabId}"] [data-testid="right-workspace-chat-option"]`
+  await control.command('waitFor', secondTaskChatOption, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', secondTaskChatOption)
+  const secondTaskRightPanelTabBar =
+    process.platform === 'win32'
+      ? `[data-testid="workspace-tab-content-${addedTaskTabId}"] [data-testid="right-workspace-tabbar"]`
+      : `${secondTaskHeader} [data-testid="titlebar-right-panel"] [data-testid="right-workspace-tabbar"]`
+  await control.command('waitFor', secondTaskRightPanelTabBar, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', `[data-testid="workspace-tab-select-${initialTaskTabId}"]`)
+  await control.command(
+    'waitFor',
+    `[data-testid="workspace-tab-select-${initialTaskTabId}"][aria-selected="true"]`,
+    {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    }
+  )
+  await control.command(
+    'waitFor',
+    `[data-testid="workspace-tab-content-${initialTaskTabId}"] [data-testid="workbench-main-header"] [data-testid="toggle-right-workspace-panel-button"]`,
+    { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  )
+  await control.command('click', `[data-testid="workspace-tab-close-${addedTaskTabId}"]`)
+  await waitForSnapshot(
+    control,
+    snapshot => {
+      const taskTabIds = workspaceTabIds(snapshot, 'task')
+      return (
+        !taskTabIds.includes(addedTaskTabTestId) &&
+        initialTaskTabTestIds.every(testId => taskTabIds.includes(testId))
+      )
+    },
+    'Closing the added task tab did not restore the original task tabs'
+  )
   await captureVerificationScreenshot(control, 'workspace-tabs-02-task-restored.png')
 }
 

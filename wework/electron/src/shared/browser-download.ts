@@ -26,7 +26,7 @@ export interface BrowserDownloadList {
 
 export type BrowserDownloadChange =
   | BrowserDownloadEvent
-  | { cleared: true; revision: number }
+  | { cleared: true; revision: number; retained: Record<string, true> }
   | { historyUnavailable: boolean; revision: number }
 
 export const BROWSER_DOWNLOAD_SNAPSHOT_SIZE = 200

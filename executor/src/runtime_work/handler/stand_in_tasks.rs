@@ -233,6 +233,11 @@ impl RuntimeWorkRpcHandler {
         args: Value,
         caller_command: Option<&str>,
     ) -> Result<Value, AppIpcError> {
+        if identity.is_project_inquiry() {
+            return self
+                .project_inquiry_operation(&identity, name, &args, caller_command)
+                .await;
+        }
         if name == "list_models" {
             if !args.as_object().is_some_and(|args| args.is_empty()) {
                 return Err(AppIpcError::new(
@@ -409,6 +414,21 @@ impl RuntimeWorkRpcHandler {
         }
         if name == "list_devices" {
             return self.list_stand_in_devices(&identity).await;
+        }
+        if stand_in_tasks::is_collaboration_tool(name) {
+            if !command_matches
+                || scoped_execution
+                || issue_origin
+                || actor.as_ref().is_none_or(|actor| {
+                    actor.runtime_handle["executionRequest"]["standInDelegation"]
+                        ["followupSourcePolicy"]
+                        == true
+                })
+            {
+                return Err(denied());
+            }
+            return Box::pin(self.collaboration_operation(&identity, name, &args, caller_command))
+                .await;
         }
         if name == "propose_profile" {
             return self.propose_stand_in_profile(&identity, &args);

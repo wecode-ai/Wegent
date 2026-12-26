@@ -13,7 +13,14 @@ export type {
   WorkspaceTreeResponse,
 } from '@wegent/chat-core/workspace-files'
 
+export interface WorkspacePreviewReader {
+  local: boolean
+  readChunk(offset: number): Promise<WorkspaceFileChunkResponse>
+  readText(): Promise<WorkspaceTextFileResponse>
+}
+
 export interface WorkspaceFileApi {
+  resolvePreview?: (deviceId: string, path: string, root: string) => Promise<WorkspacePreviewReader>
   listWorkspaceEntries: (
     deviceId: string,
     path: string,

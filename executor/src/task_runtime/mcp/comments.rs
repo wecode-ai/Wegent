@@ -39,6 +39,10 @@ pub(super) fn create_schema() -> Value {
             "item_id": {"type": "string"},
             "body": {"type": "string", "minLength": 1},
             "reply_to_comment_id": {"type": "string", "minLength": 1, "maxLength": 64},
+            "wait_for_reply": {
+                "type":"boolean",
+                "description":"Backend collaboration members only. Set true for a blocking question with a structured user mention. Omit reply_to_comment_id to open a discussion. Keeps the assignment pending until that user replies. Omit for informational mentions."
+            },
             "mentions": {
                 "type": "array", "maxItems": 64,
                 "items": {

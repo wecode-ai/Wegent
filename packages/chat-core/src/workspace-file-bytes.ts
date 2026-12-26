@@ -1,6 +1,9 @@
 import type { RuntimeWorkspaceFileReference } from './runtime'
 import type { WorkspaceFileChunkResponse } from './workspace-files'
 import { joinDevicePath } from './device-workspace-path'
+import { decodeBase64Chunk } from './runtime-transcript-transport'
+
+export { decodeBase64Chunk }
 
 export const MAX_WORKSPACE_FILE_BYTES = 50 * 1024 * 1024
 
@@ -10,15 +13,6 @@ export type ReadWorkspaceFileChunk = (
   offset: number,
   workspaceRoot: string
 ) => Promise<WorkspaceFileChunkResponse>
-
-function decodeBase64Chunk(value: string): Uint8Array<ArrayBuffer> {
-  const decoded = atob(value)
-  const bytes = new Uint8Array(decoded.length)
-  for (let index = 0; index < decoded.length; index += 1) {
-    bytes[index] = decoded.charCodeAt(index)
-  }
-  return bytes
-}
 
 export async function readWorkspaceFileBytes(
   reference: RuntimeWorkspaceFileReference,

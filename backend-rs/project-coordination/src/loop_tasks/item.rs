@@ -21,9 +21,7 @@ use super::http_error::HttpError;
 use super::item_access::{
     default_issue_security, project_task_provider, project_visibility, require_item_access,
 };
-use super::item_response::{
-    LoopItemDetailResponse, ProjectFacts, detail_values, response_values_for_invited_item,
-};
+use super::item_response::{LoopItemDetailResponse, ProjectFacts, detail_values};
 use super::loop_repository::{LoopItemRepository, split_external_item_id};
 use crate::ProjectState;
 use crate::board_snapshot::external_provider::{
@@ -117,7 +115,7 @@ async fn get_loop_item_body(
 
     // `detail_values` passes the access it already resolved into
     // `response_values`, so the projection must not read the access again.
-    let role = access.role.as_deref().unwrap_or("Developer");
+    let role = access.role.as_deref().filter(|_| !access.invited_only);
     let visibility = project_visibility(&project);
     let provider = project_task_provider(&project);
     let facts = ProjectFacts {
@@ -128,29 +126,7 @@ async fn get_loop_item_body(
         // projection does not consume it.
         default_issue_security: default_issue_security(&project),
     };
-    if access.invited_only {
-        let base = response_values_for_invited_item(&reads, &item, &current_user.0, &facts)
-            .await
-            .map_err(HttpError::into_fastapi)?;
-        // `detail_values` still issues the related read, but an
-        // `issue_invitation` access only allows the invited issue itself, so
-        // every related row is filtered out of `related_issues`.
-        if base.can_view_detail {
-            LoopItemRepository::new(&state.mysql)
-                .related_task_items(&item)
-                .await
-                .map_err(HttpError::internal)?;
-        }
-        return Ok(LoopItemDetailResponse {
-            item: base,
-            edit_context: None,
-            related_issues: Vec::new(),
-        });
-    }
-    // `LoopItemService.get_detail_values` -> `detail_values`: the full read
-    // context plus the related-issue projection (`related_issues`) and the
-    // unlinked-issue `edit_context` default.
-    detail_values(&reads, item, &current_user.0, &facts, role)
+    detail_values(&reads, item, &current_user.0, &facts, role, session)
         .await
         .map_err(HttpError::into_fastapi)
 }
@@ -233,7 +209,48 @@ pub async fn external_item(
             execute: false,
         };
     }
+    if with_detail {
+        let metadata = super::loop_repository::item_metadata_for_ids_on(
+            &mut &*state.mysql,
+            std::slice::from_ref(&item.id),
+        )
+        .await
+        .map_err(HttpError::internal)?;
+        if let Some(Some(shadow)) = metadata.get(&item.id) {
+            enrich_external_detail(state.mysql, &mut item, shadow, current_user.id).await?;
+        }
+    }
     Ok(item)
+}
+
+async fn enrich_external_detail(
+    mysql: &impl brz_mysql::Mysql,
+    item: &mut super::item_response::LoopItemResponse,
+    shadow: &serde_json::Value,
+    viewer: i32,
+) -> Result<(), HttpError> {
+    item.badges = super::item_response::issue_badges_value(shadow.get("badges"));
+    let Some(group) = item.assignee_group_id.as_deref() else {
+        return Ok(());
+    };
+    if !item.permissions.execute
+        || group != crate::project_group_access::member_id(&shadow["collaboration_group"])
+    {
+        return Ok(());
+    }
+    if let Some(dispatch) = crate::project_group_access::current_dispatch_id(shadow) {
+        item.coordination = super::item_response::coordination_view(
+            mysql,
+            &item.cloud_project_id,
+            &item.id,
+            &dispatch,
+            viewer,
+            item.permissions.execute,
+            true,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// `_config`'s credential/repository failures: `409` with the source message.
@@ -249,6 +266,116 @@ mod tests {
         loop_item_pages::projection::issue_response_with_on,
         sql_test_support::KindQueryCapture,
     };
+
+    #[tokio::test]
+    async fn external_detail_only_exposes_current_group_progress_to_executors() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+        use serde_json::json;
+        let project = ProjectRow::with_task_provider("gitlab");
+        let issue = serde_json::from_value(json!({
+            "iid": 6, "labels": ["wegent:assignee:group:42","wegent:status:in_progress"]
+        }))
+        .unwrap();
+        let mut detail = super::visible_issue_response(
+            &KindQueryCapture::default(),
+            &project,
+            "Maintainer",
+            (5, "owner"),
+            &issue,
+            false,
+            true,
+        )
+        .await
+        .unwrap()
+        .into_loop_items();
+        let shadow =
+            json!({"collaboration_group":{"id":42},"collaboration_group_assignment_key":"current"});
+        let snapshot = |status: &'static str| {
+            MysqlRows::start_results(move |sql| {
+                let row = if sql.contains("project_chat_messages_status") {
+                    vec![("project_chat_messages_status",Cell::Text(status.into())),
+                     ("project_chat_messages_metadata",Cell::Text(json!({
+                        "group":{"leader":{"kind":"agent","id":"7"}}, "round":2,"last_batch":"batch"
+                     }).to_string()))]
+                } else if sql.contains("project_chat_messages") {
+                    let agent = |id: i64, name| {
+                        vec![
+                            ("entry_data", Cell::Text(json!({
+                                "assignment_id":name,"assignee_type":"agent","execution_id":id
+                            }).to_string())),
+                            ("id",Cell::I64(id+10)),
+                            ("status",Cell::Text("completed".into())),
+                        ]
+                    };
+                    let human = vec![
+                        ("entry_data",Cell::Text(json!({
+                            "assignment_id":"review","assignee_type":"human","human_assignment_id":"human"
+                        }).to_string())),
+                        ("id",Cell::Null),("status",Cell::Null),
+                    ];
+                    return (
+                        agent(0, ""),
+                        vec![agent(665, "dev"), agent(666, "qa"), human],
+                    );
+                } else if sql.contains("loop_item_executions") {
+                    let evidence = |id| {
+                        vec![
+                            ("id", Cell::I64(id)),
+                            (
+                                "evidence",
+                                Cell::Text(json!({"result":"private"}).to_string()),
+                            ),
+                        ]
+                    };
+                    return (evidence(0), vec![evidence(675), evidence(676)]);
+                } else {
+                    vec![
+                        ("assignment", Cell::Text("human".into())),
+                        ("delivery", Cell::Text("reviewed".into())),
+                    ]
+                };
+                (row.clone(), vec![row])
+            })
+        };
+        let db = snapshot("active").await;
+        detail.permissions.execute = false;
+        super::enrich_external_detail(&db.mysql, &mut detail, &shadow, 5)
+            .await
+            .unwrap();
+        detail.permissions.execute = true;
+        let mut stale = shadow.clone();
+        stale["collaboration_group"]["id"] = json!(43);
+        super::enrich_external_detail(&db.mysql, &mut detail, &stale, 5)
+            .await
+            .unwrap();
+        assert!(db.queries().is_empty() && detail.coordination.is_none());
+        let closed = snapshot("completed").await;
+        super::enrich_external_detail(&closed.mysql, &mut detail, &shadow, 5)
+            .await
+            .unwrap();
+        assert!(detail.coordination.is_none());
+        super::enrich_external_detail(&db.mysql, &mut detail, &shadow, 5)
+            .await
+            .unwrap();
+        let view = detail.coordination.unwrap();
+        assert_eq!(view["dispatchId"], "collaboration-group:42:current");
+        assert_eq!(view["waitingForMembers"], false);
+        assert_eq!(view["assignments"][1]["executionId"], 676);
+        assert!(view["assignments"][0].get("result").is_none());
+        assert!(view["assignments"][2].get("deliveryId").is_none());
+        // One root, one coherent round snapshot and one human-delivery query.
+        assert_eq!(db.queries().len(), 3);
+        let (_, outcomes) = crate::loop_item_executions::manager_round_outcomes(
+            &db.mysql,
+            &detail.cloud_project_id,
+            &detail.id,
+            "batch",
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcomes[0]["result"], "private");
+        assert_eq!(outcomes[2]["deliveryId"], "reviewed");
+    }
 
     #[tokio::test]
     async fn invited_detail_keeps_body_and_participant_check_skips_enrichment() {

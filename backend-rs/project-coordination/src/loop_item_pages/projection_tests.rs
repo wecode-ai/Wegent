@@ -37,6 +37,45 @@ fn execution_row(status: &str, agent_id: Option<&str>) -> ExecutionRow {
 }
 
 #[tokio::test]
+async fn external_group_and_progress_survive_issue_readback() {
+    let project = ProjectRow {
+        id: "1".into(),
+        public_id: None,
+        project_key: Some("PROJ".into()),
+        name: None,
+        description: None,
+        status: "active".into(),
+        version: 1,
+        created_at: None,
+        updated_at: None,
+        metadata: None,
+    };
+    let issue: PageIssue = serde_json::from_value(serde_json::json!({
+        "number": 7, "labels": ["wegent:status:in_progress", "wegent:assignee:group:42"]
+    }))
+    .unwrap();
+    let mysql = crate::sql_test_support::KindQueryCapture::default();
+    let result = project_issue(
+        &mut &mysql,
+        &project,
+        "Maintainer",
+        30,
+        &issue,
+        IssueProjection {
+            include_description: false,
+            include_badges: false,
+            assignee_caller: None,
+            read_scope: ReadScope::Related,
+        },
+    )
+    .await
+    .unwrap()
+    .into_loop_items();
+    assert_eq!(result.status, "in_progress");
+    assert_eq!(result.assignee_group_id.as_deref(), Some("42"));
+}
+
+#[tokio::test]
 async fn related_item_permission_is_checked_before_assignee_lookup() {
     let project = ProjectRow {
         id: "1".into(),

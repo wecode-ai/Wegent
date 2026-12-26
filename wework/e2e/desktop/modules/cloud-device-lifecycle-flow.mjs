@@ -23,6 +23,7 @@ import { waitForSnapshot } from './conversation-layout.mjs'
 import { sendPrompt } from './conversation-navigation.mjs'
 import { captureVerificationScreenshot } from './workspace-flows.mjs'
 
+const BUSY_PROMPT = 'Keep this cloud restart E2E task running until the sandbox is restarted.'
 const BUSY_MODEL_SCENARIO = 'cloud_device_restart_busy'
 const RESTART_DIALOG = '[data-testid="confirm-restart-device-dialog"]'
 const UPGRADE_REMINDER = '[data-testid="cloud-device-upgrade-reminder"]'
@@ -273,9 +274,6 @@ async function verifyAssistantReminder(control, cloud) {
     'The fixture assistant must run on the cloud device that requires an upgrade'
   )
   await ensureExperimentalFeaturesEnabled(control)
-  await control.command('setAppPreferences', 'body', {
-    value: JSON.stringify({ collaborationExperienceEnabled: false }),
-  })
   await control.command('navigate', 'body', { value: '/stand-in' })
   await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
@@ -497,7 +495,7 @@ async function startBusySiblingTask(control, cloud) {
       workspacePath,
       teamId,
       runtime: 'codex',
-      message: 'Keep this cloud restart E2E task running until the sandbox is restarted.',
+      message: BUSY_PROMPT,
       title: 'Sandbox restart task protection',
       modelId: CLOUD_PUBLIC_MODEL_NAME,
       modelType: 'public',
@@ -526,6 +524,7 @@ async function startBusySiblingTask(control, cloud) {
     DEFAULT_STEP_TIMEOUT_MS,
     'The real sibling Executor did not report an active task and an occupied slot'
   )
+  return task.taskId
 }
 
 async function expectUpgradeRejected(cloud, authToken, body, status, detail) {
@@ -754,7 +753,7 @@ export async function verifyCloudDeviceLifecycleFlow(control, cloud, createProje
   control.setScenario(BUSY_MODEL_SCENARIO)
   control.holdScenarioResponse(BUSY_MODEL_SCENARIO)
   try {
-    await startBusySiblingTask(control, cloud)
+    const siblingTaskId = await startBusySiblingTask(control, cloud)
     await verifyCodexAuthReplacement(control, cloud, currentDevice, sibling, nonOwnerToken)
     assert.equal(
       (await runtimeSettings(cloud, CLOUD_DEVICE_ID)).active_tasks,
@@ -862,7 +861,21 @@ export async function verifyCloudDeviceLifecycleFlow(control, cloud, createProje
     assert.equal(recoveredDevice?.executor_version, currentDevice.executor_version)
     assert.equal(recoveredDevice?.runtime_instance_id, currentDevice.runtime_instance_id)
     console.log('[cloud-device-lifecycle] Both sandbox Executors went offline and recovered')
+    const resumed = await control.awaitScenarioRequestCount(
+      BUSY_MODEL_SCENARIO,
+      2,
+      MODEL_REQUEST_TIMEOUT_MS
+    )
+    assert.ok(
+      JSON.stringify(resumed.body).includes(BUSY_PROMPT),
+      'Expected the original sibling task to resume'
+    )
     control.releaseScenarioResponse(BUSY_MODEL_SCENARIO)
+    await waitForCondition(
+      async () => (await cloud.runtimeTask(siblingTaskId))?.status === 'done',
+      DEFAULT_STEP_TIMEOUT_MS,
+      'The resumed sibling task did not finish after sandbox restart'
+    )
     control.setScenario('initial')
     await simulateNextReminderDay(control)
     await verifyUpgradeReminder(control, cloud)

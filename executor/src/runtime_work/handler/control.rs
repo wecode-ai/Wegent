@@ -18,6 +18,7 @@ mod new_conversation;
 mod query;
 mod remote_continuation;
 mod schedules;
+use authority::ControlOperationAuthority;
 use remote_continuation::validate_continuation_target;
 #[cfg(test)]
 mod app_tests;
@@ -81,7 +82,11 @@ impl RuntimeWorkRpcHandler {
         operation: &'a str,
         mut args: Value,
     ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
-        let assistant = matches!(operation, "list_assistants" | "propose_assistant");
+        let assistant = match operation {
+            "list_assistants" => Some(ControlOperationAuthority::DirectRead),
+            "propose_assistant" => Some(ControlOperationAuthority::DirectConfiguration),
+            _ => None,
+        };
         let calendar = matches!(
             operation,
             "list_assistant_schedules"
@@ -89,14 +94,24 @@ impl RuntimeWorkRpcHandler {
                 | "update_assistant_schedule"
                 | "list_assistant_schedule_runs"
         );
+        let required_authority = if let Some(required) = assistant {
+            required
+        } else if workbench_control::is_scoped_connection_event_operation(operation) {
+            ControlOperationAuthority::ScopedConnectionEvents
+        } else if calendar {
+            ControlOperationAuthority::DirectConfiguration
+        } else {
+            ControlOperationAuthority::Personal
+        };
         if let Err(error) = workbench_control::validate_arguments(operation, &args)
-            .and_then(|_| self.validate_control_origin(context, assistant || calendar))
+            .and_then(|_| self.validate_control_authority(context, required_authority))
         {
             return boxed_rpc(move || async move { Err(error) });
         }
-        if assistant {
+        if let Some(required) = assistant {
             return boxed_rpc(move || async move {
-                self.control_assistants(context, operation, args).await
+                self.control_assistants(context, operation, required, args)
+                    .await
             });
         }
         if calendar {
@@ -371,7 +386,7 @@ impl RuntimeWorkRpcHandler {
         // cloud-context before reading locally. A transcript RPC to this device
         // would incorrectly require enabling remote control for local data.
         match self
-            .cloud_task_access(context, &self.device_id, &link.local_task_id)
+            .cloud_task_access(context, &self.cloud_device_id()?, &link.local_task_id)
             .await
         {
             Ok(()) => Ok(()),
@@ -380,6 +395,32 @@ impl RuntimeWorkRpcHandler {
             }
             Err(error) => Err(error),
         }
+    }
+
+    async fn authorize_connection_event_target(
+        &self,
+        context: &ControlContext,
+        link: &RuntimeTaskLink,
+    ) -> Result<(), AppIpcError> {
+        if !cloud_bound(link) {
+            return Ok(());
+        }
+        if context.use_runtime_backend || !context.allows_personal_control() {
+            let mut runtime_context = context.clone();
+            if self.backend_connection_snapshot()?.is_some() {
+                runtime_context.use_runtime_backend = true;
+            } else if runtime_context
+                .task_authority
+                .is_some_and(|authority| authority.delegated)
+            {
+                return Err(AppIpcError::new(
+                    "cloud_unavailable",
+                    "Current user cloud connection is required",
+                ));
+            }
+            return self.authorize_control_target(&runtime_context, link).await;
+        }
+        self.authorize_control_target(context, link).await
     }
 
     /// Ask the backend which cloud project owns one task.
@@ -434,7 +475,7 @@ impl RuntimeWorkRpcHandler {
             let context = Self::runtime_http_on(
                 &connection,
                 reqwest::Method::GET,
-                &cloud_task_context_path(&self.device_id, &task_id),
+                &cloud_task_context_path(&self.cloud_device_id()?, &task_id),
                 None,
             )
             .await?;
@@ -463,7 +504,7 @@ impl RuntimeWorkRpcHandler {
         link: &RuntimeTaskLink,
     ) -> Result<(), AppIpcError> {
         if cloud_bound(link) {
-            self.authorize_cloud_read(context, &self.device_id, &link.local_task_id)
+            self.authorize_cloud_read(context, &self.cloud_device_id()?, &link.local_task_id)
                 .await?;
         }
         Ok(())
@@ -616,6 +657,7 @@ impl RuntimeWorkRpcHandler {
     async fn desktop_control_connection(
         &self,
         context: &ControlContext,
+        required: ControlOperationAuthority,
     ) -> Result<Option<ConnectionConfig>, AppIpcError> {
         if context.use_runtime_backend
             || !context.matches_request()
@@ -625,21 +667,14 @@ impl RuntimeWorkRpcHandler {
         {
             return Ok(None);
         }
-        use super::turns::{ControlAccountScope, StandInPermissionSource};
-        let saved = self
+        use super::turns::ControlAccountScope;
+        let Some(scope) = self
             .store
             .read_loaded_task(&context.task_id, |caller| {
-                (caller.runtime_handle["personalRuntimeControl"] == true
-                    && caller.runtime_handle["executionRequest"]["user_id"]
-                        == context.request.extra["user_id"])
-                    .then(|| {
-                        StandInPermissionSource::from_queued_value(
-                            caller.runtime_handle.get("personalRuntimeControlScope"),
-                        )
-                    })
+                required.desktop_scope(context, caller)
             })
-            .flatten();
-        let Some(StandInPermissionSource::ControlSavedTask(scope)) = saved else {
+            .flatten()
+        else {
             return Ok(None);
         };
         if self
@@ -670,7 +705,10 @@ impl RuntimeWorkRpcHandler {
         if context.use_runtime_backend {
             return self.require_runtime_connection().map(Some);
         }
-        if let Some(connection) = self.desktop_control_connection(context).await? {
+        if let Some(connection) = self
+            .desktop_control_connection(context, ControlOperationAuthority::Personal)
+            .await?
+        {
             return Ok(Some(connection));
         }
         let Some(credential) = context.task_authority else {

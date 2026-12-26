@@ -1,6 +1,74 @@
 use super::*;
 
 #[test]
+fn cross_project_relations_preserve_scope_and_reject_cycles_through_archived_issues() {
+    let (_directory, store) = store();
+    let first = local_project(&store);
+    let second = store
+        .create_project(serde_json::from_value(json!({"name":"Other project"})).unwrap())
+        .unwrap();
+    let create = |project: &str, parent: Option<&str>| {
+        store
+            .create_task(
+                project,
+                serde_json::from_value(json!({"title":"Issue","parent_id":parent})).unwrap(),
+            )
+            .unwrap()
+    };
+    let root = create(&first.id, None);
+    let middle = create(&second.id, Some(&root.id));
+    let owner = || {
+        sqlite_budget::check(&store, "resolve task owner", 1, 0, || {
+            store.task_project_id(&middle.id)
+        })
+    };
+    assert_eq!(owner().unwrap(), second.id);
+    let leaf = create(&first.id, None);
+    let link = |task: &LoopItem, parent: Option<&str>| {
+        store.update_task(
+            task.cloud_project_id.as_deref().unwrap(),
+            &task.id,
+            serde_json::from_value(json!({"version":task.version,"parent_id":parent})).unwrap(),
+        )
+    };
+    let leaf = link(&leaf, Some(&middle.id)).unwrap();
+    let related = |task: &LoopItem| {
+        sqlite_budget::check(&store, "related issues", 1, 0, || {
+            store
+                .related_issues(task.cloud_project_id.as_deref().unwrap(), &task.id)
+                .unwrap()
+        })
+    };
+    assert_eq!(
+        related(&root)[0]["project_name"],
+        second.name.as_deref().unwrap()
+    );
+    assert_eq!(related(&middle).as_array().unwrap().len(), 2);
+    let parent = &related(&leaf)[0];
+    assert_eq!(parent["id"], middle.id);
+    assert_eq!(parent["parent_id"], Value::Null);
+    assert!(parent.get("description").is_none());
+    assert!(store.get_task(&first.id, &middle.id).is_err());
+    assert!(store.require_scoped_parent(&first.id, &middle.id).is_err());
+    store.require_scoped_parent(&second.id, &middle.id).unwrap();
+    assert!(link(&root, Some(&leaf.id)).is_err());
+
+    store.archive_task(&second.id, &middle.id).unwrap();
+    assert_eq!(owner().unwrap(), second.id);
+    assert_eq!(related(&root), json!([]));
+    assert_eq!(related(&leaf), json!([]));
+    assert!(link(&root, Some(&leaf.id)).is_err());
+    store.restore_task(&second.id, &middle.id).unwrap();
+    assert_eq!(related(&leaf)[0]["id"], middle.id);
+    assert!(link(&leaf, None).unwrap().parent_id.is_none());
+    assert_eq!(related(&middle).as_array().unwrap().len(), 1);
+    store.archive_project(&second.id, second.version).unwrap();
+    assert!(owner().is_err());
+    assert_eq!(related(&root), json!([]));
+    assert!(link(&root, Some(&middle.id)).is_err());
+}
+
+#[test]
 fn tracks_additional_context_for_default_runtime_issues() {
     let (_directory, store) = store();
     let binding = store
@@ -633,6 +701,27 @@ fn external_provider_projects_do_not_create_local_task_rows() {
 
     let error = store.list_tasks(&project.id).unwrap_err();
     assert!(matches!(error, TaskRuntimeError::UnsupportedProvider(_)));
+    assert_eq!(store.task_project_id("GH-42").unwrap(), project.id);
+    assert!(store.task_project_id("aitable:GH:record").is_err());
+    for (provider, key, reference) in [
+        (TaskProviderKind::Gitlab, "TEAM-GL", "TEAM-GL-42"),
+        (
+            TaskProviderKind::DingtalkAitable,
+            "TABLE",
+            "aitable:TABLE:record-3",
+        ),
+    ] {
+        let other = store
+            .create_project(ProjectCreate {
+                name: "External".into(),
+                project_key: Some(key.into()),
+                description: String::new(),
+                task_provider: provider,
+                provider_config: json!({}),
+            })
+            .unwrap();
+        assert_eq!(store.task_project_id(reference).unwrap(), other.id);
+    }
     let connection = store.connection().unwrap();
     let task_count: i64 = connection
         .query_row(

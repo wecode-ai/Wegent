@@ -77,6 +77,7 @@ pub fn web_search_enabled() -> bool {
 
 /// The create flow's post-resolution dispatch inputs.
 pub struct DispatchInput<'a> {
+    pub marketplace_execution: bool,
     /// `openapi_responses.py:755` / `:1122-1123`'s `created_at`, captured
     /// after the session setup and reused by every response branch.
     pub created_at: i64,
@@ -182,6 +183,7 @@ pub async fn dispatch_create(
         state,
         &BuildExecutionRequestInput {
             user_id: input.user_id,
+            task_owner_user_id: input.user_id,
             user_name: input.user_name,
             user_git_info: input.user_git_info,
             user_preferences: input.user_preferences,
@@ -217,6 +219,7 @@ pub async fn dispatch_create(
         },
         input.preload_skills,
         input.generation,
+        input.marketplace_execution,
     )
     .await
     {
@@ -485,7 +488,7 @@ async fn current_assistant_output(
 /// (`openapi_responses.py:788-853`): `str(e)` for its `ValueError` and generic
 /// branches, and `_exception_message(e)` for `HTTPException`, which is the
 /// error's `detail` (`:257-261`). The same value is what the client receives.
-fn build_failure_message(error: &FastApiError) -> &str {
+pub(super) fn build_failure_message(error: &FastApiError) -> &str {
     error.detail_message().unwrap_or("Internal Server Error")
 }
 
@@ -493,7 +496,7 @@ fn build_failure_message(error: &FastApiError) -> &str {
 /// terminal result, then persist the FAILED subtask/task state and clean the
 /// streaming state up. The callback pipeline runs the same collect + persist
 /// work (`internal_callback/pipeline.rs`), so reuse those helpers.
-async fn persist_build_failure(
+pub(super) async fn persist_build_failure(
     state: &AppState,
     task_id: i64,
     subtask_id: i64,
@@ -733,6 +736,7 @@ pub(crate) async fn dispatch_chat_turn(
     request_id: &str,
     created_task: Option<crate::internal_callback::emitter::CreatedTask>,
     device_id: Option<&str>,
+    owner_user_id: i64,
 ) -> Result<(), FastApiError> {
     // Subscription dispatch verified its assistant before entering this seam.
     let device_id = device_id.filter(|id| !id.is_empty());
@@ -744,7 +748,7 @@ pub(crate) async fn dispatch_chat_turn(
                 FastApiError::internal()
             })?;
     }
-    let resolved_device = resolve_device_route_id(state, request, device_id).await?;
+    let resolved_device = resolve_device_route_id(state, request, device_id, owner_user_id).await?;
     let shell = routing::shell_type(request);
     let target = chat_target(request, &shell, resolved_device.as_deref());
     if target.mode == routing::CommunicationMode::HttpCallback {
@@ -762,7 +766,7 @@ pub(crate) async fn dispatch_chat_turn(
             tracing::error!(task_id = request.task_id, "device dispatch has no route");
             return Err(FastApiError::internal());
         };
-        return dispatch_device_turn(state, request, created_task, route).await;
+        return dispatch_device_turn(state, request, created_task, route, owner_user_id).await;
     }
     mark_subtask_running(state, request).await?;
     if target.mode == routing::CommunicationMode::Polling {

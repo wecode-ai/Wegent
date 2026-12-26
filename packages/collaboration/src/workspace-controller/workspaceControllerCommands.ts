@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { isIssueVersionConflict } from '../issue-detail/issueVersionConflict'
-import { newestIssue, mergeIssueReadConfirmation } from './issueReadState'
+import { indexedIssue, newestIssue, mergeIssueReadConfirmation } from './issueReadState'
 import { resolveLoadedIssue } from './workspaceControllerState'
 import {
   isExternalGitProject,
@@ -547,13 +547,16 @@ export function createCollaborationWorkspaceControllerCommands(
     },
     markIssueRead,
     confirmIssueRead,
-    async loadSelectedIssue(issueId) {
+    async loadSelectedIssue(issueId, projectId) {
       if (!ownerIsCurrent()) return null
       const revision = ++selectedIssueLoadRevision
       const commentsRevision = collectionRevision(selectedIssueCommentsRevisions, issueId)
       const assignmentsRevision = collectionRevision(selectedIssueAssignmentsRevisions, issueId)
       const snapshot = getExternalBoardState()
-      const summary = snapshot.issues.find(issue => issue.id === issueId) ?? null
+      const summary =
+        !projectId || snapshot.project?.id === projectId
+          ? (indexedIssue(snapshot.issues, issueId) ?? null)
+          : null
       dispatch({ type: 'issue-load-started', issueId, summary })
 
       const isCurrent = () => ownerIsCurrent() && revision === selectedIssueLoadRevision
@@ -563,6 +566,10 @@ export function createCollaborationWorkspaceControllerCommands(
       try {
         const detail = await api.issues.get(issueId)
         if (!isCurrent()) return null
+        if (detail.id !== issueId || (projectId && detail.cloud_project_id !== projectId)) {
+          dispatch({ type: 'issue-load-failed', issueId, unavailable: true })
+          return null
+        }
         issue = resolveLoadedIssue(
           { issues: getExternalBoardState().issues, selectedIssue: getSelectedIssue() },
           detail
@@ -713,12 +720,10 @@ export function createCollaborationWorkspaceControllerCommands(
     async archiveIssue(issueId, options) {
       if (!ownerIsCurrent()) return false
       try {
-        const archivedIssue = getExternalBoardState().issues.find(
-          candidate => candidate.id === issueId
-        )
+        const archivedIssue = indexedIssue(getExternalBoardState().issues, issueId)
         await api.issues.archive(issueId)
         if (archivedIssue) markProjectMutated(archivedIssue.cloud_project_id)
-        dispatch({ type: 'remove-issue', issueId })
+        dispatch({ type: 'remove-issue', issueId, projectId: archivedIssue?.cloud_project_id })
         return true
       } catch (error) {
         reportError(messages.saveFailed)

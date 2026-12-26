@@ -14,6 +14,7 @@ use tokio::io::AsyncRead;
 use tokio::io::AsyncWriteExt;
 use tokio::{io::AsyncReadExt, process::Command};
 mod branch_status;
+pub(super) use branch_status::repository_parts;
 mod status;
 
 pub(crate) const PACKAGE: &str = "@wegent/dsh-connection-git/";

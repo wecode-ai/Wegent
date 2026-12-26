@@ -174,18 +174,28 @@ function questionKey(item: string, scope: string | undefined, id: string) {
 const visitReplies = createHistorySelection<WorkbenchMessage>(message =>
   Boolean(message.questionReplies?.length)
 )
-const visitQuestions = createHistorySelection<WorkbenchMessage>(
-  message =>
-    message.role === 'assistant' &&
-    Boolean(
-      message.blocks?.some(
-        block =>
-          block.type === 'tool' &&
-          isRequestUserInputPayload(block.renderPayload) &&
-          isAsyncRequestUserInputPayload(block.renderPayload)
-      )
-    )
-)
+// Some presentation paths rebuild the array while retaining immutable message blocks.
+const asyncQuestionBlocks = new WeakMap<NonNullable<WorkbenchMessage['blocks']>, boolean>()
+export const visitAsyncQuestionMessages = createHistorySelection<WorkbenchMessage>(message => {
+  if (message.role !== 'assistant' || !message.blocks?.length) return false
+  const cached = asyncQuestionBlocks.get(message.blocks)
+  if (cached !== undefined) return cached
+  const found = message.blocks.some(
+    block =>
+      block.type === 'tool' &&
+      isRequestUserInputPayload(block.renderPayload) &&
+      isAsyncRequestUserInputPayload(block.renderPayload)
+  )
+  asyncQuestionBlocks.set(message.blocks, found)
+  return found
+})
+
+// Keep projected blocks stable while a later turn streams. The same question
+// can be revisited with different linked replies after an edit or reload.
+const answeredBlocks = new WeakMap<
+  ToolBlock,
+  { replies: RuntimeQuestionReply[]; block: ToolBlock }
+>()
 
 /** Index only explicit replies. Plain messages never acquire an answer by proximity. */
 export function projectAsyncQuestionReplies<A, F>(
@@ -195,7 +205,7 @@ export function projectAsyncQuestionReplies<A, F>(
   const replies = new Map<string, AsyncRequestUserInputReply[]>()
   const byQuestion = new Map<
     string,
-    { message: AsyncReplyMessage; answer: string; delivered: boolean }
+    { message: AsyncReplyMessage; reply: RuntimeQuestionReply; delivered: boolean }
   >()
   visitReplies(messages, message => {
     if (!message.questionReplies?.length || !isVisibleReply(message)) return
@@ -209,13 +219,13 @@ export function projectAsyncQuestionReplies<A, F>(
         continue
       const key = questionKey(row.questionItemId, row.interactionScope, row.questionId)
       if (!byQuestion.get(key)?.delivered) {
-        byQuestion.set(key, { message, answer: row.answer, delivered })
+        byQuestion.set(key, { message, reply: row, delivered })
       }
     }
   })
   if (!byQuestion.size) return { messages, replies }
   let resolved = messages
-  visitQuestions(messages, (message, index) => {
+  visitAsyncQuestionMessages(messages, (message, index) => {
     if (message.role !== 'assistant' || !message.blocks) return
     let blocks = message.blocks
     message.blocks.forEach((block, blockIndex) => {
@@ -224,7 +234,7 @@ export function projectAsyncQuestionReplies<A, F>(
       const item = payload.itemId ?? payload.item_id
       if (!item || !isAsyncRequestUserInputPayload(payload)) return
       const answers: RequestUserInputResponse['answers'] = {}
-      let matched = false
+      const matched: RuntimeQuestionReply[] = []
       payload.questions?.forEach((question, position) => {
         const id = question.id?.trim() || `question_${position + 1}`
         const row = byQuestion.get(questionKey(item, payload.interactionScope, id))
@@ -239,27 +249,38 @@ export function projectAsyncQuestionReplies<A, F>(
         const rows = replies.get(row.message.id) ?? []
         rows.push({
           question: question.question?.trim() || id,
-          answer: row.answer,
+          answer: row.reply.answer,
         })
         replies.set(row.message.id, rows)
         if (resolveAnswers && row.delivered) {
-          matched = true
-          answers[id] = { answers: row.answer ? [row.answer] : [] }
+          matched.push(row.reply)
+          answers[id] = { answers: row.reply.answer ? [row.reply.answer] : [] }
         }
       })
-      if (!matched || hasRequestUserInputResponse(payload)) return
+      if (!matched.length || hasRequestUserInputResponse(payload)) return
+      if (blocks === message.blocks) blocks = blocks.slice()
+      const cached = answeredBlocks.get(block)
+      if (
+        cached &&
+        cached.replies.length === matched.length &&
+        matched.every((reply, i) => cached.replies[i] === reply)
+      ) {
+        blocks[blockIndex] = cached.block
+        return
+      }
       const response = {
         requestId: payload.requestId ?? payload.request_id,
         itemId: item,
         interactionScope: payload.interactionScope,
         answers,
       }
-      if (blocks === message.blocks) blocks = blocks.slice()
-      blocks[blockIndex] = {
+      const answered: ToolBlock = {
         ...block,
         status: 'done',
         renderPayload: { ...payload, response },
       }
+      answeredBlocks.set(block, { replies: matched, block: answered })
+      blocks[blockIndex] = answered
     })
     if (blocks !== message.blocks) {
       if (resolved === messages) resolved = copyHistory(messages)

@@ -25,6 +25,7 @@ import type {
 import type { RuntimeSessionConfig } from './backendConfig'
 import {
   readMobileRuntimeTranscript,
+  TRANSCRIPT_ACK_TIMEOUT_MS,
   TRANSCRIPT_PAGE_SIZE,
   TRANSCRIPT_TIMEOUT_MS,
 } from './mobileTranscriptTransfer'
@@ -248,11 +249,11 @@ export class RuntimeStream {
     address: RuntimeTaskAddress,
     options: { beforeCursor?: string } = {}
   ): Promise<RuntimeTranscriptResponse> {
-    const local = this.local?.ownsDevice(address.deviceId) ?? false
+    const local = this.local?.ownsDevice(address.deviceId) ? this.local : undefined
     const revision = this.backendRevision
-    const assertCurrent = () => {
-      if (!local) this.assertBackendRevision(revision)
-    }
+    const assertCurrent = local
+      ? local.createRequestGuard(address.deviceId)
+      : () => this.assertBackendRevision(revision)
     const response = await readMobileRuntimeTranscript<CoreTranscript & { taskId: string }>(
       { ...address, limit: TRANSCRIPT_PAGE_SIZE, ...options },
       query => {
@@ -261,13 +262,15 @@ export class RuntimeStream {
           'runtime.tasks.transcript',
           query,
           address.deviceId,
-          TRANSCRIPT_TIMEOUT_MS
+          local ? TRANSCRIPT_TIMEOUT_MS : TRANSCRIPT_ACK_TIMEOUT_MS,
+          { relayTimeoutSeconds: TRANSCRIPT_TIMEOUT_MS / 1000 }
         )
-      }
+      },
+      assertCurrent
     )
     assertCurrent()
     recordMobileDiagnostic('[MobileTranscript] Transport received', () => ({
-      local,
+      local: Boolean(local),
       turns: response.turns?.length,
       messages: response.messages?.length,
       runtimeTurns: response.runtimeTurns?.length,
@@ -435,7 +438,7 @@ export class RuntimeStream {
     const { signal } = options
     throwIfAborted(signal)
     if (this.local?.ownsDevice(deviceId)) {
-      const result = await this.local.request<T>(method, { ...params, deviceId }, timeoutMs)
+      const result = await this.local.request<T>(method, { ...params, deviceId }, timeoutMs, signal)
       throwIfAborted(signal)
       return result
     }
@@ -494,7 +497,10 @@ export class RuntimeStream {
             fail(Object.assign(new Error(runtimeRequestError(ack)), { code: ack.error?.code }))
             return
           }
-          void decodeRuntimeResult(ack.result).then(result => {
+          void decodeRuntimeResult(ack.result, () => {
+            if (settled) throw mobileAbortError()
+            assertCurrent()
+          }).then(result => {
             if (settled) return
             try {
               assertCurrent()

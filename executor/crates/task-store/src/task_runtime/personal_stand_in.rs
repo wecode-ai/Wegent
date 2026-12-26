@@ -34,6 +34,42 @@ pub const DINGTALK_PROVIDER: &str = "@wegent/dsh-connection-dingtalk/dingtalk";
 pub const EMAIL_PROVIDER: &str = "@wegent/dsh-connection-runtime/email";
 pub const ISSUE_COMMENTS_PROVIDER: &str = "wework/issue-comments";
 
+type ProviderChannelResolver = fn(&str) -> Option<String>;
+
+fn channel_resolver() -> &'static std::sync::RwLock<Option<ProviderChannelResolver>> {
+    static RESOLVER: std::sync::OnceLock<std::sync::RwLock<Option<ProviderChannelResolver>>> =
+        std::sync::OnceLock::new();
+    RESOLVER.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+pub fn register_provider_channel_resolver(resolver: ProviderChannelResolver) {
+    if let Ok(mut guard) = channel_resolver().write() {
+        *guard = Some(resolver);
+    }
+}
+
+pub fn provider_channel(provider: &str) -> Option<String> {
+    if let Ok(guard) = channel_resolver().read() {
+        if let Some(resolver) = *guard {
+            if let Some(channel) = resolver(provider) {
+                return Some(channel);
+            }
+        }
+    }
+    if provider == EMAIL_PROVIDER {
+        Some("email".to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn is_email_source(source: &Value) -> bool {
+    let provider = source_provider(source);
+    provider == EMAIL_PROVIDER
+        || source["channel"].as_str() == Some("email")
+        || provider_channel(provider).as_deref() == Some("email")
+}
+
 fn implicit_primary() -> Value {
     json!({"enabled":true,"prompt":"","preferences":""})
 }
@@ -683,6 +719,24 @@ fn valid_collaboration(source: &Value) -> bool {
                     .all(|row| valid_project_ref(row) && valid_tags(&row["tags"]))
             })
         })
+}
+
+pub fn initiative_revision(role: &Value) -> Option<String> {
+    use wegent_protocol::initiative::{InitiativeMode, InitiativePolicy};
+    let policy = InitiativePolicy::parse(&role["initiative"]).ok()?;
+    if role["enabled"] != true
+        || policy.mode == InitiativeMode::Reactive
+        || role["prompt"].as_str()?.trim().is_empty()
+    {
+        return None;
+    }
+    Some(LocalTaskStore::coordination_event_version(&json!([
+        role["id"],
+        role["initiative"],
+        role["prompt"],
+        role["executionDeviceId"],
+        role["enabledAfter"]
+    ])))
 }
 
 pub fn stand_in_identities(settings: &Value) -> Vec<Value> {

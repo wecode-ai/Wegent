@@ -1,3 +1,4 @@
+import { issueActivitySender } from '@wegent/collaboration'
 import type {
   IssueActivity,
   IssueActivityRow,
@@ -8,14 +9,13 @@ type Discussion = Extract<IssueActivity, { kind: 'comment' }>
 type Message = Discussion['card']['root']
 export type DiscussionMode = 'all' | 'mentions' | 'unread'
 
-const messageMetadata = new WeakMap<Message, { sender: string; mentionedUsers: string[] }>()
+const messageMetadata = new WeakMap<Message, { mentionedUsers: string[] }>()
 
 function discussionMetadata(message: Message) {
   const existing = messageMetadata.get(message)
   if (existing) return existing
   const mentions = message.metadata.mentions
   const value = {
-    sender: message.sender.type + ':' + message.sender.id,
     mentionedUsers: Array.isArray(mentions)
       ? mentions.filter(target => target?.type === 'user').map(target => String(target.id))
       : [],
@@ -90,21 +90,11 @@ function discussionGroups() {
   }
 }
 
-function discussionAuthorLabel(message: Message, memberNames?: ReadonlyMap<string, string>) {
-  const ownerId =
-    message.sender.type === 'agent' && message.sender.id.startsWith('stand-in:')
-      ? message.actorUserId
-      : undefined
-  const ownerName = ownerId
-    ? message.actorDisplayName?.trim() || memberNames?.get(ownerId)?.trim() || `#${ownerId}`
-    : undefined
-  return ownerName ? `${ownerName} (${message.sender.name})` : message.sender.name
-}
-
 export function indexIssueDiscussion(
   activities: readonly IssueActivity[],
   ownIds: ReadonlySet<string>,
-  memberNames?: ReadonlyMap<string, string>
+  memberNames?: ReadonlyMap<string, string>,
+  delegatedLabel = ''
 ) {
   const threads = new Map<
     string,
@@ -121,7 +111,8 @@ export function indexIssueDiscussion(
     let latestUnread = -Infinity
     const inspect = (message: Message) => {
       const metadata = discussionMetadata(message)
-      authors.set(metadata.sender, discussionAuthorLabel(message, memberNames))
+      const author = issueActivitySender(message, delegatedLabel, memberNames)
+      authors.set(author.key, author.label)
       mentionsMe ||= metadata.mentionedUsers.some(id => ownIds.has(id))
       if (Number.isFinite(message.sequenceNumber) && message.sequenceNumber > latestSequence) {
         latestSequence = message.sequenceNumber

@@ -1524,6 +1524,9 @@ async function main() {
             ? CLOUD_DEVICE_LIFECYCLE_LATEST_VERSION
             : undefined,
         managedCloudIdentity: CLOUD_ONLY,
+        managedConnectionPackages:
+          desktopScenario?.managedConnectionPackages ??
+          Boolean(desktopScenario?.prepareRemoteExecutor),
         modelServerUrl: control.url,
         modelCatalogOverrides: desktopScenario?.cloudModelCatalogOverrides ?? [],
         remoteExecutorType: desktopScenario?.remoteExecutorType,
@@ -1597,7 +1600,9 @@ async function main() {
             desktopAppPromise,
             cloudEnvironment.startRemoteExecutor(
               desktopScenario?.prepareRemoteExecutor
-                ? await desktopScenario.prepareRemoteExecutor(executorBinary)
+                ? await cloudEnvironment.observePreparation('remote-executor-prepare', () =>
+                    desktopScenario.prepareRemoteExecutor(executorBinary)
+                  )
                 : executorBinary,
               permissionModes
                 ? ({ appEnvironment }) => Object.assign(appEnvironment, permissionEnvironment)

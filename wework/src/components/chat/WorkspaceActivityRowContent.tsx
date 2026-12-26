@@ -8,11 +8,13 @@ export function WorkspaceActivityRowContent({
   icon,
   title,
   status,
+  statusId,
   detail,
 }: {
   icon: ReactNode
   title: string
   status: string
+  statusId?: string
   detail?: string | null
 }) {
   return (
@@ -23,7 +25,12 @@ export function WorkspaceActivityRowContent({
           <Tooltip label={title ?? ''} onlyWhenTruncated="not-full">
             <span className="min-w-0 flex-1 truncate text-text-primary">{title}</span>
           </Tooltip>
-          <span className="max-w-[52%] shrink-0 text-right text-xs text-text-muted">{status}</span>
+          <span
+            id={statusId}
+            className="max-w-[52%] shrink-0 text-right text-xs text-text-secondary"
+          >
+            {status}
+          </span>
         </span>
         {detail && (
           <Tooltip label={detail ?? ''} onlyWhenTruncated="not-full">

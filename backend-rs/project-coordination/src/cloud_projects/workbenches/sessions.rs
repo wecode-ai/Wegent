@@ -26,6 +26,11 @@ fn panel_allowed(manifest: &Value, config: &Value) -> bool {
                 .all(|cap| caps.iter().any(|v| v == *cap))
         })
 }
+pub(super) const INSERT_SESSION: &str = "INSERT INTO loop_items
+         (resource_type,description,created_at,updated_at,id,parent_id,user_id,version,metadata,due_at,path,name)
+         VALUES ('wb_session','',NOW(),NOW(),?,?,?,?,JSON_OBJECT('grant',CAST(? AS SIGNED)),
+                 FROM_UNIXTIME(?),CONCAT('wb:expiry:',LPAD(UNIX_TIMESTAMP(due_at),12,'0')),COALESCE(?,DEFAULT(name)))";
+
 fn expires() -> chrono::DateTime<Utc> {
     Utc::now() + Duration::minutes(5)
 }
@@ -64,7 +69,7 @@ async fn launch_workbench(
         .execute(
             "DELETE expired FROM loop_items expired JOIN (
                 SELECT id FROM loop_items FORCE INDEX(idx_loop_items_project_path)
-                WHERE cloud_project_id IS NULL AND resource_type='wb_session'
+                WHERE cloud_project_id <=> DEFAULT(cloud_project_id) AND resource_type='wb_session'
                   AND path BETWEEN 'wb:expiry:' AND CONCAT('wb:expiry:',LPAD(UNIX_TIMESTAMP(),12,'0'))
                 ORDER BY path LIMIT 32
              ) batch ON batch.id=expired.id WHERE expired.due_at<=CURRENT_TIMESTAMP()",
@@ -72,13 +77,22 @@ async fn launch_workbench(
         )
         .await
         .map_err(db)?;
-    state.mysql.execute(
-        "INSERT INTO loop_items
-         (resource_type,description,created_at,updated_at,id,parent_id,user_id,version,metadata,due_at,path,name)
-         VALUES ('wb_session','',NOW(),NOW(),?,?,?,?,JSON_OBJECT('grant',CAST(? AS SIGNED)),
-                 FROM_UNIXTIME(?),CONCAT('wb:expiry:',LPAD(UNIX_TIMESTAMP(due_at),12,'0')),?)",
-        (id.as_str(),installation_id,m.user,launch.revision,launch.grant_revision,expires.timestamp(),issue_id.as_deref())
-    ).await.map_err(db)?;
+    state
+        .mysql
+        .execute(
+            INSERT_SESSION,
+            (
+                id.as_str(),
+                installation_id,
+                m.user,
+                launch.revision,
+                launch.grant_revision,
+                expires.timestamp(),
+                issue_id.as_deref(),
+            ),
+        )
+        .await
+        .map_err(db)?;
     let mut response = json!({
         "sessionId":id,"expiresAt":expires.to_rfc3339(),
         "context":{
@@ -171,7 +185,7 @@ async fn workbench_operation(
             format!(
                 "SELECT CAST(i.parent_id AS SIGNED) AS project_id,
             i.id COLLATE utf8mb4_unicode_ci AS installation_id,
-            s.name COLLATE utf8mb4_unicode_ci AS issue_id,i.metadata->'$.config' AS config
+            NULLIF(s.name,'') COLLATE utf8mb4_unicode_ci AS issue_id,i.metadata->'$.config' AS config
             {LIVE} WHERE s.id=? AND s.user_id=?"
             ),
             (session_id, user.0.id),

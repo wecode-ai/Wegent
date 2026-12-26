@@ -1,6 +1,12 @@
+import {
+  observeWorkspace,
+  observeProjectChat,
+  observePersonalIssues,
+} from './collaborationTelemetry'
+import type { WorkingMethodsReview } from './workingMethodsReview'
 import { leaveWorkbench } from '@wegent/collaboration/project-workbench'
 import type { InitialIssueAssignee } from '@wegent/collaboration/platform'
-import { reportInvitedIssueViewed } from '@/telemetry/businessEvents'
+import { reportInvitedIssueViewed, trackBusinessEvent } from '@/telemetry/businessEvents'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -24,7 +30,14 @@ import { PersonalHomeTaskComposer } from './PersonalHomeTaskComposer'
 import { issueRuntimePort } from './issueRuntimePort'
 
 import { useStandInProjects } from './useStandInProjects'
-import { StandInIcon } from '@wegent/collaboration'
+import { CloudConnectorAuthCard } from '@/components/chat/ConnectorAuthCard'
+import {
+  listWegentConnectorApps,
+  registerPersonalMcp,
+  disconnectWegentConnector,
+  notifyConnectorAuthorizationChanged,
+} from '@/api/cloud/connectorApps'
+import { AgentMcpConnections, StandInIcon } from '@wegent/collaboration'
 import { bindProjectStandInApi } from '@/api/standIn'
 import { WeworkPersonalHome, type PersonalHomeIssueDetailContext } from './WeworkPersonalHome'
 import { PersonalStandInWorkspace } from './PersonalStandInWorkspace'
@@ -94,6 +107,42 @@ import { useCollaborationProjectPins } from './useCollaborationProjectPins'
 const DEFAULT_LOCAL_VIEWER_IDS = [LOCAL_USER.id]
 
 export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPlatformProps) {
+  const { apiBaseUrl, token, isConnected } = useOptionalCloudConnection()
+  const connections = useMemo(() => {
+    if (!isConnected || !apiBaseUrl || !token) return null
+    return {
+      manage: () => navigateTo('/settings/external-systems'),
+      list: (signal: AbortSignal, slug?: string) =>
+        listWegentConnectorApps(apiBaseUrl, token, signal, slug),
+      register: async (url: string, signal: AbortSignal) => {
+        const app = await registerPersonalMcp(apiBaseUrl, token, url, signal)
+        if (!signal.aborted) notifyConnectorAuthorizationChanged(app.slug)
+        return app
+      },
+      authorize: (slug: string, name: string, done: () => void) => (
+        <CloudConnectorAuthCard
+          configurationName={name}
+          slug={slug}
+          apiBaseUrl={apiBaseUrl}
+          token={token}
+          onSuccess={done}
+        />
+      ),
+      disconnect: async (slug: string) => {
+        await disconnectWegentConnector(apiBaseUrl, token, slug)
+        notifyConnectorAuthorizationChanged(slug)
+      },
+    }
+  }, [isConnected, apiBaseUrl, token])
+
+  return (
+    <AgentMcpConnections.Provider value={connections}>
+      <PlatformContent {...props} />
+    </AgentMcpConnections.Provider>
+  )
+}
+
+function PlatformContent(props: WeworkCollaborationPlatformProps) {
   const { i18n, t } = useTranslation('common')
   const loadProjectCollaborationGroupGenerationModels = useCallback(async () => {
     const response = await props.services.modelApi.listModels()
@@ -144,7 +193,12 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
     ? (props.focusedCommentRequestKey ?? props.focusedPersonalIssueId)
     : null
   const [appliedFocus, setAppliedFocus] = useState<{ scope: string; key: string | null }>()
-  const personalIssuesApi = useCloudIssueApis(cloudConnection)?.personal ?? null
+  const personal = useCloudIssueApis(cloudConnection)?.personal
+  const cloudUserId = cloudConnection.user?.id
+  const personalIssuesApi = useMemo(
+    () => (personal ? observePersonalIssues(personal, cloudUserId) : null),
+    [personal, cloudUserId]
+  )
   const templateScope = `${templateBackend}:${cloudConnection.user?.id ? 'account' : 'local'}:${templateOwnerId}`
   if (
     personalIssuesApi &&
@@ -178,6 +232,14 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
     setIndependentSelection({
       scope: templateScope,
       selection,
+      assignee:
+        selection &&
+        independentSelection.scope === templateScope &&
+        independentSelection.assignee?.kind === 'agent' &&
+        independentSelection.assignee.instanceId &&
+        (independentSelection.selection === null || independentSelection.selection === selection)
+          ? independentSelection.assignee
+          : undefined,
       delegated:
         selection != null &&
         independentSelection.scope === templateScope &&
@@ -220,10 +282,12 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
     projectStore: CollaborationProject['project_store']
     accountScope: string
     key: string
+    review?: WorkingMethodsReview
   }>()
   const openProjectConversation = useCallback(
-    (project: CollaborationProject) => {
+    (project: CollaborationProject, review?: WorkingMethodsReview) => {
       setConversationRequest({
+        review,
         projectId: project.id,
         projectStore: project.project_store,
         accountScope: templateScope,
@@ -232,7 +296,19 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
     },
     [templateScope]
   )
-  const api = props.services.sharedWorkspaceApi
+  const cloudApi = props.services.sharedWorkspaceApi
+  const api = useMemo(
+    () => cloudApi && observeWorkspace(cloudApi, 'cloud', cloudUserId),
+    [cloudApi, cloudUserId]
+  )
+  const details = props.services.projectSpaceDetailServices
+  const observedDetails = useMemo(
+    () => ({
+      local: observeProjectChat(details?.local, 'local'),
+      cloud: observeProjectChat(details?.cloud, 'cloud'),
+    }),
+    [details]
+  )
   const locale = useMemo(() => (i18n.language.startsWith('zh') ? 'zh-CN' : 'en'), [i18n.language])
   const collaborationUserName =
     props.user.user_name.trim().toLowerCase() === 'local'
@@ -292,7 +368,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
       props.services.localProjectChatAgentApi,
     ]
   )
-  const localProjectApi = useMemo(
+  const localApi = useMemo(
     () =>
       createLocalWorkspaceApi(
         props.services.projectSpaceApis?.local,
@@ -311,8 +387,9 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
       locale,
     ]
   )
+  const localProjectApi = useMemo(() => localApi && observeWorkspace(localApi, 'local'), [localApi])
   const personalHomeTaskDrafts = props.homeDraft.personalHomeTaskDraftStore.get(templateScope, [
-    api,
+    cloudApi,
     props.services.projectSpaceApis?.local,
   ])
   const activeProject =
@@ -387,6 +464,9 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
   const navigationInput = useMemo(
     () => ({
       api: platformApi,
+      workspaceActive: props.workspaceActive,
+      issueSelection: independentIssueSelection,
+      issueLogin: cloudLoginIntent === 'issue',
       activeProject,
       focusedItemId: props.focusedItemId,
       focusedCommentId: props.focusedCommentId,
@@ -402,6 +482,9 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
       props.focusedCommentRequestKey,
       props.onActiveProjectChange,
       props.startupActive,
+      props.workspaceActive,
+      independentIssueSelection,
+      cloudLoginIntent,
     ]
   )
   const subscribeNavigation = useCallback(
@@ -413,10 +496,12 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
     navigation.getSnapshot,
     navigation.getSnapshot
   )
-  const setLocation: Dispatch<SetStateAction<CollaborationPlatformLocation>> = next =>
-    navigation.updateLocation(
-      typeof next === 'function' ? next(navigation.getSnapshot().location) : next
-    )
+  const setLocation: Dispatch<SetStateAction<CollaborationPlatformLocation>> = next => {
+    const current = navigation.getSnapshot().location
+    const target = typeof next === 'function' ? next(current) : next
+    if (target.projectId && target.projectId !== current.projectId) navigation.navigate(target)
+    else navigation.updateLocation(target)
+  }
   const navigatePlatform = useCallback<typeof navigation.navigate>(
     (...args) => {
       const current = navigation.getSnapshot().location
@@ -493,9 +578,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
         }}
         projectCatalogApi={platformApi.projects}
         detailServices={
-          props.services.projectSpaceDetailServices?.[
-            context.project.project_store === 'local' ? 'local' : 'cloud'
-          ]
+          observedDetails[context.project.project_store === 'local' ? 'local' : 'cloud']
         }
         devices={props.devices}
         localProjects={props.localProjects}
@@ -610,6 +693,8 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
             mainRef: setMainPanel,
             settingsPages: DesktopProjectSettingsPages,
             onInvitedIssueViewed: reportInvitedIssueViewed,
+            onProjectCreationStep: (source, step) =>
+              queueMicrotask(() => trackBusinessEvent('collaboration_funnel', { source, step })),
             convertLocalProjectToCloud: project => {
               migration.select(project)
               if (!cloudConnection.isConnected) setCloudLoginIntent('general')
@@ -618,6 +703,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
             issueHomeDraft,
             templateStore,
             templateNavigation: true,
+            agentInstances: personalIssuesApi?.agentInstances,
             delegateIssue: (assignee, projectId) =>
               personalIssuesApi
                 ? setIndependentSelection({
@@ -873,9 +959,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
                 api={projectApi}
                 projectCatalogApi={platformApi?.projects}
                 detailServices={
-                  props.services.projectSpaceDetailServices?.[
-                    project.project_store === 'local' ? 'local' : 'cloud'
-                  ]
+                  observedDetails[project.project_store === 'local' ? 'local' : 'cloud']
                 }
                 devices={props.devices}
                 focusedCommentId={props.focusedCommentId}
@@ -897,12 +981,12 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
                 onOpenRuntimeTask={props.onOpenRuntimeTask}
                 sendRuntimePaneMessage={props.sendRuntimePaneMessage}
                 project={project}
-                onOpenProjectConversation={() => openProjectConversation(project)}
-                conversationRequestKey={
+                onOpenProjectConversation={review => openProjectConversation(project, review)}
+                conversationRequest={
                   conversationRequest?.projectId === project.id &&
                   conversationRequest.projectStore === project.project_store &&
                   conversationRequest.accountScope === templateScope
-                    ? conversationRequest.key
+                    ? conversationRequest
                     : undefined
                 }
                 runtimeTaskLifecycle={props.runtimeTaskLifecycle}

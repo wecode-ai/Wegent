@@ -14,7 +14,9 @@ impl RuntimeWorkRpcHandler {
         let task_id = &command.manager_runtime_task_id;
         let legacy_task_id = fresh_cloud_manager_task_id(command);
         let turn_id = cloud_manager_round_turn_id(command);
+        let mut failures = 0;
         loop {
+            self.ensure_current_round(command)?;
             if self
                 .local_task_link(&legacy_task_id)
                 .is_some_and(|link| fresh_cloud_manager_task_started(&link))
@@ -40,6 +42,7 @@ impl RuntimeWorkRpcHandler {
                 .await?;
             apply_fresh_cloud_manager_profiles(&mut payload, profiles)?;
 
+            self.ensure_current_round(command)?;
             match self.send_message(payload).await {
                 Ok(value)
                     if value.get("success").and_then(Value::as_bool) == Some(true)
@@ -74,7 +77,8 @@ impl RuntimeWorkRpcHandler {
                     );
                 }
             }
-            sleep(CLOUD_COLLABORATION_LAUNCH_RETRY_INTERVAL).await;
+            self.delay_round_retry(command, Stage::Continuation, &mut failures)
+                .await;
         }
     }
 
@@ -94,7 +98,7 @@ impl RuntimeWorkRpcHandler {
                 })
     }
 
-    async fn publish_fresh_cloud_manager(
+    pub(super) async fn publish_fresh_cloud_manager(
         &self,
         command: &CloudCollaborationRoundCommand,
         task_id: &str,
@@ -108,10 +112,29 @@ impl RuntimeWorkRpcHandler {
             "runtime_device_id": self.device_id,
             "runtime_task_id": task_id,
         });
-        if refresh_profiles {
+        let connection = self
+            .backend_connection_snapshot()
+            .map_err(|e| e.message)?
+            .ok_or_else(|| "Backend connection is unavailable".to_owned())?;
+        let device_refresh = refresh_profiles && connection.auth_token.trim().starts_with("wg-");
+        if refresh_profiles && !device_refresh {
             payload["refresh_runtime_profiles"] = json!(true);
         }
+        let mut failures = 0;
         loop {
+            let permit = recovery::ROUND_REQUESTS
+                .acquire()
+                .await
+                .map_err(|e| e.to_string())?;
+            self.ensure_current_round(command)?;
+            if self
+                .backend_connection_snapshot()
+                .map_err(|e| e.message)?
+                .as_ref()
+                != Some(&connection)
+            {
+                return Err("Manager connection changed".into());
+            }
             match self
                 .report_cloud_collaboration_activity(command, &payload)
                 .await
@@ -119,6 +142,11 @@ impl RuntimeWorkRpcHandler {
                 Ok(response) => {
                     if !refresh_profiles {
                         return Ok(Value::Null);
+                    }
+                    if device_refresh {
+                        drop(permit);
+                        drop(response);
+                        return self.refresh_on_device(command, task_id, &connection).await;
                     }
                     match response.bytes().await {
                         Ok(body) => {
@@ -151,7 +179,66 @@ impl RuntimeWorkRpcHandler {
                     }
                 }
             }
-            sleep(CLOUD_COLLABORATION_LAUNCH_RETRY_INTERVAL).await;
+            drop(permit);
+            self.delay_round_retry(command, Stage::Publication, &mut failures)
+                .await;
+        }
+    }
+
+    async fn refresh_on_device(
+        &self,
+        command: &CloudCollaborationRoundCommand,
+        task_id: &str,
+        connection: &ConnectionConfig,
+    ) -> Result<Value, String> {
+        static REFRESH: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+        let mut failures = 0;
+        let params = json!({"project_id":command.project_id,"loop_item_id":command.item_id,
+            "dispatch_id":command.dispatch_id,"round_id":command.round_id,
+            "runtime_task_id":task_id,"dispatch_task_id":self.collaboration_dispatch_task_id(command)?});
+        let current = || {
+            self.ensure_current_round(command)?;
+            if self
+                .backend_connection_snapshot()
+                .map_err(|e| e.message)?
+                .as_ref()
+                != Some(connection)
+            {
+                return Err("Manager connection changed".to_owned());
+            }
+            Ok(())
+        };
+        loop {
+            let permit = REFRESH.acquire().await.map_err(|e| e.to_string())?;
+            current()?;
+            let relay = self
+                .device_role_relay
+                .lock()
+                .map_err(|_| "Device connection unavailable")?
+                .clone()
+                .filter(|c| c.backend == connection.backend_url);
+            if let Some(relay) = relay {
+                let budget =
+                    crate::workbench_control::read_budget::ReadBudget::new(Duration::from_secs(30));
+                let reader = crate::runtime_work::reader::RuntimeReader::on_device(relay, budget);
+                let result = reader
+                    .manager_profiles(&self.device_id, params.clone())
+                    .await;
+                current()?;
+                match result {
+                    Ok(profiles) => return Ok(profiles),
+                    Err(e) if e.code.eq_ignore_ascii_case("permission_denied") => {
+                        return Err("Manager profile refresh denied".into())
+                    }
+                    Err(e) => log_executor_event(
+                        "cloud manager profile refresh unavailable",
+                        &[("code", e.code)],
+                    ),
+                }
+            }
+            drop(permit);
+            self.delay_round_retry(command, Stage::Profiles, &mut failures)
+                .await;
         }
     }
 
@@ -247,7 +334,7 @@ pub(super) fn fresh_cloud_manager_payload(
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "Collaboration manager context is unavailable".to_owned())?;
     let prompt = format!(
-        "{manager_context}\n\n<collaboration_round_results>\n上一轮任务已经全部结束。请读取以下执行结果，综合判断是否需要分配下一轮任务；如 Issue 已达到待确认或完成条件，请显式调用 update_issue_status。不要直接执行成员工作。\n\n{}\n</collaboration_round_results>",
+        "{manager_context}\n\n<collaboration_round_results>\n上一轮任务已经全部结束。若成员取消或失败，请核对原因和已有交付并在当前 Issue 说明阻塞，不得将取消视为验收通过，也不得自动重启人工停止的任务。请读取以下执行结果，综合判断是否需要分配下一轮任务；如 Issue 已达到待确认或完成条件，请显式调用 update_issue_status。不要直接执行成员工作。\n\n{}\n</collaboration_round_results>",
         serde_json::to_string_pretty(outcomes).unwrap_or_else(|_| "[]".to_owned()),
     );
     let mut request = runtime_event_request_from_link(source_link);

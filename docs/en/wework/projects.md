@@ -26,6 +26,7 @@ On the Wegent website, use **Copy web link** in a cloud project or Issue header.
 
 Cloud project administrators can open **Project settings → Project members → Invite agent → Connect external agent**. Enter a name and select a connection type.
 
+- **A2A 1.0 (JSON-RPC)**. Enter the Agent Card URL and a bearer token if required. Saving verifies the endpoint and protocol. Mention the agent in an Issue to send text. The sender can mention it again in the same thread to provide input, or select **Cancel task** and wait for the service to confirm.
 - **HTTP hook and callback**. Enter the hook URL, select the HTTP method and body format, and adjust the template for the service. Presets cover JSON, XML, form data, and plain text. Keep the callback URL, callback credential, invocation ID, and delivery ID in the payload. Save, then mention the agent in an Issue to trigger it.
 - **WebSocket worker**. Save and copy the connection URL and the credential shown at creation. Start the Worker in the external system. Invocations queued while the Worker is offline are available for up to one day. A running Worker can continue the same reply after a short disconnect.
 
@@ -63,6 +64,15 @@ Select the arrow beside a group to expand or collapse its projects. The project 
 2. In **Discover** or **Shared with me**, select an agent card to view details. Depending on your permissions, you can **Delegate once**, **Invite to project** or **Manage**. When delegating, describe the outcome or select **Use example** to insert the agent’s first quick phrase and edit it. The project, collaborators and due date are optional. Start the task from the saved issue.
 3. For ongoing work, select **Invite to project**. The invitation page shows the selected agent at the top. Find and select a project, check the sharing scope, then select **Add to project**. If the project list fails to load, select **Retry**. Local agents can join local projects.
 
+#### Contact an agent in an independent issue
+
+<a id="agent-collaboration"></a>
+
+1. Open a saved cloud agent under **Collaboration → Agents → I maintain**. Check the owner or group under **Basic profile → Ongoing collaboration**. Authorized maintainers can select **Enable collaboration**. This takes effect immediately and preserves existing sharing, resource grants and project bindings.
+2. If you have delegation access, open the profile under **Discover** or **Shared with me**, check the scope and select **Contact agent**. Create an independent issue. Choose an online device and cloud model or use the resources offered to you, enter a message and select **Send**. Work begins when you send the message. **Delegate once** remains available separately.
+3. Reopen the independent issue in **My work** and select **Contact agent** to review the result and follow up. Use **Previous result** to step through your own requests to that agent in the issue, including one-time runs and failed attempts. Select **Latest result** to return. For older records, you can only follow links saved before the upgrade. Changing the instance, device, model or grant starts a fresh conversation. Work in a project uses that project's permissions.
+4. To retire the address, return to **Basic profile → Ongoing collaboration**, select **Disable collaboration** and confirm. Re-enabling creates a new address. Verify the new recipient before sharing anything. You can still delegate once on earlier servers. After the server upgrade, select **Refresh** to check the recipient and results without sending a message.
+
 #### Manage project invitations
 
 - **Owners** configure each cloud agent under **Access and sharing → Project invitations**. Approval is required by default. Choose the model and environment to offer independently. Clearing **Require my approval for each invitation** allows project managers with shared access to join under those terms. Offered resources consume the provider’s quota. Personal, group and everyone grants do not transfer.
@@ -90,6 +100,10 @@ Select a card under **I maintain** to edit an agent. Creation and editing share 
 
 - In **Basic profile**, enter a name, category and public description. Owners can also configure instructions, skills and tools. New agents have no fixed device or model. You can offer resources separately to each recipient. After saving, select **Delegate work** if available.
 - Expand **Skills and tools** and select **Bind to Agent**. Under **MCP services**, select **Add service** and enter a name and HTTP or HTTPS URL. To add several services, choose **JSON configuration**. Select **Apply** and save the agent. Edit or remove existing services individually.
+- The provider determines authentication requirements. For HTTPS URLs without user information, a query or a fragment, the editor reads public OAuth resource metadata automatically without signing in or sending configured headers. OAuth support does not establish account authorization. Advanced settings display ordinary header values and mask common credential fields. JSON shows the raw configuration. Missing metadata or a cross-origin restriction does not establish anonymous access.
+- In a connected WeWork client, an address without custom headers can match a single visible OAuth app. Choose **Use this app → OAuth Authorization**, approve in the browser, then return and save. You can also save first and reopen the service later. Disconnecting affects every agent using your connection. Recipients can authorize their own account under **Collaboration → Agents → Shared with me → Agent details → Manage my connections**.
+- If there is no matching app and the public HTTPS service supports OAuth discovery and dynamic client registration, choose **Add to my apps** and authorize your account. Sharing the agent passes only the service reference. Each recipient authorizes independently. Keep secrets out of the URL. Contact an administrator if the provider requires a pre-registered client.
+- For organization apps, use the corresponding connector and sign in when prompted. For custom services, expand **Advanced · Request headers** if required. Review the destination and fixed credentials before sharing because shared runs may reuse those credentials. Send Wegent task identity only to trusted services. The service checks the actual permissions.
 - Open the agent details and select **Manage → Assistants**. This agent leads the work and appears at the root of the tree. It can work alone or delegate parts of an issue to collaborators before delivering the result. If the agent has no project or existing workspace binding, select **Invite to project** and choose a project you manage. Then configure the collaborators for that project on the agent page.
 - If you can manage roles, select **Add collaborator** under **Collaborators**. Enter a **Role name** and **Deliverables**. Choose a colleague or another agent as the default assignee, or keep **Unassigned**. Select **Add collaborator** for a new role or **Save role** when editing one. Confirming removal also clears related stage assignments.
 - **Projects and versions** shows linked workspaces and the current version. If authorized, you can also invite the agent to a project here.
@@ -206,6 +220,14 @@ To delete an imported personal template, open **Collaboration → Projects → T
 | Sync/publish                      | Sync pending local content; publishing requires reviewing its confirmation before submitting. Save, sync and publish differ; unavailability does not mean content became public |
 
 ## New Issue content and assignee
+
+### Track separate assignments
+
+To collect several reports, ask your assistant to create a private independent issue and a separate child for each confirmed recipient. Each person receives their own brief. Invitations to the parent do not extend to its children. Confirm the accounts first if department ownership is unclear.
+
+When you ask for progress in the original conversation, the assistant can check current status, assignee and due date in batches using the original child IDs. Retries, revisions and further delegation do not inflate this count. Inaccessible items are reported separately. Check the current assignee and permissions before sending a reminder.
+
+Expand **Sub-issues** on the parent. When some items are complete, select **Incomplete only** to find remaining work and **Back to all** to restore the list. A count of 3/5 means three of the five visible direct children are marked complete. Open each issue to verify the latest report. This list also includes direct children added later.
 
 <a id="personal-collaboration-home"></a>
 
@@ -446,6 +468,18 @@ Local projects can adopt a team stored on this device while offline. Grant a wor
 
 In **Project settings → Project members**, open **More** next to the agent. For a shared agent, **Remove from project** removes the project link and keeps the source agent. For a project-owned agent, **Delete** removes the project configuration after confirmation. Both actions keep existing tasks and run history. Reassign or remove the agent’s roles as project leader, assistant or stage executor first. You cannot delete the system-managed current device agent.
 
+<a id="working-methods"></a>
+
+#### Review working methods with AI
+
+Project managers can see current responsibilities under **Project settings → Project members → Working methods**. Select **Review with AI** to review the project. For an editable agent that has not been archived, select **Adjust** next to a specific responsibility or choose **More → Adjust working methods with AI**. **Edit** still opens the configuration editor.
+
+Each action opens a new **Ask AI** conversation in the project. Review or rewrite the draft and send it. AI inspects the current assignments, even in a new project with no Issues. Check the source, responsible agent and scope, or suggest another approach. Check access permissions if a source cannot be read.
+
+Compare the proposed change with the original practice before confirming. Check the tool's save and readback results. Changes apply to the project and leave the source template and past Issues intact. Use **Conversation history** to resume a previous discussion.
+
+Applying a template records its name, version and initial responsibilities. After a change, compare the current responsibility with its original wording in Project members. Older projects without this information show only current responsibilities.
+
 <a id="agent-capabilities"></a>
 
 ### Agent capabilities and disabled state
@@ -528,6 +562,16 @@ Each completed step is marked automatically, and the guide hides after all three
 
 Empty columns also explain what belongs in each stage and name the creation action that is currently available. During a drag, the destination column describes the resulting status. The default **My tasks** board uses task terminology, while other project spaces continue to use issue terminology.
 
+<a id="member-dispatch"></a>
+
+### Assign to members
+
+Go to **Collaboration → Projects → select a cloud project → Board** and choose **Assign to members** beside the new issue button. Calendar and Gantt offer the same action. It is available to Developers and above in projects using the built-in issue service.
+
+Enter a shared goal and select eligible project members by name. Add individual briefs where needed. Empty briefs use the shared goal. Only include content appropriate to share under project permissions. Choose **Confirm assignment** to open the parent issue you own. Each recipient gets a child issue and controls whether their assistant handles it. A **via assistant** label identifies a delegated reply without revealing a private assistant name or implying personal approval.
+
+If delivery is uncertain, choose **Retry original request** in the same dialog to reconcile it. If the server version does not support member dispatch, assign individual issues directly.
+
 <a id="board-views"></a>
 
 ## Save and switch board views
@@ -568,10 +612,11 @@ all tags; switching projects or views resets it. Filtering does not change share
 
 The description area shows a loading message while it fetches the body. If loading fails, select “Retry” to fetch the body again. An editable Issue with a confirmed empty description shows “Add a description with background, goals, or requirements…”; click the description area to start writing. Read-only Issues show “No description yet”. Hints are never saved as description content.
 
-Issue details show status, priority, assignee, milestone (when supported), date range, tags, and participants below the title, alongside visibility and project context. When a run needs approval, **Execution status** shows “Awaiting approval”. Each linked task shows its own completion status under **Linked tasks**. Add or remove tags and participants directly; read-only Issues display existing values with editing disabled. Choose **All properties** in the same area to expand supplemental fields including creator, parent issue, and assignment details. Select **Parent issue** to search for a parent; choose **No parent issue** to remove the association. Choose **Collapse** to collapse these controls and remove them from the Tab sequence. Tags and participants remain visible. The top-right **Actions** menu provides archival when permitted. Narrow windows prioritize the detail dialog; closing it restores project navigation.
+Issue details show status, priority, assignee, milestone (when supported), date range, tags, and participants below the title, alongside visibility and project context. When a run needs approval, **Execution status** shows “Awaiting approval”. Each linked task shows its own completion status under **Linked tasks**. Add or remove tags and participants directly. Read-only Issues display existing values with property editing disabled. Choose **All properties** in the same area to expand supplemental fields including creator, [parent issue](#link-sub-issues), and assignment details. Choose **Collapse** to collapse these controls and remove them from the Tab sequence. Tags and participants remain visible. The top-right **Actions** menu provides archival when permitted. Narrow windows prioritize the detail dialog. Closing it restores project navigation.
 
-Tags, status, priority, assignee, parent, date range, and milestone save immediately
-for existing Issues. Press Enter or leave the title field to save a title change.
+Tags, status, priority, assignee, date range, and milestone save immediately
+for existing Issues. In native projects, parent changes save when you confirm.
+Press Enter or leave the title field to save a title change.
 Type in the milestone picker to search; choose **Not set** to remove its association.
 New Issue properties are still submitted together when creating the Issue.
 
@@ -580,11 +625,28 @@ description, and cancelling description editing does not revert saved properties
 Failures display an error and a retry action. Consecutive changes are saved in order;
 submitted changes continue to finish after leaving the detail view.
 
+<a id="link-sub-issues"></a>
+
+## Link, change, or remove a parent issue
+
+For example, you can track an existing acceptance test in the QA project under a release Issue in the Product project. Both Issues stay in their original projects and keep their existing access settings. You need to be able to view the parent and edit the child. Native cloud projects can link to other native cloud projects. Native local projects can link to other native local projects on the same device. Issues hosted by external providers do not support cross-project links.
+
+1. In **Collaboration → Projects**, open the Issue you want to use as the parent. Choose **Link existing sub-issue** in the description header. If the Issue does not exist yet, use **Create child Issue** to create one.
+2. Search by project name or key and choose the project containing the child. Search by title or ID and select the Issue. Use **Switch project** at the top of the list to choose another project. Read-only Issues and Issues already linked to this parent are disabled.
+3. Check the project, ID, and title of both Issues, then choose **Link issues**. Each Issue can have only one direct parent. If the Issue is marked **Has a parent**, choosing **Change parent issue** replaces the previous link. Choose **Cancel** to keep it.
+4. In the parent’s **Sub-issue** list, select a row to open the child in its project. Select the parent ID at the top of the child’s details to return. Details show only linked Issues you can view.
+
+You can also start from **All properties → Parent issue** on the child. The list opens in the current project. Choose **Switch project** to find an Issue elsewhere. Select a parent and confirm. When creating an Issue, the parent you select is saved when you submit the new Issue.
+
+To remove the link, select the **Unlink sub-issue** icon on the right of the child’s row in the parent’s **Sub-issue** list. Alternatively, on the child, choose **All properties → Parent issue → No parent issue**. Confirm with **Unlink**. Both Issues are kept.
+
+If saving fails, check your permissions. An Issue cannot have itself or one of its descendants as its parent. If someone else changed the parent, refresh the details and select again.
+
 ## Sub-issue progress on cards
 
 Issue cards with sub-issues show a progress ring and **Sub-issues 2/5**, meaning 2 of 5 direct sub-issues are completed. The ring turns green when all are complete. Select this control to enter the Issue's sub-issue board without opening its details.
 
-Progress counts direct sub-issues that the current user can view and that are not archived. It excludes deeper descendants and is independent of search, tag filters, and grouping. The control is hidden when no eligible sub-issues exist. Local and cloud projects share this presentation.
+Card progress counts only direct, unarchived sub-issues you can view in this project. Open the parent’s details to see sub-issues in other projects. Search, tag filters, and grouping do not affect the count. The control is hidden when no eligible sub-issues exist. Local and cloud projects share this presentation.
 
 Desktop regression: `pnpm --filter wework e2e:desktop --segment collaboration-parent-board`. The new progress checks share the existing parent-board CI checkpoint and desktop runtime.
 
@@ -625,6 +687,8 @@ Use the back button at the top left of the invitation page to return to the prev
 
 Under **Project settings → Automatic processing**, choose **Agent** and select the agent responsible for the issue. For an agent with collaborators, choose **Run alone** to assign only that agent or **Run with collaborators** to let the lead coordinate the work. Each agent uses its own run settings. In the processing-target list, use arrow keys or Home / End to move focus and Enter to confirm. Escape closes the list and returns focus to its trigger. When the server rejects a Cron expression, the editor preserves the draft, opens advanced settings and focuses the invalid field. Correct the expression and save again.
 
+With **Issue created**, enter a **Tag** to process only issues that already carry that tag at creation. Save and enable the rule to activate it. Leave the field blank on a new rule to match all new issues. Use **Tag added** to handle tags applied later.
+
 In narrow windows, **Collaboration navigation** above project settings expands Home, projects and the other collaboration entries. Selecting a location collapses it again to leave room for configuration.
 
 Each setup step has **Setup command** and **Working directory (optional)** fields. An incomplete repository associates the validation error with its empty fields and focuses the error message. Complete or remove the repository and save again. Editing or saving configuration in settings does not execute setup commands.
@@ -636,6 +700,10 @@ After saving an automatic rule, you can return directly to Basic information wit
 Project automation uses devices authorized for the project. Configure the required device and model before enabling the rule. Using your device for a manual run does not add it to the project device pool.
 
 Opening a template under **Configuration sharing → Choose template** shows its details within the same dialog. Choose **Back to templates** to continue browsing. **Confirm collaboration configuration → Customize members** switches between the role summary and editing form. Use **Save to My templates** to retain the current configuration or **Export configuration (YAML)** to download it.
+
+The dialog closes after saving. Check the sync status under **Save as collaboration template**. Local copies remain available offline. If synchronization fails, select **Retry sync** without saving a second copy.
+
+Saving keeps the template private. To share it, open **Collaboration → Projects → Templates → My templates**, view your synced template, and select **Publish to marketplace**. Review the content before choosing **Publish template**.
 
 Use **Project settings → Run settings → Project setup** to add repositories and setup commands. Projects can use a blank working directory without a repository. Selecting a repository or entering its Git URL fills in its name and directory. Expand **Advanced options** to customize the name, directory or branch. Setup steps are optional.
 
@@ -872,7 +940,8 @@ Open **Collaboration → Project → Project settings → System integrations** 
 - Choose **Develop with AI**. Select a development model, describe the sources, business keys, change criteria and destination, and select **Generate code**. You can also edit the JavaScript and JSON directly. Check proposed permission changes and choose **Apply to draft** or **Apply code only**. Select **Review and test**.
 - In a cloud project, preview locally and choose **Edit and debug**. Changing **Execution device** keeps the code and manifest. Authorize sources, select any required runtime model and workbench, and preview on the destination. Switching leaves progress and schedules on the original device. Stop the previous schedule first to keep one writer.
 - For private MCP, verify the endpoint and tool names. Enter the full Authorization header value and choose **Verify and authorize**. Only approve unclassified tools after verifying they are read-only. Keep credentials out of programs and model prompts.
-- For internal sites, sign in through the right-hand built-in browser on the device. Choose **Start with a webpage**. Each run opens a hidden window in that browser session. Temporary filters in the original tab stay there.
+- For internal sites, select **This Wework instance**. Under **Review permissions** during import or **Permissions** for an installed program, check the browser or web table URL and choose **Open source in the built-in browser**. Sign in on the right, confirm the page is accessible, then close the panel and choose **Read and preview** during import. Opening the source does not run the program or save settings. Each run opens the declared URL in a hidden window using the same browser session. Temporary filters in the original tab stay there.
+- If the browser still stops during preview, check for a redirect to another site or a step that requires manual confirmation. Signing in leaves the program's same-origin restrictions in place.
 
 **Script** suits sites with a stable structure. Enter the page URL and an optional program name. Edit the JavaScript or choose **Develop a crawler with AI** to create a chat draft. Add the goal before sending. AI can write a script once for future local runs. Use **Read this page** for a single page. Choose **Same-origin browsing and requests** for detail pages, same-origin GET or a site’s JSON responses. Choose **Same-origin requests and interaction** for clicks, input or selections. Check **Allow model calls** only when the code needs a model during execution. Choose **Review program** and review the code and permissions. See the [developer guide](../wegent/developer-guide/collaboration-data-sources.md) for multi-page and API examples.
 

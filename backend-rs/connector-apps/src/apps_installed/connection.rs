@@ -39,6 +39,8 @@ struct CachedToolSummary {
     /// tool call.
     #[serde(default, rename = "inputSchema")]
     input_schema: Option<brz_json::OpaqueJson>,
+    #[serde(default, rename = "runtimeMetadata")]
+    runtime_metadata: Option<brz_json::OpaqueJson>,
 }
 
 /// Parsed `spec` of one `ConnectorConnection` Kind (`_row_to_connection`).
@@ -122,6 +124,7 @@ pub(crate) struct ConnectorConnection {
     pub tools_discovered_at: Option<NaiveDateTime>,
     /// `ConnectorConnection.last_error`: the extracted failure message.
     pub last_error: Option<String>,
+    pub last_error_at: Option<NaiveDateTime>,
 }
 
 pub enum ConnectorCredentialError {
@@ -134,7 +137,7 @@ pub enum ConnectorCredentialError {
 
 /// Reads an active grant for callers that use the stored access token without refreshing it.
 pub async fn connected_access_token(
-    mysql: &brz_mysql::MysqlService,
+    mysql: &impl brz_mysql::Mysql,
     slug: &str,
     user_id: i64,
 ) -> Result<String, ConnectorCredentialError> {
@@ -170,6 +173,7 @@ impl ConnectorConnection {
             .project::<ConnectionDocument>()
             .and_then(|document| document.spec)
             .unwrap_or_default();
+        let (last_error, last_error_at) = parse_last_error(spec.last_error.as_ref());
         Self {
             slug: row.kinds_name.clone(),
             status: if spec.status.is_empty() {
@@ -203,13 +207,15 @@ impl ConnectorConnection {
                     description: tool.description,
                     raw_tool_name: tool.raw_tool_name,
                     input_schema: tool.input_schema,
+                    runtime_metadata: tool.runtime_metadata,
                 })
                 .collect(),
             tools_discovered_at: spec
                 .tools_discovered_at
                 .as_deref()
                 .and_then(parse_expires_at),
-            last_error: parse_last_error(spec.last_error.as_ref()),
+            last_error,
+            last_error_at,
         }
     }
 
@@ -239,17 +245,27 @@ impl ConnectorConnection {
 
     /// `_cached_tools`: the cached tool surface while it is still fresh, or
     /// `None` when discovery has to run again.
+    pub(crate) fn fresh_directory(&self) -> bool {
+        self.last_error.is_none()
+            && !self.tool_summaries.is_empty()
+            && self.tools_discovered_at.is_some_and(|at| {
+                // Spread active refreshes over minutes 8–10 without background polling.
+                let age = Utc::now().naive_utc() - at;
+                age >= chrono::TimeDelta::zero()
+                    && age
+                        <= chrono::TimeDelta::seconds(
+                            TOOL_CACHE_TTL_SECONDS
+                                - at.and_utc().timestamp_subsec_micros() as i64 % 121,
+                        )
+            })
+    }
+
     pub(crate) fn cached_tool_entries(
         &self,
         slug: &str,
         allowlist: &[String],
     ) -> Option<Vec<Value>> {
-        if self.tool_summaries.is_empty() {
-            return None;
-        }
-        let discovered_at = self.tools_discovered_at?;
-        let age = Utc::now().naive_utc() - discovered_at;
-        if age > chrono::TimeDelta::seconds(TOOL_CACHE_TTL_SECONDS) {
+        if !self.fresh_directory() {
             return None;
         }
         Some(
@@ -319,19 +335,28 @@ fn is_expired(connection: &ConnectorConnection) -> bool {
 }
 
 /// `_parse_last_error`: an object's non-empty `message`, or a non-empty string.
-fn parse_last_error(value: Option<&brz_json::OpaqueJson>) -> Option<String> {
-    let value = value?;
+fn parse_last_error(
+    value: Option<&brz_json::OpaqueJson>,
+) -> (Option<String>, Option<NaiveDateTime>) {
+    let Some(value) = value else {
+        return (None, None);
+    };
     if let Some(message) = value.project::<String>() {
-        return (!message.is_empty()).then_some(message);
+        return ((!message.is_empty()).then_some(message), None);
     }
-    let object = value.project::<LastErrorMessage>()?;
-    object.message.filter(|message| !message.is_empty())
+    let Some(object) = value.project::<LastErrorMessage>() else {
+        return (None, None);
+    };
+    (
+        object.message.filter(|message| !message.is_empty()),
+        object.at.as_deref().and_then(parse_expires_at),
+    )
 }
 
-/// The `record_tool_error` payload (`{"message": ..., "at": ...}`).
 #[derive(Debug, serde::Deserialize)]
 struct LastErrorMessage {
     message: Option<String>,
+    at: Option<String>,
 }
 
 /// Normalize timezone-aware stored timestamps to naive UTC, as in _parse_timestamp.

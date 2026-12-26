@@ -36,6 +36,7 @@ const PLUGIN_SYNC_STATE_NAMESPACE: &str = "plugin-sync";
 const PLUGIN_SYNC_STATE_NAME: &str = "account";
 
 mod merge_flush;
+pub(super) mod periodic;
 mod retry;
 pub(super) use merge_flush::flush_acknowledgement;
 use merge_flush::flush_merged_sync_state;
@@ -348,6 +349,13 @@ pub fn advance_plugin_snapshot_watermark(
     let Value::Object(device) = device else {
         return;
     };
+    if device.contains_key("periodic") {
+        let latest = generation_value(device.get("latestIntentGeneration"));
+        device.insert(
+            "latestIntentGeneration".to_string(),
+            Value::from(latest.max(generation)),
+        );
+    }
     if complete {
         let current = generation_value(device.get("complete_generation"));
         device.insert(
@@ -427,8 +435,9 @@ pub(crate) async fn touch_desired_state<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
 ) -> MysqlResult<()> {
+    let advance = super::periodic_policy::ADVANCE_DESIRED;
     let updated = query.execute(
-        "UPDATE kinds SET json=JSON_SET(json,'$.spec.revision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED),0)+1),updated_at=NOW() WHERE user_id=? AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account' AND is_active=1", (user_id,),
+        format!("UPDATE kinds SET json=JSON_SET(json,{advance},'$.spec.revision',COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED),0)+1),updated_at=NOW() WHERE user_id=? AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account' AND is_active=1"), (user_id,),
     ).await?;
     if updated.rows_affected != 1 {
         return Err(coordination_error("plugin_write_conflict"));
@@ -483,6 +492,10 @@ pub(crate) async fn build_versioned_snapshot<Q: MysqlExecutor>(
     }
     let snapshot_state = lock_plugin_sync_state(query, user_id).await?;
     let generation = next_generation(&snapshot_state.json);
+    let mut document = snapshot_state.json.clone();
+    if let (VersionedSnapshotKind::Plugins, Some(binding)) = (kind, binding) {
+        periodic::prepare(query, user_id, binding, generation, &mut document).await;
+    }
     let payload = match kind {
         VersionedSnapshotKind::Registration { include_plugins } => {
             build_desired_capabilities_for_registration_on(
@@ -507,7 +520,10 @@ pub(crate) async fn build_versioned_snapshot<Q: MysqlExecutor>(
             .await?
         }
     };
-    let mut document = snapshot_state.json.clone();
+    let mut payload = payload;
+    if matches!(kind, VersionedSnapshotKind::Plugins) {
+        payload["desired_revision"] = Value::from(periodic::desired_revision(&document));
+    }
     set_generation(&mut document, generation);
     if let Some(guard) = guard {
         guard.check().await?;

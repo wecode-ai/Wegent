@@ -1031,9 +1031,10 @@ export function createDesktopScenario({
       await click(control, selector('collaboration-primary-issues-assigned'))
       await wait(control, 'body', { text: revoked.title })
       const deadline = Date.now() + Math.min(modelResponseTimeoutMs, 45000)
+      const commentsPath = `/v1/personal-issues/${issue.id}/comments`
       let published = []
       do {
-        const comments = await request(`/v1/personal-issues/${issue.id}/comments`)
+        const comments = await request(commentsPath, { token: cloud.authToken })
         published = comments.filter(comment => comment.body === reviewReply)
         if (published.length) break
         await new Promise(resolve => setTimeout(resolve, 250))
@@ -1043,8 +1044,15 @@ export function createDesktopScenario({
         1,
         'The assignee’s preconfigured assistant must publish one result'
       )
-      assert.equal(published[0].assistant_name, reviewerName)
+      // The sender sees the person and AI attribution. Only the assignee sees the private role.
+      assert.equal(published[0].assistant_name, 'AI')
       assert.equal(published[0].author_id, userId)
+      const assigneeComments = await request(commentsPath, { token: colleagueToken })
+      const ownReply = assigneeComments.find(comment => comment.id === published[0].id)
+      assert.ok(ownReply, 'Both accounts must see the same published reply')
+      assert.equal(ownReply.assistant_name, reviewerName)
+      assert.equal(ownReply.author_id, userId)
+      assert.equal(ownReply.body, reviewReply)
       await click(control, selector(`independent-issue-${issue.id}`))
       const reviewArticle = `${dialog} article:has([role="img"][aria-label])`
       await wait(control, reviewArticle, { text: reviewReply })

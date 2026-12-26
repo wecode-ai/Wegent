@@ -177,6 +177,26 @@ pub async fn insert_issue_on(
 ) -> brz_mysql::MysqlResult<Issue> {
     let title: String = title.chars().take(255).collect();
     let id = format!("{}-{sequence}", project.project_key);
+    let status = initial_issue_status(project, owner, context, &mut metadata);
+    store::insert(
+        tx,
+        "task",
+        json!({
+            "id":id,"cloud_project_id":project.id,"sequence_number":sequence,
+        "created_by_user_id":owner,"title":title,"description":description,
+            "priority":"medium","status":status,"metadata":metadata
+        }),
+    )
+    .await?;
+    Ok(Issue { id, title })
+}
+
+pub fn initial_issue_status<'a>(
+    project: &'a Node,
+    owner: i64,
+    context: &Value,
+    metadata: &mut Value,
+) -> &'a str {
     let status = project.metadata.0["board_config"]["statuses"]
         .as_array()
         .map(|statuses| {
@@ -195,18 +215,8 @@ pub async fn insert_issue_on(
             &iso(Utc::now().naive_utc())
         )]);
     }
-    attribute_history(&mut metadata, "status_history", &automation_actor(context));
-    store::insert(
-        tx,
-        "task",
-        json!({
-            "id":id,"cloud_project_id":project.id,"sequence_number":sequence,
-        "created_by_user_id":owner,"title":title,"description":description,
-            "priority":"medium","status":status,"metadata":metadata
-        }),
-    )
-    .await?;
-    Ok(Issue { id, title })
+    attribute_history(metadata, "status_history", &automation_actor(context));
+    status
 }
 
 pub fn issue_metadata(
@@ -436,9 +446,14 @@ async fn provider_request(
         .as_str()
         .unwrap_or(&default)
         .trim_end_matches('/');
-    let client = brz_http::Client::builder()
-        .read_timeout(std::time::Duration::from_secs(30))
-        .build()?;
+    static CLIENT: std::sync::OnceLock<brz_http::Client> = std::sync::OnceLock::new();
+    if CLIENT.get().is_none() {
+        let client = brz_http::Client::builder()
+            .read_timeout(std::time::Duration::from_secs(30))
+            .build()?;
+        let _ = CLIENT.set(client);
+    }
+    let client = CLIENT.get().context("Issue HTTP client unavailable")?;
     let url = format!("{base}{path}");
     let request = match method {
         "POST" => client.post(&url)?,
@@ -725,68 +740,42 @@ pub async fn load(state: &IssueStore<'_>, project: &Node, id: &str, user: i64) -
     snapshot.assignee_user_id = assigned_user;
     snapshot.metadata = Json(json!({"security_level":security}));
     authority::require_issue(state.mysql, project, &snapshot, user).await?;
-    state.mysql.with_transaction(async |tx|{
-        let existing=store::locked(tx,"task",id).await?;
-        let mut metadata=existing.as_ref().map(Node::meta).unwrap_or(json!({}));metadata["external_index"]=json!(true);metadata["security_level"]=json!(security);
-        metadata["tags"]=json!(labels.iter().filter(|label|!label.starts_with("wegent:")).collect::<Vec<_>>());
-        if existing.is_none(){store::insert(tx,"task",json!({"id":id,"cloud_project_id":project.id,"title":title,"description":description,"status":status,"priority":priority,"created_by_user_id":creator,"assignee_user_id":assigned_user,"metadata":metadata})).await?;}
-        else{tx.execute("UPDATE loop_items SET title=?,description=?,status=?,priority=?,created_by_user_id=?,assignee_user_id=?,metadata=? WHERE id=?",(title,description,status,priority,creator,assigned_user,Json(metadata),id)).await?;}
-        Ok(())
-    }).await?;
-    let issue = store::get(state.mysql, "task", id)
+    let tags = Value::Array(
+        labels
+            .into_iter()
+            .filter(|label| !label.starts_with("wegent:"))
+            .map(Value::from)
+            .collect(),
+    );
+    let issue = state.mysql.with_transaction(async |tx| {
+        let existing = store::locked(tx, "task", id).await?;
+        let mut metadata = existing.as_ref().map(Node::meta).unwrap_or_else(|| json!({}));
+        metadata["external_index"] = json!(true);
+        metadata["security_level"] = json!(security);
+        metadata["tags"] = tags;
+        if existing.is_some() {
+            tx.execute(
+                "UPDATE loop_items SET title=?,description=?,status=?,priority=?,created_by_user_id=?,assignee_user_id=?,metadata=? WHERE id=?",
+                (title, description, status, priority, creator, assigned_user, Json(metadata), id),
+            ).await?;
+        } else {
+            store::insert(tx, "task", json!({
+                "id": id, "cloud_project_id": project.id, "title": title,
+                "description": description, "status": status, "priority": priority,
+                "created_by_user_id": creator, "assignee_user_id": assigned_user, "metadata": metadata
+            })).await?;
+        }
+        // Dispatch needs the exact row just written, even before replication catches up.
+        store::get_on(&mut &mut *tx, "task", id).await
+    })
         .await?
         .context("Automation task carrier is unavailable")?;
     authority::require_issue(state.mysql, project, &issue, user).await?;
     Ok(issue)
 }
 
-pub async fn assign_external(
-    state: &IssueStore<'_>,
-    project: &Node,
-    issue: &Node,
-    kind: &str,
-    target: &str,
-    only_if_unassigned: bool,
-) -> Result<bool> {
-    let number = issue
-        .id
-        .rsplit('-')
-        .next()
-        .and_then(|v| v.parse::<i64>().ok())
-        .context("TODO not found")?;
-    let path = issue_path(project, Some(number))?;
-    let value = provider_request(state, project, "GET", &path, &Value::Null).await?;
-    let mut labels = Vec::new();
-    for label in value["labels"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|value| value.as_str().or_else(|| value["name"].as_str()))
-    {
-        if !label.starts_with("wegent:assignee:") {
-            labels.push(label.to_owned());
-        } else if only_if_unassigned {
-            return Ok(false);
-        }
-    }
-    let encoded = if kind == "human" { "user" } else { kind };
-    labels.push(format!("wegent:assignee:{encoded}:{target}"));
-    if kind != "human" && issue.status != "completed" {
-        labels.retain(|label| !label.starts_with("wegent:status:"));
-        labels.push("wegent:status:in_progress".into());
-    }
-    let github = project.metadata.0["task_provider"] == "github";
-    let body = json!({"labels":if github{json!(labels)}else{json!(labels.join(","))}});
-    provider_request(
-        state,
-        project,
-        if github { "PATCH" } else { "PUT" },
-        &path,
-        &body,
-    )
-    .await?;
-    Ok(true)
-}
+mod assignment;
+pub use assignment::assign_external;
 
 /// Keep the automation source distinct from the user used for authorization.
 pub fn automation_actor(context: &Value) -> Value {

@@ -77,6 +77,9 @@ export async function verifyConnectorAccountSwitch({
     await api(`/api/connector-apps/${slug}/connection`, { method: 'DELETE' })
     await control.command('navigate', 'body', { value: '/settings/external-systems' })
     await authorizeFromSettings()
+    // Consent publishes only the authorized slug. The new admin-only app
+    // belongs to the next full catalog publication.
+    await control.command('startConnectorCatalogSync', 'body')
     await until(
       status,
       current => current.apps.some(app => app.slug === restrictedSlug),
@@ -89,14 +92,20 @@ export async function verifyConnectorAccountSwitch({
     await control.command('navigate', 'body', { value: '/' })
     await control.command('navigate', 'body', { value: '/settings/external-systems' })
     await control.command('waitFor', `[data-testid="connector-authorize-${slug}"]`)
+    await control.command('clickWhenEnabled', `[data-testid="connector-authorize-${slug}"]`)
+    await control.command('waitFor', `[data-testid="connector-connection-${slug}"]`, {
+      text: '已连接',
+    })
+    // Hold the full catalog so the old payload actually carries the restricted Skill.
     await control.command('holdLocalExecutorRequests', 'body', {
       value: JSON.stringify({
         method: 'runtime.connectors.apps.sync',
         phase: 'before-dispatch',
         maxHeldCount: 1,
+        connectorSlug: restrictedSlug,
       }),
     })
-    await control.command('clickWhenEnabled', `[data-testid="connector-authorize-${slug}"]`)
+    await control.command('startConnectorCatalogSync', 'body')
     const held = JSON.parse(await control.command('awaitLocalExecutorRequestHold', 'body'))
     assert.equal(held.heldCount, 1)
 

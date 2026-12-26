@@ -562,6 +562,24 @@ describe('managed executor runtime', () => {
       })
     })
 
+    test('only task inputs use the authenticated Owner stream for ordinary desktop requests', async () => {
+      const params = { executionRequest: { runtime_project_key: 'code' } }
+      for (const method of [
+        'runtime.tasks.create',
+        'runtime.tasks.send',
+        'runtime.tasks.rollback',
+        'runtime.tasks.interrupt_and_send',
+      ]) {
+        await expect(runtime.request(method, params)).resolves.toEqual({ method, params })
+      }
+      // This fixture rejects every request authenticated as a regular client.
+      await expect(runtime.request('runtime.tasks.list')).rejects.toThrow('Executor request failed')
+      await expect(runtime.request('runtime.tasks.sync_account_scope')).rejects.toThrow(
+        'Executor request failed'
+      )
+      expect(await readFile(ownerConnectionsPath, 'utf8')).toBe('connected\n')
+    })
+
     test('correlates reversed replies on one Owner connection and rejects disconnected requests', async () => {
       const accountScope = 'a'.repeat(64)
       const first = { taskId: 'first' }

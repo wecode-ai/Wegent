@@ -1,3 +1,4 @@
+import { useActivePaneDiagnostics } from '@/components/layout/activePaneDiagnostics'
 import type { ScrollableMessageAreaProps } from '@wegent/collaboration/conversation'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
 import { standInConversationTaskId, type StandInConversationScope } from '@/api/personalStandIn'
@@ -9,6 +10,7 @@ import {
   sameConversationActiveModelState,
   type ConversationActiveModelState,
 } from '@/components/layout/workspace-panels/conversationModelControls'
+import { useActiveDeviceDiagnostics } from '@/components/layout/activePaneDiagnostics'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -58,9 +60,11 @@ import type { collectStandInOverview } from './standInWork'
 import { StandInActivityResult } from './StandInHandoff'
 import { StandInDelegatedWork } from './StandInDelegatedWork'
 import { StandInDelegationPopover, type StandInDelegationTasks } from './StandInDelegationPopover'
+import type { ExternalProjectDirectory } from './standInExternalApproval'
 import { useStandInConversationModel } from './useStandInConversationModel'
 
 export function StandInConversation({
+  externalProjects,
   api,
   userId,
   deviceId,
@@ -89,6 +93,7 @@ export function StandInConversation({
   stoppedActions,
   readOnly: deviceReadOnly = false,
 }: {
+  externalProjects?: ExternalProjectDirectory
   api: StandInExecutorApi
   userId: number
   deviceId: string
@@ -117,6 +122,7 @@ export function StandInConversation({
   roleStopped?: boolean
   stoppedActions?: ReactNode
 }) {
+  useActiveDeviceDiagnostics(active, deviceId)
   const [recordOpened] = useState(createStandInOpenedReceipt)
   const openedIdentity = roleId ? 'role' : 'primary'
   const readOnly = deviceReadOnly || Boolean(roleStopped)
@@ -204,6 +210,18 @@ export function StandInConversation({
   const snapshot = useSyncExternalStore(subscribe, resource.getSnapshot, resource.getSnapshot)
   const taskId = snapshot.data?.taskId ?? identityTaskId
   const address = snapshot.data?.address
+  const feedbackDeviceId = address?.deviceId || deviceId
+  const feedbackTaskId = address?.taskId ?? null
+  const feedbackDiagnostics = useMemo(
+    () => ({
+      hasActiveTask: false,
+      deviceId: feedbackDeviceId,
+      taskId: feedbackTaskId,
+      getTaskContext: () => Promise.resolve({}),
+    }),
+    [feedbackDeviceId, feedbackTaskId]
+  )
+  useActivePaneDiagnostics(active && Boolean(feedbackDeviceId), feedbackDiagnostics)
   const detailActiveModel = useMemo<ConversationActiveModelState | undefined>(
     () =>
       snapshot.data ? detailActiveModelFromSnapshot(snapshot.data, address ?? null) : undefined,
@@ -494,6 +512,7 @@ export function StandInConversation({
         }
         isAssistantView
         isDefaultAssistant={isPrimaryConversation}
+        externalProjects={isPrimaryConversation ? externalProjects : undefined}
         markReadWhenActive
         nativeConversation
         allowExecutionToolSwitch={scope === 'collaboration' || isPrimaryConversation}

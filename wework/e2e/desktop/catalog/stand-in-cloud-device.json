@@ -41,7 +41,12 @@
     ".github/scripts/package-executor-runtime.sh",
     ".github/scripts/package-executor-runtime-linux-amd64.sh",
     ".github/scripts/prepare-executor-dws.sh",
-    ".github/scripts/prepare-executor-dws-linux-amd64.sh"
+    ".github/scripts/prepare-executor-dws-linux-amd64.sh",
+    "scripts/stage-managed-connection-packages.mjs",
+    "wework/scripts/package-connection-runtime.mjs",
+    "backend-rs/users/src/managed_connection_packages.rs",
+    "executor/src/runtime_work/managed_connection_packages.rs",
+    "docker/device/Dockerfile"
   ],
   "ci": {
     "cloud": {

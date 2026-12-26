@@ -314,7 +314,7 @@ async fn stream_allows_progress_past_ten_minutes_but_rejects_idle_reads() {
     peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\na")
         .await
         .unwrap();
-    let mut stream = upstream_stream(sender.await.unwrap());
+    let mut stream = upstream_stream(sender.await.unwrap(), None, false);
     for expected in *b"abc" {
         let chunk = stream.next().await.unwrap().unwrap();
         assert_eq!(&chunk[..], &[expected]);

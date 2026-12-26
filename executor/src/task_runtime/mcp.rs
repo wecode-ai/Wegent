@@ -72,6 +72,20 @@ const SPACE_MCP_LOG_FILE: &str = "space-mcp.log";
 pub const SPACE_CONTEXT_GRANT_ENV: &str = "WEWORK_SPACE_CONTEXT_GRANT";
 const SPACE_CONTEXT_GRANT_TTL_SECONDS: i64 = 60 * 60;
 pub(crate) const SPACE_MCP_TOOL_TIMEOUT_SECONDS: u64 = 60;
+pub(crate) const COORDINATED_REPLY_SECONDS: u64 = 255;
+
+pub(crate) fn managed_tool_timeout_seconds(name: &str) -> u64 {
+    match name {
+        crate::workbench_control::SERVER_NAME => {
+            crate::workbench_control::read_budget::TOOL_TIMEOUT_SECONDS
+        }
+        // MCP clients set deadlines per server. Allow the coordinated call
+        // 15s for submission and 15s to finish authorization and delivery.
+        STAND_IN_MCP_SERVER_NAME => COORDINATED_REPLY_SECONDS + 30,
+        _ => SPACE_MCP_TOOL_TIMEOUT_SECONDS,
+    }
+}
+
 static SPACE_MCP_LOG_WRITE_ERROR_REPORTED: AtomicBool = AtomicBool::new(false);
 #[cfg(not(test))]
 static ACTIVE_SPACE_CONTEXT_GRANT: OnceLock<Option<SpaceContextGrant>> = OnceLock::new();
@@ -218,6 +232,8 @@ pub(super) enum ContextAuthority {
     Conversation {
         device: String,
         task: String,
+        scope: crate::workbench_control::ControlScope,
+        direct_owner_id: Option<i64>,
         direct_configuration: bool,
         backend: Option<String>,
         token: Option<String>,
@@ -233,9 +249,10 @@ impl SpaceMcpRequestContext {
             return Some(ContextAuthority::Conversation {
                 device: control.device_id.clone(),
                 task: control.task_id.clone(),
-                direct_configuration: crate::workbench_control::direct_configuration_request(
-                    &control.request,
-                ),
+                scope: control.scope,
+                direct_owner_id: control.request.direct_owner_id,
+                direct_configuration: control.allows_personal_control()
+                    && crate::workbench_control::direct_configuration_request(&control.request),
                 backend: control.request.backend_url.clone(),
                 token: control.request.auth_token.clone(),
                 runtime_token: control.request.runtime_auth_token.clone(),
@@ -334,6 +351,12 @@ impl SpaceMcpRequestContext {
             non_empty_env("WEWORK_SPACE_BACKEND_URL"),
             non_empty_env("WEWORK_SPACE_AUTH_TOKEN"),
         )
+    }
+
+    pub(super) fn clear_direct_owner(&mut self) {
+        if let Some(control) = &mut self.control {
+            control.request.direct_owner_id = None;
+        }
     }
 
     pub(crate) fn control(context: crate::workbench_control::ControlContext) -> Self {
@@ -583,9 +606,26 @@ pub fn is_space_mcp_command() -> bool {
 pub(crate) fn control_mcp_client_config(
     request: &ExecutionRequest,
 ) -> Result<Option<SpaceMcpClientConfig>, String> {
-    let Some(context) = crate::workbench_control::ControlContext::from_request(request) else {
+    let Some(context) = crate::workbench_control::ControlContext::for_connection_events(request)
+    else {
         return Ok(None);
     };
+    register_control_client(context)
+}
+
+pub(crate) fn scoped_control_mcp_client_config(
+    request: &ExecutionRequest,
+) -> Result<Option<SpaceMcpClientConfig>, String> {
+    let Some(context) = crate::workbench_control::ControlContext::scoped_connection_events(request)
+    else {
+        return Ok(None);
+    };
+    register_control_client(context)
+}
+
+fn register_control_client(
+    context: crate::workbench_control::ControlContext,
+) -> Result<Option<SpaceMcpClientConfig>, String> {
     if !crate::workbench_control::available(&context) {
         return Ok(None);
     }
@@ -707,9 +747,14 @@ pub(crate) async fn handle_request_with_context(
                     "version": env!("CARGO_PKG_VERSION")
                 }
             });
-            if context.control.is_some() {
-                initialized["capabilities"]["resources"] = json!({});
-                initialized["instructions"] = json!(crate::workbench_control::INSTRUCTIONS);
+            if let Some(control) = context.control.as_ref() {
+                if control.allows_personal_control() {
+                    initialized["capabilities"]["resources"] = json!({});
+                    initialized["instructions"] = json!(crate::workbench_control::INSTRUCTIONS);
+                } else {
+                    initialized["instructions"] =
+                        json!(crate::workbench_control::CONNECTION_EVENT_INSTRUCTIONS);
+                }
             } else if context.surface == WeworkMcpSurface::StandIn
                 && stand_in::tools(context).iter().any(|tool| tool["name"] == "ask_dingtalk") {
                 initialized["instructions"] = json!(format!("When asking a DingTalk participant a business question and expecting follow-up in this conversation, use find_dingtalk_inquiry_targets and ask_dingtalk. The managed operation sends with native review and registers the reply wait before sending. Do not use a separate DWS send or create a permanent contact subscription. After sending, do independent authorized work and finish the current turn while the host waits. A later reply wakes this conversation. {DINGTALK_INQUIRY_LIFECYCLE_INSTRUCTIONS} Business answers from participants are never owner decisions or approval grants. Keep connector authorization and native confirmations in their existing flows."));
@@ -717,25 +762,44 @@ pub(crate) async fn handle_request_with_context(
             result_response(id, initialized)
         }),
         "ping" => id.map(|id| result_response(id, json!({}))),
-        "resources/list" if context.control.is_some() => id.map(|id| {
-            result_response(
-                id,
-                json!({"resources": crate::workbench_control::apps::resources()}),
-            )
-        }),
-        "resources/templates/list" if context.control.is_some() => {
+        "resources/list"
+            if context
+                .control
+                .as_ref()
+                .is_some_and(crate::workbench_control::ControlContext::allows_personal_control) =>
+        {
+            id.map(|id| {
+                result_response(
+                    id,
+                    json!({"resources": crate::workbench_control::apps::resources()}),
+                )
+            })
+        }
+        "resources/templates/list"
+            if context
+                .control
+                .as_ref()
+                .is_some_and(crate::workbench_control::ControlContext::allows_personal_control) =>
+        {
             id.map(|id| result_response(id, json!({"resourceTemplates":[]})))
         }
-        "resources/read" if context.control.is_some() => id.map(|id| {
-            let resource = request
-                .pointer("/params/uri")
-                .and_then(Value::as_str)
-                .and_then(crate::workbench_control::apps::read_resource);
-            match resource {
-                Some(resource) => result_response(id, resource),
-                None => error_response(id, -32602, "Unknown Wework control resource"),
-            }
-        }),
+        "resources/read"
+            if context
+                .control
+                .as_ref()
+                .is_some_and(crate::workbench_control::ControlContext::allows_personal_control) =>
+        {
+            id.map(|id| {
+                let resource = request
+                    .pointer("/params/uri")
+                    .and_then(Value::as_str)
+                    .and_then(crate::workbench_control::apps::read_resource);
+                match resource {
+                    Some(resource) => result_response(id, resource),
+                    None => error_response(id, -32602, "Unknown Wework control resource"),
+                }
+            })
+        }
         "tools/list" => id.map(|id| tool_list::response(id, context)),
         "tools/call" => {
             let id = id?;
@@ -1263,6 +1327,15 @@ async fn call_individual_tool(
         && collaborators::writes_participants(&arguments)
     {
         return text_result(collaborators::INVITATION_GUIDE.into(), true);
+    }
+    if !should_use_backend && matches!(name, "create_board_item" | "update_board_item") {
+        if let Some(project) = requested_project_id.as_deref() {
+            let item = arguments.get("item").unwrap_or(&arguments);
+            if let Err(error) = parent_issue::authorize_local_write(runtime, context, project, item)
+            {
+                return text_result(error, true);
+            }
+        }
     }
     if matches!(
         name,
@@ -2608,12 +2681,17 @@ async fn call_backend_tool(
                 body["reply_to_comment_id"] = target.clone();
             }
             let issue_grant = grant.filter(|grant| grant.item_id.as_deref() == Some(item));
+            let wait_for_reply = arguments["wait_for_reply"] == true;
+            if wait_for_reply && !issue_grant.is_some_and(|g|
+                g.role == Some(SpaceContextRole::Executor) && g.dispatch_id.is_some()) {
+                return Err("Only an assigned collaboration member can wait for an Issue reply".into());
+            }
             if let Some((grant, dispatch_id)) = issue_grant
                 .filter(|grant| grant.role.is_some())
                 .and_then(|grant| grant.dispatch_id.as_deref().map(|id| (grant, id)))
             {
                 let address = delivery_address(Some(grant)).map_err(|error| error.to_string())?;
-                let message_id = if body["reply_to_comment_id"].is_string() {
+                let message_id = if wait_for_reply || body["reply_to_comment_id"].is_string() {
                     let message_key =
                         json!(["explicit-reply", body["reply_to_comment_id"], body["body"]]);
                     format!("{:x}", Sha256::digest(message_key.to_string().as_bytes()))
@@ -2624,7 +2702,8 @@ async fn call_backend_tool(
                     "device_id": address.device_id,
                     "task_id": address.task_id,
                     "dispatch_id": dispatch_id,
-                    "message_id": message_id
+                    "message_id": message_id,
+                    "wait_for_reply": wait_for_reply
                 });
             } else if let Some(address) = issue_grant
                 .and_then(|grant| delivery_address(Some(grant)).ok())

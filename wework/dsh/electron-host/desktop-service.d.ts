@@ -59,6 +59,7 @@ export interface WeworkDesktopService {
     }): Promise<void>
   }
   readonly browser: {
+    projectPost(request: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>
     setRequestHeaderRule(rule: Record<string, unknown>): Promise<void>
     removeRequestHeaderRule(id: string): Promise<void>
     createBackgroundPage(id: string): Promise<BrowserBackgroundPageState>
@@ -109,6 +110,10 @@ export declare function createWeworkDesktopService(client: {
   describe(): WeworkDesktopDescription
   invoke(capability: string, params?: Record<string, unknown>): Promise<unknown>
 }): {
-  readonly service: WeworkDesktopService
+  readonly service: WeworkDesktopService & {
+    readonly runtime: {
+      submitTaskInput(method: string, params: Record<string, unknown>): Promise<unknown>
+    }
+  }
   dispose(): void
 }
