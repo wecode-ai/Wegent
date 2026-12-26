@@ -252,20 +252,26 @@ pub(super) async fn shared_team_grants_on(
 /// Keep all eligible grants so a renamed Team or revoked share can be skipped.
 pub(super) async fn authorized_team_on(
     sql: &mut dyn RequestSql,
-    authorized: &[TeamGrant],
+    mut authorized: Vec<TeamGrant>,
+    unresolved: Vec<TeamGrant>,
+    failure: Option<brz_mysql::MysqlError>,
     user_id: i64,
     name: &str,
 ) -> MysqlResult<Option<KindRow>> {
-    if authorized.is_empty() {
+    if authorized.is_empty() && unresolved.is_empty() {
         return Ok(None);
     }
-    let grants = serde_json::to_string(authorized).expect("Team grant fields serialize");
-    fetch_optional_as(
-        sql,
+    // Rank unresolved grants alongside known matches after the live recheck.
+    // Ordinality puts a proven match first on the same Team. An unresolved
+    // winner blocks older Teams without exposing the winner's document.
+    let matched_count = authorized.len() as i64;
+    authorized.extend(unresolved);
+    let grants = serde_json::to_string(&authorized).expect("Team grant fields serialize");
+    let winner = sql.fetch_optional_row(
         RouteKey::None,
         &format!(
-            "SELECT {KIND_COLUMNS} FROM JSON_TABLE(?, '$[*]' COLUMNS(\
-             team_id BIGINT PATH '$.team_id', owner_id BIGINT PATH '$.owner_id', \
+            "SELECT {KIND_COLUMNS} FROM (SELECT kinds.id, permitted.seq FROM JSON_TABLE(?, '$[*]' COLUMNS(\
+             seq FOR ORDINALITY, team_id BIGINT PATH '$.team_id', owner_id BIGINT PATH '$.owner_id', \
              member_id BIGINT PATH '$.member_id', entity_type VARCHAR(20) PATH '$.entity_type', \
              entity_id VARCHAR(100) PATH '$.entity_id', member_role VARCHAR(20) PATH '$.member_role')) permitted \
              JOIN kinds ON kinds.id=permitted.team_id AND kinds.user_id=permitted.owner_id \
@@ -280,11 +286,23 @@ pub(super) async fn authorized_team_on(
              AND viewer.status IN ('approved','APPROVED') \
              WHERE kinds.kind='Team' AND kinds.namespace='default' AND kinds.name=? \
              AND (viewer.id=current_grant.id OR (viewer.id IS NULL AND current_grant.entity_type!='user')) \
-             AND kinds.is_active=true ORDER BY kinds.updated_at DESC, kinds.id DESC LIMIT 1"
+             AND kinds.is_active=true ORDER BY kinds.updated_at DESC, kinds.id DESC, permitted.seq LIMIT 1) winner \
+             LEFT JOIN kinds ON kinds.id=winner.id AND winner.seq<=?"
         ),
-        vec![StatementArg::Str(grants), StatementArg::Str(user_id.to_string()), StatementArg::Str(name.to_owned())],
+        vec![StatementArg::Str(grants), StatementArg::Str(user_id.to_string()), StatementArg::Str(name.to_owned()), StatementArg::Int(matched_count)],
     )
-    .await
+    .await?;
+    // No ranked row means all grants disappeared. A row with no joined
+    // document means the best live candidate still needs a failed resolver.
+    let Some(row) = winner else {
+        return Ok(None);
+    };
+    if let Some(error) = failure
+        && row.get::<i64>("kinds_id")?.is_none()
+    {
+        return Err(error);
+    }
+    KindRow::from_mysql_row(row).map(Some)
 }
 
 /// One `resource_members.role` row.

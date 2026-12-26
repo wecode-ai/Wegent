@@ -88,7 +88,9 @@ impl Group {
             state
                 .mysql
                 .fetch_optional(
-                    "SELECT id, CAST(json->>'$.spec.displayName' AS CHAR CHARACTER SET utf8mb4) AS display_name FROM kinds \
+                    "SELECT id, CAST(COALESCE(\
+                     NULLIF(json->>'$.spec.displayName','null'), \
+                     NULLIF(NULLIF(TRIM(json->>'$.metadata.displayName'),''),'null')) AS CHAR CHARACTER SET utf8mb4) AS display_name FROM kinds \
              WHERE kind='Team' AND name=? AND namespace=? AND user_id=? AND is_active=1 LIMIT 1",
                     (name, self.team_namespace.as_str(), owner),
                 )
@@ -107,13 +109,18 @@ impl Group {
                 .map_err(internal)?
                 .map(|row| Team {
                     id: row.kinds_id,
-                    display_name: row
-                        .kinds_json
-                        .0
-                        .to_value()
-                        .pointer("/spec/displayName")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_owned),
+                    display_name: {
+                        let team = row.kinds_json.0.to_value();
+                        team.pointer("/spec/displayName")
+                            .and_then(|v| v.as_str())
+                            .or_else(|| {
+                                team.pointer("/metadata/displayName")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::trim)
+                                    .filter(|name| !name.is_empty())
+                            })
+                            .map(str::to_owned)
+                    },
                 })
         };
         let id = team.as_ref().map_or(0, |t| t.id);
@@ -131,7 +138,10 @@ impl Group {
         inviter: i64,
         inviter_name: &str,
     ) {
-        let (team_id, team_name) = self.team(state).await.unwrap_or_default();
+        let (team_id, team_name) = self
+            .team(state)
+            .await
+            .unwrap_or_else(|_| (0, self.team_name.clone()));
         (state.publish_invitation)(
             recipient,
             json!({

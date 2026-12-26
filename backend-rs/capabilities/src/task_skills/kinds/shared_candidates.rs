@@ -87,6 +87,8 @@ impl<M: Mysql, R: Redis> KindCacheStore<'_, M, R> {
             order,
             mut entities,
         } = Grants::collect(rows);
+        let mut unresolved = Vec::new();
+        let mut failure = None;
         if let Some(resolvers) = self.resolvers {
             for kind in order {
                 let group = entities.remove(&kind).expect("collected binding type");
@@ -99,11 +101,17 @@ impl<M: Mysql, R: Redis> KindCacheStore<'_, M, R> {
                         &group.ids,
                         ResolutionPurpose::ResourceAccess,
                     )
-                    .await?;
-                group.authorize(matched, &mut authorized);
+                    .await;
+                match matched {
+                    Ok(ids) => group.authorize(ids, &mut authorized),
+                    Err(error) => {
+                        failure.get_or_insert(error);
+                        unresolved.extend(group.teams.into_values().flatten());
+                    }
+                }
             }
         }
-        repo::authorized_team_on(sql, &authorized, user_id, name).await
+        repo::authorized_team_on(sql, authorized, unresolved, failure, user_id, name).await
     }
 }
 

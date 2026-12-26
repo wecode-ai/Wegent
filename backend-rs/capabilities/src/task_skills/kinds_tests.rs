@@ -600,22 +600,36 @@ async fn background_member_uses_cache_then_escaped_text_for_missing_rows() {
 async fn named_team_resolution_batches_namespace_grants_and_loads_only_the_newest_match() {
     use crate::sql_test_support::mysql_rows::{MysqlRows, Value::*};
     // The second case models Team 2 disappearing before the final read.
-    for (candidates, newest_live) in [(2_i64, 2), (2, 1), (100, 2)] {
+    // The last cases inject a namespace resolver error alongside a direct
+    // grant. Only a winning direct grant can suppress the error.
+    for (candidates, newest_live, direct) in [
+        (2_i64, 2, None),
+        (2, 1, None),
+        (100, 2, None),
+        (2, 2, Some(2)),
+        (2, 0, Some(1)),
+        (2, -1, Some(1)), // All grants disappeared before the final recheck.
+    ] {
         let fixture = MysqlRows::start_results(move |sql| {
             if sql.contains("AS member_role") {
                 // The newest candidate's matched namespace has insufficient access.
                 // The next two matches must be ranked by Team order, not resolver order.
                 let grant = |id: i64, role: &str| {
+                    let (kind, entity) = if direct == Some(id) {
+                        ("user", "7".to_owned())
+                    } else {
+                        // An older binding uses another spelling of namespace 2.
+                        (
+                            "namespace",
+                            if id == 1 { "02".into() } else { id.to_string() },
+                        )
+                    };
                     vec![
                         ("team_id", I64(id)),
                         ("owner_id", I64(id + 1000)),
                         ("member_id", I64(id + 100)),
-                        ("entity_type", Text("namespace".into())),
-                        // An older binding uses another spelling of namespace 2.
-                        (
-                            "entity_id",
-                            Text(if id == 1 { "02".into() } else { id.to_string() }),
-                        ),
+                        ("entity_type", Text(kind.into())),
+                        ("entity_id", Text(entity)),
                         ("member_role", Text(role.to_owned())),
                     ]
                 };
@@ -624,6 +638,10 @@ async fn named_team_resolution_batches_namespace_grants_and_loads_only_the_newes
                 return (rows[0].clone(), rows);
             }
             if sql.contains("resource_type = 'Namespace'") {
+                if direct.is_some() {
+                    let malformed = vec![("unexpected_column", I64(1))];
+                    return (malformed.clone(), vec![malformed]);
+                }
                 let member = |id| {
                     vec![
                         ("resource_members_resource_id", I64(id)),
@@ -646,6 +664,13 @@ async fn named_team_resolution_batches_namespace_grants_and_loads_only_the_newes
                     ("kinds_created_at", DateTime),
                     ("kinds_updated_at", DateTime),
                 ];
+                if newest_live == 0 {
+                    let unresolved = team.iter().map(|(field, _)| (*field, Null)).collect();
+                    return (team, vec![unresolved]);
+                }
+                if newest_live == -1 {
+                    return (team, vec![]);
+                }
                 return (team.clone(), vec![team]);
             }
             (vec![("id", I64(0))], vec![])
@@ -655,11 +680,19 @@ async fn named_team_resolution_batches_namespace_grants_and_loads_only_the_newes
             fixture.mysql.clone(),
         );
         let store = KindCacheStore::new(&fixture.mysql, None, &NOOP_ERP, &resolvers);
-        let team = store
-            .resolve_team(7, "default", "demo")
-            .await
-            .unwrap()
-            .unwrap();
+        let result = store.resolve_team(7, "default", "demo").await;
+        if newest_live == -1 {
+            assert!(result.unwrap().is_none());
+            continue;
+        }
+        if newest_live == 0 {
+            assert!(matches!(
+                result,
+                Err(brz_mysql::MysqlError::ColumnNotFound(_))
+            ));
+            continue;
+        }
+        let team = result.unwrap().unwrap();
         assert_eq!(team.kinds_id, newest_live);
         assert_eq!(team.kinds_user_id, newest_live + 1000);
         let reads: Vec<_> = fixture
@@ -668,6 +701,6 @@ async fn named_team_resolution_batches_namespace_grants_and_loads_only_the_newes
             .filter(|query| query.sql.starts_with("SELECT "))
             .collect();
         assert_eq!(reads.len(), 5, "{reads:?}");
-        assert_eq!(reads.last().unwrap().args, 3);
+        assert_eq!(reads.last().unwrap().args, 4);
     }
 }
