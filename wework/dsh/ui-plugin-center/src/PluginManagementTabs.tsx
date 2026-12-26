@@ -1,9 +1,9 @@
+import { revealWorkspaceTab } from '@/components/layout/workspace-panels/revealWorkspaceTab'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { useTranslation } from '@/hooks/useTranslation'
 import { TabsList, TabsPanel, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
-import { useScrollRequest } from '@wegent/collaboration/dom-events'
 import { CircleAlert } from 'lucide-react'
-import { useRef, type ReactNode } from 'react'
+import { useCallback, type ReactNode } from 'react'
 import { ManagedPluginSection } from './ManagedPluginSection'
 import type { PluginManagementTab } from './pluginManagementSource'
 
@@ -66,12 +66,13 @@ export function PluginManagementTabs({
       render: () => marketplaces,
     })
 
-  const list = useRef<HTMLDivElement>(null)
-  const tabOrder = tabs.map(tab => tab.id).join(',')
-  useScrollRequest(list, '[aria-selected="true"]', tabOrder, {
-    inline: 'nearest',
-    container: 'nearest',
-  })
+  const tabCount = tabs.length
+  const bindTabList = useCallback(
+    (list: HTMLDivElement | null) => {
+      if (tabCount > 1) revealWorkspaceTab(list)
+    },
+    [tabCount]
+  )
 
   return (
     <TabsRoot<PluginManagementTab>
@@ -82,8 +83,8 @@ export function PluginManagementTabs({
       className="min-w-0"
     >
       <TabsList
-        ref={list}
-        className={tabs.length === 1 ? 'hidden' : 'scrollbar-none mb-5 gap-6 overflow-x-auto'}
+        ref={bindTabList}
+        className={tabCount === 1 ? 'hidden' : 'scrollbar-none mb-5 gap-6 overflow-x-auto'}
         aria-label={t('workbench.plugins_management_tabs_label')}
         data-testid="plugin-management-surface-tabs"
       >
