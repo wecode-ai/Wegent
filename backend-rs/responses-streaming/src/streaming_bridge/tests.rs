@@ -324,6 +324,7 @@ fn callback_bridge(payloads: Vec<Vec<u8>>) -> (Bridge, std::sync::Arc<std::sync:
             "test-model".to_string(),
             TEST_CREATED_AT,
             None,
+            None,
         ),
         tool_states: HashMap::new(),
         device_text: DeviceTextOffsets::default(),

@@ -249,7 +249,7 @@ mod tests {
     }
 
     fn frames(chunks: Vec<Chunk>) -> Vec<Value> {
-        let mut state = ResponseState::new("resp_test".into(), "m".into(), 1, None);
+        let mut state = ResponseState::new("resp_test".into(), "m".into(), 1, None, None);
         let mut queue = VecDeque::new();
         for chunk in chunks {
             state.handle_chunk(&mut queue, chunk);

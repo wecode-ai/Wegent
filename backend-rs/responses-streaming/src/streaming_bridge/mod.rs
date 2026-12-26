@@ -271,6 +271,7 @@ impl Bridge {
                 input.model_string.to_string(),
                 input.created_at,
                 input.previous_response_id.clone(),
+                input.project_id,
             ),
             tool_states: HashMap::new(),
             device_text: DeviceTextOffsets::default(),

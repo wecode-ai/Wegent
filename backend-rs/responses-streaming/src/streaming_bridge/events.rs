@@ -70,6 +70,7 @@ pub(super) struct ResponseState {
     model: String,
     created_at: i64,
     previous_response_id: Option<String>,
+    project_id: Option<i64>,
     sequence_number: i64,
     message_id: String,
     accumulated_text: String,
@@ -92,12 +93,14 @@ impl ResponseState {
         model: String,
         created_at: i64,
         previous: Option<String>,
+        project_id: Option<i64>,
     ) -> Self {
         Self {
             response_id,
             model,
             created_at,
             previous_response_id: previous,
+            project_id,
             sequence_number: 2,
             message_id: message_id(),
             accumulated_text: String::new(),
@@ -742,6 +745,9 @@ impl ResponseState {
             "previous_response_id".into(),
             json!(self.previous_response_id),
         );
+        if let Some(project_id) = self.project_id {
+            response.insert("project_id".into(), json!(project_id));
+        }
         response
     }
 }
@@ -811,9 +817,10 @@ mod tests {
     /// completed event.
     #[test]
     fn text_stream_matches_the_source_event_sequence() {
-        let mut state = ResponseState::new("resp_1".into(), "m".into(), 1_792_479_719, None);
+        let mut state =
+            ResponseState::new("resp_1".into(), "m".into(), 1_792_479_719, None, Some(2584));
         let mut queue = VecDeque::new();
-        for event in framing_events(1, 1_792_479_719, "m", None, None) {
+        for event in framing_events(1, 1_792_479_719, "m", None, Some(2584)) {
             queue.push_back(event);
         }
         state.handle_chunk(&mut queue, Chunk::Text("he".into()));
@@ -842,6 +849,7 @@ mod tests {
         let last = std::str::from_utf8(queue.back().unwrap())
             .unwrap()
             .to_string();
+        assert!(last.contains("\"project_id\": 2584"));
         assert!(last.contains("\"text\": \"hello\""));
         assert!(last.contains("\"blocks\": [{\"id\": \"b1\", \"type\": \"text\"}]"));
     }
@@ -851,7 +859,7 @@ mod tests {
         // An empty or failed block read leaves the collected result without a
         // `blocks` member; the source then emits no `response.block.created`
         // frame and the completed event carries no `blocks`.
-        let mut state = ResponseState::new("resp_1".into(), "m".into(), 1_792_479_719, None);
+        let mut state = ResponseState::new("resp_1".into(), "m".into(), 1_792_479_719, None, None);
         let mut queue = VecDeque::new();
         for event in framing_events(1, 1_792_479_719, "m", None, None) {
             queue.push_back(event);
@@ -868,12 +876,13 @@ mod tests {
         let last = std::str::from_utf8(queue.back().unwrap())
             .unwrap()
             .to_string();
+        assert!(!last.contains("\"project_id\""));
         assert!(!last.contains("\"blocks\""), "{last}");
     }
 
     #[test]
     fn failed_stream_emits_response_failed() {
-        let mut state = ResponseState::new("resp_1".into(), "m".into(), 1, None);
+        let mut state = ResponseState::new("resp_1".into(), "m".into(), 1, None, Some(2584));
         let mut queue = VecDeque::new();
         state.finish(
             &mut queue,
@@ -881,5 +890,7 @@ mod tests {
             Some(json!({"code": "stream_error", "message": "boom"})),
         );
         assert_eq!(event_types(&queue), ["response.failed"]);
+        let last = std::str::from_utf8(queue.back().unwrap()).unwrap();
+        assert!(last.contains("\"project_id\": 2584"));
     }
 }

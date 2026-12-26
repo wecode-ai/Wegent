@@ -394,9 +394,9 @@ async fn resolve_create_scope(
     // project (the Responses chain binds `client_origin == "frontend"`) and is
     // rejected with the source's `404 {"detail": "Project not found"}`;
     // otherwise `params.is_api_call` resolves the default API source group.
-    // A `previous_response_id` reuse skips task creation, so the top-level
+    // Only a resolved continuation skips task creation, so the top-level
     // `project_id` is ignored there — the Task's group is immutable.
-    let project_id = match (input.previous_response_id.is_none(), input.project_id) {
+    let project_id = match (continuation.is_none(), input.project_id) {
         (true, Some(requested_id)) => {
             validate_project_on(&mut *transaction, user_id, requested_id).await?
         }
@@ -833,7 +833,7 @@ async fn validate_project_on(
             "SELECT projects.id AS projects_id \nFROM projects \n\
              WHERE projects.id = ? AND projects.user_id = ? \
              AND projects.client_origin = 'frontend' AND projects.is_active = 1 \n\
-             LIMIT 1 FOR UPDATE",
+             LIMIT 1 FOR SHARE",
             vec![
                 crate::task_store::StatementArg::Int(project_id),
                 crate::task_store::StatementArg::Int(user_id),
@@ -1126,7 +1126,7 @@ mod tests {
                 sql.contains("projects.id = ? AND projects.user_id = ?")
                     && sql.contains("projects.client_origin = 'frontend'")
                     && sql.contains("projects.is_active = 1")
-                    && sql.ends_with("LIMIT 1 FOR UPDATE"),
+                    && sql.ends_with("LIMIT 1 FOR SHARE"),
                 "{sql}"
             );
             let row = vec![("projects_id", Value::I64(2584))];
@@ -1147,7 +1147,7 @@ mod tests {
     async fn an_unowned_project_id_is_the_source_404() {
         use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
         let fixture = MysqlRows::start_results(|sql| {
-            assert!(sql.ends_with("LIMIT 1 FOR UPDATE"), "{sql}");
+            assert!(sql.ends_with("LIMIT 1 FOR SHARE"), "{sql}");
             let row = vec![("projects_id", Value::I64(2584))];
             (row, Vec::new())
         })
