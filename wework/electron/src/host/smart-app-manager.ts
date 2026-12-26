@@ -640,7 +640,6 @@ export class SmartAppManager {
       )
         throw new Error('Installation changed during confirmation')
       await this.options.runtimeHost()?.close(tabId(installationId))
-      await this.writeRegistry(installations.filter(item => item.id !== installationId))
       if (installation.source !== 'linked') {
         await rm(dirname(installation.packagePath), { recursive: true, force: true })
       }
@@ -650,6 +649,8 @@ export class SmartAppManager {
           force: true,
         })
       }
+      // Keep the installation addressable until all retryable filesystem removals succeed.
+      await this.writeRegistry(installations.filter(item => item.id !== installationId))
       // Hand the verified deletion's registrations to the caller before releasing the lock.
       const retained = {
         proxyToken: this.takeProxyToken(installationId),
