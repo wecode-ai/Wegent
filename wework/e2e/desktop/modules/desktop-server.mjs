@@ -5370,7 +5370,14 @@ class DesktopE2EServer {
       try {
         this.matrixSkillBaselines ??= {}
         const baseline = (this.matrixSkillBaselines[model.execution] ??= state.hi.skills)
-        const missing = baseline.filter(name => !state.hi.skills.includes(name))
+        const hasHostedWebSearch = wireDeclarations(body, model.protocol).some(
+          tool => tool.type === 'web_search'
+        )
+        const missing = baseline.filter(
+          name =>
+            !state.hi.skills.includes(name) &&
+            !(hasHostedWebSearch && name === 'wework-web-search-builtin:web-search')
+        )
         assert.deepEqual(missing, [], 'Protocol switching lost enabled skill metadata')
         assertProgressiveHi(body, model, budget)
       } catch (error) {
