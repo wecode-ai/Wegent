@@ -121,7 +121,7 @@ describe('command events and transcript ordering', () => {
         tool_name: 'bash',
         status: 'pending',
         render_payload: { kind: 'command_execution', status: 'inProgress', processId: '42' },
-      }
+      } as const
       const stale = {
         id: 'runtime-view:turn:assistant',
         role: 'assistant',
@@ -165,6 +165,49 @@ describe('command events and transcript ordering', () => {
       expect(refreshed).toMatchObject([
         { content: 'Updated answer', blocks: [result] },
         { subtaskId: 'other', blocks: [{ id: 'command', status: 'pending' }] },
+      ])
+      const regrouped = projectMobileRuntimeTranscript({
+        taskId: 'task',
+        workspacePath: '/work',
+        runtime: 'codex',
+        running: false,
+        messages: [],
+        turns: [
+          {
+            id: 'turn',
+            status: 'completed',
+            items: [
+              { id: 'earlier', type: 'assistant_text', content: 'Earlier' },
+              {
+                id: 'guide',
+                type: 'user_message',
+                message: {
+                  id: 'guide',
+                  role: 'user',
+                  content: 'Update',
+                  runtimeGuidance: true,
+                },
+              },
+              { id: command.id, type: 'block', block: command },
+              { id: 'reply', type: 'assistant_text', content: 'Finished' },
+            ],
+          },
+        ],
+      })
+      expect(hydrateRuntimeTranscript(exited, regrouped, [], true).messages).toMatchObject([
+        { content: 'Earlier' },
+        { content: 'Update' },
+        { content: 'Finished', blocks: [{ toolName: 'conversation_guidance' }, result] },
+      ])
+      const lateExit = chatReducer(initial, {
+        type: 'merge-latest',
+        running: true,
+        messages: [
+          { ...stale, status: 'streaming', content: '', blocks: [{ ...command, ...result }] },
+        ],
+      })
+      expect(lateExit).toMatchObject([
+        { status: 'completed', content: 'Finished', blocks: [result] },
       ])
       const partial = chatReducer([], {
         type: 'replace',

@@ -4,6 +4,7 @@ import { chatReducer, type RuntimeStreamEvent } from './chatReducer'
 import { generatedImagesFromBlocks, projectAssistantTimeline } from './messagePresentation'
 import { projectMobileRuntimeTranscript } from './runtimeTranscript'
 import { hydrateRuntimeTranscript } from './runtimeTranscriptHydration'
+import { createPreviewOverlay } from './transcriptRows'
 import type { Attachment, ChatMessage } from '@/types/runtime'
 
 const attachment: Attachment = {
@@ -73,6 +74,47 @@ describe('chatReducer', () => {
       expect(delivered[1]).toMatchObject({ status: 'completed', attachments: [attachment] })
       expect(delivered[2].blocks?.[0]).toMatchObject({ status: 'done' })
       expect(stream(delivered, applied)).toBe(delivered)
+      const history = projectMobileRuntimeTranscript({
+        taskId: 'task',
+        workspacePath: '/work',
+        runtime: 'codex',
+        running: true,
+        messages: [],
+        turns: [
+          {
+            id: 'turn',
+            status: 'inProgress',
+            items: [
+              { id: 'before', type: 'assistant_text', content: 'Inspect' },
+              {
+                id: 'native',
+                type: 'user_message',
+                message: {
+                  id: 'native',
+                  clientUserMessageId: 'g',
+                  role: 'user',
+                  content: 'Fix it',
+                  runtimeGuidance: true,
+                },
+              },
+              { id: 'after', type: 'assistant_text', content: 'Fix' },
+            ],
+          },
+        ],
+      })
+      const cached = chatReducer([], { type: 'replace', messages: history.messages })
+      expect(
+        createPreviewOverlay(cached)
+          .rows(continued)
+          .map(row => row.content)
+      ).toEqual(['Inspect', 'Fix it', 'Fixed'])
+      const restored = hydrateRuntimeTranscript(continued, history, [], true).messages
+      expect(restored).toMatchObject([
+        { content: 'Inspect' },
+        { id: 'g', runtimeItemId: 'native', attachments: [attachment] },
+        { content: 'Fixed', blocks: [{ status: 'done' }] },
+      ])
+      expect(stream(restored, applied)).toBe(restored)
       if (!appliedFirst) {
         const ended = stream(receipt, {
           name: 'response.completed',

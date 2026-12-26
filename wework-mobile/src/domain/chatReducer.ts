@@ -61,6 +61,7 @@ import {
   nativeSubagentStatusTarget,
   uniqueMessages,
   updateStreamAssistant as updateAssistant,
+  type CommandExits,
   type InterruptedRow,
   type StreamIdentity,
 } from './mobileMessageOrdering'
@@ -97,6 +98,8 @@ export type ChatAction =
       messages: RuntimeTranscriptMessage[]
       superseded?: ReadonlySet<string>
       splitReply?: ChatMessage
+      commandExits?: CommandExits
+      beforeLive?: boolean
       running?: boolean
       recovery?: ReadonlyMap<ChatMessage, InterruptedRow>
     }

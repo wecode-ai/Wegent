@@ -7,7 +7,7 @@ import {
 } from '../../../packages/chat-core/src/response-api-decoder'
 import { normalizeBlockStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
 import { chatReducer, type ChatAction } from './chatReducer'
-import { latestPageChildren, latestTranscriptPage, type TranscriptEdges } from './runtimeTranscript'
+import { latestPageSource, latestTranscriptPage, type TranscriptEdges } from './runtimeTranscript'
 import { parentUpdates, pruneRetainedParent, refreshRetainedParent } from './transcriptChildren'
 import { UserMessageIndex, userMessageIndices } from './editableGuidance'
 import { activeMessage, recordMessageActivity } from './messageActivity'
@@ -23,9 +23,10 @@ import {
   nativeSubagentStatus,
   nativeSubagentTarget,
   sameMessageTurn,
+  type CommandExits,
   type InterruptedRow,
 } from './mobileMessageOrdering'
-import type { ChatMessage, RuntimeTranscriptResponse } from '@/types/runtime'
+import type { ChatMessage, ChatProcessingBlock, RuntimeTranscriptResponse } from '@/types/runtime'
 
 export function hydrateRuntimeTranscript(
   previous: ChatMessage[],
@@ -47,20 +48,41 @@ export function hydrateRuntimeTranscript(
   const partial = options.edges && (transcript.beforeCursor || transcript.hasMoreBefore)
   const gaps = options.recovering || partial ? new Map<ChatMessage, InterruptedRow>() : undefined
   const edges = options.changedThread ? undefined : options.edges
-  const children = latestPageChildren(transcript)
+  const { children, turns } = latestPageSource(transcript)
   const updates = parentUpdates(edges, children)
-  const observedText = indexAssistantText(previous, gaps, updates?.observe)
+  // Guidance can move a command between views. Collect exits for the
+  // incoming native turns during the existing pass over observed items.
+  const commandExits: CommandExits = new Map()
+  const observedText = indexAssistantText(previous, gaps, (message, block, slot) => {
+    if (block.type === 'subagent') updates?.observe(message, block.id, slot)
+    const turn = message.subtaskId
+    if (
+      !turn ||
+      block.type !== 'tool' ||
+      block.parentToolUseId ||
+      !turns?.has(turn) ||
+      !isTerminalBlockStatus(block.status) ||
+      !commandExecutionPayload(block)
+    )
+      return
+    const commands = commandExits.get(turn) ?? new Map()
+    commands.set(block.id, { message, block })
+    commandExits.set(turn, commands)
+  })
   const latest = latestTranscriptPage(transcript, edges, children, (turnId, id) =>
     observedText.has(textKey(turnId, id))
   )
-  const recovering = options.recovering || latest.gap
+  // The first page of a live turn changes the cursor, but does not
+  // interrupt the stream or invalidate its already received suffix.
+  const recovering = options.recovering || latest.gap === 'missing-items'
   const incoming = excludeSupersededMessages(latest.page.messages, superseded)
   const snapshot = chatReducer([], { type: 'replace', messages: incoming })
   const snapshotIds = new Set(snapshot.map(message => message.id))
   // Disjoint pages cannot validate cached history or its pagination cursor.
   const firstOverlap = previous.findIndex(message => snapshotIds.has(message.id))
-  const resetPagination = loaded && (firstOverlap < 0 || latest.gap)
-  const disjointRecovery = recovering && (firstOverlap < 0 || latest.gap)
+  const disjoint = firstOverlap < 0 || latest.gap !== undefined
+  const resetPagination = loaded && disjoint
+  const disjointRecovery = recovering && disjoint
   const snapshotTurns = new Set<string>()
   const unanswered = new Set<string>()
   for (const message of snapshot) {
@@ -126,17 +148,16 @@ export function hydrateRuntimeTranscript(
   })
   // Local sends can already have receipts before the first successful page.
   // A disjoint initial or recovery page precedes these live rows.
-  let messages =
-    firstOverlap < 0 && (!loaded || recovering)
-      ? chatReducer(retained, { type: 'prepend', messages: incoming, superseded })
-      : chatReducer(retained, {
-          type: 'merge-latest',
-          messages: incoming,
-          superseded,
-          splitReply,
-          running: transcript.running,
-          recovery: recovering ? gaps : undefined,
-        })
+  let messages = chatReducer(retained, {
+    type: 'merge-latest',
+    messages: incoming,
+    superseded,
+    splitReply,
+    beforeLive: firstOverlap < 0 && (!loaded || recovering),
+    commandExits: turns ? commandExits : undefined,
+    running: transcript.running,
+    recovery: recovering ? gaps : undefined,
+  })
   const statusByTurn = new Map<string, ChatMessage['status']>()
   const runningCommands = new Map<string, Set<string>>()
   for (const message of snapshot) {
@@ -280,7 +301,7 @@ function textKey(turnId: string, itemId: string): string {
 function indexAssistantText(
   messages: ChatMessage[],
   recovery?: Map<ChatMessage, InterruptedRow>,
-  observeParent?: (row: ChatMessage, id: string, index: number) => void
+  observeBlock?: (row: ChatMessage, block: ChatProcessingBlock, index: number) => void
 ) {
   const index = new Map<string, { content: string }>()
   for (const message of messages) {
@@ -290,7 +311,7 @@ function indexAssistantText(
     for (const block of message.blocks ?? []) {
       slot++
       const type = block.type
-      if (type === 'subagent') observeParent?.(message, block.id, slot)
+      if (type === 'subagent' || type === 'tool') observeBlock?.(message, block, slot)
       if (type !== 'text') continue
       index.set(textKey(message.subtaskId, block.id), block)
       if (recovery && !block.parentToolUseId && hasTextGap(block)) {

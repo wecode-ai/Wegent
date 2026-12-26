@@ -13,6 +13,7 @@ import type {
 } from '@/types/runtime'
 import { prependPositionedBlocks } from './positionedBlockPage'
 import { projectedAgent } from './mobileProcessingBlocks'
+import { mobileAssistantViewId } from './mobileGuidance'
 import { attachLaterChildren, pendingChildren, type PendingChildren } from './transcriptChildren'
 
 export interface TranscriptEdges {
@@ -47,7 +48,8 @@ function mobileRows(
   messages = projectRuntimeConversationTurns(turns)
 ): RuntimeTranscriptMessage[] {
   const turnById = new Map(turns.map(turn => [turn.id, turn]))
-  const rows = messages.map(message => {
+  const rows = messages.map((message, index) => {
+    const before = messages[index - 1]
     const turn = message.turnId ? turnById.get(message.turnId) : undefined
     const endedAt =
       typeof turn?.completedAt === 'number' ? turn.completedAt : Date.parse(turn?.completedAt ?? '')
@@ -72,6 +74,14 @@ function mobileRows(
     })
     return {
       ...message,
+      id:
+        message.runtimeGuidanceContinuation &&
+        message.turnId &&
+        before?.runtimeGuidance &&
+        before.role === 'user' &&
+        before.turnId === message.turnId
+          ? mobileAssistantViewId(message.turnId, before)
+          : message.id,
       taskId: source.taskId,
       threadId: source.threadId || undefined,
       sessionOffset: turn?.sessionOffset,
@@ -147,9 +157,9 @@ function restorePrefix(first: Turn, known: Turn | undefined, visible: VisibleTex
   }
 }
 
-export function latestPageChildren(page: RuntimeTranscriptResponse) {
+export function latestPageSource(page: RuntimeTranscriptResponse) {
   const native = pageTurns.get(page.messages)
-  return native && pendingChildren(native.turns)
+  return { children: native && pendingChildren(native.turns), turns: native?.byId }
 }
 
 export function latestTranscriptPage(
@@ -161,10 +171,11 @@ export function latestTranscriptPage(
   const native = pageTurns.get(page.messages)
   let latest = native?.byId ?? new Map<string | null, Turn>()
   let first = native?.first
-  let gap = false
+  let gap: 'new-turn' | 'missing-items' | undefined
   if (native && first?.id && previous && (page.beforeCursor || page.hasMoreBefore)) {
-    const joined = restorePrefix(first, previous.latest.get(first.id), visible)
-    if (!joined) gap = true
+    const known = previous.latest.get(first.id)
+    const joined = restorePrefix(first, known, visible)
+    if (!joined) gap = known ? 'missing-items' : 'new-turn'
     else if (joined !== first) {
       first = joined
       latest = new Map(latest).set(joined.id, joined)

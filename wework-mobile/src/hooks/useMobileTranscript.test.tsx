@@ -2160,12 +2160,23 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     await load()
     expect(state.beforeCursor).toBeNull()
     await streamText('Done')
-    expect(state.messages.map(row => row.content)).toEqual(['Previous', 'Done'])
+    const append = (delta: string, offset: number) =>
+      act(() =>
+        dispatchTurnEvent('response.output_text.delta', {
+          item_id: 'text',
+          delta,
+          item_offset_chars: offset,
+        })
+      )
+    await append('!', 4)
+    expect(state.messages.map(row => row.content)).toEqual(['Previous', 'Done!'])
     getTranscript.mockResolvedValueOnce(splitPage('tail', true))
     await act(async () => {
       await state.reloadTranscript(first)
     })
     expect(state.beforeCursor).toBe('older')
+    expect(state.messages.at(-1)?.content).toBe('Done!')
+    await append('?', 5)
     for (const part of ['older', 'oldest'] as const) {
       const older = splitPage(part, true)
       getTranscript.mockResolvedValueOnce(
@@ -2178,7 +2189,7 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     await act(() => state.loadMoreMessagesBefore())
     expect(getTranscript).toHaveBeenLastCalledWith(first, { beforeCursor: 'prior' })
     expect(state.beforeCursor).toBeNull()
-    expect(state.messages.map(row => row.content)).toEqual(['Previous', 'Question', 'Done'])
+    expect(state.messages.map(row => row.content)).toEqual(['Previous', 'Question', 'Done!?'])
     expect(collectMobileSubagents(state.messages).map(agent => agent.agentThreadId)).toEqual([
       'worker',
     ])

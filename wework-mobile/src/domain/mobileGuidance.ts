@@ -10,6 +10,17 @@ import {
 import type { ChatMessage, ChatToolBlock } from '@/types/runtime'
 import { userMessageIndices } from './editableGuidance'
 
+// A steer receipt, an applied event and a restored prompt all carry the
+// client ID. The native item ID remains on the user for history pagination.
+export function mobileAssistantViewId(
+  turn: string,
+  user?: Pick<ChatMessage, 'id' | 'runtimeGuidance' | 'runtimeItemId'>
+) {
+  if (!user) return runtimeAssistantViewId(turn)
+  const anchor = user.runtimeGuidance ? user.id : (user.runtimeItemId ?? user.id)
+  return runtimeAssistantViewId(turn, 'after:' + anchor)
+}
+
 // Only the applied event (or a canonical transcript) confirms the steer.
 export function applyGuidanceEvent(messages: ChatMessage[], payload: Record<string, unknown>) {
   let result = messages
@@ -85,7 +96,7 @@ export function projectMobileGuidance(
     next[index - 1] = { ...before, status: 'completed', runtimeGuidanceSplitBefore: true }
   }
   next.splice(index + 1, 0, {
-    id: runtimeAssistantViewId(turn, 'after:' + user.id),
+    id: mobileAssistantViewId(turn, user),
     taskId: user.taskId,
     subtaskId: turn,
     turnId: turn,

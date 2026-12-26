@@ -14,7 +14,7 @@ import {
   mobileSubagentSummary,
   retainSubagentRows,
 } from './mobileSubagents'
-import { runtimeAssistantViewId } from '../../../packages/chat-core/src/runtime-turn-projection'
+import { mobileAssistantViewId } from './mobileGuidance'
 import { idField, recordField } from '../../../packages/chat-core/src/response-api-decoder'
 import {
   createResponseApiStreamState,
@@ -244,7 +244,7 @@ export function uniqueMessages(
       previous.role === 'assistant' &&
       sameMessageTurn(row, previous)
     ) {
-      merged = recoverProcessingBlocks(previous, row, 'prepend')
+      merged = recoverProcessingBlocks(previous, row, 'retained')
       if (join) merged = prependReplyItems(previous, merged, join)
     }
     if (!join && !merged.attachments && previous.attachments)
@@ -341,19 +341,32 @@ function preserveLiveProgress(live: ChatMessage, next: ChatMessage, recovery?: I
   }
 }
 
-// Only the verified overlap can carry exits between pages, even when
-// guidance changes the view ID. Avoid indexing unrelated retained turns.
-function recoverProcessingBlocks(live: ChatMessage, next: ChatMessage, page: 'latest' | 'prepend') {
-  if (!next.blocks?.length || !live.blocks?.length) return next
+export type CommandExits = Map<
+  string,
+  Map<string, { message: ChatMessage; block: ChatProcessingBlock }>
+>
+
+function recoverProcessingBlocks(
+  live: ChatMessage | undefined,
+  next: ChatMessage,
+  page: 'latest' | 'retained',
+  exits?: CommandExits
+) {
+  if (!next.blocks?.length) return next
+  const commands = next.subtaskId && exits?.get(next.subtaskId)
+  if (!live?.blocks?.length && !commands) return next
   let observed: ReturnType<typeof mobileSubagentSummary> | undefined
   let blocks: ChatMessage['blocks']
   for (const [index, block] of next.blocks.entries()) {
-    if (block.type === 'tool' && isActiveStatus(block.status)) {
-      const at = blockPosition(live.blocks, block.id)
-      if (!at || at.parent) continue
-      const exited = live.blocks[at.index]!
+    if (block.type === 'tool' && !block.parentToolUseId && isActiveStatus(block.status)) {
+      const source = commands && commands.get(block.id)
+      let exited = source && sameMessageTurn(source.message, next) ? source.block : undefined
+      if (!exits && live?.blocks) {
+        const at = blockPosition(live.blocks, block.id)
+        if (at && !at.parent) exited = live.blocks[at.index]
+      }
       if (
-        exited.type !== 'tool' ||
+        exited?.type !== 'tool' ||
         !isTerminalBlockStatus(exited.status) ||
         !commandExecutionPayload(exited)
       )
@@ -366,7 +379,7 @@ function recoverProcessingBlocks(live: ChatMessage, next: ChatMessage, page: 'la
     }
     // A latest page can contain just the parent while the next child
     // event has neither its original content nor a parent ID.
-    if (page === 'prepend' || block.type !== 'subagent' || !block.agentThreadId) continue
+    if (!live || page === 'retained' || block.type !== 'subagent' || !block.agentThreadId) continue
     if (
       block.children?.length &&
       (isTerminalBlockStatus(block.status) || !sameNativeSession(live, next))
@@ -431,23 +444,31 @@ export function mergeLatestMessages(
     running,
     recovery,
     splitReply,
+    commandExits,
+    beforeLive,
   }: {
     running?: boolean
     recovery?: ReadonlyMap<ChatMessage, InterruptedRow>
     splitReply?: ChatMessage
+    commandExits?: CommandExits
+    beforeLive?: boolean
   }
 ): ChatMessage[] {
-  const merged = indexMessages(state)
+  const merged = beforeLive ? new Map<string, ChatMessage>() : indexMessages(state)
   const canonical = uniqueMessages(snapshot).map(next => {
-    const live = merged.get(next.id)
-    if (live?.role === 'user' && next.role === 'user') return withUploadPreviews(live, next)
-    if (next.role !== 'assistant' || live?.role !== 'assistant' || !sameMessageTurn(live, next))
-      return next
+    const prior = merged.get(next.id)
+    if (prior?.role === 'user' && next.role === 'user') return withUploadPreviews(prior, next)
+    if (next.role !== 'assistant') return next
+    const live = prior?.role === 'assistant' && sameMessageTurn(prior, next) ? prior : undefined
+    const active = running && (next.status === 'pending' || next.status === 'streaming')
+    // A late command exit is independent of the already completed reply.
+    if (active && live && (live.status === 'completed' || live.status === 'failed'))
+      return recoverProcessingBlocks(next, live, 'retained')
+    next = recoverProcessingBlocks(live, next, 'latest', commandExits)
+    if (!live) return next
     if (live === splitReply)
       next = { ...next, runtimeClientUserMessageId: live.runtimeClientUserMessageId }
-    next = recoverProcessingBlocks(live, next, 'latest')
-    if (running && (next.status === 'pending' || next.status === 'streaming')) {
-      if (live.status === 'completed' || live.status === 'failed') return live
+    if (active) {
       // Across a gap only positioned text beyond a matching page can survive.
       // hydrateRuntimeTranscript then replays events received during the read.
       const interrupted = recovery?.get(live)
@@ -456,6 +477,7 @@ export function mergeLatestMessages(
     }
     return next
   })
+  if (beforeLive) return canonical.length ? canonical.concat(state) : state
   const canonicalIds = new Set(canonical.map(message => message.id))
   const ordered = insertSnapshotEntries(state, canonical, canonicalIds, merged)
   indexMessages(canonical, merged)
@@ -675,10 +697,7 @@ export function updateStreamAssistant(
   if (index < 0) {
     const afterUser = (assistants?.[0] ?? Infinity) < boundary
     const message = update({
-      id: runtimeAssistantViewId(
-        identity.subtaskId,
-        afterUser ? `after:${state[boundary].runtimeItemId ?? state[boundary].id}` : 'assistant'
-      ),
+      id: mobileAssistantViewId(identity.subtaskId, afterUser ? state[boundary] : undefined),
       taskId: identity.taskId,
       ...(identity.threadId && { threadId: identity.threadId }),
       subtaskId: identity.subtaskId,
