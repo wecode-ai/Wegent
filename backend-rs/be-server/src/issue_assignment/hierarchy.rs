@@ -55,8 +55,7 @@ pub(crate) async fn require_scope(
     Ok(())
 }
 
-/// Both creation and reparenting verify the actual parent under a shared row lock.
-/// Only creation inherits the stricter of the parent's visibility and the target default.
+/// Moving an existing child must fail fast when another move locks its path.
 pub(crate) async fn require_parent(
     tx: &mut MysqlTransactionService,
     actor: i32,
@@ -66,20 +65,48 @@ pub(crate) async fn require_parent(
     if child == Some(id) {
         return Err(reject("TODO cannot be its own parent"));
     }
-    let parent: Parent = tx
-        .fetch_optional(
-            format!(
-                "SELECT id, cloud_project_id AS project, NULLIF(parent_id,'') AS ancestor,
+    let parent = lock_parent(tx, id, true).await.map_err(lock_error)?;
+    validate_parent(tx, actor, id, child, parent).await
+}
+
+/// A new child holds no child lock. Wait for the current parent and propagate
+/// database errors to the creation transaction's deadlock handler.
+pub(crate) async fn creation_parent(
+    tx: &mut MysqlTransactionService,
+    actor: i32,
+    id: &str,
+) -> brz_mysql::MysqlResult<Result<&'static str, FastApiError>> {
+    let parent = lock_parent(tx, id, false).await?;
+    Ok(validate_parent(tx, actor, id, None, parent).await)
+}
+
+async fn lock_parent(
+    tx: &mut MysqlTransactionService,
+    id: &str,
+    nowait: bool,
+) -> brz_mysql::MysqlResult<Option<Parent>> {
+    let wait_policy = if nowait { " NOWAIT" } else { "" };
+    tx.fetch_optional(
+        format!(
+            "SELECT id, cloud_project_id AS project, NULLIF(parent_id,'') AS ancestor,
                  CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.security_level'))
                    AS CHAR CHARACTER SET utf8mb4) AS security
                  FROM loop_items WHERE id=? AND resource_type='task' AND {LIVE}
-                 AND cloud_project_id<>'' FOR SHARE NOWAIT"
-            ),
-            (id,),
-        )
-        .await
-        .map_err(lock_error)?
-        .ok_or_else(unavailable)?;
+                 AND cloud_project_id<>'' FOR SHARE{wait_policy}"
+        ),
+        (id,),
+    )
+    .await
+}
+
+async fn validate_parent(
+    tx: &mut MysqlTransactionService,
+    actor: i32,
+    id: &str,
+    child: Option<&str>,
+    parent: Option<Parent>,
+) -> Result<&'static str, FastApiError> {
+    let parent = parent.ok_or_else(unavailable)?;
     if parent.id != id {
         return Err(unavailable());
     }
