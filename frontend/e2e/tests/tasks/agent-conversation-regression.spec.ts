@@ -2569,6 +2569,14 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
         {
           toolCalls: [
             {
+              toolName: 'Bash',
+              arguments: { command: `cat "$CLAUDE_CONFIG_DIR/skills/${leader.name}/SKILL.md"` },
+            },
+          ],
+        },
+        {
+          toolCalls: [
+            {
               toolName: 'Agent',
               arguments: {
                 description: 'Verify with the worker',
