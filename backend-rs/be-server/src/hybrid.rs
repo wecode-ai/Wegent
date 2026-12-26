@@ -236,11 +236,45 @@ where
     } else {
         RouteTable::all()
     };
+    // Diagnostic archives can exceed the general 100 MiB cap. Share the
+    // assembled router and auth policy, but isolate the feedback body budget.
+    let mut feedback_config = server_config();
+    let max = crate::cloud_projects::issue_creation::bundle_limit()
+        .saturating_add(1024 * 1024)
+        .min(u32::MAX as usize);
+    feedback_config.max_request_body_bytes = feedback_config.max_request_body_bytes.max(max);
+    feedback_config.max_in_flight_request_body_bytes =
+        feedback_config.max_in_flight_request_body_bytes.max(max);
+    let feedback = brz_http_server::hyper::HandlerService::with_authenticator(
+        crate::http_fallback::FastApiFallback::new(routes.clone()).with_filter(FastApiCorsFilter),
+        crate::auth::AppAuthenticator::new(state.authentication_services()),
+        feedback_config,
+    )?;
     let http = brz_http_server::hyper::HandlerService::with_authenticator(
         crate::http_fallback::FastApiFallback::new(routes).with_filter(FastApiCorsFilter),
         authenticator,
         server_config(),
     )?;
+    // Route small forms and receipt checks through normal admission, even
+    // while a large upload occupies the entire diagnostics budget.
+    let http = hyper::service::service_fn(move |request: http::Request<hyper::body::Incoming>| {
+        use hyper::{body::Body, service::Service};
+        if request.uri().path() == "/api/v1/feedback"
+            && request
+                .body()
+                .size_hint()
+                .upper()
+                .is_none_or(|n| n > 1024 * 1024)
+            && !request.uri().query().is_some_and(|q| {
+                url::form_urlencoded::parse(q.as_bytes())
+                    .any(|(key, value)| key == "preview" && value == "true")
+            })
+        {
+            feedback.call(request)
+        } else {
+            http.call(request)
+        }
+    });
     let api_service = brz_http_server::hyper::Mount::new(
         socketio.config().path.clone(),
         // Engine.IO owns this mount's CORS policy: its HTTP responses reflect
