@@ -73,7 +73,10 @@ impl RuntimeWorkRpcHandler {
             return Err(invalid());
         }
         let scope = args["scope"].as_str().unwrap_or("desktop");
-        if matches!(scope, "project" | "task_sidebar" | "project_sidebar") {
+        if matches!(
+            scope,
+            "project" | "task_sidebar" | "task_project" | "project_sidebar"
+        ) {
             let key = string_field(&args, "target").ok_or_else(invalid)?;
             if args.get("offset").is_some() {
                 return Err(invalid());

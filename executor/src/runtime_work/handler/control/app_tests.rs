@@ -194,6 +194,7 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
             for (task,key) in [("moving","settings-test"),("anchor","settings-test"),("foreign","other")] {
                 let mut link=seed(&handler,task);
                 link.runtime_project_key=Some(key.into());
+                link.workspace_path=root.path().to_string_lossy().into_owned();
                 handler.store.upsert_task(link);
             }
             let order=|anchor:&str| json!({"scope":"task_sidebar","target":workbench_control::conversation_id(DEVICE,"moving"),"patch":{"before":workbench_control::conversation_id(DEVICE,anchor)}});
@@ -213,6 +214,19 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
             assert!(index.sort_existing_project_thread("settings-test","thread-anchor",Some("thread-moving"),||handler.store.guard_thread_bindings([("moving","thread-moving"),("anchor","thread-anchor")].into_iter())).is_err());
             assert_eq!(CodexGlobalProjectIndex::load().thread_sort_order("settings-test","thread-anchor",0),1);
             handler.store.update_task("anchor",|link|link.thread_id=Some("thread-anchor".into()));
+            let transfer=|patch:Value| json!({"scope":"task_project","target":workbench_control::conversation_id(DEVICE,"moving"),"patch":patch});
+            for bad in [json!({"project_id":"settings-test"}),json!({"project_id":"missing"}),json!({"project_id":"other","root_index":1}),json!({"project_id":"other","before":null})] {
+                assert_eq!(handler.control_workbench_settings(&ctx,transfer(bad)).await.unwrap_err().code,"bad_request");
+            }
+            let changed=tool(&runtime,&context,"update_workbench_settings",transfer(json!({"project_id":"other"}))).await;
+            assert_eq!(changed["settings"]["project_id"],"other");
+            let index=CodexGlobalProjectIndex::load();
+            assert_eq!(index.sidebar_project_key_for_thread("thread-moving"),Some("other"));
+            assert!(index.sidebar_project_key_for_thread("thread-anchor").is_none());
+            assert!(index.sidebar_project_key_for_thread("thread-foreign").is_none());
+            let returned=tool(&runtime,&context,"update_workbench_settings",transfer(json!({"project_id":"settings-test"}))).await;
+            assert_eq!(returned["settings"]["project_id"],"settings-test");
+            let index=CodexGlobalProjectIndex::load();
             use crate::runtime_work::codex_global_state as sidebar;
             sidebar::reorder_codex_global_project_thread("other","thread-anchor",None,true).unwrap();
             assert!(index.sort_existing_project_thread("settings-test","thread-moving",Some("thread-anchor"),||Some(())).is_err());

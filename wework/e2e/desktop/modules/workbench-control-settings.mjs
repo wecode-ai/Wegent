@@ -497,6 +497,40 @@ export function createWorkbenchControlSettings({
         ),
     ]),
     [
+      'get_workbench_settings',
+      () => ({ scope: 'task_project', target: orderedTasks[0] }),
+      value =>
+        assert.ok(
+          findValue(
+            value,
+            item => item.schema?.project_id && item.settings?.project_id === project.projectKey
+          )
+        ),
+    ],
+    ...[() => managedId, () => project.projectKey].flatMap(destination => [
+      [
+        'update_workbench_settings',
+        () => ({
+          scope: 'task_project',
+          target: orderedTasks[0],
+          patch: { project_id: destination() },
+        }),
+        value => assert.ok(findValue(value, item => item.settings?.project_id === destination())),
+      ],
+      ...[0, 1].map(index => [
+        'get_workbench_settings',
+        () => ({ scope: 'task_sidebar', target: orderedTasks[index] }),
+        value =>
+          assert.ok(
+            findValue(
+              value,
+              item =>
+                item.settings?.project_id === (index === 0 ? destination() : project.projectKey)
+            )
+          ),
+      ]),
+    ]),
+    [
       'update_workbench_settings',
       () => ({ ...projects, target: managedId, patch: { remove: true } }),
       value => assert.ok(findValue(value, item => item.settings?.removed === true)),
