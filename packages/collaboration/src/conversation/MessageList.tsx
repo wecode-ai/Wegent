@@ -7,12 +7,11 @@ import {
   createLastHistoryIndex,
   findHistoryTurn,
   indexRuntimeHistorySnapshot,
-  lastHistoryIndex,
 } from '@wegent/chat-core/runtime-conversation-turns'
 import { indexMessageRows, rowAt, sameGeometry } from './messageRowIndex'
 import { lastUserMessageIndex } from './conversationScrollGeometry'
 import { MainComposerActionContext } from './mainComposerAction'
-import { messageScrollState, visibleMessageHistory } from './messageHistory'
+import { findMessageIndex, messageScrollState, visibleMessageHistory } from './messageHistory'
 import {
   Fragment,
   memo,
@@ -281,13 +280,16 @@ export const MessageList = memo(function MessageList({
     [messages, resolvedMessages, runtimeTurnsById, showProcessingStatus]
   )
   const itemTime = timelineItem && Date.parse(timelineItem.createdAt)
-  const itemAnchor = useMemo(
+  const findItemAnchor = useMemo(
     () =>
       itemTime === undefined
-        ? -1
-        : lastHistoryIndex(visibleMessages, message => Date.parse(message.createdAt) <= itemTime),
-    [itemTime, visibleMessages]
+        ? undefined
+        : createLastHistoryIndex<WorkbenchMessage>(
+            message => Date.parse(message.createdAt) <= itemTime
+          ),
+    [itemTime]
   )
+  const itemAnchor = findItemAnchor?.(visibleMessages) ?? -1
   // Native crash history may retain an open status; only its latest root turn is live.
   const latestNativeTurnId = turns[lastNativeTurn(turns)]?.id
   const editableUserMessageIndex = useMemo(() => {
@@ -355,7 +357,7 @@ export const MessageList = memo(function MessageList({
     () =>
       forceVirtualMessageId === null
         ? -1
-        : visibleMessages.findIndex(message => message.id === forceVirtualMessageId),
+        : findMessageIndex(visibleMessages, forceVirtualMessageId),
     [forceVirtualMessageId, visibleMessages]
   )
   const editingVirtualMessageIndex = activeEditingMessageId ? editableUserMessageIndex : -1

@@ -4,10 +4,12 @@ import type {
 } from '@wegent/chat-core/runtime-conversation'
 import { stripPluginWorkspaceResultMarkers } from '@wegent/chat-core/plugin-workspace-result'
 import {
+  createHistoryFold,
   createHistoryProjection,
   createHistorySelection,
   createLastHistoryIndex,
   historyParts,
+  SnapshotMap,
 } from '@wegent/chat-core/runtime-conversation-turns'
 import {
   getDisplayProcessingBlocks,
@@ -16,6 +18,27 @@ import {
 import { isStandInActivityMessage, isCompletedStandInActivityTrace } from './standInActivity'
 import { questionPresentationOverrides } from './answeredQuestionPresentation'
 import { getMessageLayoutSignature } from './messagePretextLayout'
+
+// Search, scroll restoration and guidance all target the first occurrence.
+// Build the index only for a transcript that actually needs a lookup.
+const messagePositions = createHistoryFold<WorkbenchMessage, SnapshotMap<number>>(
+  (rows, previous, history) => {
+    const positions = previous?.fork() ?? new SnapshotMap<number>()
+    const offset = history.length - rows.length
+    rows.forEach(({ id }, index) => {
+      if (positions.get(id) === undefined) positions.set(id, offset + index)
+    })
+    return positions
+  }
+)
+
+export function findMessageIndex(messages: WorkbenchMessage[], id: string) {
+  const { index, history, tail } = messagePositions(messages)
+  const position = index.get(id)
+  if (position !== undefined) return position
+  const live = tail.findIndex(message => message.id === id)
+  return live < 0 ? -1 : history.length + live
+}
 
 // A streaming item can be anywhere in the transcript, including before a later prompt.
 const visitScrollUpdates = createHistorySelection<WorkbenchMessage>(

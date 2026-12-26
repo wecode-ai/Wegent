@@ -28,7 +28,7 @@ import {
 } from './conversationScrollGeometry'
 import { createReaderViewportAnchor } from './readerViewportAnchor'
 import type { ConversationVirtualizer } from './useConversationVirtualizer'
-import { messageScrollState, streamingLayoutChanged } from './messageHistory'
+import { findMessageIndex, messageScrollState, streamingLayoutChanged } from './messageHistory'
 import { runtimeTranscriptGapKey } from './RuntimeTranscriptGapMarker'
 import { recordConversationScrollDiagnostic } from './conversationDiagnostics'
 import { notifyConversationScrollIntentReset } from './conversationScrollWrite'
@@ -606,12 +606,8 @@ export function createConversationScrollState(
     const firstUserAfterHistory = user !== null && previous?.user === null
     const previousTail =
       guidanceChanged || firstUserAfterHistory ? previous?.messages.at(-1) : undefined
-    const previousTailIndex = previousTail
-      ? messages.findIndex(message => message.id === previousTail.id)
-      : -1
-    const guidanceIndex = guidanceChanged
-      ? messages.findIndex(message => message.id === guidance)
-      : -1
+    const previousTailIndex = previousTail ? findMessageIndex(messages, previousTail.id) : -1
+    const guidanceIndex = guidanceChanged ? findMessageIndex(messages, guidance) : -1
     const latestGuidance = messages[guidanceIndex]
     // Guidance can split and replace the tail message. In that case its creation
     // time distinguishes a new instruction from an older hydrated instruction.
@@ -631,8 +627,7 @@ export function createConversationScrollState(
       ((user !== null &&
         user !== previous.user &&
         (previous.user !== null ||
-          (previousTailIndex >= 0 &&
-            messages.findIndex(message => message.id === user) > previousTailIndex))) ||
+          (previousTailIndex >= 0 && findMessageIndex(messages, user) > previousTailIndex))) ||
         (previous.count === 0 && messages.at(-1)?.role === 'user') ||
         newGuidance)
     // Opening/hydrating history establishes a position; only new content in an
