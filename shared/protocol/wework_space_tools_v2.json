@@ -1345,7 +1345,7 @@
     },
     {
       "name": "batch_create_board_items",
-      "description": "Create ordinary Issues with durable deduplication and existing domain automation. Set item.assignee_type (user, agent or group) and item.assignee_id (string) together, or use one typed assignee field. Explicit human assignments notify by default, including self. Set item.notify_assignee=false to suppress notification. For backend projects, preview to resolve multiple matching automations with item.automation_rule_id. Resubmit only failed entries with a new operation_key. This does not replace submit_workflow_plan.",
+      "description": "Create ordinary Issues with durable deduplication and existing domain automation. Set item.assignee_type (user, agent or group) and item.assignee_id (string) together, or use one typed assignee field. In backend projects, explicit human assignments notify by default, including self, unless item.notify_assignee=false. Local projects record the assignment without sending a notification. For backend projects, preview to resolve multiple matching automations with item.automation_rule_id. Resubmit only failed entries with a new operation_key. This does not replace submit_workflow_plan.",
       "inputSchema": {
         "type": "object",
         "properties": {
