@@ -417,7 +417,7 @@ mod tests {
             });
             let envelope = json!({"method":"runtime.a2a.turn","payload":request("agent")});
             let local = handler
-                .handle_app_runtime_rpc(envelope.clone())
+                .handle_app_runtime_rpc(envelope.clone(), LocalEndpointRole::Owner)
                 .await
                 .unwrap_err();
             assert_eq!(local.code, "permission_denied");

@@ -1737,6 +1737,18 @@ async function verifyBrowserDialogEvents(callTool, control, fixtureUrl, timeoutM
     currentDocumentId = created.documentId ?? ''
     assert.ok(createdTabId && currentDocumentId, 'Dialog fixture tab did not open')
 
+    // Navigation can finish before Electron gives the new guest its first viewport.
+    const ready = await run('browser_wait_for', {
+      ...target(),
+      condition: {
+        selectorVisible: '#dialog-alert',
+        expression: 'window.innerWidth > 0 && window.innerHeight > 0',
+      },
+      timeoutMs: 5_000,
+    })
+    assert.equal(ready.ok, true, JSON.stringify(ready))
+    assert.equal(ready.condition?.expressionMatched, true, JSON.stringify(ready))
+
     const alert = await run('browser_click', {
       ...target(),
       selector: '#dialog-alert',

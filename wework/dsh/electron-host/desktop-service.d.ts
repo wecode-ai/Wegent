@@ -110,6 +110,10 @@ export declare function createWeworkDesktopService(client: {
   describe(): WeworkDesktopDescription
   invoke(capability: string, params?: Record<string, unknown>): Promise<unknown>
 }): {
-  readonly service: WeworkDesktopService
+  readonly service: WeworkDesktopService & {
+    readonly runtime: {
+      submitTaskInput(method: string, params: Record<string, unknown>): Promise<unknown>
+    }
+  }
   dispose(): void
 }

@@ -328,6 +328,24 @@ fn record_preparation_failure(
 }
 
 impl SpawnTurnRequest {
+    // Only native admission can carry owner identity across queue persistence.
+    pub(super) fn queue_direct_owner(&mut self) {
+        self.request.extra.remove(QUEUED_DIRECT_OWNER);
+        if let Some(user) = self.request.direct_owner_id.take() {
+            self.request
+                .extra
+                .insert(QUEUED_DIRECT_OWNER.into(), json!(user));
+        }
+    }
+
+    pub(super) fn restore_direct_owner(&mut self) {
+        self.request.direct_owner_id = self
+            .request
+            .extra
+            .remove(QUEUED_DIRECT_OWNER)
+            .and_then(|id| id.as_i64());
+    }
+
     pub(super) fn prepare_native_continuation(&mut self, thread_id: String) {
         self.request.prompt = json!("");
         for key in [
@@ -348,6 +366,23 @@ impl SpawnTurnRequest {
         self.fork_thread_path = None;
         self.resume_thread_id = Some(thread_id);
         self.initial_thread_goal = None;
+    }
+}
+
+/// Autonomous work reuses the execution profile, never the previous input or its grant.
+/// Keep the original command receipt intact for recovery and replay checks.
+pub(super) fn clear_previous_input(request: &mut ExecutionRequest) {
+    request.direct_owner_id = None;
+    for key in [
+        QUEUED_DIRECT_OWNER,
+        "runtime_command_id",
+        "runtime_command_input",
+        "client_user_message_id",
+        "clientUserMessageId",
+        "runtime_generated_user_message",
+        "resource_event_keys",
+    ] {
+        request.extra.remove(key);
     }
 }
 
@@ -535,6 +570,7 @@ pub(super) struct RemovedTurn {
 }
 
 const USE_SAVED_STAND_IN_PERMISSIONS: &str = "useSavedStandInTaskPermissions";
+const QUEUED_DIRECT_OWNER: &str = "queuedDirectOwnerId";
 pub(super) const SAVED_TASK_GRANT_ACCOUNT: &str = "savedRoleGrantAccount";
 pub(super) const CONTROL_ACCOUNT_PENDING: &str = "control_account_pending";
 pub(super) const ISSUE_DEVICE_REGISTRATION_PENDING: &str = "issue_device_registration_pending";
@@ -921,8 +957,8 @@ impl RuntimeWorkRpcHandler {
         admission: TurnAdmission,
         permission_source: StandInPermissionSource,
     ) -> Result<bool, AppIpcError> {
-        // Only native admission may opt into owner-granted permissions. The queue
-        // retains this decision for restart and re-reads the current grant at launch.
+        turn.queue_direct_owner();
+        // Discard caller-supplied permissions and recheck the grant on use.
         turn.request.extra.remove(USE_SAVED_STAND_IN_PERMISSIONS);
         if let Some(persisted) = permission_source
             .queued_value()
@@ -1563,8 +1599,7 @@ impl RuntimeWorkRpcHandler {
             }
             request.subtask_id = format!("{local_task_id}-goal-recovery");
             request.prompt = Value::String(String::new());
-            request.extra.remove("runtime_command_id");
-            request.extra.remove("runtime_command_input");
+            clear_previous_input(&mut request);
             request
                 .extra
                 .insert(RESUME_GOAL_ONLY_MARKER.to_owned(), Value::Bool(true));
@@ -3633,6 +3668,7 @@ impl RuntimeWorkRpcHandler {
             && (turn.resume_thread_id.is_some()
                 || turn.direct_thread_id.is_some()
                 || claude_resumed);
+        turn.restore_direct_owner();
         turn.request.extra.remove(RESTORED_TURN_MARKER);
         let restore_startup = restore_permit.map(RestoreStartupGate::new);
         turn.request.extra.insert(
