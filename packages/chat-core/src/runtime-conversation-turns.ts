@@ -15,6 +15,7 @@ export {
   createHistoryProjection,
   createHistorySelection,
   createLastHistoryIndex,
+  historyIdentity,
   historyParts,
   lastHistoryIndex,
 } from './runtime-history-pages'

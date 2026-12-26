@@ -14,6 +14,18 @@ const snapshots = new WeakMap<unknown[], Pages<unknown>>()
 // obsolete projections and every intermediate append alive.
 const appends = new WeakMap<unknown[], { base: Pages<unknown> | unknown[]; tail: unknown[] }>()
 const stableViews = new WeakMap<Pages<unknown>, unknown[]>()
+const identities = new WeakMap<object, object>()
+
+/** A live view and its sealed prefix share an identity without retaining either view. */
+export function historyIdentity(rows: unknown[]): object {
+  const key = snapshots.get(rows) ?? rows
+  let identity = identities.get(key)
+  if (!identity) {
+    identity = {}
+    identities.set(key, identity)
+  }
+  return identity
+}
 
 // Merge equal-size groups of pages like carries in a binary counter. At
 // most one tree per level is retained. No individual row changes owners.
@@ -278,7 +290,7 @@ export function createHistoryProjection<T extends object>(
   return function apply<U extends T>(
     rows: U[],
     edits: ReadonlyMap<number, U>,
-    visibility?: { filter: Filter; context: object }
+    visibility?: { filter: Filter; context: object; sealedContext: object }
   ): U[] {
     const visible = visibility?.filter ?? defaultFilter
     if (!visible && !edits.size) return rows
@@ -292,10 +304,14 @@ export function createHistoryProjection<T extends object>(
     const prefix = prefixFor(history, stable, visible, visibility?.context)
     const suffix = project(tail, live, visible)
     const result = prefix === history && suffix === tail ? rows : appendHistory(prefix, suffix)
-    // The next append seals this exact projection. Keep its derived pages,
-    // never a link to the old input view or its live context.
-    if (tail.length && !visibility) {
-      projections.set(snapshots.get(rows)!, { edits, rows: result === rows ? undefined : result })
+    // The next append seals this exact projection, including the tail's context.
+    // Store only the identity needed to validate it, never the filter closure.
+    if (tail.length) {
+      projections.set(snapshots.get(rows)!, {
+        edits,
+        context: visibility?.sealedContext,
+        rows: result === rows ? undefined : result,
+      })
     }
     return result as U[]
   }

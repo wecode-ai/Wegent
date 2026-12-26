@@ -233,15 +233,24 @@ it('preserves the native history origin through transcript projection while hidi
   )
   const earlier = { ...historyResult, id: 'earlier', content: 'Checking' }
   const activityPage = [historyUser, earlier]
-  render(list(appendHistory(activityPage, [historyResult])))
+  const automated = appendHistory(activityPage, [historyResult])
+  render(list(automated))
   expect(container.querySelectorAll('[data-run]')).toHaveLength(1)
   expect(container.querySelector('[data-run="123"]')?.getAttribute('data-result')).toBe(
     historyResult.id
   )
   expect(container.textContent).not.toContain('internal-task-42')
   const human = { ...message(), turnId: historyUser.turnId }
-  render(list(appendHistory(activityPage, [human, historyResult])))
+  const withHuman = appendHistory(activityPage, [human, historyResult])
+  render(list(withHuman))
   expect(container.querySelector('[data-run]')).toBeNull()
+  // A later trigger cannot take back a turn that now has a human prompt.
+  render(list(appendHistory(withHuman, [{ ...historyUser, id: 'later-trigger' }])))
+  expect(container.querySelector('[data-run]')).toBeNull()
+  render(list(automated))
+  expect(container.querySelector('[data-run="123"]')?.getAttribute('data-result')).toBe(
+    historyResult.id
+  )
 })
 
 it.each(['zh-CN', 'en'])(

@@ -8,6 +8,7 @@ import {
   createHistoryProjection,
   createHistorySelection,
   createLastHistoryIndex,
+  historyIdentity,
   historyParts,
   SnapshotMap,
 } from '@wegent/chat-core/runtime-conversation-turns'
@@ -109,31 +110,28 @@ type Turns = Pick<ReadonlyMap<string, RuntimeConversationTurn>, 'get'> & {
   rows: RuntimeConversationTurn[]
 }
 
-interface ActivityIndex {
-  triggers: Map<string, WorkbenchMessage>
-  users: Set<string>
-  assistants: Set<string>
+interface TurnActivity {
+  // An ordinary user owns the turn, even when a trigger arrives later.
+  trigger?: WorkbenchMessage | false
+  assistant?: boolean
 }
-const activityPages = new WeakMap<WorkbenchMessage[], ActivityIndex>()
+type ActivityIndex = SnapshotMap<TurnActivity>
 
-// A later ordinary user message can turn automated activity into a human conversation.
-function indexActivity(rows: WorkbenchMessage[]) {
-  const cached = activityPages.get(rows)
-  if (cached) return cached
-  const triggers = new Map<string, WorkbenchMessage>()
-  const users = new Set<string>()
-  const assistants = new Set<string>()
+function indexActivity(rows: WorkbenchMessage[], previous?: ActivityIndex) {
+  const index = previous?.fork() ?? new SnapshotMap<TurnActivity>()
   for (const message of rows) {
     const { turnId } = message
     if (!turnId) continue
-    if (isStandInActivityMessage(message)) triggers.set(turnId, message)
-    else if (message.role === 'user') users.add(turnId)
-    else if (message.role === 'assistant') assistants.add(turnId)
+    const turn = index.get(turnId)
+    if (message.role === 'user' && turn?.trigger !== false) {
+      index.set(turnId, { ...turn, trigger: isStandInActivityMessage(message) && message })
+    } else if (message.role === 'assistant' && !turn?.assistant) {
+      index.set(turnId, { ...turn, assistant: true })
+    }
   }
-  const index = { triggers, users, assistants }
-  activityPages.set(rows, index)
   return index
 }
+const activityPages = createHistoryFold<WorkbenchMessage, ActivityIndex>(indexActivity)
 
 function showActivity(turn: RuntimeConversationTurn | undefined) {
   return Boolean(
@@ -148,7 +146,7 @@ function showActivity(turn: RuntimeConversationTurn | undefined) {
 }
 
 interface ActivityContext {
-  turns: RuntimeConversationTurn[]
+  turns: object
   changes: Map<string, boolean | null>
 }
 const contexts = new WeakMap<ActivityIndex, ActivityContext>()
@@ -156,28 +154,30 @@ const contexts = new WeakMap<ActivityIndex, ActivityContext>()
 // Only changes in the tail that affect an earlier assistant can alter the prefix.
 function activityContext(
   stable: ActivityIndex,
-  live: ActivityIndex,
+  live: WorkbenchMessage[],
   activity: (id: string) => WorkbenchMessage | undefined,
   turns: Turns
 ) {
   const { history, tail } = historyParts(turns.rows)
+  const identity = historyIdentity(history)
   const changes = new Map<string, boolean | null>()
   function consider(id: string) {
-    if (!stable.assistants.has(id)) return
+    const prior = stable.get(id)
+    if (!prior?.assistant) return
     if (activity(id)) changes.set(id, showActivity(turns.get(id)))
-    else if (stable.triggers.has(id)) changes.set(id, null)
+    else if (prior.trigger) changes.set(id, null)
   }
-  live.users.forEach(consider)
-  live.triggers.forEach((_, id) => consider(id))
+  for (const row of live) if (row.role === 'user' && row.turnId) consider(row.turnId)
   for (const turn of tail) if (turn.id) consider(turn.id)
+  if (!changes.size) return identity
   const previous = contexts.get(stable)
   if (
-    previous?.turns === history &&
+    previous?.turns === identity &&
     previous.changes.size === changes.size &&
     [...changes].every(([id, value]) => previous.changes.get(id) === value)
   )
     return previous
-  const context = { turns: history, changes }
+  const context = { turns: identity, changes }
   contexts.set(stable, context)
   return context
 }
@@ -195,12 +195,10 @@ export function visibleMessageHistory(
       activityTurns: noActivities,
     }
   }
-  const { history, tail } = historyParts(resolved)
-  const stable = indexActivity(history)
-  const live = indexActivity(tail)
+  const { index: stable, tail } = activityPages(resolved)
+  const current = tail.length ? indexActivity(tail, stable) : stable
   function activity(id: string) {
-    if (stable.users.has(id) || live.users.has(id)) return
-    return live.triggers.get(id) ?? stable.triggers.get(id)
+    return current.get(id)?.trigger || undefined
   }
   function shouldInclude(message: WorkbenchMessage, original: WorkbenchMessage) {
     if (isStandInActivityMessage(original)) return false
@@ -212,10 +210,10 @@ export function visibleMessageHistory(
     }
     return questionSummaryRemoved || shouldRenderMessage(message)
   }
-  const context = activityContext(stable, live, activity, turns)
   const visibleMessages = projectVisibleMessages(resolved, overrides, {
     filter: shouldInclude,
-    context,
+    context: activityContext(stable, tail, activity, turns),
+    sealedContext: historyIdentity(turns.rows),
   })
   return { visibleMessages, activityTurns: { get: activity } }
 }
