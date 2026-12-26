@@ -19,6 +19,7 @@ import type {
   RuntimeTaskPinRequest,
   RuntimeTaskSummary,
 } from '@/types/api'
+import { createSidebarProjectArchives } from './sidebarProjectArchives'
 import { ProjectItem } from './DesktopSidebarProjectItem'
 import {
   schedulePendingRuntimeTaskArchive,
@@ -594,10 +595,12 @@ describe('SidebarDelegatedTaskGroup', () => {
       deviceWorkspaces: [taskItem.workspace],
     } as unknown as RuntimeProjectWork
 
+    const projectArchives = createSidebarProjectArchives()
     function ProjectHarness() {
       const [expanded, setExpanded] = useState(true)
       return (
         <ProjectItem
+          projectArchives={projectArchives}
           project={project}
           expanded={expanded}
           localHarnessSessions={[]}
