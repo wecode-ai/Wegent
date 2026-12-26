@@ -4905,6 +4905,7 @@ dependencies = [
  "futures-util",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "wegent-backend-config",
  "wegent-backend-test-support",
  "wegent-http-compat",
