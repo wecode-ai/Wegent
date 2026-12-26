@@ -1095,4 +1095,374 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     await open()
     expect(state.messages[0]?.content).toBe('Draft')
   })
+
+  it('merges streaming deltas over a disk preview incrementally without re-scanning live messages', async () => {
+    const ordering = await import('@/domain/mobileMessageOrdering')
+    const uniqueSpy = vi.spyOn(ordering, 'uniqueMessages')
+    const preview: ChatMessage[] = [
+      { id: 'earlier', role: 'user', content: 'Earlier', status: 'completed', createdAt: 1 },
+      {
+        id: 'runtime-view:turn:assistant',
+        role: 'assistant',
+        content: 'Cached reply',
+        status: 'completed',
+        createdAt: 2,
+      },
+    ]
+    const store = {
+      key: 'preview-stream',
+      taskKey: 'task-1',
+      address: first,
+      read: async () => preview,
+      write: async () => {},
+    }
+    const cache = { preview: () => store, revokeDevices: vi.fn() }
+    await act(() => renderer.unmount())
+    await act(() => void (renderer = create(<Harness cache={cache} />)))
+
+    const pending = deferred<RuntimeTranscriptResponse>()
+    getTranscript.mockReturnValueOnce(pending.promise)
+    await open(first)
+    await vi.waitFor(() => expect(state.messages).toEqual(preview))
+    let read!: Promise<unknown>
+    await act(() => {
+      read = state.reloadTranscript(first)
+    })
+    uniqueSpy.mockClear()
+
+    await act(() => {
+      state.dispatchMessages({
+        type: 'optimistic-user',
+        id: 'live-user',
+        content: 'Question',
+        createdAt: 3,
+      })
+      state.dispatchMessages({
+        type: 'stream',
+        event: {
+          name: 'response.output_text.delta',
+          payload: { subtaskId: 'turn', data: { itemId: 'text', delta: 'Hello', offset: 0 } },
+        },
+      })
+      state.dispatchMessages({
+        type: 'stream',
+        event: {
+          name: 'response.output_text.delta',
+          payload: { subtaskId: 'turn', data: { itemId: 'text', delta: ' world', offset: 5 } },
+        },
+      })
+    })
+
+    expect(uniqueSpy).not.toHaveBeenCalled()
+    expect(state.messages.map(message => [message.id, message.content])).toEqual([
+      ['earlier', 'Earlier'],
+      ['live-user', 'Question'],
+      ['runtime-view:turn:assistant', 'Hello world'],
+    ])
+
+    await act(async () => {
+      pending.resolve(page('Canonical'))
+      await read
+    })
+    expect(state.messages.map(message => message.content)).toEqual([
+      'Canonical',
+      'Question',
+      'Hello world',
+    ])
+  })
+
+  it('deduplicates synthesized guidance continuation IDs and avoids rescanning attachment-bearing previews on unrelated deltas', async () => {
+    const ordering = await import('@/domain/mobileMessageOrdering')
+    const uniqueSpy = vi.spyOn(ordering, 'uniqueMessages')
+    const preview: ChatMessage[] = [
+      {
+        id: 'earlier',
+        role: 'user',
+        content: 'Earlier',
+        status: 'completed',
+        createdAt: 1,
+        attachments: [
+          {
+            id: 1,
+            filename: 'spec.png',
+            mime_type: 'image/png',
+            file_size: 12,
+            status: 'ready',
+            file_extension: '.png',
+            created_at: '2026-01-01T00:00:00Z',
+          },
+        ],
+      },
+      {
+        id: 'runtime-view:turn-1:after:g1',
+        role: 'assistant',
+        content: 'Cached continuation',
+        status: 'completed',
+        createdAt: 2,
+      },
+      {
+        id: 'assistant-task-1',
+        role: 'assistant',
+        content: '',
+        status: 'failed',
+        error: 'Previous error',
+        createdAt: 2,
+      },
+    ]
+    const store = {
+      key: 'preview-guidance',
+      taskKey: 'task-1',
+      address: first,
+      read: async () => preview,
+      write: async () => {},
+    }
+    const cache = { preview: () => store, revokeDevices: vi.fn() }
+    await act(() => renderer.unmount())
+    await act(() => void (renderer = create(<Harness cache={cache} />)))
+
+    const pending = deferred<RuntimeTranscriptResponse>()
+    getTranscript.mockReturnValueOnce(pending.promise)
+    await open(first)
+    await vi.waitFor(() => expect(state.messages).toEqual(preview))
+    let read!: Promise<unknown>
+    await act(() => {
+      read = state.reloadTranscript(first)
+    })
+    uniqueSpy.mockClear()
+
+    await act(() => {
+      state.dispatchMessages({
+        type: 'follow-up',
+        correction: false,
+        message: {
+          id: 'g1',
+          role: 'user',
+          content: 'Steer now',
+          status: 'pending',
+          createdAt: 3,
+          subtaskId: 'turn-1',
+          runtimeGuidance: true,
+        },
+      })
+      state.dispatchMessages({
+        type: 'stream',
+        event: {
+          name: 'response.output_text.delta',
+          payload: { subtaskId: 'turn-1', data: { itemId: 'text', delta: 'Continued', offset: 0 } },
+        },
+      })
+    })
+
+    expect(uniqueSpy).not.toHaveBeenCalled()
+    const ids = state.messages.map(message => message.id)
+    expect(ids).toEqual(['earlier', 'assistant-task-1', 'g1', 'runtime-view:turn-1:after:g1'])
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(state.messages[3]?.content).toBe('Continued')
+
+    // Overlapping attachment-bearing preview IDs preserve preview attachments without falling back to uniqueMessages.
+    await act(() => {
+      state.dispatchMessages({
+        type: 'optimistic-user',
+        id: 'earlier',
+        content: 'Earlier live',
+        createdAt: 4,
+      })
+      state.dispatchMessages({
+        type: 'stream',
+        event: {
+          name: 'response.output_text.delta',
+          payload: { subtaskId: 'turn-1', data: { itemId: 'text', delta: ' more', offset: 9 } },
+        },
+      })
+    })
+    expect(uniqueSpy).not.toHaveBeenCalled()
+    const overlapped = state.messages.find(message => message.id === 'earlier')
+    expect(overlapped?.content).toBe('Earlier live')
+    expect(overlapped?.attachments?.[0]?.filename).toBe('spec.png')
+    expect(
+      state.messages.find(message => message.id === 'runtime-view:turn-1:after:g1')?.content
+    ).toBe('Continued more')
+
+    // A fail action that appends an assistant ID already present in disk preview must deduplicate it.
+    await act(() => {
+      state.dispatchMessages({
+        type: 'fail',
+        id: 'assistant-task-1',
+        error: 'Send failed',
+      })
+    })
+    expect(uniqueSpy).not.toHaveBeenCalled()
+    expect(state.messages.filter(message => message.id === 'assistant-task-1')).toHaveLength(1)
+    expect(state.messages.find(message => message.id === 'assistant-task-1')?.error).toBe(
+      'Send failed'
+    )
+
+    await act(async () => {
+      pending.resolve(page('Canonical'))
+      await read
+    })
+  })
+
+  it('keeps cached after:<id> continuation visible when an in-place follow-up does not insert it', async () => {
+    const preview: ChatMessage[] = [
+      {
+        id: 'g1',
+        role: 'user',
+        content: 'Steer now',
+        status: 'completed',
+        createdAt: 1,
+        subtaskId: 'turn-1',
+        runtimeGuidance: true,
+      },
+      {
+        id: 'runtime-view:turn-1:after:g1',
+        role: 'assistant',
+        content: 'Cached continuation',
+        status: 'completed',
+        createdAt: 2,
+      },
+    ]
+    const store = {
+      key: 'preview-guidance-inplace',
+      taskKey: 'task-1',
+      address: first,
+      read: async () => preview,
+      write: async () => {},
+    }
+    const cache = { preview: () => store, revokeDevices: vi.fn() }
+    await act(() => renderer.unmount())
+    await act(() => void (renderer = create(<Harness cache={cache} />)))
+
+    const pending = deferred<RuntimeTranscriptResponse>()
+    getTranscript.mockReturnValueOnce(pending.promise)
+    await open(first)
+    await vi.waitFor(() => expect(state.messages).toEqual(preview))
+    let read!: Promise<unknown>
+    await act(() => {
+      read = state.reloadTranscript(first)
+    })
+
+    // Live messages have g1 followed by an existing assistant message, so projectMobileGuidance updates in-place without inserting after:g1.
+    await act(() => {
+      state.dispatchMessages({
+        type: 'optimistic-user',
+        id: 'g1',
+        content: 'Steer now',
+        createdAt: 1,
+      })
+      state.dispatchMessages({
+        type: 'stream',
+        event: {
+          name: 'response.output_text.delta',
+          payload: { subtaskId: 'turn-1', data: { itemId: 'text', delta: 'Live', offset: 0 } },
+        },
+      })
+      state.dispatchMessages({
+        type: 'follow-up',
+        correction: false,
+        message: {
+          id: 'g1',
+          role: 'user',
+          content: 'Steer now',
+          status: 'completed',
+          createdAt: 1,
+          subtaskId: 'turn-1',
+          runtimeGuidance: true,
+        },
+      })
+    })
+
+    expect(state.messages.map(message => message.id)).toEqual([
+      'runtime-view:turn-1:after:g1',
+      'g1',
+      'runtime-view:turn-1:assistant',
+    ])
+
+    await act(async () => {
+      pending.resolve(page('Canonical'))
+      await read
+    })
+  })
+
+  it('rebuilds the preview overlay when a stream event reorders a bound user message and inserts an assistant entry', async () => {
+    const preview: ChatMessage[] = [
+      {
+        id: 'runtime-view:t1:after:u-other',
+        role: 'assistant',
+        content: 'Cached after',
+        status: 'completed',
+        createdAt: 1,
+      },
+    ]
+    const store = {
+      key: 'preview-bind-reorder',
+      taskKey: 'task-1',
+      address: first,
+      read: async () => preview,
+      write: async () => {},
+    }
+    const cache = { preview: () => store, revokeDevices: vi.fn() }
+    await act(() => renderer.unmount())
+    await act(() => void (renderer = create(<Harness cache={cache} />)))
+
+    const pending = deferred<RuntimeTranscriptResponse>()
+    getTranscript.mockReturnValueOnce(pending.promise)
+    await open(first)
+    await vi.waitFor(() => expect(state.messages).toEqual(preview))
+    let read!: Promise<unknown>
+    await act(() => {
+      read = state.reloadTranscript(first)
+    })
+
+    await act(() => {
+      state.dispatchMessages({
+        type: 'stream',
+        event: {
+          name: 'response.output_text.delta',
+          payload: { subtaskId: 't1', data: { itemId: 'text-1', delta: 'First', offset: 0 } },
+        },
+      })
+      state.dispatchMessages({
+        type: 'follow-up',
+        correction: false,
+        message: {
+          id: 'u-other',
+          role: 'user',
+          content: 'Other user',
+          status: 'completed',
+          createdAt: 2,
+          subtaskId: 't1',
+        },
+      })
+      state.dispatchMessages({
+        type: 'optimistic-user',
+        id: 'u1',
+        content: 'Unbound user',
+        createdAt: 3,
+      })
+      state.dispatchMessages({
+        type: 'stream',
+        event: {
+          name: 'response.output_text.delta',
+          payload: {
+            subtaskId: 't1',
+            clientUserMessageId: 'u1',
+            data: { itemId: 'text-2', delta: 'After', offset: 0 },
+          },
+        },
+      })
+    })
+
+    const ids = state.messages.map(message => message.id)
+    expect(ids.filter(id => id === 'runtime-view:t1:after:u-other')).toHaveLength(1)
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(
+      state.messages.find(message => message.id === 'runtime-view:t1:after:u-other')?.content
+    ).toBe('After')
+
+    await act(async () => {
+      pending.resolve(page('Canonical'))
+      await read
+    })
+  })
 })

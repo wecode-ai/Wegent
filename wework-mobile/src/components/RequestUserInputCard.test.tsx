@@ -226,19 +226,57 @@ describe('native request-user-input card', () => {
     )
   })
 
-  it('preserves a custom draft when closing and reopening the sheet', async () => {
+  it('preserves a custom draft when closing and reopening the sheet without allowing hidden inline submission', async () => {
+    const submit = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true)
+    const props = await render({ onRequestUserInputSubmit: submit })
+    for (const draft of ['Different direction', 'Revised direction']) {
+      await open()
+      await act(() => find('request-user-input-custom-choice')[0]!.props.onChangeText(draft))
+      if (draft === 'Different direction') {
+        await act(() => find('request-user-input-submit')[0]!.props.onPress())
+      }
+      await act(() => find('request-user-input-close')[0]!.props.onPress())
+      const inlineSubmit = find('request-user-input-inline-submit')[0]!
+      expect(inlineSubmit.props.disabled).toBe(true)
+      expect(inlineSubmit.props.accessibilityState.disabled).toBe(true)
+      const inlineText = inlineSubmit
+        .findAllByType('Text' as never)
+        .map(node => node.children.join(''))
+      expect(inlineText).toContain('提交答案')
+      expect(inlineText).not.toContain('重试提交')
+      const callsBefore = submit.mock.calls.length
+      await act(() => inlineSubmit.props.onPress())
+      expect(submit).toHaveBeenCalledTimes(callsBefore)
+      if (draft === 'Different direction') {
+        await act(() => find('request-user-input-inline-option-choice-1')[0]!.props.onPress())
+        expect(find('request-user-input-inline-submit')[0]!.props.disabled).toBe(false)
+      }
+    }
+    await open()
+    expect(find('request-user-input-custom-choice')[0]!.props.value).toBe('Revised direction')
+    await act(() => find('request-user-input-submit')[0]!.props.onPress())
+    expect(props.onRequestUserInputSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ answers: { choice: { answers: ['Revised direction'] } } })
+    )
+  })
+
+  it('re-enables inline submission after selecting a visible option following a deferred custom draft', async () => {
     const props = await render()
     await open()
     await act(() =>
-      find('request-user-input-custom-choice')[0]!.props.onChangeText('Different direction')
+      find('request-user-input-custom-choice')[0]!.props.onChangeText('Hidden custom draft')
     )
     await act(() => find('request-user-input-close')[0]!.props.onPress())
-    await open()
-    expect(find('request-user-input-custom-choice')[0]!.props.value).toBe('Different direction')
-    await act(() => find('request-user-input-submit')[0]!.props.onPress())
-    expect(props.onRequestUserInputSubmit).toHaveBeenCalledWith(
-      expect.objectContaining({ answers: { choice: { answers: ['Different direction'] } } })
-    )
+    expect(find('request-user-input-inline-submit')[0]!.props.disabled).toBe(true)
+    await act(() => find('request-user-input-inline-option-choice-1')[0]!.props.onPress())
+    expect(find('request-user-input-inline-submit')[0]!.props.disabled).toBe(false)
+    await act(() => find('request-user-input-inline-submit')[0]!.props.onPress())
+    expect(props.onRequestUserInputSubmit).toHaveBeenCalledWith({
+      requestId: 0,
+      itemId: undefined,
+      interactionScope: 'turn-one',
+      answers: { choice: { answers: ['two'] } },
+    })
   })
 
   it.each(['ios', 'android'])(

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 
 import { chatReducer, type ChatAction } from '@/domain/chatReducer'
-import { uniqueMessages } from '@/domain/mobileMessageOrdering'
+import { eventBase } from '../../../packages/chat-core/src/response-api-decoder'
 import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
 import {
   excludeSupersededMessages,
@@ -32,11 +32,189 @@ function accessDenied(cause: unknown) {
   )
 }
 
+interface PreviewOverlay {
+  byId: Map<string, ChatMessage>
+  hiddenIds: Set<string>
+  prefix: ChatMessage[]
+  attachmentsById: Map<string, NonNullable<ChatMessage['attachments']>>
+  overlappingAttachmentIndices: Map<string, number>
+  merged?: ChatMessage[]
+  mergedLive?: ChatMessage[]
+}
+
+function createPreviewOverlay(preview: ChatMessage[]): PreviewOverlay {
+  const byId = new Map<string, ChatMessage>()
+  const attachmentsById = new Map<string, NonNullable<ChatMessage['attachments']>>()
+  for (const message of preview) {
+    const previousAttachments = byId.get(message.id)?.attachments
+    const merged =
+      !message.attachments && previousAttachments
+        ? { ...message, attachments: previousAttachments }
+        : message
+    byId.set(message.id, merged)
+    if (merged.attachments?.length) attachmentsById.set(message.id, merged.attachments)
+  }
+  return {
+    byId,
+    hiddenIds: new Set(),
+    prefix: [...byId.values()],
+    attachmentsById,
+    overlappingAttachmentIndices: new Map(),
+  }
+}
+
+function hidePreviewId(overlay: PreviewOverlay, id: string, liveIndex = -1): void {
+  if (!overlay.byId.has(id) || overlay.hiddenIds.has(id)) return
+  overlay.hiddenIds.add(id)
+  if (overlay.attachmentsById.has(id)) overlay.overlappingAttachmentIndices.set(id, liveIndex)
+  overlay.prefix = overlay.prefix.filter(message => message.id !== id)
+  overlay.merged = undefined
+  overlay.mergedLive = undefined
+}
+
+function findInsertedEntry(
+  previous: ChatMessage[],
+  next: ChatMessage[]
+): { message: ChatMessage; index: number } | null {
+  if (next.length !== previous.length + 1) return null
+  if (previous.length === 0) return next[0] ? { message: next[0], index: 0 } : null
+  if (next[previous.length - 1] === previous[previous.length - 1]) {
+    const index = next.length - 1
+    return next[index] ? { message: next[index], index } : null
+  }
+  let low = 0
+  let high = previous.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (next[mid] === previous[mid]) low = mid + 1
+    else high = mid
+  }
+  return next[low + 1] === previous[low] && next[low] ? { message: next[low], index: low } : null
+}
+
+function shiftOverlappingIndicesAfterInsert(overlay: PreviewOverlay, insertedIndex: number): void {
+  if (!overlay.overlappingAttachmentIndices.size) return
+  for (const [id, index] of overlay.overlappingAttachmentIndices) {
+    if (index >= insertedIndex) overlay.overlappingAttachmentIndices.set(id, index + 1)
+  }
+}
+
+function rebuildPreviewOverlay(overlay: PreviewOverlay, live: ChatMessage[]): void {
+  overlay.hiddenIds.clear()
+  overlay.overlappingAttachmentIndices.clear()
+  for (let index = 0; index < live.length; index++) {
+    const message = live[index]
+    if (overlay.byId.has(message.id)) {
+      overlay.hiddenIds.add(message.id)
+      if (overlay.attachmentsById.has(message.id)) {
+        overlay.overlappingAttachmentIndices.set(message.id, index)
+      }
+    }
+  }
+  overlay.prefix = [...overlay.byId.values()].filter(message => !overlay.hiddenIds.has(message.id))
+  overlay.merged = undefined
+  overlay.mergedLive = undefined
+}
+
+function syncPreviewOverlay(
+  overlay: PreviewOverlay,
+  previous: ChatMessage[],
+  next: ChatMessage[],
+  action: ChatAction
+): void {
+  if (next === previous) return
+  overlay.merged = undefined
+  overlay.mergedLive = undefined
+  if (action.type === 'optimistic-user' || action.type === 'fail') {
+    const liveIndex = next[next.length - 1]?.id === action.id ? next.length - 1 : -1
+    hidePreviewId(overlay, action.id, liveIndex)
+    return
+  }
+  if (action.type === 'follow-up') {
+    if (next.length === previous.length) return
+    const inserted = findInsertedEntry(previous, next)
+    if (inserted) {
+      shiftOverlappingIndicesAfterInsert(overlay, inserted.index)
+      hidePreviewId(overlay, inserted.message.id, inserted.index)
+      return
+    }
+    if (
+      next.length === previous.length + 2 &&
+      (previous.length === 0 || next[previous.length - 1] === previous[previous.length - 1])
+    ) {
+      hidePreviewId(overlay, next[previous.length]!.id, previous.length)
+      hidePreviewId(overlay, next[previous.length + 1]!.id, previous.length + 1)
+      return
+    }
+    rebuildPreviewOverlay(overlay, next)
+    return
+  }
+  if (
+    action.type === 'user-delivered' ||
+    action.type === 'user-input-response' ||
+    action.type === 'user-input-cancelled'
+  ) {
+    return
+  }
+  if (action.type === 'stream') {
+    if (next.length === previous.length) return
+    if (!eventBase(action.event.payload).clientUserMessageId) {
+      const inserted = findInsertedEntry(previous, next)
+      if (inserted) {
+        shiftOverlappingIndicesAfterInsert(overlay, inserted.index)
+        hidePreviewId(overlay, inserted.message.id, inserted.index)
+        return
+      }
+    }
+  }
+  rebuildPreviewOverlay(overlay, next)
+}
+
+function resolvePreviewMessages(entry: ConversationSnapshot): ChatMessage[] {
+  const overlay = entry.previewOverlay
+  if (!overlay) return entry.preview ?? entry.messages
+  if (!entry.messages.length) return overlay.prefix
+  if (overlay.mergedLive === entry.messages && overlay.merged) return overlay.merged
+  let merged = overlay.prefix.length ? overlay.prefix.concat(entry.messages) : entry.messages
+  if (overlay.overlappingAttachmentIndices.size > 0) {
+    const offset = overlay.prefix.length
+    let copied = merged !== entry.messages
+    for (const [id, knownIndex] of overlay.overlappingAttachmentIndices) {
+      const attachments = overlay.attachmentsById.get(id)
+      if (!attachments) continue
+      let index = knownIndex
+      if (entry.messages[index]?.id !== id) {
+        index =
+          entry.messages[index + 1]?.id === id
+            ? index + 1
+            : entry.messages.findIndex(message => message.id === id)
+        if (index < 0) {
+          overlay.overlappingAttachmentIndices.delete(id)
+          continue
+        }
+        overlay.overlappingAttachmentIndices.set(id, index)
+      }
+      const row = entry.messages[index]
+      if (row && !row.attachments) {
+        if (!copied) {
+          merged = entry.messages.slice()
+          copied = true
+        }
+        merged[offset + index] = { ...row, attachments }
+      }
+    }
+  }
+  overlay.merged = merged
+  overlay.mergedLive = entry.messages
+  return merged
+}
+
 interface ConversationSnapshot {
   deviceId: string
   store?: TranscriptPreview
   previewRead?: Promise<ChatMessage[]>
   preview?: ChatMessage[]
+  previewOverlay?: PreviewOverlay
   messages: ChatMessage[]
   beforeCursor: string | null
   title?: string | null
@@ -116,11 +294,7 @@ export function useMobileTranscript(
       if (!currentAddress.current || runtimeTaskKey(currentAddress.current) !== key) return
       messagesRef.current = entry.messages
       // Keep the preview outside the reducer, cursor, pending inputs and send state.
-      setMessages(
-        entry.preview && entry.messages.length
-          ? uniqueMessages(entry.preview, entry.messages)
-          : (entry.preview ?? entry.messages)
-      )
+      setMessages(resolvePreviewMessages(entry))
       setHistoryLoaded(entry.loaded)
       setBeforeCursor(entry.beforeCursor)
       setLoadingMoreMessagesBefore(Boolean(entry.older))
@@ -187,6 +361,7 @@ export function useMobileTranscript(
       if (!entry.loaded) void entry.store?.write([])
       if (entry.preview) {
         entry.preview = undefined
+        entry.previewOverlay = undefined
         publish(address, entry)
       }
     },
@@ -222,6 +397,7 @@ export function useMobileTranscript(
         ) {
           existing.previewRead = undefined
           existing.preview = undefined
+          existing.previewOverlay = undefined
           existing.store = store
           if (existing.loaded) {
             void previous.write([])
@@ -230,7 +406,10 @@ export function useMobileTranscript(
         } else entries.current.delete(key)
       }
       const entry = entryFor(address)
-      if (options?.adoptDraft) entry.messages = messagesRef.current
+      if (options?.adoptDraft) {
+        entry.messages = messagesRef.current
+        if (entry.previewOverlay) rebuildPreviewOverlay(entry.previewOverlay, entry.messages)
+      }
       if (!options?.adoptDraft && !entry.store) {
         entry.store = store
         if (store && !entry.loaded && !entry.messages.length) {
@@ -247,6 +426,7 @@ export function useMobileTranscript(
               )
                 return
               entry.preview = preview
+              entry.previewOverlay = createPreviewOverlay(preview)
               recordMobileDiagnostic('[MobileTranscript] Disk preview', {
                 messages: preview.length,
               })
@@ -325,11 +505,14 @@ export function useMobileTranscript(
             : null
       if (key) entry.settledInputs.set(key, action)
       if (entry.pending) entry.buffered.push(action)
+      const previous = entry.messages
       entry.messages = chatReducer(entry.messages, action)
       if (action.type === 'stream' && action.event.name === 'response.completed' && entry.loaded)
         void entry.store?.write(entry.messages)
       for (const settled of entry.settledInputs.values())
         entry.messages = chatReducer(entry.messages, settled)
+      if (entry.previewOverlay)
+        syncPreviewOverlay(entry.previewOverlay, previous, entry.messages, action)
       entry.touchedAt = Date.now()
       publish(address, entry)
     },
@@ -420,6 +603,7 @@ export function useMobileTranscript(
           }
           entry.previewRead = undefined
           entry.preview = undefined
+          entry.previewOverlay = undefined
           entry.loaded = true
           entry.title = transcript.title
           entry.threadId = transcript.threadId ?? entry.threadId

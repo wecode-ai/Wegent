@@ -241,7 +241,7 @@ fn task_attachment_chunk_reads_only_verified_non_archived_recorded_files() {
         for path in [&second_path, &image_path, &second_path] {
             handler
                 .store
-                .update_task_without_snapshot("task-1", |link| {
+                .update_task_without_snapshot_with_transcript("task-1", |link| {
                     link.runtime_handle = json!({"messages": [{"attachments": [
                         {"id": -1001, "localPreviewUrl": path},
                         {"id": -1001, "local_path": path},
@@ -256,7 +256,7 @@ fn task_attachment_chunk_reads_only_verified_non_archived_recorded_files() {
         }
         handler
             .store
-            .update_task_without_snapshot("task-1", |link| {
+            .update_task_without_snapshot_with_transcript("task-1", |link| {
                 link.runtime_handle = json!({"messages": []});
             })
             .unwrap();

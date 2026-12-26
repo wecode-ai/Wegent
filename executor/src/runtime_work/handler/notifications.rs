@@ -936,7 +936,7 @@ impl RuntimeWorkRpcHandler {
             begin_pending_codex_notification_replays(&mut routing, &[thread_id.to_owned()]);
         drop(routing);
 
-        self.store.update_task(&local_task_id, |link| {
+        self.store.update_task_thread(&local_task_id, |link| {
             link.thread_id = Some(thread_id.to_owned());
             clear_runtime_handle_messages(link);
             link.updated_at = now_ms();

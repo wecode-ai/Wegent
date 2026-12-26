@@ -132,10 +132,49 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "connectionEventSubscriptions",
 ];
 
-enum TaskMutation {
+#[derive(Default)]
+struct AttachmentDelta {
+    clear_messages: bool,
+    presentation: Option<(usize, Value)>,
+    message: Option<(usize, Value)>,
+}
+
+enum TaskMutation<'a> {
     MayBindThread,
-    General,
+    Metadata,
+    PresentationsOnly,
+    Incremental(&'a std::cell::RefCell<AttachmentDelta>),
+    WithTranscript,
     PreserveAttachments,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum TranscriptAccess {
+    Detached,
+    ClearMessagesOnly,
+    PresentationsOnly,
+    Full,
+}
+
+fn detach_transcript_fields(handle: &mut Value) -> (Option<Value>, Option<Value>) {
+    let Some(object) = handle.as_object_mut() else {
+        return (None, None);
+    };
+    (
+        object.remove("messages"),
+        object.remove("userMessagePresentations"),
+    )
+}
+
+fn attach_transcript_field(handle: &mut Value, key: &str, value: Option<Value>) {
+    if let Some(value) = value {
+        if !handle.is_object() {
+            *handle = Value::Object(serde_json::Map::new());
+        }
+        if let Some(object) = handle.as_object_mut() {
+            object.insert(key.to_owned(), value);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -434,7 +473,15 @@ impl RuntimeWorkIndex {
     }
 
     fn replace_task(&mut self, task: RuntimeTaskLink) {
-        self.replace_task_with_history(task, ClosedHistoryChange::Detect, None);
+        self.replace_task_with_history(task, ClosedHistoryChange::Detect, None, None);
+    }
+
+    fn replace_task_with_attachments(
+        &mut self,
+        task: RuntimeTaskLink,
+        attachments: attachment_index::AttachmentIndex,
+    ) {
+        self.replace_task_with_history(task, ClosedHistoryChange::Detect, None, Some(attachments));
     }
 
     fn replace_task_with_history(
@@ -442,6 +489,7 @@ impl RuntimeWorkIndex {
         mut task: RuntimeTaskLink,
         change: ClosedHistoryChange<'_>,
         native_child: Option<&str>,
+        attachments: Option<attachment_index::AttachmentIndex>,
     ) {
         issue_wakeups::index_receipts(&mut task.runtime_handle);
         let id = task.local_task_id.clone();
@@ -473,11 +521,22 @@ impl RuntimeWorkIndex {
         let work = assistant_work::position(&task);
         let assistant = active_assistant(&task);
         let previous = if let Some(child) = native_child {
-            let previous = self
-                .tasks
-                .replace_preserving_child_results(id.clone(), task);
+            let previous = if let Some(attachments) = attachments {
+                self.tasks
+                    .replace_preserving_child_results_with_attachments(
+                        id.clone(),
+                        task,
+                        attachments,
+                    )
+            } else {
+                self.tasks
+                    .replace_preserving_child_results(id.clone(), task)
+            };
             self.tasks.update_native_child_result_key(&id, child);
             previous
+        } else if let Some(attachments) = attachments {
+            self.tasks
+                .insert_with_attachments(id.clone(), task, attachments)
         } else {
             self.tasks.insert(id.clone(), task)
         };
@@ -573,6 +632,8 @@ impl RuntimeWorkIndex {
             self.apply_collection_metadata(collection);
         }
         for (id, change) in changes.tasks {
+            let delta_attachments = matches!(&change, sqlite::TaskRowChange::Delta { .. })
+                .then(|| self.tasks.take_attachments(&id));
             // An append preserves every previously indexed transcript position.
             let previous = if matches!(
                 &change,
@@ -604,15 +665,17 @@ impl RuntimeWorkIndex {
                     presentations,
                 } => {
                     let mut task = previous.expect("SQLite turn delta requires a loaded task");
+                    let mut attachments = delta_attachments.unwrap_or_default();
                     apply_sqlite_turn_delta(
                         &mut task,
+                        &mut attachments,
                         metadata,
                         has_messages,
                         clear_messages,
                         appended,
                         presentations,
                     );
-                    self.replace_task(task);
+                    self.replace_task_with_attachments(task, attachments);
                 }
                 sqlite::TaskRowChange::Deleted => {}
             }
@@ -746,6 +809,7 @@ impl RuntimeWorkIndex {
             self.role_children
                 .update(id, None, RoleChildKey::position(task));
         }
+        self.tasks.rebuild_attachments();
         self.reconstruct_missing_identity_conversations();
     }
 
@@ -1226,6 +1290,7 @@ fn persisted_runtime_handle(runtime_handle: &Value, runtime: &str) -> Value {
 
 fn apply_sqlite_turn_delta(
     task: &mut RuntimeTaskLink,
+    attachments: &mut attachment_index::AttachmentIndex,
     metadata: PersistedRuntimeTask,
     has_messages: bool,
     clear_messages: bool,
@@ -1242,6 +1307,7 @@ fn apply_sqlite_turn_delta(
         .and_then(|handle| handle.remove("userMessagePresentations"));
     if clear_messages {
         messages = None;
+        attachments.clear_source(attachment_index::MESSAGE_SOURCE);
     }
     task.snapshot_revision = metadata.snapshot_revision.clone();
     metadata.apply_to(task);
@@ -1249,15 +1315,36 @@ fn apply_sqlite_turn_delta(
     if has_messages && matches!(task.runtime.as_str(), "claude_code" | "acp") {
         let mut messages = match messages {
             Some(Value::Array(values)) => values,
-            _ => Vec::new(),
+            _ => {
+                attachments.clear_source(attachment_index::MESSAGE_SOURCE);
+                Vec::new()
+            }
         };
+        let base = messages.len();
+        for (offset, entry) in appended.iter().enumerate() {
+            attachments.set_entry(attachment_index::MESSAGE_SOURCE, base + offset, entry);
+        }
         messages.extend(appended);
         handle["messages"] = Value::Array(messages);
+    } else {
+        attachments.clear_source(attachment_index::MESSAGE_SOURCE);
     }
     if let Some(previous) = saved_presentations {
         handle["userMessagePresentations"] = previous;
+    } else {
+        attachments.clear_source(attachment_index::PRESENTATION_SOURCE);
     }
     for (ordinal, presentation) in presentations {
+        let existing_len = handle
+            .get("userMessagePresentations")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let actual = if ordinal < existing_len {
+            ordinal
+        } else {
+            existing_len
+        };
+        attachments.set_entry(attachment_index::PRESENTATION_SOURCE, actual, &presentation);
         super::runtime_handle_messages::record_runtime_presentation_at(
             handle,
             presentation,
@@ -1361,6 +1448,7 @@ struct PendingTurnWrite<'a> {
     turn_id: &'a str,
     guard: &'a dyn Fn(&RuntimeTaskLink) -> bool,
     message: Option<Value>,
+    allow_duplicate_message: bool,
     revision: Option<RevisionInput<'a>>,
     presentation: Option<Value>,
     native_prompt: Option<NativePrompt<'a>>,
@@ -1673,6 +1761,35 @@ impl RuntimeWorkStore {
                 generation,
             } = &mut *state;
             database.replace_task(generation, previous, current)?;
+        }
+        Ok(())
+    }
+
+    fn write_task_metadata_row(
+        &self,
+        previous: &RuntimeTaskLink,
+        current: &RuntimeTaskLink,
+        has_messages: bool,
+        latest_message: Option<&Value>,
+    ) -> io::Result<()> {
+        if self.persistence_unavailable {
+            return Err(io::Error::other("Runtime work persistence is unavailable"));
+        }
+        if let Some(sqlite) = self.sqlite.as_ref() {
+            let mut state = sqlite
+                .lock()
+                .map_err(|_| io::Error::other("Runtime work SQLite lock is poisoned"))?;
+            let MigratedDatabase {
+                database,
+                generation,
+            } = &mut *state;
+            database.replace_task_metadata(
+                generation,
+                previous,
+                current,
+                has_messages,
+                latest_message,
+            )?;
         }
         Ok(())
     }
@@ -2800,6 +2917,22 @@ impl RuntimeWorkStore {
         self.update_task_with_persistence(local_task_id, updater, true, Clone::clone)
     }
 
+    /// Update a task with full read/write access to its in-memory messages and presentations.
+    #[cfg(test)]
+    pub(super) fn update_task_with_transcript(
+        &self,
+        local_task_id: &str,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> Option<RuntimeTaskLink> {
+        self.update_task_indexed(
+            local_task_id,
+            |task, _| updater(task),
+            true,
+            TaskMutation::WithTranscript,
+            Clone::clone,
+        )
+    }
+
     /// Mutate metadata without copying the task's in-memory transcript into a discarded result.
     pub fn update_task_without_snapshot(
         &self,
@@ -2807,6 +2940,177 @@ impl RuntimeWorkStore {
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> Option<()> {
         self.update_task_with_persistence(local_task_id, updater, true, |_| ())
+    }
+
+    /// Mutate a task including messages/presentations without cloning a snapshot result.
+    pub(super) fn update_task_without_snapshot_with_transcript(
+        &self,
+        local_task_id: &str,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> Option<()> {
+        self.update_task_indexed(
+            local_task_id,
+            |task, _| updater(task),
+            true,
+            TaskMutation::WithTranscript,
+            |_| (),
+        )
+    }
+
+    /// Mutate presentations and metadata without cloning a snapshot or rescanning message attachments.
+    pub(super) fn update_task_without_snapshot_presentations(
+        &self,
+        local_task_id: &str,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> Option<()> {
+        self.update_task_indexed(
+            local_task_id,
+            |task, _| updater(task),
+            true,
+            TaskMutation::PresentationsOnly,
+            |_| (),
+        )
+    }
+
+    /// Update a task that may clear in-memory messages without touching presentations.
+    pub(super) fn update_task_clearing_messages(
+        &self,
+        local_task_id: &str,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> Option<RuntimeTaskLink> {
+        self.update_task_indexed(
+            local_task_id,
+            |task, _| updater(task),
+            true,
+            TaskMutation::MayBindThread,
+            Clone::clone,
+        )
+    }
+
+    /// Mutate metadata and optionally append one message without rescanning existing attachments.
+    pub(super) fn update_task_maybe_append_message(
+        &self,
+        local_task_id: &str,
+        updater: impl FnOnce(&mut RuntimeTaskLink) -> Option<Value>,
+    ) -> Option<()> {
+        let delta = std::cell::RefCell::new(AttachmentDelta::default());
+        self.update_task_indexed(
+            local_task_id,
+            |task, _| {
+                if let Some(message) = updater(task) {
+                    let entry = message.clone();
+                    super::runtime_handle_messages::append_runtime_handle_message(
+                        &mut task.runtime_handle,
+                        message,
+                    );
+                    if let Some(ordinal) = task.runtime_handle["messages"]
+                        .as_array()
+                        .and_then(|rows| rows.len().checked_sub(1))
+                    {
+                        delta.borrow_mut().message = Some((ordinal, entry));
+                    }
+                }
+            },
+            true,
+            TaskMutation::Incremental(&delta),
+            |_| (),
+        )
+    }
+
+    /// Upsert one user message presentation incrementally without scanning historical attachments.
+    pub(super) fn upsert_user_message_presentation(
+        &self,
+        task_id: &str,
+        presentation: Value,
+        mut update: impl FnMut(&mut RuntimeTaskLink),
+    ) -> Option<()> {
+        let valid_presentation = presentation
+            .get("clientUserMessageId")
+            .and_then(Value::as_str)
+            .is_some()
+            .then_some(presentation);
+        self.record_shell_message(task_id, "", None, valid_presentation, |task| update(task))
+    }
+
+    /// Update metadata, optionally clear in-memory messages, and upsert one send presentation incrementally.
+    pub(super) fn record_task_send(
+        &self,
+        task_id: &str,
+        presentation: Option<Value>,
+        mut update: impl FnMut(&mut RuntimeTaskLink) -> bool,
+    ) -> Option<()> {
+        let valid_presentation = presentation.filter(|value| {
+            value
+                .get("clientUserMessageId")
+                .and_then(Value::as_str)
+                .is_some()
+        });
+        self.write_task_rows_incrementally(
+            task_id,
+            PendingTurnWrite {
+                turn_id: "",
+                guard: &|_| true,
+                message: None,
+                allow_duplicate_message: false,
+                revision: None,
+                presentation: valid_presentation,
+                native_prompt: None,
+                terminal_status: None,
+            },
+            |task| (update(task), None),
+            || (),
+        )
+    }
+
+    /// Append one message to `runtime_handle["messages"]` and update only its attachment slot.
+    pub(super) fn append_runtime_message(&self, local_task_id: &str, message: Value) -> Option<()> {
+        if let Some(runtime) = self.read_task(local_task_id, |task| task.runtime.clone()) {
+            if runtime == "codex" {
+                return self.append_codex_platform_input(local_task_id, message);
+            }
+            if matches!(runtime.as_str(), "claude_code" | "acp")
+                && message.get("id").and_then(Value::as_str).is_some()
+            {
+                let turn_id = message
+                    .get("turnId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                return self.record_shell_message(
+                    local_task_id,
+                    &turn_id,
+                    Some(message),
+                    None,
+                    |_| {},
+                );
+            }
+        }
+        self.update_task_maybe_append_message(local_task_id, |_| Some(message))
+    }
+
+    /// Settle a Shell task turn incrementally, optionally clearing prior in-memory messages and appending one reply.
+    pub(super) fn record_shell_settlement(
+        &self,
+        task_id: &str,
+        turn_id: &str,
+        message: Value,
+        mut update: impl FnMut(&mut RuntimeTaskLink) -> bool,
+    ) -> Option<()> {
+        self.write_task_rows_incrementally(
+            task_id,
+            PendingTurnWrite {
+                turn_id,
+                guard: &|_| true,
+                message: Some(message),
+                allow_duplicate_message: true,
+                revision: None,
+                presentation: None,
+                native_prompt: None,
+                terminal_status: None,
+            },
+            |task| (update(task), None),
+            || (),
+        )
     }
 
     /// Bind a native turn to one saved prompt alongside the task metadata.
@@ -2829,6 +3133,7 @@ impl RuntimeWorkStore {
                     turn_id: "",
                     guard: &|_| true,
                     message: None,
+                    allow_duplicate_message: false,
                     revision: None,
                     presentation: None,
                     native_prompt: Some(NativePrompt {
@@ -2853,7 +3158,18 @@ impl RuntimeWorkStore {
                 Ok(None) => {}
             }
         }
-        self.update_task_with_persistence(task_id, update, true, snapshot)
+        let fallback_mutation = if client_id.is_some() {
+            TaskMutation::WithTranscript
+        } else {
+            TaskMutation::Metadata
+        };
+        self.update_task_indexed(
+            task_id,
+            |task, _| update(task),
+            true,
+            fallback_mutation,
+            snapshot,
+        )
     }
 
     /// A thread-binding update can append to the closed-session history.
@@ -2879,7 +3195,7 @@ impl RuntimeWorkStore {
             return None;
         }
         let mut index = self.index.lock().expect("runtime work index poisoned");
-        let task = index.tasks.get_mut(task_id)?;
+        let task = index.tasks.get_mut_preserving_attachments(task_id)?;
         if task.runtime != "codex" {
             return None;
         }
@@ -2887,6 +3203,17 @@ impl RuntimeWorkStore {
             &mut task.runtime_handle,
             message,
         );
+        let appended = task.runtime_handle["messages"]
+            .as_array()
+            .and_then(|rows| rows.last().map(|row| (rows.len() - 1, row.clone())));
+        if let Some((ordinal, row)) = appended {
+            index.tasks.set_attachment_entry(
+                task_id,
+                attachment_index::MESSAGE_SOURCE,
+                ordinal,
+                &row,
+            );
+        }
         Some(())
     }
 
@@ -2905,6 +3232,7 @@ impl RuntimeWorkStore {
                 turn_id,
                 guard: &|_| true,
                 message,
+                allow_duplicate_message: false,
                 revision: None,
                 presentation,
                 native_prompt: None,
@@ -2956,6 +3284,7 @@ impl RuntimeWorkStore {
                 turn_id,
                 guard: &guard,
                 message: Some(message),
+                allow_duplicate_message: false,
                 revision: None,
                 presentation: None,
                 native_prompt: None,
@@ -3014,6 +3343,7 @@ impl RuntimeWorkStore {
                         && session["lastUserInput"]["turnId"] == source_turn_id
                 },
                 message: Some(reply),
+                allow_duplicate_message: false,
                 revision: Some(RevisionInput {
                     source_turn_id,
                     user,
@@ -3162,6 +3492,7 @@ impl RuntimeWorkStore {
                 turn_id: "",
                 guard: &|_| true,
                 message: None,
+                allow_duplicate_message: false,
                 revision: None,
                 presentation: None,
                 native_prompt: None,
@@ -3197,42 +3528,84 @@ impl RuntimeWorkStore {
             let PendingTurnWrite {
                 guard,
                 message,
+                allow_duplicate_message,
                 presentation,
                 ..
             } = turn_write;
             let accepted = std::cell::Cell::new(false);
-            return Ok(self.update_task_with_persistence(task_id, |task| {
-                if !guard(task) {
-                    return;
-                }
-                accepted.set(true);
-                let (clear_messages, role_receipt) = update(task);
-                if clear_messages {
-                    super::runtime_handle_messages::clear_runtime_handle_messages(task);
-                }
-                if let Some(receipt) = role_receipt {
-                    let value = &mut task.runtime_handle["standInRoleConsumedResults"];
-                    if let Some(receipts) = value.as_array_mut() {
-                        if !receipts.iter().any(|entry| entry == &receipt) {
-                            receipts.push(Value::String(receipt));
+            let delta = std::cell::RefCell::new(AttachmentDelta::default());
+            return Ok(self
+                .update_task_indexed(
+                    task_id,
+                    |task, _| {
+                        if !guard(task) {
+                            return;
                         }
-                    } else {
-                        *value = Value::Array(vec![Value::String(receipt)]);
-                    }
-                }
-                if let Some(presentation) = presentation {
-                    super::runtime_handle_messages::append_runtime_handle_user_message_presentation(
-                        &mut task.runtime_handle,
-                        presentation,
-                    );
-                }
-                if let Some(message) = message {
-                    super::runtime_handle_messages::append_runtime_handle_message(
-                        &mut task.runtime_handle,
-                        message,
-                    );
-                }
-            }, true, |_| { if accepted.get() { committed(); } }).filter(|_| accepted.get()));
+                        accepted.set(true);
+                        let duplicate_message = allow_duplicate_message
+                            && message
+                                .as_ref()
+                                .and_then(|row| row.get("id").and_then(Value::as_str))
+                                .is_some_and(|id| {
+                                    task.runtime_handle["messages"]
+                                        .as_array()
+                                        .is_some_and(|rows| {
+                                            rows.iter().any(|row| {
+                                                row.get("id").and_then(Value::as_str) == Some(id)
+                                            })
+                                        })
+                                });
+                        let (clear_messages, role_receipt) = update(task);
+                        if clear_messages && !duplicate_message {
+                            super::runtime_handle_messages::clear_runtime_handle_messages(task);
+                            if task.runtime_handle.get("messages").is_none() {
+                                delta.borrow_mut().clear_messages = true;
+                            }
+                        }
+                        if let Some(receipt) = role_receipt {
+                            let value = &mut task.runtime_handle["standInRoleConsumedResults"];
+                            if let Some(receipts) = value.as_array_mut() {
+                                if !receipts.iter().any(|entry| entry == &receipt) {
+                                    receipts.push(Value::String(receipt));
+                                }
+                            } else {
+                                *value = Value::Array(vec![Value::String(receipt)]);
+                            }
+                        }
+                        if let Some(presentation) = presentation {
+                            let entry = presentation.clone();
+                            if let Some(ordinal) = super::runtime_handle_messages::upsert_runtime_handle_user_message_presentation(
+                                &mut task.runtime_handle,
+                                presentation,
+                            ) {
+                                delta.borrow_mut().presentation = Some((ordinal, entry));
+                            }
+                        }
+                        if !duplicate_message {
+                            if let Some(message) = message {
+                                let entry = message.clone();
+                                super::runtime_handle_messages::append_runtime_handle_message(
+                                    &mut task.runtime_handle,
+                                    message,
+                                );
+                                if let Some(ordinal) = task.runtime_handle["messages"]
+                                    .as_array()
+                                    .and_then(|rows| rows.len().checked_sub(1))
+                                {
+                                    delta.borrow_mut().message = Some((ordinal, entry));
+                                }
+                            }
+                        }
+                    },
+                    true,
+                    TaskMutation::Incremental(&delta),
+                    |_| {
+                        if accepted.get() {
+                            committed();
+                        }
+                    },
+                )
+                .filter(|_| accepted.get()));
         };
         if turn_write
             .message
@@ -3275,6 +3648,7 @@ impl RuntimeWorkStore {
             turn_id,
             guard,
             message,
+            allow_duplicate_message,
             revision,
             presentation,
             native_prompt,
@@ -3317,6 +3691,11 @@ impl RuntimeWorkStore {
         } else {
             None
         };
+        let original_non_object =
+            (!task.runtime_handle.is_object()).then(|| task.runtime_handle.clone());
+        if original_non_object.is_some() {
+            task.runtime_handle = Value::Object(serde_json::Map::new());
+        }
         let Some(handle) = task.runtime_handle.as_object_mut() else {
             return Ok(None);
         };
@@ -3347,6 +3726,8 @@ impl RuntimeWorkStore {
             })
             .transpose();
         let clear_messages = clear_messages && messages.is_some();
+        let sqlite_clear_messages =
+            clear_messages && matches!(next.runtime.as_str(), "claude_code" | "acp");
         let lifecycle_changed = lifecycle_before != task_lifecycle(&next);
         let metadata_changed = before.advance(&mut next);
         if (message.is_some() || presentation.is_some() || clear_messages) && !metadata_changed {
@@ -3366,23 +3747,38 @@ impl RuntimeWorkStore {
             }
         }
         let mut metadata = PersistedRuntimeTask::from_runtime(&next);
-        let latest_message = message.as_ref().or_else(|| {
-            messages
-                .as_ref()
-                .filter(|_| !clear_messages)
-                .and_then(Value::as_array)
-                .and_then(|messages| messages.last())
-        });
+        let existing_tail_if_kept = messages
+            .as_ref()
+            .and_then(Value::as_array)
+            .and_then(|messages| messages.last());
+        let existing_tail_message = existing_tail_if_kept.filter(|_| !clear_messages);
+        let latest_message = message.as_ref().or(existing_tail_message);
         metadata.local_execution =
             PersistedLocalExecution::from_runtime_with_latest_message(&next, latest_message);
+        let fallback_local_execution = (*allow_duplicate_message && message.is_some()).then(|| {
+            PersistedLocalExecution::from_runtime_with_latest_message(&next, existing_tail_if_kept)
+        });
         let turn = message.as_ref().and_then(|message| {
             message["id"]
                 .as_str()
                 .map(|operation| (operation, *turn_id, message))
         });
+        let removed_workspaces: Vec<String> = if task.workspace_path != next.workspace_path
+            || task.runtime_workspace_roots != next.runtime_workspace_roots
+            || task.managed_worktree_paths != next.managed_worktree_paths
+        {
+            let next_keys: HashSet<String> = task_workspace(&next).0.into_iter().collect();
+            task_workspace(task)
+                .0
+                .into_iter()
+                .filter(|key| !next_keys.contains(key))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let written = if let Err(error) = binding {
             Err(error)
-        } else if changed || role_receipt.is_some() {
+        } else if changed || role_receipt.is_some() || !removed_workspaces.is_empty() {
             sqlite
                 .lock()
                 .map_err(|_| io::Error::other("Runtime work SQLite lock is poisoned"))
@@ -3403,18 +3799,25 @@ impl RuntimeWorkStore {
                             presentation: presentation
                                 .as_ref()
                                 .map(|value| (value, presentation_count)),
-                            clear_messages,
+                            clear_messages: sqlite_clear_messages,
+                            allow_duplicate_message: *allow_duplicate_message,
+                            fallback_local_execution: fallback_local_execution
+                                .as_ref()
+                                .map(Option::as_ref),
                             role_receipt: role_receipt.as_deref(),
+                            removed_workspaces: &removed_workspaces,
                             terminal_status: *terminal_status,
-                            changed,
+                            changed: changed || !removed_workspaces.is_empty(),
                         },
                     )
                 })
         } else {
-            Ok(Some(None))
+            Ok(Some((None, false, false)))
         };
         match written {
-            Ok(Some(presentation_index)) => {
+            Ok(Some((presentation_index, message_written, cleared_in_sqlite))) => {
+                let apply_clear = clear_messages
+                    && (!*allow_duplicate_message || message_written || cleared_in_sqlite);
                 if let (Some(prompt), Some(original)) = (native_prompt, selected_prompt) {
                     let row = presentation.as_ref().unwrap_or(original);
                     next.runtime_handle["userMessagePresentations"] =
@@ -3429,51 +3832,85 @@ impl RuntimeWorkStore {
                 }) {
                     next.runtime_handle["completedTranscriptMessages"] = completed;
                 }
-                if let Some(snapshot) = native_snapshot.filter(|_| revision.is_none()) {
+                if let Some(snapshot) = native_snapshot.filter(|_| {
+                    revision.is_none()
+                        && next.runtime_handle.get("transcriptSnapshotThreadId")
+                            == task.runtime_handle.get("transcriptSnapshotThreadId")
+                }) {
                     next.runtime_handle["transcriptSnapshotMessages"] = snapshot;
                 }
-                let preserve_attachments = !clear_messages
-                    && presentation_index.is_none_or(|i| {
-                        i >= presentation_count
-                            || presentations
-                                .as_ref()
-                                .and_then(|rows| rows[i].get("attachments"))
-                                == presentation.as_ref().and_then(|row| row.get("attachments"))
-                    });
+                let mut attachments = index.tasks.take_attachments(task_id);
+                if apply_clear {
+                    attachments.clear_source(attachment_index::MESSAGE_SOURCE);
+                }
                 if let Some(presentations) = presentations {
                     next.runtime_handle["userMessagePresentations"] = presentations;
+                } else {
+                    attachments.clear_source(attachment_index::PRESENTATION_SOURCE);
                 }
-                if let (Some(presentation), Some(index)) = (presentation.take(), presentation_index)
+                if let (Some(presentation), Some(ordinal)) =
+                    (presentation.take(), presentation_index)
                 {
+                    let existing_len = next
+                        .runtime_handle
+                        .get("userMessagePresentations")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    let actual = if ordinal < existing_len {
+                        ordinal
+                    } else {
+                        existing_len
+                    };
+                    attachments.set_entry(
+                        attachment_index::PRESENTATION_SOURCE,
+                        actual,
+                        &presentation,
+                    );
                     super::runtime_handle_messages::record_runtime_presentation_at(
                         &mut next.runtime_handle,
                         presentation,
-                        index,
+                        ordinal,
                     );
                 }
-                if let Some(messages) = messages.filter(|_| !clear_messages) {
+                if let Some(messages) = messages.filter(|_| !apply_clear) {
                     next.runtime_handle["messages"] = messages;
+                } else if !apply_clear {
+                    attachments.clear_source(attachment_index::MESSAGE_SOURCE);
                 }
                 if let Some(revision) = revision.take() {
+                    let ordinal = next
+                        .runtime_handle
+                        .get("messages")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    attachments.set_entry(
+                        attachment_index::MESSAGE_SOURCE,
+                        ordinal,
+                        &revision.user,
+                    );
                     super::runtime_handle_messages::append_runtime_handle_message(
                         &mut next.runtime_handle,
                         revision.user,
                     );
                 }
-                if let Some(message) = message.take() {
-                    super::runtime_handle_messages::append_runtime_handle_message(
-                        &mut next.runtime_handle,
-                        message,
-                    );
+                if message_written {
+                    if let Some(message) = message.take() {
+                        let ordinal = next
+                            .runtime_handle
+                            .get("messages")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                        attachments.set_entry(attachment_index::MESSAGE_SOURCE, ordinal, &message);
+                        super::runtime_handle_messages::append_runtime_handle_message(
+                            &mut next.runtime_handle,
+                            message,
+                        );
+                    }
                 }
                 let observation = lifecycle_changed
                     .then(|| super::stand_in_telemetry::snapshot(&next))
                     .flatten();
-                let cached = index.tasks.attachments.remove(task_id);
-                index.replace_task(next);
-                if let Some(cached) = cached.filter(|_| preserve_attachments) {
-                    index.tasks.attachments.insert(task_id.to_owned(), cached);
-                }
+                index.replace_task_with_attachments(next, attachments);
                 self.enqueue_stand_in(observation);
                 if let Some(committed) = committed.take() {
                     committed();
@@ -3483,17 +3920,21 @@ impl RuntimeWorkStore {
                 Ok(Some(()))
             }
             result => {
-                if let Some(completed) = completed_transcript {
-                    task.runtime_handle["completedTranscriptMessages"] = completed;
-                }
-                if let Some(snapshot) = native_snapshot {
-                    task.runtime_handle["transcriptSnapshotMessages"] = snapshot;
-                }
-                if let Some(presentations) = presentations {
-                    task.runtime_handle["userMessagePresentations"] = presentations;
-                }
-                if let Some(messages) = messages {
-                    task.runtime_handle["messages"] = messages;
+                if let Some(original) = original_non_object {
+                    task.runtime_handle = original;
+                } else {
+                    if let Some(completed) = completed_transcript {
+                        task.runtime_handle["completedTranscriptMessages"] = completed;
+                    }
+                    if let Some(snapshot) = native_snapshot {
+                        task.runtime_handle["transcriptSnapshotMessages"] = snapshot;
+                    }
+                    if let Some(presentations) = presentations {
+                        task.runtime_handle["userMessagePresentations"] = presentations;
+                    }
+                    if let Some(messages) = messages {
+                        task.runtime_handle["messages"] = messages;
+                    }
                 }
                 result?;
                 if revision.is_some() {
@@ -3516,6 +3957,23 @@ impl RuntimeWorkStore {
         self.try_update_task_with_issue_binding(local_task_id, None, updater)
     }
 
+    #[cfg(test)]
+    pub(super) fn try_update_task_with_transcript(
+        &self,
+        local_task_id: &str,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> io::Result<Option<RuntimeTaskLink>> {
+        self.try_update_task_matching(
+            local_task_id,
+            None,
+            |_| true,
+            updater,
+            ClosedHistoryChange::Detect,
+            None,
+            TranscriptAccess::Full,
+        )
+    }
+
     pub(super) fn try_update_task_with_issue_binding(
         &self,
         local_task_id: &str,
@@ -3529,6 +3987,7 @@ impl RuntimeWorkStore {
             updater,
             ClosedHistoryChange::Detect,
             None,
+            TranscriptAccess::Detached,
         )
     }
 
@@ -3545,6 +4004,7 @@ impl RuntimeWorkStore {
             updater,
             ClosedHistoryChange::Detect,
             None,
+            TranscriptAccess::Detached,
         )
     }
 
@@ -3563,6 +4023,7 @@ impl RuntimeWorkStore {
             updater,
             ClosedHistoryChange::Detect,
             Some(child),
+            TranscriptAccess::Detached,
         )
     }
 
@@ -3573,9 +4034,15 @@ impl RuntimeWorkStore {
         matches: impl FnOnce(&RuntimeTaskLink) -> bool,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> io::Result<Option<RuntimeTaskLink>> {
-        self.try_update_task_matching(local_task_id, None, matches, updater, change, None)
+        let access = if matches!(change, ClosedHistoryChange::Retire) {
+            TranscriptAccess::PresentationsOnly
+        } else {
+            TranscriptAccess::ClearMessagesOnly
+        };
+        self.try_update_task_matching(local_task_id, None, matches, updater, change, None, access)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn try_update_task_matching(
         &self,
         local_task_id: &str,
@@ -3584,6 +4051,7 @@ impl RuntimeWorkStore {
         updater: impl FnOnce(&mut RuntimeTaskLink),
         change: ClosedHistoryChange<'_>,
         native_child: Option<&str>,
+        transcript_access: TranscriptAccess,
     ) -> io::Result<Option<RuntimeTaskLink>> {
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
         let _write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
@@ -3610,19 +4078,221 @@ impl RuntimeWorkStore {
         if !matches(link) {
             return Ok(None);
         }
+        let had_messages = link.runtime_handle.get("messages").is_some();
+        let (mut detached_messages, mut detached_presentations) = match transcript_access {
+            TranscriptAccess::Detached => {
+                let link_mut = index
+                    .tasks
+                    .get_mut_preserving_attachments(local_task_id)
+                    .expect("task still indexed");
+                detach_transcript_fields(&mut link_mut.runtime_handle)
+            }
+            TranscriptAccess::ClearMessagesOnly => {
+                let link_mut = index
+                    .tasks
+                    .get_mut_preserving_attachments(local_task_id)
+                    .expect("task still indexed");
+                let presentations = link_mut
+                    .runtime_handle
+                    .as_object_mut()
+                    .and_then(|handle| handle.remove("userMessagePresentations"));
+                (None, presentations)
+            }
+            TranscriptAccess::PresentationsOnly => {
+                let link_mut = index
+                    .tasks
+                    .get_mut_preserving_attachments(local_task_id)
+                    .expect("task still indexed");
+                let messages = link_mut
+                    .runtime_handle
+                    .as_object_mut()
+                    .and_then(|handle| handle.remove("messages"));
+                (messages, None)
+            }
+            TranscriptAccess::Full => (None, None),
+        };
+        let link = index.tasks.get(local_task_id).expect("task still indexed");
         let mut updated = link.clone();
-        if self.sqlite.is_some() {
-            let before = MetadataSnapshot::capture(&updated);
-            updater(&mut updated);
-            before.advance(&mut updated);
-            self.write_task_rows(Some(link), Some(&updated))?;
-            index.replace_task_with_history(updated.clone(), change, native_child);
-            return Ok(Some(updated));
-        }
         let previous_workspace = task_workspace(&updated);
         let before = MetadataSnapshot::capture(&updated);
         updater(&mut updated);
         before.advance(&mut updated);
+        let messages_written = match transcript_access {
+            TranscriptAccess::Detached | TranscriptAccess::PresentationsOnly => {
+                updated.runtime_handle.get("messages").is_some()
+            }
+            TranscriptAccess::ClearMessagesOnly => false,
+            TranscriptAccess::Full => true,
+        };
+        let cleared_messages = transcript_access == TranscriptAccess::ClearMessagesOnly
+            && had_messages
+            && updated.runtime_handle.get("messages").is_none();
+        let presentations_written = match transcript_access {
+            TranscriptAccess::Detached | TranscriptAccess::ClearMessagesOnly => updated
+                .runtime_handle
+                .get("userMessagePresentations")
+                .is_some(),
+            TranscriptAccess::PresentationsOnly | TranscriptAccess::Full => true,
+        };
+        let runtime_changed = updated.runtime != link.runtime;
+        let task_id_changed = updated.local_task_id != link.local_task_id;
+        let metadata_only = !messages_written
+            && !cleared_messages
+            && !presentations_written
+            && !runtime_changed
+            && !task_id_changed
+            && transcript_access != TranscriptAccess::Full;
+
+        if self.sqlite.is_some() {
+            if metadata_only {
+                let has_messages = match transcript_access {
+                    TranscriptAccess::Detached => {
+                        detached_messages.as_ref().is_some_and(Value::is_array)
+                    }
+                    TranscriptAccess::ClearMessagesOnly => updated
+                        .runtime_handle
+                        .get("messages")
+                        .is_some_and(Value::is_array),
+                    TranscriptAccess::PresentationsOnly | TranscriptAccess::Full => unreachable!(),
+                };
+                let latest_message = match transcript_access {
+                    TranscriptAccess::Detached => detached_messages
+                        .as_ref()
+                        .and_then(Value::as_array)
+                        .and_then(|rows| rows.last()),
+                    TranscriptAccess::ClearMessagesOnly => updated
+                        .runtime_handle
+                        .get("messages")
+                        .and_then(Value::as_array)
+                        .and_then(|rows| rows.last()),
+                    TranscriptAccess::PresentationsOnly | TranscriptAccess::Full => unreachable!(),
+                };
+                if let Err(error) =
+                    self.write_task_metadata_row(link, &updated, has_messages, latest_message)
+                {
+                    let link_mut = index
+                        .tasks
+                        .get_mut_preserving_attachments(local_task_id)
+                        .expect("task still indexed");
+                    attach_transcript_field(
+                        &mut link_mut.runtime_handle,
+                        "messages",
+                        detached_messages,
+                    );
+                    attach_transcript_field(
+                        &mut link_mut.runtime_handle,
+                        "userMessagePresentations",
+                        detached_presentations,
+                    );
+                    return Err(error);
+                }
+                attach_transcript_field(&mut updated.runtime_handle, "messages", detached_messages);
+                attach_transcript_field(
+                    &mut updated.runtime_handle,
+                    "userMessagePresentations",
+                    detached_presentations,
+                );
+                let attachments = index.tasks.take_attachments(local_task_id);
+                index.replace_task_with_history(
+                    updated.clone(),
+                    change,
+                    native_child,
+                    Some(attachments),
+                );
+                return Ok(Some(updated));
+            }
+            if !messages_written {
+                if let Some(messages) = detached_messages.as_ref() {
+                    attach_transcript_field(
+                        &mut updated.runtime_handle,
+                        "messages",
+                        Some(messages.clone()),
+                    );
+                }
+            }
+            if !presentations_written {
+                if let Some(presentations) = detached_presentations.as_ref() {
+                    attach_transcript_field(
+                        &mut updated.runtime_handle,
+                        "userMessagePresentations",
+                        Some(presentations.clone()),
+                    );
+                }
+            }
+            {
+                let link_mut = index
+                    .tasks
+                    .get_mut_preserving_attachments(local_task_id)
+                    .expect("task still indexed");
+                attach_transcript_field(
+                    &mut link_mut.runtime_handle,
+                    "messages",
+                    detached_messages.take(),
+                );
+                attach_transcript_field(
+                    &mut link_mut.runtime_handle,
+                    "userMessagePresentations",
+                    detached_presentations.take(),
+                );
+            }
+            let link = index.tasks.get(local_task_id).expect("task still indexed");
+            self.write_task_rows(Some(link), Some(&updated))?;
+            let attachments = if transcript_access == TranscriptAccess::Full {
+                None
+            } else {
+                let mut attachments = index.tasks.take_attachments(local_task_id);
+                if cleared_messages {
+                    attachments.clear_source(attachment_index::MESSAGE_SOURCE);
+                } else if messages_written {
+                    attachments
+                        .replace_source(attachment_index::MESSAGE_SOURCE, &updated.runtime_handle);
+                }
+                if presentations_written {
+                    attachments.replace_source(
+                        attachment_index::PRESENTATION_SOURCE,
+                        &updated.runtime_handle,
+                    );
+                }
+                Some(attachments)
+            };
+            index.replace_task_with_history(updated.clone(), change, native_child, attachments);
+            return Ok(Some(updated));
+        }
+
+        if !messages_written {
+            if let Some(messages) = detached_messages.as_ref() {
+                attach_transcript_field(
+                    &mut updated.runtime_handle,
+                    "messages",
+                    Some(messages.clone()),
+                );
+            }
+        }
+        if !presentations_written {
+            if let Some(presentations) = detached_presentations.as_ref() {
+                attach_transcript_field(
+                    &mut updated.runtime_handle,
+                    "userMessagePresentations",
+                    Some(presentations.clone()),
+                );
+            }
+        }
+        {
+            let link_mut = index
+                .tasks
+                .get_mut_preserving_attachments(local_task_id)
+                .expect("task still indexed");
+            attach_transcript_field(
+                &mut link_mut.runtime_handle,
+                "messages",
+                detached_messages.take(),
+            );
+            attach_transcript_field(
+                &mut link_mut.runtime_handle,
+                "userMessagePresentations",
+                detached_presentations.take(),
+            );
+        }
         let workspace = task_workspace(&updated);
         let next_keys: HashSet<&str> = workspace.0.iter().map(String::as_str).collect();
         let mut previous_unlinks = Vec::new();
@@ -3641,10 +4311,10 @@ impl RuntimeWorkStore {
         }
 
         // Readers cannot observe the staged task while the index lock is held.
-        // Leave the derived indexes untouched until the atomic write succeeds.
+        // Swap only the link during atomic serialization so derived indexes are untouched.
         let previous = index
             .tasks
-            .replace_preserving_child_results(local_task_id.to_owned(), updated.clone())
+            .swap_link(local_task_id.to_owned(), updated.clone())
             .expect("task still indexed");
         let written = serialize_index(&mut index)
             .map_err(io::Error::from)
@@ -3655,9 +4325,7 @@ impl RuntimeWorkStore {
         let payload = match written {
             Ok(payload) => payload,
             Err(error) => {
-                index
-                    .tasks
-                    .replace_preserving_child_results(local_task_id.to_owned(), previous);
+                index.tasks.swap_link(local_task_id.to_owned(), previous);
                 for (key, prior) in previous_unlinks {
                     if let Some(time) = prior {
                         index.workspace_last_unlinked.insert(key, time);
@@ -3668,10 +4336,26 @@ impl RuntimeWorkStore {
                 return Err(error);
             }
         };
-        index
-            .tasks
-            .replace_preserving_child_results(local_task_id.to_owned(), previous);
-        index.replace_task_with_history(updated.clone(), change, native_child);
+        index.tasks.swap_link(local_task_id.to_owned(), previous);
+        let attachments = if transcript_access == TranscriptAccess::Full {
+            None
+        } else {
+            let mut attachments = index.tasks.take_attachments(local_task_id);
+            if cleared_messages {
+                attachments.clear_source(attachment_index::MESSAGE_SOURCE);
+            } else if messages_written {
+                attachments
+                    .replace_source(attachment_index::MESSAGE_SOURCE, &updated.runtime_handle);
+            }
+            if presentations_written {
+                attachments.replace_source(
+                    attachment_index::PRESENTATION_SOURCE,
+                    &updated.runtime_handle,
+                );
+            }
+            Some(attachments)
+        };
+        index.replace_task_with_history(updated.clone(), change, native_child, attachments);
         drop(index);
         *self.last_written_payload.lock().map_err(|_| poisoned())? = Some(payload);
         self.update_index_signature();
@@ -3749,19 +4433,40 @@ impl RuntimeWorkStore {
     pub(super) fn append_completed_codex_messages<T>(
         &self,
         task: &str,
-        update: impl FnOnce(&mut RuntimeTaskLink) -> Option<(String, Vec<Value>)>,
+        update: impl FnOnce(&mut RuntimeTaskLink) -> (bool, Option<Value>, Option<(String, Vec<Value>)>),
         merge: impl Fn(&mut Value, &Value),
         snapshot: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
+        let delta = std::cell::RefCell::new(AttachmentDelta::default());
         self.update_task_indexed(
             task,
             |task, commands| {
-                if let Some((thread, messages)) = update(task) {
+                let (clear_messages, appended_message, completed) = update(task);
+                if clear_messages {
+                    super::runtime_handle_messages::clear_runtime_handle_messages(task);
+                    if task.runtime_handle.get("messages").is_none() {
+                        delta.borrow_mut().clear_messages = true;
+                    }
+                }
+                if let Some(message) = appended_message {
+                    let entry = message.clone();
+                    super::runtime_handle_messages::append_runtime_handle_message(
+                        &mut task.runtime_handle,
+                        message,
+                    );
+                    if let Some(ordinal) = task.runtime_handle["messages"]
+                        .as_array()
+                        .and_then(|rows| rows.len().checked_sub(1))
+                    {
+                        delta.borrow_mut().message = Some((ordinal, entry));
+                    }
+                }
+                if let Some((thread, messages)) = completed {
                     commands.append(task, &thread, messages, merge);
                 }
             },
             true,
-            TaskMutation::General,
+            TaskMutation::Incremental(&delta),
             snapshot,
         )
     }
@@ -3798,7 +4503,7 @@ impl RuntimeWorkStore {
             local_task_id,
             |task, _| updater(task),
             persist,
-            TaskMutation::General,
+            TaskMutation::Metadata,
             snapshot,
         )
     }
@@ -3808,7 +4513,7 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         updater: impl FnOnce(&mut RuntimeTaskLink, &mut BackgroundCommands),
         persist: bool,
-        mutation: TaskMutation,
+        mutation: TaskMutation<'_>,
         snapshot: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
         self.refresh_index_from_disk_if_changed();
@@ -3821,15 +4526,31 @@ impl RuntimeWorkStore {
             closed_catalog_threads,
             ..
         } = &mut *index;
-        let task = match mutation {
-            TaskMutation::PreserveAttachments => {
-                tasks.get_mut_preserving_attachments(local_task_id)
-            }
-            _ => tasks.get_mut(local_task_id),
-        }?;
+        let task = tasks.get_mut_preserving_attachments(local_task_id)?;
         if self.persistence_unavailable {
             return None;
         }
+        let had_messages = task.runtime_handle.get("messages").is_some();
+        let (mut detached_messages, mut detached_presentations) = match mutation {
+            TaskMutation::Metadata | TaskMutation::PreserveAttachments => {
+                detach_transcript_fields(&mut task.runtime_handle)
+            }
+            TaskMutation::MayBindThread => {
+                let presentations = task
+                    .runtime_handle
+                    .as_object_mut()
+                    .and_then(|handle| handle.remove("userMessagePresentations"));
+                (None, presentations)
+            }
+            TaskMutation::PresentationsOnly => {
+                let messages = task
+                    .runtime_handle
+                    .as_object_mut()
+                    .and_then(|handle| handle.remove("messages"));
+                (messages, None)
+            }
+            TaskMutation::WithTranscript | TaskMutation::Incremental(_) => (None, None),
+        };
         let previous = self.sqlite.is_some().then(|| task.clone());
         let previous_workspace = task_workspace(task);
         let previous_history_position = history_tasks::position(task);
@@ -3852,6 +4573,30 @@ impl RuntimeWorkStore {
         let lifecycle_before = task_lifecycle(task);
         updater(task, background_commands);
         issue_wakeups::index_receipts(&mut task.runtime_handle);
+        let messages_written = matches!(
+            mutation,
+            TaskMutation::Metadata
+                | TaskMutation::PreserveAttachments
+                | TaskMutation::PresentationsOnly
+        ) && task.runtime_handle.get("messages").is_some();
+        let cleared_messages = matches!(mutation, TaskMutation::MayBindThread)
+            && had_messages
+            && task.runtime_handle.get("messages").is_none();
+        let presentations_written = matches!(
+            mutation,
+            TaskMutation::Metadata
+                | TaskMutation::PreserveAttachments
+                | TaskMutation::MayBindThread
+        ) && task
+            .runtime_handle
+            .get("userMessagePresentations")
+            .is_some();
+        let runtime_changed = previous
+            .as_ref()
+            .is_some_and(|prev| prev.runtime != task.runtime);
+        let task_id_changed = previous
+            .as_ref()
+            .is_some_and(|prev| prev.local_task_id != task.local_task_id);
         let lifecycle_changed = lifecycle_before != task_lifecycle(task);
         let metadata_changed = before.advance(task);
         if lifecycle_changed || metadata_changed || task.updated_at != updated_at_before {
@@ -3862,9 +4607,86 @@ impl RuntimeWorkStore {
                 }
             }
         }
+        let metadata_only_sqlite = matches!(
+            mutation,
+            TaskMutation::Metadata
+                | TaskMutation::PreserveAttachments
+                | TaskMutation::MayBindThread
+        ) && !messages_written
+            && !cleared_messages
+            && !presentations_written
+            && !runtime_changed
+            && !task_id_changed;
         if persist && metadata_changed {
-            if let Some(previous) = previous {
-                if let Err(error) = self.write_task_rows(Some(&previous), Some(task)) {
+            if let Some(mut previous) = previous {
+                let write_result = if metadata_only_sqlite {
+                    let has_messages = match mutation {
+                        TaskMutation::Metadata | TaskMutation::PreserveAttachments => {
+                            detached_messages.as_ref().is_some_and(Value::is_array)
+                        }
+                        TaskMutation::MayBindThread => task
+                            .runtime_handle
+                            .get("messages")
+                            .is_some_and(Value::is_array),
+                        _ => unreachable!(),
+                    };
+                    let latest_message = match mutation {
+                        TaskMutation::Metadata | TaskMutation::PreserveAttachments => {
+                            detached_messages
+                                .as_ref()
+                                .and_then(Value::as_array)
+                                .and_then(|rows| rows.last())
+                        }
+                        TaskMutation::MayBindThread => task
+                            .runtime_handle
+                            .get("messages")
+                            .and_then(Value::as_array)
+                            .and_then(|rows| rows.last()),
+                        _ => unreachable!(),
+                    };
+                    self.write_task_metadata_row(&previous, task, has_messages, latest_message)
+                } else {
+                    if !messages_written {
+                        if let Some(messages) = detached_messages.as_ref() {
+                            attach_transcript_field(
+                                &mut task.runtime_handle,
+                                "messages",
+                                Some(messages.clone()),
+                            );
+                        }
+                    }
+                    if !presentations_written {
+                        if let Some(presentations) = detached_presentations.as_ref() {
+                            attach_transcript_field(
+                                &mut task.runtime_handle,
+                                "userMessagePresentations",
+                                Some(presentations.clone()),
+                            );
+                        }
+                    }
+                    attach_transcript_field(
+                        &mut previous.runtime_handle,
+                        "messages",
+                        detached_messages.take(),
+                    );
+                    attach_transcript_field(
+                        &mut previous.runtime_handle,
+                        "userMessagePresentations",
+                        detached_presentations.take(),
+                    );
+                    self.write_task_rows(Some(&previous), Some(task))
+                };
+                if let Err(error) = write_result {
+                    attach_transcript_field(
+                        &mut previous.runtime_handle,
+                        "messages",
+                        detached_messages,
+                    );
+                    attach_transcript_field(
+                        &mut previous.runtime_handle,
+                        "userMessagePresentations",
+                        detached_presentations,
+                    );
                     *task = previous;
                     background_commands.forget(local_task_id);
                     background_commands.sync(task);
@@ -3872,6 +4694,16 @@ impl RuntimeWorkStore {
                     return None;
                 }
             }
+        }
+        if !messages_written {
+            attach_transcript_field(&mut task.runtime_handle, "messages", detached_messages);
+        }
+        if !presentations_written {
+            attach_transcript_field(
+                &mut task.runtime_handle,
+                "userMessagePresentations",
+                detached_presentations,
+            );
         }
         let observation = lifecycle_changed
             .then(|| super::stand_in_telemetry::snapshot(task))
@@ -3903,6 +4735,70 @@ impl RuntimeWorkStore {
         if index_presentations {
             let ids = presentation_ids(task);
             index.replace_legacy_presentation_ids(local_task_id, ids);
+        }
+        match mutation {
+            TaskMutation::PreserveAttachments => {}
+            TaskMutation::Incremental(delta) => {
+                let delta = delta.borrow();
+                if delta.clear_messages {
+                    index
+                        .tasks
+                        .clear_attachment_source(local_task_id, attachment_index::MESSAGE_SOURCE);
+                }
+                if let Some((ordinal, entry)) = &delta.presentation {
+                    index.tasks.set_attachment_entry(
+                        local_task_id,
+                        attachment_index::PRESENTATION_SOURCE,
+                        *ordinal,
+                        entry,
+                    );
+                }
+                if let Some((ordinal, entry)) = &delta.message {
+                    index.tasks.set_attachment_entry(
+                        local_task_id,
+                        attachment_index::MESSAGE_SOURCE,
+                        *ordinal,
+                        entry,
+                    );
+                }
+            }
+            TaskMutation::WithTranscript => index.tasks.sync_attachments(local_task_id),
+            TaskMutation::PresentationsOnly => {
+                if messages_written {
+                    index
+                        .tasks
+                        .sync_attachment_source(local_task_id, attachment_index::MESSAGE_SOURCE);
+                }
+                index
+                    .tasks
+                    .sync_attachment_source(local_task_id, attachment_index::PRESENTATION_SOURCE);
+            }
+            TaskMutation::MayBindThread => {
+                if cleared_messages {
+                    index
+                        .tasks
+                        .clear_attachment_source(local_task_id, attachment_index::MESSAGE_SOURCE);
+                }
+                if presentations_written {
+                    index.tasks.sync_attachment_source(
+                        local_task_id,
+                        attachment_index::PRESENTATION_SOURCE,
+                    );
+                }
+            }
+            TaskMutation::Metadata => {
+                if messages_written {
+                    index
+                        .tasks
+                        .sync_attachment_source(local_task_id, attachment_index::MESSAGE_SOURCE);
+                }
+                if presentations_written {
+                    index.tasks.sync_attachment_source(
+                        local_task_id,
+                        attachment_index::PRESENTATION_SOURCE,
+                    );
+                }
+            }
         }
         index
             .assistant_work

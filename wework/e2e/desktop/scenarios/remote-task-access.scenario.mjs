@@ -26,6 +26,7 @@ import {
 import { until } from '../modules/plugin-regression-fixture.mjs'
 import { loadMobileLocalPayloadBuilders } from '../modules/mobile-local-payload-builders.mjs'
 import { createMobileRuntimeQuestions } from '../modules/mobile-runtime-questions.mjs'
+import { createMobileSubagentTranscript } from '../modules/mobile-subagent-transcript.mjs'
 import { verifyRemoteAntigravityModelSync } from '../modules/remote-model-sync.mjs'
 
 const TOGGLE = '[data-testid="remote-task-access-toggle"]'
@@ -96,6 +97,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
   let cloud
   let socket
   const mobileQuestions = createMobileRuntimeQuestions()
+  const mobileSubagent = createMobileSubagentTranscript()
   const gates = new Map(
     [CREATE_PROMPT, REMOTE_PROMPT].map(prompt => [
       prompt,
@@ -103,6 +105,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
     ])
   )
   return {
+    codexConfigToml: '[features.multi_agent_v2]\nenabled = true\n',
     requiresCloudEnvironment: true,
     setCloudEnvironment(value) {
       cloud = value
@@ -113,6 +116,7 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       const body = await readRequestBody(request)
       if (handleEmptyReplyPrediction(body, response)) return true
       if (await mobileQuestions.handleModel(body, response)) return true
+      if (await mobileSubagent.handleModel(request.headers, body, response)) return true
       const input = inputUserMessageTexts(body).join('\n')
       const prompt = [CREATE_PROMPT, REMOTE_PROMPT, LOCAL_PROMPT, PRIVATE_PROMPT].find(value =>
         input.includes(value)
@@ -582,6 +586,15 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         timeoutMs: workbenchReadyTimeoutMs,
       })
 
+      const subagent = await mobileSubagent.verify({
+        cloud,
+        rpc,
+        route,
+        peer,
+        models: targetCatalog.models,
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+
       await verifyRemoteAntigravityModelSync({
         cloud,
         control,
@@ -644,6 +657,22 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         deniedHistory.status,
         403,
         'Revoked history must report an access denial over HTTP'
+      )
+      const deniedSubagentHistory = await fetch(`${cloud.backendUrl}/api/runtime-work/transcript`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${cloud.authToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          ...subagent.address,
+          threadViewId: subagent.childThreadId,
+          includeFullContent: true,
+          transcriptProtocolVersion: 2,
+        }),
+        signal: AbortSignal.timeout(workbenchReadyTimeoutMs),
+      })
+      assert.equal(
+        deniedSubagentHistory.status,
+        403,
+        'Revoked subagent threadViewId reads must report an access denial over HTTP'
       )
       const createRevoked = await rpc('runtime.tasks.create', {
         taskId: randomUUID(),

@@ -566,7 +566,7 @@ async fn native_timeline_does_not_retry_permanent_metadata_errors() {
 #[tokio::test]
 async fn native_timeline_only_restores_user_presentations_on_their_own_page() {
     let (handler, root) = native_handler("native-presentation-page");
-    handler.store.update_task("task-1", |link| {
+    handler.store.update_task_with_transcript("task-1", |link| {
         append_runtime_handle_user_message_presentation(
             &mut link.runtime_handle,
             json!({
@@ -705,7 +705,7 @@ async fn bounded_native_history_never_copies_unrelated_cached_bodies() {
     use base64::Engine;
     let (handler, root) = native_handler("bounded-native-cache-snapshot");
     let large = "unrelated historical tool output".repeat(200_000);
-    handler.store.update_task("task-1", |link| {
+    handler.store.update_task_with_transcript("task-1", |link| {
         link.runtime_handle["lastTurnId"] = json!("current");
         link.runtime_handle["origin"] = json!({"type":"test-origin"});
         link.runtime_handle["messages"] = json!([{"content":large}]);
@@ -866,7 +866,7 @@ async fn native_timeline_keeps_inflight_items_separate_from_historical_page_orde
 #[tokio::test]
 async fn native_timeline_binds_plain_execution_identity_without_synthesizing_a_prompt() {
     let (mut handler, root) = native_handler("native-plain-user-binding");
-    handler.store.update_task("task-1", |link| {
+    handler.store.update_task_with_transcript("task-1", |link| {
         bind_runtime_handle_user_message_presentation_to_turn(
             &mut link.runtime_handle,
             "client-user",

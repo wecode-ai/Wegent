@@ -82,6 +82,7 @@ export function RequestUserInputCard({
     payload.request_user_input_response
   const pending = active && !response && !skipped && isPendingRequestUserInputBlock(block)
   const singleQuestion = questions.length === 1 ? questions[0]! : null
+  const hasHiddenCustomDraft = Boolean(singleQuestion && customQuestionIds.has(singleQuestion.id))
   const supportsForm =
     (payload.interactionKind ?? payload.interaction_kind) !== 'mcp_url' &&
     (!approval || Boolean(singleQuestion?.options.length))
@@ -135,6 +136,7 @@ export function RequestUserInputCard({
   const submit = async (skip: boolean, decision?: string) => {
     if (busyRef.current || !pending) return
     if (approval && (skip || !decision || !canAnswer)) return
+    if (!skip && !approval && !open && hasHiddenCustomDraft) return
     busyRef.current = true
     setBusy(true)
     setError(null)
@@ -345,14 +347,17 @@ export function RequestUserInputCard({
             ) : null}
             <Pressable
               accessibilityRole="button"
-              accessibilityState={{ disabled: busy }}
-              disabled={busy}
-              onPress={() => void submit(false)}
+              accessibilityState={{ disabled: busy || hasHiddenCustomDraft }}
+              disabled={busy || hasHiddenCustomDraft}
+              onPress={() => {
+                if (busy || hasHiddenCustomDraft) return
+                void submit(false)
+              }}
               style={({ pressed }) => [
                 styles.answerButton,
                 { backgroundColor: tokens.primaryFill },
-                busy && styles.disabled,
-                pressed && styles.pressed,
+                (busy || hasHiddenCustomDraft) && styles.disabled,
+                pressed && !busy && !hasHiddenCustomDraft && styles.pressed,
               ]}
               testID="request-user-input-inline-submit"
             >
@@ -360,7 +365,7 @@ export function RequestUserInputCard({
                 <ActivityIndicator color={tokens.primaryInk} size={18} />
               ) : (
                 <Text style={[styles.buttonLabel, { color: tokens.primaryInk }]}>
-                  {error ? '重试提交' : '提交答案'}
+                  {error && !hasHiddenCustomDraft ? '重试提交' : '提交答案'}
                 </Text>
               )}
             </Pressable>
@@ -379,7 +384,11 @@ export function RequestUserInputCard({
                 <Text
                   style={[styles.inlineFooterLinkText, { color: theme.colors.onSurfaceVariant }]}
                 >
-                  {singleQuestion.allowCustom ? '自定义回复' : '展开详情'}
+                  {singleQuestion.allowCustom
+                    ? hasHiddenCustomDraft
+                      ? '继续编辑自定义回复'
+                      : '自定义回复'
+                    : '展开详情'}
                 </Text>
               </Pressable>
               {onRequestUserInputSkip ? (

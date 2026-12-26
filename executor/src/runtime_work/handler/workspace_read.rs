@@ -190,12 +190,8 @@ impl RuntimeWorkRpcHandler {
         let offset = parse_task_attachment_offset(payload)?;
         let store = self.store.clone();
         let chunk = tokio::task::spawn_blocking(move || {
-            let (workspace_path, recorded_path) = store.task_attachment_path(
-                &task_id,
-                attachment_id,
-                path_hint.as_deref(),
-                Duration::from_secs_f64(METADATA_TIMEOUT_SECS),
-            )?;
+            let (workspace_path, recorded_path) =
+                store.task_attachment_path(&task_id, attachment_id, path_hint.as_deref())?;
             let authorized_roots = task_attachment_authorized_roots(&workspace_path);
             read_verified_task_attachment_chunk(&task_id, &recorded_path, &authorized_roots, offset)
         })

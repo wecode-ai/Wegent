@@ -3083,7 +3083,7 @@ impl RuntimeWorkRpcHandler {
         }
         let observed_at = super::robot_queue_rpc::next_runtime_status_observation();
         let mut settled = false;
-        let link = self.store.update_task(task, |link| {
+        let link = self.store.update_task_clearing_messages(task, |link| {
             use crate::runtime_work::lifecycle::{native_execution_state, NativeExecutionPhase};
             if link.interaction_status.is_none()
                 && native_execution_state(link).is_some_and(|state| {
@@ -4854,26 +4854,27 @@ impl RuntimeWorkRpcHandler {
             "createdAt": timestamp,
             "completedAt": timestamp,
         });
-        self.store.update_task(local_task_id, |link| {
-            if preparation {
-                let diagnostic = link.runtime_handle["startupFailure"].clone();
-                let startup_error = AppIpcError::new("runtime_start_failed", error);
-                apply_local_task_failure_at(link, &startup_error, timestamp);
-                link.runtime_handle["startupFailure"] = diagnostic;
-                record_preparation_failure(
-                    link,
-                    request,
-                    &startup_error,
-                    &message["errorInfo"],
-                    timestamp,
-                );
-            }
-            if link.thread_id.is_some() {
-                return;
-            }
-            append_runtime_handle_message(&mut link.runtime_handle, message.clone());
-            link.updated_at = timestamp;
-        });
+        self.store
+            .update_task_maybe_append_message(local_task_id, |link| {
+                if preparation {
+                    let diagnostic = link.runtime_handle["startupFailure"].clone();
+                    let startup_error = AppIpcError::new("runtime_start_failed", error);
+                    apply_local_task_failure_at(link, &startup_error, timestamp);
+                    link.runtime_handle["startupFailure"] = diagnostic;
+                    record_preparation_failure(
+                        link,
+                        request,
+                        &startup_error,
+                        &message["errorInfo"],
+                        timestamp,
+                    );
+                }
+                if link.thread_id.is_some() {
+                    return None;
+                }
+                link.updated_at = timestamp;
+                Some(message.clone())
+            });
     }
 
     pub(super) fn apply_project_workspace_roots(&self, request: &mut ExecutionRequest) {
