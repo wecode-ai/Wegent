@@ -80,6 +80,7 @@ pub(crate) struct CodexGlobalProject {
 
 #[derive(Debug, Default)]
 pub(crate) struct CodexGlobalProjectIndex {
+    source: Option<CodexGlobalProjectSourceSignature>,
     projects: Vec<CodexGlobalProject>,
     projects_by_key: HashMap<String, usize>,
     projects_by_root: HashMap<String, usize>,
@@ -1208,11 +1209,14 @@ fn refresh_codex_global_project_cache_with_signature(
             return Arc::new(CodexGlobalProjectIndex::default());
         }
     };
-    let index = Arc::new(index_from_payload(&payload));
     let signature = CodexGlobalProjectSourceSignature {
         version: Some(version),
         ..signature
     };
+    let index = Arc::new(CodexGlobalProjectIndex {
+        source: Some(signature.clone()),
+        ..index_from_payload(&payload)
+    });
     if codex_global_project_source_signature() == signature {
         cache.signature = Some(signature);
         cache.index = Arc::clone(&index);
@@ -1335,6 +1339,7 @@ fn index_from_payload(payload: &Map<String, Value>) -> CodexGlobalProjectIndex {
         .collect();
 
     CodexGlobalProjectIndex {
+        source: None,
         projects,
         projects_by_key,
         projects_by_root,
@@ -1904,17 +1909,64 @@ fn set_project_appearance_payload(
     }
 }
 
-// Direct ordering must never create a project assignment, even if membership
-// changes between authorization and the serialized write.
-pub(crate) fn sort_existing_project_thread(
-    project_key: &str,
-    thread_id: &str,
-    before: Option<&str>,
-) -> Result<(), String> {
-    project_state_store::update(|payload| {
-        reorder_project_thread_payload(payload, project_key, thread_id, before, before.is_none());
-        Ok(((), true))
-    })
+impl CodexGlobalProjectIndex {
+    // Check the exact snapshot used to resolve both endpoints under the writer
+    // lock. This also covers derived membership from workspace roots and hints.
+    fn update_order(&self, edit: impl FnOnce(&mut Map<String, Value>)) -> Result<(), String> {
+        let path = project_state_store::path();
+        let version = self
+            .source
+            .as_ref()
+            .filter(|source| source.state_path == path)
+            .and_then(|source| source.version.as_ref())
+            .ok_or("Missing sidebar snapshot")?;
+        project_state_store::update_at(
+            &path,
+            Some(version),
+            || Err("Missing sidebar state".into()),
+            |payload| {
+                edit(payload);
+                Ok(((), true))
+            },
+        )
+    }
+
+    pub(crate) fn sort_existing_project_thread(
+        &self,
+        project_key: &str,
+        thread_id: &str,
+        before: Option<&str>,
+    ) -> Result<(), String> {
+        self.update_order(|payload| {
+            reorder_project_thread_payload(
+                payload,
+                project_key,
+                thread_id,
+                before,
+                before.is_none(),
+            );
+        })
+    }
+
+    pub(crate) fn sort_existing_project(
+        &self,
+        project: &CodexGlobalProject,
+        before: Option<&str>,
+    ) -> Result<(), String> {
+        self.update_order(|payload| {
+            if project.pinned {
+                set_text_list_item_pinned(
+                    payload,
+                    PINNED_PROJECT_IDS_KEY,
+                    &project.key,
+                    true,
+                    before,
+                );
+            } else {
+                project_order::reorder(payload, &project.key, before, before.is_none());
+            }
+        })
+    }
 }
 
 pub(crate) fn change_project_color(key: &str, color: Option<&str>) -> Result<(), String> {

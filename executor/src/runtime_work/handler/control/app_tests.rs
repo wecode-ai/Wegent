@@ -208,13 +208,23 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
             for thread in ["thread-moving","thread-anchor","thread-foreign"] {
                 assert!(index.sidebar_project_key_for_thread(thread).is_none());
             }
+            use crate::runtime_work::codex_global_state as sidebar;
+            sidebar::reorder_codex_global_project_thread("other","thread-anchor",None,true).unwrap();
+            assert!(index.sort_existing_project_thread("settings-test","thread-moving",Some("thread-anchor")).is_err());
+            sidebar::set_codex_global_project_pinned("settings-test",true,None).unwrap();
+            let pinned=CodexGlobalProjectIndex::load();
+            sidebar::set_codex_global_project_pinned("settings-test",false,None).unwrap();
+            assert!(pinned.sort_existing_project(pinned.project_for_key("settings-test").unwrap(),None).is_err());
+            assert!(!CodexGlobalProjectIndex::load().project_for_key("settings-test").unwrap().pinned);
             let marker=json!({"kind":"emoji","emoji":"🌲"});
-            crate::runtime_work::codex_global_state::set_codex_global_project_appearance("settings-test",Some(json!({"marker":marker}))).unwrap();
-            for color in [json!("green"), Value::Null]{
+            crate::runtime_work::codex_global_state::set_codex_global_project_appearance("settings-test",Some(json!({"marker":marker,"color":1}))).unwrap();
+            for color in [Value::Null, json!("green"), Value::Null]{
                 let result=tool(&runtime,&context,"update_workbench_settings",json!({"scope":"project_sidebar","target":target,"patch":{"color":color}})).await;
                 assert_eq!(result["settings"]["color"],color);
                 let index=CodexGlobalProjectIndex::load();
-                assert_eq!(index.project_for_key("settings-test").unwrap().appearance.as_ref().unwrap()["marker"],marker);
+                let appearance=index.project_for_key("settings-test").unwrap().appearance.as_ref().unwrap();
+                assert_eq!(appearance["marker"],marker);
+                assert_eq!(appearance.get("color"),color.as_str().map(|_|&color));
             }
             let moved=tool(&runtime,&context,"update_workbench_settings",json!({"scope":"project_sidebar","target":target,"patch":{"before":"other"}})).await;
             assert_eq!(moved["settings"]["position"],0);

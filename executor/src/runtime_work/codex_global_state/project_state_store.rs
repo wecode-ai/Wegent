@@ -56,11 +56,11 @@ pub(super) fn read_or_import(
     path: &Path,
     import: impl FnOnce() -> Result<Map<String, Value>, String>,
 ) -> Result<VersionedProjectState, String> {
-    if let Some(payload) = read_payload(path)? {
+    if let Some(payload) = read_payload(path, None)? {
         return Ok(payload);
     }
     let _lock = lock(path)?;
-    if let Some(payload) = read_payload(path)? {
+    if let Some(payload) = read_payload(path, None)? {
         return Ok(payload);
     }
     let payload = import()?;
@@ -73,16 +73,18 @@ pub(super) fn update<T>(
     edit: impl FnOnce(&mut Map<String, Value>) -> Result<(T, bool), String>,
 ) -> Result<T, String> {
     let path = path();
-    update_at(&path, || read_legacy(&path), edit)
+    update_at(&path, None, || read_legacy(&path), edit)
 }
 
 pub(super) fn update_at<T>(
     path: &Path,
+    expected: Option<&StateVersion>,
     import: impl FnOnce() -> Result<Map<String, Value>, String>,
     edit: impl FnOnce(&mut Map<String, Value>) -> Result<(T, bool), String>,
 ) -> Result<T, String> {
     let _lock = lock(path)?;
-    let current = read_payload(path)?;
+    let current = read_payload(path, expected)?;
+
     let importing = current.is_none();
     let mut payload = match current {
         Some((payload, _)) => payload,
@@ -124,7 +126,7 @@ fn read_legacy(path: &Path) -> Result<Map<String, Value>, String> {
 
 pub(super) fn import_legacy(state: &Path, oplog: &Path) -> Result<Map<String, Value>, String> {
     let before = (version(state), version(oplog));
-    let payload = read_payload(state)?
+    let payload = read_payload(state, None)?
         .map(|(state, _)| state)
         .unwrap_or_default();
     let operations = read_text(oplog)?.unwrap_or_default();
@@ -134,7 +136,10 @@ pub(super) fn import_legacy(state: &Path, oplog: &Path) -> Result<Map<String, Va
     project_legacy_state(payload, &operations)
 }
 
-fn read_payload(path: &Path) -> Result<Option<VersionedProjectState>, String> {
+fn read_payload(
+    path: &Path,
+    expected: Option<&StateVersion>,
+) -> Result<Option<VersionedProjectState>, String> {
     let path_error =
         |error: io::Error| format!("Cannot read project state at {}: {error}", path.display());
     let mut file = match fs::File::open(path) {
@@ -143,6 +148,9 @@ fn read_payload(path: &Path) -> Result<Option<VersionedProjectState>, String> {
         Err(error) => return Err(path_error(error)),
     };
     let version = StateVersion::from(file.metadata().map_err(path_error)?);
+    if expected.is_some_and(|previous| previous != &version) {
+        return Err("Project state changed before writing".into());
+    }
     let mut text = String::new();
     file.read_to_string(&mut text).map_err(path_error)?;
     let payload = serde_json::from_str(&text)

@@ -1,7 +1,5 @@
 use super::*;
-use crate::runtime_work::codex_global_state::{
-    change_project_color, reorder_codex_global_projects, sort_existing_project_thread,
-};
+use crate::runtime_work::codex_global_state::change_project_color;
 
 fn save_error(_: String) -> AppIpcError {
     AppIpcError::new(
@@ -185,7 +183,8 @@ fn task_settings(
         {
             return Err(invalid());
         }
-        sort_existing_project_thread(key, &item.id, anchor.as_ref().map(|t| t.id.as_str()))
+        index
+            .sort_existing_project_thread(key, &item.id, anchor.as_ref().map(|t| t.id.as_str()))
             .map_err(save_error)?;
     }
     let refreshed = (sort || pin.is_some_and(|v| v != pinned)).then(CodexGlobalProjectIndex::load);
@@ -211,12 +210,10 @@ fn project_settings(
         .project_for_key(key)
         .filter(|p| p.key == key)
         .ok_or_else(invalid)?;
-    let color = color.filter(|v| {
-        v.as_deref()
-            != project
-                .appearance
-                .as_ref()
-                .and_then(|a| a["color"].as_str())
+    let stored = project.appearance.as_ref().and_then(|a| a.get("color"));
+    let color = color.filter(|v| match v {
+        None => stored.is_some(),
+        Some(value) => stored.and_then(Value::as_str) != Some(value.as_str()),
     });
     let changed = before.is_some() || color.is_some() || pin.is_some_and(|v| v != project.pinned);
     if let Some(desired) = pin.filter(|v| *v != project.pinned) {
@@ -232,12 +229,9 @@ fn project_settings(
                 .filter(|p| p.key == id && id != key && p.pinned == project.pinned)
                 .ok_or_else(invalid)?;
         }
-        if project.pinned {
-            set_codex_global_project_pinned(key, true, before.as_deref())
-        } else {
-            reorder_codex_global_projects(key, before.as_deref(), before.is_none())
-        }
-        .map_err(save_error)?;
+        index
+            .sort_existing_project(project, before.as_deref())
+            .map_err(save_error)?;
     }
     let refreshed = changed.then(CodexGlobalProjectIndex::load);
     let saved = refreshed.as_deref().unwrap_or(index);

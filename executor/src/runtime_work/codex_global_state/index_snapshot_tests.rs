@@ -32,6 +32,7 @@ fn imports_only_project_fields_and_durable_operations_once() {
     assert_eq!(project_state_store::version(&state), Some(version));
     project_state_store::update_at(
         &state,
+        None,
         || panic!("Legacy state was already imported"),
         |payload| {
             payload.insert(PROJECT_ORDER_KEY.into(), json!(["/legacy"]));
@@ -65,6 +66,7 @@ fn preserves_corrupt_state_and_does_not_publish_a_failed_import() {
     fs::write(&state, "{invalid canonical}").unwrap();
     assert!(project_state_store::update_at(
         &state,
+        None,
         || panic!("Corrupt state must not fall back"),
         |_| Ok(((), true))
     )
@@ -85,6 +87,7 @@ fn concurrent_updates_do_not_overwrite_other_projects() {
                 barrier.wait();
                 project_state_store::update_at(
                     state,
+                    None,
                     || Ok(Map::new()),
                     |payload| {
                         upsert_codex_global_project_payload(payload, path, None);
