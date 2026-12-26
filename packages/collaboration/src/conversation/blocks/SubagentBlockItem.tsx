@@ -1,5 +1,6 @@
 import { Check, ChevronRight, CircleAlert, CirclePause, Mail } from 'lucide-react'
-import { memo, useId, type CSSProperties } from 'react'
+import { memo, useId, useRef, type Ref, type CSSProperties } from 'react'
+import { useFocusRequest } from '../../dom-events'
 import { Tooltip } from '../../controls/Tooltip'
 import { Button as ControlButton } from '../../markdown/Button'
 import { useConversationTranslation } from '../ConversationTranslation'
@@ -27,6 +28,7 @@ const layouts = {
 }
 
 interface SubagentActivityGroupProps {
+  focusRequest?: { activityId: string }
   variant?: keyof typeof layouts
   blocks: SubagentBlock[]
   onOpenSubagent?: OpenSubagent
@@ -45,14 +47,18 @@ export function SubagentActivityGroup({
   blocks,
   onOpenSubagent,
   variant = 'inline',
+  focusRequest,
 }: SubagentActivityGroupProps) {
   const { t } = useConversationTranslation()
+  const target = useRef<HTMLButtonElement>(null)
+  useFocusRequest(target, focusRequest, { enabled: Boolean(focusRequest) })
   if (!blocks.length) return null
 
   const layout = layouts[variant]
   const active = blocks.some(block => getSubagentState(block) === 'working')
   return (
     <section
+      data-layout={variant}
       className="subagent-team flex w-full min-w-0 items-center text-text-primary"
       style={{ '--team-center': (blocks.length - 1) / 2 } as CSSProperties}
       aria-label={t('subagent.activity')}
@@ -66,6 +72,7 @@ export function SubagentActivityGroup({
             activityId={getProcessingAnchor(block)}
             name={getSubagentName(block, t)}
             state={getSubagentState(block)}
+            focus={focusRequest?.activityId === getProcessingAnchor(block) ? target : undefined}
             layout={layout}
             index={index}
             onOpen={onOpenSubagent}
@@ -81,12 +88,14 @@ const SubagentRow = memo(function SubagentRow({
   name,
   state,
   layout,
+  focus,
   index,
   onOpen,
 }: {
   activityId: string
   name: string
   state: AgentState
+  focus?: Ref<HTMLButtonElement>
   layout: (typeof layouts)[keyof typeof layouts]
   index: number
   onOpen?: OpenSubagent
@@ -125,23 +134,10 @@ const SubagentRow = memo(function SubagentRow({
       data-state={state}
       style={{ '--member': index } as CSSProperties}
     >
-      <span className="subagent-route" aria-hidden="true">
-        <svg viewBox="0 0 60 30" preserveAspectRatio="none" className="subagent-wire">
-          <path
-            d="M0 30C20 30 40 0 60 0"
-            vectorEffect="non-scaling-stroke"
-            fill="none"
-            stroke="currentColor"
-          />
-        </svg>
-        <span className="subagent-delivery">
-          <span className="subagent-parcel">
-            <Mail className="size-3.5 bg-background" />
-          </span>
-        </span>
-      </span>
+      <SubagentRoute />
       {onOpen ? (
         <ControlButton
+          ref={focus}
           variant="unstyled"
           type="button"
           className={`${row} group cursor-pointer hover:bg-muted focus-visible:bg-muted`}
@@ -160,6 +156,26 @@ const SubagentRow = memo(function SubagentRow({
     </div>
   )
 })
+
+export function SubagentRoute() {
+  return (
+    <span className="subagent-route" aria-hidden="true">
+      <svg viewBox="0 0 60 30" preserveAspectRatio="none" className="subagent-wire">
+        <path
+          d="M0 30C20 30 40 0 60 0"
+          vectorEffect="non-scaling-stroke"
+          fill="none"
+          stroke="currentColor"
+        />
+      </svg>
+      <span className="subagent-delivery">
+        <span className="subagent-parcel">
+          <Mail className="size-3.5 bg-background" />
+        </span>
+      </span>
+    </span>
+  )
+}
 
 export function SubagentAvatar({
   block,
@@ -187,7 +203,7 @@ const expressions = {
 
 const aerials = ['M12 7V3m-1 0h2', 'M9 7 7 4m8 3 2-3', 'M12 7V4h4']
 
-function AgentFace({
+export function AgentFace({
   state,
   className,
   seed,

@@ -232,7 +232,7 @@ export function useDesktopPanePanelActions({
         }
       : undefined
   const openSubagentConversation = useCallback(
-    (activityId: string) => {
+    (activityId: string | null) => {
       if (environmentInfoOpen) {
         restoreEnvironmentInfoAfterSubagentsRef.current = true
         setEnvironmentInfoOpen(false)
@@ -248,18 +248,10 @@ export function useDesktopPanePanelActions({
       setSelectedSubagentActivityId,
     ]
   )
-  const openSubagentOverview = useCallback(() => {
-    restoreEnvironmentInfoAfterSubagentsRef.current = true
-    if (environmentInfoOpen) setEnvironmentInfoOpen(false)
-    setSelectedSubagentActivityId(null)
-    openRightPanelTab('subagents')
-  }, [
-    environmentInfoOpen,
-    openRightPanelTab,
-    restoreEnvironmentInfoAfterSubagentsRef,
-    setEnvironmentInfoOpen,
-    setSelectedSubagentActivityId,
-  ])
+  const openSubagentOverview = useCallback(
+    () => openSubagentConversation(null),
+    [openSubagentConversation]
+  )
   const rightWorkspaceExtensionSessionId = currentRuntimeConversationSource
     ? `${currentRuntimeConversationSource.deviceId}:${currentRuntimeConversationSource.taskId}`
     : paneKey
