@@ -90,7 +90,9 @@ Click **Cancel automatic recovery** beside the composer countdown to stop recove
 
 ### Sidebar task management
 
-Click a conversation to view it in the current window. Double-click to open the same conversation in a new window and keep it open in the original window. Hover over an available conversation and click the **Rename chat** pencil, or right-click and choose **Rename chat**. Enter a name and press Enter to save or Esc to cancel.
+Click a conversation to view it in the current window. Double-click to open a separate window with just the conversation and composer. The conversation stays open in the original window. For tabs, the sidebar, and workspace tools, click **Full workspace** in the new window’s title bar. Your task and unsent draft stay in the same window.
+
+Hover over an available conversation and click the **Rename chat** pencil, or right-click and choose **Rename chat**. Enter a name and press Enter to save or Esc to cancel.
 
 During the initial task load, the desktop sidebar shows **Loading tasks…** below the **Tasks** heading. A failed load shows an error and **Retry** in the same position. In priority view, the status appears above the priority list. Background refreshes do not show a loading indicator.
 

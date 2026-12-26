@@ -541,7 +541,9 @@ export function DesktopWorkbenchPaneView({
                 ref={rightWorkspacePanelRef}
                 showWorkbenchBackground={hasMainBackground && !rightPanelExpanded}
                 visible={paneVisible && workbenchVisible && rightPanelPresent}
-                renderTabsInAppTitlebar={!assistantSurface && !splitMode}
+                renderTabsInAppTitlebar={
+                  presentation === 'workbench' && !assistantSurface && !splitMode
+                }
                 expanded={rightPanelExpanded}
                 activeView={effectiveRightPanelView}
                 openTabs={effectiveRightPanelTabs}

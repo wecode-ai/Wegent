@@ -158,6 +158,8 @@ export function DesktopWorkbenchLayoutView({
     sidebarWidth,
     handleSidebarResizeStart,
   } = model
+  const focused = Boolean(workspaceTabs?.focusedWindow)
+  const showSidebar = routeActive && !settingsOpen && !routeWorkItemsOpen && !focused
   const standInSurface = useRef<HTMLDivElement>(null)
   const [focusStandInEntry, setFocusStandInEntry] = useState<number>()
   useFocusRequest(standInSurface, focusStandInEntry, {
@@ -282,11 +284,8 @@ export function DesktopWorkbenchLayoutView({
     <div className="relative flex h-full overflow-hidden bg-transparent text-text-primary">
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {!routeWorkItemsOpen && <WorkbenchBackground />}
-        {routeActive &&
-          !settingsOpen &&
-          !routeWorkItemsOpen &&
-          renderDesktopSidebar({ collapsed: effectiveSidebarCollapsed })}
-        {routeActive && !settingsOpen && !routeWorkItemsOpen && effectiveSidebarCollapsed && (
+        {showSidebar && renderDesktopSidebar({ collapsed: effectiveSidebarCollapsed })}
+        {showSidebar && effectiveSidebarCollapsed && (
           <>
             <div
               data-testid="desktop-sidebar-hover-edge"
@@ -509,6 +508,7 @@ export function DesktopWorkbenchLayoutView({
               aria-hidden={routeWorkItemsOpen || taskBoardOpen}
             >
               <DesktopWorkbenchMain
+                presentation={focused ? 'focused' : 'workbench'}
                 retainTaskPanes={!routeWorkItemsOpen}
                 visible={routeActive && !settingsOpen && !taskBoardOpen && !routeWorkItemsOpen}
                 assistantSurface={

@@ -156,13 +156,15 @@ export function workspaceTabsStorageKey(scope: string): string {
 export function persistWorkspaceTabs(
   scope: string,
   tabs: WorkspaceTab[],
-  activeTabId: string
+  activeTabId: string,
+  focused?: boolean
 ): void {
   workspaceTabsStorage(scope).setItem(
     workspaceTabsStorageKey(scope),
     JSON.stringify({
       activeTabId,
       tabs,
+      focused: focused || undefined,
     })
   )
 }

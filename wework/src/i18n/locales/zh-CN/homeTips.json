@@ -1266,6 +1266,11 @@
       "id": "directWorkbenchSettings",
       "module": "settings",
       "text": "在个人任务里说“把这台设备的个人任务并发数调到 3”，AI 会直接保存设置并核对结果。"
+    },
+    {
+      "id": "focusedTaskWindow",
+      "module": "sidebar",
+      "text": "双击侧栏里的会话，在精简窗口中继续对话。需要侧栏和标签页时，点标题栏的「完整版」。"
     }
   ]
 }
