@@ -256,6 +256,8 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 
 插件安装、单个 Skill、应用授权在[插件与 Skills](./plugins-and-skills.md)。**插件 → 管理插件 → Codex 插件 → 插件名称** 与插件市场打开同一详情页。设备管理在[设备与云端工作](./devices.md)；助理角色与来源在[我的助理](./personal-stand-in.md)。详细流程由专题维护，本页不复制多份。
 
+从 **左侧栏 → 插件 → 管理插件** [查看当前账号和设备可用的插件分类](./plugins-and-skills.md#plugin-management)。
+
 桌面端从 **左侧栏 → 插件 → 创建 → 添加 MCP 服务器** 接入本机命令或 HTTP 服务。在 **插件 → 管理插件 → MCP** 中编辑、启停或移除，见[自定义 MCP 服务器](./plugins-and-skills.md#custom-mcp)。
 
 在 **左侧栏 → 插件 → 插件详情 → 应用授权** 管理已安装插件的本机登录。同组多个应用先点击 **管理连接**，再选择应用。本机已连接时可直接 **退出登录**，无需等待后台同步。见[本机认证与云端恢复](./plugins-and-skills.md#plugin-authorization-recovery)。

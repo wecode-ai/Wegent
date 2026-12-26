@@ -400,6 +400,7 @@ export function useScrollRequest(
     enabled = true,
     block = "nearest",
     inline,
+    container,
     behavior,
     animationFrame = false,
     onScroll,
@@ -407,6 +408,7 @@ export function useScrollRequest(
     enabled?: boolean;
     block?: ScrollLogicalPosition;
     inline?: ScrollLogicalPosition;
+    container?: "nearest" | "all";
     behavior?: ScrollBehavior;
     animationFrame?: boolean;
     onScroll?(phase: "before" | "after", target: HTMLElement | null): void;
@@ -426,6 +428,7 @@ export function useScrollRequest(
       node?.scrollIntoView?.({
         block,
         ...(inline ? { inline } : {}),
+        ...(container ? { container } : {}),
         ...(behavior ? { behavior } : {}),
       });
       observer.current?.("after", node);
@@ -443,6 +446,7 @@ export function useScrollRequest(
     enabled,
     block,
     inline,
+    container,
     behavior,
     animationFrame,
   ]);

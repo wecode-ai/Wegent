@@ -36,8 +36,16 @@ export function startManagedPlugins(
   const { signal } = lifetime
   let timer: ReturnType<typeof setTimeout> | undefined
   const clients = new Map<string, Awaited<ReturnType<typeof loadClient>>>()
-  let items: ManagedPluginControls['items'] = []
+  let controls: ManagedPluginControls | undefined
   let busy = false
+  const refresh: ManagedPluginControls['refresh'] = change => sync(true, change)
+
+  function publish(items: ManagedPluginControls['items'], failed: boolean) {
+    if (!items.length && !controls?.items.length) return
+    if (controls?.items === items && controls.busy === busy && controls.failed === failed) return
+    controls = { items, busy, failed, refresh }
+    update(controls)
+  }
 
   async function reset() {
     const previous = [...clients.values()]
@@ -49,13 +57,13 @@ export function startManagedPlugins(
     await Promise.all([reset(), backend.request('release', { owner })]).catch(() => {})
   }
 
-  async function refresh(change?: { id: string; enabled: boolean }) {
+  async function sync(interactive = false, change?: { id: string; enabled: boolean }) {
     if (busy || signal.aborted) return
     busy = true
     clearTimeout(timer)
-    if (change) update({ items, busy, failed: false, refresh })
+    let items = controls?.items ?? []
+    if (interactive) publish(items, controls?.failed ?? false)
     let failed = false
-    let changed = Boolean(change)
     try {
       const token = getTokenForAccount?.(apiBaseUrl, userId)
       if (!token || !apiBaseUrl || !userId) throw Error('Missing session')
@@ -65,7 +73,6 @@ export function startManagedPlugins(
       } | null>('sync', { owner, apiBaseUrl, userId, token, change })
       if (signal.aborted) return await release()
       if (!result) return
-      changed = true
       items = result.items
       const keep = new Set(result.clients.map(p => p.hash))
       for (const [hash, fiber] of clients) {
@@ -89,12 +96,12 @@ export function startManagedPlugins(
     } finally {
       busy = false
       if (!signal.aborted) {
-        if (changed || failed) update({ items, busy, failed, refresh })
-        timer = setTimeout(refresh, 240000)
+        publish(items, failed)
+        timer = setTimeout(sync, 240000)
       }
     }
   }
-  void refresh()
+  void sync()
   return () => {
     lifetime.abort()
     clearTimeout(timer)

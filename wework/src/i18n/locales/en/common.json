@@ -4340,7 +4340,7 @@
     "cloud_connection_online_devices": "Online cloud devices",
     "managed_plugins_title": "Server plugins",
     "managed_plugins_notice": "Enabling a plugin runs code from this server on this device. Your choice applies to this account and device only.",
-    "managed_plugins_retry": "Plugin sync failed. Retry",
+    "managed_plugins_failed": "Plugin sync failed. Switches show the last synced settings.",
     "cloud_connection_disconnect": "Disconnect",
     "cloud_models_title": "Cloud models",
     "cloud_models_desc": "Server models appear in the workbench model selector.",
