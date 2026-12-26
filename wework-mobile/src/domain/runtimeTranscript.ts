@@ -12,6 +12,7 @@ import type {
   RuntimeTranscriptResponse,
 } from '@/types/runtime'
 import { prependPositionedBlocks } from './positionedBlockPage'
+import { projectedAgent } from './mobileProcessingBlocks'
 import { attachLaterChildren, pendingChildren, type PendingChildren } from './transcriptChildren'
 
 export interface TranscriptEdges {
@@ -36,11 +37,12 @@ export function projectMobileRuntimeTranscript(
   const page = projectRuntimePaneTranscript(response)
   const superseded = new Set(page.supersededTurnIds)
   const turns = page.turns.filter(turn => turn.id === null || !superseded.has(turn.id))
-  const messages = mobileRows(turns, page.turns.length ? undefined : page.messages)
+  const messages = mobileRows(response, turns, page.turns.length ? undefined : page.messages)
   return { ...response, messages }
 }
 
 function mobileRows(
+  source: Pick<RuntimeTranscriptResponse, 'taskId' | 'threadId'>,
   turns: Turn[],
   messages = projectRuntimeConversationTurns(turns)
 ): RuntimeTranscriptMessage[] {
@@ -66,10 +68,13 @@ function mobileRows(
         remapped[slot] = { type: 'block', id: block.id }
       }
       slot++
-      return { ...block }
+      return block.type === 'subagent' ? projectedAgent(block) : { ...block }
     })
     return {
       ...message,
+      taskId: source.taskId,
+      threadId: source.threadId || undefined,
+      sessionOffset: turn?.sessionOffset,
       blocks,
       runtimeItems: remapped ?? display,
       completedAt: turn?.completedAt ?? message.completedAt,
@@ -92,9 +97,9 @@ export interface JoinedReply {
 
 // Only the first visible row can straddle a page boundary. Older guidance can
 // change its view ID, so locate it by native item before falling back to row ID.
-function projectedPrefix(current: Turn, joined: Turn) {
-  const first = mobileRows([current])[0]
-  const rows = mobileRows([joined])
+function projectedPrefix(page: RuntimeTranscriptResponse, current: Turn, joined: Turn) {
+  const first = mobileRows(page, [current])[0]
+  const rows = mobileRows(page, [joined])
   if (!first) return { rows }
   const previousItems = new Set(first.runtimeItems?.map(item => item.id))
   let at = rows.findIndex(row => row.runtimeItems?.some(item => previousItems.has(item.id)))
@@ -162,7 +167,7 @@ export function latestTranscriptPage(
       latest = new Map(latest).set(joined.id, joined)
       page = {
         ...page,
-        messages: mobileRows([joined, ...native.turns.slice(1)]),
+        messages: mobileRows(page, [joined, ...native.turns.slice(1)]),
       }
     }
   }
@@ -199,7 +204,7 @@ export function olderTranscriptPage(
     latest: previous?.latest ?? new Map(),
     olderChildren: pendingChildren(turns, previous?.olderChildren),
   }
-  const messages = native && turns !== native.turns ? mobileRows(turns) : page.messages
+  const messages = native && turns !== native.turns ? mobileRows(page, turns) : page.messages
   if (!last?.id || !current || !sameTurn(last, current) || superseded.has(last.id))
     return { edges, messages }
   const directly =
@@ -211,7 +216,7 @@ export function olderTranscriptPage(
   if (sameTurn(edges.latest.get(last.id), last))
     edges.latest = new Map(edges.latest).set(last.id, joined)
   if (directly) return { edges, next: directly.next }
-  const { rows, boundary } = projectedPrefix(current, joined)
+  const { rows, boundary } = projectedPrefix(page, current, joined)
   return {
     edges,
     messages: [...messages.filter(row => row.turnId !== last.id), ...rows],

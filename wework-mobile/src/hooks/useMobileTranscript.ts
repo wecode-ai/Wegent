@@ -4,6 +4,7 @@ import { chatReducer, type ChatAction } from '@/domain/chatReducer'
 import { userMessageIndices } from '@/domain/editableGuidance'
 import { resolveMobileUserInput } from '@/domain/requestUserInput'
 import { olderTranscriptPage, type TranscriptEdges } from '@/domain/runtimeTranscript'
+import { withoutSupersededChildren } from '@/domain/transcriptChildren'
 import {
   changedStreamIndex,
   createPreviewOverlay,
@@ -637,17 +638,16 @@ export function useMobileTranscript(
               messages: excludeSupersededMessages(page.messages, superseded),
               boundary: page.boundary,
             }
-            entry.messages = chatReducer(
-              excludeSupersededMessages(entry.messages, superseded),
-              prepend
-            )
+            const prependHistory = (rows: ChatMessage[]) =>
+              withoutSupersededChildren(
+                chatReducer(excludeSupersededMessages(rows, superseded), prepend),
+                superseded
+              )
+            entry.messages = prependHistory(entry.messages)
             for (const settled of entry.settledInputs.values())
               entry.messages = chatReducer(entry.messages, settled)
             if (entry.hydrationMessages) {
-              entry.hydrationMessages = chatReducer(
-                excludeSupersededMessages(entry.hydrationMessages, superseded),
-                prepend
-              )
+              entry.hydrationMessages = prependHistory(entry.hydrationMessages)
             }
           }
           entry.edges = page.edges

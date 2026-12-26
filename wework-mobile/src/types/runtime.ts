@@ -151,6 +151,9 @@ export interface RuntimeTranscriptMessage extends RuntimeAssistantMetadata {
   runtimeGuidance?: boolean | null
   id: string
   runtimeItemId?: string
+  taskId?: string
+  threadId?: string
+  sessionOffset?: number
   role: 'user' | 'assistant' | 'system' | 'tool' | string
   content: string
   attachments?: Attachment[]
@@ -342,6 +345,8 @@ export interface ChatMessage extends RuntimeAssistantMetadata {
   id: string
   runtimeItemId?: string
   taskId?: string
+  threadId?: string
+  sessionOffset?: number
   subtaskId?: string
   turnId?: string
   role: 'user' | 'assistant' | 'system'

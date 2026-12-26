@@ -61,6 +61,7 @@ interface BlockPosition {
 }
 interface BlockLayout {
   positions: Map<string, BlockPosition>
+  crossTurnParents?: Map<number, Set<string>>
   parent?: object
   thinking?: object
   allRoots: boolean
@@ -112,9 +113,20 @@ function layout(blocks: ChatProcessingBlock[]) {
   let firstTimed = -1
   let lastTimed = -1
   let collapseBlockers = 0
-  function add(items: (ChatProcessingBlock | ProcessingBlock)[], parent?: BlockPosition) {
+  let crossTurnParents: BlockLayout['crossTurnParents']
+  function add(
+    items: (ChatProcessingBlock | ProcessingBlock)[],
+    parent?: BlockPosition,
+    root?: number
+  ) {
     items.forEach((block, index) => {
       const position = { index, parent }
+      if (root !== undefined && blocks[root]!.subtaskId !== block.subtaskId) {
+        crossTurnParents ??= new Map()
+        const turns = crossTurnParents.get(root) ?? new Set<string>()
+        turns.add(block.subtaskId)
+        crossTurnParents.set(root, turns)
+      }
       if (!parent) {
         if (keepsTimelineOpen(block)) collapseBlockers++
         if (block.type !== 'thinking') {
@@ -128,12 +140,13 @@ function layout(blocks: ChatProcessingBlock[]) {
       )
         allRoots = false
       if (!parent || !positions.has(block.id)) positions.set(block.id, position)
-      if (block.type === 'subagent' && block.children) add(block.children, position)
+      if (block.type === 'subagent' && block.children) add(block.children, position, root ?? index)
     })
   }
   add(blocks)
   const result: BlockLayout = {
     positions,
+    crossTurnParents,
     allRoots,
     firstTimed,
     lastTimed,
@@ -141,6 +154,10 @@ function layout(blocks: ChatProcessingBlock[]) {
   }
   layouts.set(blocks, result)
   return result
+}
+
+export function crossTurnParents(blocks: ChatProcessingBlock[]) {
+  return layout(blocks).crossTurnParents
 }
 
 export function processingSummary(blocks?: ChatProcessingBlock[]) {

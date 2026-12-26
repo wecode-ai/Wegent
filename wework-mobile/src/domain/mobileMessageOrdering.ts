@@ -15,6 +15,7 @@ import {
   retainSubagentRows,
 } from './mobileSubagents'
 import { runtimeAssistantViewId } from '../../../packages/chat-core/src/runtime-turn-projection'
+import { idField, recordField } from '../../../packages/chat-core/src/response-api-decoder'
 import {
   createResponseApiStreamState,
   emitResponseApiEvent,
@@ -338,11 +339,16 @@ function recoverSubagents(live: ChatMessage, next: ChatMessage) {
   let observed: ReturnType<typeof mobileSubagentSummary> | undefined
   let blocks: ChatMessage['blocks']
   for (const [index, block] of next.blocks.entries()) {
-    if (block.type !== 'subagent' || !block.agentThreadId || block.children?.length) continue
+    if (block.type !== 'subagent' || !block.agentThreadId) continue
+    if (
+      block.children?.length &&
+      (isTerminalBlockStatus(block.status) || !sameNativeSession(live, next))
+    )
+      continue
     observed ??= mobileSubagentSummary([live])
     const prior = observed.owners.latest(block.agentThreadId)
     if (!prior || !sameNativeSubagent(prior, block)) continue
-    const children = prior.children
+    const children = block.children?.length ? undefined : prior.children
     const settled = isTerminalBlockStatus(prior.status) && isActiveStatus(block.status)
     if (!children?.length && !settled) continue
     blocks ??= next.blocks.slice()
@@ -374,7 +380,20 @@ export function sameMessageTurn(a: ChatMessage, b: ChatMessage) {
   return (
     !!a.subtaskId &&
     a.subtaskId === b.subtaskId &&
+    (a.sessionOffset ?? 0) === (b.sessionOffset ?? 0) &&
+    (!a.taskId || !b.taskId || a.taskId === b.taskId) &&
+    (!a.threadId || !b.threadId || a.threadId === b.threadId) &&
     (a.turnId ?? a.subtaskId) === (b.turnId ?? b.subtaskId)
+  )
+}
+
+function sameNativeSession(a: ChatMessage, b: ChatMessage) {
+  return (
+    !!a.taskId &&
+    a.taskId === b.taskId &&
+    !!a.threadId?.trim() &&
+    a.threadId === b.threadId &&
+    (a.sessionOffset ?? 0) === (b.sessionOffset ?? 0)
   )
 }
 
@@ -466,6 +485,7 @@ function insertSnapshotEntries(
 
 export interface StreamIdentity {
   taskId?: string
+  threadId?: string
   subtaskId: string
   clientUserMessageId?: string
   itemId?: string
@@ -507,6 +527,69 @@ export function nativeSubagentTarget(
 ) {
   const { index } = streamAssistantTarget(state, { subtaskId, itemId, parentToolUseId })
   return nativeSubagentBlock(state[index], itemId, parentToolUseId)
+}
+
+export function nativeSubagentStatus(data: Record<string, unknown>) {
+  const id = idField(data, 'blockId') ?? idField(data, 'block_id')
+  if (!id?.startsWith('subagent-')) return
+  const updates = recordField(data, 'updates')
+  const status = updates.agentStatus ?? updates.agent_status
+  if (status == null) return
+  const terminal =
+    data.block == null &&
+    data.replacesItemId == null &&
+    data.replaces_item_id == null &&
+    updates.parentToolUseId == null &&
+    updates.parent_tool_use_id == null &&
+    ((status === 'done' && updates.status === 'done') ||
+      (status === 'interrupted' && updates.status === 'error'))
+  return { id, thread: id.slice('subagent-'.length), terminal }
+}
+
+// A wait reports its own turn, but the executor addresses the original
+// spawn by native thread ID. Never bind the wait's user to the spawn.
+export function nativeSubagentStatusTarget(
+  state: ChatMessage[],
+  identity: StreamIdentity,
+  data: Record<string, unknown>
+): StreamIdentity | undefined {
+  const notification = nativeSubagentStatus(data)
+  if (!notification) return identity
+  const { id, thread, terminal } = notification
+  const { index } = streamAssistantTarget(state, { subtaskId: identity.subtaskId, itemId: id })
+  const source = state[index]
+  if (
+    !thread.trim() ||
+    !source ||
+    source.runtimeStatus === 'cancelled' ||
+    (source.sessionOffset ?? 0) !== 0 ||
+    (source.taskId && identity.taskId && source.taskId !== identity.taskId) ||
+    (source.threadId && identity.threadId && source.threadId !== identity.threadId)
+  )
+    return
+  if (source.blocks && blockPosition(source.blocks, id)) {
+    const block = nativeSubagentBlock(source, id)?.block
+    return block?.type === 'subagent' &&
+      block.agentThreadId === thread &&
+      isActiveStatus(block.status)
+      ? identity
+      : undefined
+  }
+  if (!terminal || !identity.taskId || source.taskId !== identity.taskId) return
+  const agent = mobileSubagentSummary(state).owners.latest(thread)
+  if (!agent || agent.id !== id || agent.agentThreadId !== thread || !isActiveStatus(agent.status))
+    return
+  const target = { subtaskId: agent.subtaskId, itemId: id }
+  const ownerIndex = streamAssistantTarget(state, target).index
+  const owner = state[ownerIndex]
+  if (!owner || ownerIndex >= index || !sameNativeSession(source, owner)) return
+  const block = nativeSubagentBlock(owner, id)?.block
+  if (
+    block?.type === 'subagent' &&
+    sameNativeSubagent(block, agent) &&
+    isActiveStatus(block.status)
+  )
+    return target
 }
 
 export function nativeSubagentBlock(
@@ -570,6 +653,7 @@ export function updateStreamAssistant(
         afterUser ? `after:${state[boundary].runtimeItemId ?? state[boundary].id}` : 'assistant'
       ),
       taskId: identity.taskId,
+      ...(identity.threadId && { threadId: identity.threadId }),
       subtaskId: identity.subtaskId,
       runtimeClientUserMessageId: identity.clientUserMessageId,
       role: 'assistant',
@@ -590,6 +674,7 @@ export function updateStreamAssistant(
   const message = update({
     ...previous,
     taskId: identity.taskId ?? previous.taskId,
+    ...(!previous.threadId && identity.threadId && { threadId: identity.threadId }),
     runtimeClientUserMessageId: client,
   })
   const next = replaceAssistant(state, index, message, earlier)

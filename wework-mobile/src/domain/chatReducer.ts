@@ -58,6 +58,7 @@ import {
   withUploadPreviews,
   mergeLatestMessages,
   nativeSubagentBlock,
+  nativeSubagentStatusTarget,
   uniqueMessages,
   updateStreamAssistant as updateAssistant,
   type InterruptedRow,
@@ -162,7 +163,7 @@ export function chatReducer(state: ChatMessage[], action: ChatAction): ChatMessa
     if (action.event.name === 'response.output_text.discarded') {
       return discardStreamOutput(state, action.event.payload)
     }
-    const identity = streamIdentity(action.event.payload)
+    const identity = streamIdentity(state, action.event)
     if (!identity) return state
     const bound = bindStreamUser(state, identity)
     const next = applyRuntimeEvent(bound, action.event, identity)
@@ -268,6 +269,9 @@ function toChatMessage(message: RuntimeTranscriptMessage, index: number): ChatMe
         ? (message.clientUserMessageId ?? message.client_user_message_id ?? message.id)
         : message.id || `history-${index}`,
     role,
+    ...(message.taskId && { taskId: message.taskId }),
+    ...(message.threadId && { threadId: message.threadId }),
+    ...(message.sessionOffset !== undefined && { sessionOffset: message.sessionOffset }),
     ...(message.runtimeItemId && { runtimeItemId: message.runtimeItemId }),
     ...(subtaskId && { subtaskId }),
     ...(turnId && { turnId }),
@@ -829,14 +833,24 @@ function updateAssistantById(
   return state.map((message, messageIndex) => (messageIndex === index ? update(message) : message))
 }
 
-function streamIdentity(payload: Record<string, unknown>): StreamIdentity | null {
+export function streamThreadId(payload: Record<string, unknown>, data: Record<string, unknown>) {
+  return (
+    idValue(payload.threadId) ??
+    idValue(payload.thread_id) ??
+    idValue(data.threadId) ??
+    idValue(data.thread_id)
+  )
+}
+
+function streamIdentity(state: ChatMessage[], { payload, name }: RuntimeStreamEvent) {
   const data = eventData(payload)
-  const base = eventBase(payload)
+  const base = eventBase(payload, data)
   const subtaskId = base.subtaskId
   if (!subtaskId) return null
-  return {
+  const identity: StreamIdentity = {
     subtaskId,
     taskId: base.taskId,
+    threadId: streamThreadId(payload, data),
     clientUserMessageId: base.clientUserMessageId,
     itemId:
       idValue(data.itemId) ??
@@ -847,6 +861,13 @@ function streamIdentity(payload: Record<string, unknown>): StreamIdentity | null
       idValue(record(data.item).id) ??
       idValue(data.call_id),
   }
+  if (name === 'response.created') {
+    const task = record(data.task)
+    if (base.taskId && task.taskId === base.taskId) identity.threadId ??= idValue(task.threadId)
+  }
+  return name === 'response.block.updated'
+    ? nativeSubagentStatusTarget(state, identity, data)
+    : identity
 }
 
 function eventData(payload: Record<string, unknown>): Record<string, unknown> {

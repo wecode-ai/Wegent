@@ -17,6 +17,17 @@ import type {
   ChatSubagentBlock,
 } from '@/types/runtime'
 
+// Only the PC projector has already validated the source turn of each nested
+// child. Re-parsing its tree as a raw event would stamp every child with the
+// owner's turn and timestamp. Never trust a wire block's own subtaskId.
+const projectedAgents = new WeakMap<object, ChatSubagentBlock>()
+
+export function projectedAgent(block: ChatSubagentBlock) {
+  const row = { ...block }
+  projectedAgents.set(row, block)
+  return row
+}
+
 export function sameNativeSubagent(prior: ChatSubagentBlock, block: ChatSubagentBlock) {
   return (
     !!block.agentThreadId &&
@@ -114,6 +125,8 @@ export function normalizeBlock(
   const block = record(value)
   const type = stringValue(block.type)
   if (type === 'subagent') {
+    const projected = projectedAgents.get(block)
+    if (projected?.subtaskId === subtaskId) return projected
     const normalized = normalizeProcessingBlock(
       subtaskId,
       block,

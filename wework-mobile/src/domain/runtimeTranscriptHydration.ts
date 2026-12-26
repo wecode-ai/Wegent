@@ -7,9 +7,13 @@ import {
   stringField,
 } from '../../../packages/chat-core/src/response-api-decoder'
 import { normalizeBlockStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
-import { chatReducer, type ChatAction } from './chatReducer'
+import { chatReducer, streamThreadId, type ChatAction } from './chatReducer'
 import { latestPageChildren, latestTranscriptPage, type TranscriptEdges } from './runtimeTranscript'
-import { parentUpdates, refreshRetainedParent } from './transcriptChildren'
+import {
+  parentUpdates,
+  refreshRetainedParent,
+  withoutSupersededChildren,
+} from './transcriptChildren'
 import {
   appendTextDelta,
   hasTextGap,
@@ -18,6 +22,7 @@ import {
 } from './mobileMessageFields'
 import {
   acceptsNativeBlockEvent,
+  nativeSubagentStatus,
   nativeSubagentTarget,
   sameMessageTurn,
   type InterruptedRow,
@@ -132,6 +137,7 @@ export function hydrateRuntimeTranscript(
           running: transcript.running,
           recovery: recovering ? gaps : undefined,
         })
+  messages = withoutSupersededChildren(messages, superseded)
   const statusByTurn = new Map<string, ChatMessage['status']>()
   const runningCommands = new Map<string, Set<string>>()
   for (const message of snapshot) {
@@ -167,7 +173,11 @@ export function hydrateRuntimeTranscript(
       if (
         (subtaskId && superseded.has(subtaskId)) ||
         (threadId && transcript.threadId && threadId !== transcript.threadId) ||
-        (options.changedThread && !threadId && (!subtaskId || !snapshotTurns.has(subtaskId)))
+        (options.changedThread &&
+          !threadId &&
+          (!subtaskId ||
+            !snapshotTurns.has(subtaskId) ||
+            (name === 'response.block.updated' && nativeSubagentStatus(data))))
       )
         continue
       const turnStatus = subtaskId ? statusByTurn.get(subtaskId) : undefined
@@ -203,11 +213,7 @@ export function transcriptEventIdentity(action: Extract<ChatAction, { type: 'str
   const data = eventResult(payload)
   return {
     subtaskId: eventBase(payload, data).subtaskId,
-    threadId:
-      idField(payload, 'threadId') ??
-      idField(payload, 'thread_id') ??
-      idField(data, 'threadId') ??
-      idField(data, 'thread_id'),
+    threadId: streamThreadId(payload, data),
   }
 }
 
@@ -317,6 +323,9 @@ function updatesIndependentBlock(
   if (!created && terminal && running?.has(id) && parentId == null) return true
   const parent = typeof parentId === 'string' ? parentId : undefined
   if (!messages || (data.block != null && (idField(inline, 'id') !== id || !parent))) return false
+  // A later wait can finish a spawn outside this turn. The reducer verifies
+  // its task, active session and native owner before applying the notification.
+  if (!created && terminal && nativeSubagentStatus(data)?.terminal) return true
   const target = nativeSubagentTarget(messages, subtaskId, id, parent)
   if (!target || !acceptsNativeBlockEvent(target, created ? 'created' : status)) return false
   const { block } = target

@@ -5,12 +5,12 @@ import type {
 } from '../../../packages/chat-core/src/runtime-conversation'
 import { nestWorkbenchProcessingBlocks } from '../../../packages/chat-core/src/workbench-message-reducer'
 import type { ChatMessage } from '@/types/runtime'
-import { normalizeBlock } from './mobileProcessingBlocks'
-import { replaceBlockContents } from './mobileSubagents'
+import { crossTurnParents, replaceBlockContents } from './mobileSubagents'
+import { createIndexedEditor } from './transcriptRows'
 import type { TranscriptEdges } from './runtimeTranscript'
 
-// The PC projector hides a child until its owner is loaded. Keep only those
-// links across page boundaries, separately for the replaceable latest page.
+// Track flat links even after their owner arrives. A later read can replace
+// the child turn without returning the earlier owner on the same page.
 interface Child {
   turnId: string
   block: ProcessingBlock
@@ -18,7 +18,6 @@ interface Child {
 }
 export interface PendingChildren {
   links: BTree<string, Child>
-  parents: BTree<string, number>
 }
 
 function key(session: number | undefined, id: string) {
@@ -27,7 +26,6 @@ function key(session: number | undefined, id: string) {
 
 export function pendingChildren(turns: Turn[], later?: PendingChildren): PendingChildren {
   let links: BTree<string, Child> = later?.links ?? EmptyBTree
-  let parents: BTree<string, number> = later?.parents ?? EmptyBTree
   // Walk backward so earlier pages prepend to the existing child order.
   for (let i = turns.length - 1; i >= 0; i--) {
     const turn = turns[i]!
@@ -36,16 +34,12 @@ export function pendingChildren(turns: Turn[], later?: PendingChildren): Pending
       const item = turn.items[j]!
       if (item.type !== 'block') continue
       const block = item.block
-      if (block.type === 'subagent') {
-        parents = parents.with(turn.id, turn.sessionOffset ?? 0)
-        if (links.size) links = links.without(key(turn.sessionOffset, block.id), true)
-      }
       if (!block.parentToolUseId) continue
       const parent = key(turn.sessionOffset, block.parentToolUseId)
       links = links.with(parent, { turnId: turn.id, block, next: links.get(parent) }, true)
     }
   }
-  return { links, parents }
+  return { links }
 }
 
 export function attachLaterChildren(
@@ -94,11 +88,7 @@ export function parentUpdates(edges: TranscriptEdges | undefined, latest?: Pendi
   const targets = new Map<ChatMessage, ParentSlot[]>()
   function observe(message: ChatMessage, id: string, index: number) {
     if (!message.subtaskId) return
-    const session =
-      edges?.olderChildren?.parents.get(message.subtaskId) ??
-      previous?.parents.get(message.subtaskId)
-    if (session === undefined) return
-    const owner = key(session, id)
+    const owner = key(message.sessionOffset, id)
     if (!previous?.links.has(owner) && !latest?.links.has(owner)) return
     const slots = targets.get(message) ?? []
     slots.push({ index, owner })
@@ -133,12 +123,61 @@ export function refreshRetainedParent(
     if (!remove.size && !children.length) continue
     const retained = block.children?.filter(child => !remove.has(child.id))
     const [updated] = nestWorkbenchProcessingBlocks([{ ...block, children: retained }, ...children])
-    const next = normalizeBlock(row.subtaskId, updated, block.createdAt)
-    if (next?.type !== 'subagent' || next.id !== block.id) continue
+    if (updated?.type !== 'subagent' || updated.id !== block.id) continue
     blocks = replaceBlockContents(blocks ?? row.blocks, index, {
       ...block,
-      children: next.children,
+      children: updated.children,
     })
   }
   return blocks ? { ...row, blocks } : row
+}
+
+// Supersession can arrive after the child turn has rolled off the latest
+// page. Its canonical source survives on the nested block, not the parent.
+function retainedChildren(children: ProcessingBlock[], removed: ReadonlySet<string>) {
+  let kept: ProcessingBlock[] | undefined
+  children.forEach((child, index) => {
+    if (removed.has(child.subtaskId)) {
+      kept ??= children.slice(0, index)
+      return
+    }
+    if (child.type === 'subagent' && child.children?.length) {
+      const nested = retainedChildren(child.children, removed)
+      if (nested !== child.children) {
+        kept ??= children.slice(0, index)
+        child = { ...child, children: nested }
+      }
+    }
+    kept?.push(child)
+  })
+  return kept ?? children
+}
+
+const editRetainedRow = createIndexedEditor<ChatMessage>()
+
+export function withoutSupersededChildren(rows: ChatMessage[], removed: ReadonlySet<string>) {
+  if (!removed.size) return rows
+  let next = rows
+  rows.forEach((row, i) => {
+    if (!row.blocks?.length) return
+    const parents = crossTurnParents(row.blocks)
+    if (!parents) return
+    let blocks = row.blocks
+    for (const [index, turns] of parents) {
+      const block = blocks[index]!
+      if (block.type !== 'subagent' || !block.children?.length) continue
+      if (!intersects(turns, removed)) continue
+      const children = retainedChildren(block.children, removed)
+      if (children !== block.children)
+        blocks = replaceBlockContents(blocks, index, { ...block, children })
+    }
+    if (blocks !== row.blocks) next = editRetainedRow(next, i, { ...row, blocks })
+  })
+  return next
+}
+
+function intersects(a: ReadonlySet<string>, b: ReadonlySet<string>) {
+  if (a.size > b.size) return intersects(b, a)
+  for (const id of a) if (b.has(id)) return true
+  return false
 }

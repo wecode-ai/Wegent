@@ -4,6 +4,7 @@ import { projectRuntimeAssistantDisplay } from '../../../packages/chat-core/src/
 import { PLUGIN_WORKSPACE_RESULT_MARKER } from '../../../packages/chat-core/src/plugin-workspace-result'
 import { chatReducer, type ChatAction, type RuntimeStreamEvent } from './chatReducer'
 import { projectAssistantTimeline } from './messagePresentation'
+import { collectMobileSubagents, mobileSubagentActive } from './mobileSubagents'
 import { projectMobileRuntimeTranscript } from './runtimeTranscript'
 import { hydrateRuntimeTranscript } from './runtimeTranscriptHydration'
 import type { RuntimeTranscriptResponse } from '@/types/runtime'
@@ -65,6 +66,148 @@ function toolSnapshot(
     ],
   })
 }
+
+describe('native subagent waits across turns', () => {
+  const block = {
+    id: 'subagent-worker',
+    type: 'subagent',
+    agent_thread_id: 'worker',
+    status: 'streaming',
+  } as const
+  const update = {
+    name: 'response.block.updated',
+    payload: {
+      taskId: 'task',
+      subtaskId: 'wait',
+      clientUserMessageId: 'later-user',
+      data: { block_id: block.id, updates: { status: 'done', agent_status: 'done' } },
+    },
+  }
+  const page = (spawnOffset = 0, waitOffset = 0, worker = 'worker', content = 'Live') =>
+    projectMobileRuntimeTranscript({
+      taskId: 'task',
+      threadId: 'root',
+      workspacePath: '/work',
+      runtime: 'codex',
+      messages: [],
+      turns: [
+        {
+          id: 'spawn',
+          status: 'completed',
+          sessionOffset: spawnOffset,
+          items: [
+            {
+              id: 'item',
+              type: 'block',
+              block: {
+                ...block,
+                agent_thread_id: worker,
+                children: [
+                  {
+                    id: 'child',
+                    type: 'text',
+                    content,
+                    status: 'done',
+                    parent_tool_use_id: block.id,
+                  },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          id: 'wait',
+          status: 'completed',
+          sessionOffset: waitOffset,
+          items: [{ id: 'reply', type: 'assistant_text', content: 'Root reply' }],
+        },
+      ],
+    })
+  it('settles the spawn without moving either reply or binding the later user', () => {
+    const snapshot = page()
+    const initial = hydrateRuntimeTranscript([], snapshot, [], false)
+    const live = stream(initial.messages, update)
+    const replay = hydrateRuntimeTranscript(
+      initial.messages,
+      snapshot,
+      [{ type: 'stream', event: update }],
+      true,
+      { recovering: true, edges: initial.edges }
+    )
+    expect(live[1]).toBe(initial.messages[1])
+    for (const rows of [live, replay.messages]) {
+      expect(rows).toMatchObject([
+        { subtaskId: 'spawn', status: 'completed', runtimeClientUserMessageId: undefined },
+        { subtaskId: 'wait', status: 'completed', content: 'Root reply' },
+      ])
+      const [agent] = collectMobileSubagents(rows)
+      expect(agent).toMatchObject({ agentStatus: 'done', status: 'done', agentThreadId: 'worker' })
+      expect(mobileSubagentActive(agent!)).toBe(false)
+      expect(stream(rows, update)).toBe(rows)
+    }
+    const refreshed = hydrateRuntimeTranscript(live, page(0, 0, 'worker', 'Snapshot'), [], true)
+    expect(collectMobileSubagents(refreshed.messages)[0]).toMatchObject({
+      status: 'done',
+      children: [{ content: 'Snapshot' }],
+    })
+    const older = hydrateRuntimeTranscript(live, page(-1), [], true)
+    expect(collectMobileSubagents(older.messages)[0]?.status).toBe('streaming')
+  })
+
+  it('accepts a live interruption only from a turn opened on the same thread', () => {
+    const initial = hydrateRuntimeTranscript([], page(), [], false).messages
+    const taskId = 'task'
+    const subtaskId = 'latest'
+    for (const threadId of [undefined, 'other', 'root']) {
+      const active = stream(initial, {
+        name: 'response.created',
+        payload: { taskId, subtaskId, data: { task: { taskId, threadId } } },
+      })
+      const result = stream(active, {
+        name: update.name,
+        payload: {
+          taskId,
+          subtaskId,
+          data: { block_id: block.id, updates: { agent_status: 'interrupted', status: 'error' } },
+        },
+      })
+      if (threadId !== 'root') expect(result).toBe(active)
+      else
+        expect(collectMobileSubagents(result)[0]).toMatchObject({
+          agentStatus: 'interrupted',
+          status: 'error',
+        })
+    }
+  })
+
+  it('ignores other sessions, unrelated agents and ordinary blocks with the same ID', () => {
+    const initial = hydrateRuntimeTranscript([], page(), [], false)
+    for (const invalid of [page(-1), page(0, -1), page(-1, -1), page(0, 0, 'replacement')]) {
+      const { messages } = hydrateRuntimeTranscript([], invalid, [], false)
+      expect(stream(messages, update)).toBe(messages)
+    }
+    for (const fields of [
+      { taskId: 'other' },
+      { threadId: 'other' },
+      { subtaskId: 'missing' },
+      { data: { block_id: block.id, updates: { status: 'done', agent_status: 'running' } } },
+    ]) {
+      expect(
+        stream(initial.messages, { ...update, payload: { ...update.payload, ...fields } })
+      ).toBe(initial.messages)
+    }
+    const collision = stream(initial.messages, {
+      name: 'response.block.created',
+      payload: {
+        taskId: 'task',
+        subtaskId: 'wait',
+        data: { block: { id: block.id, type: 'tool', tool_name: 'bash', status: 'pending' } },
+      },
+    })
+    expect(collision[1].blocks?.[0]).toMatchObject({ type: 'tool', status: 'pending' })
+    expect(stream(collision, update)).toBe(collision)
+  })
+})
 
 describe('live user and assistant order', () => {
   it('keeps streaming text by item while accepting tool progress and replacement items', () => {

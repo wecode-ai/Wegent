@@ -1961,6 +1961,103 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     expect(before.map(row => row.content)).toEqual(['Question', 'Done!'])
   })
 
+  it('drops a superseded child after its turn rolls out of a shorter page', async () => {
+    const { agent, child, current } = nativeChildStream()
+    const tail = {
+      id: 'tail',
+      status: 'completed',
+      items: [{ id: 'last', type: 'assistant_text' as const, content: 'Last' }],
+    }
+    const history = (partial: boolean, supersededTurnIds: string[] = []) =>
+      projectMobileRuntimeTranscript({
+        ...page('', partial ? 'before' : null),
+        threadId: 'root',
+        running: false,
+        hasMoreBefore: partial,
+        messages: [],
+        supersededTurnIds,
+        turns: partial
+          ? [tail]
+          : [
+              {
+                id: 'spawn',
+                status: 'completed',
+                items: [
+                  { id: agent.id, type: 'block', block: agent },
+                  { id: 'local', type: 'block', block: { ...child, id: 'local', content: 'Keep' } },
+                ],
+              },
+              {
+                id: 'follow-up',
+                status: 'completed',
+                items: [
+                  { id: child.id, type: 'block', block: child },
+                  { id: 'reply', type: 'assistant_text', content: 'Follow-up' },
+                ],
+              },
+              tail,
+            ],
+      })
+    getTranscript.mockResolvedValueOnce(history(false))
+    await load()
+    const snapshot = state.messages
+    const before = [{ content: 'Keep' }, { content: 'Read' }]
+    expect(current().children).toMatchObject(before)
+    for (const removed of [[], ['follow-up'], ['follow-up']]) {
+      getTranscript.mockResolvedValueOnce(history(true, removed))
+      await act(async () => {
+        await state.reloadTranscript(first, 'reconnect')
+      })
+      expect(current().children).toMatchObject(removed.length ? [{ content: 'Keep' }] : before)
+    }
+    expect(state.messages.map(row => row.subtaskId)).toEqual(['spawn', 'tail'])
+    expect(collectMobileSubagents(snapshot)[0]?.children).toMatchObject(before)
+  })
+
+  it('ignores an unscoped wait receipt during a thread switch with identical turn IDs', async () => {
+    const { agent, current } = nativeChildStream()
+    const history = (threadId: string) =>
+      projectMobileRuntimeTranscript({
+        ...page(''),
+        threadId,
+        running: true,
+        messages: [],
+        turns: [
+          {
+            id: 'spawn',
+            status: 'completed',
+            items: [{ id: agent.id, type: 'block', block: agent }],
+          },
+          {
+            id: 'wait',
+            status: 'inProgress',
+            items: [{ id: 'reply', type: 'assistant_text', content: 'Waiting' }],
+          },
+        ],
+      })
+    getTranscript.mockResolvedValueOnce(history('original'))
+    await load()
+    for (const switched of [true, false]) {
+      getTranscript.mockResolvedValueOnce(history('replacement'))
+      await act(async () => {
+        const read = state.reloadTranscript(first, 'reconnect')
+        state.dispatchMessages({
+          type: 'stream',
+          event: {
+            name: 'response.block.updated',
+            payload: {
+              taskId: first.taskId,
+              subtaskId: 'wait',
+              data: { block_id: agent.id, updates: { status: 'done', agent_status: 'done' } },
+            },
+          },
+        })
+        await read
+      })
+      expect(mobileSubagentActive(current())).toBe(switched)
+    }
+  })
+
   it('recovers a disjoint running page without carrying the interrupted reply into its tail', async () => {
     const history = (ids: string, active?: string, beforeCursor?: string) =>
       projectMobileRuntimeTranscript({
