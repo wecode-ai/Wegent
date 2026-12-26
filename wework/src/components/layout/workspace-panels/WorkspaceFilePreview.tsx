@@ -13,12 +13,14 @@ import {
 } from '@/lib/file-preview-diagnostics'
 import { isEditableShortcutTarget } from '@/lib/keybindings'
 import { isDocxPreviewFile, safeOfficePreviewFile } from '@/lib/safe-office-preview'
+import { isXlsxPreviewFile, recalculateXlsxInWorker } from '@/lib/xlsx-preview-client'
+import type { SpreadsheetRecalcReport } from '@/lib/xlsx-preview-report'
 import { publishSelectedTextSelection, writeSelectedTextDragData } from '@/lib/selected-text-drag'
 import type { CodeCommentContext, WorkspaceTextFileResponse } from '@/types/workspace-files'
 import engineeringRenderers from '@file-viewer/preset-engineering'
 import liteRenderers from '@file-viewer/preset-lite'
 import officeRenderers from '@file-viewer/preset-office'
-import FileViewer from '@file-viewer/react'
+import FileViewer, { type FileViewerProps } from '@file-viewer/react'
 import type { CodeViewFileItem } from '@pierre/diffs'
 import { CodeView, EditProvider, type CodeViewHandle } from '@pierre/diffs/react'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
@@ -40,10 +42,17 @@ import {
   type KeyboardEvent,
   type ProfilerOnRenderCallback,
 } from 'react'
+import { WorkspaceMediaPreview, WorkspaceStreamPreview } from './WorkspaceStreamPreview'
+import type { WorkspacePreviewSource } from './workspacePreviewSource'
 import { WorkspaceXMindPreview } from './WorkspaceXMindPreview'
 import { installCodeViewTextDrag } from './codeViewTextDrag'
 import { useWorkspaceCodeEditor } from './useWorkspaceCodeEditor'
-import { isHtmlFile, isMarkdownFile, workspaceFileViewerType } from './workspaceFileTypes'
+import {
+  isHtmlFile,
+  isMarkdownFile,
+  mimeTypeForFileName,
+  workspaceFileViewerType,
+} from './workspaceFileTypes'
 
 const PIERRE_WORKSPACE_CODE_VIEW_CSS = `
   :host {
@@ -116,7 +125,9 @@ const PIERRE_WORKSPACE_CODE_VIEW_CSS = `
   }
 `
 
-interface WorkspaceFilePreviewProps {
+export interface WorkspaceFilePreviewProps {
+  source?: WorkspacePreviewSource | null
+  streamUrl?: string
   file: WorkspaceTextFileResponse | null
   binaryFile?: {
     path: string
@@ -151,20 +162,26 @@ const WorkspaceBinaryFilePreview = memo(function WorkspaceBinaryFilePreview({
   const containerRef = useRef<HTMLElement>(null)
   const { t } = useTranslation('common')
   const [preparationAttempt, setPreparationAttempt] = useState(0)
-  const requiresPreparation = isDocxPreviewFile(file.file)
+  const isSpreadsheet = isXlsxPreviewFile(file.file)
+  const requiresPreparation = isSpreadsheet || isDocxPreviewFile(file.file)
   const preparation = useMemo(
     () =>
-      createAsyncResource(`workspace-office-preview:${preparationAttempt}`, () =>
-        requiresPreparation ? safeOfficePreviewFile(file.file) : Promise.resolve(file.file)
+      createAsyncResource(
+        `workspace-office-preview:${preparationAttempt}`,
+        (signal): Promise<PreparedBinaryFile> =>
+          isSpreadsheet
+            ? recalculateSpreadsheet(file.file, signal, file.traceId)
+            : safeOfficePreviewFile(file.file).then(safe => ({ file: safe }))
       ),
-    [file.file, requiresPreparation, preparationAttempt]
+    [file.file, file.traceId, isSpreadsheet, preparationAttempt]
   )
   const prepared = useSyncExternalStore(
     preparation.subscribe,
     preparation.getSnapshot,
     preparation.getSnapshot
   )
-  const preparedFile = requiresPreparation ? prepared.data : file.file
+  const preparedFile = requiresPreparation ? prepared.data?.file : file.file
+  const spreadsheetReport = requiresPreparation ? prepared.data?.report : undefined
   const viewerType = workspaceFileViewerType(file.name, file.file.type)
   const isDiagram = viewerType === 'mermaid' || viewerType === 'plantuml'
   const diagramFilename = `${file.name.replace(/\.[^.]+$/, '')}.png`
@@ -180,6 +197,19 @@ const WorkspaceBinaryFilePreview = memo(function WorkspaceBinaryFilePreview({
       theme: themeType,
     }
   }, [themeType])
+
+  const viewerLoadStart = useRef(0)
+  const handleFileViewerEvent = useCallback<NonNullable<FileViewerProps['onEvent']>>(
+    event => {
+      if (event.type === 'load-start') viewerLoadStart.current = performance.now()
+      if (event.type !== 'load-complete' || !file.traceId) return
+      logFilePreviewDiagnostic(file.traceId, 'file_viewer_load_completed', {
+        renderMs: Math.round((performance.now() - viewerLoadStart.current) * 10) / 10,
+        viewerType: viewerType ?? null,
+      })
+    },
+    [file.traceId, viewerType]
+  )
 
   const bindBinaryPreview = useCallback(
     (container: HTMLElement | null) => {
@@ -214,7 +244,9 @@ const WorkspaceBinaryFilePreview = memo(function WorkspaceBinaryFilePreview({
     [file.traceId, viewerType]
   )
 
-  if (/\.(mp4|ogv|webm)$/i.test(file.name)) return <WorkspaceVideoPreview file={file.file} />
+  const mediaType = mimeTypeForFileName(file.name)
+  if (/^(video|audio)\//.test(mediaType))
+    return <WorkspaceMediaPreview type={mediaType} source={file.file} />
 
   if (/\.xmind$/i.test(file.name)) {
     return (
@@ -254,6 +286,7 @@ const WorkspaceBinaryFilePreview = memo(function WorkspaceBinaryFilePreview({
       ref={bindBinaryPreview}
       className="wework-diagram-preview relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background"
     >
+      {spreadsheetReport ? <SpreadsheetRecalcNotice report={spreadsheetReport} /> : null}
       <Profiler id="workspace-file-viewer" onRender={handleFileViewerRender}>
         <FileViewer
           key={`${file.path}:${file.size}`}
@@ -264,6 +297,7 @@ const WorkspaceBinaryFilePreview = memo(function WorkspaceBinaryFilePreview({
           data-viewer-theme={themeType}
           className="wework-workspace-file-viewer scrollbar-soft h-full w-full overflow-auto"
           options={viewerOptions}
+          onEvent={handleFileViewerEvent}
         />
       </Profiler>
       {isDiagram ? (
@@ -277,27 +311,81 @@ const WorkspaceBinaryFilePreview = memo(function WorkspaceBinaryFilePreview({
   )
 })
 
-function WorkspaceVideoPreview({ file }: { file: File }) {
-  const bindVideo = useCallback(
-    (video: HTMLVideoElement | null) => {
-      if (!video) return
-      const value = URL.createObjectURL(file)
-      video.src = value
-      return () => {
-        video.removeAttribute('src')
-        video.load()
-        URL.revokeObjectURL(value)
-      }
-    },
-    [file]
-  )
+interface PreparedBinaryFile {
+  file: File
+  report?: SpreadsheetRecalcReport
+}
+
+async function recalculateSpreadsheet(
+  file: File,
+  signal: AbortSignal,
+  traceId: string | undefined
+): Promise<PreparedBinaryFile> {
+  const startedAt = performance.now()
+  const { file: prepared, report, timings } = await recalculateXlsxInWorker(file, signal)
+  if (traceId) {
+    logFilePreviewDiagnostic(traceId, 'spreadsheet_recalculated', {
+      ...timings,
+      totalMs: Math.round((performance.now() - startedAt) * 10) / 10,
+      fileSize: file.size,
+      ...report,
+    })
+  }
+  return { file: prepared, report }
+}
+
+/** Tells the reader whether the formula results on screen were recalculated or may be stale. */
+function SpreadsheetRecalcNotice({ report }: { report: SpreadsheetRecalcReport }) {
+  const { t } = useTranslation('common')
+  // Names only what is present, so a workbook without charts never mentions "0 chart series".
+  const describe = (formulas: number, series: number) => {
+    if (!series) return t('workbench.workspace_spreadsheet_formulas', { formulas })
+    if (!formulas) return t('workbench.workspace_spreadsheet_chart_series', { series })
+    return t('workbench.workspace_spreadsheet_formulas_and_chart_series', { formulas, series })
+  }
+  const recalculated = report.recalculatedFormulas + report.recalculatedChartSeries
+  const unverified = report.unverifiedFormulas + report.unverifiedChartSeries
+  const messages: Array<{ tone: 'info' | 'warning'; text: string }> = []
+  if (report.status === 'skipped') {
+    messages.push({ tone: 'warning', text: t('workbench.workspace_spreadsheet_recalc_skipped') })
+  }
+  if (recalculated) {
+    messages.push({
+      tone: 'info',
+      text: t('workbench.workspace_spreadsheet_recalculated', {
+        items: describe(report.recalculatedFormulas, report.recalculatedChartSeries),
+      }),
+    })
+  }
+  if (unverified) {
+    messages.push({
+      tone: 'warning',
+      text: t('workbench.workspace_spreadsheet_unverified', {
+        items: describe(report.unverifiedFormulas, report.unverifiedChartSeries),
+      }),
+    })
+  }
+  if (!messages.length) return null
   return (
-    <video
-      data-testid="workspace-video-preview"
-      ref={bindVideo}
-      controls
-      className="h-full min-h-0 w-full flex-1 bg-background"
-    />
+    <div
+      data-testid="workspace-spreadsheet-recalc-notice"
+      role="status"
+      className="shrink-0 space-y-1 border-b border-border bg-surface px-4 py-2 text-xs"
+    >
+      {messages.map((message, index) => (
+        <p
+          key={index}
+          data-tone={message.tone}
+          className={
+            message.tone === 'warning'
+              ? 'text-warning wework:text-amber-700'
+              : 'text-text-secondary'
+          }
+        >
+          {message.text}
+        </p>
+      ))}
+    </div>
   )
 }
 
@@ -336,8 +424,7 @@ interface WorkspaceFilePreviewContentProps {
   onSave?: () => void
 }
 
-function WorkspaceHtmlPreview({ file }: { file: WorkspaceTextFileResponse }) {
-  const { t } = useTranslation('common')
+function WorkspaceHtmlPreview({ file, url }: { file: WorkspaceTextFileResponse; url?: string }) {
   return (
     <section
       data-testid="workspace-html-file-preview"
@@ -345,18 +432,11 @@ function WorkspaceHtmlPreview({ file }: { file: WorkspaceTextFileResponse }) {
     >
       <iframe
         title={file.name}
-        srcDoc={file.content}
+        src={url}
+        srcDoc={url ? undefined : file.content}
         sandbox="allow-forms allow-popups allow-scripts"
         className="h-full w-full border-0 bg-white"
       />
-      {file.truncated && (
-        <div
-          data-testid="workspace-html-file-preview-truncated"
-          className="absolute inset-x-0 bottom-0 border-t border-border bg-background/95 px-4 py-2 text-xs text-warning backdrop-blur wework:text-amber-700"
-        >
-          {t('workbench.workspace_file_truncated', '文件过大，仅显示前 256 KiB')}
-        </div>
-      )}
     </section>
   )
 }
@@ -370,7 +450,6 @@ function WorkspaceMarkdownPreview({
   onOpenFile?: WorkspaceFilePreviewProps['onOpenFile']
   targetLineStart?: number
 }) {
-  const { t } = useTranslation('common')
   const containerRef = useRef<HTMLElement>(null)
 
   const sourceLineRequest = useMemo(
@@ -418,11 +497,6 @@ function WorkspaceMarkdownPreview({
           onOpenFile={onOpenFile}
         />
       </div>
-      {file.truncated && (
-        <div className="sticky bottom-0 border-t border-border bg-background/95 px-4 py-2 text-xs text-warning backdrop-blur-sm wework:text-amber-700">
-          {t('workbench.workspace_file_truncated', '文件过大，仅显示前 256 KiB')}
-        </div>
-      )}
     </section>
   )
 }
@@ -740,11 +814,6 @@ function WorkspaceFilePreviewContent({
           </EditProvider>
         </PierreCodeProvider>
       </div>
-      {file.truncated && (
-        <div className="shrink-0 border-t border-border bg-background px-4 py-2 text-xs text-warning wework:text-amber-700">
-          {t('workbench.workspace_file_truncated', '文件过大，仅显示前 256 KiB')}
-        </div>
-      )}
       {activeCommentSelection && onAddCodeComment && (
         <div className="absolute bottom-4 left-4 right-4 rounded-xl border border-border bg-background p-3 shadow-xl">
           <div className="mb-2 flex items-center gap-2 text-sm font-medium text-text-primary">
@@ -794,7 +863,30 @@ function WorkspaceFilePreviewContent({
   )
 }
 
-export function WorkspaceFilePreview({
+export function WorkspaceFilePreview({ source, ...props }: WorkspaceFilePreviewProps) {
+  if (source)
+    return (
+      <WorkspaceStreamPreview
+        key={
+          props.file
+            ? JSON.stringify([
+                source.path,
+                props.file.size,
+                props.file.revision,
+                props.targetLineStart == null ? null : props.loadVersion,
+              ])
+            : source.traceId
+        }
+        {...props}
+        source={source}
+        render={next => <PreviewContent {...next} />}
+      />
+    )
+  return <PreviewContent {...props} />
+}
+
+function PreviewContent({
+  streamUrl,
   file,
   binaryFile,
   loading,
@@ -884,7 +976,7 @@ export function WorkspaceFilePreview({
   }
 
   if (!editing && isHtmlFile(file.name) && previewMode === 'preview') {
-    return <WorkspaceHtmlPreview file={file} />
+    return <WorkspaceHtmlPreview file={file} url={streamUrl} />
   }
 
   if (!editing && isMarkdownFile(file.name) && previewMode === 'preview') {

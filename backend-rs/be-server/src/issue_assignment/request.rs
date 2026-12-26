@@ -81,6 +81,11 @@ fn field_error(field: &str, error_type: &str, message: &str, value: &Value) -> F
 }
 
 impl AssignmentInput {
+    // A new direct assignment can replace the creator's default without changing users.
+    pub(super) fn wake_assistant(&self, created: bool, changed: bool) -> bool {
+        self.notify_assignee && created && (changed || self.direct_user())
+    }
+
     pub(super) fn direct_user(&self) -> bool {
         self.assignee_type == AssigneeType::User
             && self
@@ -193,6 +198,18 @@ mod tests {
         assert_eq!(input.trigger, Trigger::Manual);
         assert!(input.notify_assignee);
         assert!(!input.redeliver);
+    }
+
+    #[test]
+    fn explicit_assignment_replacing_default_wakes_once_even_for_same_owner() {
+        let mut input = AssignmentInput::parse(json!({
+            "version": 1, "assignee_type": "user", "assignee_id": "7"
+        }))
+        .unwrap();
+        assert!(input.wake_assistant(true, false));
+        assert!(!input.wake_assistant(false, false));
+        input.notify_assignee = false;
+        assert!(!input.wake_assistant(true, false));
     }
 
     #[test]

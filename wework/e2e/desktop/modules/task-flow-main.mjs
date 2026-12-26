@@ -1524,6 +1524,9 @@ async function main() {
             ? CLOUD_DEVICE_LIFECYCLE_LATEST_VERSION
             : undefined,
         managedCloudIdentity: CLOUD_ONLY,
+        managedConnectionPackages:
+          desktopScenario?.managedConnectionPackages ??
+          Boolean(desktopScenario?.prepareRemoteExecutor),
         modelServerUrl: control.url,
         modelCatalogOverrides: desktopScenario?.cloudModelCatalogOverrides ?? [],
         remoteExecutorType: desktopScenario?.remoteExecutorType,
@@ -1545,7 +1548,9 @@ async function main() {
       })
       const servicesReady = Promise.all([
         executorBinary ?? control.guard(buildExecutor()),
-        control.guard(cloudEnvironment.startBackend()),
+        control.guard(
+          cloudEnvironment.startBackend({ seedCloudModels: desktopScenario?.requiresCloudModels })
+        ),
       ])
       if (
         desktopScenario?.preparesBundledRuntime &&

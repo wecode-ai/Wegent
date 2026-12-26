@@ -52,6 +52,8 @@ fn delegated_space_tool(tool: &Value) -> Value {
 fn select(context: &SpaceMcpRequestContext) -> ToolList {
     static CONTROL: LazyLock<Catalog> =
         LazyLock::new(|| Catalog::new(crate::workbench_control::tools()));
+    static SCOPED_CONTROL: LazyLock<Catalog> =
+        LazyLock::new(|| Catalog::new(crate::workbench_control::scoped_connection_event_tools()));
     static SPACE: LazyLock<Catalog> = LazyLock::new(|| Catalog::new(tools()));
     static LIMITED_TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
         tools()
@@ -63,7 +65,17 @@ fn select(context: &SpaceMcpRequestContext) -> ToolList {
     static LIMITED: LazyLock<Catalog> = LazyLock::new(|| Catalog::new(&LIMITED_TOOLS));
     match context.surface {
         WeworkMcpSurface::StandIn => ToolList::Scoped(stand_in::tools(context)),
-        WeworkMcpSurface::Control => ToolList::Shared(&CONTROL),
+        WeworkMcpSurface::Control => {
+            if context
+                .control
+                .as_ref()
+                .is_some_and(crate::workbench_control::ControlContext::allows_personal_control)
+            {
+                ToolList::Shared(&CONTROL)
+            } else {
+                ToolList::Shared(&SCOPED_CONTROL)
+            }
+        }
         WeworkMcpSurface::Notifications => ToolList::Scoped(
             tools()
                 .iter()

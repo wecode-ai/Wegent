@@ -31,6 +31,8 @@ pub(crate) const TASK_METHODS: &[&str] = &[
     "runtime.tasks.cancel",
     "runtime.text.predict_reply",
     "runtime.text.cancel",
+    "runtime.composer.catalog.read",
+    "runtime.composer.plugin_image.read",
     "runtime.tasks.sequence.get",
     "runtime.tasks.sequence.append",
     "runtime.tasks.sequence.change",
@@ -193,6 +195,21 @@ impl RemoteTaskAccess {
         // Scoped grants are issued by the Backend after validating the caller.
         let scope = envelope.get("appTaskAccessScope").and_then(Value::as_str);
         let consent_method = match method {
+            // Only Backend-compiled continuations may replace a personal turn.
+            // The dispatcher verifies the live socket and its authenticated task binding.
+            "runtime.tasks.interrupt_and_send"
+                if envelope.get("appTaskAccessScope").is_none()
+                    && envelope["compiledContinuation"]["actorUserId"]
+                        .as_i64()
+                        .is_some_and(|id| id > 0)
+                    && envelope["compiledContinuation"]["taskId"]
+                        .as_str()
+                        .is_some_and(|id| !id.trim().is_empty())
+                    && envelope["compiledContinuation"]["taskId"]
+                        == envelope["payload"]["taskId"] =>
+            {
+                "runtime.tasks.send"
+            }
             "runtime.stand_in.role_task.start"
                 if envelope["payload"]["intent"]["roleId"] == "@primary" =>
             {
@@ -223,6 +240,7 @@ impl RemoteTaskAccess {
                 | "runtime.tasks.project_snapshot"
         );
         if method == "runtime.runner.catalog"
+            || (method == "runtime.a2a.turn" && access_scope.is_none() && self.enabled())
             || (access_scope
                 == Some(wegent_protocol::assistant_share::ASSISTANT_SHARE_DEFINITION_SCOPE)
                 && method == wegent_protocol::assistant_share::ASSISTANT_SHARE_DEFINITION_METHOD)
@@ -286,6 +304,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a2a_requires_device_consent_and_rejects_unrelated_scopes() {
+        let home = tempfile::tempdir().unwrap();
+        let access = RemoteTaskAccess::new(home.path().join("settings.json"));
+        for enabled in [false, true] {
+            access.update(json!({"enabled":enabled})).unwrap();
+            assert_eq!(access.authorize("runtime.a2a.turn", None).is_ok(), enabled);
+            for scope in ["stand-in-role-task", "stand-in-owner", "project-session"] {
+                assert!(access.authorize("runtime.a2a.turn", Some(scope)).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn remote_cancellation_only_targets_remote_predictions() {
         let mut request = json!({"requestId":"reply-prediction-1"});
         let mut cancel = json!({"taskId":"reply-prediction-1"});
@@ -346,12 +377,49 @@ mod tests {
         assert!(existing_reader
             .authorize("runtime.tasks.send", None)
             .is_ok());
+        assert!(existing_reader
+            .authorize("runtime.diagnostics.tail_logs", None)
+            .is_err());
         assert!(!b.enabled());
         assert!(RemoteTaskAccess::new(a.path.clone()).enabled());
         a.update(json!({"enabled": false})).unwrap();
         assert!(existing_reader
             .authorize("runtime.tasks.send", None)
             .is_err());
+    }
+
+    #[test]
+    fn interrupt_requires_consent_and_an_unscoped_compiled_turn_for_the_same_task() {
+        let root = tempfile::tempdir().unwrap();
+        let access = RemoteTaskAccess::new(root.path().join("settings.json"));
+        let method = "runtime.tasks.interrupt_and_send";
+        let mut request = json!({
+            "payload": {"taskId": "t"},
+            "compiledContinuation": {"taskId": "t", "actorUserId": 7}
+        });
+        assert!(access.authorize_request(method, &mut request).is_err());
+        access.update(json!({"enabled":true})).unwrap();
+        assert!(access.authorize(method, None).is_err());
+        assert!(access.authorize_request(method, &mut request).is_ok());
+        request["appTaskAccessScope"] = json!("project-session");
+        assert!(access.authorize_request(method, &mut request).is_err());
+        request
+            .as_object_mut()
+            .unwrap()
+            .remove("appTaskAccessScope");
+        for compiled in [
+            json!({"taskId": "other", "actorUserId": 7}),
+            json!({"taskId": "t"}),
+            Value::Null,
+        ] {
+            request["compiledContinuation"] = compiled;
+            assert!(access.authorize_request(method, &mut request).is_err());
+        }
+        request
+            .as_object_mut()
+            .unwrap()
+            .remove("compiledContinuation");
+        assert!(access.authorize_request(method, &mut request).is_err());
     }
 
     #[test]
@@ -367,6 +435,8 @@ mod tests {
             "runtime.tasks.goal.clear",
             "runtime.text.predict_reply",
             "runtime.text.cancel",
+            "runtime.composer.catalog.read",
+            "runtime.composer.plugin_image.read",
             "runtime.worktrees.capabilities",
             "runtime.worktrees.preflight",
             "runtime.projects.upsert_local",

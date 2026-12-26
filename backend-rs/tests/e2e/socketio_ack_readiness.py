@@ -6,15 +6,13 @@
 
 import json
 import os
-import re
 import time
-from pathlib import Path
 
 import httpx
 from redis import Redis
 
 CHANNEL = "socketio"
-CLIENT_NAME = "wegent-platform-python-socketio"
+CLIENT_NAME = "wegent-platform-rust-socketio"
 READINESS_PATH = "/api/shutdown/status"
 READY = {"is_shutting_down": False}
 UNAVAILABLE = {"status": "socketio_ack_unavailable", "is_shutting_down": False}
@@ -75,7 +73,7 @@ def observe_probe_publication(redis: Redis) -> None:
     raise AssertionError("Backend did not publish a probe with its subscription down")
 
 
-def verify_readiness(client: httpx.Client, redis: Redis, backend_log: Path) -> None:
+def verify_readiness(client: httpx.Client, redis: Redis) -> None:
     assert wait_for_status(client, 200, timeout=180) == READY
     subscriber = socketio_subscriber_id(redis)
     print("HTTP 200 with a Redis subscriber and no Socket.IO clients", flush=True)
@@ -85,24 +83,23 @@ def verify_readiness(client: httpx.Client, redis: Redis, backend_log: Path) -> N
     assert (
         user == "default" and acl["categories"] == ["+@all"] and not acl["commands"]
     ), "Use the disposable Redis service with its default ACL"
-    with backend_log.open("rb") as log:
-        log.seek(0, os.SEEK_END)
-        try:
-            redis.execute_command("ACL SETUSER", user, "-subscribe")
-            assert redis.client_kill_filter(_id=subscriber) == 1
-            assert not socketio_subscribers(redis)
-            observe_probe_publication(redis)
-            assert wait_for_status(client, 503, timeout=30) == UNAVAILABLE
-            assert not socketio_subscribers(redis)
-            assert re.search(
-                rb"ACK probe unhealthy[^\n]* failures=3\b", log.read()
-            ), "Backend did not record a readiness transition at three failures"
-            print("HTTP 503 after three consecutive ACK failures", flush=True)
-        finally:
-            redis.execute_command("ACL SETUSER", user, "+subscribe")
+    # The Rust probe waits for the subscription before publishing. Observe
+    # its callback while connected, then interrupt just its named connection.
+    observe_probe_publication(redis)
+    try:
+        redis.execute_command("ACL SETUSER", user, "-subscribe")
+        assert redis.client_kill_filter(_id=subscriber) == 1
+        assert not socketio_subscribers(redis)
+        # A single failure must not cause an immediate readiness transition.
+        assert wait_for_status(client, 200, timeout=3) == READY
+        assert wait_for_status(client, 503, timeout=30) == UNAVAILABLE
+        assert not socketio_subscribers(redis)
+    finally:
+        redis.execute_command("ACL SETUSER", user, "+subscribe")
 
-    assert wait_for_status(client, 200, timeout=25) == READY
-    socketio_subscriber_id(redis)
+    assert wait_for_status(client, 200, timeout=45) == READY
+    assert socketio_subscriber_id(redis) != subscriber
+    observe_probe_publication(redis)
     print("HTTP 200 after Redis subscription and ACK delivery recovered", flush=True)
 
 
@@ -118,4 +115,4 @@ if __name__ == "__main__":
             socket_timeout=3,
         ) as redis_client,
     ):
-        verify_readiness(http_client, redis_client, Path(os.environ["E2E_PYTHON_LOG"]))
+        verify_readiness(http_client, redis_client)

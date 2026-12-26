@@ -45,7 +45,7 @@ pub(super) fn is_protected_opencode_task(task: &RuntimeTaskLink) -> bool {
 impl RuntimeWorkRpcHandler {
     pub(super) fn prepare_acp_shell(
         &self,
-        turn: SpawnTurnRequest,
+        turn: &mut SpawnTurnRequest,
         startup: Option<Arc<RestoreStartupGate>>,
         direct_private_owner: bool,
         restored_bot_grants: bool,
@@ -144,13 +144,12 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         let owner = turn.reservation_owner();
-        let id = turn.local_task_id;
-        let request = turn.request;
+        let request = &turn.request;
         if protected.is_none() {
             if instance_id == protected::OPENCODE
                 && saved_policy_required
-                && super::automatic_turns::is_automatic_input(&request)
-                && super::turns::StandInPermissionSource::from_queued_request(&request)
+                && super::automatic_turns::is_automatic_input(request)
+                && super::turns::StandInPermissionSource::from_queued_request(request)
                     == super::turns::StandInPermissionSource::SavedTask
                 && request
                     .extra
@@ -165,8 +164,10 @@ impl RuntimeWorkRpcHandler {
                     "This OpenCode turn was queued without a permission version. Retry the role task to use the current permissions.",
                 ));
             }
-            validate_acp_execution_policy(&request, direct_private_owner, saved_policy_required)?;
+            validate_acp_execution_policy(request, direct_private_owner, saved_policy_required)?;
         }
+        let id = std::mem::take(&mut turn.local_task_id);
+        let request = std::mem::take(&mut turn.request);
         let command = request
             .extra
             .get("runtime_command_id")
@@ -487,6 +488,17 @@ impl RuntimeWorkRpcHandler {
         if let Err(message) = self.validate_project_coordinator_request(request).await {
             return ExecutionOutcome::Failed { message };
         }
+        if protected_broker.is_none() && super::automatic_turns::is_automatic_input(request) {
+            if let Some(admit) = self.automatic_input_admission(id, request) {
+                if let Err(message) = admit() {
+                    return if message == CODEX_APP_SERVER_TURN_CANCELLED {
+                        cancelled()
+                    } else {
+                        ExecutionOutcome::Failed { message }
+                    };
+                }
+            }
+        }
         let app_key = launch.uses_gemini_proxy();
         let _model_proxy = if managed {
             match antigravity_catalog::bind(&mut launch, id, &request.model_config).await {
@@ -549,6 +561,11 @@ impl RuntimeWorkRpcHandler {
         let tools = if personal_full_access {
             match acp_tools::bind(request, &mut launch).await {
                 Ok(tools) => Some(tools),
+                Err(message) => return ExecutionOutcome::Failed { message },
+            }
+        } else if launch.is_antigravity() && protected_broker.is_none() {
+            match acp_tools::bind_scoped_control(request, &mut launch).await {
+                Ok(tools) => tools,
                 Err(message) => return ExecutionOutcome::Failed { message },
             }
         } else {
@@ -733,6 +750,26 @@ impl RuntimeWorkRpcHandler {
         } else {
             (session_id == Some(actual_session)).then_some(lineage.as_str())
         };
+        if super::automatic_turns::is_automatic_input(&request) {
+            if protected_broker.is_some() {
+                if let Err(error) =
+                    self.validate_automatic_role_launch(id, &request, sink.permission_revision())
+                {
+                    return ExecutionOutcome::Failed {
+                        message: error.message,
+                    };
+                }
+            }
+            if let Some(admit) = self.automatic_input_admission(id, &request) {
+                if let Err(message) = admit() {
+                    return if message == CODEX_APP_SERVER_TURN_CANCELLED {
+                        cancelled()
+                    } else {
+                        ExecutionOutcome::Failed { message }
+                    };
+                }
+            }
+        }
         if protected_broker.is_none()
             && self
                 .store
@@ -745,24 +782,6 @@ impl RuntimeWorkRpcHandler {
             return ExecutionOutcome::Failed {
                 message: "Could not record ACP input provenance".to_owned(),
             };
-        }
-        if protected_broker.is_some() && super::automatic_turns::is_automatic_input(&request) {
-            if let Err(error) =
-                self.validate_automatic_role_launch(id, &request, sink.permission_revision())
-            {
-                return ExecutionOutcome::Failed {
-                    message: error.message,
-                };
-            }
-            if let Some(admit) = self.automatic_input_admission(id, &request) {
-                if let Err(message) = admit() {
-                    return if message == CODEX_APP_SERVER_TURN_CANCELLED {
-                        cancelled()
-                    } else {
-                        ExecutionOutcome::Failed { message }
-                    };
-                }
-            }
         }
         trace_stage("prompt");
         let prompt_started = std::time::Instant::now();
@@ -1145,14 +1164,20 @@ fn validate_acp_execution_policy(
     use crate::protocol::StandInPermissionMode::FullAccess;
 
     let extra = &request.extra;
-    let private_primary = direct_private_owner
-        && request.stand_in_private_conversation
+    let private_primary_origin = request.stand_in_private_conversation
         && extra.get("origin").is_some_and(|origin| {
             super::super::util::private_stand_in_chat(origin)
                 && origin["standInId"].is_null()
                 && origin["sourceProvider"].is_null()
         })
         && extra.get("source").is_none_or(Value::is_null);
+    let private_primary = direct_private_owner && private_primary_origin;
+    let connection_event_wakeup = extra.get("standInAutomatic") != Some(&Value::Bool(true))
+        && extra
+            .get("resource_event_keys")
+            .and_then(Value::as_array)
+            .is_some_and(|keys| !keys.is_empty());
+    let private_primary_event = connection_event_wakeup && private_primary_origin;
     let requires_restrictions = saved_policy_required
         || extra
             .get("runtime_permission_profile")
@@ -1164,8 +1189,9 @@ fn validate_acp_execution_policy(
         || extra.get("enable_tools") == Some(&Value::Bool(false))
         || extra.contains_key("standInSchedule")
         || crate::runtime_work::external_work_kind(request).is_some()
-        || super::automatic_turns::is_automatic_input(request)
-        || (!private_primary && crate::runtime_work::stand_in_requires_confirmation(request));
+        || (super::automatic_turns::is_automatic_input(request) && !connection_event_wakeup)
+        || (!(private_primary || private_primary_event)
+            && crate::runtime_work::stand_in_requires_confirmation(request));
     if requires_restrictions {
         return Err(unsupported_acp_policy());
     }

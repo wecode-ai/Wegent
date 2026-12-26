@@ -4,6 +4,8 @@
 
 use super::*;
 
+mod custom_mcp_projection;
+
 pub(super) const REMOTE_PERSONAL_RUNTIME_IDENTITY: &str = "remote_personal_runtime_identity";
 pub(super) const COMPILED_CONTINUATION_ACCOUNT: &str = "compiledContinuationAccount";
 
@@ -245,6 +247,8 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
 
     fn backend_connection_changed(&self) {
         self.quota_wake.notify_one();
+        super::super::connection_host::clear_account_manifests();
+        self.trigger_managed_connection_packages_sync(false);
     }
 
     fn backend_device_registered(&self) {
@@ -338,6 +342,7 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
             let initializing = self.connection_owner_initialization.lock().await;
             let owner = self.initialize_connection_service_owner().await?;
             drop(initializing);
+            self.trigger_managed_connection_packages_sync(false);
             self.restore_project_programs(owner);
             Ok(owner)
         })
@@ -349,6 +354,9 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         payload: Value,
         grant: Value,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
+        if method == "runtime.connections.managedPackages" {
+            return Box::pin(self.managed_connection_packages(payload));
+        }
         if method == "runtime.connections.packages" {
             return Box::pin(self.account_connection_packages(payload));
         }
@@ -498,6 +506,14 @@ impl RuntimeWorkRpcHandler {
                 .unwrap_or_else(|| json!({}));
             if let Some(root) = payload.as_object_mut() {
                 crate::runtime_work::api_context::strip_untrusted_portable_handoff_context(root);
+            }
+            // Only a live Backend socket can supply the authorized recipient.
+            // General IPC dispatch and scoped task grants cannot initiate a turn.
+            if method == "runtime.a2a.turn" {
+                let (_, live) = socket
+                    .filter(|_| data.get("appTaskAccessScope").is_none())
+                    .ok_or_else(super::a2a::denied)?;
+                return self.a2a_turn(payload, live).await;
             }
             for field in ["executionRequest", "execution_request"] {
                 if let Some(request) = payload.get_mut(field).and_then(Value::as_object_mut) {
@@ -882,13 +898,17 @@ impl RuntimeWorkRpcHandler {
     async fn execute_codex_app_server_rpc(
         &self,
         method: String,
-        data: Value,
+        mut data: Value,
     ) -> Result<Value, AppIpcError> {
         let params = data
-            .get("params")
-            .cloned()
+            .get_mut("params")
+            .map(Value::take)
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({}));
+        if let Some(target) = data.get("customMcp") {
+            return custom_mcp_projection::request(&self.codex_app_server, &method, target, params)
+                .await;
+        }
         let install_marketplace =
             super::plugin_marketplace::check_marketplace_write(&method, &params).await?;
         if method == "app/list" {

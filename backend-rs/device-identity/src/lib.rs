@@ -18,8 +18,9 @@ use std::collections::HashSet;
 
 use brz_mysql::MysqlExecutor;
 
+pub mod runtime_target;
 mod snapshot;
-pub use snapshot::DeviceIdentitySnapshot;
+pub use snapshot::{DeviceIdentitySnapshot, owned_runtime_routes};
 mod binding;
 pub use binding::DeviceBinding;
 
@@ -301,7 +302,7 @@ impl<'a> DeviceCandidates<'a> {
         }
     }
 
-    fn preferred(self) -> Option<&'a DeviceKindRow> {
+    fn preferred(&self) -> Option<&'a DeviceKindRow> {
         match (self.total, self.apps) {
             (1, _) => self.any,
             (_, 1) => self.app,

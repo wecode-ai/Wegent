@@ -432,7 +432,7 @@ final class LocalRuntimeSupervisor {
       }
       let answersQuestion = method == "runtime.tasks.send" && params["executionRequest"] == nil &&
         params["requestUserInputResponse"] is [String: Any]
-      if ["runtime.tasks.create", "runtime.tasks.send"].contains(method) && !answersQuestion {
+      if ["runtime.tasks.create", "runtime.tasks.send", "runtime.tasks.interrupt_and_send"].contains(method) && !answersQuestion {
         let execution = params["executionRequest"] as? [String: Any]
         guard execution?["runtime_permission_profile"] as? String == ":danger-full-access" else {
           RuntimeFailure("unsupported_sandbox", "手机环境不支持 Linux 受限沙盒，请明确选择 App 沙盒内完整访问").reject(promise)

@@ -79,6 +79,46 @@ fn malformed_device_pages_do_not_discard_other_sources() {
     );
 }
 #[test]
+fn list_devices_keeps_discovery_out_of_model_content() {
+    use super::super::tests::{context_for_device, seed, EnvGuard};
+    let _guard = crate::test_env::lock();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let _env = EnvGuard::home(root.path().to_str().unwrap());
+            let app = axum::Router::new().route(
+                "/api/devices",
+                axum::routing::get(|| async {
+                    axum::Json(json!({"items":[{
+                        "device_id":"discovery-test-device","name":"MacBook Pro","status":"online",
+                        "device_type":"local","capabilities":["codex"]
+                    }]}))
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut ctx = context_for_device("discovery-test-device", "caller");
+            ctx.request.backend_url =
+                Some(format!("http://{}/api", listener.local_addr().unwrap()));
+            ctx.request.auth_token = Some("synthetic-token".into());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let handler = RuntimeWorkRpcHandler::new("discovery-test-device", "/bin/false");
+            seed(&handler, "caller");
+            let result = crate::workbench_control::call(&ctx, "list_devices", json!({})).await;
+            assert_eq!(result["_meta"]["capabilitySuggestion"], "multi_device");
+            assert_eq!(result["isError"], false);
+            assert_eq!(result["structuredContent"]["total"], 1);
+            assert!(result["structuredContent"].get("_meta").is_none());
+            assert!(!result["content"]
+                .to_string()
+                .contains("capabilitySuggestion"));
+            server.abort();
+        });
+}
+
+#[test]
 fn control_queries_use_the_desktop_read_channel_and_existing_cloud_apis() {
     use super::super::tests::{context, seed, EnvGuard};
     let _guard = crate::test_env::lock();
@@ -114,6 +154,7 @@ fn control_queries_use_the_desktop_read_channel_and_existing_cloud_apis() {
                 let devices = handler.control_operation(&ctx, "list_devices",
                     json!({"device_type":"remote"})).await.unwrap();
                 assert_eq!(devices["total"], 1);
+                assert!(devices.get("_meta").is_none());
                 assert_eq!(devices["items"][0]["device_id"], "other-device");
                 assert_eq!(devices["items"][0]["status"], "online");
                 handler.control_operation(

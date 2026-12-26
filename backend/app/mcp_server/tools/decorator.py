@@ -213,7 +213,7 @@ def mcp_tool(
     Args:
         name: Tool name for MCP. Defaults to function name in snake_case.
         description: Tool description for LLM. Defaults to first docstring line.
-        server: Target MCP server name ("knowledge", "system", etc.)
+        server: Target MCP server name ("knowledge", "knowledge_external", etc.)
         exclude_params: Parameters to hide from MCP schema (e.g., ["token_info"])
         param_descriptions: Custom descriptions for parameters
         param_renames: Rename mapping for parameters (original -> mcp_name)

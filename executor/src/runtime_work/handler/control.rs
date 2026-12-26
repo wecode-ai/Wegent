@@ -81,6 +81,8 @@ impl RuntimeWorkRpcHandler {
         operation: &'a str,
         mut args: Value,
     ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
+        let scoped_connection_event =
+            workbench_control::is_scoped_connection_event_operation(operation);
         let assistant = matches!(operation, "list_assistants" | "propose_assistant");
         let calendar = matches!(
             operation,
@@ -89,8 +91,15 @@ impl RuntimeWorkRpcHandler {
                 | "update_assistant_schedule"
                 | "list_assistant_schedule_runs"
         );
+        let required_authority = if scoped_connection_event {
+            authority::ControlOperationAuthority::ScopedConnectionEvents
+        } else if assistant || calendar {
+            authority::ControlOperationAuthority::DirectConfiguration
+        } else {
+            authority::ControlOperationAuthority::Personal
+        };
         if let Err(error) = workbench_control::validate_arguments(operation, &args)
-            .and_then(|_| self.validate_control_origin(context, assistant || calendar))
+            .and_then(|_| self.validate_control_authority(context, required_authority))
         {
             return boxed_rpc(move || async move { Err(error) });
         }
@@ -371,7 +380,7 @@ impl RuntimeWorkRpcHandler {
         // cloud-context before reading locally. A transcript RPC to this device
         // would incorrectly require enabling remote control for local data.
         match self
-            .cloud_task_access(context, &self.device_id, &link.local_task_id)
+            .cloud_task_access(context, &self.cloud_device_id()?, &link.local_task_id)
             .await
         {
             Ok(()) => Ok(()),
@@ -380,6 +389,32 @@ impl RuntimeWorkRpcHandler {
             }
             Err(error) => Err(error),
         }
+    }
+
+    async fn authorize_connection_event_target(
+        &self,
+        context: &ControlContext,
+        link: &RuntimeTaskLink,
+    ) -> Result<(), AppIpcError> {
+        if !cloud_bound(link) {
+            return Ok(());
+        }
+        if context.use_runtime_backend || !context.allows_personal_control() {
+            let mut runtime_context = context.clone();
+            if self.backend_connection_snapshot()?.is_some() {
+                runtime_context.use_runtime_backend = true;
+            } else if runtime_context
+                .task_authority
+                .is_some_and(|authority| authority.delegated)
+            {
+                return Err(AppIpcError::new(
+                    "cloud_unavailable",
+                    "Current user cloud connection is required",
+                ));
+            }
+            return self.authorize_control_target(&runtime_context, link).await;
+        }
+        self.authorize_control_target(context, link).await
     }
 
     /// Ask the backend which cloud project owns one task.
@@ -434,7 +469,7 @@ impl RuntimeWorkRpcHandler {
             let context = Self::runtime_http_on(
                 &connection,
                 reqwest::Method::GET,
-                &cloud_task_context_path(&self.device_id, &task_id),
+                &cloud_task_context_path(&self.cloud_device_id()?, &task_id),
                 None,
             )
             .await?;
@@ -463,7 +498,7 @@ impl RuntimeWorkRpcHandler {
         link: &RuntimeTaskLink,
     ) -> Result<(), AppIpcError> {
         if cloud_bound(link) {
-            self.authorize_cloud_read(context, &self.device_id, &link.local_task_id)
+            self.authorize_cloud_read(context, &self.cloud_device_id()?, &link.local_task_id)
                 .await?;
         }
         Ok(())

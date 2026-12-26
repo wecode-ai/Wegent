@@ -208,6 +208,14 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
             AUTHORIZATION_REVOKED,
             observed,
         )
+    } else if let Some(stall) = row.stall_note(status) {
+        (
+            status,
+            stall.to_owned(),
+            Some(stall.to_owned()),
+            "stall_timeout",
+            observed_state,
+        )
     } else {
         (status, error, note, reason, observed_state)
     };

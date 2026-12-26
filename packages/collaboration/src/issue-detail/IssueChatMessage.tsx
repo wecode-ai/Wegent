@@ -1,4 +1,5 @@
-import { usePlatformTaskContinuation } from '../platform-task-continuation'
+import { ExternalTaskActions } from './ExternalTaskActions'
+import { CopyWebLink } from '../WebLinkActions'
 import { CollapsibleRoot, CollapsibleTrigger, CollapsiblePanel } from '../controls/Collapsible'
 import { Popover, PopoverContent, PopoverTrigger } from '../controls/Popover'
 import { controlPopup } from '../controls/recipes'
@@ -25,6 +26,7 @@ import { activityClassNames as cn } from './activityClassNames'
 import { executionErrorText, publicExecutionReplyText } from './activityDisplayBody'
 import {
   backendTaskExecution,
+  issueActivitySender,
   resolveMessageRunStatus,
   type IssueActivityAiState,
 } from './activityMessageUtils'
@@ -49,6 +51,8 @@ export interface ExecutionTaskSummary {
 }
 
 type TaskExecutionStatusKind =
+  | 'input_required'
+  | 'auth_required'
   | 'waiting_approval'
   | 'queued'
   | 'starting'
@@ -63,6 +67,7 @@ type TaskExecutionStatusKind =
   | 'interrupted'
 
 function taskExecutionStatusKind(status: string): TaskExecutionStatusKind {
+  if (status === 'input_required' || status === 'auth_required') return status
   if (status.toLowerCase() === 'interrupted') return 'interrupted'
   return executionDisplayStatus(status) ?? 'unknown'
 }
@@ -91,6 +96,8 @@ export function IssueExecutionStatusControl({
   const popoverTheme = useCollaborationPortalTheme()
   const kind = taskExecutionStatusKind(status)
   const labels: Record<TaskExecutionStatusKind, string> = {
+    input_required: t('externalAgent.inputRequired'),
+    auth_required: t('externalAgent.authRequired'),
     waiting_approval: approvalLabel ?? t('activity.queue_state_pending_approval'),
     queued: t('activity.queue_state_queued'),
     starting: t('activity.queue_state_starting'),
@@ -142,7 +149,13 @@ export function IssueExecutionStatusControl({
         ? AlertCircle
         : kind === 'cancelled' || kind === 'skipped' || kind === 'interrupted'
           ? CircleSlash
-          : ['waiting_approval', 'queued', 'waiting_runtime'].includes(kind)
+          : [
+                'waiting_approval',
+                'input_required',
+                'auth_required',
+                'queued',
+                'waiting_runtime',
+              ].includes(kind)
             ? Clock3
             : LoaderCircle
   const animated = ['starting', 'running', 'cancelling'].includes(kind)
@@ -273,7 +286,6 @@ export function IssueChatMessage({
   showInlineExecutionStatus = false,
   agentRole,
   eventOnly = false,
-  platformTaskBindings,
   taskAiState,
   executionStatus,
   executionDeviceName,
@@ -281,6 +293,8 @@ export function IssueChatMessage({
   hideTime = false,
   onOpenExecution,
   allowBackendExecutionFallback = true,
+  viewerUserId,
+  cancelExternalTask,
   onStopExecution,
   stopping = false,
   flash = false,
@@ -292,7 +306,7 @@ export function IssueChatMessage({
   executionTestId?: string
   executionAliasTestId?: string
   message: ProjectChatMessage
-  memberNames?: ReadonlyMap<string, string>
+  memberNames?: Pick<ReadonlyMap<string, string>, 'get'>
   mentionTargets?: readonly CommentMentionTarget[]
   mine: boolean
   compact?: boolean
@@ -301,7 +315,6 @@ export function IssueChatMessage({
   showInlineExecutionStatus?: boolean
   agentRole?: 'manager' | 'member'
   eventOnly?: boolean
-  platformTaskBindings?: ReadonlyMap<number, { task_user_id: number; device_id: string }>
   taskAiState?: IssueActivityAiState | null
   /** Presentation only; never changes comment lifecycle or content. */
   executionStatus?: string
@@ -310,6 +323,8 @@ export function IssueChatMessage({
   taskSummary?: ExecutionTaskSummary
   hideTime?: boolean
   onOpenExecution?: () => void
+  viewerUserId?: string | number | null
+  cancelExternalTask?(message: ProjectChatMessage): Promise<void>
   allowBackendExecutionFallback?: boolean
   onStopExecution?: () => void
   stopping?: boolean
@@ -327,12 +342,12 @@ export function IssueChatMessage({
   const isManager = agentRole === 'manager'
   const isManagerStatusComment =
     isManager && message.metadata.activity_type === 'manager_status_comment'
-  const ownerId =
-    isAgent && message.sender.id.startsWith('stand-in:') ? message.actorUserId : undefined
-  const ownerName = ownerId
-    ? message.actorDisplayName?.trim() || memberNames?.get(ownerId)?.trim() || `#${ownerId}`
-    : undefined
-  const activityAuthor = ownerName ? `${ownerName} (${message.sender.name})` : message.sender.name
+  const activityAuthor = issueActivitySender(
+    message,
+    t('activity.delegated_by_assistant'),
+    memberNames,
+    viewerUserId
+  ).label
   const isSubagent = message.metadata.kind === 'task_ai_subagent'
   const runId = typeof message.metadata.run_id === 'string' ? message.metadata.run_id : null
   const deviceName = executionDeviceName?.trim() || null
@@ -344,12 +359,6 @@ export function IssueChatMessage({
   const isSucceeded =
     executionStatus === undefined ? message.status === 'completed' : displayStatus === 'succeeded'
   const backendExecution = isAgent ? backendTaskExecution(message) : null
-  const binding = platformTaskBindings?.get(Number(backendExecution?.taskId))
-  const continuationUrl = usePlatformTaskContinuation(
-    backendExecution?.taskId,
-    binding?.task_user_id,
-    binding?.device_id
-  )
   const extraMentions = useMemo<readonly CommentMentionTarget[] | undefined>(() => {
     const raw = message.metadata.mentions
     if (!Array.isArray(raw) || !raw.length) return undefined
@@ -538,6 +547,18 @@ export function IssueChatMessage({
     )
   const body = (
     <>
+      {isAgent &&
+      !eventOnly &&
+      message.metadata.externalInvocation === true &&
+      message.metadata.a2a != null ? (
+        <ExternalTaskActions
+          key={message.messageId}
+          message={message}
+          actorId={viewerUserId}
+          cancel={cancelExternalTask}
+          translate={t}
+        />
+      ) : null}
       {externalProgress && !isSucceeded ? (
         <p
           className="mb-2 break-words text-sm text-text-secondary"
@@ -605,15 +626,11 @@ export function IssueChatMessage({
               })}
             </span>
           </span>
-          {continuationUrl ? (
-            <a
-              href={continuationUrl}
-              data-testid={`cloud-task-activity-continue-in-wework-${message.messageId}`}
-              className="inline-flex shrink-0 items-center text-blue-600 hover:underline"
-            >
-              {t('activity.task_activity_continue_in_wework')}
-            </a>
-          ) : null}
+          <CopyWebLink
+            url={backendExecution.executionUrl}
+            testId={`task-copy-web-link-${message.messageId}`}
+            translate={t}
+          />
           <ControlButton
             variant="unstyled"
             type="button"
@@ -854,6 +871,8 @@ function ExecutionStatusBadge({
   const kind = taskExecutionStatusKind(status)
   const terminal = ['succeeded', 'failed', 'cancelled', 'skipped', 'interrupted'].includes(kind)
   const labels: Record<TaskExecutionStatusKind, string> = {
+    input_required: t('externalAgent.inputRequired'),
+    auth_required: t('externalAgent.authRequired'),
     waiting_approval: t('activity.queue_state_pending_approval'),
     queued: t('activity.queue_state_queued'),
     starting: t('activity.queue_state_starting'),
@@ -874,7 +893,13 @@ function ExecutionStatusBadge({
         ? AlertCircle
         : kind === 'cancelled' || kind === 'skipped' || kind === 'interrupted'
           ? CircleSlash
-          : ['waiting_approval', 'queued', 'waiting_runtime'].includes(kind)
+          : [
+                'waiting_approval',
+                'input_required',
+                'auth_required',
+                'queued',
+                'waiting_runtime',
+              ].includes(kind)
             ? Clock3
             : LoaderCircle
   const animated = ['starting', 'running', 'cancelling'].includes(kind)

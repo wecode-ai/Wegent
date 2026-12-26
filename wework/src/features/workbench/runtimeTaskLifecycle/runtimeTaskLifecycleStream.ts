@@ -8,6 +8,7 @@ import {
 } from '../runtimeConversationCacheStore'
 import { synchronizeRuntimeConversation } from '../runtimeConversationSynchronization'
 import { hasSettledRuntimeReply } from '@wegent/chat-core/runtime-stream-handlers'
+import { isOtherRuntimeTurn } from '@wegent/chat-core/conversation-queue'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import { isRuntimeChatStreamDebugEnabled } from '@/stream/runtimeStreamDiagnostics'
 import { isStandInIdentityTask } from '@/lib/runtime-task-visibility'
@@ -389,7 +390,7 @@ export function createRuntimeTaskLifecycleStream(store: RuntimeTaskLifecycleStor
       return store.batch(() => {
         if (payload.task && !terminalTurnIsPrior) store.syncRuntimeTask(address, payload.task)
         const activeTurnId = store.getTask(address)?.turn.id
-        if (terminalTurnId && activeTurnId && terminalTurnId !== activeTurnId) {
+        if (isOtherRuntimeTurn(activeTurnId, terminalTurnId)) {
           return { address, settled: false, terminalTurnId }
         }
         store.turnSettled(address, terminalTurnId, outcome)

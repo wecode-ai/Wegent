@@ -62,6 +62,7 @@ export function createProjectAgentGroups(
   const source = createTeamGroups(projectId, async () => embedded ?? list(projectId))
   return {
     getRosterSnapshot: source.getRosterSnapshot,
+    getSavedTeam: source.getSavedTeam,
     reload: source.reload,
     invalidate,
     observeBackendVersion,
@@ -100,22 +101,39 @@ export function createProjectAgentGroups(
     acknowledgeLocalSave(groups: CollaborationGroup[] | undefined) {
       embedded = groups
     },
-    subscribeRoster(listener: () => void, groups?: CollaborationGroup[]) {
-      if (!local) {
+    subscribeRoster(
+      listener: () => void,
+      groups?: CollaborationGroup[],
+      subscribeMethods?: (refresh: () => void) => () => void
+    ) {
+      const reuse = !local && source.hasSubscribers()
+      if (!local && !reuse) {
         // A retained settings page can miss roster writes while hidden, even
         // without a project version change. Share the new read with its editor.
-        if (source.hasSubscribers()) return source.subscribe(listener)
         backendVersion = null
         active = undefined
         savedVisit = undefined
         invalidate()
-      } else if (groups !== embedded) {
+      } else if (local && groups !== embedded) {
         // New local snapshots must not detach the editor's in-flight save.
         embedded = groups
         invalidate()
       }
-      return source.subscribe(listener, revision)
+      // A cloud visit already reads the latest data. Coalesce a completed
+      // background review with that read before attaching the subscriber.
+      const stop = subscribeMethods?.(refreshMethods)
+      const detach = source.subscribe(listener, reuse ? undefined : revision)
+      return () => {
+        stop?.()
+        detach()
+      }
     },
+  }
+
+  function refreshMethods() {
+    embedded = undefined
+    if (source.hasSubscribers()) source.reload()
+    else invalidate()
   }
 }
 

@@ -4,7 +4,7 @@ import { appendDelta, chatReducer, type RuntimeStreamEvent } from './chatReducer
 import { projectAssistantTimeline, processingDurationLabel } from './messagePresentation'
 import { projectMobileRuntimeTranscript } from './runtimeTranscript'
 import { hydrateRuntimeTranscript } from './runtimeTranscriptHydration'
-import type { Attachment } from '@/types/runtime'
+import type { Attachment, ChatMessage } from '@/types/runtime'
 
 const attachment: Attachment = {
   id: 17,
@@ -27,6 +27,91 @@ function stream(state: ReturnType<typeof chatReducer>, event: RuntimeStreamEvent
 }
 
 describe('chatReducer', () => {
+  it.each([true, false])(
+    'keeps one guidance boundary when delivery arrives first=%s',
+    appliedFirst => {
+      const initial = stream([], {
+        name: 'response.output_text.delta',
+        payload: { subtaskId: 'turn', data: { itemId: 'before', delta: 'Inspect' } },
+      })
+      const applied = {
+        name: 'response.guidance.applied',
+        payload: {
+          subtaskId: 'turn',
+          data: {
+            clientGuidanceId: 'g',
+            guidanceId: 'native',
+            message: 'Fix it',
+            appliedAtMs: 1234,
+          },
+        },
+      }
+      const receipt = chatReducer(appliedFirst ? stream(initial, applied) : initial, {
+        type: 'follow-up',
+        message: {
+          id: 'g',
+          role: 'user',
+          status: 'pending',
+          runtimeGuidance: true,
+          content: 'Fix it',
+          subtaskId: 'turn',
+          turnId: 'turn',
+          createdAt: 1233,
+          attachments: [attachment],
+        },
+      })
+      expect(receipt[2]?.blocks?.[0]).toMatchObject({
+        toolName: 'conversation_guidance',
+        status: appliedFirst ? 'done' : 'streaming',
+      })
+      const continued = stream(receipt, {
+        name: 'response.output_text.delta',
+        payload: { subtaskId: 'turn', data: { itemId: 'after', delta: 'Fixed' } },
+      })
+      const delivered = stream(continued, applied)
+      expect(delivered.map(item => item.content)).toEqual(['Inspect', 'Fix it', 'Fixed'])
+      expect(delivered[1]).toMatchObject({ status: 'completed', attachments: [attachment] })
+      expect(delivered[2].blocks?.[0]).toMatchObject({ status: 'done' })
+      expect(stream(delivered, applied)).toBe(delivered)
+      if (!appliedFirst) {
+        const ended = stream(receipt, {
+          name: 'response.completed',
+          payload: { subtaskId: 'turn', data: {} },
+        })
+        expect(ended[2].blocks?.[0]?.status).toBe('error')
+      }
+    }
+  )
+
+  it('keeps subsequent guidance addressable when an earlier receipt lacked a turn', () => {
+    const guide = (state: ChatMessage[], id: string, subtaskId?: string) =>
+      chatReducer(state, {
+        type: 'follow-up',
+        message: {
+          id,
+          role: 'user',
+          runtimeGuidance: true,
+          content: id,
+          status: 'pending',
+          subtaskId,
+          createdAt: 1,
+        },
+      })
+    const apply = (state: ChatMessage[], id: string) =>
+      stream(state, {
+        name: 'response.guidance.applied',
+        payload: { subtaskId: 'turn', data: { clientGuidanceId: id, message: id } },
+      })
+    const messages = guide(guide([], 'a'), 'b', 'turn')
+    const applied = apply(apply(messages, 'a'), 'b')
+    expect(applied.map(message => message.blocks?.[0]?.status ?? message.id)).toEqual([
+      'a',
+      'done',
+      'b',
+      'done',
+    ])
+  })
+
   it('preserves canonical diff identity and bytes on transcript summaries and blocks', () => {
     const source = {
       version: 1 as const,

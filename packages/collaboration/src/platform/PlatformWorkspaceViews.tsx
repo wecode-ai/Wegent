@@ -1,3 +1,4 @@
+import { issueGroupLabel } from '../issueGroupLabel'
 import { DialogSurface } from '../controls/DialogSurface'
 import { Textarea as ControlTextarea } from '../controls/Textarea'
 import { TextField as ControlInput } from '../controls/TextField'
@@ -23,6 +24,7 @@ import {
 } from 'lucide-react'
 import { type PlatformMessages } from './platformMessages'
 import { ProjectCreationAction } from './ProjectCreationAction'
+import { CollaborationCollapsedSidebarControl } from './CollaborationSidebarControl'
 import { type CollaborationLocale } from '../i18n'
 import type { WorkspaceMyWorkItem } from '../ports/SharedWorkspaceApi'
 import type { CollaborationIssue, CollaborationProject, CollaborationWorkspace } from '../types'
@@ -44,9 +46,12 @@ export function PageHeader({
 }) {
   return (
     <header className="collaboration-platform-page-header">
-      <div>
-        <h1>{title}</h1>
-        <p>{subtitle}</p>
+      <div className="flex items-start gap-2">
+        <CollaborationCollapsedSidebarControl />
+        <div>
+          <h1>{title}</h1>
+          <p>{subtitle}</p>
+        </div>
       </div>
       {action}
     </header>
@@ -358,7 +363,7 @@ function formatOperationTime(locale: CollaborationLocale, value: string): string
 function workItemOwner(item: WorkspaceMyWorkItem, messages: PlatformMessages) {
   if (item.assignee_group_id) {
     return {
-      name: item.assignee_group_name || messages.group,
+      name: issueGroupLabel(item, { group: messages.group }) ?? messages.group,
       kind: messages.group,
       icon: UsersRound,
     }

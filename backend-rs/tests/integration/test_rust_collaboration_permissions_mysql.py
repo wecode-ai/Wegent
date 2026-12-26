@@ -28,7 +28,7 @@ def _install_schema(db):
             db.exec_driver_sql(statement)
 
 
-def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
+def test_cp01_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp17_cp18_cp19_rust_catalog_mysql_policy(
     mysql_url,
 ):
     engine = sa.create_engine(mysql_url)
@@ -80,7 +80,6 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
                     columns="loop_items.id AS project_id",
                     user_id=int(user_id),
                     parent_filter="",
-                    membership_filter="",
                     candidate_filter="",
                     project_filter="",
                     workspace_filter="",
@@ -108,7 +107,6 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
                         columns="loop_items.id AS project_id",
                         user_id=int(user_id),
                         parent_filter="",
-                        membership_filter="",
                         candidate_filter="",
                         project_filter=f"AND loop_items.id = '{project_id}'",
                         workspace_filter="",
@@ -126,10 +124,6 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
                         columns="loop_items.id AS project_id",
                         user_id=int(user_id),
                         parent_filter=f" AND resource_id IN ({int(project_id)})",
-                        membership_filter=(
-                            f"AND ((resource_type='CloudProject' AND resource_id IN ({int(project_id)})) "
-                            "OR (resource_type='Workspace' AND resource_id IN (SELECT workspace_id FROM parents)))"
-                        ),
                         candidate_filter=f" AND loop_items.id IN ('{project_id}')",
                         project_filter="",
                         workspace_filter="",
@@ -173,6 +167,15 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
                 "UPDATE kinds SET json=%s WHERE id=%s",
                 (json.dumps({"metadata": {"publicId": expected_public_id}}), space),
             )
+            # CP17: revoked workspace and direct grants confer no residual access.
+            inherited = grant("Workspace", space, "user", member, "Developer")
+            direct = grant("CloudProject", 1001, "user", member, "Maintainer")
+            assert priorities(member) == {"1001": 1}
+            execute(
+                "UPDATE resource_members SET status='revoked' WHERE id IN (%s,%s)",
+                (inherited, direct),
+            )
+            assert priorities(member) == {}
             for mode, space_role, direct_role in product(
                 ("inherit", "restricted"),
                 (None, "Owner", "Maintainer", "Developer", "Reporter", "Viewer"),

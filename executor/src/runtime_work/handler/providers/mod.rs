@@ -18,7 +18,7 @@ pub(super) struct SessionContext {
 impl RuntimeWorkRpcHandler {
     pub(super) fn prepare_provider_session(
         &self,
-        turn: SpawnTurnRequest,
+        mut turn: SpawnTurnRequest,
         context: SessionContext,
     ) -> Option<PreparedShell<'_>> {
         let SessionContext {
@@ -31,7 +31,6 @@ impl RuntimeWorkRpcHandler {
             permission_revision,
         } = context;
         let task = turn.local_task_id.clone();
-        let owner = turn.reservation_owner();
         let handoff_first_launch = if turn
             .request
             .extra
@@ -52,45 +51,42 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
-        let invalid_context = |message| AppIpcError::new("invalid_execution_context", message);
-
-        let prepared = match turn.runtime.as_str() {
-            "acp" => execution_context.map_err(invalid_context).and_then(|_| {
-                self.prepare_acp_shell(
-                    turn,
-                    restore_startup,
-                    direct_private_owner,
-                    restored_bot_grants,
-                )
-                .map(Some)
-            }),
-            name if is_claude_runtime(name) => {
-                execution_context.map_err(invalid_context).map(|policy| {
-                    self.prepare_claude_shell(
-                        turn,
-                        restore_startup,
-                        has_task_link,
-                        permission_revision,
-                        policy,
-                    )
-                })
-            }
-            name if is_codex_runtime(name) => Ok(self.prepare_codex_session(
-                turn,
-                restore_startup,
-                execution_context,
-                portable_input,
-            )),
-            name => Err(AppIpcError::new(
-                "unsupported_runtime",
-                format!("unsupported runtime: {name}"),
-            )),
-        };
-        let result = match prepared {
-            Ok(shell) => shell,
-            Err(error) => {
-                self.fail_local_task_execution_start(&task, &error, owner);
-                None
+        let result = if is_codex_runtime(&turn.runtime) {
+            self.prepare_codex_session(turn, restore_startup, execution_context, portable_input)
+        } else {
+            let invalid_context = |message| AppIpcError::new("invalid_execution_context", message);
+            // Keep the admitted request intact until the provider can take ownership.
+            let prepared = execution_context
+                .map_err(invalid_context)
+                .and_then(|policy| {
+                    if turn.runtime == "acp" {
+                        self.prepare_acp_shell(
+                            &mut turn,
+                            restore_startup,
+                            direct_private_owner,
+                            restored_bot_grants,
+                        )
+                    } else if is_claude_runtime(&turn.runtime) {
+                        self.prepare_claude_shell(
+                            &mut turn,
+                            restore_startup,
+                            has_task_link,
+                            permission_revision,
+                            policy,
+                        )
+                    } else {
+                        Err(AppIpcError::new(
+                            "unsupported_runtime",
+                            format!("unsupported runtime: {}", turn.runtime),
+                        ))
+                    }
+                });
+            match prepared {
+                Ok(shell) => Some(shell),
+                Err(error) => {
+                    self.fail_session_shell_preparation(turn, error);
+                    None
+                }
             }
         };
         // If pre-spawn provider preparation failed (returning None), mark any

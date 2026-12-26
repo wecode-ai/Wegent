@@ -1,4 +1,6 @@
 import { useCallback, useState, type ReactNode } from 'react'
+import { composerContextAction } from '@wegent/collaboration/controls/recipes'
+import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 import { WorkbenchAgentTabs } from './WorkbenchAgentTabs'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { Bot, ChevronDown } from 'lucide-react'
@@ -27,7 +29,9 @@ export function WorkbenchHarnessSelector(
 ) {
   const { t } = useTranslation('common')
   const { conversationToolLabel, onOpenChange, closeParent } = props
+  const [open, setOpen] = useState(false)
   const selectionLabel = t('workbench.harness_selector')
+  const triggerText = conversationToolLabel ?? selectionLabel
   const resetMenu = useToolTriggerRef(onOpenChange)
   const { tools, choice, index, items, count, disconnected } = useToolMenuItems(props, closeParent)
   const [panel, setPanel] = useState<HTMLDivElement | null>(null)
@@ -103,14 +107,20 @@ export function WorkbenchHarnessSelector(
       icon={Bot}
       triggerLabel={
         <>
-          <span className="max-w-40 truncate">{conversationToolLabel ?? selectionLabel}</span>
-          <ChevronDown className="size-4 shrink-0 text-text-secondary" aria-hidden="true" />
+          <Tooltip label={triggerText} disabled={open} onlyWhenTruncated>
+            <span className="max-w-36 truncate">{triggerText}</span>
+          </Tooltip>
+          <ChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" />
         </>
       }
       placement="bottom-end"
-      onOpenChange={onOpenChange}
-      density="compact"
-      triggerClassName="flex items-center gap-1.5 rounded-lg px-2 text-sm text-text-primary hover:bg-background/70 focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-primary/30"
+      onOpenChange={nextOpen => {
+        setOpen(nextOpen)
+        onOpenChange?.(nextOpen)
+      }}
+      density="dense"
+      unstyledTrigger
+      triggerClassName={`${composerContextAction} shrink-0`}
       items={[...tools.map(choice), ...items]}
     />
   )

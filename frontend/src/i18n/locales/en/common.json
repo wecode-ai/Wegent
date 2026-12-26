@@ -198,7 +198,8 @@
     "settings": "Settings",
     "docs": "Docs",
     "feedback": "Feedback",
-    "admin": "Admin"
+    "admin": "Admin",
+    "developerCenter": "Developer center"
   },
   "collaboration_sidebar": {
     "back_to_workbench": "Back to workbench",
@@ -851,12 +852,21 @@
       "description": "This external application can only confirm your Wegent identity. It cannot access projects, tasks, models, devices, or other Wegent business data.",
       "application": "Application",
       "account": "Account",
-      "permission": "Permission",
+      "permission": "Permissions",
+      "read_profile": "Read your user ID and username",
+      "read_profile_email": "Read your user ID, username, and email",
+      "invoke_models": "Call models on your behalf and use your model quota",
+      "unknown_permission": "Unrecognized permission ({{scope}})",
       "redirect_uri": "Return URL",
-      "boundary": "Authorization exposes only your ID, username, and email. The external application remains responsible for its own roles and permissions.",
+      "boundary": "The app manages your roles and permissions within the app.",
       "switch_account": "Switch account",
       "deny": "Deny",
-      "approve": "Authorize"
+      "approve": "Authorize",
+      "model_title": "Allow {{client}} to use your model quota?",
+      "model_description": "The app calls models through Wegent without receiving your model API key.",
+      "developer": "Developer",
+      "purpose": "Purpose",
+      "model_boundary": "The app can keep calling models for up to 30 days, even when you are away. Revoke access anytime under Settings → Authorized apps."
     }
   },
   "branches": {

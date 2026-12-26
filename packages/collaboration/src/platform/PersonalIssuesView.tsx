@@ -11,12 +11,13 @@ import { normalizeSelectValue } from '../controls/selectValue'
 import { CompositedSpinner } from '../issue-detail/CompositedSpinner'
 import { Button as ControlButton } from '../markdown/Button'
 import type { ComponentProps, ReactNode, UIEvent } from 'react'
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { IssueDetailDraftProvider } from '../issue-detail/IssueDetailDraft'
 import { PersonalHome } from './PersonalHome'
 import type { CollaborationPlatformHostAdapter } from './types'
 import { PersonalIssueErrors } from './PersonalIssueErrors'
 import { PersonalIssueList } from './PersonalIssueList'
+import { CollaborationCollapsedSidebarControl } from './CollaborationSidebarControl'
 import { usePersonalIssueSources, type UnassignedIssueSource } from './usePersonalIssueSources'
 import { usePersonalHomeIssues, type PersonalHomeIssueOrder } from './usePersonalHomeIssues'
 import type { SubscribePersonalIssueChanges } from './personalHomeIssuesSource'
@@ -144,13 +145,14 @@ export function PersonalIssuesView({
       : undefined,
     subscribeChanges
   )
-  const project = projects.find(project => project.id === selected?.issue.cloud_project_id)
+  const byProjectId = useMemo(() => new Map(projects.map(row => [row.id, row])), [projects])
+  const project = selected && byProjectId.get(selected.issue.cloud_project_id)
   const openIssue = (
     issue: WorkspaceMyWorkItem,
     taskRequest?: PersonalHomeIssueDetailContext['taskRequest']
   ) => {
     if (issue.can_view_detail === false) return
-    if (!renderIssueDetail || !projects.some(project => project.id === issue.cloud_project_id)) {
+    if (!renderIssueDetail || !byProjectId.has(issue.cloud_project_id)) {
       onOpenIssue(issue)
       return
     }
@@ -236,7 +238,12 @@ export function PersonalIssuesView({
           >
             <div className="mx-auto w-full max-w-6xl">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h1 className="text-heading-md font-medium">{t(`personalIssues.${scope}`)}</h1>
+                <div className="flex min-w-0 items-center gap-2">
+                  <CollaborationCollapsedSidebarControl />
+                  <h1 className="truncate text-heading-md font-medium">
+                    {t(`personalIssues.${scope}`)}
+                  </h1>
+                </div>
                 {independent?.create ? (
                   <ControlButton
                     variant="primary"
@@ -362,7 +369,15 @@ export function PersonalIssuesView({
                       current?.issue.id === issue.id ? { ...current, issue } : current
                     )
                   },
-                  onOpenIssue: issue => openIssue({ ...selected.issue, ...issue }),
+                  onOpenIssue: issue => {
+                    const target = byProjectId.get(issue.cloud_project_id)
+                    openIssue({
+                      ...issue,
+                      project_name: target?.name ?? issue.project_name ?? '',
+                      project_key: target?.project_key ?? '',
+                      has_active_task: false,
+                    })
+                  },
                   onOpenInProject: () => onOpenIssue(selected.issue),
                 })
               : independentId &&
@@ -377,7 +392,7 @@ export function PersonalIssuesView({
                     if (!issue) setIndependentId(undefined)
                   },
                   onOpenProjectIssue: (projectId, issueId) => {
-                    const project = projects.find(project => project.id === projectId)
+                    const project = byProjectId.get(projectId)
                     if (project)
                       onOpenIssue({
                         id: issueId,

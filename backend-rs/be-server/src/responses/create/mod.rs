@@ -22,6 +22,7 @@
 #![allow(dead_code)]
 
 mod device;
+pub(crate) mod marketplace;
 mod pipeline_confirm;
 pub use wegent_execution_preparation::ghost;
 pub use wegent_execution_preparation::model;

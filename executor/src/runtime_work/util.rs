@@ -58,6 +58,13 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
             Value::String("private_discussion".to_owned()),
         );
     }
+    if payload["manualStandInDispatch"] == true {
+        request
+            .extra
+            .insert("standInManualDispatch".into(), json!(true));
+    } else {
+        request.extra.remove("standInManualDispatch");
+    }
     if payload["manualStandInConfirmation"] == true {
         request
             .extra
@@ -571,6 +578,21 @@ pub(crate) struct ExternalWorkPolicy {
     pub(crate) review: StandInCommandApproval,
 }
 
+pub(crate) fn custom_connection_work(origin: &Value) -> bool {
+    use crate::task_runtime::personal_stand_in::{
+        DINGTALK_PROVIDER, EMAIL_PROVIDER, ISSUE_COMMENTS_PROVIDER,
+    };
+    origin["type"] == "connection_work"
+        && origin["sourceProvider"].as_str().is_some_and(|provider| {
+            !provider.is_empty()
+                && !provider.starts_with(super::git_connections::PACKAGE)
+                && !matches!(
+                    provider,
+                    DINGTALK_PROVIDER | EMAIL_PROVIDER | ISSUE_COMMENTS_PROVIDER
+                )
+        })
+}
+
 pub(crate) fn external_work_policy(request: &ExecutionRequest) -> Option<ExternalWorkPolicy> {
     use StandInCommandApproval::{Ai, Manual};
     use StandInPermissionMode::{FullAccess, ReadOnly, WorkspaceWrite};
@@ -587,6 +609,19 @@ pub(crate) fn external_work_policy(request: &ExecutionRequest) -> Option<Externa
             } else {
                 Manual
             },
+        });
+    }
+
+    // Reply authorization is not a filesystem or command grant.
+    if request
+        .extra
+        .get("origin")
+        .is_some_and(custom_connection_work)
+    {
+        return Some(ExternalWorkPolicy {
+            workspace: ReadOnly,
+            network: Some(true),
+            review: Manual,
         });
     }
 
@@ -1529,6 +1564,35 @@ mod tests {
         request.extra.insert("origin".into(), current.clone());
         restore_origin(&mut request, &old);
         assert_eq!(request.extra["origin"], current);
+    }
+
+    #[test]
+    fn custom_connection_reply_confirmation_never_grants_workspace_access() {
+        use crate::task_runtime::personal_stand_in::{DINGTALK_PROVIDER, EMAIL_PROVIDER};
+        use StandInCommandApproval::{Ai, Manual};
+        use StandInPermissionMode::{ReadOnly, WorkspaceWrite};
+        for ask in [false, true] {
+            for provider in ["example/mr", DINGTALK_PROVIDER, EMAIL_PROVIDER] {
+                let mut request = ExecutionRequest::default();
+                request.extra.insert(
+                    "origin".into(),
+                    json!({
+                        "type":"connection_work", "initiatedBy":"stand_in",
+                        "sourceProvider":provider, "askBeforeAct":ask
+                    }),
+                );
+                let direct = provider != "example/mr" && !ask;
+                assert_eq!(
+                    external_work_policy(&request),
+                    Some(ExternalWorkPolicy {
+                        workspace: if direct { WorkspaceWrite } else { ReadOnly },
+                        network: Some(true),
+                        review: if direct { Ai } else { Manual },
+                    })
+                );
+                assert_eq!(stand_in_requires_confirmation(&request), ask);
+            }
+        }
     }
 
     #[test]

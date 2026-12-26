@@ -60,6 +60,8 @@ use wegent_python_compat::json_compat;
 pub mod model_config;
 mod route;
 mod transport;
+mod usage;
+use wegent_identity::runtime_model_auth::DelegatedUsage;
 
 pub use route::routes;
 pub use route::{CHAT_COMPLETIONS_ROUTE_PATH, MESSAGES_ROUTE_PATH, ROUTE_PATH};
@@ -249,6 +251,7 @@ pub fn validate_model_api_key(value: &str, required: bool) -> Option<String> {
 
 /// The authenticated caller and the Model resolved for one proxy request.
 struct ProxyRequestContext {
+    usage: Option<DelegatedUsage>,
     user: UserRow,
     model_config: model_config::ModelConfig,
     model_name: String,
@@ -265,7 +268,18 @@ async fn proxy_llm_responses<'a>(
     path: &str,
     deadline: Instant,
 ) -> Result<HttpResponse<ProxyStream>, FastApiError> {
-    let model_headers = ModelHeaders::read(headers);
+    let delegated = matches!(principal, TransactionRuntimeModelUser::Delegated(_));
+    let personal = delegated && headers.first(MODEL_TYPE_HEADER).as_deref() == Some("user");
+    let model_headers = if delegated {
+        ModelHeaders {
+            model_type: Some(if personal { "user" } else { "public" }.into()),
+            namespace: Some("default".into()),
+            resource_user_id: None,
+            interface: None,
+        }
+    } else {
+        ModelHeaders::read(headers)
+    };
     let is_messages = is_anthropic_messages_request(path, model_headers.interface.as_deref());
     // The source resolves `get_current_user` before the endpoint body parses
     // the request, so the user read must precede even a malformed body.
@@ -281,12 +295,19 @@ async fn proxy_llm_responses<'a>(
     .await
     .map_err(|_| httpx_request_error("model lookup exceeded the request deadline"))?;
     let ProxyRequestContext {
+        usage,
         user,
         model_config,
         model_name,
         mut body_json,
     } = context?;
 
+    if delegated {
+        if !personal && model_config.api_key_template.is_none() {
+            return Err(model_credentials_unavailable());
+        }
+        validate_delegated_body(&body_json)?;
+    }
     let provider_base_url = model_config.base_url.trim().to_string();
     let provider_model_id = model_config.model_id.trim().to_string();
     if provider_base_url.is_empty() || provider_model_id.is_empty() {
@@ -303,14 +324,15 @@ async fn proxy_llm_responses<'a>(
 
     // Resolve the authorized CRD to its provider model before handing bytes to transport.
     let target_model = strip_long_context_suffix(&provider_model_id);
-    let body_bytes = if headers.first("x-wegent-request-mode").as_deref() == Some("passthrough") {
-        wegent_protocol::map_request_model(body(), &target_model).map_err(|_| {
-            FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid model routing field")
-        })?
-    } else {
-        body_json["model"] = Value::String(target_model);
-        crate::json_compat::python_json_value(&body_json).into_bytes()
-    };
+    let body_bytes =
+        if !delegated && headers.first("x-wegent-request-mode").as_deref() == Some("passthrough") {
+            wegent_protocol::map_request_model(body(), &target_model).map_err(|_| {
+                FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid model routing field")
+            })?
+        } else {
+            body_json["model"] = Value::String(target_model);
+            crate::json_compat::python_json_value(&body_json).into_bytes()
+        };
 
     // The source validates the endpoint before invoking the deployment
     // credential service (`resolve_llm_proxy_protocol` precedes
@@ -318,24 +340,41 @@ async fn proxy_llm_responses<'a>(
     let protocol = resolve_llm_proxy_protocol(&model_name, &model_config)?;
     let provider_api_key =
         resolve_provider_api_key(state, credentials_http, &user, &model_config, deadline).await?;
+    // A shared key or an unresolved template must never pay for delegated inference.
+    if delegated
+        && ((!personal && provider_api_key == model_config.api_key)
+            || validate_model_api_key(&provider_api_key, true).is_none())
+    {
+        return Err(model_credentials_unavailable());
+    }
     let (upstream_path, auth_headers) = resolve_upstream_target(protocol, &provider_api_key);
     let upstream_url = model_config::join_upstream_url(&provider_base_url, &upstream_path);
 
     // `_extract_custom_upstream_headers` runs after credential resolution in the
     // source, so a rejected custom header never suppresses a credential error.
-    let custom = headers.custom_upstream_headers()?;
+    let custom = if delegated {
+        vec![]
+    } else {
+        headers.custom_upstream_headers()?
+    };
     let configured = model_config.default_headers.clone();
-    let runtime = headers.runtime_metadata_headers();
+    let runtime = if delegated {
+        vec![]
+    } else {
+        headers.runtime_metadata_headers()
+    };
     let mut provider_headers = merge_headers_case_insensitive([
         configured.as_slice(),
         custom.as_slice(),
         runtime.as_slice(),
     ]);
     let mut protocol_headers = auth_headers;
-    if let Some(content_type) = headers.first("content-type") {
+    if delegated {
+        protocol_headers.push(("content-type".into(), "application/json".into()));
+    } else if let Some(content_type) = headers.first("content-type") {
         protocol_headers.push(("content-type".to_string(), content_type));
     }
-    if let Some(accept) = headers.first("accept") {
+    if !delegated && let Some(accept) = headers.first("accept") {
         protocol_headers.push(("accept".to_string(), accept));
     }
     provider_headers =
@@ -344,6 +383,7 @@ async fn proxy_llm_responses<'a>(
     forward_upstream(
         http,
         UpstreamRequest {
+            usage: usage.map(|ids| usage::Recorder::new(state.mysql.clone(), ids)),
             url: &upstream_url,
             headers: &provider_headers,
             body: &body_bytes,
@@ -355,16 +395,46 @@ async fn proxy_llm_responses<'a>(
     .await
 }
 
+// Inference does not authorize retrieving previously stored provider state or
+// using a caller-supplied billing identity. Reject the request before forwarding.
+fn validate_delegated_body(body: &Value) -> Result<(), FastApiError> {
+    if [
+        "user",
+        "previous_response_id",
+        "conversation",
+        "prompt",
+        "container",
+        "mcp_servers",
+        "safety_identifier",
+        "prompt_cache_key",
+    ]
+    .iter()
+    .any(|field| body.get(*field).is_some())
+        || body.get("store").is_some_and(|v| v != false)
+        || body.get("tools").is_some_and(|tools| {
+            !tools
+                .as_array()
+                .is_some_and(|a| a.iter().all(|t| t["type"] == "function"))
+        })
+    {
+        return Err(FastApiError::forbidden(
+            "Model delegation permits stateless inference only",
+        ));
+    }
+    Ok(())
+}
+
 /// Resolve the caller and the Model on one request-scoped transaction.
 async fn resolve_request_in_transaction(
     state: &LlmProxyState,
     principal: TransactionRuntimeModelUser,
     parse_body: impl FnOnce() -> Result<(Value, String), FastApiError> + Send,
-    model_headers: ModelHeaders,
+    mut model_headers: ModelHeaders,
 ) -> Result<ProxyRequestContext, FastApiError> {
     run(
         &state.mysql,
         async move |transaction| {
+            let delegated = matches!(principal, TransactionRuntimeModelUser::Delegated(_));
             let grant_id = match &principal {
                 TransactionRuntimeModelUser::Inference(_, _, grant) => grant.clone(),
                 _ => None,
@@ -374,6 +444,14 @@ async fn resolve_request_in_transaction(
                 principal,
             )
             .await?;
+            if delegated {
+                let owner = if model_headers.model_type.as_deref() == Some("user") {
+                    identity.0.id
+                } else {
+                    0
+                };
+                model_headers.resource_user_id = Some(owner.to_string());
+            }
             let mut provided_model = false;
             if let Some(grant) = grant_id {
                 let model = identity.1.unwrap_or_default();
@@ -449,7 +527,7 @@ impl ModelHeaders {
 async fn resolve_proxy_request(
     transaction: &mut brz_mysql::MysqlTransactionService,
     lookup: &ModelLookup<'_>,
-    identity: (UserRow, Option<i64>),
+    identity: (UserRow, Option<i64>, Option<DelegatedUsage>),
     parsed_body: (Value, String),
     model_headers: ModelHeaders,
     provided_model: bool,
@@ -460,7 +538,7 @@ async fn resolve_proxy_request(
         resource_user_id: resource_user_id_header,
         interface,
     } = model_headers;
-    let (user, bound_model_kind_id) = identity;
+    let (user, bound_model_kind_id, usage) = identity;
     let (body_json, model_name) = parsed_body;
     let model_name = strip_long_context_suffix(&model_name);
     let model_type = required_header(model_type, MODEL_TYPE_HEADER)?;
@@ -507,6 +585,7 @@ async fn resolve_proxy_request(
         }),
     )?;
     Ok(ProxyRequestContext {
+        usage,
         user,
         model_config,
         model_name,
@@ -749,6 +828,7 @@ pub async fn resolve_model_spec_in_transaction(
 
 /// The prepared upstream request shared by both physical routes.
 struct UpstreamRequest<'a> {
+    usage: Option<usage::Recorder>,
     url: &'a str,
     headers: &'a [(String, String)],
     body: &'a [u8],
@@ -825,7 +905,11 @@ async fn forward_upstream(
         return byte_reply(status, &media_type, error_body);
     }
 
-    let stream = upstream_stream(response);
+    let stream = upstream_stream(
+        response,
+        request.usage.filter(|_| status.is_success()),
+        media_type.starts_with("text/event-stream"),
+    );
     let reply = HttpResponse::new(stream).status(status);
     let reply = reply
         .header("content-type", &starlette_media_type(&media_type))
@@ -899,17 +983,27 @@ fn byte_reply(
 
 /// The pooled client applies the per-read timeout. Emit a read error once
 /// and drop the upstream rather than turning a truncated stream into EOF.
-fn upstream_stream(response: brz_http::Response) -> ProxyStream {
+fn upstream_stream(
+    response: brz_http::Response,
+    usage: Option<usage::Recorder>,
+    sse: bool,
+) -> ProxyStream {
     Box::pin(futures_util::stream::try_unfold(
-        response,
-        |mut response| async move {
+        (response, usage),
+        move |(mut response, mut usage)| async move {
             while let Some(chunk) = response.chunk().await.map_err(|error| {
                 tracing::error!(%error, "LLM proxy upstream response body failed");
                 std::io::Error::other(error.to_string())
             })? {
                 if !chunk.is_empty() {
-                    return Ok(Some((chunk, response)));
+                    if let Some(tracker) = usage.as_mut() {
+                        tracker.observe(&chunk, sse)
+                    }
+                    return Ok(Some((chunk, (response, usage))));
                 }
+            }
+            if let Some(tracker) = usage {
+                tracker.finish();
             }
             Ok(None)
         },

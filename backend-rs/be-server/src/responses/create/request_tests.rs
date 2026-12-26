@@ -28,6 +28,10 @@ fn an_unresolved_model_is_a_400_with_the_source_message() {
     // `get_model_config_for_bot`: `model_name` with no Model raises
     // `Model {model_name} not found`.
     let error = flat_model_config_error(Some("sample-model（国内）"), "示例机器人");
+    assert_eq!(
+        error.body_json(),
+        json!({"detail": "Model sample-model（国内） not found"})
+    );
     assert_eq!(error.status(), brz_http_server::StatusCode::BAD_REQUEST);
     assert_eq!(
         error.detail_message(),
@@ -183,6 +187,7 @@ fn chat_agent() -> (KindRow, KindRow) {
 fn chat_input<'a>(team: &'a KindRow, bot: &'a KindRow) -> BuildExecutionRequestInput<'a> {
     BuildExecutionRequestInput {
         user_id: 7,
+        task_owner_user_id: 7,
         user_name: "user",
         user_git_info: &Value::Null,
         user_preferences: None,
@@ -291,6 +296,15 @@ async fn unproven_chat_continuation_carries_the_explicit_fallback_marker() {
             .iter()
             .any(|sql| sql.contains("FROM subtasks"))
     );
+
+    input.is_group_chat = true;
+    input.task_owner_user_id = 9;
+    let member_request = build_chat_execution_request(&state, &input, false, &[], None, None, None)
+        .await
+        .expect("group member continuation request");
+    assert_eq!(member_request.user_id, input.user_id);
+    assert!(!member_request.new_session);
+    assert!(!member_request.legacy_session_fallback);
 }
 
 fn pipeline_leader() -> KindRow {
@@ -627,18 +641,21 @@ async fn first_git_chat_dispatch_uses_written_workspace_while_replica_is_missing
     );
 
     replica_caught_up.store(true, Ordering::Relaxed);
+    input.is_group_chat = true;
+    input.task_owner_user_id = 9;
     input.assistant_subtask_id = 7;
     input.user_subtask_id = 6;
     input.message_id = 4;
     let followup = build_chat_execution_request(&state, &input, false, &[], None, None, None)
         .await
         .expect("follow-up reads the persisted repository");
-    assert!(
-        fixture
-            .queries()
-            .iter()
-            .any(|sql| sql.contains("kind = 'Workspace'"))
-    );
+    let workspace_reads: Vec<_> = fixture
+        .requests()
+        .into_iter()
+        .filter(|query| query.sql.contains("kind = 'Workspace'"))
+        .map(|query| query.first_integer)
+        .collect();
+    assert_eq!(workspace_reads, [Some(input.task_owner_user_id)]);
     for request in [first, followup] {
         assert_eq!(
             request.workspace["repository"],
@@ -675,32 +692,41 @@ async fn a_new_git_chat_without_a_repository_url_fails_before_dispatch() {
 
 #[tokio::test]
 async fn an_invalid_flat_model_fails_before_reading_skills_or_shell() {
-    for (model_ref, message) in [
-        (Value::Null, "Bot analysis-bot has no model configured"),
+    for (model_ref, task, message, reason) in [
+        (
+            Value::Null,
+            Value::Null,
+            "Bot analysis-bot has no model configured",
+            Some("invalid_model_binding"),
+        ),
         (
             json!({"name":"missing-model"}),
+            Value::Null,
             "Model missing-model not found",
+            Some("model_not_found"),
+        ),
+        (
+            json!({"name":"allowed"}),
+            json!({"metadata":{"labels":{"modelId":"denied", "forceOverrideBotModel":"true"}}}),
+            "Model 'denied' is not in the allowed models list for bot 'analysis-bot'",
+            Some("invalid_model_binding"),
         ),
     ] {
         let (team, mut bot) = chat_agent();
         bot.json.0["spec"]["modelRef"] = model_ref;
         bot.json.0["spec"]["shellRef"] = json!({"name":"missing-shell"});
+        bot.json.0["spec"]["agent_config"] = json!({"allowed_models":[{"name":"allowed"}]});
+        let mut input = chat_input(&team, &bot);
+        input.task_json = &task;
         let fixture = MysqlRows::start_results(|_| (vec![("id", SqlValue::I64(0))], vec![])).await;
         let state = crate::app_test_support::app(fixture.mysql.clone());
-        let error = build_chat_execution_request(
-            &state,
-            &chat_input(&team, &bot),
-            false,
-            &[],
-            None,
-            None,
-            None,
-        )
-        .await
-        .expect_err("invalid model must abort request construction");
+        let error = build_chat_execution_request(&state, &input, false, &[], None, None, None)
+            .await
+            .expect_err("invalid model must abort request construction");
 
         assert_eq!(error.status(), brz_http_server::StatusCode::BAD_REQUEST);
         assert_eq!(error.detail_message(), Some(message));
+        assert_eq!(error.detail_reason(), reason);
         for query in fixture.queries() {
             assert!(
                 !["'Skill'", "'SkillBinding'", "'Shell'"]

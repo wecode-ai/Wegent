@@ -32,6 +32,7 @@ pub mod device_auth_sync;
 pub mod device_disconnect;
 pub mod device_heartbeat;
 pub mod device_lifecycle;
+mod device_manager_refresh;
 pub mod device_pull;
 pub mod device_pull_claim;
 mod device_pull_payload;
@@ -81,5 +82,5 @@ pub use device::{BindShell, RegisterPayload, Registered};
 #[cfg(test)]
 #[test]
 fn the_downlink_pool_stays_concurrent() {
-    assert_eq!(runtime::RPC_WORKER_COUNT, 4);
+    assert_eq!(runtime::RPC_WORKER_COUNT, 128);
 }

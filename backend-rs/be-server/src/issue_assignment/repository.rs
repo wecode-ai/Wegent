@@ -66,9 +66,26 @@ pub(crate) async fn require_access(
     actor: i32,
     earlier_access: Option<&ItemReadAccess>,
 ) -> Result<ItemReadAccess, HttpError> {
-    let project: i64 = item
-        .entity
-        .cloud_project_id
+    require_issue_access(
+        query,
+        &item.entity.cloud_project_id,
+        &item.entity.id,
+        item.metadata["security_level"].as_str(),
+        actor,
+        earlier_access,
+    )
+    .await
+}
+
+pub(super) async fn require_issue_access(
+    query: &mut impl MysqlExecutor,
+    project_id: &str,
+    issue_id: &str,
+    security_level: Option<&str>,
+    actor: i32,
+    earlier_access: Option<&ItemReadAccess>,
+) -> Result<ItemReadAccess, HttpError> {
+    let project: i64 = project_id
         .parse()
         .map_err(|_| HttpError::cloud_project_not_found())?;
     let access = project_access_details_on(query, project, actor)
@@ -83,13 +100,13 @@ pub(crate) async fn require_access(
     let loaded = access.map(ProjectAccessRow::into_entity);
     require_project_item_access_on(
         query,
-        &item.entity.id,
+        issue_id,
         project,
-        item.metadata["security_level"].as_str(),
+        security_level,
         actor,
         role,
         earlier_access
-            .filter(|previous| previous.project.id == item.entity.cloud_project_id)
+            .filter(|previous| previous.project.id == project_id)
             .map(|previous| &previous.project)
             .or(loaded.as_ref()),
     )

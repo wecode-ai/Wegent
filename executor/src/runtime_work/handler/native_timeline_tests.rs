@@ -99,6 +99,296 @@ async fn archived_history_reads_canonical_rollout_without_reactivating_the_threa
 }
 
 #[tokio::test]
+async fn drifted_paginated_archived_thread_reads_canonical_rollout_without_failing() {
+    for (label, options) in [
+        ("conversation", json!({"conversationContextOnly":true})),
+        ("bounded", json!({"transcriptProtocolVersion":2})),
+        ("navigation", json!({"navigationOnly":true})),
+    ] {
+        let (handler, root) = native_handler(&format!("drifted-archived-rollout-{label}"));
+        handler.store.update_task("task-1", |link| {
+            link.status = "failed".into();
+            link.running = false;
+            link.continuable = false;
+        });
+        let rollout = root.join("archived-history.jsonl");
+        let records = [
+            json!({"type":"task_started","turn_id":"current","started_at":1780000000}),
+            json!({"type":"item_completed","turn_id":"current","item":{
+                "id":"user","type":"userMessage","content":[{"type":"text","text":"Question"}]
+            }}),
+            json!({"type":"item_completed","turn_id":"current","item":{
+                "id":"reply","type":"agentMessage","text":"Archived paginated result"
+            }}),
+            json!({"type":"task_complete","turn_id":"current","completed_at":1780000001}),
+        ];
+        fs::write(
+            &rollout,
+            records
+                .iter()
+                .map(|payload| json!({"type":"event_msg","payload":payload}).to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("thread_read.json"),
+            json!({"thread":{
+                "id":"thread-1","cwd":"/tmp/project","historyMode":"paginated","path":rollout
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("thread_timeline_list.error-once.json"),
+            json!({"code":-32600,"message":"thread thread-1 is archived"}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("thread_turns_list.error-once.json"),
+            json!({"code":-32600,"message":"thread thread-1 is archived"}).to_string(),
+        )
+        .unwrap();
+        let mut payload = options;
+        payload["taskId"] = json!("task-1");
+        let result = handler
+            .handle_runtime_rpc(json!({
+                "method":"runtime.tasks.transcript",
+                "payload":payload
+            }))
+            .await;
+        handler
+            .codex_app_server
+            .request("test/stop", json!({}))
+            .await
+            .unwrap();
+        let mut response = result.unwrap();
+        if label == "bounded" {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(response["transfer"]["payload"].as_str().unwrap())
+                .unwrap();
+            let mut packed: Value =
+                serde_json::from_reader(flate2::read::GzDecoder::new(bytes.as_slice())).unwrap();
+            response = packed["transcript"].take();
+        }
+        if label == "navigation" {
+            assert_eq!(response["turnNavigation"][0]["turnId"], "current");
+        } else {
+            assert!(response["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| {
+                    message["role"] == "assistant"
+                        && message["content"] == "Archived paginated result"
+                }));
+        }
+        let requests = fs::read_to_string(root.join("requests.jsonl")).unwrap();
+        assert!(!requests.contains("thread/unarchive"));
+        assert!(!requests.contains("thread/resume"));
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn drifted_paginated_archived_thread_pages_and_navigates_rollout_cursors_without_refresh() {
+    let (handler, root) = native_handler("drifted-archived-rollout-paging");
+    handler.store.update_task("task-1", |link| {
+        link.status = "failed".into();
+        link.running = false;
+        link.continuable = false;
+    });
+    let rollout = root.join("archived-multi-page.jsonl");
+    let mut records = Vec::new();
+    for index in 0..60usize {
+        let turn_id = format!("turn-{index}");
+        let ts = 1_780_000_000 + index as i64 * 10;
+        records.push(json!({"type":"task_started","turn_id":turn_id,"started_at":ts}));
+        records.push(json!({"type":"item_completed","turn_id":turn_id,"item":{
+            "id":format!("user-{index}"),"type":"userMessage",
+            "content":[{"type":"text","text":format!("Question {index}")}]
+        }}));
+        records.push(json!({"type":"item_completed","turn_id":turn_id,"item":{
+            "id":format!("reply-{index}"),"type":"agentMessage",
+            "text":format!("Archived answer {index}")
+        }}));
+        records.push(json!({"type":"task_complete","turn_id":turn_id,"completed_at":ts + 1}));
+    }
+    fs::write(
+        &rollout,
+        records
+            .iter()
+            .map(|payload| json!({"type":"event_msg","payload":payload}).to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("thread_read.json"),
+        json!({"thread":{
+            "id":"thread-1","cwd":"/tmp/project","historyMode":"paginated","path":rollout
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let decode_v2 = |response: Value| {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(response["transfer"]["payload"].as_str().unwrap())
+            .unwrap();
+        let mut packed: Value =
+            serde_json::from_reader(flate2::read::GzDecoder::new(bytes.as_slice())).unwrap();
+        packed["transcript"].take()
+    };
+
+    // Page 1 (non-refresh bounded read) hits archived timeline and falls back to rollout items.
+    fs::write(
+        root.join("thread_timeline_list.error-once.json"),
+        json!({"code":-32600,"message":"thread thread-1 is archived"}).to_string(),
+    )
+    .unwrap();
+    let page1 = decode_v2(
+        handler
+            .handle_runtime_rpc(json!({
+                "method":"runtime.tasks.transcript",
+                "payload":{"taskId":"task-1","refresh":false,"transcriptProtocolVersion":2}
+            }))
+            .await
+            .unwrap(),
+    );
+    let page1_cursor = page1["beforeCursor"].as_str().unwrap().to_owned();
+    assert!(
+        page1_cursor.starts_with("wework-rollout-items:"),
+        "expected rollout item cursor, got {page1_cursor}"
+    );
+    assert!(page1["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|message| message["content"] == "Archived answer 59"));
+
+    // Page 2 (non-refresh) must route wework-rollout-items: directly to rollout paging.
+    fs::write(root.join("requests.jsonl"), "").unwrap();
+    let page2 = decode_v2(
+        handler
+            .handle_runtime_rpc(json!({
+                "method":"runtime.tasks.transcript",
+                "payload":{
+                    "taskId":"task-1",
+                    "refresh":false,
+                    "beforeCursor":page1_cursor,
+                    "transcriptProtocolVersion":2
+                }
+            }))
+            .await
+            .unwrap(),
+    );
+    assert!(page2["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|message| message["content"] == "Archived answer 0"));
+    let page2_requests = fs::read_to_string(root.join("requests.jsonl")).unwrap();
+    assert!(
+        !page2_requests.contains("thread/timeline/list"),
+        "Rollout item cursor must bypass native timeline paging"
+    );
+
+    // Navigation read hits archived turns/list and falls back to canonical rollout cursors.
+    fs::write(
+        root.join("thread_turns_list.error-once.json"),
+        json!({"code":-32600,"message":"thread thread-1 is archived"}).to_string(),
+    )
+    .unwrap();
+    let nav = handler
+        .handle_runtime_rpc(json!({
+            "method":"runtime.tasks.transcript",
+            "payload":{"taskId":"task-1","refresh":false,"navigationOnly":true}
+        }))
+        .await
+        .unwrap();
+    let target_cursor = nav["turnNavigation"][0]["cursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(nav["turnNavigation"][0]["turnId"], "turn-0");
+    assert_eq!(target_cursor, "wework-rollout:1");
+
+    // Navigation target jump (non-refresh, protocol v2) must bypass native timeline paging.
+    fs::write(root.join("requests.jsonl"), "").unwrap();
+    let jumped = decode_v2(
+        handler
+            .handle_runtime_rpc(json!({
+                "method":"runtime.tasks.transcript",
+                "payload":{
+                    "taskId":"task-1",
+                    "refresh":false,
+                    "beforeCursor":target_cursor,
+                    "limit":1,
+                    "transcriptProtocolVersion":2
+                }
+            }))
+            .await
+            .unwrap(),
+    );
+    assert!(jumped["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|message| message["content"] == "Archived answer 0"));
+    let jump_requests = fs::read_to_string(root.join("requests.jsonl")).unwrap();
+    assert!(
+        !jump_requests.contains("thread/timeline/list"),
+        "Rollout navigation cursor must bypass native timeline paging"
+    );
+
+    // Non-bounded conversation pagination (page 1 -> page 2 with wework-rollout: cursor).
+    fs::write(
+        root.join("thread_timeline_list.error-once.json"),
+        json!({"code":-32600,"message":"thread thread-1 is archived"}).to_string(),
+    )
+    .unwrap();
+    let conv1 = handler
+        .handle_runtime_rpc(json!({
+            "method":"runtime.tasks.transcript",
+            "payload":{"taskId":"task-1","refresh":false,"conversationContextOnly":true,"limit":1}
+        }))
+        .await
+        .unwrap();
+    let conv_cursor = conv1["beforeCursor"].as_str().unwrap().to_owned();
+    assert!(conv_cursor.starts_with("wework-rollout:"));
+    fs::write(root.join("requests.jsonl"), "").unwrap();
+    let conv2 = handler
+        .handle_runtime_rpc(json!({
+            "method":"runtime.tasks.transcript",
+            "payload":{
+                "taskId":"task-1",
+                "refresh":false,
+                "conversationContextOnly":true,
+                "beforeCursor":conv_cursor,
+                "limit":1
+            }
+        }))
+        .await
+        .unwrap();
+    assert!(conv2["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|message| message["content"] == "Archived answer 58"));
+    let conv2_requests = fs::read_to_string(root.join("requests.jsonl")).unwrap();
+    assert!(!conv2_requests.contains("thread/timeline/list"));
+
+    handler
+        .codex_app_server
+        .request("test/stop", json!({}))
+        .await
+        .unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn native_timeline_keeps_an_active_open_turn_running_without_unpersisted_items() {
     for completed_item in [false, true] {
         let (mut handler, root) = native_handler(if completed_item {

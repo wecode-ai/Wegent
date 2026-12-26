@@ -11,7 +11,6 @@ import {
 } from "./IssueActivityThread";
 import { IssueProjectChatThread } from "./IssueProjectChatThread";
 import { IssueActivityMarkdown } from "./IssueActivityMarkdown";
-import { PlatformTaskConnection } from "../platform-task-continuation";
 import { IssueChatMessage } from "./IssueChatMessage";
 import {
   backendTaskExecution,
@@ -759,11 +758,13 @@ describe("shared Issue threads", () => {
   });
 
   it.each([
-    { actorDisplayName: "Ada", memberNames: undefined },
-    { actorDisplayName: null, memberNames: new Map([["7", "Ada"]]) },
+    { actorDisplayName: "Ada", memberNames: undefined, viewerUserId: 8 },
+    { actorDisplayName: null, memberNames: new Map([["7", "Ada"]]), viewerUserId: undefined },
+    { actorDisplayName: "Ada", memberNames: undefined, viewerUserId: 7 },
   ])("shows a stand-in owner from public authorship or local members", ({
     actorDisplayName,
     memberNames,
+    viewerUserId,
   }) => {
     act(() =>
       root.render(
@@ -776,6 +777,7 @@ describe("shared Issue threads", () => {
             metadata: { execution_dispatch: "comment_only" },
           }}
           memberNames={memberNames}
+          viewerUserId={viewerUserId}
           mine={false}
           compact
           plain
@@ -786,7 +788,8 @@ describe("shared Issue threads", () => {
     );
     expect(
       container.querySelector(".task-detail-thread-message-author")?.textContent,
-    ).toBe("Ada (Reviewer)");
+    ).toBe(viewerUserId === 7 ? "Ada (Reviewer)" : "Ada (助理代办)");
+    if (viewerUserId !== 7) expect(container.innerHTML).not.toContain("Reviewer");
   });
 
   it("does not infer agent receipt from a saved mention", () => {
@@ -889,40 +892,23 @@ describe("shared Issue threads", () => {
     ).toEqual({ taskId: "7", executionUrl: "https://example.com/task/7" });
   });
 
-  it.each([
-    [new Map([[7, { task_user_id: 42, device_id: "device" }]]), true],
-    [new Map([[7, { task_user_id: 43, device_id: "device" }]]), false],
-    [new Map([[7, { task_user_id: 42, device_id: "" }]]), false],
-    [new Map([[8, { task_user_id: 42, device_id: "device" }]]), false],
-    [undefined, false],
-  ] as const)("keeps the web task accessible and scopes desktop continuation %#", (bindings, eligible) => {
+  it("opens the web task without a desktop conversation link", () => {
     const open = vi.fn();
     const url = "https://web.example/chat?taskId=7";
     act(() =>
       root.render(
-        <PlatformTaskConnection.Provider
-          value={{ apiBaseUrl: "https://backend.example/api", userId: 42 }}
-        >
-          <IssueChatMessage
-            message={{
-              ...message,
-              metadata: { backend_task_id: 7, execution_url: url },
-            }}
-            platformTaskBindings={bindings}
-            mine={false}
-            translate={translate}
-            onOpenUrl={open}
-          />
-        </PlatformTaskConnection.Provider>,
+        <IssueChatMessage
+          message={{
+            ...message,
+            metadata: { backend_task_id: 7, execution_url: url },
+          }}
+          mine={false}
+          translate={translate}
+          onOpenUrl={open}
+        />,
       ),
     );
-    expect(
-      container
-        .querySelector(
-          '[data-testid="cloud-task-activity-continue-in-wework-root"]',
-        )
-        ?.getAttribute("href"),
-    ).toBe(eligible ? "wework://platform-tasks/https%3A%2F%2Fbackend.example%2Fapi/42/7" : undefined);
+    expect(container.querySelector('a[href^="wework://platform-tasks/"]')).toBeNull();
     act(() =>
       container
         .querySelector<HTMLButtonElement>(

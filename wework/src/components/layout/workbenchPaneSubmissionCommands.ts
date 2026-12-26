@@ -47,6 +47,7 @@ import {
   seedRuntimePaneGoal,
   clearRuntimePaneGoalSeed,
   runtimeAddressDebug,
+  createQueuedMessageId,
   summarizeWorkbenchMessages,
   debugRuntimePaneMessageFlow,
   isRuntimeTaskAddress,
@@ -302,7 +303,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       const initialGoal = runtimeGoalCreateInput(draftGoal)
       if (currentRuntimeTask || readSequenceAdmission(draftStore, inputScopeKey)) {
         const baseMessage: RuntimePaneQueuedMessage = {
-          id: `queued-runtime-pane-${crypto.randomUUID()}`,
+          id: createQueuedMessageId(),
           content: goalMessage.content,
           status: 'queued',
           createdAt: new Date().toISOString(),
@@ -597,7 +598,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
       currentAttachments
     )
     const makeQueuedMessage = (): RuntimePaneQueuedMessage => ({
-      id: `queued-runtime-pane-${crypto.randomUUID()}`,
+      id: createQueuedMessageId(),
       content: hasCodeComments
         ? appendCodeCommentContexts(messageInput, codeCommentContexts)
         : messageInput,

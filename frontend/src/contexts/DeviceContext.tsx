@@ -23,6 +23,7 @@ import React, {
   ReactNode,
 } from 'react'
 import { useSocket } from './SocketContext'
+import { isOpenClawDevice } from '@/features/devices/utils/device-status'
 import { deviceApis, DeviceInfo } from '@/apis/devices'
 import {
   DeviceOnlinePayload,
@@ -40,7 +41,62 @@ export interface DeviceUpgradeState {
   progress?: number
 }
 
+function deviceInventory(devices: DeviceInfo[]) {
+  const indices = new Map<string, number>()
+  const registeredIds = new Set<string>()
+  let onlineCount = 0
+  let ordinaryOnlineCount = 0
+  devices.forEach((device, index) => {
+    indices.set(device.device_id, index)
+    if (device.registered_device_id) registeredIds.add(device.registered_device_id)
+    if (device.status === 'offline') return
+    onlineCount++
+    if (!isOpenClawDevice(device)) ordinaryOnlineCount++
+  })
+  return {
+    devices,
+    overviewDevices: devices,
+    indices,
+    registeredIds,
+    onlineCount,
+    ordinaryOnlineCount,
+  }
+}
+
+function patchDevice(
+  inventory: ReturnType<typeof deviceInventory>,
+  id: string,
+  patch: Partial<Pick<DeviceInfo, 'name' | 'status' | 'slot_used' | 'slot_max' | 'running_tasks'>>
+) {
+  const index = inventory.indices.get(id)
+  if (index === undefined) return inventory
+  const current = inventory.devices[index]
+  const next = { ...current, ...patch }
+  const delta = Number(next.status !== 'offline') - Number(current.status !== 'offline')
+  const devices = inventory.devices.slice()
+  devices[index] = next
+  return {
+    ...inventory,
+    devices,
+    // Keep the overview stable across slot and running-task events.
+    overviewDevices:
+      next.status === current.status && next.name === current.name
+        ? inventory.overviewDevices
+        : devices,
+    onlineCount: inventory.onlineCount + delta,
+    ordinaryOnlineCount: inventory.ordinaryOnlineCount + (isOpenClawDevice(current) ? 0 : delta),
+  }
+}
+
+export type DeviceOverviewRow = Pick<
+  DeviceInfo,
+  'id' | 'device_id' | 'name' | 'status' | 'bind_shell'
+>
+
 interface DeviceContextType {
+  overviewDevices: DeviceOverviewRow[]
+  onlineCount: number
+  ordinaryOnlineCount: number
   /** List of Wegent execution devices, including Wework and offline devices */
   devices: DeviceInfo[]
   /** Currently selected device ID (null = cloud executor) */
@@ -72,7 +128,8 @@ interface DeviceProviderProps {
 }
 
 export function DeviceProvider({ children }: DeviceProviderProps) {
-  const [devices, setDevices] = useState<DeviceInfo[]>([])
+  const [inventory, setInventory] = useState(() => deviceInventory([]))
+  const { devices, indices, registeredIds, onlineCount, ordinaryOnlineCount } = inventory
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -111,21 +168,22 @@ export function DeviceProvider({ children }: DeviceProviderProps) {
     setError(null)
     try {
       const response = await deviceApis.getAllDevices()
-      setDevices(
-        (response.items || []).map(device =>
-          device.execution_target_id
-            ? {
-                ...device,
-                registered_device_id: device.device_id,
-                device_id: device.execution_target_id || device.device_id,
-              }
-            : device
+      setInventory(
+        deviceInventory(
+          (response.items || []).map(device =>
+            device.execution_target_id
+              ? {
+                  ...device,
+                  registered_device_id: device.device_id,
+                  device_id: device.execution_target_id || device.device_id,
+                }
+              : device
+          )
         )
       )
     } catch (err) {
       console.error('[DeviceContext] Failed to fetch devices:', err)
       setError('Failed to load devices')
-      setDevices([])
     } finally {
       setIsLoading(false)
     }
@@ -136,12 +194,13 @@ export function DeviceProvider({ children }: DeviceProviderProps) {
     try {
       await deviceApis.setDefaultDevice(deviceId)
       // Update local state
-      setDevices(prev =>
-        prev.map(d => ({
+      setInventory(prev => ({
+        ...prev,
+        devices: prev.devices.map(d => ({
           ...d,
           is_default: d.device_id === deviceId,
-        }))
-      )
+        })),
+      }))
     } catch (err) {
       console.error('[DeviceContext] Failed to set default device:', err)
       throw err
@@ -153,7 +212,7 @@ export function DeviceProvider({ children }: DeviceProviderProps) {
     try {
       await deviceApis.deleteDevice(recordId)
       // Update local state
-      setDevices(prev => prev.filter(d => d.id !== recordId))
+      setInventory(prev => deviceInventory(prev.devices.filter(d => d.id !== recordId)))
     } catch (err) {
       console.error('[DeviceContext] Failed to delete device:', err)
       throw err
@@ -170,69 +229,39 @@ export function DeviceProvider({ children }: DeviceProviderProps) {
     if (
       !isLoading &&
       selectedDeviceId &&
-      !devices.some(
-        device =>
-          device.device_id === selectedDeviceId || device.registered_device_id === selectedDeviceId
-      )
+      !indices.has(selectedDeviceId) &&
+      !registeredIds.has(selectedDeviceId)
     ) {
       setSelectedDeviceId(null)
     }
-  }, [devices, isLoading, selectedDeviceId])
+  }, [indices, registeredIds, isLoading, selectedDeviceId])
 
   // Handle real-time device events via WebSocket
   useEffect(() => {
     if (!socket || !isConnected) return
 
-    // Device came online
+    function setStatus(id: string, status: DeviceInfo['status'], name?: string) {
+      setInventory(prev => patchDevice(prev, id, name == null ? { status } : { status, name }))
+    }
     const handleDeviceOnline = (data: DeviceOnlinePayload) => {
-      setDevices(prev => {
-        refreshDevices()
-        const exists = prev.find(d => d.device_id === data.device_id)
-        if (exists) {
-          // Update status immediately for better UX while refresh is in progress
-          return prev.map(d =>
-            d.device_id === data.device_id
-              ? {
-                  ...d,
-                  status: data.status as DeviceInfo['status'],
-                  name: data.name,
-                }
-              : d
-          )
-        }
-        return prev // Return unchanged while refresh is in progress
-      })
+      setStatus(data.device_id, data.status as DeviceInfo['status'], data.name)
+      void refreshDevices()
     }
-
-    // Device went offline - update status instead of removing
     const handleDeviceOffline = (data: DeviceOfflinePayload) => {
-      setDevices(prev =>
-        prev.map(d => (d.device_id === data.device_id ? { ...d, status: 'offline' } : d))
-      )
+      setStatus(data.device_id, 'offline')
     }
-
-    // Device status changed (online/busy)
     const handleDeviceStatus = (data: DeviceStatusPayload) => {
-      setDevices(prev =>
-        prev.map(d =>
-          d.device_id === data.device_id ? { ...d, status: data.status as DeviceInfo['status'] } : d
-        )
-      )
+      setStatus(data.device_id, data.status as DeviceInfo['status'])
     }
 
     // Device slot usage updated
     const handleDeviceSlotUpdate = (data: DeviceSlotUpdatePayload) => {
-      setDevices(prev =>
-        prev.map(d =>
-          d.device_id === data.device_id
-            ? {
-                ...d,
-                slot_used: data.slot_used,
-                slot_max: data.slot_max,
-                running_tasks: data.running_tasks,
-              }
-            : d
-        )
+      setInventory(prev =>
+        patchDevice(prev, data.device_id, {
+          slot_used: data.slot_used,
+          slot_max: data.slot_max,
+          running_tasks: data.running_tasks,
+        })
       )
     }
 
@@ -280,6 +309,9 @@ export function DeviceProvider({ children }: DeviceProviderProps) {
 
   const value: DeviceContextType = {
     devices,
+    overviewDevices: inventory.overviewDevices,
+    onlineCount,
+    ordinaryOnlineCount,
     selectedDeviceId,
     setSelectedDeviceId,
     setDefaultDevice,

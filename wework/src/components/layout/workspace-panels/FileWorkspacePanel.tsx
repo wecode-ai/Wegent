@@ -80,26 +80,11 @@ export function FileWorkspacePanel({
     }
   }, [targetDeviceId, targetPath, targetSource, targetTaskId, targetWorkspaceSource])
   const rootPath = stableTarget?.path ?? ''
-  const listWorkspaceEntries = workspaceFileApi.listWorkspaceEntries
-  const readWorkspaceTextFile = workspaceFileApi.readWorkspaceTextFile
-  const readWorkspaceFileChunk = workspaceFileApi.readWorkspaceFileChunk
-  const writeWorkspaceTextFile = workspaceFileApi.writeWorkspaceTextFile
   const source = useMemo(
-    () =>
-      createFileWorkspacePanelState(stableTarget, {
-        listWorkspaceEntries,
-        readWorkspaceTextFile,
-        readWorkspaceFileChunk,
-        writeWorkspaceTextFile,
-      }),
-    [
-      stableTarget,
-      listWorkspaceEntries,
-      readWorkspaceTextFile,
-      readWorkspaceFileChunk,
-      writeWorkspaceTextFile,
-    ]
+    () => createFileWorkspacePanelState(stableTarget, workspaceFileApi),
+    [stableTarget, workspaceFileApi]
   )
+  const { writeWorkspaceTextFile } = workspaceFileApi
   const subscribe = useCallback(
     (notify: () => void) =>
       source.subscribe(notify, {
@@ -119,7 +104,6 @@ export function FileWorkspacePanel({
     previewLineTarget,
     previewLoading,
     previewTransitionVisible,
-    previewLoadingProgress,
     previewError,
     editing,
     previewMode,
@@ -182,11 +166,7 @@ export function FileWorkspacePanel({
     selectedFilePath !== null &&
     retainedPreview.path !== selectedFilePath
   const displayedPreview =
-    previewMode === 'preview' && preview?.htmlContent !== undefined
-      ? { ...preview, content: preview.htmlContent, truncated: false }
-      : preview && canEditPreview && !editing
-        ? { ...preview, content: editedContent }
-        : preview
+    preview && canEditPreview && !editing ? { ...preview, content: editedContent } : preview
 
   return (
     <div
@@ -295,9 +275,8 @@ export function FileWorkspacePanel({
         <WorkspaceFilePreview
           onOpenFile={openMarkdownFile}
           file={displayedPreview}
-          binaryFile={binaryPreview}
+          source={preview?.source ?? binaryPreview}
           loading={previewLoading}
-          loadingProgress={previewLoadingProgress}
           error={previewError}
           onRetry={source.refreshFile}
           targetLineStart={activePreviewLineTarget?.lineStart}

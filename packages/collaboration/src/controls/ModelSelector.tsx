@@ -1,8 +1,9 @@
+import { Button as ControlButton } from '../markdown/Button'
 import { createModelSelectorPopover } from './modelSelectorPopover'
 import { controlOption } from './recipes'
 import { keepFocus } from '@ui-sdk/core'
 import { Popover, PopoverContent } from './Popover'
-import { Check, Cloud } from 'lucide-react'
+import { Check, Cloud, Settings } from 'lucide-react'
 import {
   useCallback,
   useId,
@@ -804,8 +805,10 @@ export function ModelSelector({
                 transformOrigin: 'var(--transform-origin)',
               }}
               className={cn(
-                'w-full overflow-hidden rounded-2xl bg-popover',
-                renderMenu ? 'flex min-h-0 flex-col' : 'shrink-0',
+                'w-full rounded-2xl bg-popover',
+                renderMenu
+                  ? 'flex min-h-0 flex-col overflow-hidden'
+                  : 'shrink-0 overflow-y-auto',
                 styles.mainMenu,
               )}
             >
@@ -1010,6 +1013,18 @@ export function ModelSelector({
                     }}
                   />
                 )}
+              {desktopModels.length > 0 && onOpenModelSettings && (
+                <ControlButton
+                  type="button"
+                  variant="unstyled"
+                  data-testid="model-selector-manage"
+                  className={controlOption}
+                  onClick={openModelSettings}
+                >
+                  <Settings aria-hidden className="size-4" />
+                  {t('workbench.manage_models', 'Manage models')}
+                </ControlButton>
+              )}
               </>)}
             </div>
           </PopoverContent>

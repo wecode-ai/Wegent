@@ -4,6 +4,7 @@ import json
 import os
 import sys
 
+from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 
@@ -14,21 +15,16 @@ def main() -> None:
             "Project deletion E2E requires the isolated MySQL wegent_test database"
         )
 
-    from app.db.session import SessionLocal
-    from app.stores import tasks as task_stores
-
     fixture = json.loads(sys.stdin.readline())
-    with SessionLocal() as db:
-        owner_id = int(fixture["owner_id"])
-        task = task_stores.task_store.get_by_id_for_update(
-            db, task_id=int(fixture["task_id"]), owner_user_id=owner_id
-        )
-        if (
-            task is None
-            or task.kind != "Task"
-            or task.user_id != owner_id
-            or task.project_id != int(fixture["project_id"])
-        ):
+    with create_engine(url).connect() as db:
+        task = db.execute(
+            text(
+                "SELECT id FROM tasks WHERE id=:task_id AND user_id=:owner_id "
+                "AND project_id=:project_id AND kind='Task' FOR UPDATE"
+            ),
+            {key: int(fixture[key]) for key in ("task_id", "owner_id", "project_id")},
+        ).one_or_none()
+        if task is None:
             raise RuntimeError("Project deletion lock fixture did not match the task")
         print("locked", flush=True)
         sys.stdin.read()

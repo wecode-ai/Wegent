@@ -381,6 +381,7 @@ where
                             && payload.get("personalRuntimeContinuationUserId").is_some()));
                     let compiled = payload.get("compiledContinuation").is_some();
                     let result = if role_result
+                        || method == "runtime.a2a.turn"
                         || method == "runtime.codex.auth.replace"
                         || control
                         || compiled
@@ -394,8 +395,13 @@ where
                         match binding {
                             Some(socket) => {
                                 let backend_url = config.backend_url.clone();
+                                let check_a2a_access =
+                                    method == "runtime.a2a.turn" && config.device_type == "app";
                                 let commit: wegent_execution_contracts::ipc::SocketCommit =
                                     Arc::new(move |action| {
+                                        if check_a2a_access && !remote_task_access.enabled() {
+                                            return false;
+                                        }
                                         let Ok(snapshot) = connection_snapshot.lock() else {
                                             return false;
                                         };

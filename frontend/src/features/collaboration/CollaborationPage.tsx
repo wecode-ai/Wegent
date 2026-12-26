@@ -26,6 +26,7 @@ import {
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import {
   CollaborationPlatformApp,
+  createExternalAgentApi,
   RunnerUiContext,
   RunnerSelectionHost,
   saveBrowserIssueAttachment,
@@ -251,6 +252,7 @@ export function CollaborationPage({
     return {
       ...createWebSharedWorkspaceApi(apiClient),
       activity: createProjectChatClient(socketOptions),
+      cancelExternalTask: createExternalAgentApi(apiClient).cancelExternalTask,
       runtime: {
         checkDeviceAccess: createBrowserRuntimeDeviceAccess(
           async () => (await deviceApis.getAllDevices()).items
@@ -591,6 +593,7 @@ export function CollaborationPage({
         projectNavigation: 'projects',
       },
       templateNavigation: true,
+      agentInstances: user ? webPersonalIssuesApi.agentInstances : undefined,
       delegateIssue: user
         ? (assignee: InitialIssueAssignee, projectId?: string) =>
             setIssueCreation({ scope: accountScope, assignee, projectId })
@@ -811,6 +814,7 @@ function WebIndependentIssueDialog(props: IndependentIssueDialogProps) {
   return (
     <IndependentIssueDialog
       {...props}
+      runHost={issueBindingHost}
       bindings={bindings}
       clearBindings={clear}
       onSaved={issue => {

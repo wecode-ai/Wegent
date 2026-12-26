@@ -47,6 +47,10 @@ fn log_training_stage(run: &str, binding: &Value, stage: &str, outcome: &str, st
         "stand-in memory connection",
         &[
             ("run", run.to_owned()),
+            (
+                "role",
+                binding["roleId"].as_str().unwrap_or_default().to_owned(),
+            ),
             ("source", source_id(binding)),
             (
                 "provider",
@@ -201,16 +205,28 @@ impl RuntimeWorkRpcHandler {
         result
     }
 
-    async fn cache_training_page(
+    // Both discovery and pagination capture fresh evidence here. Replaying a
+    // snapshot never writes cases or moves the source completion watermark.
+    async fn capture_training_page(
         &self,
+        store: &LocalTaskStore,
+        user: i64,
+        binding: &Value,
         run: &str,
-        source: &str,
+        through: i64,
         page: Value,
-    ) -> Result<String, AppIpcError> {
+    ) -> Result<(Value, String), AppIpcError> {
+        let source = source_id(binding);
+        self.validate_training_run(user, run, through)?;
+        self.save_quoted_owner_demonstrations(store, user, binding, &source, &page)?;
         let directory = self.training_page_directory();
-        let envelope = json!({"run":run,"source":source,"page":page});
+        let mut envelope = json!({"run":run,"source":source});
+        envelope["page"] = page;
         super::super::transcript_work::run(move |cancel| {
-            super::super::transcript_transport::store_native_page(&directory, &envelope, cancel)
+            let token = super::super::transcript_transport::store_native_page(
+                &directory, &envelope, cancel,
+            )?;
+            Ok((envelope["page"].take(), token))
         })
         .await
     }
@@ -272,6 +288,27 @@ impl RuntimeWorkRpcHandler {
             return Err(denied());
         }
         Ok(envelope["page"].take())
+    }
+
+    fn validate_training_run(&self, user: i64, run: &str, through: i64) -> Result<(), AppIpcError> {
+        self.verify_local_stand_in_owner(user)?;
+        let current = self
+            .automation_store
+            .get_run(run)
+            .filter(|item| {
+                super::stand_in_arrangements::active(item)
+                    && item.scheduled_for.timestamp_millis() == through
+                    && item
+                        .coordination
+                        .as_ref()
+                        .is_some_and(|binding| binding.user_id == user)
+            })
+            .ok_or_else(denied)?;
+        let entry = self.current_arrangement(&current)?;
+        if !super::stand_in_arrangements::memory_review(&entry) {
+            return Err(denied());
+        }
+        Ok(())
     }
 
     async fn preflight_training_source(
@@ -337,7 +374,10 @@ impl RuntimeWorkRpcHandler {
                     self.add_preceding_context(store, user, binding, run, since, &mut page)
                         .await;
                 }
-                return self.cache_training_page(run, &source, page).await.map(Some);
+                let (_, token) = self
+                    .capture_training_page(store, user, binding, run, through, page)
+                    .await?;
+                return Ok(Some(token));
             }
             match next {
                 Some(next) => cursor = Some(next),
@@ -346,17 +386,7 @@ impl RuntimeWorkRpcHandler {
         }
         self.current_training_binding(store, user, run, &source)
             .await?;
-        let current_run = self
-            .automation_store
-            .get_run(run)
-            .filter(|item| {
-                matches!(
-                    item.status,
-                    AutomationRunStatus::Pending | AutomationRunStatus::Running
-                )
-            })
-            .ok_or_else(denied)?;
-        self.current_arrangement(&current_run)?;
+        self.validate_training_run(user, run, through)?;
         let recorded = store
             .record_memory_review_page(
                 user,
@@ -430,12 +460,10 @@ impl RuntimeWorkRpcHandler {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         cache.retain(|id, _| {
-            self.automation_store.get_run(id).is_some_and(|run| {
-                matches!(
-                    run.status,
-                    AutomationRunStatus::Pending | AutomationRunStatus::Running
-                )
-            })
+            self.automation_store
+                .get_run(id)
+                .as_ref()
+                .is_some_and(super::stand_in_arrangements::active)
         });
         cache.insert(run.to_owned(), result);
     }
@@ -466,7 +494,7 @@ impl RuntimeWorkRpcHandler {
         store: &LocalTaskStore,
         user: i64,
         run: &AutomationRun,
-        local_work: bool,
+        local_work: impl Fn() -> Result<bool, AppIpcError>,
     ) -> Result<bool, AppIpcError> {
         // Provider I/O must never hold the per-account routing and settings gate.
         let gate = self.task_send_gate(&format!("training-preflight:{}", run.id));
@@ -482,7 +510,7 @@ impl RuntimeWorkRpcHandler {
         let Some(scan) = scan else {
             match self.training_connection_sources(store, user) {
                 Ok(sources) if sources.is_empty() => {
-                    if local_work {
+                    if local_work()? {
                         return Ok(true);
                     }
                     self.settle_arrangement(run, AutomationRunStatus::Succeeded, None, None)?
@@ -504,7 +532,7 @@ impl RuntimeWorkRpcHandler {
                             .await;
                     });
                 }
-                Err(_) if local_work => return Ok(true),
+                Err(_) if local_work()? => return Ok(true),
                 Err(error) => self.settle_arrangement(
                     run,
                     AutomationRunStatus::NeedsAttention,
@@ -519,7 +547,7 @@ impl RuntimeWorkRpcHandler {
             .into_iter()
             .map(|binding| source_id(&binding))
             .collect::<HashSet<_>>();
-        if local_work || scan.pages.keys().any(|id| grants.contains(id)) {
+        if scan.pages.keys().any(|id| grants.contains(id)) || local_work()? {
             return Ok(true);
         }
         let mut codes = scan
@@ -769,14 +797,15 @@ impl RuntimeWorkRpcHandler {
                 self.add_preceding_context(store, identity.user, &binding, &run, since, &mut page)
                     .await;
             }
-            let token = self.cache_training_page(&run, source, page.clone()).await?;
-            (page, token)
+            next_cursor(&page, cursor)?;
+            self.memory_review_window(store, identity)?;
+            self.capture_training_page(store, identity.user, &binding, &run, through, page)
+                .await?
         };
         self.memory_review_window(store, identity)?;
         self.current_training_binding(store, identity.user, &run, source)
             .await?;
         let next = next_cursor(&page, cursor)?;
-        self.save_quoted_owner_demonstrations(store, identity.user, &binding, source, &page)?;
         let state = store
             .record_memory_review_page(
                 identity.user,
@@ -846,214 +875,5 @@ impl RuntimeWorkRpcHandler {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_fully_observable_pages_prove_rework_coverage() {
-        let source = json!({"roleId":"@primary","source":{"kind":"direct","enabledAfter":"1970-01-01T00:00:01Z"}});
-        let page =
-            json!({"reviewCoverage":"complete","messages":[{"author":"owner","truncated":false}]});
-        let evaluate =
-            |source: &Value, page: &Value| coverage_since(source, 0, 2000, page).unwrap();
-        assert_eq!(evaluate(&source, &page), Some(1000));
-        let mut group = source.clone();
-        group["source"]["kind"] = json!("group");
-        assert_eq!(
-            evaluate(&group, &json!({"reviewCoverage":"partial","messages":[]})),
-            None
-        );
-        assert_eq!(evaluate(&group, &page), Some(1000));
-        assert_eq!(evaluate(&source, &json!({"messages":[]})), None);
-        for mut page in [
-            json!({"messages":[],"coverageGap":{"through":1300}}),
-            json!({"messages":[],"priorContextPartial":true}),
-            json!({"messages":[],"priorContextUnavailable":"timeout"}),
-            json!({"messages":[{"author":"unknown"}]}),
-            json!({"messages":[{"author":"owner","truncated":true}]}),
-        ] {
-            page["reviewCoverage"] = json!("complete");
-            assert_eq!(evaluate(&source, &page), None);
-        }
-    }
-
-    #[tokio::test]
-    async fn evidence_page_requires_live_same_run_source_and_learning_grant() {
-        let root = tempfile::tempdir().unwrap();
-        let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
-        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
-        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
-        handler.automation_store = AutomationStore::new(root.path().join("automations.json"));
-        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
-        store.materialize_implicit_primary(7, "mac").unwrap();
-        let mut settings = store.personal_stand_in(7, "mac").unwrap();
-        settings["primary"]["connections"] = json!([{"providerId":crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER,
-            "kind":"direct","profile":"work","id":"one","name":"One",
-            "policy":{"automatic":false,"askBeforeAct":true}}]);
-        let mut settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
-        assert!(handler
-            .training_connection_sources(&store, 7)
-            .unwrap()
-            .is_empty());
-        settings["primary"]["selfLearningEnabled"] = json!(true);
-        let mut settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
-        let binding = handler
-            .training_connection_sources(&store, 7)
-            .unwrap()
-            .pop()
-            .unwrap();
-        let source = source_id(&binding);
-        let review = handler
-            .automation_store
-            .create(crate::runtime_work::automations::memory_review(7, "mac").unwrap())
-            .unwrap();
-        let (_, run) = handler
-            .automation_store
-            .start_manual_run(&review.id)
-            .unwrap();
-        let task = run.coordination.as_ref().unwrap().task_id.clone();
-        handler.upsert_local_task(RuntimeTaskLink {local_task_id:task.clone(),runtime_handle:json!({
-            "origin":{"type":"stand_in_schedule","memoryReview":true,"userId":7,"deviceId":"mac","standInId":"@primary","automationId":review.id},
-            "executionRequest":{"user_id":7,"standInSchedule":{"id":review.id,"version":review.version,"runId":run.id}}
-        }),..Default::default()});
-        let identity = StandInMcpIdentity {
-            task_id: task,
-            user: 7,
-            device: "mac".into(),
-            role: Some("@primary".into()),
-            work: None,
-            ask_before_act: true,
-            coordinator_batch: None,
-            project: None,
-            review: false,
-            memory_review: true,
-            readonly_worker: false,
-        };
-        let through = run.scheduled_for.timestamp_millis();
-        assert_eq!(
-            handler
-                .unfinished_training_connections(&store, 7, through)
-                .unwrap(),
-            1
-        );
-        // A provider scan in progress must never hold up either inventory page.
-        let scan_gate = handler.task_send_gate(&format!("training-preflight:{}", run.id));
-        let scan_guard = scan_gate.lock().await;
-        let local_page = handler
-            .append_training_sources(
-                &store,
-                &identity,
-                &json!({}),
-                json!({"items":[{"taskId":"local","kind":"task"}],"hasMore":false}),
-            )
-            .await
-            .unwrap();
-        assert_eq!(local_page["nextCursor"], LIST_PREFIX);
-        assert_eq!(local_page["items"][0]["taskId"], "local");
-        let uncached = tokio::time::timeout(
-            Duration::from_secs(3),
-            handler.memory_progress_operation(
-                &identity,
-                "list_memory_sources",
-                &json!({"cursor":local_page["nextCursor"]}),
-            ),
-        )
-        .await
-        .expect("The connection inventory must not wait for the scan")
-        .unwrap();
-        assert_eq!(uncached["items"][0]["taskId"], source);
-        assert!(handler.training_preflights.lock().unwrap().is_empty());
-        drop(scan_guard);
-        let page = json!({"messages":[{"id":"response","author":"owner","content":"Please include the original date."}],"hasMore":false});
-        let token = handler
-            .cache_training_page(&run.id, &source, page)
-            .await
-            .unwrap();
-        handler.training_preflights.lock().unwrap().insert(
-            run.id.clone(),
-            TrainingPreflight {
-                pages: BTreeMap::from([(source.clone(), token.clone())]),
-                ..Default::default()
-            },
-        );
-        assert!(handler
-            .connection_training_due(&store, 7, &run, false)
-            .unwrap());
-        let listed = handler
-            .memory_progress_operation(&identity, "list_memory_sources", &json!({}))
-            .await
-            .unwrap();
-        assert!(listed["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|item| item["taskId"] == source && item["trainingEligible"] == true));
-        let args = json!({"taskId":source});
-        let read = handler
-            .memory_progress_operation(&identity, "next_memory_page", &args)
-            .await
-            .unwrap();
-        assert_eq!(read["readyToComplete"], true);
-        assert_eq!(read["readArguments"]["pageToken"], token);
-        assert_eq!(
-            store.memory_review_progress(7, &source).unwrap()["completedThrough"],
-            0
-        );
-        assert!(handler
-            .cached_training_page("another-run", &source, &token)
-            .await
-            .is_err());
-        assert!(handler
-            .cached_training_page(&run.id, "another-grant", &token)
-            .await
-            .is_err());
-        let mut reference = json!({"id":"response","excerpt":"original date","readArguments":{"taskId":source,"pageToken":token}});
-        assert_eq!(
-            handler
-                .verified_connection_training_message(&identity, &source, &reference)
-                .await
-                .unwrap()
-                .1["author"],
-            "owner"
-        );
-        reference["excerpt"] = json!("invented");
-        assert!(handler
-            .verified_connection_training_message(&identity, &source, &reference)
-            .await
-            .is_err());
-        reference["excerpt"] = json!("original date");
-        let duplicate = handler.cache_training_page(&run.id, &source, json!({"messages":[
-            {"id":"response","content":"original date"},{"id":"response","content":"different content"}
-        ]})).await.unwrap();
-        let mut ambiguous = reference.clone();
-        ambiguous["readArguments"]["pageToken"] = json!(duplicate);
-        assert!(handler
-            .verified_connection_training_message(&identity, &source, &ambiguous)
-            .await
-            .is_err());
-        settings["primary"]["selfLearningEnabled"] = json!(false);
-        store.save_personal_stand_in(7, "mac", settings).unwrap();
-        assert!(handler
-            .memory_progress_operation(&identity, "complete_memory_source", &args)
-            .await
-            .is_err());
-        assert!(handler
-            .verified_connection_training_message(&identity, &source, &reference)
-            .await
-            .is_err());
-        assert!(store.memory_review_progress(7, &source).unwrap()["completedThrough"] == 0);
-        assert_eq!(
-            handler
-                .unfinished_training_connections(&store, 7, through)
-                .unwrap(),
-            0
-        );
-        assert!(!handler
-            .connection_training_due(&store, 7, &run, false)
-            .unwrap());
-        assert_eq!(
-            handler.automation_store.get_run(&run.id).unwrap().status,
-            AutomationRunStatus::Succeeded
-        );
-    }
-}
+#[path = "stand_in_training_progress_tests.rs"]
+mod tests;

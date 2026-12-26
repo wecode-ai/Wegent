@@ -1,0 +1,988 @@
+{
+  "items": [
+    {
+      "id": "mention",
+      "text": "Type @ to reference a conversation or Issue and pick up where you left off."
+    },
+    {
+      "id": "split",
+      "text": "Drag a task to a workbench edge to compare conversations."
+    },
+    {
+      "id": "myWork",
+      "text": "Open Collaboration → My work → Needs my action to focus on items awaiting you."
+    },
+    {
+      "id": "sideChat",
+      "text": "Open a temporary chat from the right workspace’s new tab menu to explore a side question."
+    },
+    {
+      "id": "plugin",
+      "text": "Filter plugins by source before searching for a tool."
+    },
+    {
+      "id": "skills",
+      "text": "Type / to choose a skill, then describe your task."
+    },
+    {
+      "id": "center",
+      "text": "Drop a task in the center of a pane to replace that pane’s chat."
+    },
+    {
+      "id": "longChat",
+      "text": "Hover over a marker on the left of a long chat to preview a turn, then click to jump there."
+    },
+    {
+      "id": "follow",
+      "text": "Open My work → Following for open items you participate in but don’t own."
+    },
+    {
+      "id": "trust",
+      "text": "Review the publisher and trust prompt before installing a third-party plugin."
+    },
+    {
+      "id": "plan",
+      "text": "Type /plan and select Plan mode to ask AI for a plan first."
+    },
+    {
+      "id": "browserTab",
+      "text": "Use @ in the composer to identify the exact browser tab you want AI to analyze."
+    },
+    {
+      "id": "groupReturn",
+      "text": "Click a task with a split badge to restore its pane group and focus that task."
+    },
+    {
+      "id": "pencil",
+      "text": "With a project set up, click the pencil in My work to capture an item."
+    },
+    {
+      "id": "trial",
+      "text": "Open a sample task in plugin details and adapt it before sending."
+    },
+    {
+      "id": "manual",
+      "text": "Ask “Check the Wework manual for how to open a terminal” to find steps for this version."
+    },
+    {
+      "id": "lineBreak",
+      "text": "If Enter sends a message, use Shift + Enter to put requirements on a new line."
+    },
+    {
+      "id": "closePane",
+      "text": "Close the current pane from the title bar’s split menu."
+    },
+    {
+      "id": "fold",
+      "text": "Collapse the creation area in My work to keep the draft and attachments."
+    },
+    {
+      "id": "diffWrap",
+      "text": "Enable word wrap in Review to read long lines without scrolling sideways."
+    },
+    {
+      "id": "auth",
+      "text": "If an installed plugin can’t access an app, check its authorization."
+    },
+    {
+      "id": "reference",
+      "text": "Click a reference before sending to open the original chat without losing your draft."
+    },
+    {
+      "id": "sidebar",
+      "text": "The default Mac shortcut ⌘B hides the sidebar for a wider chat."
+    },
+    {
+      "id": "toolLog",
+      "text": "Expand a completed tool summary to check the commands AI ran."
+    },
+    {
+      "id": "narrow",
+      "text": "Use the top navigation to switch projects in a narrow collaboration window."
+    },
+    {
+      "id": "authDevice",
+      "text": "Check app sign-in on the target device after switching execution devices."
+    },
+    {
+      "id": "issue",
+      "text": "Click an Issue reference in a message to locate it on the board."
+    },
+    {
+      "id": "queuedEdit",
+      "text": "Choose More → Edit on a queued message to correct it without losing its place."
+    },
+    {
+      "id": "right",
+      "text": "On Mac, ⌥⌘B toggles the right workspace by default."
+    },
+    {
+      "id": "template",
+      "text": "Start from a project template to reuse a familiar division of work."
+    },
+    {
+      "id": "calendarAsk",
+      "text": "Enable confirmation before actions in the assistant calendar and save to require approval for regular calendar tasks."
+    },
+    {
+      "id": "config",
+      "text": "For installed plugins that support configuration, open the default configuration in plugin details."
+    },
+    {
+      "id": "file",
+      "text": "Use + beside the composer to attach photos or files for analysis."
+    },
+    {
+      "id": "bottom",
+      "text": "On Mac, ⌘J toggles the bottom panel by default."
+    },
+    {
+      "id": "shareAssistant",
+      "text": "Allow copying when sharing an assistant so a colleague can keep a personal copy."
+    },
+    {
+      "id": "saveTemplate",
+      "text": "Save reusable settings as a template from project configuration sharing."
+    },
+    {
+      "id": "disable",
+      "text": "Disable an unused plugin to keep it installed for later."
+    },
+    {
+      "id": "remove",
+      "text": "Remove an unwanted attachment without deleting the original file."
+    },
+    {
+      "id": "watchDoc",
+      "text": "If your connector supports document events, ask AI to resume when a specific document changes."
+    },
+    {
+      "id": "resize",
+      "text": "Drag the sidebar’s right edge to reveal longer task names."
+    },
+    {
+      "id": "yaml",
+      "text": "Export project configuration as YAML to reuse it elsewhere."
+    },
+    {
+      "id": "zip",
+      "text": "Import a ZIP from Create on the Plugins page and review it before installing."
+    },
+    {
+      "id": "childFromComment",
+      "text": "Turn a comment into a sub-Issue and assign it when a new action item comes up."
+    },
+    {
+      "id": "draw",
+      "text": "Use the drawing tool under + to attach a layout sketch."
+    },
+    {
+      "id": "arrows",
+      "text": "Tab to the sidebar divider and press Home or End to reach minimum or maximum width."
+    },
+    {
+      "id": "assignment",
+      "text": "Export agent assignments separately from the project role editor."
+    },
+    {
+      "id": "sideDraft",
+      "text": "Select a conclusion in side chat and add it to the main draft for editing."
+    },
+    {
+      "id": "sketch",
+      "text": "Click a sketch thumbnail before sending to add annotations."
+    },
+    {
+      "id": "discuss",
+      "text": "Use the question card’s discussion option to think through an answer."
+    },
+    {
+      "id": "invite",
+      "text": "Choose a role before clicking a search result to add a project member."
+    },
+    {
+      "id": "quote",
+      "text": "Select a sentence in an AI reply and add it to the composer for a focused follow-up."
+    },
+    {
+      "id": "connectors",
+      "text": "Manage Codex online connector loading under Settings → Integrations → Plugins."
+    },
+    {
+      "id": "exitPlan",
+      "text": "Close the Plan mode chip when you’re ready to proceed."
+    },
+    {
+      "id": "inbox",
+      "text": "Open your pending items to review questions awaiting your input."
+    },
+    {
+      "id": "browserLogin",
+      "text": "Take over the page to sign in. Enter passwords and verification codes only on the intended site."
+    },
+    {
+      "id": "member",
+      "text": "Edit member responsibilities and move focus away to save."
+    },
+    {
+      "id": "lang",
+      "text": "Switch between Chinese and English in General settings."
+    },
+    {
+      "id": "goal",
+      "text": "Open the goal editor from + and define what counts as done."
+    },
+    {
+      "id": "skillRefresh",
+      "text": "Type $ again after installing a skill in Codex to refresh the list without reopening chat."
+    },
+    {
+      "id": "notify",
+      "text": "Filter notifications by source to focus on tasks or collaboration."
+    },
+    {
+      "id": "rights",
+      "text": "Request use access to delegate to a cloud agent, or maintenance access to edit its description or instructions."
+    },
+    {
+      "id": "undo",
+      "text": "Use Undo for the current turn and check whether later edits conflict."
+    },
+    {
+      "id": "send",
+      "text": "Prefer Enter for new lines? Change the send shortcut in General settings."
+    },
+    {
+      "id": "supervise",
+      "text": "Set up supervision under + in a Codex task. Run an early check from the Environment panel."
+    },
+    {
+      "id": "origin",
+      "text": "Open a notification to see the original task in context."
+    },
+    {
+      "id": "subagent",
+      "text": "Click a subagent activity in chat to inspect its tool calls and results on the right."
+    },
+    {
+      "id": "running",
+      "text": "Set the default action for sending a message during a run in General settings."
+    },
+    {
+      "id": "reason",
+      "text": "Adjust reasoning effort for the task if your model supports it."
+    },
+    {
+      "id": "allRead",
+      "text": "Mark all as read updates notifications only. Pending questions still need your answers."
+    },
+    {
+      "id": "moveTask",
+      "text": "Use Move to project on a started task to regroup it on the same device without changing its working directory."
+    },
+    {
+      "id": "agent",
+      "text": "For a reusable agent, leave device and model selection until delegation."
+    },
+    {
+      "id": "access",
+      "text": "Choose Read-only in the permissions menu when you just want AI to inspect code."
+    },
+    {
+      "id": "channels",
+      "text": "Choose notification channels in notification center settings."
+    },
+    {
+      "id": "timeZone",
+      "text": "Use the gear beside frequency in the assistant calendar to set a time zone for recurring work."
+    },
+    {
+      "id": "milestone",
+      "text": "Set a milestone due date to track a group of deliverables."
+    },
+    {
+      "id": "downloadPath",
+      "text": "Choose a download folder in General settings to keep files together."
+    },
+    {
+      "id": "voice",
+      "text": "Dictate with the microphone and review the transcript before sending."
+    },
+    {
+      "id": "assistantDevice",
+      "text": "Turn off cross-device Issue execution in the assistant’s runtime settings to keep work on its device."
+    },
+    {
+      "id": "execution",
+      "text": "Open an Issue run to see the Issue and chat side by side."
+    },
+    {
+      "id": "askPath",
+      "text": "Ask where to save each download to keep project files separate."
+    },
+    {
+      "id": "queue",
+      "text": "Queue your next instruction to send after the current reply."
+    },
+    {
+      "id": "scheduleTask",
+      "text": "Keep Wework running on the chosen device when a task under Scheduled is due."
+    },
+    {
+      "id": "full",
+      "text": "Open the full task from a run to access its complete toolbar."
+    },
+    {
+      "id": "closeMilestone",
+      "text": "Check unfinished Issues separately before closing a milestone."
+    },
+    {
+      "id": "limit",
+      "text": "Lower task concurrency in General settings if your computer is overloaded."
+    },
+    {
+      "id": "standaloneIssue",
+      "text": "After signing in to the cloud, create an Issue in Collaboration without linking a project to delegate it independently."
+    },
+    {
+      "id": "guide",
+      "text": "Steer the current reply to refine your instructions mid-task."
+    },
+    {
+      "id": "backIssue",
+      "text": "Use the return link at the bottom of a task to follow up in its Issue."
+    },
+    {
+      "id": "milestoneArchive",
+      "text": "Open the milestone archive to find archived Issues for a past release."
+    },
+    {
+      "id": "review",
+      "text": "Click Review below a reply’s file changes to inspect the diff for that turn."
+    },
+    {
+      "id": "background",
+      "text": "Enable background operation before closing the main window during work."
+    },
+    {
+      "id": "interrupt",
+      "text": "Interrupting to send a new message stops the reply but keeps file changes already made."
+    },
+    {
+      "id": "shareSelection",
+      "text": "Select text and choose Share with others. Check the highlighted excerpt before sharing it as an Issue."
+    },
+    {
+      "id": "path",
+      "text": "Right-click the path in the Files panel and copy it to tell AI which file to inspect."
+    },
+    {
+      "id": "pinProject",
+      "text": "Pin a frequent project from its menu for quick sidebar access."
+    },
+    {
+      "id": "sleep",
+      "text": "Enable sleep prevention during tasks before starting a long run."
+    },
+    {
+      "id": "browserPause",
+      "text": "Pause AI in the right browser panel to take control, then resume when ready."
+    },
+    {
+      "id": "pause",
+      "text": "Use Pause goal on the goal bar. Stopping the current reply alone can leave the goal active."
+    },
+    {
+      "id": "content",
+      "text": "Right-click a text file’s path in Files and choose Copy file contents to copy the full text."
+    },
+    {
+      "id": "rename",
+      "text": "Rename a project to shorten its sidebar label without moving any code."
+    },
+    {
+      "id": "pluginRepair",
+      "text": "If a plugin fails after installation, refresh its status in plugin management and follow the repair prompts."
+    },
+    {
+      "id": "performance",
+      "text": "Turn on performance recording in General settings to investigate slowdowns."
+    },
+    {
+      "id": "markdown",
+      "text": "Paste Markdown and edit the table directly in the composer."
+    },
+    {
+      "id": "saveAs",
+      "text": "To keep a copy of a local file, right-click its path in Files and choose Save as."
+    },
+    {
+      "id": "fixPr",
+      "text": "Open a failing PR or MR status in the sidebar and ask AI to continue fixing it in the same chat."
+    },
+    {
+      "id": "color",
+      "text": "Assign different folder colors to similar projects to tell them apart."
+    },
+    {
+      "id": "speed",
+      "text": "Click the main composer’s speed indicator for the last 20 measurements. Widen the window if it’s hidden."
+    },
+    {
+      "id": "cell",
+      "text": "Use Tab and Shift + Tab to move between table cells."
+    },
+    {
+      "id": "retryModel",
+      "text": "After a failed reply, switch models and retry without rewriting your request."
+    },
+    {
+      "id": "ide",
+      "text": "Right-click a local file path in Files and choose an editor under Open with."
+    },
+    {
+      "id": "finder",
+      "text": "Open a local project folder in your file manager from its menu."
+    },
+    {
+      "id": "tableCopy",
+      "text": "Hover over a reply table to copy it as Markdown."
+    },
+    {
+      "id": "issueNumber",
+      "text": "In Collaboration, press ⌘K or Ctrl+K, enter a full ID like WEG-123 and press Enter to open the Issue."
+    },
+    {
+      "id": "tree",
+      "text": "Create a permanent worktree for long-running parallel Git development."
+    },
+    {
+      "id": "continuous",
+      "text": "Enable continuous mode in General, choose a supported model and click ∞ beside reasoning effort for this chat."
+    },
+    {
+      "id": "tableView",
+      "text": "Expand a wide table for a closer look. Press Esc to close it."
+    },
+    {
+      "id": "recap",
+      "text": "Open the seven-day review in assistant memory to see suggestions based on recent work."
+    },
+    {
+      "id": "remote",
+      "text": "For a mapped repository, right-click the path in Files to view the source on the hosting site."
+    },
+    {
+      "id": "archiveAll",
+      "text": "Archive all project chats after delivery and keep the repository."
+    },
+    {
+      "id": "splitWork",
+      "text": "If an assistant groups unrelated requests, expand linked messages in the preview and split them into separate work."
+    },
+    {
+      "id": "title",
+      "text": "Enable friendly titles to make the task list easier to scan."
+    },
+    {
+      "id": "link",
+      "text": "Click a URL in your draft to check the link before sending."
+    },
+    {
+      "id": "external",
+      "text": "Open a page in your external browser from the toolbar. The built-in browser’s sign-in won’t transfer."
+    },
+    {
+      "id": "browserNote",
+      "text": "In browser annotation mode, click a page element and submit a comment to add it to the task draft."
+    },
+    {
+      "id": "privacy",
+      "text": "Update usage sharing preferences at any time under General → Privacy."
+    },
+    {
+      "id": "group",
+      "text": "In a personal Codex chat, turn a list into separate messages with Quick phrases → Send in order."
+    },
+    {
+      "id": "pageFind",
+      "text": "Choose Find in the browser menu to search just the current page."
+    },
+    {
+      "id": "fileTab",
+      "text": "Hold ⌘ or Ctrl while clicking a file in the Files sidebar to open it in another tab."
+    },
+    {
+      "id": "transfer",
+      "text": "Select a new assignee in the Issue discussion and send a handoff note."
+    },
+    {
+      "id": "popup",
+      "text": "Set a pop-up shortcut in General settings to capture ideas quickly."
+    },
+    {
+      "id": "phrase",
+      "text": "Save a message group as a quick phrase to reuse a sequence of instructions."
+    },
+    {
+      "id": "diffLine",
+      "text": "Click a line number on the new side of a diff to see it in the source file."
+    },
+    {
+      "id": "matches",
+      "text": "Use Enter and Shift + Enter to move between page matches."
+    },
+    {
+      "id": "move",
+      "text": "Choose a destination lane in the discussion to move an Issue with a comment."
+    },
+    {
+      "id": "shortcuts",
+      "text": "Check Settings → Shortcuts to see your current key bindings."
+    },
+    {
+      "id": "exportText",
+      "text": "Export a conversation as Markdown with only the message text selected to get a single .md file."
+    },
+    {
+      "id": "draft",
+      "text": "After returning to the composer, reopen the unfinished message group from Quick phrases."
+    },
+    {
+      "id": "device",
+      "text": "Pick a phone preset in the device toolbar to preview a narrow layout."
+    },
+    {
+      "id": "close",
+      "text": "Use the send dropdown to close an Issue with a final comment."
+    },
+    {
+      "id": "expandPanel",
+      "text": "Expand the panel for a larger file preview and restore it to return to split view."
+    },
+    {
+      "id": "root",
+      "text": "Set a worktree root to keep development copies together."
+    },
+    {
+      "id": "answer",
+      "text": "Paste a screenshot into your answer when AI asks a question."
+    },
+    {
+      "id": "viewport",
+      "text": "Enter exact viewport dimensions to reproduce a layout issue."
+    },
+    {
+      "id": "multiModel",
+      "text": "Choose multiple models in a new standard Codex task to compare up to four answers side by side."
+    },
+    {
+      "id": "reopen",
+      "text": "Reopen an Issue from the send menu if the problem returns."
+    },
+    {
+      "id": "cleanup",
+      "text": "Review deletion limits before enabling automatic worktree cleanup."
+    },
+    {
+      "id": "preset",
+      "text": "To submit your own answer after selecting a preset, press Enter in the answer field."
+    },
+    {
+      "id": "waitBuild",
+      "text": "Give AI a GitHub Actions run link and ask it to report when that build finishes."
+    },
+    {
+      "id": "comment",
+      "text": "Delete a misplaced comment using the action beneath your own post."
+    },
+    {
+      "id": "theme",
+      "text": "Choose the system theme in Appearance to follow light and dark mode changes."
+    },
+    {
+      "id": "diagnose",
+      "text": "Expand error details after a failed reply to distinguish connection issues from rate limits."
+    },
+    {
+      "id": "collapse",
+      "text": "Collapse a question and reopen it to finish your draft answer."
+    },
+    {
+      "id": "bookmark",
+      "text": "Bookmark pages into project folders from the browser menu."
+    },
+    {
+      "id": "archive",
+      "text": "Check subtasks and linked runs before archiving an Issue from its actions menu."
+    },
+    {
+      "id": "agentExample",
+      "text": "Start with a sample in the agent’s one-time delegation form and adjust the deliverables before submitting."
+    },
+    {
+      "id": "retry",
+      "text": "Paste the attachment again if it fails to load in an answer."
+    },
+    {
+      "id": "editMark",
+      "text": "Reopen the bookmark action to rename a saved page."
+    },
+    {
+      "id": "recover",
+      "text": "Restore an Issue from the project board archive to resume work."
+    },
+    {
+      "id": "connection",
+      "text": "Check the domain and signed-in account in Cloud work connection settings if expected devices are missing."
+    },
+    {
+      "id": "contrast",
+      "text": "Adjust the contrast slider in Appearance if text is hard to read."
+    },
+    {
+      "id": "search",
+      "text": "Search tasks from the sidebar, then use arrow keys and Enter."
+    },
+    {
+      "id": "site",
+      "text": "Review AI access for the current site under site information."
+    },
+    {
+      "id": "replyTab",
+      "text": "Press Tab to turn a gray reply suggestion into an editable draft before sending."
+    },
+    {
+      "id": "view",
+      "text": "Project admins can create a shared board view and set it as the project default in the view menu."
+    },
+    {
+      "id": "accent",
+      "text": "Reset just the accent color to keep your custom font and background."
+    },
+    {
+      "id": "more",
+      "text": "Expand a project and click Show more below its tasks to see up to 10 more at a time."
+    },
+    {
+      "id": "browserSpace",
+      "text": "Hold Space outside the editor to interact with the page, then release it to resume annotating."
+    },
+    {
+      "id": "print",
+      "text": "Choose Print from the browser menu to open the system print dialog."
+    },
+    {
+      "id": "base",
+      "text": "Return to the base board to see lanes in project status order."
+    },
+    {
+      "id": "spinner",
+      "text": "Expand a project with a spinner to see its running tasks."
+    },
+    {
+      "id": "reopenTab",
+      "text": "Focus the built-in browser and press ⌘/Ctrl + Shift + T to reopen a closed tab."
+    },
+    {
+      "id": "shot",
+      "text": "Copy a screenshot of the visible page and paste it into chat."
+    },
+    {
+      "id": "labels",
+      "text": "Select several board labels to see items matching any of them. The filter only affects your view."
+    },
+    {
+      "id": "wallpaper",
+      "text": "Enable separate mode backgrounds to use different light and dark images."
+    },
+    {
+      "id": "diffNote",
+      "text": "Select code in a diff and add a comment to ask AI for a targeted revision."
+    },
+    {
+      "id": "read",
+      "text": "Collapse read conversations from the task view menu."
+    },
+    {
+      "id": "downloads",
+      "text": "Click Downloads on the browser toolbar to track transfers."
+    },
+    {
+      "id": "description",
+      "text": "Click an empty Issue description to add context, goals and acceptance criteria."
+    },
+    {
+      "id": "exportOffline",
+      "text": "Export a chat as HTML with text and images selected to view embedded pictures offline."
+    },
+    {
+      "id": "order",
+      "text": "Hover over a queued task to move it up or down."
+    },
+    {
+      "id": "cache",
+      "text": "Press ⌘/Ctrl + Shift + R in the browser to bypass the cache without clearing cookies."
+    },
+    {
+      "id": "quickAnswer",
+      "text": "Expand a question alert in the upper-right corner to answer without switching views."
+    },
+    {
+      "id": "subtask",
+      "text": "Click a card’s progress ring to see its subtask board. The count covers visible, unarchived direct children."
+    },
+    {
+      "id": "codex",
+      "text": "Sign in to your Codex subscription through account management in model settings."
+    },
+    {
+      "id": "urgent",
+      "text": "Right-click an urgent queued task to move it to the front."
+    },
+    {
+      "id": "nextModel",
+      "text": "Switching models in an existing chat applies to the next message. The current reply keeps its model."
+    },
+    {
+      "id": "models",
+      "text": "If fetching the model list fails, add a model manually in the same form."
+    },
+    {
+      "id": "pin",
+      "text": "Pin a frequent task for quick access from the sidebar."
+    },
+    {
+      "id": "history",
+      "text": "Browse history by date or set the source to AI to see pages it visited."
+    },
+    {
+      "id": "teamLead",
+      "text": "Create a team under My assistants, choose a lead and specify each member’s role."
+    },
+    {
+      "id": "sort",
+      "text": "Sort a lane by priority, then by newest update to see recent changes first within each priority."
+    },
+    {
+      "id": "test",
+      "text": "Test the connection before saving a new model configuration."
+    },
+    {
+      "id": "unread",
+      "text": "Mark a conversation unread to revisit it later."
+    },
+    {
+      "id": "quota",
+      "text": "If local Codex runs out of quota, check the recovery countdown instead of resubmitting."
+    },
+    {
+      "id": "tie",
+      "text": "Switch a lane to manual sorting before dragging cards to reorder them."
+    },
+    {
+      "id": "restore",
+      "text": "Undo a single task archive within 8 seconds, or restore the task later from Settings."
+    },
+    {
+      "id": "calendar",
+      "text": "Drag any segment of a multi-day calendar item to reschedule the whole item."
+    },
+    {
+      "id": "labelLane",
+      "text": "Drag a card from a status lane to a label lane to add a label without changing status."
+    },
+    {
+      "id": "online",
+      "text": "Online devices can be busy. Check their status before delegating."
+    },
+    {
+      "id": "delegate",
+      "text": "Use the parent conversation’s arrow to show delegated chats."
+    },
+    {
+      "id": "gantt",
+      "text": "Drag either end of a Gantt bar to adjust a date, or its middle to shift the whole task."
+    },
+    {
+      "id": "taskImage",
+      "text": "While local Codex is replying, you can steer it with a screenshot alone."
+    },
+    {
+      "id": "offline",
+      "text": "To find a missing device in Cloud work, clear the search and show all statuses and device types."
+    },
+    {
+      "id": "find",
+      "text": "Find text in a chat with ⌘F or Ctrl+F on Windows and Linux."
+    },
+    {
+      "id": "pdf",
+      "text": "Open a PDF in the right browser panel, select its tab with @ and ask AI to save it."
+    },
+    {
+      "id": "predict",
+      "text": "To save model quota, disable next-reply prediction under General → AI assistance."
+    },
+    {
+      "id": "range",
+      "text": "Set both dates for multi-day Issues. One date displays as a single day."
+    },
+    {
+      "id": "type",
+      "text": "Filter for registered computers using the type menu beside device search."
+    },
+    {
+      "id": "workspace",
+      "text": "Choose the project above the composer before editing existing code."
+    },
+    {
+      "id": "browserImage",
+      "text": "Right-click a web image to add it to the current draft."
+    },
+    {
+      "id": "docs",
+      "text": "Use @ to select a Google Docs or Slides tab you can export, then ask AI for DOCX or PPTX."
+    },
+    {
+      "id": "grid",
+      "text": "After a bulk status change in table view, failed items stay selected so you can review and retry them."
+    },
+    {
+      "id": "tabSearch",
+      "text": "Type part of a page title in the address bar to switch to an open tab."
+    },
+    {
+      "id": "prefix",
+      "text": "Enter the start of a device ID or IP address to narrow the list."
+    },
+    {
+      "id": "standalone",
+      "text": "Leave the project unset to work in a separate workspace."
+    },
+    {
+      "id": "linkTask",
+      "text": "Link an existing task by title or number under My tasks in an Issue without rerunning it."
+    },
+    {
+      "id": "stage",
+      "text": "Stage individual hunks in Review to commit only selected changes."
+    },
+    {
+      "id": "hide",
+      "text": "Turn off project visibility in device details to hide its projects locally."
+    },
+    {
+      "id": "recovery",
+      "text": "If the model can’t process chat history, choose Continue in new chat on the error card and add your request."
+    },
+    {
+      "id": "sheets",
+      "text": "Reference Google Sheets with @. XLSX exports the workbook. CSV uses the sheet in the URL or the first sheet."
+    },
+    {
+      "id": "editLast",
+      "text": "After a local Claude Code reply finishes, use the pencil under your last message to edit and resend it."
+    },
+    {
+      "id": "files",
+      "text": "In remote projects, include task attachments in a delivery snapshot so members can see them in project files."
+    },
+    {
+      "id": "schedule",
+      "text": "Add a one-time entry under Manage assistant → Connections → Calendar for that assistant to run."
+    },
+    {
+      "id": "model",
+      "text": "If no models are available, open model settings from the picker."
+    },
+    {
+      "id": "worktreeArchive",
+      "text": "Save your changes before archiving a worktree task. Force archiving removes its worktree."
+    },
+    {
+      "id": "historyRun",
+      "text": "Check personal runs under Scheduled and assistant runs in that assistant’s Connections → Calendar."
+    },
+    {
+      "id": "board",
+      "text": "Click the board icon above the composer to locate your work item."
+    },
+    {
+      "id": "localUrl",
+      "text": "Route web links to the system browser and localhost to the built-in browser in browser settings."
+    },
+    {
+      "id": "stash",
+      "text": "With the system drag panel enabled, drag text to the stash and insert it later from Quick phrases."
+    },
+    {
+      "id": "localProject",
+      "text": "Create a code project from an existing directory to use local sources."
+    },
+    {
+      "id": "memory",
+      "text": "Save general preferences as personal memories and scope specific instructions to one assistant."
+    },
+    {
+      "id": "summary",
+      "text": "Click the work item title above the composer to see Issue details."
+    },
+    {
+      "id": "nameAssistant",
+      "text": "Name the assistant you want in chat when several could handle the work."
+    },
+    {
+      "id": "branch",
+      "text": "Search local branches in the composer’s branch menu. Selecting one checks it out on the execution device."
+    },
+    {
+      "id": "forget",
+      "text": "Use Forget in assistant memory to remove an outdated preference."
+    },
+    {
+      "id": "project",
+      "text": "Use the project dropdown in the work item summary to link a project."
+    },
+    {
+      "id": "timer",
+      "text": "Ask AI to check again in five minutes in the same chat. Keep the execution device online."
+    },
+    {
+      "id": "importBrowser",
+      "text": "Import HTML bookmarks without replacing existing ones. Passwords and sign-ins stay separate."
+    },
+    {
+      "id": "pr",
+      "text": "In the task environment panel, the PR/MR icon shows request status and its corner badge shows check results."
+    },
+    {
+      "id": "automation",
+      "text": "Scheduled project automation rules run on the server and can trigger while the desktop app is closed."
+    },
+    {
+      "id": "workdays",
+      "text": "For mainland China workdays including makeup weekends, choose Daily and enable the statutory workday filter."
+    },
+    {
+      "id": "fileRefresh",
+      "text": "After AI edits an open file, refresh its preview to reload it without switching display modes."
+    },
+    {
+      "id": "notificationFilter",
+      "text": "Choose the attention-only notification option for a scheduled task to skip routine updates."
+    },
+    {
+      "id": "ganttSchedule",
+      "text": "Drag an unscheduled Issue from below the Gantt chart onto the timeline to set its dates."
+    },
+    {
+      "id": "customMcp",
+      "text": "Choose Plugins → Create → Add MCP server to give Codex access to your tools on this device."
+    },
+    {
+      "id": "linkProjectIssue",
+      "text": "Choose “Link existing sub-issue” in issue details, select another project, then search by title or ID."
+    }
+  ]
+}

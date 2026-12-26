@@ -139,6 +139,8 @@ export interface IssueCoordination {
 }
 
 export interface CollaborationIssue {
+  related_issues?: CollaborationIssue[];
+  project_name?: string;
   detail_loaded?: boolean;
   coordination?: IssueCoordination | null;
   resource_participants?: Array<{
@@ -350,6 +352,7 @@ export interface CollaborationOwnedAgent extends CollaborationAgent {
   example?: string;
   capabilityDescription?: string;
   category?: string;
+  connectorSlugs?: string[];
   completedTasks30d?: number;
   hasFixedDevice?: boolean;
   hasFixedModel?: boolean;
@@ -392,6 +395,7 @@ export interface CollaborationGroupStage {
 }
 
 export interface CollaborationGroup {
+  template_source?: { name: string; version: string; responsibilities: Record<string, string> }
   binding_required?: boolean;
   personal_team_managed?: boolean;
   id: string;

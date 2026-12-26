@@ -7,13 +7,16 @@ import '@xyflow/react/dist/style.css'
 import '@wegent/collaboration/styles.css'
 import './styles/globals.css'
 import App from './App.tsx'
-import { canonicalizeBrowserLocation } from './appLocation'
 import { DshContributionSlotSurface } from '@/features/dsh-runtime/DshContributionSlotSurface'
 import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { WorkbenchErrorBoundary } from '@/components/common/WorkbenchErrorBoundary'
 import { WorkbenchErrorPage } from '@/components/common/WorkbenchErrorPage'
 import { installAppLogging } from './lib/app-logging'
 import { installDebugPanelLogCapture } from './lib/debugPanel'
+import {
+  installRuntimeErrorDiagnosticsCapture,
+  recordRuntimeErrorDiagnostic,
+} from './lib/feedbackDiagnostics'
 import { installDeveloperCommandMenu } from './lib/developerCommandMenu'
 import {
   installApplicationMenuLanguageSync,
@@ -66,6 +69,7 @@ declare global {
 const isSystemDragPanel = isDesktopRuntime() && window.location.pathname.endsWith('/system-drag')
 if (!isSystemDragPanel) {
   installDebugPanelLogCapture()
+  installRuntimeErrorDiagnosticsCapture()
   installAppLogging()
   installFrontendRecoveryBridge()
   installDesktopExtensions()
@@ -84,7 +88,6 @@ const performanceDiagnostics = isSystemDragPanel ? null : installPerformanceDiag
 
 async function mountApp(container: HTMLElement, context: Context | null): Promise<() => void> {
   logRendererStartupStep('react-mount', 'started')
-  canonicalizeBrowserLocation()
   const root = createRoot(container)
   root.render(
     <StrictMode>
@@ -114,6 +117,7 @@ async function mountApp(container: HTMLElement, context: Context | null): Promis
 }
 
 function reportRendererFailure(error: unknown): void {
+  recordRuntimeErrorDiagnostic('error-boundary', error)
   logRendererStartupStep('renderer-startup', 'failed', {
     errorType: error instanceof Error ? error.name : typeof error,
   })

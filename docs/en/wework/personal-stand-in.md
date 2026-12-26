@@ -4,9 +4,21 @@ sidebar_position: 12
 
 # My assistants
 
+During initial assistant setup, if only this computer is available, choose **How to connect** below the device picker to see [cross-device instructions](./tasks.md#delegate-to-another-computer). This leaves the assistant’s execution device unchanged.
+
 In the Chinese interface, the **My assistants** entry is labeled **我的助理**.
 
-Select **My assistants** in the Wework sidebar. In the desktop app, you can also open it from the sidebar while on **Plugins** or **Applications**. With the [Collaboration experience preview](./collaboration-experience.md) on, it opens the new assistant center. Turn the preview off to use the original assistant page. Existing assistant configuration, sources, and work history carry across.
+Select **My assistants** in the Wework sidebar. In the desktop app, you can also open it from the sidebar while on **Plugins** or **Applications**.
+
+## Start collaboration from an assistant conversation
+
+Describe the recipient, expected outcome, and material you may share. For example, ask your assistant to check Friday’s release plan with a colleague and bring back their reply. Work goes to the colleague’s account. They can handle it personally or use their own assistant settings. Senders cannot select someone else’s private assistant.
+
+- Independent Issues need no project. Assistants can look up an exact account or find an enabled agent by resource name and scope. Resolve ambiguity before sharing. An agent needs a current instance address and authorized device and model resources.
+- For separate deliverables, ask your assistant to assign child Issues under an existing independent Issue and set a due date. For example, ask the engineering and QA leads for individual reports by Friday under the quarterly review. Each child has its own audience. Parent participants do not automatically gain access to other people’s reports. Check each response before compiling the summary. When sending an assignment reminder, the service checks the Issue version and assignee again. Review progress if the Issue has changed, been archived or been completed. You can still mention other participants in ordinary discussions.
+- Reference the original Issue to continue the same work. A follow-up to a person is visible to readers of the Issue discussion. Share only appropriate material. A private agent result comes back to the initiating conversation. Publishing it requires a separate decision.
+- The initiating conversation tracks feedback. Assignment confirms receipt only. If delivery is uncertain, check the original Issue before sending again. When the source requires human review, confirm the action through the Issue interface. Assistants processing connected messages also need independent Issues enabled in their reception scope.
+- Project work keeps its own team, agents and permissions. Assign work from the original Issue or contact a configured external agent in the discussion. Routine questions can be answered directly in chat.
 
 ## Ongoing Issue collaboration
 
@@ -36,13 +48,13 @@ Select **Work report** in the upper right of the assistant chat to see a brief a
 
 When work starts automatically from a collaboration project, DingTalk, email, GitHub, GitLab, another connection or a calendar schedule, successful runs appear in **Work report** and the original task. The assistant skips the extra completion message in chat. Replies in the original channel and approval flows stay the same. Reminders and reports you explicitly request still arrive in chat when due or when the requested condition is met. You still receive results for tasks you assign or run manually, along with alerts for failures, approvals and decisions that need your attention.
 
-A finished run can still need your attention. Unresolved requests, material risks and unconfirmed outcomes appear under **Needs you**. The assistant explains the next step in chat when you need to act. Work awaiting a reply or a handoff check stays **In progress**. When a handoff has an agreed checkpoint, the assistant schedules a progress check. A new run or resolution supersedes the old check. The report and recent activity reflect the same confirmed outcome.
+The assistant checks separately whether you still need to make a decision. If you do, it alerts you in its own chat even after completing a review, reassigning an Issue or creating an external to-do. If the completion report omits that check, the assistant reviews the original task first. Unresolved requests, material risks and unconfirmed outcomes appear under **Needs you**. The assistant explains the next step in chat when you need to act. AI delegations, pending replies, external events and follow-ups stay **In progress**. Expand **AI in progress** and select **View delegation progress** to open a single linked specialist task. For multiple specialists, open the original task and expand its delegation list. The report names the participant or event when known. Older runs without a target show **Awaiting result**. When a handoff has an agreed checkpoint, the assistant schedules a progress check. A new run or resolution supersedes the old check. The report and recent activity reflect the same confirmed outcome.
 
 Under **Today**, **Ongoing from earlier days** lists unresolved work separately. Expand a row to see the last run. Prior runs do not count toward today’s workload or duration. Without an agreed time the assistant keeps the work visible and schedules no default check or automatic nudge.
 
 Select **All sources** beside the search field in the work details and choose a source such as DingTalk or a collaboration project. The menu shows the number of tasks per source for the selected period. Status counts reflect the selected source. The brief and time summary cover all sources. Changing dates keeps your source selection. Choose **All sources** to clear it.
 
-You can also search by title or project, filter by status, or sort by duration or update time. Expand a task to view individual runs and open the original task or Issue. Each run counts on its local completion date. Active work appears today. A task counts once per period and its run times add up. Parallel tasks count separately. Each task retains up to 32 timed runs over seven days. Waiting time covers approvals and questions that paused execution. Durations without a breakdown appear separately. Tasks with no timing data do not affect the average.
+You can also search by title or project, filter by status, or sort by duration or update time. Expand a task to view individual runs and open the original task or Issue. Each run counts on its local completion date. Active work appears today. A task counts once per period and its run times add up. Parallel tasks count separately. Each task retains up to 32 timed runs over seven days. Approval and input wait covers only interruptions during the run. Asynchronous specialist work is excluded. Durations without a breakdown appear separately. Tasks with no timing data do not affect the average.
 
 <a id="assistant-execution-mentions"></a>
 
@@ -74,7 +86,9 @@ Open **Left sidebar → My assistants**, then select an assistant. Your messages
 
 The desktop prompt above the composer offers **Notification settings**, **Don't show again**, and **Dismiss for now**. Notification settings opens the OS notification settings on macOS and Windows and the bell's unified Wework settings. Allow OS notifications and check the system channel under **Stand-in alerts**. On Linux, enable notifications manually in your desktop environment. Opening settings does not establish that permission was granted. Temporary dismissal lasts for the app session; permanent dismissal is account-scoped on this device and hides only the prompt, without disabling notifications. You can always use **Top-right bell → Notification settings → Stand-in alerts**.
 
-The number beside **My assistants** in the sidebar shows the total number of unread AI messages. Open it to see each conversation’s unread count next to the assistant’s name. Counts above 99 display **99+**. When a count changes, screen readers can announce the assistant’s name and the full count. Viewing a conversation in the foreground clears only that assistant’s count. Background and hidden windows leave messages unread.
+The number beside **My assistants** in the sidebar counts unread messages in your current direct chats with assistants. It excludes previous sessions and separate collaboration chats. Open **My assistants** to see each conversation’s unread count next to the assistant’s name. Counts above 99 display **99+**. When a count changes, screen readers can announce the assistant’s name and the full count. Viewing a conversation in the foreground clears only that assistant’s count. Background and hidden windows leave messages unread.
+
+To find assistant notifications from collaboration chats, open **Title bar bell → Stand-in alerts**.
 
 A completed stand-in turn generates at most one desktop notification showing its final reply. Primary notifications use the title **My assistants** and open the corresponding device, account and identity conversation. Accounts do not share counts. Messages remain in the conversation and notification center even when OS delivery is blocked.
 
@@ -99,6 +113,22 @@ From **Teams**, edit or delete a team. Its assistants remain available individua
 **Editing and rebinding.** Edit the name, lead, members and duties under **My assistants → Teams**. Adjust the description, stages and execution requirements under **Project agents → Edit roles**. If the source team gains a role or the project requests rebinding, the source team owner can reopen **Adopt my assistant team**, select the original team, map the missing agents or resolve a name conflict, and confirm again. This updates the existing assignment.
 
 **Offline use.** A local project can adopt a team stored on this device while offline. A role that references a workspace Agent requires an existing project grant for that Agent. A device-private Team runs through the selected project Agent. If this device has only a remote role’s name and device route, import the role onto this device and select the local role in your source team first. Saving a cloud project binding requires a cloud connection. When the device hosting a member must export its execution definition, that device must also be reachable. The export includes Bot prompts. [Project agents and collaborators](./projects.md#agent-capabilities)
+
+## Delegate to agents
+
+In your private assistant chat, try “Find an agent familiar with Rust to review this patch, then ask for a minimal counterexample.” You can also ask an engineering agent to consult architecture and test agents separately. Your assistant matches the request to agents you can use. Check progress, follow up or request cancellation in the original conversation.
+
+For an external inquiry, click **Authorize external delivery** in your primary assistant’s private chat. Choose a cloud project and service, enter the exact text you want to share and click **Attach authorization**. Review or remove the authorization before sending. It applies to this message only. Confirm again for any follow-up that requires another delivery.
+
+Complete any approvals the app requests. After cancellation, check whether the service has already acted.
+
+## Collect work from Group members
+
+In your primary assistant's private chat, ask “List last week's PRs in org/repo for the engineering Group I own, with links by member.” You can also specify a shared knowledge base you can read. The assistant finds each direct member's primary assistant and requests references automatically. Members do not need to create tasks or confirm each request.
+
+**Show my default assistant to group owners** is on by default. Turn it off under **My assistants → Default assistant → Assistant details → Manage assistant** or on the recovery page when your execution device is unavailable. Group owners can only request work they already have permission to read. Other assistants and private chats stay private. Work started in a private conversation appears only through independently published results.
+
+Disabled or hidden assistants, missing sources and GitHub indexing delays can leave gaps. An empty result does not imply a member did no work.
 
 <a id="assistant-sharing"></a>
 
@@ -196,6 +226,10 @@ Select **Execution environment** in the default assistant settings to open its p
 
 Open **Assistant details → Manage assistant** to edit responsibilities and work sources for each assistant. If the default assistant's settings show **Private preferences**, describe how you'd like it to communicate with you. For example, ask it to reply in English, start with the takeaway, then list action items. After you select **Save settings**, the assistant uses these preferences only in private chats with you. For work from external sources such as DingTalk groups, it follows **Assistant responsibilities**. You can edit or clear preferences and save again at any time.
 
+Choose **Left sidebar → My assistants → Select an assistant → Assistant details → Manage assistant → Work mode**. **On demand** handles requests and connected sources without scheduled planning. **Suggest** reviews progress and waits for your decision. **Act** can start or continue tasks within existing permissions and still waits for required approvals. New assistants default to Act. Existing assistants without a mode keep their on-demand behavior.
+
+Enter a goal under **Assistant responsibilities**, such as “Review the delivery plan and follow up on deadlines.” Private preferences do not supply planning goals. Set the **Planning interval (minutes)** for Suggest or Act and the **Maximum concurrent tasks** for Act. Select **Save settings**. Planning requires an enabled assistant and nonempty responsibilities. After a review, return to **Work mode** to see the last and next review times. To stop scheduled planning, select **On demand** and save. Work mode is stored on the execution device. When you switch devices, check the work mode and planning interval on the new device.
+
 Select **Assistant details → Manage assistant** to open the selected assistant’s manual settings. To make changes through chat, select **Go to conversation** in the settings panel to return to that assistant’s conversation with an editable example appended to the composer. Describe the responsibilities or intake scope you want to change. The confirmation card appears directly in that conversation with the affected roles, source scopes, and handling policies. The card stays at the time of the proposal as later messages arrive. Prompt comparisons show changed lines, with + for additions and − for deletions. Choose **Confirm and apply** to save and activate the changes. After success, the conversation shows **Settings applied** and the actual changes; failure retains the card and an error. A group's addition to a role updates that role's connections, not the primary identity's source scope; switch to that role's settings to inspect it. **Assistant details → Pending settings** opens the same proposal. Closing that dialog neither accepts nor rejects it, and the conversation card remains available. Continue discussing to revise it, or choose **Dismiss**. A stale proposal cannot overwrite newer settings.
 
 The main surface keeps the conversation, composer, assistant switcher and **Add assistant** button, with **Assistant details** at the top right. The top of the details popover shows the work intake setting. It also shows execution-device status and recent activity. Configure work sources in **Manage assistant**. Connection, device, or background processing issues appear under **Needs attention**. Select **Details** to open **Connection and processing status** and see the full list and available retry actions. Pending configuration can also be opened from the top of the popover. If the background assessment was denied because the account did not match, select **Check cloud connection** to review the connected account in Settings. Return to **Connection and processing status** to check again. **View all activity** opens the complete list. Settings show **Memory** directly, without those extra entries. Stopping is separate at the bottom left of the settings panel. Settings, Connections and source details have explicit entry and parent-return controls; clickable **Settings navigation** paths return to Settings or Connections without bypassing unsaved-change confirmation. Proactive background updates retain their own marker.
@@ -220,7 +254,7 @@ On desktop and mobile, choose a learning model in each assistant’s learning se
 
 The memory consolidation arrangement reviews each identity’s own conversations and authorized sources that can provide review evidence, including work Issues it can access. Inbox messages and subscribed GitHub or GitLab discussions can supply source observations. Connections that provide only collection events can contribute the original records already received for this role under its current grant. A status-only subscription can contribute the status events it received. Native records with verifiable authors and context can support demonstrations, praise or corrections. Your own answers can serve as demonstrations even when the stand-in sent nothing. The runtime rechecks access when reading and saving evidence. Verified public comments on cloud work Issues can establish rework. Only their associations are retained, so the report can recheck current project access.
 
-During DingTalk group review, the execution device saves your reply as a demonstration for evaluation when it explicitly quotes a participant's original message and both messages are present in the review evidence. The original text is retained with the case.
+Review prioritizes direct conversations eligible for learning. For authorized sources that allow text retention, the execution device checks who wrote each message, the native quote link, and the conversation context. If your reply quotes another participant and both messages can be verified on the same page, the device saves the pair as a demonstration for evaluation. This applies to the initial read and subsequent pages. Review skips truncated messages and ambiguous references. Saving a demonstration leaves unfinished sources open for review.
 
 In **Manage assistant → Memory** for the selected identity, choose **Today’s review** or **Past 7 days**. The review groups lessons into **Needs improvement**, **What worked**, **Your examples**, and **Source observations**, using the local date when feedback occurred. Open **View work example** to inspect the source text, or choose **All memories** to edit or forget a record.
 
@@ -238,7 +272,7 @@ Open **Manage assistant → Assistant learning report** to see completed iterati
 
 The report lists the last 10 evaluations, newest first, with round numbers, dates, statuses and before and after scores. Review the changes below the list and choose **Confirm undo**. Each undo restores the instructions before the most recent applicable adoption, even if that round has dropped out of the last 10. Repeat while the instructions still match. Conversation reviews for insufficient examples appear separately and do not count as evaluations. You can also undo the latest conversation review applied from this device while the instructions and saved version both match and the assistant is not linked to a shared agent.
 
-After enabling and saving learning for the assistant, select **Review now** in the report to start an evaluation using that assistant's collected examples. Select **Refresh report** later to see the result. Background review continues collecting new examples. The report tells you if there are too few examples, the available examples have already been evaluated, or a round is already running. Suggested changes still require acceptance.
+After enabling and saving learning for the assistant, select **Review now** in the report to evaluate its collected examples. Select **Refresh report** later to see the result. The first evaluation requires at least three independent incidents. Source observations and the assistant's own work summaries do not count. With too few examples, the assistant reviews work history in chat. That result appears separately and does not count as an evaluation round. Background review collects new examples. The report tells you if the available examples have already been evaluated or a round is already running. Suggested changes still require acceptance.
 
 Capability retest shows intent, verification, judgment, actionability, and clarity on a 100-point scale. Each dimension uses its own set of comparable cases. The report uses a radar chart for three or more scored dimensions and comparison tracks for one or two. Insufficient evidence and not applicable appear as separate states, and a measured zero appears as a score. The overall blind verdict determines whether the assistant proposes an improvement. When the proposal is available for review, select **Review improvement** in the report. You can also review pending changes in order from **Assistant details → Pending configuration**.
 
@@ -257,6 +291,8 @@ Memory consolidation tasks are hidden from the left task sidebar, including runn
 Memory consolidation and Assistant learning run silently in the background. Open the calendar for run results and the identity’s **Pending configuration** for suggested role revisions.
 
 Conversation and external connection histories are read separately. If an external source is unavailable, review can continue for other sources and resume the unfinished source in a later run. To investigate, look up the calendar run ID in the execution device logs under `stand-in memory connection` for the source type, read stage, elapsed time, and error code.
+
+Look up the same run ID under `stand-in learning evaluation` for each participating assistant on that device. The outcome is `insufficient` for too few examples, `already_evaluated` for previously evaluated examples, `completed` when the evaluation ran, or an error code on failure. An evaluation can leave the role instructions unchanged.
 
 After the default assistant is enabled, its execution device provisions a **助理记忆整理** (memory consolidation) arrangement once, checking every six hours by default. Open **My assistants → Default assistant → Assistant details → Manage assistant → Connections → Calendar → 助理记忆整理** to inspect its schedule and run history, pause, edit or delete it. Background provisioning does not recreate a paused or deleted arrangement. Consolidation uses an independent conversation, leaving the current chat free; the execution device and model must be available. Open the original task from its run history to inspect the result. Consolidation does not automatically start a primary conversation with ordinary tool permissions just to report completion.
 
@@ -337,6 +373,10 @@ For GitHub and GitLab, after signing in, select **Add a receive scope**, then ch
 
 After verifying a mailbox, select **Add a receive scope** and choose an inbox. New mail starts arriving after you save assistant settings.
 
+<a id="stand-in-list-resource-selection"></a>
+
+Connection providers using `list` resource selection automatically load available resources when you open their source details after authorization, without showing a keyword search box. For multi-kind providers, switching the resource kind clears previous results and automatically reloads resources for the selected kind. If initial loading or pagination (**Load more**) fails, a **Retry** button appears beside the error message and preserves the failed pagination cursor so already-loaded entries are retained.
+
 <a id="dingtalk-delegation"></a>
 
 ### Connect DingTalk
@@ -372,6 +412,18 @@ Each DingTalk message received automatically or read from history carries its or
 Choose manual delegation, approval before operations, or automatic handling independently for each source. New DingTalk sources default to approval before operations. The selected execution device uses its installed DingTalk plugin and account. Complete any requested authentication through the existing connector flow.
 
 Screenshots in a connected conversation are downloaded through its read-only source query into host-generated temporary files, without another operation approval for viewing images. Missing account authentication or revoked source access still requires restoring that connection. To mention a colleague in a group, the stand-in must obtain their real person ID and pass the reply tool's mention parameter; typing “@Name” in the body produces text only. Reply sending still follows the source's confirmation settings, and message acceptance does not prove that the recipient received a mention notification.
+
+<a id="custom-connection-replies"></a>
+
+For a custom connector that declares a sending action, select a receive scope for a Codex assistant and expand **Processing**. Custom connections on other runtimes require confirmation. **Confirm each send** defaults to on for new scopes. To turn it off, check the scope in the dialog, confirm the change and save the assistant settings. Cancel keeps confirmation on. To restore confirmation, turn it back on and save. When a connector only collects events, operations through a local CLI such as `glab` use the assistant's runtime permissions and tool review settings.
+
+Automatic runs, manual starts, and retries use the current confirmation setting for the scope. **Confirm this run only** selects human review for that turn. Codex selects one reviewer per turn. When enabled, you also review other calls requiring approval during that turn. When disabled, the runtime review setting applies and may route calls to AI. Disabling confirmation does not pre-approve shell commands or grant workspace write access. Built-in GitHub and GitLab connections still require confirmation for each write.
+
+Codex tasks triggered by custom connections use the assistant’s saved task permissions and tool review settings under **Runtime environment**. This also applies to existing subscriptions without resaving them. If the assistant has full access, external events can trigger tasks with full access. Review the assistant’s permissions and receive scopes before enabling a subscription.
+
+Automatic work stops if launch-time identity verification fails, the account does not match, or the permission service rejects the credential. Signed-out local assistants use their saved runtime permissions, which can include full access. With an explicit read-only grant, tool review follows the assistant’s saved review setting. For signed-in assistants, missing role permissions, an unavailable permission service or a lookup exceeding two seconds cause read-only access and human review, even for assistants configured with full access.
+
+Only automatic turns that initially obtained a cloud grant refresh it once after waiting in the queue. If the first lookup yielded no grant or the turn must wait again after the refresh, it uses read-only access after a fresh account identity check.
 
 Open **My assistants → Assistant details → Manage assistant → Connections → source details → Processing**. A DingTalk scope with one policy shows its settings directly. For sources with a collapsed policy summary, select **Configure** to reveal the settings or **Collapse** to hide them. Save the stand-in settings to apply changes:
 
@@ -474,6 +526,12 @@ Enable **Settings → General → Experimental features**, then open **Talk to l
 | Enable leader auto-handling | Enable for a supported agent lead/device; shared project events retain existing permissions and confirmations                                                             |
 | Take over / Stop            | Review the old member/device and confirm takeover. Its previous binding stops future dispatch; existing work retains its execution lifecycle. Stop does not delete Issues |
 | Check now                   | When handled by you, trigger a check and inspect status or respond in the linked Issue; a completed check does not mean all work is complete                              |
+
+Describe the goal and acceptance criteria in the project description. Open **Talk to lead → Work mode**, choose the scope, then select **Enable leader auto-handling**. New activations default to autonomous work, including existing unassigned Issues. Automatic Issue creation starts off. Teams already handling events without a work mode keep that behavior.
+
+- **Suggest** shows proposed work, rationale and acceptance criteria, leaving assignment to you. **Act** lets the lead dispatch suitable unassigned Issues. If you allow automatic creation, use **Open Issue** after creation to check execution and approval status.
+- For an active lead, select **Save settings** after changing the mode, interval or concurrency limit. When taking over another device, review the new scope in the confirmation. The lead uses only shared information and follows existing permissions and approvals.
+- **Plan now** requests a review. The panel shows the latest decision and next review time. Respond to clarification requests in the linked Issue. Stopping blocks further dispatch and keeps the Issues.
 
 Publication shares only the content you enter, not private chat or memories. If no commentable Issue is available, create/select an accessible Issue in the project. Pending permission checks/submission may disable controls; changing devices cannot bypass permissions.
 

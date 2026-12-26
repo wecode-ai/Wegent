@@ -379,6 +379,7 @@ class RealCloudEnvironment {
     executorTraceEnvironment = {},
     initialExecutorLatestVersion,
     managedCloudIdentity = false,
+    managedConnectionPackages = false,
     modelServerUrl,
     modelCatalogOverrides = [],
     remoteExecutorType = 'cloud',
@@ -392,6 +393,9 @@ class RealCloudEnvironment {
     this.executorTraceEnvironment = executorTraceEnvironment
     this.initialExecutorLatestVersion = initialExecutorLatestVersion
     this.managedCloudIdentity = managedCloudIdentity
+    this.managedConnectionPackages = managedConnectionPackages
+    this.managedConnectionPackagesDir = null
+    this.managedConnectionPackagesCatalog = null
     this.cloudLifecycle = SELECTED_DESKTOP_SEGMENT === 'cloud-device-lifecycle'
     this.usePublicSandboxController =
       this.cloudLifecycle && !remoteDeviceE2EExtension.supportsStatusRecovery
@@ -428,7 +432,7 @@ class RealCloudEnvironment {
     }
   }
 
-  async startBackend() {
+  async startBackend({ seedCloudModels = true } = {}) {
     const backendDirectory = join(repoDir, 'backend')
     this.backendLogPath = join(resultDir, 'cloud-backend.log')
     this.redisLogPath = join(resultDir, 'cloud-redis.log')
@@ -458,6 +462,22 @@ class RealCloudEnvironment {
     this.databaseUrl = mysqlServer.databaseUrl
 
     await this.reserveBackendPorts()
+
+    if (
+      this.managedConnectionPackages &&
+      !this.scenarioBackendEnv?.WEGENT_MANAGED_CONNECTION_PACKAGES_DIR
+    ) {
+      this.managedConnectionPackagesDir = join(resultDir, 'managed-connection-packages')
+      const { stageManagedConnectionPackages } =
+        await import('../../../../scripts/stage-managed-connection-packages.mjs')
+      const staged = await this.observePreparation('managed-connection-packages', () =>
+        stageManagedConnectionPackages({
+          sources: [join(repoDir, 'wework', 'dsh')],
+          outDir: this.managedConnectionPackagesDir,
+        })
+      )
+      this.managedConnectionPackagesCatalog = staged.catalog
+    }
 
     // Both processes use the same private auth socket across gateway restarts.
     this.ipcDirectory = await mkdtemp(join(tmpdir(), 'wegent-ipc-'))
@@ -506,6 +526,9 @@ class RealCloudEnvironment {
       NEVIS_MANAGER_ID: 'wework-e2e-manager',
       NEVIS_IMAGE_ID: 'wework-e2e-image',
       NEVIS_SIGNATURE: 'wework-e2e-signature',
+      ...(this.managedConnectionPackagesDir
+        ? { WEGENT_MANAGED_CONNECTION_PACKAGES_DIR: this.managedConnectionPackagesDir }
+        : {}),
       ...this.scenarioBackendEnv,
     }
     this.backendEnv = backendEnv
@@ -536,10 +559,12 @@ class RealCloudEnvironment {
     )
     this.authToken = setup.access_token
     assert.ok(this.authToken, 'Real cloud backend did not return an authentication token')
-    await this.observePreparation('model-seeding', async () => {
-      await this.seedCloudProtocolModels()
-      await this.seedCloudVisionSidecarModels()
-    })
+    if (seedCloudModels) {
+      await this.observePreparation('model-seeding', async () => {
+        await this.seedCloudProtocolModels()
+        await this.seedCloudVisionSidecarModels()
+      })
+    }
   }
 
   async launchBackend({ retryPortConflicts = false } = {}) {
@@ -575,27 +600,30 @@ class RealCloudEnvironment {
     throw new Error(`Cloud backend did not start after ${attempts} attempts`)
   }
 
+  async startLegacyBackend() {
+    const port = await reservePort()
+    const name = `wegent-legacy-${process.pid}-${port}`
+    await runChecked(
+      'bash',
+      [join(repoDir, '.github/scripts/start-e2e-legacy.sh'), name, String(port)],
+      {
+        cwd: repoDir,
+        env: this.backendEnv,
+      }
+    )
+    this.legacyContainer = name
+    // Plugin coordination checks read the delivery and retry events across both processes.
+    const logs = spawn('docker', ['logs', '--follow', name], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    appendProcessOutput(logs.stdout, this.backendLogPath, logs)
+    appendProcessOutput(logs.stderr, this.backendLogPath, logs)
+    this.backendEnv.LEGACY_BACKEND_URL = `http://127.0.0.1:${port}`
+  }
+
   async launchBackendAttempt(rustLogDirectory) {
-    if (process.env.WEWORK_E2E_LEGACY === '1') {
-      const port = await reservePort()
-      const name = `wegent-legacy-${process.pid}-${port}`
-      await runChecked(
-        'bash',
-        [join(repoDir, '.github/scripts/start-e2e-legacy.sh'), name, String(port)],
-        {
-          cwd: repoDir,
-          env: this.backendEnv,
-        }
-      )
-      this.legacyContainer = name
-      // Plugin coordination checks read the delivery and retry events across both processes.
-      const logs = spawn('docker', ['logs', '--follow', name], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-      })
-      appendProcessOutput(logs.stdout, this.backendLogPath, logs)
-      appendProcessOutput(logs.stderr, this.backendLogPath, logs)
-      this.backendEnv.LEGACY_BACKEND_URL = `http://127.0.0.1:${port}`
-    }
+    // The pinned image and host networking require a Linux runner.
+    if (process.platform === 'linux') await this.startLegacyBackend()
     this.pythonBackend = spawn(
       'uv',
       [
@@ -842,11 +870,36 @@ class RealCloudEnvironment {
     )
   }
 
+  async legacyFixtureRoot() {
+    assert.ok(this.legacyContainer, 'Legacy fixtures require a running Linux Legacy container')
+    // Keep white-box helpers and their ORM from the same pinned image. Run it on
+    // the test host so package paths and local object storage remain usable.
+    if (!this.fixtureRoot) {
+      const root = await mkdtemp(join(this.ipcDirectory, 'publisher-'))
+      for (const dir of ['app', 'scripts']) {
+        await runChecked('docker', ['cp', `${this.legacyContainer}:/app/${dir}`, root], {
+          cwd: repoDir,
+        })
+      }
+      this.fixtureRoot = root
+    }
+    return this.fixtureRoot
+  }
+
+  async publisherScript(name) {
+    return join(await this.legacyFixtureRoot(), 'scripts', name)
+  }
+
   async publishOfficialSmartApp(sourcePath) {
     assert.ok(this.backendEnv, 'Cloud backend environment is not initialized')
     await runChecked(
       'uv',
-      [...backendUvRunArgs, 'python', 'scripts/publish_official_smart_app.py', sourcePath],
+      [
+        ...backendUvRunArgs,
+        'python',
+        await this.publisherScript('publish_official_smart_app.py'),
+        sourcePath,
+      ],
       {
         cwd: join(repoDir, 'backend'),
         env: this.backendEnv,
@@ -941,7 +994,7 @@ class RealCloudEnvironment {
       [
         ...backendUvRunArgs,
         'python',
-        'scripts/publish_official_plugin.py',
+        await this.publisherScript('publish_official_plugin.py'),
         ...packageRoots,
         ...options,
         '--created-by-user-id',
@@ -2201,6 +2254,7 @@ class RealCloudEnvironment {
     if (this.ipcDirectory) {
       await rm(this.ipcDirectory, { recursive: true, force: true })
       this.ipcDirectory = null
+      this.fixtureRoot = null
     }
     await this.pluginObjectStorage?.stop()
     await this.nevisSandboxService?.stop()

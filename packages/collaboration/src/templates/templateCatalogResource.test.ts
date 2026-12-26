@@ -14,6 +14,7 @@ function backend() {
     save: vi.fn(),
     delete: vi.fn(),
     install: vi.fn(),
+    getPublication: vi.fn(async () => 'available' as const),
     publish: vi.fn(),
   } satisfies CollaborationTemplateRemote
 }

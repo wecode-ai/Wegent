@@ -105,7 +105,10 @@ export function FeedbackPreviewList({
         </div>
       ) : null}
       {preview.warnings.length > 0 ? (
-        <div className="mb-3 rounded-lg bg-muted px-3 py-2">
+        <div
+          data-testid="task-feedback-warnings-notice"
+          className="mb-3 rounded-lg bg-muted px-3 py-2"
+        >
           {preview.warnings.map(warning => (
             <p key={warning} className="text-xs text-text-secondary">
               {t(`workbench.feedback_warning_${warning}`, { defaultValue: warning })}

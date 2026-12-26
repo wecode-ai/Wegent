@@ -4,13 +4,23 @@ sidebar_position: 4
 
 # Working with AI
 
+<a id="delegate-to-another-computer"></a>
+
+## Delegate to another computer
+
+When AI checks devices in a desktop task and only this computer is connected, **How to connect** may appear below the reply. Sign in to Wework with the same account on the other computer and [enable remote access](./devices.md). Keep it online, then ask AI to run a task there, for example “Run the tests on my office computer.” Expanding or dismissing the tip does not send tasks or change permissions.
+
+The tip appears once per task. Tasks and assistant setup share a limit of three impressions per account on this computer, at least 14 days apart or 30 days after dismissal.
+
 <a id="task-controls"></a>
 
-<a id="platform-task-continuation"></a>
+<a id="device-overview"></a>
 
-## Continue a device task in Wework
+## Device overview and resource management
 
-Open a device task in the Wegent web app and select **Continue in Wework** above the conversation. Wegent task cards in Issue activity also offer this action alongside **Open in task page**. Connect Wework to the same backend and sign in with the same account. The original conversation opens when you have access to the execution device, it is online, and the task has a resumable session.
+In Wegent on desktop, open **My devices** at the top of a chat or device task to see online, busy and offline devices. Busy devices count as online. When the list is empty, you can download Wework. The link icon on your own device task or an Issue activity task card copies its web address without granting access.
+
+In the Wework desktop composer, open the project and device picker and choose **Manage devices** for cloud connections. When models and a settings action are available, choose **Manage models** in the model picker to open model settings.
 
 ## Individual composer controls
 
@@ -29,6 +39,8 @@ When a red error notice appears above the task composer, select **Dismiss notice
 | Goals and Persistent mode        | **+ → Goal** always opens the goal editor. Selecting `/goal` opens the same editor when the setting is off or no compatible model is available.                                                                                                                                                                                                                                                                                                                                                                                                                               | With the setting on and a compatible model available, select `/goal` or `/persistent` to activate Persistent mode. If the current model lacks support, choose from compatible models first. Existing goals stay intact.                                                                                                                                                                                                     |
 | Voice                            | Microphone → record → stop and transcribe → review → send                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | First prepare a model and OS microphone access                                                                                                                                                                                                                                                                                                                                                                              |
 | Queue, guide and pause           | Use the running-task send actions; pause to interrupt the current reply                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Message queues, execution queues and persistent goals are separate                                                                                                                                                                                                                                                                                                                                                          |
+
+If a queued message fails to send, the row above the task composer shows the reason. Resolve the problem and select **Retry** on that row to queue the original text and attachments again. This keeps your current draft and lets the active reply finish.
 
 ### Edit the last message in a local Claude Code conversation
 
@@ -350,6 +362,8 @@ Interrupting stops the current response but does not roll back completed file ed
 If a command's exit result arrives after the response stops, its tool entry still updates to show the outcome and any output received.
 
 <a id="question-answers"></a>
+In a task conversation, lines connect the delegating agent on the left to its subagents on the right. An envelope travels out when work starts and back when it finishes. Each row shows **Working**, **Done**, **Interrupted**, or **Failed**. The lines and labels remain visible when you turn on Reduce Motion. Select a subagent to inspect its tool calls and results on the right.
+
 While a subagent is running, an empty task composer shows the Stop button. Enter a draft to show the Send button and send a follow-up message.
 When you reopen a stopped reply, Wework checks the child thread’s execution history. An interrupted subagent shows **Interrupted**. Select it to read the output saved before the interruption.
 

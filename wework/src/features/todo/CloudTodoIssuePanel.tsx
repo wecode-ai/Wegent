@@ -13,7 +13,11 @@ import {
   X,
 } from 'lucide-react'
 import type { CloudLoopItem } from '@/api/deliveries'
-import { mergeIssueReadConfirmation, type CollaborationIssue } from '@wegent/collaboration'
+import {
+  mergeIssueReadConfirmation,
+  mergeIssueRelations,
+  type CollaborationIssue,
+} from '@wegent/collaboration'
 import { humanTaskDispatchInput, resolveHumanTaskDispatch } from './humanTaskDispatch'
 import { cn } from '@/lib/utils'
 import { track } from '@/telemetry/client'
@@ -460,7 +464,11 @@ export function CloudTodoIssuePanel({ model }: { model: CloudTodoWorkspaceViewMo
                     current.map(item => (item.id === updated.id ? locatedUpdated : item))
                   )
                 }
-                setSelectedItem(locatedUpdated)
+                setSelectedItem(current =>
+                  current?.id === updated.id
+                    ? mergeIssueRelations(current, locatedUpdated)
+                    : current
+                )
                 track('feature_action_completed', { domain: 'board_item', action: 'update' })
               }}
             />

@@ -80,6 +80,7 @@ interface LocalDeliveryApiOptions {
 
 interface LocalLoopItemRecord {
   id: string
+  related_issues?: CloudLoopItem['related_issues']
   resource_type: 'project' | 'task' | string
   cloud_project_id: string | null
   parent_id: string | null
@@ -892,6 +893,7 @@ function localTask(record: LocalLoopItemRecord, project?: CloudProject): CloudLo
     cloud_project_id: record.cloud_project_id ?? '',
     sequence_number: record.sequence_number ?? 0,
     parent_id: record.parent_id,
+    ...(record.related_issues ? { related_issues: record.related_issues } : {}),
     created_by_user_id: record.created_by_user_id,
     created_by_user_name: creatorLabelName || localCreatorName,
     can_view_detail: true,
@@ -1061,30 +1063,14 @@ export function createLocalDeliveryApi(
     signal?.throwIfAborted()
     const known = taskProjects.get(itemId)
     if (known) return known
-    const projectRecords = await loadProjectRecords()
+    const { cloud_project_id } = await request<{ cloud_project_id: CloudProjectId }>(
+      'todos.get',
+      { task_id: itemId, project_only: true },
+      undefined,
+      { signal }
+    )
     signal?.throwIfAborted()
-    const projects = projectRecords.map(localProject)
-    const prefixMatches = projects.filter(project => itemId.startsWith(`${project.project_key}-`))
-    if (prefixMatches.length === 1) return prefixMatches[0].id
-    for (const project of projects) {
-      try {
-        const record = await request<LocalLoopItemRecord>(
-          'todos.get',
-          {
-            project_id: project.id,
-            task_id: itemId,
-          },
-          undefined,
-          { signal }
-        )
-        taskProjects.set(record.id, project.id)
-        return project.id
-      } catch {
-        signal?.throwIfAborted()
-        // Read-only probing is safe when legacy projects reuse a project key.
-      }
-    }
-    throw new Error('Local task not found')
+    return cloud_project_id
   }
 
   async function updateTask(
@@ -1341,8 +1327,19 @@ export function createLocalDeliveryApi(
       options: {
         assigneeType?: 'user' | 'agent'
         assigneeId?: string | number
+        hierarchy?: boolean
+        signal?: AbortSignal
       } = {}
     ) {
+      if (options.hierarchy) {
+        const items = await request<CloudLoopItem[]>(
+          'todos.list',
+          { project_id: projectId, hierarchy: true },
+          undefined,
+          { signal: options.signal }
+        )
+        return { items }
+      }
       const records = await request<LocalLoopItemRecord[]>('todos.list', {
         project_id: projectId,
       })
@@ -1421,6 +1418,7 @@ export function createLocalDeliveryApi(
         {
           project_id: projectId,
           task_id: itemId,
+          include_related_issues: true,
         },
         undefined,
         { signal }

@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto'
-import { ConnectionError } from '@wegent/dsh-plugin-runtime/connections'
+import { readFile, realpath } from 'node:fs/promises'
+import { join } from 'node:path'
+import { ConnectionError, parseConnections } from '@wegent/dsh-plugin-runtime/connections'
 import { startConnectionPackage } from './package-process.js'
 
 const PREFIX = 'temporary-connection:'
+const EMAIL_PROVIDER_ID = '@wegent/dsh-connection-runtime/email'
 const METHODS = new Set([
   'check',
   'listResources',
@@ -10,6 +13,12 @@ const METHODS = new Set([
   'initializeObservation',
   'collectObservation',
   'readSource',
+])
+const ACTION_METHODS = new Set([
+  'executeAction',
+  'dependencyPlan',
+  'planDependencyInstallation',
+  'manageEmailAccounts',
 ])
 
 export function isTemporaryProvider(id) {
@@ -31,18 +40,94 @@ function withProvider(resource, id) {
   return resource && typeof resource === 'object' ? { ...resource, providerId: id } : resource
 }
 
-export function createScopedPackages(providerPrefix = temporaryProviderPrefix) {
+const PROVIDER_SCOPED_BRIDGE_METHODS = new Set([
+  'runtime.connections.cli',
+  'runtime.connections.mcp',
+  'runtime.connections.cliAction',
+])
+
+async function readDeclaredNativeProviders(packageRoot) {
+  const realRoot = await realpath(packageRoot)
+  const manifestPath = join(realRoot, 'package.json')
+  if ((await realpath(manifestPath)) !== manifestPath)
+    throw new ConnectionError('invalid_connection', 'Provider manifest is not a package file')
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+  const definition = parseConnections(manifest)
+  if (!definition)
+    throw new ConnectionError('invalid_connection', 'Missing connection package declaration')
+  return new Set(definition.providers.map(provider => `${definition.packageName}/${provider.id}`))
+}
+
+function assertAllowedProvider(providerId, allowedNativeProviders) {
+  if (typeof providerId !== 'string' || !allowedNativeProviders.has(providerId)) {
+    throw new ConnectionError(
+      'connection_dependency_denied',
+      'Connection provider does not belong to this package'
+    )
+  }
+}
+
+function scopedBridge(bridge, prefix, allowedNativeProviders) {
+  if (!bridge) return bridge
+  return {
+    ...bridge,
+    inventory: (params, signal) => {
+      if (!params || !Array.isArray(params.references)) {
+        throw new ConnectionError(
+          'connection_dependency_denied',
+          'Connection dependency inventory requires declared package references'
+        )
+      }
+      const references = params.references.map(ref => {
+        assertAllowedProvider(ref?.providerId, allowedNativeProviders)
+        return prefix ? { ...ref, providerId: prefix + ref.providerId } : ref
+      })
+      return bridge.inventory(
+        {
+          references,
+          ...(params.localOnly !== undefined ? { localOnly: Boolean(params.localOnly) } : {}),
+        },
+        signal
+      )
+    },
+    request: (method, params, options) => {
+      if (PROVIDER_SCOPED_BRIDGE_METHODS.has(method)) {
+        assertAllowedProvider(params?.providerId, allowedNativeProviders)
+        const nextParams = prefix ? { ...params, providerId: prefix + params.providerId } : params
+        return bridge.request(method, nextParams, options)
+      }
+      if (params && typeof params === 'object' && params.providerId !== undefined) {
+        assertAllowedProvider(params.providerId, allowedNativeProviders)
+        const nextParams = prefix ? { ...params, providerId: prefix + params.providerId } : params
+        return bridge.request(method, nextParams, options)
+      }
+      return bridge.request(method, params, options)
+    },
+  }
+}
+
+export function createScopedPackages(
+  providerPrefix = temporaryProviderPrefix,
+  { allowActions = false, bridge: defaultBridge } = {}
+) {
   const providers = new Map()
   const scopes = new Map()
+  const prefixes = new Map()
   const lifetime = new AbortController()
   return {
     // Package contents and scope come from an approved host operation.
     async start(scope, root, options) {
       if (!scope || !/^[a-f0-9]{64}$/.test(options.sha256) || lifetime.signal.aborted)
         throw unavailable()
+      const prefix = providerPrefix(scope, options.sha256)
+      const allowedNativeProviders = await readDeclaredNativeProviders(root)
       const worker = await startConnectionPackage(root, {
         home: options.home,
         signal: lifetime.signal,
+        bridge: scopedBridge(options.bridge ?? defaultBridge, prefix, allowedNativeProviders),
+        ownerId: options.ownerId,
+        allowSecureStorage: options.allowSecureStorage === true,
+        allowGitBridge: options.allowGitBridge === true,
       })
       try {
         const catalog = await worker.call(
@@ -52,7 +137,11 @@ export function createScopedPackages(providerPrefix = temporaryProviderPrefix) {
           lifetime.signal
         )
         if (lifetime.signal.aborted) throw unavailable()
-        const prefix = providerPrefix(scope, options.sha256)
+        if (catalog.some(provider => !allowedNativeProviders.has(provider.id)))
+          throw new ConnectionError(
+            'invalid_connection',
+            'Worker catalog contains undeclared provider'
+          )
         const entries = catalog.map(provider => ({
           scope,
           worker,
@@ -66,10 +155,13 @@ export function createScopedPackages(providerPrefix = temporaryProviderPrefix) {
           )
         const scoped = scopes.get(scope) ?? new Set()
         scopes.set(scope, scoped)
+        const scopedPrefixes = prefixes.get(scope) ?? new Map()
+        prefixes.set(scope, scopedPrefixes)
         for (const entry of entries) {
           providers.set(entry.id, entry)
           scoped.add(entry)
         }
+        scopedPrefixes.set(prefix, (scopedPrefixes.get(prefix) ?? 0) + entries.length)
         let stopping
         const stop = () => {
           stopping ??= (async () => {
@@ -77,6 +169,11 @@ export function createScopedPackages(providerPrefix = temporaryProviderPrefix) {
               if (providers.get(entry.id) === entry) providers.delete(entry.id)
               scoped.delete(entry)
             }
+            const remaining = (scopedPrefixes.get(prefix) ?? 0) - entries.length
+            if (remaining > 0) scopedPrefixes.set(prefix, remaining)
+            else scopedPrefixes.delete(prefix)
+            if (!scopedPrefixes.size && prefixes.get(scope) === scopedPrefixes)
+              prefixes.delete(scope)
             if (!scoped.size && scopes.get(scope) === scoped) scopes.delete(scope)
             await worker.dispose()
             await options.cleanup?.()
@@ -127,8 +224,7 @@ export function createScopedPackages(providerPrefix = temporaryProviderPrefix) {
       })
     },
     hasPackage(scope, prefix) {
-      for (const entry of scopes.get(scope) ?? []) if (entry.id.startsWith(prefix)) return true
-      return false
+      return (prefixes.get(scope)?.get(prefix) ?? 0) > 0
     },
     has(scope, id) {
       return providers.get(id)?.scope === scope
@@ -141,7 +237,12 @@ export function createScopedPackages(providerPrefix = temporaryProviderPrefix) {
     },
     async call(scope, id, method, input, signal) {
       const entry = providers.get(id)
-      if (!entry || entry.scope !== scope || !METHODS.has(method)) throw unavailable()
+      const allowed =
+        METHODS.has(method) ||
+        (allowActions &&
+          ACTION_METHODS.has(method) &&
+          (method !== 'manageEmailAccounts' || entry?.nativeId === EMAIL_PROVIDER_ID))
+      if (!entry || entry.scope !== scope || !allowed) throw unavailable()
       let parameters = input
       if (input?.source)
         parameters = { ...input, source: withProvider(input.source, entry.nativeId) }

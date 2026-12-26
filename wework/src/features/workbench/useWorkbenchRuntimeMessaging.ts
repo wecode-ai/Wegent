@@ -864,7 +864,9 @@ export function useWorkbenchRuntimeMessaging({
           })
         }
         if (!options?.silentBusyRetry && !userInputResponse) {
-          lifecycleStore.sendRequested(request.address)
+          lifecycleStore.sendRequested(request.address, {
+            clientUserMessageId: outboundRequestWithClientId.clientUserMessageId,
+          })
           sendRequested = true
         }
         const sendAttempt = sendRequested
@@ -911,7 +913,9 @@ export function useWorkbenchRuntimeMessaging({
           return true
         }
         if (options?.silentBusyRetry && !userInputResponse) {
-          lifecycleStore.sendRequested(outboundRequest.address)
+          lifecycleStore.sendRequested(outboundRequest.address, {
+            clientUserMessageId: outboundRequest.clientUserMessageId,
+          })
         }
         if (userInputResponse) {
           // Terminal history may omit transient forms before work-list refresh finishes.
@@ -921,10 +925,14 @@ export function useWorkbenchRuntimeMessaging({
           lifecycleStore.userInputResponded(outboundRequest.address)
           if (response.status === 'queued') options?.onQueued?.(response)
         } else if (response.status === 'queued') {
-          lifecycleStore.sendQueued(outboundRequest.address, response.queuePosition)
+          lifecycleStore.sendQueued(
+            outboundRequest.address,
+            response.queuePosition,
+            outboundRequest.clientUserMessageId
+          )
           options?.onQueued?.(response)
         } else {
-          lifecycleStore.sendAccepted(outboundRequest.address)
+          lifecycleStore.sendAccepted(outboundRequest.address, outboundRequest.clientUserMessageId)
         }
         options?.onAccepted?.(response)
         // Temporary conversations are absent from the task list and settle via their stream.

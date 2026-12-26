@@ -1325,11 +1325,6 @@ export function createHybridWorkbenchServices(
   }
 
   const hybridRuntimeWorkApi: NonNullable<WorkbenchServices['runtimeWorkApi']> = {
-    async openPlatformTask(deviceId, platformTaskId, expectedApiBaseUrl, expectedUserId) {
-      const api = await runtimeApiForDevice(deviceId)
-      if (!api.openPlatformTask) throw new Error('Platform task continuation is unavailable')
-      return api.openPlatformTask(deviceId, platformTaskId, expectedApiBaseUrl, expectedUserId)
-    },
     async getRuntimeTask(address, options) {
       if (address.projectSession) return null
       const api = await runtimeApiForDevice(address.deviceId)
@@ -1968,12 +1963,34 @@ export function createHybridWorkbenchServices(
     composerCatalogApi: {
       async readCatalog(address, forceRefresh) {
         const runtime = await runtimeApiForDevice(address.deviceId)
-        const catalog =
-          runtime === localServices.runtimeWorkApi
-            ? localServices.composerCatalogApi
-            : cloudServices.composerCatalogApi
-        if (!catalog) throw new Error('Composer catalog service is unavailable')
-        return catalog.readCatalog(address, forceRefresh)
+        if (runtime === localServices.runtimeWorkApi) {
+          if (!localServices.composerCatalogApi)
+            throw new Error('Composer catalog service is unavailable')
+          return localServices.composerCatalogApi.readCatalog(address, forceRefresh)
+        }
+        if (!cloudServices.composerCatalogApi)
+          throw new Error('Composer catalog service is unavailable')
+        const resolvedDevice = runtimeDevices.resolve(address.deviceId)
+        const targetDeviceId =
+          resolvedDevice?.execution_target_id || resolvedDevice?.device_id || address.deviceId
+        return cloudServices.composerCatalogApi.readCatalog(
+          targetDeviceId === address.deviceId ? address : { ...address, deviceId: targetDeviceId },
+          forceRefresh
+        )
+      },
+      async readPluginImage(deviceId, path) {
+        const runtime = await runtimeApiForDevice(deviceId)
+        if (runtime === localServices.runtimeWorkApi) {
+          if (!localServices.composerCatalogApi?.readPluginImage)
+            throw new Error('Composer catalog service is unavailable')
+          return localServices.composerCatalogApi.readPluginImage(deviceId, path)
+        }
+        if (!cloudServices.composerCatalogApi?.readPluginImage)
+          throw new Error('Composer catalog service is unavailable')
+        const resolvedDevice = runtimeDevices.resolve(deviceId)
+        const targetDeviceId =
+          resolvedDevice?.execution_target_id || resolvedDevice?.device_id || deviceId
+        return cloudServices.composerCatalogApi.readPluginImage(targetDeviceId, path)
       },
     },
     branchNameApi: localServices.branchNameApi,
@@ -2129,6 +2146,13 @@ export function createHybridWorkbenchServices(
       resolve: cloudServices.temporaryConnectionApprovalApi.resolve,
     },
     personalAssistantAccountApi: cloudServices.personalAssistantAccountApi,
+    tailRemoteDeviceLogs: (deviceId, requestOptions) =>
+      cloudRuntimeIpc.request(
+        'runtime.diagnostics.tail_logs',
+        { maxBytes: requestOptions?.maxBytes ?? 512 * 1024 },
+        deviceId,
+        requestOptions?.timeoutMs ?? 6000
+      ),
     standInApi: {
       async binding(deviceId, operation, version, target) {
         return (await standInApiForDevice(deviceId)).binding(deviceId, operation, version, target)
@@ -2560,6 +2584,7 @@ export function createHybridWorkbenchServices(
     },
     getLocalRuntimeSidebarIdentity,
     executorClient: createExecutorClientFromApis({
+      isLocalDevice: isLocalDeviceId,
       transportKind: 'backend-relay',
       deviceApi: hybridDeviceApi,
       runtimeWorkApi: hybridRuntimeWorkApi,

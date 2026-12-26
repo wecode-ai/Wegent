@@ -7,7 +7,27 @@ use sha2::{Digest, Sha256};
 const SNAPSHOT: &str = "stand_in_arrangement_snapshot";
 const ROUTE: &str = "stand_in_arrangement_route";
 
+fn arrangement_action_id(user: i64, run: &str, revision: &Value) -> String {
+    stand_in_record_key("stand-in-arrangement-action", &json!([user, run, revision]))
+}
+
 impl LocalTaskStore {
+    pub fn pending_arrangement_action(
+        &self,
+        user: i64,
+        run: &str,
+        revision: &str,
+    ) -> Result<Option<Value>, TaskRuntimeError> {
+        let key = arrangement_action_id(user, run, &json!(revision));
+        Ok(get_item_from(&*self.connection()?, &key, ACTION)?
+            .map(|item| item.metadata)
+            .filter(|row| {
+                row["userId"] == user
+                    && row["arguments"]["runId"] == run
+                    && matches!(row["status"].as_str(), Some("pending" | "sending"))
+            }))
+    }
+
     pub fn unfinished_arrangement_users(&self) -> Result<Vec<i64>, TaskRuntimeError> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
@@ -137,10 +157,7 @@ impl LocalTaskStore {
                 ));
             }
             let arguments = json!({"runId":id,"automationId":run["automationId"],"automationVersion":run["automationVersion"],"roleId":run["roleId"],"configurationVersion":snapshot["configurationVersion"]});
-            let action_id = stand_in_record_key(
-                "stand-in-arrangement-action",
-                &json!([user, id, snapshot["configurationVersion"]]),
-            );
+            let action_id = arrangement_action_id(user, id, &snapshot["configurationVersion"]);
             if let Some(existing) = get_item_from(&connection, &action_id, ACTION)? {
                 if existing.metadata["arguments"] != arguments {
                     return Err(TaskRuntimeError::Invalid(

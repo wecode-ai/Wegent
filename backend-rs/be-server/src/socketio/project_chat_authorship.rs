@@ -120,7 +120,9 @@ fn apply_private_source_access(
     project_execution: bool,
 ) {
     let owner = runtime_owner_user_id == Some(viewer);
-    if !owner {
+    if owner {
+        row.restore_private_sender(viewer, view);
+    } else {
         view["metadata"] = json!(shared_metadata(&row.metadata(), project_execution));
         if private_execution_message(&row.message_type, &row.metadata()) {
             view["content"] = json!("");
@@ -255,6 +257,8 @@ mod tests {
         let mut source = row();
         source.runtime_device_id.clear();
         source.runtime_task_id.clear();
+        source.sender_id = "stand-in:7:private-hash".into();
+        source.sender_name = "Private reviewer".into();
         source.metadata = Some(brz_mysql::Json(json!({"stand_in": {
             "binding_id":"binding", "user_id":7, "device_id":"bound-device", "task_id":"bound-task"
         }})));
@@ -272,6 +276,30 @@ mod tests {
         assert_eq!(observer["traceRef"], owner["traceRef"]);
         assert_eq!(observer["traceState"], "restricted");
         assert!(observer["metadata"].get("stand_in").is_none());
+        assert_eq!(owner["sender"]["name"], "Private reviewer");
+        assert_eq!(
+            observer["sender"],
+            json!({"type":"agent","id":"stand-in:7","name":"AI"})
+        );
+        assert_eq!(shared_message_payload(&owner)["sender"], observer["sender"]);
+        let mut reply = source.clone();
+        reply.sender_type = "user".into();
+        reply.sender_id = "8".into();
+        reply.sender_name = "Bob".into();
+        reply.metadata = Some(brz_mysql::Json(json!({
+            "stand_in_reply_to":{"user_id":7,"role_id":"private","name":"Private reviewer"},
+            "mentions":[{"type":"user", "id":"7","label":"Private reviewer"}]
+        })));
+        let reply_view = message_view(&reply);
+        assert_eq!(
+            reply_view["metadata"]["stand_in_reply_to"],
+            json!({"user_id":7})
+        );
+        assert!(!reply_view.to_string().contains("Private reviewer"));
+        assert_eq!(
+            shared_message_payload(&reply_view)["metadata"],
+            reply_view["metadata"]
+        );
         source.metadata.as_mut().unwrap().0["stand_in"]["task_id"] = json!("");
         assert!(message_view(&source)["traceRef"].is_null());
     }

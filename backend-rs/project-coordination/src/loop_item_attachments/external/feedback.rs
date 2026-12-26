@@ -142,7 +142,8 @@ pub async fn upload_gitlab(
     max: usize,
     feedback: bool,
 ) -> Result<Option<super::AttachmentResponse>, FastApiError> {
-    let (project, number, issue) = editable_issue(state, project_id, item_id, user_id).await?;
+    let (project, number, issue) =
+        editable_issue(state, Some(project_id), item_id, user_id).await?;
     let http = state.attachment_http;
     let description = issue.raw_body("gitlab");
     let existing = description.contains(name);
@@ -260,7 +261,7 @@ pub async fn upload_gitlab(
 
 async fn editable_issue(
     state: &ExternalIssueReads<'_>,
-    project_id: &str,
+    project_id: Option<&str>,
     item_id: &str,
     user_id: i32,
 ) -> Result<
@@ -276,7 +277,7 @@ async fn editable_issue(
         .await
         .map_err(HttpError::internal)?
         .ok_or_else(HttpError::todo_not_found)?;
-    if project.id != project_id || project.task_provider() != "gitlab" {
+    if project_id.is_some_and(|id| project.id != id) || project.task_provider() != "gitlab" {
         return Err(HttpError::todo_not_found().into());
     }
     let access = BoardSnapshotRepository::new(state.mysql)
@@ -321,10 +322,21 @@ pub async fn delete_gitlab(
     user_id: i32,
     attachment_id: &str,
 ) -> Result<(), FastApiError> {
-    if decode_attachment_id(attachment_id)?.0 != item_id {
+    delete_by_id(state, Some((project_id, item_id)), user_id, attachment_id).await
+}
+
+pub(in crate::loop_item_attachments) async fn delete_by_id(
+    state: &ExternalIssueReads<'_>,
+    scope: Option<(&str, &str)>,
+    user_id: i32,
+    attachment_id: &str,
+) -> Result<(), FastApiError> {
+    let (item_id, _) = decode_attachment_id(attachment_id)?;
+    if scope.is_some_and(|(_, expected)| expected != item_id) {
         return Err(HttpError::todo_not_found().into());
     }
-    let (project, number, issue) = editable_issue(state, project_id, item_id, user_id).await?;
+    let (project, number, issue) =
+        editable_issue(state, scope.map(|(project, _)| project), &item_id, user_id).await?;
     let http = state.attachment_http;
     let description = issue.raw_body("gitlab");
 
