@@ -119,6 +119,7 @@ import {
 import { EmbeddedBrowserBridge } from './host/embedded-browser-bridge.js'
 import { LiveProcessDiagnostics } from './host/live-process-diagnostics.js'
 import { LiveRendererDiagnostics } from './host/live-renderer-diagnostics.js'
+import { requestWorkbenchService } from './host/workbench-service-request.js'
 import { publishPreferences, workbenchSettings } from './host/workbench-settings.js'
 import { WeworkDesktopControlBridge } from './host/wework-desktop-control-bridge.js'
 import { completeE2ERuntimeControl } from './host/e2e-runtime-request.js'
@@ -3268,8 +3269,24 @@ async function configureDesktopRuntime(): Promise<void> {
     managedMcpNode:
       (process as NodeJS.Process & { helperExecPath?: string }).helperExecPath || process.execPath,
     requireExecutor: releaseActivationPending,
-    workbenchSettings: (args, verify) =>
-      workbenchSettings(
+    workbenchSettings: async (args, verify) => {
+      if (args.scope === 'notifications' || args.scope === 'quick_phrase') {
+        const { settings, schema, edit } = await requestWorkbenchService(args, verify, id =>
+          desktopHostEvents.publish('workbench.service', { id, scope: args.scope })
+        )
+        if (args.scope === 'quick_phrase' && args.patch) {
+          if (!edit || typeof edit !== 'object' || typeof args.target !== 'string')
+            throw new Error('Invalid phrase update')
+          const updated = await requiredPreferences().editQuickPhrase(
+            args.target,
+            edit as Record<string, unknown>,
+            verify
+          )
+          desktopHostEvents.publish('preferences.changed', updated)
+        }
+        return { settings, schema }
+      }
+      return workbenchSettings(
         args,
         () => requiredPreferences().readSnapshot(),
         patch =>
@@ -3284,7 +3301,8 @@ async function configureDesktopRuntime(): Promise<void> {
           verify,
           notifyKeybindings: () => desktopHostEvents.publish('keybindings.changed', {}),
         }
-      ),
+      )
+    },
     confirmPluginInstall: request =>
       confirmCoreDshPluginInstall(request, mainWindow, nativeDialogLanguage),
     modelConfiguration,

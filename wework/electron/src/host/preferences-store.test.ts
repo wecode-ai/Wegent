@@ -169,3 +169,25 @@ describe('PreferencesStore', () => {
     expect(await readdir(root)).toEqual(['app-preferences.json'])
   })
 })
+
+test('single phrase edits preserve unrelated changes and reject stale or revoked writes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wework-phrases-'))
+  roots.push(root)
+  const store = new PreferencesStore(root)
+  const first = { id: 'first', title: 'One', mode: 'normal', content: 'Read' }
+  const second = { ...first, id: 'second', title: 'Two' }
+  const next = { ...first, content: 'Read again' }
+  const verify = async () => {}
+  await store.update({ quickPhrases: [first, second] })
+  await store.editQuickPhrase(first.id, { previous: first, next }, verify)
+  await expect(
+    store.editQuickPhrase(first.id, { previous: first, next: null }, verify)
+  ).rejects.toThrow('changed')
+  await expect(
+    store.editQuickPhrase(second.id, { previous: second, next: null }, async () => {
+      throw new Error('revoked')
+    })
+  ).rejects.toThrow('revoked')
+  expect((await store.read()).quickPhrases).toEqual([next, second])
+  await store.close()
+})

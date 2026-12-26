@@ -1,3 +1,4 @@
+import { subscribeWorkbenchService } from '@/desktop/workbenchService'
 import { KEYBINDINGS_CHANGED_EVENT } from '../../../electron/src/shared/workbench-keybindings'
 import { applyLanguagePreference } from '@/i18n/languagePreference'
 import {
@@ -67,6 +68,11 @@ export function createAppPreferencesStore({
     void readPreferences()
   }
   const connect = () => {
+    const stopPhrases = subscribeWorkbenchService('quick_phrase', async args => {
+      const { quickPhraseService } = await import('@/desktop/quickPhraseService')
+      if (snapshot.loadStatus !== 'ready') throw new Error('Preferences unavailable')
+      return quickPhraseService(args, snapshot.preferences.quickPhrases)
+    })
     const handlePreferencesChanged = (event: Event) => {
       const preferences = (event as CustomEvent<AppPreferencesState['preferences']>).detail
       const apply = () => {
@@ -91,6 +97,7 @@ export function createAppPreferencesStore({
     return () => {
       generation++
       window.removeEventListener(APP_PREFERENCES_CHANGED_EVENT, handlePreferencesChanged)
+      stopPhrases?.()
       unsubscribe?.()
     }
   }

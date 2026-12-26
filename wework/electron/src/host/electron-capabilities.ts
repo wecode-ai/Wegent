@@ -1,3 +1,4 @@
+import { handleWorkbenchService } from './workbench-service-request.js'
 import { publishPreferences } from './workbench-settings.js'
 import type { BrowserDataRange, BrowserRule } from '../shared/browser-profile.js'
 import { DevelopmentPreferencesStore } from './development-cloud.js'
@@ -1593,6 +1594,11 @@ export function createElectronCapabilityRouter(
   router.register('notification.acknowledgeReply', params =>
     acknowledgeNotificationReply(stringParam(params, 'id'), stringParam(params, 'accountKey'))
   )
+  router.register('workbench.service', (params, context) => {
+    if (context.principal !== WEWORK_APP_PRINCIPAL)
+      throw new HostCapabilityError('capability_denied', 'Expected workbench owner')
+    return handleWorkbenchService(params)
+  })
   router.register('preferences.get', async params => {
     const snapshot = await preferences.readSnapshot()
     if (params.requireReadable === true && !snapshot.readable)

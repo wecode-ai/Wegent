@@ -41,7 +41,6 @@ import {
 import type { NotificationFeedRowProps } from './NotificationFeedRow'
 import { NotificationFeedRow } from './NotificationFeedRow'
 import {
-  mergeNotificationPreferences,
   notificationPreferenceAccountKey,
   OPEN_NOTIFICATION_SETTINGS_EVENT,
 } from './notificationPreferences'
@@ -305,8 +304,7 @@ function ConnectedNotificationCenter({
     subscribeFeed,
     feed.getSnapshot
   )
-  const { setPreferences, setInboxes, setError, setBusy, refresh, reload, refreshPreferences } =
-    feed
+  const { setInboxes, setError, setBusy, refresh, reload, refreshPreferences } = feed
   const openSettings = useCallback(() => {
     if (!buttonRef.current) return
     setAnchor(buttonRef.current)
@@ -507,45 +505,9 @@ function ConnectedNotificationCenter({
     enabled: boolean
   ) =>
     void mutate(async () => {
-      feed.invalidatePreferences()
-      if (preferenceCategory === 'tasks' && channel === 'im') {
-        if (!runtimeApi) throw new Error(t('notifications.im_requires_cloud'))
-        const settings = await runtimeApi.updateGlobalImNotification({
-          enabled,
-        })
-        const next = {
-          ...preferences,
-          tasks: { ...preferences.tasks, im: settings.global.enabled },
-        }
-        setPreferences(next)
-        feed.cachePreferences(next)
-        return
-      }
-      if ((preferenceCategory === 'tasks' || preferenceCategory === 'stand_in') && !api) {
-        const next = {
-          ...preferences,
-          [preferenceCategory]: { ...preferences[preferenceCategory], [channel]: enabled },
-        }
-        setPreferences(next)
-        feed.cachePreferences(next)
-        return
-      }
-      if (!api) return
-      const updated = await api.updatePreferences({
-        category: preferenceCategory,
-        channel,
-        enabled,
-      })
-      const next = {
-        ...mergeNotificationPreferences({
-          ...updated,
-          stand_in: updated.stand_in ?? preferences.stand_in,
-        }),
-        tasks: { ...updated.tasks, im: preferences.tasks.im },
-      }
-      setPreferences(next)
-      feed.cachePreferences(next)
-      await reload()
+      if (preferenceCategory === 'tasks' && channel === 'im' && !runtimeApi)
+        throw new Error(t('notifications.im_requires_cloud'))
+      await feed.updatePreference(preferenceCategory, channel, enabled)
     })
 
   const selectedCloudCategory =

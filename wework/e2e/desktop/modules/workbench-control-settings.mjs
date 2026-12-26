@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { requestExecutor } from './executor-rpc.mjs'
 import { invokeLocalHost } from './runtime-request.mjs'
 
-export function createWorkbenchControlSettings({ uiTimeoutMs, findValue }) {
+export function createWorkbenchControlSettings({ uiTimeoutMs, findValue, request }) {
   let localControl
   // The owner asks the current task to change two settings without leaving chat.
   // Verify both independent stores and restore them in the same conversation.
@@ -46,7 +46,81 @@ export function createWorkbenchControlSettings({ uiTimeoutMs, findValue }) {
       { timeoutMs: uiTimeoutMs }
     )
   }
+  const phrase = { scope: 'quick_phrase', target: 'owner-service-e2e' }
+  const preferences = () => request('/api/v1/wework-notifications/preferences')
+  let originalNotifications
   const steps = [
+    [
+      'update_workbench_settings',
+      () => ({
+        ...phrase,
+        patch: { title: 'Release checks', content: 'Run the release checks', mode: 'plan' },
+      }),
+      async () => {
+        const stored = (await desktopSettings()).quickPhrases.find(
+          item => item.id === phrase.target
+        )
+        assert.equal(stored.mode, 'plan')
+      },
+    ],
+    [
+      'get_workbench_settings',
+      () => phrase,
+      value =>
+        assert.ok(findValue(value, item => item.settings?.content === 'Run the release checks')),
+    ],
+    [
+      'update_workbench_settings',
+      () => ({ ...phrase, patch: { remove: true } }),
+      async () =>
+        assert.ok(!(await desktopSettings()).quickPhrases.some(item => item.id === phrase.target)),
+    ],
+    [
+      'get_workbench_settings',
+      () => ({ scope: 'notifications' }),
+      async value => {
+        originalNotifications = await preferences()
+        const im = await request('/api/runtime-work/im-notifications')
+        const result = findValue(value, item => item.schema?.['tasks.system'])
+        assert.equal(result.settings['tasks.im'], im.global.enabled)
+        assert.equal(result.settings['tasks.system'], originalNotifications.tasks.system)
+        assert.equal(result.schema['general.in_app'].marksUnreadReadOnDisable, true)
+        assert.equal(Object.hasOwn(result.schema, 'general.system'), false)
+      },
+    ],
+    ...[false, true].map(restore => [
+      'update_workbench_settings',
+      () => ({
+        scope: 'notifications',
+        patch: {
+          'tasks.system': restore
+            ? originalNotifications.tasks.system
+            : !originalNotifications.tasks.system,
+        },
+      }),
+      async () => {
+        const stored = await preferences()
+        assert.deepEqual(stored, {
+          ...originalNotifications,
+          tasks: {
+            ...originalNotifications.tasks,
+            system: restore
+              ? originalNotifications.tasks.system
+              : !originalNotifications.tasks.system,
+          },
+        })
+      },
+    ]),
+    [
+      'get_workbench_settings',
+      () => ({ scope: 'app_package', target: app.id }),
+      value => {
+        const result = findValue(value, item => item.settings?.id === app.id)
+        assert.equal(result.settings.verification, null)
+        assert.equal(result.settings.version, app.manifest.version)
+        assert.equal(Object.hasOwn(result.settings, 'packagePath'), false)
+      },
+    ],
     [
       'get_workbench_settings',
       () => ({ scope: 'keyboard' }),
