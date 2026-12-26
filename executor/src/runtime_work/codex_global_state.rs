@@ -89,7 +89,7 @@ pub(crate) struct CodexGlobalProjectIndex {
     pinned_thread_ids: IndexedOrder,
     project_thread_orders: HashMap<String, IndexedOrder>,
     project_state_loaded: bool,
-    canonical_active_local_roots: OnceLock<HashSet<PathBuf>>,
+    canonical_local_roots: OnceLock<HashSet<PathBuf>>,
 }
 
 #[derive(Debug, Default)]
@@ -247,11 +247,11 @@ impl CodexGlobalProjectIndex {
         &self.projects
     }
 
-    pub fn contains_active_local_root(&self, canonical_root: &std::path::Path) -> bool {
-        let roots = self.canonical_active_local_roots.get_or_init(|| {
+    pub fn contains_local_root(&self, canonical_root: &std::path::Path) -> bool {
+        let roots = self.canonical_local_roots.get_or_init(|| {
             self.projects
                 .iter()
-                .filter(|project| project.active && project.source != "remote_project")
+                .filter(|project| project.source != "remote_project")
                 .flat_map(|project| {
                     std::iter::once(project.workspace_path.as_str())
                         .chain(project.roots.iter().map(String::as_str))
@@ -1309,7 +1309,7 @@ fn index_from_payload(payload: &Map<String, Value>) -> CodexGlobalProjectIndex {
         pinned_thread_ids: IndexedOrder::from_payload(payload.get(PINNED_THREAD_IDS_KEY)),
         project_thread_orders,
         project_state_loaded: project_state_loaded_from_payload(payload),
-        canonical_active_local_roots: OnceLock::new(),
+        canonical_local_roots: OnceLock::new(),
     }
 }
 

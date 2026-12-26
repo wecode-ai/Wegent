@@ -1446,6 +1446,7 @@
     "remote_host": "远程主机",
     "remote_host_cloud_group": "云设备",
     "remote_host_docker_group": "远程 Docker 设备",
+    "remote_host_app_group": "其他电脑",
     "cloud_host_version_required": "需要 v{{version}} 或以上",
     "remote_host_upgrade_required": "需升级到 v{{version}}",
     "remote_host_unavailable_hint": "离线或版本不匹配的远程设备会显示在列表中，但暂时不能选择。",

@@ -1448,6 +1448,7 @@
     "remote_host": "Remote host",
     "remote_host_cloud_group": "Cloud devices",
     "remote_host_docker_group": "Remote Docker devices",
+    "remote_host_app_group": "Other computers",
     "cloud_host_version_required": "Requires v{{version}} or later",
     "remote_host_upgrade_required": "Upgrade to v{{version}}",
     "remote_host_unavailable_hint": "Offline or version-mismatched remote devices stay visible in the list, but cannot be selected yet.",

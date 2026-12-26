@@ -83,6 +83,15 @@ const PEER_APP_WORKSPACE_READ_COMMAND_KEYS = new Set([
   'git_remote_url',
   'turn_file_changes_review',
 ])
+const PEER_DIRECTORY_LIST_PAGE_SIZE = 200
+const PEER_DIRECTORY_LIST_MAX_PAGES = 5
+
+interface PeerDirectoryListResponse {
+  directories?: string[]
+  hasMore?: boolean
+  nextCursor?: string | null
+  truncated?: boolean
+}
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import {
   notifyWorkbenchArchivesChanged,
@@ -99,6 +108,13 @@ import {
   isCurrentAppDeviceId,
 } from '@/lib/app-device-registration'
 import { isRemoteTaskDevice, isUsableDevice } from '@/lib/device-capabilities'
+import {
+  normalizeAbsoluteWorkspacePath,
+  normalizeWorkspaceFileChunk,
+  normalizeWorkspaceTextFile,
+  normalizeWorkspaceTree,
+  splitAbsoluteWorkspaceFilePath,
+} from '@/lib/workspace-file-contract'
 import { shouldUseCloudDeviceCommand } from '@extensions/device-command-routing'
 import { readElectronLocalFile } from '@/lib/electron-local-file'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
@@ -129,6 +145,7 @@ import type {
   RuntimeTranscriptRequest,
   RuntimeTranscriptSearchRequest,
   RuntimeWorkspaceOpenRequest,
+  RuntimeWorkspaceOpenResponse,
   RuntimeWorkspaceRemoveRequest,
   RuntimeWorkspaceRenameRequest,
   RuntimeWorkListResponse,
@@ -695,6 +712,24 @@ export function createHybridWorkbenchServices(
             { ...request },
             logicalDeviceId
           ),
+        openRuntimeWorkspace: (request: RuntimeWorkspaceOpenRequest) =>
+          cloudRuntimeIpc.request<RuntimeWorkspaceOpenResponse>(
+            'runtime.workspaces.open',
+            { ...request },
+            logicalDeviceId
+          ),
+        renameRuntimeWorkspace: (request: RuntimeWorkspaceRenameRequest) =>
+          cloudRuntimeIpc.request<RuntimeWorkspaceOpenResponse>(
+            'runtime.workspaces.rename',
+            { ...request },
+            logicalDeviceId
+          ),
+        removeRuntimeWorkspace: (request: RuntimeWorkspaceRemoveRequest) =>
+          cloudRuntimeIpc.request<RuntimeWorkspaceOpenResponse>(
+            'runtime.workspaces.remove',
+            { ...request },
+            logicalDeviceId
+          ),
       }
       cloudRuntimeApis.set(logicalDeviceId, { isAppDevice, api })
       return api
@@ -1077,6 +1112,42 @@ export function createHybridWorkbenchServices(
     cloudSearchRequests.set(key, pending)
   }
 
+  const resolvePeerAppRouteId = (deviceId: string): string | null => {
+    if (isLocalDeviceId(deviceId)) return null
+    const resolvedDevice = runtimeDevices.resolve(deviceId)
+    const isPeerApp =
+      (resolvedDevice?.device_type === 'app' && !isLocalDeviceId(resolvedDevice.device_id)) ||
+      (!resolvedDevice && deviceId.startsWith('app-record-'))
+    if (!isPeerApp) return null
+    return resolvedDevice?.execution_target_id || resolvedDevice?.device_id || deviceId
+  }
+  const mapPeerOfflineError = (deviceId: string) => (error: unknown) => {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'device_offline') {
+      throw new Error(`executor-offline:${deviceId}`, { cause: error })
+    }
+    throw error
+  }
+  const readPeerWorkspaceCommand = async (
+    deviceId: string,
+    peerRouteId: string,
+    root: string,
+    path: string,
+    commandKey: string,
+    args?: string[]
+  ): Promise<DeviceCommandResponse> =>
+    cloudRuntimeIpc
+      .request<DeviceCommandResponse>(
+        'runtime.workspace.read',
+        {
+          root,
+          path,
+          commandKey,
+          ...(args?.length ? { args } : {}),
+        },
+        peerRouteId
+      )
+      .catch(mapPeerOfflineError(deviceId))
+
   const hybridDeviceApi: WorkbenchServices['deviceApi'] = {
     async listDevices(requestOptions) {
       const devices = await listKnownDevices(requestOptions?.signal)
@@ -1114,34 +1185,90 @@ export function createHybridWorkbenchServices(
         queued_tasks: 0,
       }
     },
-    getHomeDirectory(deviceId) {
+    async getHomeDirectory(deviceId) {
+      const peerRouteId = resolvePeerAppRouteId(deviceId)
+      if (peerRouteId) {
+        const response = await cloudRuntimeIpc
+          .request<{ path?: string }>('runtime.directories.home', {}, peerRouteId)
+          .catch(mapPeerOfflineError(deviceId))
+        const path = response.path?.trim()
+        if (!path) throw new Error('Failed to resolve home directory')
+        return path
+      }
       return deviceApi(deviceId).getHomeDirectory(deviceId)
     },
-    getProjectWorkspaceRoot(deviceId) {
+    async getProjectWorkspaceRoot(deviceId) {
+      const peerRouteId = resolvePeerAppRouteId(deviceId)
+      if (peerRouteId) {
+        const response = await cloudRuntimeIpc
+          .request<{ path?: string }>('runtime.directories.workspace_root', {}, peerRouteId)
+          .catch(mapPeerOfflineError(deviceId))
+        const path = response.path?.trim()
+        if (!path) throw new Error('Failed to resolve project directory')
+        return path
+      }
       return deviceApi(deviceId).getProjectWorkspaceRoot(deviceId)
     },
-    listDirectories(deviceId, path) {
+    async listDirectories(deviceId, path) {
+      const peerRouteId = resolvePeerAppRouteId(deviceId)
+      if (peerRouteId) {
+        const seen = new Set<string>()
+        const directories: string[] = []
+        let cursor: string | undefined
+        for (let page = 0; page < PEER_DIRECTORY_LIST_MAX_PAGES; page += 1) {
+          const response = await cloudRuntimeIpc
+            .request<PeerDirectoryListResponse>(
+              'runtime.directories.list',
+              {
+                path,
+                limit: PEER_DIRECTORY_LIST_PAGE_SIZE,
+                ...(cursor ? { cursor } : {}),
+              },
+              peerRouteId
+            )
+            .catch(mapPeerOfflineError(deviceId))
+          if (Array.isArray(response.directories)) {
+            for (const directory of response.directories) {
+              if (!seen.has(directory)) {
+                seen.add(directory)
+                directories.push(directory)
+              }
+            }
+          }
+          const nextCursor =
+            typeof response.nextCursor === 'string' && response.nextCursor.trim()
+              ? response.nextCursor.trim()
+              : undefined
+          if (!response.hasMore || !nextCursor || nextCursor === cursor) {
+            break
+          }
+          cursor = nextCursor
+        }
+        return directories
+      }
       return deviceApi(deviceId).listDirectories(deviceId, path)
     },
-    createDirectory(deviceId, path) {
+    async createDirectory(deviceId, path) {
+      const peerRouteId = resolvePeerAppRouteId(deviceId)
+      if (peerRouteId) {
+        await cloudRuntimeIpc
+          .request('runtime.directories.create', { path }, peerRouteId)
+          .catch(mapPeerOfflineError(deviceId))
+        return
+      }
       return deviceApi(deviceId).createDirectory(deviceId, path)
     },
     executeCommand(deviceId, data) {
       if (isLocalDeviceId(deviceId)) {
         return localServices.deviceApi.executeCommand(deviceId, data)
       }
-      const resolvedDevice = runtimeDevices.resolve(deviceId)
-      const isPeerApp =
-        (resolvedDevice?.device_type === 'app' && !isLocalDeviceId(resolvedDevice.device_id)) ||
-        (!resolvedDevice && deviceId.startsWith('app-record-'))
+      const peerRouteId = resolvePeerAppRouteId(deviceId)
       const workspacePath = data.path ?? data.cwd
       if (
-        isPeerApp &&
+        peerRouteId &&
         PEER_APP_WORKSPACE_READ_COMMAND_KEYS.has(data.command_key) &&
         workspacePath
       ) {
-        const peerRouteId =
-          resolvedDevice?.execution_target_id || resolvedDevice?.device_id || deviceId
         return cloudRuntimeIpc
           .request<DeviceCommandResponse>(
             'runtime.workspace.read',
@@ -1154,17 +1281,7 @@ export function createHybridWorkbenchServices(
             },
             peerRouteId
           )
-          .catch((error: unknown) => {
-            if (
-              error &&
-              typeof error === 'object' &&
-              'code' in error &&
-              error.code === 'device_offline'
-            ) {
-              throw new Error(`executor-offline:${deviceId}`, { cause: error })
-            }
-            throw error
-          })
+          .catch(mapPeerOfflineError(deviceId))
       }
       const commandData: typeof data = { ...data }
       delete commandData.task_id
@@ -1173,17 +1290,7 @@ export function createHybridWorkbenchServices(
       }
       return cloudRuntimeIpc
         .request<DeviceCommandResponse>('device.execute_command', { ...commandData }, deviceId)
-        .catch((error: unknown) => {
-          if (
-            error &&
-            typeof error === 'object' &&
-            'code' in error &&
-            error.code === 'device_offline'
-          ) {
-            throw new Error(`executor-offline:${deviceId}`, { cause: error })
-          }
-          throw error
-        })
+        .catch(mapPeerOfflineError(deviceId))
     },
     upgradeDevice(deviceId, options) {
       return deviceApi(deviceId).upgradeDevice(deviceId, options)
@@ -1191,13 +1298,72 @@ export function createHybridWorkbenchServices(
     listSkills(deviceId) {
       return deviceApi(deviceId).listSkills(deviceId)
     },
-    listWorkspaceEntries(deviceId, path, workspaceRoot) {
+    async listWorkspaceEntries(deviceId, path, workspaceRoot) {
+      const peerRouteId = resolvePeerAppRouteId(deviceId)
+      if (peerRouteId) {
+        const normalizedPath = normalizeAbsoluteWorkspacePath(
+          path,
+          'Workspace path must be absolute'
+        )
+        const root = workspaceRoot
+          ? normalizeAbsoluteWorkspacePath(workspaceRoot, 'Workspace root must be absolute')
+          : normalizedPath
+        const response = await readPeerWorkspaceCommand(
+          deviceId,
+          peerRouteId,
+          root,
+          normalizedPath,
+          'workspace_tree'
+        )
+        if (!response.success) {
+          throw new Error(response.error || response.stderr || 'Failed to list workspace files')
+        }
+        return normalizeWorkspaceTree(response.stdout, normalizedPath)
+      }
       return deviceApi(deviceId).listWorkspaceEntries(deviceId, path, workspaceRoot)
     },
-    readWorkspaceTextFile(deviceId, filePath, workspaceRoot) {
+    async readWorkspaceTextFile(deviceId, filePath, workspaceRoot) {
+      const peerRouteId = resolvePeerAppRouteId(deviceId)
+      if (peerRouteId) {
+        const { parentPath, fileName } = splitAbsoluteWorkspaceFilePath(filePath)
+        const root = workspaceRoot
+          ? normalizeAbsoluteWorkspacePath(workspaceRoot, 'Workspace root must be absolute')
+          : parentPath
+        const response = await readPeerWorkspaceCommand(
+          deviceId,
+          peerRouteId,
+          root,
+          parentPath,
+          'workspace_read_text_file',
+          [fileName]
+        )
+        if (!response.success) {
+          throw new Error(response.error || response.stderr || 'Failed to read workspace file')
+        }
+        return normalizeWorkspaceTextFile(response.stdout, filePath)
+      }
       return deviceApi(deviceId).readWorkspaceTextFile(deviceId, filePath, workspaceRoot)
     },
-    readWorkspaceFileChunk(deviceId, filePath, offset, workspaceRoot) {
+    async readWorkspaceFileChunk(deviceId, filePath, offset, workspaceRoot) {
+      const peerRouteId = resolvePeerAppRouteId(deviceId)
+      if (peerRouteId) {
+        const { parentPath, fileName } = splitAbsoluteWorkspaceFilePath(filePath)
+        const root = workspaceRoot
+          ? normalizeAbsoluteWorkspacePath(workspaceRoot, 'Workspace root must be absolute')
+          : parentPath
+        const response = await readPeerWorkspaceCommand(
+          deviceId,
+          peerRouteId,
+          root,
+          parentPath,
+          'workspace_read_file_chunk',
+          [fileName, String(offset)]
+        )
+        if (!response.success) {
+          throw new Error(response.error || response.stderr || 'Failed to read workspace file')
+        }
+        return normalizeWorkspaceFileChunk(response.stdout, filePath, offset)
+      }
       return deviceApi(deviceId).readWorkspaceFileChunk(deviceId, filePath, offset, workspaceRoot)
     },
     writeWorkspaceTextFile(deviceId, filePath, content, expectedRevision) {

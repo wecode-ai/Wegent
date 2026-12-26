@@ -601,3 +601,89 @@ test('shares merged model arrays across panes until an underlying source changes
   expect(first.data).toEqual([localModel, cloudModel])
   expect(second.data).toBe(first.data)
 })
+
+test('paginates peer App runtime.directories.list with cursor and caps page count', async () => {
+  status.mockResolvedValue({ running: true, ready: true, deviceId: 'desktop' })
+  const peer = {
+    id: 2,
+    device_id: 'peer',
+    app_device_id: 'peer-alias',
+    execution_target_id: 'peer-runtime',
+    device_type: 'app',
+    name: 'Peer Mac',
+    status: 'online',
+    runtime_features: { remoteTaskAccess: { version: 1, enabled: true } },
+  }
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json({ items: [peer] }))
+  )
+  remoteRequest.mockImplementation(
+    async (method: string, params: { path?: string; limit?: number; cursor?: string }) => {
+      if (method !== 'runtime.directories.list') return {}
+      if (!params.cursor) {
+        return {
+          success: true,
+          directories: ['alpha', 'beta'],
+          hasMore: true,
+          nextCursor: '2',
+          truncated: false,
+        }
+      }
+      if (params.cursor === '2') {
+        return {
+          success: true,
+          directories: ['beta', 'gamma'],
+          hasMore: false,
+          nextCursor: null,
+          truncated: false,
+        }
+      }
+      throw new Error(`Unexpected cursor: ${params.cursor}`)
+    }
+  )
+
+  const { deviceApi, cloudBackgroundApi } = createServices()
+  await cloudBackgroundApi!.listDevices!()
+
+  await expect(deviceApi.listDirectories('peer-alias', '/Users/peer')).resolves.toEqual([
+    'alpha',
+    'beta',
+    'gamma',
+  ])
+  expect(remoteRequest).toHaveBeenNthCalledWith(
+    1,
+    'runtime.directories.list',
+    { path: '/Users/peer', limit: 200 },
+    'peer-runtime'
+  )
+  expect(remoteRequest).toHaveBeenNthCalledWith(
+    2,
+    'runtime.directories.list',
+    { path: '/Users/peer', limit: 200, cursor: '2' },
+    'peer-runtime'
+  )
+
+  // Bound total RPC pages even if a remote directory keeps advertising hasMore.
+  remoteRequest.mockReset()
+  let counter = 0
+  remoteRequest.mockImplementation(async () => {
+    counter += 1
+    return {
+      success: true,
+      directories: [`dir-${counter}`],
+      hasMore: true,
+      nextCursor: String(counter),
+      truncated: false,
+    }
+  })
+
+  await expect(deviceApi.listDirectories('peer-alias', '/Users/peer/huge')).resolves.toEqual([
+    'dir-1',
+    'dir-2',
+    'dir-3',
+    'dir-4',
+    'dir-5',
+  ])
+  expect(remoteRequest).toHaveBeenCalledTimes(5)
+})

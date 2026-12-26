@@ -8,6 +8,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import {
   canUseForProjectCreation,
   canUseForRemoteProjectCreation,
+  isAppDevice,
   isCloudDevice,
   isRemoteDevice,
   WEWORK_MIN_EXECUTOR_VERSION,
@@ -155,22 +156,27 @@ function StandaloneFolderProjectDialogContent({
   }, [availableDevices, fixedDeviceId, mode, remoteDeviceOptions])
   const cloudDeviceOptions = remoteDeviceOptions.filter(isCloudDevice)
   const remoteDockerDeviceOptions = remoteDeviceOptions.filter(isRemoteDevice)
+  const peerAppDeviceOptions = remoteDeviceOptions.filter(isAppDevice)
   const { activeDevice, setActiveDeviceId } = useStandaloneProjectDeviceSelection({
     open,
     devices: selectableDevices,
     fixedDeviceId,
     preferredDeviceId,
   })
+  const activeDeviceSupportsGitClone =
+    workspaceMenuExtensionsAvailable && !(activeDevice && isAppDevice(activeDevice))
+  const effectiveRemoteProjectSource =
+    remoteProjectSource === 'git' && !activeDeviceSupportsGitClone ? null : remoteProjectSource
   const addingRemoteDevice = mode === 'remote' && remoteIntent === 'add-device'
   const choosingProjectSource =
     (mode === 'remote' || chooseProjectSource) &&
     remoteIntent === 'project' &&
-    remoteProjectSource === null
+    effectiveRemoteProjectSource === null
   const showDeviceOnboarding =
     mode === 'remote' &&
     (addingRemoteDevice ||
       addingProjectDevice ||
-      (!activeDevice && remoteProjectSource !== 'git') ||
+      (!activeDevice && effectiveRemoteProjectSource !== 'git') ||
       onboardingPending)
   const usesRemoteFolderPicker =
     chooseProjectSource ||
@@ -210,7 +216,7 @@ function StandaloneFolderProjectDialogContent({
           ? t('workbench.remote_project_add_device_desc')
           : remoteIntent === 'cloud-work'
             ? t('workbench.cloud_work_desc')
-            : workspaceMenuExtensionsAvailable
+            : activeDeviceSupportsGitClone
               ? t(
                   'workbench.add_remote_project_desc',
                   '选择远程主机，然后打开目录、新建项目或克隆 Git 仓库。'
@@ -470,6 +476,32 @@ function StandaloneFolderProjectDialogContent({
                         ))}
                       </SelectGroup>
                     )}
+                    {peerAppDeviceOptions.length > 0 && (
+                      <SelectGroup>
+                        <SelectGroupLabel>
+                          {t('workbench.remote_host_app_group', '其他电脑')}
+                        </SelectGroupLabel>
+                        {peerAppDeviceOptions.map(device => (
+                          <SelectItem
+                            key={device.device_id}
+                            value={String(device.device_id)}
+                            disabled={!canUseForRemoteProjectCreation(device)}
+                            data-testid={`standalone-remote-device-option-${device.device_id}`}
+                          >
+                            {getRemoteDeviceOptionLabel(
+                              device,
+                              t('workbench.remote_host_app_group', '其他电脑'),
+                              t('workbench.project_device_offline', '（离线）'),
+                              t(
+                                'workbench.remote_host_upgrade_required',
+                                `需升级到 v${WEWORK_MIN_EXECUTOR_VERSION}`,
+                                { version: WEWORK_MIN_EXECUTOR_VERSION }
+                              )
+                            )}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    )}
                   </SelectContent>
                 </SelectRoot>
               </span>
@@ -486,7 +518,7 @@ function StandaloneFolderProjectDialogContent({
               )}
             </div>
           )}
-        {remoteProjectSource === 'git' && !addingRemoteDevice && (
+        {effectiveRemoteProjectSource === 'git' && !addingRemoteDevice && (
           <div className="mt-5" hidden={showDeviceOnboarding}>
             <ControlButton
               variant="unstyled"
@@ -516,7 +548,7 @@ function StandaloneFolderProjectDialogContent({
             />
           </div>
         )}
-        {showDeviceOnboarding || (!activeDevice && remoteProjectSource !== 'git') ? (
+        {showDeviceOnboarding || (!activeDevice && effectiveRemoteProjectSource !== 'git') ? (
           showDeviceOnboarding ? (
             <div data-testid="standalone-folder-no-device" className="mt-5">
               <div className="mb-3 flex items-center justify-between gap-3">
@@ -590,7 +622,7 @@ function StandaloneFolderProjectDialogContent({
                     '选择父目录并创建新的项目文件夹。'
                   ),
                 },
-                ...(workspaceMenuExtensionsAvailable
+                ...(activeDeviceSupportsGitClone
                   ? [
                       {
                         source: 'git' as const,
@@ -634,7 +666,7 @@ function StandaloneFolderProjectDialogContent({
               )
             })}
           </div>
-        ) : remoteProjectSource === 'git' ? null : activeDevice ? (
+        ) : effectiveRemoteProjectSource === 'git' ? null : activeDevice ? (
           <div className="mt-5">
             {(mode === 'remote' || chooseProjectSource) && remoteIntent === 'project' && (
               <ControlButton
@@ -656,11 +688,11 @@ function StandaloneFolderProjectDialogContent({
             <DeviceFolderPicker
               key={activeDevice.device_id}
               device={activeDevice}
-              mode={remoteProjectSource === 'blank' ? 'create' : 'select'}
+              mode={effectiveRemoteProjectSource === 'blank' ? 'create' : 'select'}
               variant={usesRemoteFolderPicker ? 'remote' : 'default'}
               confirmLabel={
                 usesRemoteFolderPicker
-                  ? remoteProjectSource === 'blank'
+                  ? effectiveRemoteProjectSource === 'blank'
                     ? t('workbench.remote_project_blank_submit', '创建并添加')
                     : t('workbench.project_add_confirm', '添加项目')
                   : undefined

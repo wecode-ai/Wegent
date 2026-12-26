@@ -849,6 +849,18 @@ impl RuntimeWorkRpcHandler {
             "runtime.worktrees.prune" => {
                 boxed_rpc(move || async move { self.prune_worktrees().await })
             }
+            "runtime.directories.home" => {
+                boxed_rpc(move || async move { self.directories_home().await })
+            }
+            "runtime.directories.workspace_root" => {
+                boxed_rpc(move || async move { self.directories_workspace_root().await })
+            }
+            "runtime.directories.list" => {
+                boxed_rpc(move || async move { self.directories_list(payload).await })
+            }
+            "runtime.directories.create" => {
+                boxed_rpc(move || async move { self.directories_create(payload).await })
+            }
             "runtime.workspaces.open" => {
                 boxed_rpc(move || async move { self.open_workspace(payload).await })
             }
