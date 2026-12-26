@@ -107,7 +107,7 @@ pub async fn confirm_developer_binding<T: MysqlTransaction>(
                 ),
             )
             .await?;
-        document = read_confirmed_document(
+        document = read_confirmed_binding_fields(
             tx,
             &confirmation,
             &channel_key,
@@ -141,7 +141,7 @@ fn group_matches(binding: &Value, group: Option<(&str, &str)>) -> bool {
     })
 }
 
-async fn read_confirmed_document(
+async fn read_confirmed_binding_fields(
     tx: &mut impl MysqlTransaction,
     confirmation: &BindingConfirmation<'_>,
     channel_key: &str,
@@ -151,7 +151,10 @@ async fn read_confirmed_document(
     // Use the writer transaction so the read sees the uncommitted UPDATE.
     let persisted: Option<Json<Value>> = tx
         .fetch_optional(
-            "SELECT json FROM kinds WHERE id=? AND user_id=? AND kind='Subscription' AND is_active=true FOR UPDATE",
+            "SELECT JSON_OBJECT('_internal', JSON_OBJECT(\
+                'notification_channel_bindings', JSON_EXTRACT(json, '$._internal.notification_channel_bindings'), \
+                'notification_channel_binding_revision', JSON_EXTRACT(json, '$._internal.notification_channel_binding_revision')\
+            )) FROM kinds WHERE id=? AND user_id=? AND kind='Subscription' AND is_active=true FOR UPDATE",
             (confirmation.subscription_id, confirmation.user_id),
         )
         .await?;
