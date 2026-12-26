@@ -152,7 +152,31 @@ impl RuntimeWorkRpcHandler {
                 "done" | "failed" | "cancelled" | "archived"
             )
         {
-            return Ok(true);
+            // A settled task may still owe an earlier stop's terminal cleanup.
+            // Hold the send gate so no retry starts while it runs, then confirm
+            // the task is still settled before reporting the stop.
+            let gate = self.task_send_gate(id);
+            let _send = gate.lock().await;
+            let settled = || {
+                !self.is_busy_local_task(id)
+                    && self.local_task_link(id).is_some_and(|link| {
+                        matches!(
+                            link.status.as_str(),
+                            "done" | "failed" | "cancelled" | "archived"
+                        )
+                    })
+            };
+            if settled() {
+                let cleanup_thread_id = self.terminal_cleanup_thread(id);
+                let stopped = self
+                    .finish_cancelled_turn_terminals(
+                        id,
+                        cleanup_thread_id.as_deref(),
+                        Duration::from_secs(10),
+                    )
+                    .await;
+                return Ok(stopped && settled());
+            }
         }
         let result = self
             .cancel_task_with_stop_policy(
@@ -270,6 +294,58 @@ impl RuntimeWorkRpcHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stopping_a_settled_role_retries_its_pending_terminal_cleanup() {
+        use crate::runtime_work::handler::tests::{
+            install_native_history, isolated_runtime_work_handler,
+        };
+        let (mut handler, root) = isolated_runtime_work_handler("role-stop-pending-terminals");
+        handler.upsert_local_task(RuntimeTaskLink {
+            local_task_id: "role".into(),
+            workspace_path: "/tmp/project".into(),
+            runtime: "codex".into(),
+            thread_id: Some("thread-1".into()),
+            status: "done".into(),
+            completed_at: Some(123),
+            runtime_handle: json!({
+                "origin":{"type":"stand_in_task","userId":7,"deviceId":"device-1",
+                    "roleDelegation":{"ancestors":["lead"],"root":"role"}},
+                "executionRequest":{"user_id":7,"standInDelegation":{"attempt":0}},
+                "pendingTerminalCleanupThreadId":"thread-1"
+            }),
+            ..Default::default()
+        });
+        install_native_history(&mut handler, &root, vec![], None);
+        let marker = |handler: &RuntimeWorkRpcHandler| {
+            handler.local_task_link("role").unwrap().runtime_handle
+                ["pendingTerminalCleanupThreadId"]
+                .clone()
+        };
+
+        // An earlier stop's cleanup failed: a settled task is not stopped yet.
+        assert!(!handler.stop_role_execution(7, "role", 0).await.unwrap());
+        assert_eq!(marker(&handler), "thread-1");
+
+        fs::write(root.join("thread_backgroundTerminals_clean.json"), "{}").unwrap();
+        assert!(handler.stop_role_execution(7, "role", 0).await.unwrap());
+        assert!(marker(&handler).is_null());
+        // Once cleaned, confirming the stop again does not clean again.
+        assert!(handler.stop_role_execution(7, "role", 0).await.unwrap());
+
+        handler
+            .codex_app_server
+            .request("test/stop", json!({}))
+            .await
+            .unwrap();
+        let requests = fs::read_to_string(root.join("requests.jsonl")).unwrap_or_default();
+        let cleans = requests
+            .lines()
+            .filter(|line| line.contains("thread/backgroundTerminals/clean"))
+            .count();
+        let _ = fs::remove_dir_all(root);
+        assert_eq!(cleans, 2);
+    }
 
     #[tokio::test]
     async fn cancelling_a_completed_local_trigger_stops_only_its_current_attempt() {

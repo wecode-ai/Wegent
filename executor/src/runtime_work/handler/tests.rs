@@ -2249,6 +2249,9 @@ impl RuntimeWorkRpcHandler {
 #[path = "background_terminal_tests.rs"]
 mod background_terminal_tests;
 
+#[path = "cancel_background_terminal_tests.rs"]
+mod cancel_background_terminal_tests;
+
 #[path = "streaming_transcript_tests.rs"]
 mod streaming_transcript_tests;
 

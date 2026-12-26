@@ -55,7 +55,8 @@ if [[ "$RUNNER_OS" != macOS || "$MACOS_EXECUTOR" == true ]]; then
     agents::codex::home::auth_tests \
     agents::codex::auth_mode::tests \
     closed_notification_stream \
-    stopped_active_goal_does_not_emit_a_terminal_result_or_discard_its_status
+    stopped_active_goal_does_not_emit_a_terminal_result_or_discard_its_status \
+    cancel_background_terminal_tests
   worktrees+=(
     worktree_metadata_can_exceed_the_windows_max_path_limit
     deferred_worktree_rebases_project_roots_using_path_identity

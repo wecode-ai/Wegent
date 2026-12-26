@@ -4235,15 +4235,28 @@ impl RuntimeWorkRpcHandler {
         role_attempt: Option<u64>,
     ) -> Result<Value, AppIpcError> {
         self.check_role_stop_attempt(local_task_id, role_attempt)?;
+        // Capture before any stop signal: a settling turn clears its active items.
+        // Only paths below that stop the running turn act on it, so cancelling a
+        // queued message never ends the current turn's commands.
+        let stopping_terminals = self.stopping_turn_terminals(local_task_id);
         if let Some(message_id) = pending_client_user_message_id {
             return self
-                .cancel_client_message(local_task_id, message_id, role_attempt, stop_timeout)
+                .cancel_client_message(
+                    local_task_id,
+                    message_id,
+                    role_attempt,
+                    stop_timeout,
+                    &stopping_terminals,
+                )
                 .await;
         }
         if let Err(error) = self.invalidate_stand_in_owner_request(local_task_id) {
             self.cancel_preparing_turn(local_task_id);
             self.request_active_turn_stop(local_task_id);
             self.resolve_pending_request_user_input_for_stop(local_task_id);
+            // The stop is out: end the commands it leaves running before failing.
+            self.finish_stopping_turn_terminals(local_task_id, &stopping_terminals, stop_timeout)
+                .await;
             return Err(error);
         }
         let link = self.local_task_link(local_task_id).or_else(|| {
@@ -4310,7 +4323,18 @@ impl RuntimeWorkRpcHandler {
                     )
                     .await
                 {
-                    return Ok(self.cancel_task_response(local_task_id, link, None));
+                    let terminals_stopped = self
+                        .finish_stopping_turn_terminals(
+                            local_task_id,
+                            &stopping_terminals,
+                            stop_timeout,
+                        )
+                        .await;
+                    return Ok(self.cancel_task_response(
+                        local_task_id,
+                        link,
+                        (!terminals_stopped).then_some(true),
+                    ));
                 }
             }
         }
@@ -4333,7 +4357,13 @@ impl RuntimeWorkRpcHandler {
             super::archives::CodexInterruptOutcome::StillActive
             | super::archives::CodexInterruptOutcome::ReadFailed => true,
         };
-        let cleanup_pending = !local_stopped || provider_pending;
+        // `turn/interrupt` leaves a command running past its yield window alive
+        // as a background terminal; a stop must end the work it started. The
+        // send gate is still held, so no new turn can start a command meanwhile.
+        let terminals_stopped = self
+            .finish_stopping_turn_terminals(local_task_id, &stopping_terminals, stop_timeout)
+            .await;
+        let cleanup_pending = !local_stopped || provider_pending || !terminals_stopped;
         if is_codex
             && !had_active_local_execution
             && provider_outcome == super::archives::CodexInterruptOutcome::Stopped
@@ -4372,6 +4402,7 @@ impl RuntimeWorkRpcHandler {
         message_id: &str,
         role_attempt: Option<u64>,
         stop_timeout: Duration,
+        stopping_terminals: &super::background_terminals::StoppingTurnTerminals,
     ) -> Result<Value, AppIpcError> {
         let mut cleanup_pending = false;
         if !self
@@ -4396,9 +4427,14 @@ impl RuntimeWorkRpcHandler {
                 })
                 .map(|active| active.execution_id);
             if let Some(execution_id) = execution_id {
-                cleanup_pending = !self
+                let stopped = self
                     .abort_local_task_execution_with_timeout(task_id, execution_id, stop_timeout)
                     .await;
+                // Stopping the running message ends the commands its turn started.
+                let terminals_stopped = self
+                    .finish_stopping_turn_terminals(task_id, stopping_terminals, stop_timeout)
+                    .await;
+                cleanup_pending = !stopped || !terminals_stopped;
             } else {
                 self.cancelled_pending_sends
                     .lock()
@@ -4408,7 +4444,7 @@ impl RuntimeWorkRpcHandler {
                     .insert(message_id.to_owned());
                 // A pre-dispatch cancellation settles an otherwise idle task.
                 // A different queued, preparing or running turn keeps ownership.
-                let _operation = self.turn_queue_operation.lock().await;
+                let operation = self.turn_queue_operation.lock().await;
                 if let Some(link) = self.local_task_link(task_id).filter(|link| {
                     !link.running
                         && link.completed_at.is_none()
@@ -4423,6 +4459,22 @@ impl RuntimeWorkRpcHandler {
                             .contains_key(task_id)
                 }) {
                     self.settle_cancelled_idle_task(task_id, runtime_session_id_from_link(&link));
+                }
+                // No running turn is affected: retry only a cleanup an earlier
+                // stop left pending, never an active turn's terminals.
+                let retained = (!self.is_busy_local_task(task_id))
+                    .then(|| self.retained_terminal_cleanup_thread(task_id))
+                    .flatten();
+                // The queue lock covers every task: never wait for Codex under it.
+                // The caller's send gate still keeps this task's own sends out.
+                drop(operation);
+                if retained.is_some() {
+                    let stopped = self
+                        .finish_cancelled_turn_terminals(task_id, retained.as_deref(), stop_timeout)
+                        .await;
+                    // An automatic turn may have started meanwhile: do not
+                    // report a task that is running again as stopped.
+                    cleanup_pending = !stopped || self.is_busy_local_task(task_id);
                 }
             }
         }

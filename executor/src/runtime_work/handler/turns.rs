@@ -2498,6 +2498,19 @@ impl RuntimeWorkRpcHandler {
             (active_turn.as_ref(), codex_notification_thread_id(&message))
         {
             self.register_scoped_child_route(turn, &thread);
+            // Record past a requested stop: the worker drains these before it
+            // acknowledges, so the stop then sees every command it must end.
+            if turn.thread_id == thread {
+                if let Some(control) = self
+                    .active_local_executions
+                    .lock()
+                    .expect("active local execution map lock should not be poisoned")
+                    .get(local_task_id)
+                    .filter(|control| control.execution_id == execution_id)
+                {
+                    control.running_commands.record(&message);
+                }
+            }
         }
         // Request resources do not depend on the independently owned native publication.
         if !self.is_local_task_execution_accepting_notifications(local_task_id, execution_id) {
