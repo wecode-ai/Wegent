@@ -4,6 +4,9 @@
   "overview_retry": "重试",
   "device_actions": "设备操作",
   "ide": {
+    "invalid_link": "IDE 链接无效，请从 WeWork 重新打开。",
+    "restore_failed": "无法恢复 IDE，请检查设备是否在线，以及当前账号是否有访问权限。",
+    "restore_loop": "浏览器未能保留 IDE 会话，请检查 Cookie 设置后重试。",
     "open": "打开 IDE",
     "opening": "正在打开 IDE…",
     "device_offline": "设备已离线",

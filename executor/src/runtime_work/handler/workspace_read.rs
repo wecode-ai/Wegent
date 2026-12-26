@@ -234,10 +234,15 @@ async fn read_git(command_key: &str, path: String) -> CommandResult {
 
 async fn git_repository_is_within(root: &Path, path: &str) -> bool {
     let args = ["--no-optional-locks", "rev-parse", "--show-toplevel"].map(str::to_owned);
+    // Use the command runner's Git lookup without inheriting selectors or credentials.
+    let git_path = crate::process_environment::normalized_process_path(
+        &std::env::var("PATH").unwrap_or_default(),
+    );
+    let env = HashMap::from([("PATH".to_owned(), git_path)]);
     let Ok(result) = run_git_capture(
         &args,
         Some(Path::new(path)),
-        &HashMap::new(),
+        &env,
         Duration::from_secs(METADATA_TIMEOUT_SECS as u64),
         MAX_METADATA_BYTES,
     )

@@ -915,6 +915,11 @@ export function createDesktopScenario({
       const older = scroller + ' [data-testid="load-older-runtime-transcript-button"]'
       const measure = async selector =>
         JSON.parse(await control.command('getElementMetrics', selector))[0]
+      // The history boundary reserves space before Find adds its manual load button.
+      const historyStart = scroller + ' [data-testid="runtime-transcript-history-start"]'
+      await control.command('waitFor', historyStart + '[aria-busy="false"]', {
+        timeoutMs: uiTimeoutMs,
+      })
       const viewport = await storyUntil(
         () => measure(scroller),
         area => area?.scrollTop > 0 && area.scrollHeight - area.scrollTop - area.clientHeight <= 1,

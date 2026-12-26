@@ -234,6 +234,41 @@ describe('shared tool output without a desktop host', () => {
     expect(ignore).not.toBeNull()
     expect(ignore?.disabled).toBe(true)
   })
+  it('keeps pending questions in the composer and respects individual dismissals', () => {
+    const request = (id: string, delivery?: 'async'): ToolBlock => ({
+      ...block(id),
+      toolName: 'request_user_input',
+      status: 'pending',
+      renderPayload: {
+        kind: 'request_user_input',
+        requestId: id,
+        delivery,
+        questions: [{ id, question: id, options: [{ label: 'Yes' }] }],
+      },
+    })
+    const blocks = [request('Old question', 'async'), request('Confirm action')]
+    render(
+      <ToolBlocksDisplay
+        blocks={blocks}
+        isStreaming={false}
+        forceExpanded
+        hideRequestUserInputBlocks
+      />
+    )
+    expect(container.textContent).not.toContain('Old question')
+    expect(container.textContent).not.toContain('Confirm action')
+
+    render(
+      <ToolBlocksDisplay
+        blocks={blocks}
+        isStreaming={false}
+        forceExpanded
+        hiddenRequestUserInputIds={new Set(['request:Old question'])}
+      />
+    )
+    expect(container.textContent).not.toContain('Old question')
+    expect(container.textContent).toContain('Confirm action')
+  })
   it.each([
     ['pending', undefined, 'Waiting for approval'],
     ['answered', 'Decline', 'Operation denied'],

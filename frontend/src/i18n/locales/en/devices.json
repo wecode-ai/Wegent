@@ -4,6 +4,9 @@
   "overview_retry": "Retry",
   "device_actions": "Device actions",
   "ide": {
+    "invalid_link": "Invalid IDE link. Open the IDE again from WeWork.",
+    "restore_failed": "Could not reopen the IDE. Check that the device is online and your account has access.",
+    "restore_loop": "The browser could not keep the IDE session. Check your cookie settings and try again.",
     "open": "Open IDE",
     "opening": "Opening IDE…",
     "device_offline": "Device is offline",
