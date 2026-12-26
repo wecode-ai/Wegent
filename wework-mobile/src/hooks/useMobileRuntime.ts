@@ -368,13 +368,14 @@ export function useMobileRuntime(
     emptyWork: EMPTY_WORK,
   })
 
-  const subscriptionRevision = useRef(0)
+  const activeSubscription = useRef<{ revoked: boolean } | null>(null)
   useLayoutEffect(
     () =>
       cache.subscribeRevocations(ids => {
         const address = currentAddressRef.current
         if (!address || !ids.has(address.deviceId)) return
-        subscriptionRevision.current++
+        // Stop callbacks immediately. A pending create still owns its rollback.
+        if (activeSubscription.current) activeSubscription.current.revoked = true
         unsubscribeRef.current?.()
         unsubscribeRef.current = null
       }),
@@ -383,10 +384,15 @@ export function useMobileRuntime(
 
   const subscribe = useCallback(
     (address: RuntimeTaskAddress, waitForConnection = true) => {
-      const revision = ++subscriptionRevision.current
+      const owner = { revoked: false }
+      activeSubscription.current = owner
+      const replaced = () => activeSubscription.current !== owner
       const current = () =>
-        revision === subscriptionRevision.current &&
-        sameRuntimeAddress(currentAddressRef.current, address)
+        !owner.revoked && !replaced() && sameRuntimeAddress(currentAddressRef.current, address)
+      const requireCurrent = () => {
+        if (owner.revoked) throw new Error('设备已不可用，请刷新设备列表')
+        if (!current()) throw new Error('会话已切换')
+      }
       unsubscribeRef.current?.()
       unsubscribeRef.current = null
       const connection = stream.subscribe(
@@ -402,13 +408,10 @@ export function useMobileRuntime(
         { waitForConnection }
       )
       const ready = connection.then(unsubscribe => {
-        if (!current()) {
-          unsubscribe()
-          throw new Error('会话已切换')
-        }
-        unsubscribeRef.current = unsubscribe
+        if (current()) unsubscribeRef.current = unsubscribe
+        else unsubscribe()
       })
-      return { ready, current }
+      return { ready, current, replaced, requireCurrent }
     },
     [dispatchMessages, reloadTranscript, stream]
   )
@@ -735,11 +738,8 @@ export function useMobileRuntime(
       let sendReceipt: ReturnType<typeof api.sendMessage> | undefined
       let provisionalAddress: RuntimeTaskAddress | null = null
       let subscription: ReturnType<typeof subscribe> | undefined
-      const replacedDraft = () =>
-        subscription &&
-        !subscription.current() &&
-        provisionalAddress &&
-        sameRuntimeAddress(currentAddressRef.current, provisionalAddress)
+      const atDraftAddress = () =>
+        provisionalAddress && sameRuntimeAddress(currentAddressRef.current, provisionalAddress)
       const delivery = stageUserMessage({
         type: 'optimistic-user',
         id: userMessageId,
@@ -764,6 +764,7 @@ export function useMobileRuntime(
           publishTaskLifecycle()
           subscription = subscribe(address)
           await subscription.ready
+          subscription.requireCurrent()
           sendReceipt = api.sendMessage(address, message, userMessageId, modelSelection, {
             attachmentIds: options?.attachmentIds,
             ...(isPhoneLocalDeviceId(address.deviceId)
@@ -825,6 +826,7 @@ export function useMobileRuntime(
         publishTaskLifecycle()
         subscription = subscribe(provisionalAddress)
         await subscription.ready
+        subscription.requireCurrent()
 
         const response = await api.createConversation({
           schemaVersion: 2,
@@ -857,8 +859,8 @@ export function useMobileRuntime(
         })
         if (!response.accepted) throw new Error(response.error || '新会话未被执行器接受')
         pendingCreation = false
-        // A replacement subscription can reuse the same routing IDs after revocation or reopen.
-        if (replacedDraft()) return true
+        // Never restore revoked history or overwrite a reopened conversation with the same IDs.
+        if (atDraftAddress() && !subscription.current()) return true
         const resolvedAddress = {
           ...provisionalAddress,
           taskId: response.taskId,
@@ -883,7 +885,7 @@ export function useMobileRuntime(
       } catch (cause) {
         // Preserve uncertain deliveries until history or a stream event confirms them.
         if (!sendReceipt || isUndispatchedSend(cause)) delivery?.reject()
-        if (pendingCreation && replacedDraft()) return false
+        if (pendingCreation && atDraftAddress() && subscription?.replaced()) return false
         if (!sendTransition && selectionRevisionRef.current !== selection) return false
         if (sendTransition && lifecycle.sendRejected(sendTransition)) {
           if (sendTransition.previousRunning !== true) {
@@ -903,12 +905,7 @@ export function useMobileRuntime(
               runtimeTranscriptKey(sendTransition.address))
         )
           return false
-        if (
-          pendingCreation &&
-          provisionalAddress &&
-          currentAddressRef.current?.deviceId === provisionalAddress.deviceId &&
-          currentAddressRef.current.taskId === provisionalAddress.taskId
-        ) {
+        if (pendingCreation && atDraftAddress()) {
           unsubscribeRef.current?.()
           unsubscribeRef.current = null
           currentAddressRef.current = null

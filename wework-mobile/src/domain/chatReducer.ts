@@ -7,6 +7,12 @@ import {
   updateNestedChild,
 } from './mobileSubagents'
 import { changedStreamIndex, retainMessageOrder } from './transcriptRows'
+import {
+  displayOrder,
+  upsertDisplayItem,
+  withDisplayItems,
+  type DisplayItem,
+} from './mobileDisplayItems'
 import { applyGuidanceEvent, projectMobileGuidance } from './mobileGuidance'
 import {
   appendTextDelta,
@@ -43,7 +49,6 @@ import { resolveCompletedAssistantItemId } from '../../../packages/chat-core/src
 import {
   bindStreamUser,
   discardStreamOutput,
-  withDisplayItems,
   withUploadPreviews,
   mergeLatestMessages,
   uniqueMessages,
@@ -59,6 +64,7 @@ import {
   normalizeBlocks,
   normalizeBlockStatus,
   normalizeFileChanges,
+  sameNativeSubagent,
 } from './mobileProcessingBlocks'
 
 export interface RuntimeStreamEvent {
@@ -459,9 +465,8 @@ function appendTextItem(
   offset: number | undefined,
   mode: 'delta' | 'snapshot'
 ): ChatMessage {
-  const representedAsBlock =
-    !message.runtimeDisplayItems ||
-    message.runtimeDisplayItems.some(item => item.id === itemId && item.type === 'block')
+  const order = message.runtimeDisplayItems && displayOrder(message.runtimeDisplayItems)
+  const representedAsBlock = !order || order.positions.get(itemId)?.block
   const position =
     representedAsBlock && message.blocks ? blockPosition(message.blocks, itemId) : undefined
   const block = position && !position.parent ? message.blocks?.[position.index] : undefined
@@ -475,7 +480,8 @@ function appendTextItem(
     return { ...clearError(message), blocks, streamingThinkingContent: undefined }
   }
   const items = displayItems(message)
-  const existing = items.find(item => item.id === itemId && item.type === 'assistant_text')
+  const textIndex = (order ?? displayOrder(items)).positions.get(itemId)?.text
+  const existing = textIndex === undefined ? undefined : items[textIndex]
   const previous =
     existing?.type === 'assistant_text'
       ? existing
@@ -492,8 +498,6 @@ function appendTextItem(
   }
 }
 
-type DisplayItem = NonNullable<ChatMessage['runtimeDisplayItems']>[number]
-
 function displayItems(message: ChatMessage): DisplayItem[] {
   if (message.runtimeDisplayItems) return message.runtimeDisplayItems
   return [
@@ -508,21 +512,6 @@ function displayItems(message: ChatMessage): DisplayItem[] {
         ]
       : []),
   ]
-}
-
-function upsertDisplayItem(
-  items: DisplayItem[],
-  item: DisplayItem,
-  replacesItemId = item.id
-): DisplayItem[] {
-  const index = items.findIndex(current => current.id === replacesItemId)
-  if (index < 0) {
-    if (replacesItemId !== item.id) return upsertDisplayItem(items, item)
-    return [...items, item]
-  }
-  return items.flatMap((current, itemIndex) =>
-    itemIndex === index ? [item] : current.id === item.id ? [] : [current]
-  )
 }
 
 function completeAssistantOutput(
@@ -568,7 +557,7 @@ function completeAssistantOutput(
   }
   return {
     ...withDisplayItems(items),
-    blocks: finalizeBlocks(blocks, 'done'),
+    blocks: finalizeBlocks(blocks, 'done', blocksById),
   }
 }
 
@@ -946,6 +935,18 @@ function mergeBlock(
 ): ChatProcessingBlock[] {
   const index = blocks.findIndex(block => block.id === incoming.id)
   if (index < 0) return [...blocks, incoming]
+  const prior = blocks[index]
+  if (incoming.type === 'subagent' && prior?.type === 'subagent') {
+    if (sameNativeSubagent(prior, incoming)) {
+      if (!incoming.children?.length && prior.children?.length)
+        incoming = { ...incoming, children: prior.children }
+    } else if (prior.agentThreadId || incoming.agentThreadId) {
+      // Flat children still refer to this block ID, even if its owner changed.
+      return blocks.flatMap((block, i) =>
+        i === index ? incoming : block.parentToolUseId === incoming.id ? [] : block
+      )
+    }
+  }
   return blocks.map((block, blockIndex) => (blockIndex === index ? incoming : block))
 }
 

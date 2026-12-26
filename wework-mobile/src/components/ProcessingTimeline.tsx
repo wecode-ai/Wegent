@@ -61,23 +61,32 @@ export function ProcessingTimeline({
   const theme = useTheme()
   const tokens = mobileTokens(theme.dark)
   const cancelled = message.runtimeStatus === 'cancelled'
+  const streaming = !cancelled && message.status === 'streaming'
   const { interleaved, segments } = useMemo(
     () => projectAssistantTimeline(message, showThinkingBlocks),
     [message, showThinkingBlocks]
   )
   const images = useMemo(() => generatedImagesFromBlocks(message.blocks), [message.blocks])
+  const groupsByBlocks = useMemo(
+    () => new WeakMap<ChatProcessingBlock[], MessageDisplaySegment[]>(),
+    [showThinkingBlocks]
+  )
   const processing = useMemo(
     () =>
-      segments.map(segment =>
-        segment.kind === 'processing'
-          ? buildMessageDisplaySegments(segment.blocks, '', showThinkingBlocks)
-          : []
-      ),
-    [segments, showThinkingBlocks]
+      segments.map(segment => {
+        if (segment.kind !== 'processing') return []
+        const cached = groupsByBlocks.get(segment.blocks)
+        if (cached) return cached
+        const groups = buildMessageDisplaySegments(segment.blocks, '', showThinkingBlocks)
+        groupsByBlocks.set(segment.blocks, groups)
+        return groups
+      }),
+    [segments, showThinkingBlocks, groupsByBlocks]
   )
   const rows = useMemo(
-    () => processing.flatMap(segments => segments.flatMap(segment => segment.rows)),
-    [processing]
+    () =>
+      streaming ? [] : processing.flatMap(segments => segments.flatMap(segment => segment.rows)),
+    [processing, streaming]
   )
   const [expanded, setExpanded] = useState(false)
   const collapsed = useAutomaticCollapse(
@@ -92,7 +101,6 @@ export function ProcessingTimeline({
       )
   )
   const hidden = collapsed && !expanded
-  const streaming = !cancelled && message.status === 'streaming'
   const hasFailure = useMemo(
     () =>
       collapsed &&
@@ -263,9 +271,12 @@ const ProcessingSegment = memo(
         [...(previous.pendingInputKeys ?? [])].every(key => next.pendingInputKeys?.has(key)))) &&
     previous.onRequestUserInputSubmit === next.onRequestUserInputSubmit &&
     previous.onRequestUserInputSkip === next.onRequestUserInputSkip &&
-    previous.segment.id === next.segment.id &&
-    previous.segment.rows.length === next.segment.rows.length &&
-    previous.segment.rows.every((row, index) => sameDisplayRow(row, next.segment.rows[index]!))
+    (previous.segment === next.segment ||
+      (previous.segment.id === next.segment.id &&
+        previous.segment.rows.length === next.segment.rows.length &&
+        previous.segment.rows.every((row, index) =>
+          sameDisplayRow(row, next.segment.rows[index]!)
+        )))
 )
 
 function sameDisplayRow(previous: MessageDisplayRow, next: MessageDisplayRow): boolean {

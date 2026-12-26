@@ -4,6 +4,7 @@ import { activeMessage, applyActivityDelta } from './messageActivity'
 import { UserMessageIndex, userMessageIndices } from './editableGuidance'
 import { retainPendingMobileUserInput } from './requestUserInput'
 import { indexMessages, ItemRows, replaceStreamRow } from './transcriptRows'
+import { sameDisplayOrder, withDisplayItems } from './mobileDisplayItems'
 import {
   blockPosition,
   childBlockIds,
@@ -16,7 +17,7 @@ import {
   emitResponseApiEvent,
 } from '../../../packages/chat-core/src/response-api-stream'
 import type { ChatMessage } from '@/types/runtime'
-import { isActiveStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
+import { isActiveStatus, isTerminalBlockStatus, sameNativeSubagent } from './mobileProcessingBlocks'
 import { insertMissingOrderedEntries } from '../../../packages/chat-core/src/ordered-conversation-entries'
 
 interface TurnSlots {
@@ -166,15 +167,6 @@ export function uniqueMessages(messages: ChatMessage[], newer?: ChatMessage[]): 
   return indexed.size ? [...indexed.values()].concat(tail) : tail
 }
 
-export function withDisplayItems(items: NonNullable<ChatMessage['runtimeDisplayItems']>) {
-  return {
-    runtimeDisplayItems: items,
-    content: items
-      .flatMap(item => (item.type === 'assistant_text' ? [item.content] : []))
-      .join('\n\n'),
-  }
-}
-
 function preserveLiveProgress(live: ChatMessage, next: ChatMessage) {
   const current = live.runtimeDisplayItems ?? []
   const items = next.runtimeDisplayItems ?? []
@@ -235,13 +227,7 @@ function recoverSubagents(live: ChatMessage, next: ChatMessage) {
     if (block.type !== 'subagent' || !block.agentThreadId || block.children?.length) continue
     observed ??= mobileSubagentSummary([live])
     const prior = observed.owners.latest(block.agentThreadId)
-    if (
-      prior?.id !== block.id ||
-      prior.agentThreadId !== block.agentThreadId ||
-      prior.subtaskId !== block.subtaskId ||
-      (prior.agentId && block.agentId && prior.agentId !== block.agentId)
-    )
-      continue
+    if (!prior || !sameNativeSubagent(prior, block)) continue
     const children = prior.children
     const settled = isTerminalBlockStatus(prior.status) && isActiveStatus(block.status)
     if (!children?.length && !settled) continue
@@ -376,18 +362,30 @@ function streamAssistantTarget(state: ChatMessage[], identity: StreamIdentity) {
   return { index: owner ?? current, earlier: owner !== undefined, boundary, assistants }
 }
 
-export function targetsNativeSubagent(state: ChatMessage[], subtaskId: string, itemId: string) {
-  const { index } = streamAssistantTarget(state, { subtaskId, itemId })
+export function targetsNativeSubagent(
+  state: ChatMessage[],
+  subtaskId: string,
+  itemId: string,
+  terminal: boolean,
+  parentToolUseId?: string
+) {
+  const { index } = streamAssistantTarget(state, { subtaskId, itemId, parentToolUseId })
   const row = state[index]
   if (!row?.blocks || row.runtimeStatus === 'cancelled') return false
-  let position = blockPosition(row.blocks, itemId)
+  const existing = blockPosition(row.blocks, itemId)
+  // A replayed creation cannot overwrite an already updated or nested child.
+  if (parentToolUseId && existing) return false
+  const parentId =
+    parentToolUseId ?? (existing && !existing.parent && row.blocks[existing.index]?.parentToolUseId)
+  let position = parentId ? blockPosition(row.blocks, parentId) : existing
   if (!position) return false
-  const child = !!position.parent
+  if (parentId && position.parent) return false
+  const child = !!position.parent || !!parentId
   while (position.parent) position = position.parent
   const agent = row.blocks[position.index]
-  return (
-    agent?.type === 'subagent' && !!agent.agentThreadId && (child || isActiveStatus(agent.status))
-  )
+  if (agent?.type !== 'subagent' || !agent.agentThreadId) return false
+  // A final child snapshot may follow the agent's own completion.
+  return terminal ? child || isActiveStatus(agent.status) : child && isActiveStatus(agent.status)
 }
 
 export function updateStreamAssistant(
@@ -436,7 +434,7 @@ function replaceAssistant(
   // Deltas to an existing block cannot change which IDs this row owns.
   const updated =
     turn?.earlierItems &&
-    (previous.runtimeDisplayItems !== message.runtimeDisplayItems ||
+    (!sameDisplayOrder(previous.runtimeDisplayItems, message.runtimeDisplayItems) ||
       previous.blocks?.length !== message.blocks?.length)
       ? updateOwners(turn.earlierItems, index, previous, message)
       : undefined

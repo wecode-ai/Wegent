@@ -42,9 +42,16 @@ interface BlockPosition {
 interface BlockLayout {
   positions: Map<string, BlockPosition>
   allRoots: boolean
+  firstTimed: number
+  lastTimed: number
+  collapseBlockers: number
   visible?: Map<string, number>
 }
 const layouts = new WeakMap<ChatProcessingBlock[], BlockLayout>()
+
+function keepsTimelineOpen(block: ChatProcessingBlock | ProcessingBlock) {
+  return !isTerminalBlockStatus(block.status) || (block.type === 'plan' && !!block.content.trim())
+}
 
 // Guidance splits a turn into rows. Within a row the executor can send
 // either flat blocks or nested history. Index the source and its projected
@@ -54,18 +61,38 @@ function layout(blocks: ChatProcessingBlock[]) {
   if (cached) return cached
   const positions = new Map<string, BlockPosition>()
   let allRoots = true
+  let firstTimed = -1
+  let lastTimed = -1
+  let collapseBlockers = 0
   function add(items: (ChatProcessingBlock | ProcessingBlock)[], parent?: BlockPosition) {
     items.forEach((block, index) => {
       const position = { index, parent }
-      if ((!parent && block.parentToolUseId) || positions.has(block.id)) allRoots = false
+      if (!parent) {
+        if (keepsTimelineOpen(block)) collapseBlockers++
+        if (block.type !== 'thinking') {
+          if (firstTimed < 0) firstTimed = index
+          lastTimed = index
+        }
+      }
+      if (
+        (!parent && (block.parentToolUseId || block.type === 'subagent')) ||
+        positions.has(block.id)
+      )
+        allRoots = false
       if (!parent || !positions.has(block.id)) positions.set(block.id, position)
       if (block.type === 'subagent' && block.children) add(block.children, position)
     })
   }
   add(blocks)
-  const result: BlockLayout = { positions, allRoots }
+  const result: BlockLayout = { positions, allRoots, firstTimed, lastTimed, collapseBlockers }
   layouts.set(blocks, result)
   return result
+}
+
+export function processingSummary(blocks?: ChatProcessingBlock[]) {
+  if (!blocks?.length) return { first: undefined, last: undefined, canCollapse: true }
+  const { firstTimed, lastTimed, collapseBlockers } = layout(blocks)
+  return { first: blocks[firstTimed], last: blocks[lastTimed], canCollapse: collapseBlockers === 0 }
 }
 
 export function blockPosition(blocks: ChatProcessingBlock[], id: string) {
@@ -73,7 +100,12 @@ export function blockPosition(blocks: ChatProcessingBlock[], id: string) {
 }
 
 export function sameBlockLayout(before?: ChatProcessingBlock[], after?: ChatProcessingBlock[]) {
-  return before && after && layouts.has(before) && layouts.get(before) === layouts.get(after)
+  return (
+    before &&
+    after &&
+    layouts.has(before) &&
+    layouts.get(before)?.positions === layouts.get(after)?.positions
+  )
 }
 
 // Narrative edits and agent status updates leave the row's tool inputs intact.
@@ -94,12 +126,12 @@ export function replaceBlockContents(
       prior.children !== block.children
     )
       return next
-    retainLayout(source, next, block.id)
+    retainLayout(source, next, index)
     retainChildProjection(source, next, block.id, block)
     return next
   }
   if (block.type !== 'text' && block.type !== 'thinking' && block.type !== 'plan') return next
-  retainLayout(source, next, block.id)
+  retainLayout(source, next, index)
   const projection = projections.get(source)
   if (projection?.children.has(block.id))
     retainChildProjection(source, next, block.id, { ...block, type: block.type })
@@ -170,7 +202,7 @@ export function rootProcessingBlocks(blocks: ChatProcessingBlock[] | undefined) 
   if (allRoots) return blocks
   const { children } = projectAgents(blocks)
   const visible = blocks.filter(block => {
-    if (children.has(block.id)) return false
+    if (block.type === 'subagent' || children.has(block.id)) return false
     if (!block.parentToolUseId) return true
     const parent = positions.get(block.parentToolUseId)
     return parent && !parent.parent && blocks[parent.index]?.type !== 'subagent'
@@ -184,20 +216,21 @@ export function rootProcessingBlocks(blocks: ChatProcessingBlock[] | undefined) 
   return visible
 }
 
-function retainLayout(previous: ChatProcessingBlock[], next: ChatProcessingBlock[], id: string) {
+function retainLayout(
+  previous: ChatProcessingBlock[],
+  next: ChatProcessingBlock[],
+  changed: number
+) {
   const index = layout(previous)
-  layouts.set(next, index)
+  const delta =
+    Number(keepsTimelineOpen(next[changed]!)) - Number(keepsTimelineOpen(previous[changed]!))
+  layouts.set(next, delta ? { ...index, collapseBlockers: index.collapseBlockers + delta } : index)
   const visible = roots.get(previous)
   if (!visible) return
   if (visible === previous) roots.set(next, next)
   else {
-    const position = index.visible?.get(id)
-    roots.set(
-      next,
-      position === undefined
-        ? visible
-        : editBlock(visible, position, next[index.positions.get(id)!.index]!)
-    )
+    const position = index.visible?.get(next[changed]!.id)
+    roots.set(next, position === undefined ? visible : editBlock(visible, position, next[changed]!))
   }
 }
 
@@ -281,7 +314,7 @@ export function updateNestedChild(
   if (!updated) return message
   const blocks = editBlock(source, position.index, changed)
   if (updates.parentToolUseId === undefined) {
-    retainLayout(source, blocks, parent.id)
+    retainLayout(source, blocks, position.index)
     retainChildProjection(source, blocks, id, updated)
   }
   return { ...message, blocks }

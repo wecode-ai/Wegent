@@ -16,6 +16,7 @@ import {
 import type { MobileRuntimeState } from './useMobileRuntime'
 import { useMobileRuntime } from './useMobileRuntime'
 import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
+import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
 import { projectAssistantTimeline } from '@/domain/messagePresentation'
 import type { RuntimeSessionConfig } from '@/services/backendConfig'
 import { LocalRuntime, type NativeLocalRuntime } from '@/services/localRuntime'
@@ -1427,6 +1428,54 @@ describe('creating a conversation on the only computer', () => {
     }
   )
 
+  it('keeps a reopened task when a revoked create with the same address is later rejected', async () => {
+    await mount()
+    const receipt = deferred<{ accepted: boolean; error: string }>()
+    mocks.create.mockReturnValueOnce(receipt.promise)
+    let send!: Promise<boolean>
+    await act(() => {
+      send = state.send('Private draft')
+    })
+    try {
+      const { deviceId, taskId } = state.currentAddress!
+      const [, receive, reconnect] = mocks.conversationSubscribe.mock.lastCall!
+      mocks.transcript.mockRejectedValueOnce(Object.assign(new Error('Denied'), { status: 403 }))
+      await act(reconnect)
+      expect(state.messages).toEqual([])
+      const work = workFor(deviceId)
+      work.chats[0]!.tasks[0]!.taskId = taskId
+      mocks.listWork.mockResolvedValue(work)
+      await act(async () => {
+        await state.refreshWork(deviceId)
+      })
+      const item = state.conversations[0]!
+      expect(item.address.taskId).toBe(taskId)
+      mocks.transcript.mockResolvedValueOnce({
+        taskId,
+        running: false,
+        title: 'Reopened',
+        messages: [{ id: 'saved', role: 'user', content: 'Saved' }],
+      })
+      await act(() => state.openConversation(item))
+      await act(() =>
+        receive({
+          name: 'response.output_text.delta',
+          payload: { deviceId, taskId, subtaskId: 'old-turn', data: { delta: 'Stale' } },
+        })
+      )
+    } finally {
+      await act(async () => {
+        receipt.resolve({ accepted: false, error: 'Old rejection' })
+        await send
+      })
+    }
+    expect(await send).toBe(false)
+    expect(state.currentAddress).toEqual(state.conversations[0]!.address)
+    expect(state.currentTitle).toBe('Reopened')
+    expect(state.error).toBeNull()
+    expect(state.messages.map(message => message.content)).toEqual(['Saved'])
+  })
+
   it('does not navigate back when task creation finishes after leaving the conversation', async () => {
     await mount()
     const created = deferred<{ accepted: boolean; taskId: string; workspacePath: string }>()
@@ -1779,7 +1828,7 @@ describe('creating a conversation on the only computer', () => {
     }
   })
 
-  it('drops only messages blocked by attachment, session and device checks before dispatch', async () => {
+  it('drops only messages rejected before dispatch and keeps confirmed or uncertain rows', async () => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     await mount()
     await act(() => state.openConversation(state.conversations[0]!))
@@ -1820,15 +1869,41 @@ describe('creating a conversation on the only computer', () => {
           clientUserMessageId: id,
         })
       }
-      await submit('missing', 404, { detail })
-      const rejected = mocks.sendMessage.mock.results.at(-1)!.value
-      await expect(rejected).rejects.toBeInstanceOf(RuntimeApiError)
-      await expect(rejected).rejects.toMatchObject({ status: 404, detail: { detail } })
-      expect(state.error).toBe(detail)
-      expect(state.running).toBe(false)
-      expect(state.messages.some(row => row.role === 'user')).toBe(false)
+      const expired = 'Could not validate credentials'
+      const refusals = [
+        ['missing', 404, { detail }],
+        ['expired', 401, { detail: expired }],
+        ['project', 403, { detail: 'Insufficient permission to execute in this project' }],
+        ['model', 400, { detail: 'Invalid model selection' }],
+        [
+          'credentials',
+          503,
+          { detail: 'Cloud model credentials are unavailable; check the encryption configuration' },
+        ],
+        [
+          'invalid',
+          422,
+          {
+            error_code: 422,
+            detail: 'Request parameter validation failed',
+            errors: [{ type: 'value_error', loc: ['body', 'attachmentIds'], msg: 'Invalid field' }],
+          },
+        ],
+      ] as const
+      for (const [id, status, body] of refusals) {
+        await submit(id, status, body)
+        const rejected = mocks.sendMessage.mock.results.at(-1)!.value
+        await expect(rejected).rejects.toBeInstanceOf(RuntimeApiError)
+        await expect(rejected).rejects.toMatchObject({ status, detail: body })
+        expect(state.error).toBe(body.detail)
+        expect(state.running).toBe(false)
+        expect(
+          state.messages.filter(row => row.role === 'user'),
+          id
+        ).toEqual([])
+      }
       await submit('retry', 200, { accepted: true, taskId: 'task' })
-      expect(fetcher).toHaveBeenCalledTimes(2)
+      expect(fetcher).toHaveBeenCalledTimes(refusals.length + 1)
       expect(state.messages.filter(row => row.role === 'user')).toEqual([
         expect.objectContaining({ id: 'retry', pendingDelivery: false }),
       ])
@@ -1840,6 +1915,9 @@ describe('creating a conversation on the only computer', () => {
       )
       await submit('other', 404, { detail: 'Not Found' })
       await submit('different-body', 404, { message: detail })
+      await submit('unknown-auth', 401, { detail: 'Unauthorized' })
+      await submit('incomplete', 422, { detail: 'Request parameter validation failed' })
+      await submit('other-gateway', 502, { detail: expired })
       await submit('gateway', 502, { detail })
       await submit('bound', 404, { detail }, () =>
         mocks.conversationSubscribe.mock.lastCall![1]({
@@ -1856,6 +1934,9 @@ describe('creating a conversation on the only computer', () => {
         { id: 'retry', pendingDelivery: false },
         { id: 'other', pendingDelivery: true },
         { id: 'different-body', pendingDelivery: true },
+        { id: 'unknown-auth', pendingDelivery: true },
+        { id: 'incomplete', pendingDelivery: true },
+        { id: 'other-gateway', pendingDelivery: true },
         { id: 'gateway', pendingDelivery: true },
         { id: 'bound', subtaskId: 'turn' },
       ])
@@ -2178,6 +2259,86 @@ describe('creating a conversation on the only computer', () => {
     expect(mocks.homeDirectory).not.toHaveBeenCalled()
     expect(state.currentAddress).toBeNull()
     expect(state.error).toBe('Local switch is off')
+  })
+
+  it('retries a revoked draft as a new task and stops a revoked subscription before dispatch', async () => {
+    const { RuntimeApi } =
+      await vi.importActual<typeof import('@/services/runtimeApi')>('@/services/runtimeApi')
+    const { RuntimeStream } = await vi.importActual<typeof import('@/services/runtimeStream')>(
+      '@/services/runtimeStream'
+    )
+    const stream = new RuntimeStream(null)
+    const { RuntimeStream: FixtureStream } = await import('@/services/runtimeStream')
+    FixtureStream.prototype.subscribeAccessRevoked = stream.subscribeAccessRevoked.bind(stream)
+    const api = new RuntimeApi(config, undefined, undefined, stream)
+    mocks.create.mockImplementation(api.createConversation.bind(api))
+    const fetcher = vi.fn<typeof fetch>()
+    vi.stubGlobal('fetch', fetcher)
+    const ready = deferred<void>()
+    let unsubscribe: (() => void) | undefined
+    try {
+      await mount()
+      const revoked = vi.fn()
+      unsubscribe = state.subscribeRevocations(revoked)
+      const detail = 'Remote control is disabled for this app device'
+      for (const [status, body, error] of [
+        [502, { detail }, detail],
+        [200, { accepted: false, errorCode: 'remote_control_disabled', error: 'Denied' }, 'Denied'],
+      ] as const) {
+        mocks.randomUUID
+          .mockReturnValueOnce(`message-${status}`)
+          .mockReturnValueOnce(`task-${status}`)
+        fetcher.mockResolvedValueOnce(new Response(JSON.stringify(body), { status }))
+        await act(async () => {
+          expect(await state.send('Draft')).toBe(false)
+        })
+        expect(revoked).toHaveBeenLastCalledWith(new Set(['app-record-11']))
+        expect(state.currentAddress).toBeNull()
+        const task = runtimeTaskKey(mocks.create.mock.lastCall![0])
+        expect(state.taskRunningByKey.get(task)).toBe(false)
+        expect(state.running).toBe(false)
+        expect(state.messages).toEqual([])
+        expect(state.error).toBe(error)
+      }
+      expect(revoked).toHaveBeenCalledTimes(2)
+
+      mocks.subscribeReady.mockReturnValueOnce(ready.promise)
+      let pending!: Promise<boolean>
+      await act(() => {
+        pending = state.send('Draft')
+      })
+      expect(state.currentAddress?.deviceId).toBe('app-record-11')
+      await act(async () => {
+        stream.notifyAccessRevoked('app-record-11')
+        ready.resolve()
+        expect(await pending).toBe(false)
+      })
+      expect(state.currentAddress).toBeNull()
+      expect(fetcher).toHaveBeenCalledTimes(2)
+      expect(state.error).toBe('设备已不可用，请刷新设备列表')
+
+      mocks.randomUUID.mockReturnValueOnce('retry').mockReturnValueOnce('retry-task')
+      fetcher.mockImplementationOnce(async (_, init) => {
+        const { taskId } = JSON.parse(String(init?.body))
+        return new Response(JSON.stringify({ accepted: true, taskId, workspacePath: '/work' }))
+      })
+      await act(async () => {
+        expect(await state.send('Draft')).toBe(true)
+      })
+      expect(fetcher.mock.calls.map(([url]) => url)).toEqual(
+        Array(3).fill(`${config.apiBaseUrl}/runtime-work/create`)
+      )
+      expect(new Set(mocks.create.mock.calls.map(([request]) => request.taskId)).size).toBe(3)
+      expect(mocks.sendMessage).not.toHaveBeenCalled()
+      expect(state.error).toBeNull()
+      expect(state.messages).toMatchObject([{ content: 'Draft', pendingDelivery: false }])
+    } finally {
+      ready.resolve()
+      unsubscribe?.()
+      Reflect.deleteProperty(FixtureStream.prototype, 'subscribeAccessRevoked')
+      stream.dispose()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('clears the provisional conversation when task creation is rejected', async () => {

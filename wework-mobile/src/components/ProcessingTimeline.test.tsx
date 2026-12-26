@@ -2,6 +2,7 @@ import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatMessage, ChatProcessingBlock } from '@/types/runtime'
+import { chatReducer } from '@/domain/chatReducer'
 import { ProcessingTimeline } from './ProcessingTimeline'
 import { FilePreviewContext, type MobileFilePreviewActions } from './files/FilePreviewContext'
 import { ConversationFollowingContext } from './useConversationReading'
@@ -522,6 +523,43 @@ describe('ProcessingTimeline streaming ownership', () => {
     const changed = [{ ...blocks[0]!, content: 'Corrected introduction' }, blocks[1]!]
     await update(message(changed, 'Tail with additional text'))
     expect(markdownRenders).toHaveBeenCalledWith('Corrected introduction')
+  })
+
+  it('waits for a child to finish and shows its final duration before folding', async () => {
+    const agent: ChatProcessingBlock = {
+      id: 'agent',
+      type: 'subagent',
+      subtaskId: 'turn',
+      agentThreadId: 'child',
+      status: 'streaming',
+      createdAt: 1001,
+    }
+    const parent: ChatMessage = {
+      ...message([tool('command', 'done'), agent], 'Ready'),
+      subtaskId: 'turn',
+      status: 'completed',
+    }
+    await update(parent)
+    expect(nodes('completed-processing-message')).toHaveLength(0)
+    const [completed] = chatReducer([parent], {
+      type: 'stream',
+      event: {
+        name: 'response.block.updated',
+        payload: {
+          subtaskId: 'turn',
+          data: { block_id: 'agent', updates: { status: 'done', completed_at: 5001 } },
+        },
+      },
+    })
+    await update(completed!)
+    expect(nodes('completed-processing-message')).toHaveLength(1)
+    expect(
+      nodes('completed-processing-toggle-message')[0]!.findByType('Text' as never).props.children
+    ).toBe('用时 5秒')
+    await update(parent)
+    expect(nodes('completed-processing-message')).toHaveLength(0)
+    await update(completed!)
+    expect(nodes('completed-processing-message')).toHaveLength(1)
   })
 
   it('shows an error icon instead of a success checkmark on collapsed failed turns', async () => {

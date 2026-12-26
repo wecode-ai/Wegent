@@ -138,14 +138,44 @@ describe('live user and assistant order', () => {
           : live
       const first = hydrateRuntimeTranscript(previous, corrected, [], mode !== 'initial')
       const updated = hydrateRuntimeTranscript(first.messages, corrected, [], true)
+      const original = projectAssistantTimeline(updated.messages[0])
       const [message] = stream(updated.messages, {
         name: 'response.output_text.delta',
         payload: { subtaskId: 'turn', data: { itemId: 'reply', delta: '!', offset: 10 } },
       })
-      expect(projectAssistantTimeline(message).segments).toMatchObject([
+      const timeline = projectAssistantTimeline(message)
+      expect(timeline.segments[1]).toBe(original.segments[1])
+      expect(timeline.segments).toMatchObject([
         { kind: 'content', content: 'Checked' },
         { kind: 'processing', blocks: [{ id: 'command', status: 'done' }] },
         { kind: 'content', content: 'Live reply!' },
+      ])
+    }
+  })
+
+  it('updates tool visibility and status across changes to surrounding prose', () => {
+    const snapshot = toolSnapshot('before', 'pending', 'Inspect', 'Result')
+    let state = hydrateRuntimeTranscript([], snapshot, [], false).messages
+    const timeline = () => projectAssistantTimeline(state[0])
+    const change = (delta: string) => {
+      state = stream(state, {
+        name: 'response.output_text.delta',
+        payload: { subtaskId: 'turn', data: { itemId: 'before', offset: 0, delta } },
+      })
+    }
+    expect(timeline().interleaved).toBe(true)
+    for (const status of ['pending', 'done']) {
+      change(' ')
+      expect(timeline().interleaved).toBe(false)
+      state = stream(state, {
+        name: 'response.block.updated',
+        payload: { subtaskId: 'turn', data: { blockId: 'command', updates: { status } } },
+      })
+      change('Checked')
+      expect(timeline().segments).toMatchObject([
+        { kind: 'content', content: 'Checked' },
+        { kind: 'processing', blocks: [{ id: 'command', status }] },
+        { kind: 'content', content: 'Result' },
       ])
     }
   })

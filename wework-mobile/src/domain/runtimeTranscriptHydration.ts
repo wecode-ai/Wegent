@@ -105,7 +105,7 @@ export function hydrateRuntimeTranscript(
         subtaskId &&
         settled &&
         name !== 'response.output_text.discarded' &&
-        !completesIndependentBlock(
+        !updatesIndependentBlock(
           name,
           data,
           runningCommands.get(subtaskId),
@@ -199,21 +199,45 @@ function indexAssistantText(messages: ChatMessage[]) {
   return index
 }
 
-function completesIndependentBlock(
+function updatesIndependentBlock(
   eventName: string,
   data: Record<string, unknown>,
   running: ReadonlySet<string> | undefined,
   subtaskId: string,
   messages?: ChatMessage[]
 ): boolean {
-  if (eventName !== 'response.block.updated') return false
+  if (eventName !== 'response.block.updated' && eventName !== 'response.block.created') return false
   const inline = recordField(data, 'block')
+  if (eventName === 'response.block.created') {
+    if (!messages || data.replacesItemId != null || data.replaces_item_id != null) return false
+    const id = idField(inline, 'id')
+    const parent = inline.parentToolUseId ?? inline.parent_tool_use_id
+    if (!id || typeof parent !== 'string' || !parent) return false
+    if (inline.type !== 'text' && inline.type !== 'thinking') return false
+    if (typeof inline.content !== 'string') return false
+    return targetsNativeSubagent(messages, subtaskId, id, false, parent)
+  }
   const id = idField(data, 'blockId') ?? idField(data, 'block_id') ?? idField(inline, 'id')
-  const status =
-    stringField(recordField(data, 'updates'), 'status') ?? stringField(inline, 'status')
-  if (!id || !isTerminalBlockStatus(normalizeBlockStatus(status))) return false
-  if (running?.has(id)) return true
-  // Native children settle independently. Replay only an update to a known
-  // block, never a replacement block or a new turn after parent completion.
-  return !!messages && data.block == null && targetsNativeSubagent(messages, subtaskId, id)
+  if (!id) return false
+  const updates = recordField(data, 'updates')
+  const status = normalizeBlockStatus(
+    stringField(updates, 'status') ?? stringField(inline, 'status')
+  )
+  const terminal = isTerminalBlockStatus(status)
+  if (terminal && running?.has(id)) return true
+  // Only a known child can keep streaming. Never replace or reparent a block
+  // while replaying events over a completed turn.
+  if (
+    !messages ||
+    data.block != null ||
+    updates.parentToolUseId != null ||
+    updates.parent_tool_use_id != null
+  )
+    return false
+  if (
+    !terminal &&
+    (status !== 'streaming' || typeof (updates.contentDelta ?? updates.content_delta) !== 'string')
+  )
+    return false
+  return targetsNativeSubagent(messages, subtaskId, id, terminal)
 }

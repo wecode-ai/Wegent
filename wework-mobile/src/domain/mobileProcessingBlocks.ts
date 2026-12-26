@@ -9,23 +9,46 @@ import {
   stringValue,
   timestamp,
 } from './mobileMessageFields'
-import type { ChatBlockStatus, ChatFileChangesSummary, ChatProcessingBlock } from '@/types/runtime'
+import type {
+  ChatBlockStatus,
+  ChatFileChangesSummary,
+  ChatProcessingBlock,
+  ChatSubagentBlock,
+} from '@/types/runtime'
+
+export function sameNativeSubagent(prior: ChatSubagentBlock, block: ChatSubagentBlock) {
+  return (
+    !!block.agentThreadId &&
+    prior.id === block.id &&
+    prior.agentThreadId === block.agentThreadId &&
+    prior.subtaskId === block.subtaskId &&
+    (!prior.agentId || !block.agentId || prior.agentId === block.agentId)
+  )
+}
 
 export function finalizeBlocks(
   blocks: ChatProcessingBlock[] | undefined,
-  status: 'done' | 'error'
+  status: 'done' | 'error',
+  blocksById?: ReadonlyMap<string, ChatProcessingBlock>
 ): ChatProcessingBlock[] | undefined {
-  return blocks?.map(block =>
-    block.type === 'tool' &&
-    block.toolName === 'conversation_guidance' &&
-    isActiveStatus(block.status)
-      ? { ...block, status: 'error', completedAt: Date.now() }
-      : block.type === 'subagent' || block.type === 'tool'
-        ? (settleWorkbenchProcessingBlock(block, status) as typeof block)
-        : isTerminalBlockStatus(block.status)
-          ? block
-          : { ...block, status, completedAt: block.completedAt ?? Date.now() }
-  )
+  return blocks?.map(block => {
+    if (isTerminalBlockStatus(block.status)) return block
+    if (block.type === 'tool' && block.toolName === 'conversation_guidance')
+      return { ...block, status: 'error', completedAt: Date.now() }
+    if (block.type === 'subagent' || block.type === 'tool')
+      return settleWorkbenchProcessingBlock(block, status) as typeof block
+    // Live child text is flat until the next transcript projection.
+    if (
+      status === 'done' &&
+      block.parentToolUseId &&
+      (block.type === 'text' || block.type === 'thinking')
+    ) {
+      const parent = blocksById?.get(block.parentToolUseId)
+      if (parent?.type === 'subagent' && parent.agentThreadId && isActiveStatus(parent.status))
+        return block
+    }
+    return { ...block, status, completedAt: block.completedAt ?? Date.now() }
+  })
 }
 
 export function normalizeBlockStatus(status?: string): ChatBlockStatus {

@@ -118,6 +118,18 @@ describe('Mobile subagent PC projection parity', () => {
     append(' files')
     dispatch('response.block.created', { block: rawAgent })
     expect(visible()).toMatchObject({ child: [{ content: 'Read files' }], main: [] })
+    dispatch('response.completed', {})
+    append(' NOW')
+    expect(state).toMatchObject([{ status: 'completed', content: '' }])
+    expect(visible()).toMatchObject({
+      child: [{ content: 'Read files NOW', status: 'streaming' }],
+      main: [],
+    })
+    dispatch('response.block.created', {
+      block: { ...rawAgent, agent_thread_id: 'replacement', children: [] },
+    })
+    append(' stale')
+    expect(visible()).toMatchObject({ child: [], main: [] })
   })
 
   it('preserves native subagent identity, live child ownership, output updates and parent completion independence', () => {

@@ -4,7 +4,8 @@ import {
   projectRuntimeAssistantDisplay,
 } from '../../../packages/chat-core/src/runtime-turn-projection'
 import { finalizeBlocks } from './mobileProcessingBlocks'
-import { rootProcessingBlocks } from './mobileSubagents'
+import { processingSummary, rootProcessingBlocks } from './mobileSubagents'
+import { displayOrder } from './mobileDisplayItems'
 import {
   getToolActivityKind as getDesktopToolActivityKind,
   isWebSearchToolName,
@@ -144,18 +145,61 @@ export function buildMessageDisplayRows(
   return rows
 }
 
-export function projectAssistantTimeline(message: ChatMessage, showThinkingBlocks = false) {
-  const { content } = getAssistantContentPresentation(message)
+const emptyBlocks: ChatProcessingBlock[] = []
+const visibleTimelines = new WeakMap<
+  ChatProcessingBlock[],
+  {
+    cancelled: boolean
+    thinking: boolean
+    texts: Set<string>
+    duplicate?: string
+    blocks: ChatProcessingBlock[]
+  }
+>()
+
+// Prose affects tool visibility only when it exactly repeats a text block.
+function timelineBlocks(message: ChatMessage, thinking: boolean) {
   const root = rootProcessingBlocks(message.blocks)
-  const source = isCancelledAssistantMessage(message) ? finalizeBlocks(root, 'done') : root
-  const blocks = (source ?? []).filter(
-    block =>
-      (block.type !== 'thinking' || (showThinkingBlocks && Boolean(block.content.trim()))) &&
-      block.type !== 'subagent' &&
-      (block.type !== 'text' ||
-        (Boolean(block.content.trim()) && block.content.trim() !== content.trim()))
+  if (!root?.length) return emptyBlocks
+  const cancelled = isCancelledAssistantMessage(message)
+  const cached = visibleTimelines.get(root)
+  const content =
+    cached?.texts.size === 0 ? '' : getAssistantContentPresentation(message).content.trim()
+  if (
+    cached &&
+    cached.thinking === thinking &&
+    cached.cancelled === cancelled &&
+    (cached.texts.has(content) ? content : undefined) === cached.duplicate
   )
-  return projectRuntimeAssistantDisplay(message, blocks)
+    return cached.blocks
+  const source = cancelled ? finalizeBlocks(root, 'done')! : root
+  const texts = cached?.texts ?? new Set<string>()
+  const blocks = source.filter(block => {
+    if (block.type === 'thinking') return thinking && !!block.content.trim()
+    if (block.type !== 'text') return true
+    const text = block.content.trim()
+    if (!text) return false
+    texts.add(text)
+    return text !== content
+  })
+  visibleTimelines.set(root, {
+    cancelled,
+    thinking,
+    texts,
+    duplicate: texts.has(content) ? content : undefined,
+    blocks,
+  })
+  return blocks
+}
+
+export function projectAssistantTimeline(message: ChatMessage, showThinkingBlocks = false) {
+  const order = message.runtimeDisplayItems && displayOrder(message.runtimeDisplayItems)
+  return projectRuntimeAssistantDisplay(
+    message,
+    timelineBlocks(message, showThinkingBlocks),
+    false,
+    order
+  )
 }
 
 export function buildMessageDisplaySegments(
@@ -215,10 +259,17 @@ export function processingSegmentTitle(rows: MessageDisplayRow[]): string {
   return `调用 ${toolCount} 个工具`
 }
 
+const imageGroups = new WeakMap<ChatProcessingBlock[], GeneratedImageArtifact[]>()
 export function generatedImagesFromBlocks(
   blocks: ChatProcessingBlock[] | undefined
 ): GeneratedImageArtifact[] {
-  return getGeneratedImages(rootProcessingBlocks(blocks) ?? [], 'Generated image')
+  const root = rootProcessingBlocks(blocks)
+  if (!root?.length) return []
+  const cached = imageGroups.get(root)
+  if (cached) return cached
+  const images = getGeneratedImages(root, 'Generated image')
+  imageGroups.set(root, images)
+  return images
 }
 
 // Shell jobs may be grouped as searches or file reads. Keep the original input.
@@ -246,9 +297,8 @@ export function processingDurationLabel(
   messageCompletedAt?: number,
   duration?: number
 ): string {
-  const visible = blocks?.filter(block => block.type !== 'thinking') ?? []
-  const first = visible[0]?.createdAt ?? messageCreatedAt
-  const last = visible.at(-1)
+  const { first: start, last } = processingSummary(blocks)
+  const first = start?.createdAt ?? messageCreatedAt
   const end = messageCompletedAt ?? last?.completedAt ?? last?.createdAt ?? first
   const durationMs = duration ?? Math.max(0, end - first)
   return durationMs < 1000 ? '处理完成' : `用时 ${formatMobileDuration(durationMs)}`
@@ -278,8 +328,7 @@ export function shouldCollapseCompletedProcessing(
     (status === 'completed' || status === 'failed') &&
     Boolean(finalContent.trim()) &&
     rows.length > 0 &&
-    !blocks?.some(block => block.type === 'plan' && block.content.trim()) &&
-    !blocks?.some(block => block.status !== 'done' && block.status !== 'error')
+    processingSummary(blocks).canCollapse
   )
 }
 

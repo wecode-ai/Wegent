@@ -513,77 +513,112 @@ type RuntimeDisplaySegment<Block> =
       blocks: Block[];
     };
 
+type DisplayStep<Block> =
+  | { kind: 'text'; index: number; visible: boolean }
+  | Extract<RuntimeDisplaySegment<Block>, { kind: 'processing' }>
+
+/** Shared only across immutable item versions with identical IDs, types and positions. */
+export interface RuntimeDisplayOrder<Block> {
+  textIndices: number[]
+  lastBlockIndex: number
+  timeline?: { blocks: Block[]; steps: DisplayStep<Block>[] }
+}
+
 function getOrderedRuntimeDisplaySegments<
   Block extends { id: string; type: string; anchorBlockId?: string },
 >(
   items: RuntimeAssistantDisplayItem[] | undefined,
   displayBlocks: Block[],
   includeSearchSources: boolean,
+  order?: RuntimeDisplayOrder<Block>
 ): RuntimeDisplaySegment<Block>[] {
-  if (!items?.length) return [];
+  if (!items?.length) return []
 
-  const blocksById = new Map(displayBlocks.map((block) => [block.id, block]));
+  const segments: RuntimeDisplaySegment<Block>[] = []
+  function appendText(item: Extract<RuntimeAssistantDisplayItem, { type: 'assistant_text' }>) {
+    const projection = includeSearchSources
+      ? projectPluginWorkspaceResultText(item.content)
+      : undefined
+    const content = projection?.content ?? stripPluginWorkspaceResultMarkers(item.content)
+    if (!content.trim()) return false
+    const previous = segments.at(-1)
+    if (previous?.kind === 'content') {
+      const start = previous.content.length + 2
+      if (projection)
+        previous.sources.push(
+          ...projection.sources.map((source) => ({
+            ...source,
+            itemId: item.id,
+            start: source.start + start,
+            end: source.end + start,
+          }))
+        )
+      previous.content = `${previous.content}\n\n${content}`
+    } else {
+      segments.push({
+        kind: 'content',
+        id: item.id,
+        content,
+        sources:
+          projection?.sources.map((source) => ({
+            ...source,
+            itemId: item.id,
+          })) ?? [],
+      })
+    }
+    return true
+  }
+
+  // A text delta leaves processing groups intact unless prose appears or
+  // disappears between them. Search always builds its own source offsets.
+  if (order?.timeline?.blocks === displayBlocks) {
+    const valid = order.timeline.steps.every((step) => {
+      if (step.kind === 'processing') {
+        segments.push(step)
+        return true
+      }
+      const item = items[step.index]
+      return item?.type === 'assistant_text' && appendText(item) === step.visible
+    })
+    if (valid) return segments
+    segments.length = 0
+  }
+
+  const steps: DisplayStep<Block>[] | undefined = order ? [] : undefined
+  const blocksById = new Map(displayBlocks.map((block) => [block.id, block]))
   const subagentsByAnchorId = new Map(
     displayBlocks.flatMap((block) =>
-      block.type === "subagent" && block.anchorBlockId
+      block.type === 'subagent' && block.anchorBlockId
         ? [[block.anchorBlockId, block] as const]
-        : [],
-    ),
-  );
-  const renderedAnchoredSubagentIds = new Set<string>();
-  const segments: RuntimeDisplaySegment<Block>[] = [];
-
-  items.forEach((item) => {
-    if (item.type === "assistant_text") {
-      const projection = includeSearchSources
-        ? projectPluginWorkspaceResultText(item.content)
-        : undefined;
-      const content =
-        projection?.content ?? stripPluginWorkspaceResultMarkers(item.content);
-      if (!content.trim()) return;
-      const previous = segments.at(-1);
-      if (previous?.kind === "content") {
-        const start = previous.content.length + 2;
-        if (projection)
-          previous.sources.push(
-            ...projection.sources.map((source) => ({
-              ...source,
-              itemId: item.id,
-              start: source.start + start,
-              end: source.end + start,
-            })),
-          );
-        previous.content = `${previous.content}\n\n${content}`;
-      } else {
-        segments.push({
-          kind: "content",
-          id: item.id,
-          content,
-          sources:
-            projection?.sources.map((source) => ({
-              ...source,
-              itemId: item.id,
-            })) ?? [],
-        });
-      }
-      return;
+        : []
+    )
+  )
+  const renderedAnchoredSubagentIds = new Set<string>()
+  items.forEach((item, index) => {
+    if (item.type === 'assistant_text') {
+      const visible = appendText(item)
+      steps?.push({ kind: 'text', index, visible })
+      return
     }
 
-    const block = subagentsByAnchorId.get(item.id) ?? blocksById.get(item.id);
-    if (!block) return;
-    if (block.type === "subagent" && block.anchorBlockId) {
-      if (renderedAnchoredSubagentIds.has(block.id)) return;
-      renderedAnchoredSubagentIds.add(block.id);
+    const block = subagentsByAnchorId.get(item.id) ?? blocksById.get(item.id)
+    if (!block) return
+    if (block.type === 'subagent' && block.anchorBlockId) {
+      if (renderedAnchoredSubagentIds.has(block.id)) return
+      renderedAnchoredSubagentIds.add(block.id)
     }
-    const previous = segments.at(-1);
-    if (previous?.kind === "processing") {
-      previous.blocks.push(block);
+    const previous = segments.at(-1)
+    if (previous?.kind === 'processing') {
+      previous.blocks.push(block)
     } else {
-      segments.push({ id: item.id, kind: "processing", blocks: [block] });
+      const segment = { id: item.id, kind: 'processing' as const, blocks: [block] }
+      segments.push(segment)
+      steps?.push(segment)
     }
-  });
+  })
 
-  return segments;
+  if (order && steps) order.timeline = { blocks: displayBlocks, steps }
+  return segments
 }
 
 interface RuntimeAssistantContent {
@@ -655,28 +690,31 @@ export function projectRuntimeAssistantDisplay<
   message: RuntimeAssistantContent,
   blocks: Block[],
   includeSearchSources = false,
+  order?: RuntimeDisplayOrder<Block>
 ) {
-  const presentation = getAssistantContentPresentation(message);
-  const hasContent = Boolean(presentation.content.trim());
-  const items = message.runtimeDisplayItems;
-  const firstTextIndex =
-    items?.findIndex((item) => item.type === "assistant_text") ?? -1;
-  const firstItem = items?.[firstTextIndex];
+  const presentation = getAssistantContentPresentation(message)
+  const hasContent = Boolean(presentation.content.trim())
+  const items = message.runtimeDisplayItems
+  const firstTextIndex = order
+    ? (order.textIndices[0] ?? -1)
+    : (items?.findIndex((item) => item.type === 'assistant_text') ?? -1)
+  const firstItem = items?.[firstTextIndex]
   // Tool history followed by prose already has the default presentation order.
   const ordered =
     (hasContent &&
       blocks.length &&
       firstTextIndex >= 0 &&
-      items?.some(
-        (item, index) => index > firstTextIndex && item.type === "block",
-      )) ||
+      (order
+        ? order.lastBlockIndex > firstTextIndex
+        : items?.some((item, index) => index > firstTextIndex && item.type === 'block'))) ||
     includeSearchSources
       ? getOrderedRuntimeDisplaySegments(
           message.runtimeDisplayItems,
           blocks,
           includeSearchSources,
+          includeSearchSources ? undefined : order
         )
-      : [];
+      : []
   const contentSegments = ordered.filter(
     (segment) => segment.kind === "content",
   );
