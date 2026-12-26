@@ -4,6 +4,7 @@ import { prependHistory } from '../../../packages/chat-core/src/runtime-history-
 import type { ChatMessage, RuntimeTranscriptMessage } from '@/types/runtime'
 import { chatReducer } from './chatReducer'
 import { applyActivityDelta } from './messageActivity'
+import { retainFlatSubagentRows } from './mobileSubagents'
 import { isRequestUserInputBlock, retainPendingMobileUserInput } from './requestUserInput'
 import { replaceStreamRow } from './transcriptRows'
 
@@ -35,6 +36,7 @@ function indexFlatItems(turn: Turn, row: ChatMessage, ids: BTree<string, true>, 
       block.id !== item.id ||
       block.parentToolUseId ||
       block.type === 'subagent' ||
+      (prefix && block.type === 'file_changes') ||
       (block.type === 'tool' && isRequestUserInputBlock(block))
     )
       return false
@@ -59,6 +61,7 @@ export function prependPositionedBlocks(
     current.orderOnly ||
     earlier.itemMerge ||
     current.itemMerge ||
+    earlier.fileChanges ||
     earlier.clientUserMessageId ||
     current.clientUserMessageId ||
     end === undefined ||
@@ -93,6 +96,7 @@ export function prependPositionedBlocks(
   }
   indexed.set(joined, { row: updated, ids })
   const next = replaceStreamRow(live, 0, updated)
+  retainFlatSubagentRows(live, next, prefix.blocks)
   retainPendingMobileUserInput(live, next)
   return { joined, next: applyActivityDelta(live, next, 0) }
 }

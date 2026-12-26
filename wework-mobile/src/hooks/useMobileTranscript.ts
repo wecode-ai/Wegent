@@ -552,6 +552,7 @@ export function useMobileTranscript(
           const reachedStart = transcript.hasMoreBefore === false && !transcript.beforeCursor
           if (!entry.loaded || changedThread || hydrated.resetPagination || reachedStart) {
             entry.edges.oldest = hydrated.firstTurn
+            entry.edges.olderChildren = undefined
             entry.beforeCursor = transcript.beforeCursor ?? null
             entry.paginationGeneration += 1
             entry.older = undefined

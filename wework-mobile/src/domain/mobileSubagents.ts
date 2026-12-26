@@ -618,6 +618,21 @@ export function retainSubagentRows(previous: ChatMessage[], next: ChatMessage[],
   agentRows.set(next, updated)
 }
 
+// Both pages are flat and disjoint. A wait can affect a spawn on the other
+// page, so only reuse the empty projection when neither side has an agent.
+export function retainFlatSubagentRows(
+  previous: ChatMessage[],
+  next: ChatMessage[],
+  prefix: ChatProcessingBlock[]
+) {
+  const before = previous[0]?.blocks
+  const blocks = next[0]?.blocks
+  if (!blocks || (before?.length && projections.get(before) !== emptyProjection)) return
+  if (projectAgents(prefix) !== emptyProjection) return
+  projections.set(blocks, emptyProjection)
+  retainSubagentRows(previous, next, 0)
+}
+
 export function mobileSubagentSummary(messages: ChatMessage[]) {
   const cached = agentRows.get(messages)
   if (cached) return cached

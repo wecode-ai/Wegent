@@ -12,15 +12,18 @@ import type {
   RuntimeTranscriptResponse,
 } from '@/types/runtime'
 import { prependPositionedBlocks } from './positionedBlockPage'
+import { attachLaterChildren, pendingChildren, type PendingChildren } from './transcriptChildren'
 
 export interface TranscriptEdges {
   oldest?: Turn
   latest: ReadonlyMap<string | null, Turn>
+  latestChildren?: PendingChildren
+  olderChildren?: PendingChildren
 }
 // Native item positions belong to this read, never to the persisted disk preview.
 const pageTurns = new WeakMap<
   RuntimeTranscriptMessage[],
-  { first: Turn; last: Turn; byId: TranscriptEdges['latest'] }
+  { first: Turn; turns: Turn[]; byId: TranscriptEdges['latest'] }
 >()
 
 /** Use the PC cloud-device projection before adapting native presentation. */
@@ -51,15 +54,29 @@ function mobileRows(
       (turn?.startedAt !== undefined && endedAt >= turn.startedAt
         ? endedAt - turn.startedAt
         : undefined)
+    // The native item ID locates the page. Display slots, including the
+    // inline tool timeline, locate their corresponding block by block ID.
+    const display = message.runtimeDisplayItems
+    let remapped: typeof display
+    let slot = 0
+    const blocks = message.blocks?.map(block => {
+      while (display?.[slot]?.type === 'assistant_text') slot++
+      if (display?.[slot] && display[slot].id !== block.id) {
+        remapped ??= display.slice()
+        remapped[slot] = { type: 'block', id: block.id }
+      }
+      slot++
+      return { ...block }
+    })
     return {
       ...message,
-      blocks: message.blocks?.map(block => ({ ...block })),
-      runtimeItems: message.runtimeDisplayItems,
+      blocks,
+      runtimeItems: remapped ?? display,
       completedAt: turn?.completedAt ?? message.completedAt,
       durationMs,
     }
   })
-  if (turns.length) pageTurns.set(rows, { first: turns[0]!, last: turns.at(-1)!, byId: turnById })
+  if (turns.length) pageTurns.set(rows, { first: turns[0]!, turns, byId: turnById })
   return rows
 }
 
@@ -131,7 +148,7 @@ export function latestTranscriptPage(
   let latest = native?.byId ?? new Map<string | null, Turn>()
   let first = native?.first
   let gap = false
-  if (first?.id && previous && (page.beforeCursor || page.hasMoreBefore)) {
+  if (native && first?.id && previous && (page.beforeCursor || page.hasMoreBefore)) {
     const joined = restorePrefix(first, previous.latest.get(first.id), visible)
     if (!joined) gap = true
     else if (joined !== first) {
@@ -139,15 +156,18 @@ export function latestTranscriptPage(
       latest = new Map(latest).set(joined.id, joined)
       page = {
         ...page,
-        messages: [
-          ...mobileRows([joined]),
-          ...page.messages.filter(row => row.turnId !== joined.id),
-        ],
+        messages: mobileRows([joined, ...native.turns.slice(1)]),
       }
     }
   }
   const oldest = previous?.oldest
-  return { page, first, gap, edges: { latest, oldest: sameTurn(oldest, first) ? first : oldest } }
+  const edges: TranscriptEdges = {
+    latest,
+    oldest: sameTurn(oldest, first) ? first : oldest,
+    latestChildren: native && pendingChildren(native.turns),
+    olderChildren: previous?.olderChildren,
+  }
+  return { page, first, gap, edges }
 }
 
 // An older page can end inside the first loaded turn. Join native items before
@@ -159,24 +179,36 @@ export function olderTranscriptPage(
   live?: ChatMessage[]
 ) {
   const native = pageTurns.get(page.messages)
-  const last = native?.last
+  const turns = attachLaterChildren(
+    native?.turns ?? [],
+    previous?.olderChildren,
+    previous?.latestChildren,
+    superseded
+  )
+  const last = turns.at(-1)
   const current = previous?.oldest
-  let oldest = native?.first ?? current
-  let latest = previous?.latest ?? new Map<string | null, Turn>()
+  const edges: TranscriptEdges = {
+    ...previous,
+    oldest: turns[0] ?? current,
+    latest: previous?.latest ?? new Map(),
+    olderChildren: pendingChildren(turns, previous?.olderChildren),
+  }
+  const messages = native && turns !== native.turns ? mobileRows(turns) : page.messages
   if (!last?.id || !current || !sameTurn(last, current) || superseded.has(last.id))
-    return { edges: { oldest, latest }, messages: page.messages }
+    return { edges, messages }
   const directly =
-    live && oldest === last && !superseded.size
-      ? prependPositionedBlocks(last, current, page.messages, live)
+    live && edges.oldest === last && !superseded.size
+      ? prependPositionedBlocks(last, current, messages, live)
       : undefined
   const joined = directly?.joined ?? mergeRuntimeConversationTurn(current, last)
-  if (oldest === last) oldest = joined
-  if (sameTurn(latest.get(last.id), last)) latest = new Map(latest).set(last.id, joined)
-  if (directly) return { edges: { oldest, latest }, next: directly.next }
+  if (edges.oldest === last) edges.oldest = joined
+  if (sameTurn(edges.latest.get(last.id), last))
+    edges.latest = new Map(edges.latest).set(last.id, joined)
+  if (directly) return { edges, next: directly.next }
   const { rows, boundary } = projectedPrefix(current, joined)
   return {
-    edges: { oldest, latest },
-    messages: [...page.messages.filter(row => row.turnId !== last.id), ...rows],
+    edges,
+    messages: [...messages.filter(row => row.turnId !== last.id), ...rows],
     boundary,
   }
 }

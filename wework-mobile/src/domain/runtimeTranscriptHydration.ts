@@ -9,6 +9,7 @@ import {
 import { normalizeBlockStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
 import { chatReducer, type ChatAction } from './chatReducer'
 import { latestTranscriptPage, type TranscriptEdges } from './runtimeTranscript'
+import { refreshRetainedParent } from './transcriptChildren'
 import {
   appendTextDelta,
   hasTextGap,
@@ -81,30 +82,49 @@ export function hydrateRuntimeTranscript(
     prior.runtimeClientUserMessageId
       ? prior
       : undefined
-  const retained = previous.filter(
-    (message, index) =>
-      (message.role === 'user' && message.pendingDelivery !== undefined && !message.subtaskId) ||
-      snapshotIds.has(message.id) ||
-      (splitReply &&
-        message.role === 'user' &&
-        !message.runtimeGuidance &&
-        message.id === splitReply.runtimeClientUserMessageId &&
-        sameMessageTurn(message, splitReply)) ||
-      // A running page can publish the question before its already observed reply.
-      (transcript.running === true &&
-        message.role === 'assistant' &&
-        message.status !== 'failed' &&
-        message.subtaskId &&
-        (unanswered.has(message.subtaskId) ||
-          (!disjointRecovery &&
-            message.status === 'streaming' &&
-            !snapshotTurns.has(message.subtaskId)))) ||
-      (!completeHistory &&
-        (!message.subtaskId || !snapshotTurns.has(message.subtaskId)) &&
-        !disjointRecovery &&
-        !resetPagination &&
-        (!idle || index < firstOverlap))
-  )
+  const keep = (message: ChatMessage, index: number) =>
+    (message.role === 'user' && message.pendingDelivery !== undefined && !message.subtaskId) ||
+    snapshotIds.has(message.id) ||
+    (splitReply &&
+      message.role === 'user' &&
+      !message.runtimeGuidance &&
+      message.id === splitReply.runtimeClientUserMessageId &&
+      sameMessageTurn(message, splitReply)) ||
+    // A running page can publish the question before its already observed reply.
+    (transcript.running === true &&
+      message.role === 'assistant' &&
+      message.status !== 'failed' &&
+      message.subtaskId &&
+      (unanswered.has(message.subtaskId) ||
+        (!disjointRecovery &&
+          message.status === 'streaming' &&
+          !snapshotTurns.has(message.subtaskId)))) ||
+    (!completeHistory &&
+      (!message.subtaskId || !snapshotTurns.has(message.subtaskId)) &&
+      !disjointRecovery &&
+      !resetPagination &&
+      (!idle || index < firstOverlap))
+  const retained: ChatMessage[] = []
+  const refreshChildren =
+    options.edges?.latestChildren?.links.size || latest.edges.latestChildren?.links.size
+  previous.forEach((message, index) => {
+    if (!keep(message, index)) return
+    if (refreshChildren && message.role === 'assistant' && message.subtaskId) {
+      const session =
+        options.edges?.olderChildren?.parents.get(message.subtaskId) ??
+        options.edges?.latestChildren?.parents.get(message.subtaskId)
+      if (session !== undefined)
+        message = refreshRetainedParent(
+          message,
+          session,
+          options.edges?.latestChildren,
+          latest.edges.latestChildren,
+          latest.edges.latest,
+          superseded
+        )
+    }
+    retained.push(message)
+  })
   // Local sends can already have receipts before the first successful page.
   // A disjoint initial or recovery page precedes these live rows.
   let messages =

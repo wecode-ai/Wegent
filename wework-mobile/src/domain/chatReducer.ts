@@ -27,7 +27,7 @@ import {
   finiteNumber,
   timestamp,
 } from './mobileMessageFields'
-import { mergeFileChangesSummaries } from './mobileFileChanges'
+import { fileChangesFromBlocks } from './mobileFileChanges'
 import type {
   ChatBlockStatus,
   ChatFileChangesSummary,
@@ -933,18 +933,6 @@ function mergeBlock(
     }
   }
   return blocks.map((block, blockIndex) => (blockIndex === index ? incoming : block))
-}
-
-function fileChangesFromBlocks(
-  blocks: ChatProcessingBlock[] | undefined
-): ChatFileChangesSummary | undefined {
-  if (!blocks?.some(block => block.type === 'file_changes')) return undefined
-  const summaries = (rootProcessingBlocks(blocks) ?? []).flatMap(block =>
-    block.type === 'file_changes' ? [block.fileChanges] : []
-  )
-  if (!summaries.length) return undefined
-
-  return mergeFileChangesSummaries(summaries)
 }
 
 function clearError(message: ChatMessage): ChatMessage {

@@ -65,8 +65,7 @@ export function changedStreamIndex(messages: ChatMessage[]) {
 }
 
 function indexedView<T>(base: T[], read: (index: number) => T) {
-  // Preserve normal array indexing, iteration, .at() and the reducer's immutable
-  // array contract. The target is always the original order, never a proxy chain.
+  // Each edit wraps the original order, never the previous edit.
   return new Proxy(base, {
     get(target, key, receiver) {
       if (typeof key === 'string') {
@@ -74,6 +73,10 @@ function indexedView<T>(base: T[], read: (index: number) => T) {
         if (Number.isInteger(index) && index >= 0 && index < target.length && String(index) === key)
           return read(index)
       }
+      // Paged methods and iterators close over the original rows. Native array
+      // methods read the edited indices through this view instead.
+      if (key !== 'length' && Object.prototype.hasOwnProperty.call(Array.prototype, key))
+        return Reflect.get(Array.prototype, key, receiver)
       return Reflect.get(target, key, receiver)
     },
     set: () => false,

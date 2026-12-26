@@ -1518,6 +1518,66 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     })
   }
 
+  it('keeps text and tool deltas after prepending an older block page', async () => {
+    const history = (tail: boolean) => {
+      const id = tail ? 'command' : 'earlier'
+      const block = {
+        id,
+        type: 'tool',
+        tool_name: 'bash',
+        status: tail ? 'streaming' : 'done',
+        tool_output: tail ? 'xyz' : 'old',
+      } as const
+      const item = { type: 'block', id, position: tail ? 2 : 1, block } as const
+      const text = { type: 'assistant_text', id: 'text', position: 3, content: 'hello' } as const
+      return projectMobileRuntimeTranscript({
+        ...page('', tail ? 'older' : null),
+        threadId: 'root',
+        running: true,
+        hasMoreBefore: tail,
+        messages: [],
+        turns: [{ id: 'turn', status: 'inProgress', items: tail ? [item, text] : [item] }],
+      })
+    }
+    getTranscript.mockResolvedValueOnce(history(true)).mockResolvedValueOnce(history(false))
+    await load()
+    await act(() => state.loadMoreMessagesBefore())
+    const before = state.messages[0]!
+    await act(() => {
+      dispatchTurnEvent('response.output_text.delta', {
+        item_id: 'text',
+        item_offset_chars: 5,
+        delta: '!',
+      })
+      dispatchTurnEvent('response.block.updated', {
+        block_id: 'command',
+        updates: { status: 'streaming', tool_output_delta: '!' },
+      })
+    })
+    const edited = state.messages[0]!
+    expect(edited.runtimeDisplayItems?.at(-1)).toMatchObject({ content: 'hello!' })
+    expect(edited.blocks?.[1]).toMatchObject({ toolOutput: 'xyz!' })
+    expect(edited.blocks?.map(block => block.type === 'tool' && block.toolOutput)).toEqual([
+      'old',
+      'xyz!',
+    ])
+    await act(() => {
+      dispatchTurnEvent('response.block.created', {
+        block: { id: 'next', type: 'tool', tool_name: 'bash', status: 'pending' },
+      })
+      dispatchTurnEvent('response.completed', { response: { status: 'completed' } })
+    })
+    const completed = state.messages[0]!
+    expect(completed).toMatchObject({ content: 'hello!', status: 'completed' })
+    expect(projectAssistantTimeline(completed).blocks).toMatchObject([
+      { id: 'earlier', toolOutput: 'old' },
+      { id: 'command', toolOutput: 'xyz!' },
+      { id: 'next' },
+    ])
+    expect(before.runtimeDisplayItems?.at(-1)).toMatchObject({ content: 'hello' })
+    expect(before.blocks?.[1]).toMatchObject({ toolOutput: 'xyz' })
+  })
+
   it('prepends independent tool pages without rereading the growing reply', async () => {
     getTranscript.mockResolvedValueOnce(splitPage('tail'))
     await load()
@@ -1537,10 +1597,13 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       await act(() => state.loadMoreMessagesBefore())
     }
     await prepend(2, 'second')
+    expect(collectMobileSubagents(state.messages)).toEqual([])
     const before = state.messages[0]!
     const read = vi.fn(() => 'second')
     Object.defineProperty(before.runtimeDisplayItems![0]!, 'id', { configurable: true, get: read })
+    Object.defineProperty(before.blocks![0]!, 'id', { configurable: true, get: read })
     await prepend(1, 'first')
+    expect(collectMobileSubagents(state.messages)).toEqual([])
     expect(read).not.toHaveBeenCalled()
     expect(state.messages[0]?.runtimeDisplayItems?.map(item => item.id)).toEqual([
       'first',
@@ -1554,6 +1617,166 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       { content: 'Done', status: 'completed', blocks: [{ id: 'first' }, { id: 'second' }] },
     ])
     expect(state.beforeCursor).toBeNull()
+  })
+
+  it.each(['same', 'between', 'superseded', 'session'] as const)(
+    'attaches only children from the same native history across %s pages',
+    async kind => {
+      const owner = {
+        id: 'transcript-owner',
+        position: 1,
+        type: 'block' as const,
+        block: {
+          id: 'worker',
+          type: 'subagent' as const,
+          agent_thread_id: 'worker-thread',
+          createdAt: 1,
+          status: 'done' as const,
+        },
+      }
+      const child = {
+        id: 'child',
+        position: 3,
+        type: 'block' as const,
+        block: {
+          id: 'child',
+          type: 'text' as const,
+          parent_tool_use_id: 'worker',
+          content: 'child record',
+          createdAt: 3,
+          status: 'done' as const,
+        },
+      }
+      const tail = { id: 'last', position: 4, type: 'assistant_text' as const, content: 'Done' }
+      const history = (
+        id: string,
+        items: (typeof owner | typeof tail | typeof child)[],
+        beforeCursor: string | null
+      ) =>
+        projectMobileRuntimeTranscript({
+          ...page('', beforeCursor),
+          threadId: 'root',
+          hasMoreBefore: !!beforeCursor,
+          running: false,
+          messages: [],
+          supersededTurnIds: kind === 'superseded' && !beforeCursor ? ['next'] : [],
+          turns: [
+            {
+              id,
+              status: 'completed',
+              sessionOffset: kind === 'session' && id === 'original' ? -1 : 0,
+              items,
+            },
+          ],
+        })
+      getTranscript.mockResolvedValueOnce(
+        history(kind === 'same' ? 'original' : 'next', [child, tail], 'before')
+      )
+      await load()
+      expect(collectMobileSubagents(state.messages)).toEqual([])
+      const prior = state.messages
+      if (kind === 'between') {
+        getTranscript.mockResolvedValueOnce(
+          history(
+            'middle',
+            [{ ...tail, id: 'gap', position: 2, content: 'Other message' }],
+            'before-owner'
+          )
+        )
+        await act(() => state.loadMoreMessagesBefore())
+      }
+      getTranscript.mockResolvedValueOnce(history('original', [owner], null))
+      await act(() => state.loadMoreMessagesBefore())
+      expect(collectMobileSubagents(state.messages)).toMatchObject([
+        { id: 'worker', agentThreadId: 'worker-thread' },
+      ])
+      expect(collectMobileSubagents(state.messages)[0]?.children ?? []).toMatchObject(
+        kind === 'session' || kind === 'superseded'
+          ? []
+          : [{ id: 'child', content: 'child record' }]
+      )
+      if (kind === 'between') {
+        const snapshot = state.messages
+        const changed = { ...child, block: { ...child.block, content: 'updated' } }
+        getTranscript.mockResolvedValueOnce(history('next', [changed, tail], 'before'))
+        await act(async () => {
+          await state.reloadTranscript(first, 'reconnect')
+        })
+        expect(collectMobileSubagents(state.messages)[0]?.children).toMatchObject([
+          { id: 'child', content: 'updated' },
+        ])
+        expect(collectMobileSubagents(snapshot)[0]?.children).toMatchObject([
+          { id: 'child', content: 'child record' },
+        ])
+      }
+      expect(collectMobileSubagents(prior)).toEqual([])
+      expect(
+        state.messages.flatMap(row => row.blocks ?? []).some(block => block.id === 'child')
+      ).toBe(false)
+    }
+  )
+
+  it('combines file edits from older pages with the final answer', async () => {
+    getTranscript.mockResolvedValueOnce(splitPage('tail'))
+    await load()
+    for (const position of [2, 1]) {
+      const id = 'edit' + position
+      const edit = {
+        version: 1 as const,
+        status: 'active' as const,
+        artifact_id: id,
+        device_id: first.deviceId,
+        workspace_path: '/work',
+        file_count: 1,
+        additions: 1,
+        deletions: 0,
+        files: [
+          {
+            path: id + '.txt',
+            change_type: 'created' as const,
+            additions: 1,
+            deletions: 0,
+            binary: false,
+          },
+        ],
+      }
+      const block = {
+        id,
+        type: 'file_changes' as const,
+        file_changes: edit,
+        status: 'done' as const,
+      }
+      getTranscript.mockResolvedValueOnce(
+        projectMobileRuntimeTranscript({
+          ...page('', position === 2 ? 'last-changes' : null),
+          threadId: 'root',
+          messages: [],
+          running: false,
+          hasMoreBefore: position === 2,
+          turns: [
+            {
+              id: 'turn',
+              status: 'completed',
+              items: [{ id, position, type: 'block', block }],
+            },
+          ],
+        })
+      )
+      await act(() => state.loadMoreMessagesBefore())
+      if (position === 2)
+        expect(state.messages[0]?.fileChanges?.source).toMatchObject({ artifact_id: id })
+    }
+    expect(state.messages).toMatchObject([
+      {
+        content: 'Done',
+        status: 'completed',
+        fileChanges: {
+          fileCount: 2,
+          additions: 2,
+          files: [{ path: 'edit1.txt' }, { path: 'edit2.txt' }],
+        },
+      },
+    ])
   })
 
   it('joins split native turns across two older pages and overlapping refreshes', async () => {

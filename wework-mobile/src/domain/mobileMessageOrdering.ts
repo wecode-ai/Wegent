@@ -7,6 +7,7 @@ import { indexMessages, ItemRows, replaceStreamRow } from './transcriptRows'
 import { displayItems, sameDisplayOrder, withDisplayItems } from './mobileDisplayItems'
 import type { JoinedReply } from './runtimeTranscript'
 import { recoverInterruptedText } from './mobileMessageFields'
+import { fileChangesFromBlocks } from './mobileFileChanges'
 import {
   blockPosition,
   childBlockIds,
@@ -173,15 +174,24 @@ function prependReplyItems(earlier: ChatMessage, live: ChatMessage, boundary: Jo
     item => !boundary.previousItems.has(item.id) && !seen.has(item.id)
   )
   const ids = new Set(prefix.filter(item => item.type === 'block').map(item => item.id))
-  const blocks = earlier.blocks?.filter(block => ids.has(block.id))
+  const added = earlier.blocks?.filter(block => ids.has(block.id))
+  const blocks = added?.length ? [...added, ...(live.blocks ?? [])] : live.blocks
+  // Fold distinct edit blocks once, preserving a newer turn-level summary
+  // when the earlier page only supplied prose or tools.
+  const combined =
+    added?.some(block => block.type === 'file_changes') &&
+    live.blocks?.some(block => block.type === 'file_changes')
+      ? fileChangesFromBlocks(blocks)
+      : undefined
   return {
     ...live,
     id: earlier.id,
     runtimeGuidanceContinuation: earlier.runtimeGuidanceContinuation,
     runtimeClientUserMessageId:
       earlier.runtimeClientUserMessageId ?? live.runtimeClientUserMessageId,
+    fileChanges: combined ?? live.fileChanges ?? earlier.fileChanges,
     ...(prefix.length && withDisplayItems([...prefix, ...suffix])),
-    ...(blocks?.length && { blocks: [...blocks, ...(live.blocks ?? [])] }),
+    blocks,
   }
 }
 
