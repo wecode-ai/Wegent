@@ -1,4 +1,4 @@
-import { activeMessage, recordMessageActivity } from './messageActivity'
+import { activeMessage, recordMessageActivity, unboundLocalPrompt } from './messageActivity'
 import { UserMessageIndex, userMessageIndices } from './editableGuidance'
 import {
   applyRequestUserInputResponseToBlock,
@@ -85,6 +85,9 @@ function collectPendingInput(messages: ChatMessage[]): Map<string, RequestUserIn
   let guidanceSeen = false
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]!
+    // A delayed receipt can belong before the visible reply. Only a known
+    // later turn can close a question that has no explicit answer yet.
+    if (unboundLocalPrompt(message)) continue
     if (
       message.role === 'user' &&
       message.status === 'completed' &&

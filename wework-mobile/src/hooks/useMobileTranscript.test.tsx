@@ -2134,48 +2134,123 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     }
   })
 
-  it('keeps a blocking question actionable without a confirmed client binding', async () => {
-    await sendBeforeReconnect('queued')
-    const tail = projectMobileRuntimeTranscript({
-      ...page('', 'older'),
-      threadId: 'root',
-      running: true,
-      hasMoreBefore: true,
-      messages: [],
-      turns: [
-        {
-          id: 'turn',
-          status: 'inProgress',
-          items: [
-            {
-              id: 'question',
-              type: 'block',
-              position: 3,
-              block: {
+  it.each(['after refresh', 'before receipt', 'older page'] as const)(
+    'keeps a blocking question actionable when the opening prompt is identified by %s',
+    async timing => {
+      const accept = await sendBeforeReconnect(timing === 'after refresh' ? 'queued' : 'late')
+      const guidance = {
+        id: 'guide',
+        type: 'user_message',
+        position: 2,
+        message: { id: 'guide', role: 'user', content: 'Continue', runtimeGuidance: true },
+      } as const
+      const guided = timing !== 'after refresh'
+      const identify = () =>
+        state.dispatchMessages({
+          type: 'stream',
+          event: {
+            name: 'response.created',
+            payload: {
+              ...first,
+              threadId: 'root',
+              subtaskId: 'turn',
+              clientUserMessageId: 'ask',
+              data: {},
+            },
+          },
+        })
+      const tail = projectMobileRuntimeTranscript({
+        ...page('', 'older'),
+        threadId: 'root',
+        running: true,
+        hasMoreBefore: true,
+        messages: [],
+        turns: [
+          {
+            id: 'turn',
+            status: 'inProgress',
+            items: [
+              ...(guided ? [guidance] : []),
+              {
                 id: 'question',
-                type: 'tool',
-                tool_name: 'request_user_input',
-                status: 'pending',
-                render_payload: {
-                  kind: 'request_user_input',
-                  requestId: 0,
-                  interactionScope: 'turn',
-                  questions: [{ id: 'choice', question: 'Choose' }],
+                type: 'block',
+                position: 3,
+                block: {
+                  id: 'question',
+                  type: 'tool',
+                  tool_name: 'request_user_input',
+                  status: 'pending',
+                  render_payload: {
+                    kind: 'request_user_input',
+                    requestId: 0,
+                    interactionScope: 'turn',
+                    questions: [{ id: 'choice', question: 'Choose' }],
+                  },
                 },
               },
+            ],
+          },
+        ],
+      })
+      for (let i = 0; i < 2; i++) {
+        getTranscript.mockResolvedValueOnce(tail)
+        await act(async () => {
+          const read = state.reloadTranscript(first, 'reconnect')
+          if (i === 0 && timing === 'before receipt') identify()
+          await read
+        })
+        if (i === 0) await accept?.()
+        expect(pendingMobileUserInput(state.readMessages(first)).size).toBe(1)
+      }
+      if (!guided) await act(identify)
+      if (timing !== 'older page')
+        expect(state.messages[0]).toMatchObject({ id: 'ask', subtaskId: 'turn' })
+      else expect(state.messages.find(row => row.id === 'ask')?.subtaskId).toBeUndefined()
+      getTranscript.mockResolvedValueOnce(
+        projectMobileRuntimeTranscript({
+          ...page(''),
+          threadId: 'root',
+          running: true,
+          hasMoreBefore: false,
+          messages: [],
+          turns: [
+            {
+              id: 'turn',
+              status: 'inProgress',
+              items: [
+                {
+                  type: 'user_message',
+                  id: 'opening',
+                  position: 0,
+                  message: {
+                    id: 'wire',
+                    role: 'user',
+                    clientUserMessageId: 'ask',
+                    content: 'Question',
+                  },
+                },
+                ...(guided
+                  ? [
+                      {
+                        id: 'earlier',
+                        type: 'assistant_text' as const,
+                        position: 1,
+                        content: 'Before',
+                      },
+                    ]
+                  : []),
+              ],
             },
           ],
-        },
-      ],
-    })
-    for (let i = 0; i < 2; i++) {
-      getTranscript.mockResolvedValueOnce(tail)
-      await act(async () => {
-        await state.reloadTranscript(first, 'reconnect')
-      })
+        })
+      )
+      await act(() => state.loadMoreMessagesBefore())
+      expect(state.messages.map(row => row.content)).toEqual(
+        guided ? ['Question', 'Before', 'Continue', ''] : ['Question', '']
+      )
       expect(pendingMobileUserInput(state.readMessages(first)).size).toBe(1)
     }
-  })
+  )
 
   it('keeps an accepted opening question before guidance from an older page', async () => {
     getTranscript.mockResolvedValueOnce(splitPage('tail', true))

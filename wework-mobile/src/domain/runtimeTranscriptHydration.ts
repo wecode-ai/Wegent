@@ -11,7 +11,7 @@ import { resolveMobileUserInput, type MobileInputSettlement } from './requestUse
 import { latestPageSource, latestTranscriptPage, type TranscriptEdges } from './runtimeTranscript'
 import { parentUpdates, pruneRetainedParent, refreshRetainedParent } from './transcriptChildren'
 import { UserMessageIndex, userMessageIndex, userMessageIndices } from './editableGuidance'
-import { activeMessage, recordMessageActivity } from './messageActivity'
+import { activeMessage, recordMessageActivity, unboundLocalPrompt } from './messageActivity'
 import {
   appendTextDelta,
   hasTextGap,
@@ -22,7 +22,6 @@ import {
 import {
   acceptsNativeBlockEvent,
   bindStreamUser,
-  insertStreamUser,
   nativeSubagentStatus,
   nativeSubagentTarget,
   sameMessageTurn,
@@ -90,8 +89,9 @@ export function hydrateRuntimeTranscript(
   const completeHistory = idle && !transcript.beforeCursor && !transcript.hasMoreBefore
   // A bounded page can start inside the opening reply. Its prompt may be
   // on the preceding page, or its send receipt may still be in flight.
-  const first = snapshot[0]
-  const prior = previous[firstOverlap]
+  const offset = splitReplyOffset(snapshot)
+  const first = snapshot[offset]
+  const prior = firstOverlap < 0 ? undefined : previous[firstOverlap + offset]
   const splitOpening =
     !options.changedThread &&
     (transcript.beforeCursor || transcript.hasMoreBefore) &&
@@ -106,7 +106,7 @@ export function hydrateRuntimeTranscript(
       ? prior
       : undefined
   const keep = (message: ChatMessage, index: number) =>
-    (message.role === 'user' && message.pendingDelivery !== undefined && !message.subtaskId) ||
+    unboundLocalPrompt(message) ||
     snapshotIds.has(message.id) ||
     (splitReply &&
       message.role === 'user' &&
@@ -234,45 +234,35 @@ export function hydrateRuntimeTranscript(
     }
     messages = chatReducer(messages, action, settledInputs)
   }
-  if (openingClient && first)
-    messages = restoreSplitPrompt(previous, messages, first, openingClient)
+  if (openingClient && first) messages = restoreSplitPrompt(messages, first, openingClient)
   return { messages, resetPagination, edges: latest.edges, firstTurn: latest.first }
+}
+
+// A split turn can start with guidance followed by its continuation.
+function splitReplyOffset(rows: ChatMessage[]) {
+  const [head, next] = rows
+  return head?.role === 'user' && head.runtimeGuidance && next && sameMessageTurn(head, next)
+    ? 1
+    : 0
 }
 
 // Reattach only the prompt confirmed by the stream. The send receipt may
 // precede the read, be replayed during it, or arrive after it completes.
-function restoreSplitPrompt(
-  previous: ChatMessage[],
-  messages: ChatMessage[],
-  first: ChatMessage,
-  client: string
-) {
-  const reply = messages[0]
+function restoreSplitPrompt(messages: ChatMessage[], first: ChatMessage, client: string) {
+  const offset = splitReplyOffset(messages)
+  const reply = messages[offset]
   if (!reply?.subtaskId || reply.id !== first.id || !sameMessageTurn(reply, first)) return messages
   if (reply.runtimeClientUserMessageId && reply.runtimeClientUserMessageId !== client)
     return messages
   const current = userMessageIndex(messages).position(client)
-  const index = current ?? userMessageIndex(previous).position(client)
-  const prompt =
-    index === undefined ? undefined : (current === undefined ? previous : messages)[index]
-  if (
-    prompt &&
-    (prompt.id !== client ||
-      prompt.role !== 'user' ||
-      prompt.status !== 'completed' ||
-      prompt.runtimeGuidance ||
-      prompt.turnId ||
-      prompt.subtaskId)
-  )
-    return messages
+  if (current !== undefined && !unboundLocalPrompt(messages[current]!)) return messages
   let next = messages
   if (!reply.runtimeClientUserMessageId) {
     next = messages.slice()
-    next[0] = { ...reply, runtimeClientUserMessageId: client }
+    next[offset] = { ...reply, runtimeClientUserMessageId: client }
   }
   if (current !== undefined)
     next = bindStreamUser(next, { subtaskId: reply.subtaskId, clientUserMessageId: client })
-  else if (prompt) next = insertStreamUser(next, prompt)
   return next === messages ? messages : resolveMobileUserInput(next)
 }
 

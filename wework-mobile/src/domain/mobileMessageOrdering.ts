@@ -132,6 +132,15 @@ function updateOwners(
   return updated
 }
 
+// A native page can start at a steer. It belongs after the opening user,
+// while an existing ordinary user already owns the start of the turn.
+function openingSlot(state: ChatMessage[], turn: TurnSlots) {
+  const first = turn.firstUser
+  const reply = turn.assistants[0]
+  if (first === undefined || (reply !== undefined && reply < first)) return reply
+  return state[first]?.runtimeGuidance ? first : undefined
+}
+
 // A queued send or asynchronous answer may be acknowledged after its reply.
 export function insertStreamUser(state: ChatMessage[], user: ChatMessage) {
   const reply = userMessageIndex(state).reply(user.id)
@@ -139,9 +148,10 @@ export function insertStreamUser(state: ChatMessage[], user: ChatMessage) {
   const subtaskId = state[reply]!.subtaskId!
   const turn = streamPositions(state).turns.get(subtaskId)!
   // A continuation can repeat the client ID of a different, already bound user.
-  if (turn.firstUser !== undefined && turn.firstUser < reply) return [...state, user]
+  const slot = openingSlot(state, turn)
+  if (slot === undefined) return [...state, user]
   const next = state.slice()
-  next.splice(turn.assistants[0]!, 0, { ...user, subtaskId, turnId: subtaskId })
+  next.splice(slot, 0, { ...user, subtaskId, turnId: subtaskId })
   return next
 }
 
@@ -157,11 +167,8 @@ export function bindStreamUser(
   const boundTurn = state[userIndex].turnId ?? state[userIndex].subtaskId
   if (boundTurn && boundTurn !== identity.subtaskId) return state
   const turn = turns.get(identity.subtaskId)
-  const assistantIndex = turn?.assistants[0]
-  const target =
-    assistantIndex !== undefined && (turn?.firstUser ?? Infinity) >= assistantIndex
-      ? Math.min(userIndex, assistantIndex)
-      : userIndex
+  const slot = turn && !state[userIndex].runtimeGuidance ? openingSlot(state, turn) : undefined
+  const target = slot === undefined ? userIndex : Math.min(userIndex, slot)
   if (
     target === userIndex &&
     state[userIndex].subtaskId === identity.subtaskId &&
@@ -211,7 +218,7 @@ export function uniqueMessages(
   // Only index the incoming page. The current list already has unique IDs.
   if (!newer || !indexed.size) return newer ?? [...indexed.values()]
   const reply = boundary && indexed.get(boundary.targetId)
-  let opening = -1
+  let moved: Set<number> | undefined
   let tail = newer
   for (let i = 0; i < newer.length && indexed.size; i++) {
     const row = newer[i]
@@ -223,9 +230,11 @@ export function uniqueMessages(
     if (
       row.role === 'user' &&
       previous.role === 'user' &&
-      reply?.runtimeClientUserMessageId === row.id &&
-      sameMessageTurn(previous, reply) &&
-      (sameMessageTurn(row, previous) || (!row.subtaskId && !row.turnId))
+      !row.runtimeGuidance &&
+      !previous.runtimeGuidance &&
+      ((reply?.runtimeClientUserMessageId === row.id && sameMessageTurn(previous, reply)) ||
+        (row.pendingDelivery !== undefined && previous.runtimeItemId && previous.subtaskId)) &&
+      (sameMessageTurn(row, previous) || (!row.subtaskId && !row.turnId && !previous.sessionOffset))
     ) {
       indexed.set(row.id, {
         ...row,
@@ -234,7 +243,8 @@ export function uniqueMessages(
         runtimeItemId: previous.runtimeItemId,
         attachments: row.attachments ?? previous.attachments,
       })
-      opening = i
+      moved ??= new Set()
+      moved.add(i)
       continue
     }
     indexed.delete(previous.id)
@@ -254,10 +264,7 @@ export function uniqueMessages(
       tail[i] = merged
     }
   }
-  if (opening >= 0) {
-    if (tail === newer) tail = newer.slice()
-    tail.splice(opening, 1)
-  }
+  if (moved) tail = tail.filter((_, index) => !moved.has(index))
   return indexed.size ? [...indexed.values()].concat(tail) : tail
 }
 

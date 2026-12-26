@@ -203,7 +203,9 @@ function reduceChat(
     case 'follow-up': {
       const index = userMessageIndex(state).position(action.message.id)
       if (index === undefined)
-        return action.correction ? state : insertStreamUser(state, action.message)
+        return action.correction
+          ? state
+          : insertStreamUser(state, { ...action.message, pendingDelivery: false })
       if (!action.correction) return state
       const next = state.slice()
       next[index] = { ...state[index]!, content: action.message.content }

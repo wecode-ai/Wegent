@@ -3,6 +3,17 @@ import type { ChatMessage } from '@/types/runtime'
 // Transcript arrays are immutable. Hydration counts during projection, live edits update only the changed rows.
 const counts = new WeakMap<readonly ChatMessage[], number>()
 
+// A local send may be accepted before the runtime identifies its turn.
+export function unboundLocalPrompt(message: ChatMessage) {
+  return (
+    message.role === 'user' &&
+    message.pendingDelivery !== undefined &&
+    !message.subtaskId &&
+    !message.turnId &&
+    !message.runtimeGuidance
+  )
+}
+
 export function activeMessage(message?: ChatMessage): number {
   return message?.status === 'streaming' || message?.status === 'pending' ? 1 : 0
 }
