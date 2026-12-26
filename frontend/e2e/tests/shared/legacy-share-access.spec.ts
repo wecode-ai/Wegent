@@ -258,6 +258,8 @@ test('task invite metadata counts the owner and only active non-copied members',
   expect((await owner.get(info + prefix + '-invalid')).status).toBe(400)
   state('approved')
   await expectCount(2)
+  state('owner-row')
+  await expectCount(2)
   state('copied')
   await expectCount(1)
   state('old-writer')

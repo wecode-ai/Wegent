@@ -224,6 +224,20 @@ def main() -> None:
                     )
                     db.add(member)
                 member.status = operation
+        elif operation == "owner-row":
+            # Historical direct additions could persist the implicit owner.
+            db.add(
+                ResourceMember(
+                    resource_type="Task",
+                    resource_id=task.id,
+                    entity_type="user",
+                    entity_id=str(owner.id),
+                    user_id=owner.id,
+                    role="Reporter",
+                    copied_resource_id=0,
+                    status="approved",
+                )
+            )
         elif operation == "copied":
             member = (
                 db.query(ResourceMember)
@@ -259,7 +273,7 @@ def main() -> None:
                         for resource in [task, *resources]
                     ]
                 ),
-                ResourceMember.entity_id == str(viewer.id),
+                ResourceMember.entity_id.in_([str(viewer.id), str(owner.id)]),
             ).delete(synchronize_session=False)
             subtasks = db.query(Subtask).filter_by(task_id=task.id).all()
             db.query(SubtaskContext).filter(
