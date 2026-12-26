@@ -22,7 +22,8 @@ use sha2::{Digest, Sha256};
 use crate::PluginState;
 use crate::http_compat::FastApiError;
 use crate::plugins_marketplace::db::{
-    InstalledKindRow, KIND_COLUMNS, PLUGIN_COLUMNS, PluginReleaseRow, PluginRow, RELEASE_COLUMNS,
+    INSTALLED_PLUGIN_ID, InstalledKindRow, KIND_COLUMNS, PLUGIN_COLUMNS, PluginReleaseRow,
+    PluginRow, RELEASE_COLUMNS,
 };
 use brz_mysql::MysqlExecutor;
 
@@ -46,16 +47,6 @@ const MARKETPLACE: &str = "marketplace";
 const OPERATION_REVISIONS_QUERY: &str = "SELECT kinds.id, kinds.json FROM kinds \
      WHERE kinds.user_id = ? AND kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default' \
      AND kinds.name = ?";
-
-/// `_load_installed_kinds_by_plugin_id`: every `InstalledPlugin` row, active or
-/// not, so a reinstall can reclaim an inactive canonical install.
-const INSTALLED_KINDS_QUERY: &str = "SELECT {cols} FROM kinds WHERE kinds.user_id = ? AND \
-     kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default'";
-
-/// `_find_installed_kind_by_name`'s ordered read.
-const INSTALLED_BY_NAME_QUERY: &str = "SELECT {cols} FROM kinds WHERE kinds.user_id = ? AND \
-     kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default' AND kinds.name = ? \
-     ORDER BY kinds.is_active DESC, kinds.id ASC LIMIT 1";
 
 /// `_current_result`'s kind-by-id read.
 const CURRENT_RESULT_QUERY: &str = "SELECT {cols} FROM kinds WHERE kinds.id = ? AND \
@@ -583,7 +574,7 @@ async fn guard_existing_intent<Q: MysqlExecutor>(
     plugin_id: i64,
     order: i64,
 ) -> MysqlResult<()> {
-    let installed = find_installed(query, user_id, plugin_id).await?;
+    let installed = find_installed(query, user_id, plugin_id, None).await?;
     let Some(installed) = installed else {
         return Ok(());
     };
@@ -625,54 +616,31 @@ async fn guard_intent_order<Q: MysqlExecutor>(
     Ok(())
 }
 
-/// `plugin_marketplace_service._find_installed`: the owned installation for a
-/// catalog plugin id, preferring an active row.
+/// Use the same primary ID as revocation, including for inactive legacy aliases.
+/// Installation can also reclaim the canonical name. The intent guard only matches by ID.
 async fn find_installed<Q: MysqlExecutor>(
     query: &mut Q,
     user_id: i64,
     plugin_id: i64,
+    canonical: Option<&str>,
 ) -> MysqlResult<Option<InstalledKindRow>> {
-    let rows: Vec<InstalledKindRow> = query
-        .fetch_all(
-            INSTALLED_KINDS_QUERY
-                .replace("{cols}", KIND_COLUMNS)
-                .replacen('?', &user_id.to_string(), 1),
-            (),
+    // Prefer an active ID match, then an inactive one, before considering the name.
+    // Select just the winning key without sorting potentially large JSON documents.
+    query
+        .fetch_optional(
+            format!(
+                "SELECT {KIND_COLUMNS} FROM kinds WHERE id=(\
+                 SELECT COALESCE(MIN(IF(is_active AND by_id,id,NULL)), \
+                                 MIN(IF(NOT is_active AND by_id,id,NULL)), \
+                                 MIN(IF(is_active AND by_name,id,NULL)), \
+                                 MIN(IF(NOT is_active AND by_name,id,NULL))) \
+                 FROM (SELECT id,is_active,{INSTALLED_PLUGIN_ID}=? AS by_id,name=? AS by_name \
+                       FROM kinds WHERE user_id=? AND kind='InstalledPlugin' \
+                       AND namespace='default') candidates)"
+            ),
+            (plugin_id.to_string(), canonical, user_id),
         )
-        .await?;
-    let mut selected: Option<InstalledKindRow> = None;
-    for row in rows {
-        let json = row.json.0.to_value();
-        if plugin_id_of(&json) != Some(plugin_id) {
-            continue;
-        }
-        match &selected {
-            Some(current) if current.is_active => {}
-            Some(_) => {
-                if row.is_active {
-                    selected = Some(row);
-                }
-            }
-            None => selected = Some(row),
-        }
-    }
-    Ok(selected)
-}
-
-/// `spec.pluginId` when it is an integer, else a digit `source.catalogItemId`.
-fn plugin_id_of(json: &Value) -> Option<i64> {
-    let spec = json.get("spec")?;
-    if let Some(plugin_id) = spec.get("pluginId").and_then(Value::as_i64) {
-        return Some(plugin_id);
-    }
-    let catalog_item_id = spec
-        .get("source")
-        .and_then(|source| source.get("catalogItemId"))
-        .and_then(Value::as_str)?;
-    if catalog_item_id.is_empty() || !catalog_item_id.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    catalog_item_id.parse().ok()
+        .await
 }
 
 /// `plugin_marketplace_service.install(commit=...)` without the reconcile step
@@ -690,10 +658,7 @@ where
 {
     let plugin_id = plugin.id;
     let name = super::auto_update::kind_name(&plugin.catalog_namespace, &plugin.slug);
-    let existing = match find_installed(query, user_id, plugin_id).await? {
-        Some(existing) => Some(existing),
-        None => find_installed_by_name(query, user_id, &name).await?,
-    };
+    let existing = find_installed(query, user_id, plugin_id, Some(&name)).await?;
     plugin = published_plugin(query, resolvers, user_id, &plugin).await?;
     legacy::check_release(params, existing.as_ref(), &plugin, user_id)?;
     let release = installable_release(query, &plugin, params.release_id).await?;
@@ -746,23 +711,6 @@ async fn plugin_row<Q: MysqlExecutor>(
             format!("{PLUGIN_BY_ID_QUERY}{suffix}")
                 .replace("{cols}", PLUGIN_COLUMNS)
                 .replacen('?', &plugin_id.to_string(), 1),
-            (),
-        )
-        .await
-}
-
-/// `_find_installed_kind_by_name`.
-async fn find_installed_by_name<Q: MysqlExecutor>(
-    query: &mut Q,
-    user_id: i64,
-    name: &str,
-) -> MysqlResult<Option<InstalledKindRow>> {
-    query
-        .fetch_optional(
-            INSTALLED_BY_NAME_QUERY
-                .replace("{cols}", KIND_COLUMNS)
-                .replacen('?', &user_id.to_string(), 1)
-                .replacen('?', &super::sql_text::quote(name), 1),
             (),
         )
         .await

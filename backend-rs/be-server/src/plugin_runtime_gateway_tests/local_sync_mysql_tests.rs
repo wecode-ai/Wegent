@@ -13,7 +13,7 @@ use anyhow::Context as _;
 #[path = "local_sync_completion_mysql_tests.rs"]
 mod completion_tests;
 
-struct TestDepartment(brz_mysql::MysqlService);
+struct TestDepartment(brz_mysql::MysqlService, Arc<tokio::sync::Barrier>);
 
 #[async_trait::async_trait]
 impl EntityResolver<brz_redis::RedisService> for TestDepartment {
@@ -28,6 +28,11 @@ impl EntityResolver<brz_redis::RedisService> for TestDepartment {
         }
         if ids == ["timeout"] {
             return Err(brz_mysql::MysqlError::QueryTimedOut);
+        }
+        if ids == ["conflicting-alias"] && users == [81001] {
+            // Let the real install commit between alias discovery and the locked recheck.
+            self.1.wait().await;
+            self.1.wait().await;
         }
         if ids == ["concurrent-edit"] {
             self.0
@@ -166,20 +171,23 @@ async fn http_without_device_reuses_account_state_without_ledgers() -> anyhow::R
 async fn verify(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
     eprintln!("[plugin-local-sync] Creating the HTTP fixture and validating the account snapshot");
     crate::migrations::upgrade(mysql).await?;
-    for id in [81001, 81002, 81003] {
+    for id in [81001, 81002, 81003, 81005] {
         mysql.execute("INSERT INTO users (id,user_name,password_hash,email,is_active,role,auth_source,preferences,git_info,created_at,updated_at) VALUES (?,?,'unused','',1,'user','password','{}','{}',NOW(),NOW())",(id,format!("local-sync-{id}"))).await?;
     }
     let mut state = crate::build_app_state().await?;
     state.mysql = mysql.clone();
-    state
-        .entity_resolvers
-        .register("org_department", TestDepartment(mysql.clone()));
+    let install_window = Arc::new(tokio::sync::Barrier::new(2));
+    state.entity_resolvers.register(
+        "org_department",
+        TestDepartment(mysql.clone(), install_window.clone()),
+    );
     state.user_reader = Arc::new(crate::user_reader::PublicUserReader::new(mysql.clone()));
     state.auth = AuthConfig {
         jwt_key: "local-sync-contract-test".into(),
         legacy_jwt_keys: Vec::new(),
         algorithm: "HS256".into(),
     };
+    state.jwt_secret_keys = vec![Arc::from(state.auth.jwt_key.as_str())];
     let state = Arc::new(state);
     let app = Application::build(state.clone()).await?;
     // The production listener allows the receipt's full 20-second write budget.
@@ -346,7 +354,14 @@ async fn verify(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
     assert_eq!(mysql.fetch_one::<_,_,Count>("SELECT COUNT(*) AS n FROM kinds WHERE user_id=81001 AND kind='PluginSyncState' AND namespace='plugin-sync' AND name='account'",()).await?.n,1);
     eprintln!("[plugin-local-sync] Validating device receipts and lease contention");
     completion_tests::verify(mysql, address, target.id, &state.plugin_runtime_state()).await?;
-    verify_plugin_sharing(mysql, &client, address, &state.plugin_runtime_state()).await?;
+    verify_plugin_sharing(
+        mysql,
+        &client,
+        address,
+        &state.plugin_runtime_state(),
+        &install_window,
+    )
+    .await?;
     eprintln!("[plugin-local-sync] Draining the HTTP fixture");
     stop.send(()).unwrap();
     task.await??;
@@ -359,6 +374,7 @@ async fn verify_plugin_sharing(
     client: &brz_http::Client,
     address: std::net::SocketAddr,
     runtime: &wegent_plugin_runtime::PluginState,
+    install_window: &tokio::sync::Barrier,
 ) -> anyhow::Result<()> {
     use wegent_plugin_runtime::test_support::write_coordination::PluginWriteLease;
     let token = |id| {
@@ -700,9 +716,9 @@ async fn verify_plugin_sharing(
     let redis = runtime.redis.as_ref().expect("real Redis fixture");
     // The HTTP transaction occupies the fixture's only connection.
     let (schema,): (String,) = mysql.fetch_one("SELECT DATABASE()", ()).await?;
-    let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS")?;
+    let mysql_address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS")?;
     let peer = crate::migrations::connect(&format!(
-        "mysql://root@{address}/{schema}?ssl-mode=disabled"
+        "mysql://root@{mysql_address}/{schema}?ssl-mode=disabled"
     ))?;
     let revoke = json!({"scope":"private","expectedAccessRevision":granted["accessRevision"]});
     for (write_revision, status) in [(2, 503), (3, 200)] {
@@ -776,5 +792,46 @@ async fn verify_plugin_sharing(
         )
         .await?;
     assert_eq!(remaining, 0);
+
+    // A stale catalog reference must not let a reinstall claim another plugin's alias.
+    mysql.execute("INSERT INTO plugin_releases (id,plugin_id,version,manifest_json,interface_json,storage_key,status,scan_status,scan_report_json,created_at,published_at) VALUES (901001,991002,'2.0.0',JSON_OBJECT(),JSON_OBJECT(),'fixture','ready','passed',JSON_OBJECT(),NOW(),NOW())",()).await?;
+    mysql
+        .execute(
+            "UPDATE plugins SET latest_release_id=901001,published_at=NOW() WHERE id=991002",
+            (),
+        )
+        .await?;
+    mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,requested_at,created_at,updated_at) VALUES ('Namespace',21,'user','81005','approved',NOW(),NOW(),NOW())",()).await?;
+    save(json!({"scope":"restricted","targets":[group]}), 200).await?;
+    mysql.execute("INSERT INTO kinds (user_id,kind,namespace,name,json,is_active,created_at,updated_at) VALUES \
+        (81001,'InstalledPlugin','default','directory-check',JSON_OBJECT('spec',JSON_OBJECT('pluginId',991002)),1,NOW(),NOW()),\
+        (81005,'PluginSyncState','plugin-sync','account',JSON_OBJECT('spec',JSON_OBJECT('revision',1)),1,NOW(),NOW()),\
+        (81005,'InstalledPlugin','default','conflict',JSON_OBJECT('spec',JSON_OBJECT('pluginId','991003','source',JSON_OBJECT('type','marketplace','catalogItemId','991002'))),0,NOW(),NOW())",()).await?;
+    let install = async {
+        install_window.wait().await;
+        let reply = client
+            .post(format!(
+                "http://{address}/api/plugins/marketplace/991002/install"
+            ))?
+            .bearer_auth(token(81005)?)
+            .json(&json!({}))
+            .send()
+            .await?;
+        assert_eq!(reply.status().as_u16(), 200);
+        install_window.wait().await;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (revoked, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::try_join!(save(change_department("conflicting-alias"), 200), install)
+    })
+    .await
+    .context("Installing a shared plugin during department resolution")??;
+    assert_eq!(revoked["revocationPendingCount"], 2);
+    let rows: Vec<(String,bool,Value)> = mysql.fetch_all("SELECT name,is_active,json FROM kinds WHERE user_id=81005 AND kind='InstalledPlugin' AND namespace='default' ORDER BY id",()).await?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].0, "conflict");
+    assert_eq!(rows[0].2["spec"]["pluginId"], "991003");
+    assert_eq!(rows[1].2["spec"]["pluginId"], 991002);
+    assert!(rows.iter().all(|row| !row.1));
     Ok(())
 }

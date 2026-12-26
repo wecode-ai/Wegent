@@ -857,21 +857,29 @@ export async function verifyPersonalPluginVersionSubmission({
   await pluginApi(recipientCloud, `${pluginPath}/install`, 'POST')
   // A legacy account install without a catalog ID must not mask a different revocation.
   const legacyKey = 'unlinked-recipient-install'
-  await cloudEnvironment.executeDatabase(
-    "INSERT INTO kinds (user_id,kind,namespace,name,json,is_active,created_at,updated_at) VALUES (%s,'InstalledPlugin','default',%s,%s,1,NOW(),NOW())",
-    [
-      recipient.id,
-      legacyKey,
-      JSON.stringify({
-        metadata: { name: legacyKey, namespace: 'default' },
-        spec: {
-          source: { type: 'marketplace', providerKey: 'codex-local', pluginKey: legacyKey },
-          displayName: legacyKey,
-          installState: 'installed',
-        },
-      }),
-    ]
-  )
+  const [, aliased] = await cloudEnvironment.executeDatabaseTransaction([
+    {
+      sql: "INSERT INTO kinds (user_id,kind,namespace,name,json,is_active,created_at,updated_at) VALUES (%s,'InstalledPlugin','default',%s,%s,1,NOW(),NOW())",
+      params: [
+        recipient.id,
+        legacyKey,
+        JSON.stringify({
+          metadata: { name: legacyKey, namespace: 'default' },
+          spec: {
+            source: { type: 'marketplace', providerKey: 'codex-local', pluginKey: legacyKey },
+            displayName: legacyKey,
+            installState: 'installed',
+          },
+        }),
+      ],
+    },
+    // The cached cloud row carries the other installation's local alias.
+    {
+      sql: "UPDATE kinds SET json=JSON_SET(json,'$.spec.sourcePayload.localId',CAST(LAST_INSERT_ID() AS CHAR)) WHERE user_id=%s AND kind='InstalledPlugin' AND namespace='default' AND id=%s AND is_active=1",
+      params: [recipient.id, managedRecipient.installedId],
+    },
+  ])
+  assert.equal(aliased.affected, 1)
   // The offline device cannot complete a sync. Wait for the HTTP inventory itself.
   await control.command('clickWhenEnabled', testId('plugins-refresh-button'))
   await control.command('waitFor', testId(rowId))

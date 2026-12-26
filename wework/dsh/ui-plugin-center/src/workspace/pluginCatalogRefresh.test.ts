@@ -105,6 +105,65 @@ test('an unlinked account row protects only its own installation during revocati
   expect(read).toHaveBeenCalledTimes(7)
 })
 
+test('stale device aliases cannot confirm or retire a different cached cloud installation', async () => {
+  const cloud = (id: string, releaseId: number) => {
+    const plugin = installedItem(id, 'wegent', 'shared').raw
+    plugin.spec.source.type = 'marketplace'
+    plugin.spec.pluginId = 44
+    plugin.spec.releaseId = releaseId
+    return plugin
+  }
+  const old = cloud('7199', 1)
+  const current = cloud('7200', 2)
+  const unlinked = cloud('7200', 2)
+  unlinked.spec.pluginId = null
+  const listing = item({ id: 44, name: 'shared', installedPluginId: 7199 })
+  const read = vi.fn().mockResolvedValue({ items: [old] })
+  for (const sourcePayload of [{ localId: '7199' }, { cloudInstalledPluginId: 7199 }]) {
+    current.spec.sourcePayload = sourcePayload
+    for (const rows of [
+      [current, old],
+      [old, current],
+    ]) {
+      expect(await reconcileMissingInstallations(rows, { items: [listing] }, read)).toEqual([old])
+      const response = { items: [], accountInstallations: [unlinked] }
+      expect(await reconcileMissingInstallations(rows, response, read)).toEqual([current])
+    }
+  }
+  expect(read).toHaveBeenCalledTimes(4)
+  current.spec.pluginId = 45
+  const invalid = cloud('missing', 3)
+  const local = cloud('7199', 4)
+  local.spec.sourcePayload = { managedByWegent: true, cloudInstalledPluginId: 7201 }
+  const response = { items: [], accountInstallations: [old] }
+  expect(
+    await reconcileMissingInstallations([current, invalid, local, old], response, read)
+  ).toEqual([invalid, old])
+  expect(read).toHaveBeenCalledTimes(4)
+
+  // A stale managed copy can point at an installation owned by a different plugin.
+  const copy = (cloudPluginId: number) => {
+    const plugin = cloud(`package-${cloudPluginId}`, 1)
+    plugin.spec.pluginId = null
+    plugin.spec.sourcePayload = {
+      managedByWegent: true,
+      cloudPluginId,
+      cloudInstalledPluginId: 7199,
+    }
+    return plugin
+  }
+  const keep = copy(44)
+  const remove = copy(45)
+  for (const rows of [
+    [remove, keep],
+    [keep, remove],
+  ]) {
+    expect(await reconcileMissingInstallations(rows, response, read)).toEqual([keep])
+    expect(await reconcileMissingInstallations(rows, { items: [listing] }, read)).toEqual([keep])
+  }
+  expect(read).toHaveBeenCalledTimes(6)
+})
+
 test('numeric third-party catalog IDs cannot revoke or replace independent local installs', async () => {
   const [external] = mergeInstalledPluginSummaries(
     [
