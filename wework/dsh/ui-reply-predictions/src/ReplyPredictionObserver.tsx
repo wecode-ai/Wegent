@@ -29,6 +29,7 @@ function createPredictionTaskReader(
   store: RuntimeTaskLifecycleStore | null,
   address: RuntimeTaskAddress | null | undefined
 ) {
+  let target: ReturnType<typeof runtimeReplyPredictionSource> = null
   return {
     subscribe(listener: () => void) {
       try {
@@ -40,7 +41,8 @@ function createPredictionTaskReader(
     },
     getSnapshot() {
       try {
-        return store?.getTask(address) ?? null
+        target = runtimeReplyPredictionSource(address, store?.getTask(address), target)
+        return target
       } catch (error) {
         reportReplyPredictionFeedError(error)
         return null
@@ -64,7 +66,7 @@ export function ReplyPredictionObserver({
   const workbench = paneWorkbench ?? globalWorkbench
   const store = useContext(RuntimeTaskLifecycleContext)
   const taskReader = useMemo(() => createPredictionTaskReader(store, address), [store, address])
-  const lifecycle = useSyncExternalStore(taskReader.subscribe, taskReader.getSnapshot)
+  const target = useSyncExternalStore(taskReader.subscribe, taskReader.getSnapshot)
   const api = workbench?.services.replyPredictionApi
   const service = useMemo(() => {
     if (!api) return null
@@ -75,7 +77,6 @@ export function ReplyPredictionObserver({
       return null
     }
   }, [api])
-  const target = runtimeReplyPredictionSource(address, lifecycle)
   const feed = useWindowFeed()
   const key = target ? replyPredictionKey(target) : ''
   const scope = String(target?.scope ?? '')
