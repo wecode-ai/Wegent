@@ -3,11 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::BTreeMap;
-use std::io::{self, Write};
 
 use serde_json::Value;
 
 use super::log_executor_event;
+use crate::json_size::encoded_len as json_bytes;
 
 const SUMMARY_FIELDS: &[&str] = &[
     "id",
@@ -155,23 +155,6 @@ fn measure_fields(response: &Value) -> (usize, BTreeMap<String, usize>) {
         }
     }
     (count, sizes)
-}
-
-#[derive(Default)]
-struct ByteCount(usize);
-impl Write for ByteCount {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0 += bytes.len();
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-fn json_bytes(value: &Value) -> usize {
-    let mut count = ByteCount::default();
-    let _ = serde_json::to_writer(&mut count, value);
-    count.0
 }
 
 #[cfg(test)]

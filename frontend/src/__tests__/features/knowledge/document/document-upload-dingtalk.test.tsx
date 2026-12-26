@@ -26,12 +26,16 @@ const mockSyncWikispaceNodes = jest.fn()
 
 jest.mock('@/apis/dingtalk-doc', () => ({
   dingtalkDocApi: {
-    getSyncStatus: (...args: unknown[]) => mockGetSyncStatus(...args),
-    getDocs: (...args: unknown[]) => mockGetDocs(...args),
-    syncDocs: (...args: unknown[]) => mockSyncDocs(...args),
-    getWikispaceSyncStatus: (...args: unknown[]) => mockGetWikispaceSyncStatus(...args),
-    getWikispaceNodes: (...args: unknown[]) => mockGetWikispaceNodes(...args),
-    syncWikispaceNodes: (...args: unknown[]) => mockSyncWikispaceNodes(...args),
+    docs: {
+      getTree: (...args: unknown[]) => mockGetDocs(...args),
+      getSyncStatus: (...args: unknown[]) => mockGetSyncStatus(...args),
+      sync: (...args: unknown[]) => mockSyncDocs(...args),
+    },
+    wikispace: {
+      getTree: (...args: unknown[]) => mockGetWikispaceNodes(...args),
+      getSyncStatus: (...args: unknown[]) => mockGetWikispaceSyncStatus(...args),
+      sync: (...args: unknown[]) => mockSyncWikispaceNodes(...args),
+    },
   },
 }))
 

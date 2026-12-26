@@ -31,6 +31,7 @@ use crate::board_snapshot::repository::has_permission;
 use crate::cloud_projects::{LOOP_ITEMS_COLUMNS, role_for_priority};
 use crate::http_compat::FastApiError;
 use crate::project_execution::terminal;
+pub(crate) use snapshot::list_questions_sql;
 use wegent_identity::flexible_auth::FlexibleUser;
 
 /// `MAX_MARKDOWN_BYTES` (`app/services/delivery/service.py`).
@@ -74,7 +75,7 @@ async fn round_items(
         "manager_assignment",
         &[project, issue, &round.dispatch_id, &round.round_id],
     );
-    let snapshot = snapshot::Snapshot::read(&state.mysql, project, issue, &id)
+    let snapshot = snapshot::Snapshot::read(&state.mysql, project, issue, &id, false)
         .await
         .map_err(internal_error)?;
     if snapshot.entries.is_empty() {
@@ -198,7 +199,7 @@ pub(crate) async fn assignment_progress<M: Mysql>(
     project: &str,
     issue: &str,
     batch: &str,
-) -> MysqlResult<(bool, Vec<Value>)> {
+) -> MysqlResult<(bool, Vec<Value>, Vec<Value>)> {
     batch_progress(mysql, project, issue, batch, false).await
 }
 
@@ -209,7 +210,8 @@ pub async fn manager_round_outcomes<M: Mysql>(
     issue: &str,
     batch: &str,
 ) -> MysqlResult<(bool, Vec<Value>)> {
-    batch_progress(mysql, project, issue, batch, true).await
+    let (waiting, outcomes, _) = batch_progress(mysql, project, issue, batch, true).await?;
+    Ok((waiting, outcomes))
 }
 
 // One row per human assignment with an active binding.
@@ -299,19 +301,23 @@ async fn batch_progress<M: Mysql>(
     issue: &str,
     batch: &str,
     include_evidence: bool,
-) -> MysqlResult<(bool, Vec<Value>)> {
+) -> MysqlResult<(bool, Vec<Value>, Vec<Value>)> {
     let snapshot::Snapshot { entries, agents } =
-        snapshot::Snapshot::read(mysql, project, issue, batch).await?;
+        snapshot::Snapshot::read(mysql, project, issue, batch, !include_evidence).await?;
     let humans = human_progress(mysql, project, issue, &entries).await?;
     let mut progress = Vec::with_capacity(entries.len());
+    let mut questions = Vec::new();
     let mut waiting = false;
-    for entry in &entries {
+    for mut entry in entries {
+        if !include_evidence && entry["member_question"].is_object() {
+            questions.push(entry["member_question"].take());
+        }
         let assignee = entry.get("assignee_id").filter(|id| !id.is_null());
         let mut item = json!({
             "assignmentId":entry["assignment_id"], "assigneeType":entry["assignee_type"],
             "assigneeId":assignee.map(|id| id.as_str().map(str::to_owned).unwrap_or_else(|| id.to_string())).unwrap_or_default()
         });
-        let status = if let Some(id) = current_execution(entry) {
+        let status = if let Some(id) = current_execution(&entry) {
             if let Some((latest, status)) = agents.get(&id) {
                 item["executionId"] = json!(latest);
                 status.clone()
@@ -356,7 +362,7 @@ async fn batch_progress<M: Mysql>(
             }
         }
     }
-    Ok((waiting || progress.is_empty(), progress))
+    Ok((waiting || progress.is_empty(), progress, questions))
 }
 
 /// `collaboration_human_assignment_status`: one round assignment's outcome.

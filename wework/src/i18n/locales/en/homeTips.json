@@ -145,7 +145,7 @@
     {
       "id": "authDevice",
       "module": "plugins",
-      "text": "After switching devices, check App authorization in the plugin details on the new device to see if the app is signed in there."
+      "text": "Open Plugins → Manage plugins → Manage by device, choose a device, then open App sign-in to check the account used there."
     },
     {
       "id": "issue",
@@ -1251,6 +1251,16 @@
       "id": "codeWorkspaceAssistants",
       "module": "chat",
       "text": "In a code project chat you started, ask “Which personal assistants are on this device, and which are enabled?”"
+    },
+    {
+      "id": "groupProjectsByDevice",
+      "module": "sidebar",
+      "text": "To arrange projects across devices, open … next to Project spaces in the sidebar and turn off “Group by device”. Then drag projects into place."
+    },
+    {
+      "id": "issueTeamQuestion",
+      "module": "collab",
+      "text": "When an agent on a cloud Issue mentions you and waits for an answer, select Reply under the question to continue the original task."
     }
   ]
 }

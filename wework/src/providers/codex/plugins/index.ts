@@ -20,7 +20,6 @@ import {
   normalizeMarketplaceSource,
   peekLocalCodexPluginsReadState,
   peekLocalInstalledPluginInventory,
-  pluginEnabledConfigKeyPath,
   pluginMarketplaceIdentity,
   readLocalInstalledInventoryFromDisk,
   readPluginReconciliationInventory,
@@ -29,6 +28,7 @@ import { reconcileCodexInstallations } from './pluginInstallation'
 import {
   createLocalProjectDevicePluginApi,
   createRemoteProjectDevicePluginApi,
+  writeDevicePluginEnabled,
 } from './projectDevicePlugins'
 import {
   isOpenAiOfficialRemoteMarketplaceItem,
@@ -48,15 +48,7 @@ export const codexPluginService: RuntimeProviderPluginService = {
   createLocalPluginApi: createLocalCodexPluginApi,
   createLocalProjectDevicePluginApi,
   createRemoteProjectDevicePluginApi,
-  writeDevicePluginEnabled: (pluginId, enabled, request) =>
-    request('runtime.codex.app_server.request', {
-      method: 'config/value/write',
-      params: {
-        keyPath: pluginEnabledConfigKeyPath(pluginId),
-        value: enabled,
-        mergeStrategy: 'upsert',
-      },
-    }),
+  writeDevicePluginEnabled,
   createHomeInitializationSource: skip => createCodexHomeInitializationSource(skip),
   clearReadStateCache: clearLocalCodexPluginsReadStateCache,
   peekReadState: peekLocalCodexPluginsReadState,

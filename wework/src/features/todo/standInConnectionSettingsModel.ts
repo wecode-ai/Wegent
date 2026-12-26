@@ -107,6 +107,11 @@ export function rebaseConnectionDraft<T extends ConnectionConfiguration>(
   return remaining
 }
 
+/** Authorization can be managed independently of any assistant's subscription rules. */
+export type ConnectionScopeBinding =
+  | { role: StandInRole; onChange(role: StandInRole): void }
+  | { role?: undefined; onChange?: undefined }
+
 export type PendingConnectionOperation = 'installing' | 'enabling'
 
 const EMPTY_PENDING_OPERATIONS: ReadonlyMap<string, PendingConnectionOperation> = new Map()
@@ -238,8 +243,8 @@ export interface ConnectionSettingsInput {
   api?: StandInExecutorApi
   deviceId: string
   locale: string
-  timeTitle: string
-  projectsTitle: string
+  timeTitle?: string
+  projectsTitle?: string
   unavailableTitle: string
   onScheduleDirtyChange?(dirty: boolean): void
   onCalendarViewChange?(open: boolean): void
@@ -250,7 +255,14 @@ export interface ConnectionSettingsInput {
 /** Own the selected connection editor and its scoped provider catalog. */
 export function createConnectionSettingsModel(
   initial: ConnectionSettingsInput,
-  initialCalendar: boolean
+  initialCalendar: boolean,
+  {
+    catalogSources = ['device', 'account'],
+    inline = false,
+  }: {
+    catalogSources?: readonly ('device' | 'account')[]
+    inline?: boolean
+  } = {}
 ) {
   let input = initial
   let view: string | null = initialCalendar ? 'time' : null
@@ -281,7 +293,6 @@ export function createConnectionSettingsModel(
   let mutationError: string | null = null
   const listeners = new Set<() => void>()
   const internalWaiters = new Set<() => void>()
-  const catalogSources = ['device', 'account'] as const
   type CatalogSource = (typeof catalogSources)[number] | 'temporary'
   function createCatalog(
     owner: ConnectionSettingsInput,
@@ -392,9 +403,9 @@ export function createConnectionSettingsModel(
     )
     const title =
       view === 'time'
-        ? input.timeTitle
+        ? (input.timeTitle ?? null)
         : view === 'projects'
-          ? input.projectsTitle
+          ? (input.projectsTitle ?? null)
           : (provider?.displayName ?? (view ? input.unavailableTitle : null))
     const devicePendingOperations =
       pendingOperationsByDevice.get(input.deviceId) ?? EMPTY_PENDING_OPERATIONS
@@ -404,6 +415,7 @@ export function createConnectionSettingsModel(
       scheduleDirty,
       emailDirty,
       providers,
+      directoryLoaded: queries.some(query => query.data !== undefined),
       provider,
       title,
       api: input.api,
@@ -470,13 +482,28 @@ export function createConnectionSettingsModel(
     notifyOwner()
   }
   function observeCatalog() {
-    if (view || !input.api || !listeners.size) {
+    if ((view && !inline) || !input.api || !listeners.size) {
       stopDirectories.forEach(stop => stop())
       stopDirectories = []
     } else if (!stopDirectories.length) {
-      stopDirectories = directories.map(({ query }) => query.subscribe(publish))
+      stopDirectories = directories.map(({ query }) =>
+        query.subscribe(() => {
+          if (
+            inline &&
+            view &&
+            query.getSnapshot().status === 'ready' &&
+            !readDirectoryCatalog().available.has(view)
+          ) {
+            view = null
+            observeAccount()
+          }
+          publish()
+        })
+      )
     }
   }
+  const needsAccountQuery = (id: string) =>
+    id !== EMAIL_PROVIDER && !id.startsWith(GIT_CONNECTION_PREFIX)
   function checkAccount(
     owner: ConnectionSettingsInput,
     source: CatalogSource,
@@ -484,8 +511,7 @@ export function createConnectionSettingsModel(
   ) {
     if (
       account ||
-      provider.id === EMAIL_PROVIDER ||
-      provider.id.startsWith(GIT_CONNECTION_PREFIX) ||
+      !needsAccountQuery(provider.id) ||
       !['unchecked', 'ready', 'auth_required'].includes(provider.availability.status)
     ) {
       return
@@ -507,8 +533,19 @@ export function createConnectionSettingsModel(
       const providerId = view
       const owner = input
       const source = detailSource
-      const current = createCatalog(owner, source, providerId)
+      // A single catalog has no alternative source to resolve before checking an account.
+      const direct = catalogSources.length === 1
+      const current = createCatalog(
+        owner,
+        source,
+        providerId,
+        direct && needsAccountQuery(providerId)
+      )
       detail = current
+      if (direct) {
+        stopDetail = current.subscribe(publish)
+        return
+      }
       stopDetail = current.subscribe(() => {
         const local = current.getSnapshot()
         const provider = local.data?.find(item => item.id === providerId)
@@ -567,6 +604,7 @@ export function createConnectionSettingsModel(
     mutationError = null
     let pending: Promise<void> = Promise.resolve()
     if (account) pending = account.reload()
+    else if (detail && catalogSources.length === 1) pending = detail.reload()
     else if (detail) {
       observeAccount()
       pending = waitForDetailSettlement(view)
@@ -574,7 +612,8 @@ export function createConnectionSettingsModel(
       const failedQueries = directories.filter(
         ({ query }) => query.getSnapshot().status === 'error'
       )
-      pending = Promise.all(failedQueries.map(({ query }) => query.reload())).then(() => undefined)
+      const targets = inline && !failedQueries.length ? directories : failedQueries
+      pending = Promise.all(targets.map(({ query }) => query.reload())).then(() => undefined)
     }
     publish()
     return pending
@@ -596,9 +635,8 @@ export function createConnectionSettingsModel(
       await action(owner.api, owner.deviceId)
       invalidateDeviceCatalog(owner.api, owner.deviceId)
       if (sameOwner()) {
-        if (view === item.id) {
-          observeAccount()
-        } else if (!view) {
+        if (view === item.id) observeAccount()
+        if (inline || !view) {
           void directories.find(({ source }) => source === 'device')?.query.reload()
         }
       }

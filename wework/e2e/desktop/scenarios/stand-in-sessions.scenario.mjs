@@ -39,6 +39,7 @@ import {
   storyUntil,
   STORY_CHAT as CHAT,
 } from '../modules/stand-in-source-story-evidence.mjs'
+import { UNREAD_REQUEST, verifyAssistantUnread } from '../modules/stand-in-unread.mjs'
 import { verifyStandInUtf8AttachmentPreview } from '../modules/stand-in-attachment-preview.mjs'
 
 const USER = 9001
@@ -345,7 +346,9 @@ export function createDesktopScenario({
         ?.at(-1)
       let events
       let responsePhase = null
-      if (input.includes(SCOPED_REQUEST)) {
+      if (input.includes(UNREAD_REQUEST)) {
+        events = [assistantMessage('已完成本轮核对')]
+      } else if (input.includes(SCOPED_REQUEST)) {
         events = [assistantMessage('仅协作会话可见')]
       } else if (segmentPrompt === ROLE_SEGMENT_FOLLOWUP) {
         events = [assistantMessage(ROLE_SEGMENT_REPLY)]
@@ -657,6 +660,12 @@ export function createDesktopScenario({
         await control.command('getElementCount', '[data-testid="personal-stand-in-unread-count"]'),
         '0',
         'The notification belongs to the separate conversation, not the empty direct chat'
+      )
+      await verifyAssistantUnread(
+        control,
+        (method, params) => requestExecutor(control, method, params, uiTimeoutMs),
+        options,
+        modelResponseTimeoutMs
       )
       await control.command('fill', editor, { value: FIRST })
       try {

@@ -43,11 +43,35 @@ pub fn output_probe(row: &Execution, args: &mut Vec<StatementArg>) -> Option<Str
     } else {
         ""
     };
+    // Public questions intentionally have no runtime binding. Only the live
+    // dispatch's own question counts while waiting and during answer handoff.
+    let waiting = if let Some(dispatch) = manager_dispatch(&intent)
+        && intent["runtime_selection"]["executor_kind"] == "collaboration_group_dispatch"
+    {
+        args.push(StatementArg::Str(
+            crate::project_group_access::coordination_key(
+                "issue_coordination",
+                &[&row.cloud_project_id, &row.loop_item_id, dispatch],
+            ),
+        ));
+        format!(
+            " OR EXISTS (SELECT 1 FROM project_chat_messages WHERE message_id=? \
+            AND message_type='coordination' AND status='active' \
+            AND (metadata->'$.pending_reply.execution_id'=CAST({0} AS SIGNED) OR \
+                 (metadata->'$.manager_answer.question.execution_id'=CAST({0} AS SIGNED) \
+                  AND EXISTS (SELECT 1 FROM loop_item_executions a \
+                    WHERE a.id=CAST(project_chat_messages.metadata->>'$.manager_answer.execution_id' AS SIGNED) \
+                    AND a.status IN ('queued','claimed','running','waiting_runtime','pending_approval')))))",
+            row.id
+        )
+    } else {
+        String::new()
+    };
     Some(format!(
         "SELECT {} AS execution_id WHERE EXISTS (SELECT 1 FROM project_chat_messages WHERE {extra}{identity} \
          AND project_chat_messages.sender_type='agent' AND (project_chat_messages.deleted_at IS NULL \
          OR project_chat_messages.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
-         AND (length(trim(project_chat_messages.content)) > 0{assignment}))",
+         AND (length(trim(project_chat_messages.content)) > 0{assignment})){waiting}",
         row.id
     ))
 }

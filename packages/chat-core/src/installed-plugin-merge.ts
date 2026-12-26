@@ -54,31 +54,6 @@ export function storeDirMatchesPluginKey(dirName: string, pluginKeyValue: string
   return haystack.includes(`-${needle}-`) || haystack.endsWith(`-${needle}`)
 }
 
-export function localMatchesCloudPlugin(local: InstalledPlugin, cloud: InstalledPlugin): boolean {
-  const linkedId = linkedCloudPluginId(local)
-  if (linkedId !== null && typeof cloud.spec.pluginId === 'number') {
-    return linkedId === cloud.spec.pluginId
-  }
-  const linkedInstallId = linkedCloudInstalledPluginId(local)
-  if (linkedInstallId !== null) return String(linkedInstallId) === localPluginId(cloud)
-  const identity = pluginIdentity(cloud)
-  const localIdentity = pluginIdentity(local)
-  if (identity && localIdentity === identity) return true
-  const cloudPluginId = cloud.spec.pluginId
-  const localId = (localPluginId(local) || '').trim()
-  if (typeof cloudPluginId === 'number') {
-    const id = String(cloudPluginId)
-    if (localId.startsWith(`${id}-`)) return true
-  }
-  const cloudKey = pluginKey(cloud)
-  if (!cloudKey) return false
-  if (storeDirMatchesPluginKey(localId, cloudKey)) return true
-  if (storeDirMatchesPluginKey(String(local.metadata.name || ''), cloudKey)) return true
-  return (
-    pluginKey(local) === cloudKey && isInternalDeviceMarketplaceId(marketplaceKey(local) || null)
-  )
-}
-
 export function linkedCloudPluginId(item: InstalledPlugin): number | null {
   const value = item.spec.sourcePayload?.cloudPluginId
   if (typeof value === 'number' && Number.isFinite(value)) return value
@@ -92,22 +67,74 @@ export function linkedCloudInstalledPluginId(item: InstalledPlugin): string | nu
   return typeof value === 'string' || typeof value === 'number' ? value : null
 }
 
-function storePackageMatchesLocal(local: InstalledPlugin, store: InstalledPlugin): boolean {
-  const marketplace = marketplaceKey(local)
-  const storeMarketplace = marketplaceKey(store)
-  if (marketplace && storeMarketplace && marketplace !== storeMarketplace) return false
-  const cloudId = linkedCloudPluginId(local)
-  if (cloudId !== null && cloudId !== linkedCloudPluginId(store)) return false
-  const installId = linkedCloudInstalledPluginId(local)
-  if (installId !== null && String(installId) !== String(linkedCloudInstalledPluginId(store))) {
-    return false
+function childMap<K, V, T>(parent: Map<K, Map<V, T>>, key: K): Map<V, T> {
+  const existing = parent.get(key)
+  if (existing) return existing
+  const child = new Map<V, T>()
+  parent.set(key, child)
+  return child
+}
+
+type StoreMatch = { first: number }
+type CloudBindings = Map<number | null, Map<string | null, StoreMatch>>
+
+function storeAddresses(item: InstalledPlugin, side: 'local' | 'store') {
+  const addresses: [market: string | null, key: string][] = []
+  const market = marketplaceKey(item)
+  const name = market && pluginKey(item)
+  if (name) addresses.push([market, 'name:' + name])
+  const id = localPluginId(item)
+  if (id) {
+    // IDs can match when either marketplace is missing. A store without a
+    // marketplace reads the all-markets (null) entry for this ID.
+    const scopes = side === 'local' ? [market, null] : market ? [market, ''] : [null]
+    for (const scope of scopes) addresses.push([scope, 'id:' + id])
   }
-  const id = localPluginId(local)
-  const identity = pluginIdentity(local)
-  return (
-    (Boolean(id) && localPluginId(store) === id) ||
-    (Boolean(identity) && pluginIdentity(store) === identity)
-  )
+  return addresses
+}
+
+// Index each local constraint once. A store package probes a bounded set of
+// exact and unbound keys, even when many installations share the same name.
+function indexStorePackages(localItems: InstalledPlugin[], storePackages: InstalledPlugin[]) {
+  const markets = new Map<string | null, Map<string, CloudBindings>>()
+  function add(item: InstalledPlugin) {
+    const plugin = linkedCloudPluginId(item)
+    const install = linkedCloudInstalledPluginId(item)
+    const binding = install === null ? null : String(install)
+    return storeAddresses(item, 'local').map(([market, key]) => {
+      const entries = childMap(markets, market)
+      const installs = childMap(childMap(entries, key), plugin)
+      const match = installs.get(binding) ?? { first: Infinity }
+      installs.set(binding, match)
+      return match
+    })
+  }
+
+  const matches = localItems.map(add)
+  const extra = storePackages.filter((store, position) => {
+    const addresses = storeAddresses(store, 'store')
+    if (!addresses.length) return false
+    const cloudId = linkedCloudPluginId(store)
+    const installId = String(linkedCloudInstalledPluginId(store))
+    let matched = false
+    for (const [market, key] of addresses) {
+      const plugins = markets.get(market)?.get(key)
+      if (!plugins) continue
+      for (const id of cloudId === null ? [null] : [cloudId, null]) {
+        const installs = plugins.get(id)
+        if (!installs) continue
+        for (const binding of [installId, null]) {
+          const found = installs.get(binding)
+          if (!found) continue
+          found.first = Math.min(found.first, position)
+          matched = true
+        }
+      }
+    }
+    if (!matched) add(store)
+    return !matched
+  })
+  return { matches, extra }
 }
 
 export function isIndependentPublishedSource(item: InstalledPlugin): boolean {
@@ -125,16 +152,11 @@ export function mergeLocalInstalledWithStorePackages(
   storePackages: InstalledPlugin[]
 ): InstalledPlugin[] {
   if (storePackages.length === 0) return localItems
-  const extra: InstalledPlugin[] = []
-  for (const store of storePackages) {
-    if (!localPluginId(store) && !pluginIdentity(store)) continue
-    if ([...localItems, ...extra].some(local => storePackageMatchesLocal(local, store))) continue
-    extra.push(store)
-  }
-  const enriched = localItems.map<InstalledPlugin>(item => {
+  const { matches, extra } = indexStorePackages(localItems, storePackages)
+  const enriched = localItems.map<InstalledPlugin>((item, i) => {
     // Cloud links bind an author's independent source, not a materialized package.
     if (isIndependentPublishedSource(item)) return item
-    const store = storePackages.find(candidate => storePackageMatchesLocal(item, candidate))
+    const store = storePackages[Math.min(...matches[i].map(match => match.first))]
     if (!store?.spec.sourcePayload?.managedByWegent) return item
     return {
       ...item,
@@ -189,15 +211,15 @@ export function mergeInstalledPlugins(
       .map(String)
   )
   const matchedLocalKeys = new Set<string>()
+  const matches = indexPluginMatches(cloudItems, localItems)
 
-  for (const item of cloudItems) {
+  for (const [i, item] of cloudItems.entries()) {
     if (item.spec.pluginId && item.spec.releaseId) {
       const currentDeviceInstallation = item.status.devices?.find(
         device => device.deviceId === currentDeviceId
       )
       const identity = pluginIdentity(item)
-      const localMatches = localRowsMatchingCloudPlugin(localItems, item)
-      const localMatch = pickPreferredLocalMaterialization(localMatches)
+      const localMatch = matches.preferred(i)
       const hasMaterializedRelease = Boolean(currentDeviceInstallation?.actualReleaseId)
       if (
         currentDeviceId &&
@@ -247,24 +269,15 @@ export function mergeInstalledPlugins(
           : item
       merged.set(`market:${item.spec.pluginId}:${mergedItem.spec.releaseId}`, mergedItem)
       if (identity) cloudPluginIdentities.add(identity)
-      for (const matchedLocal of localMatches) {
-        markMatchedLocalKeys(matchedLocalKeys, matchedLocal)
-      }
+      matches.accept(i)
     }
   }
 
-  for (const item of localItems) {
-    // Account-managed files can outlive an acknowledged uninstall while device
-    // cleanup runs. Only a successful account read can establish their absence.
-    if (
-      cloudMembershipAuthoritative &&
-      isWegentManagedStorePlugin(item) &&
-      item.spec.origin !== 'created' &&
-      item.spec.source.type !== 'local' &&
-      !cloudItems.some(cloud => localMatchesCloudPlugin(item, cloud))
-    ) {
-      continue
-    }
+  for (const [i, item] of localItems.entries()) {
+    if (matches.accepted(i)) markMatchedLocalKeys(matchedLocalKeys, item)
+  }
+
+  for (const [i, item] of localItems.entries()) {
     if (item.spec.origin === 'created' || item.spec.source.type === 'local') {
       const cloudPluginId = linkedCloudPluginId(item)
       const cloudInstalledPluginId =
@@ -291,6 +304,10 @@ export function mergeInstalledPlugins(
       continue
     }
 
+    // Only an authoritative account read establishes that an unmatched
+    // managed package is awaiting cleanup after an uninstall.
+    if (matches.hasCloud(i) || (cloudMembershipAuthoritative && isWegentManagedStorePlugin(item)))
+      continue
     const identity = pluginIdentity(item)
     if (identity && (cloudPluginIdentities.has(identity) || matchedLocalKeys.has(identity))) {
       continue
@@ -299,7 +316,6 @@ export function mergeInstalledPlugins(
     if (id && matchedLocalKeys.has(`id:${id}`)) continue
     const localName = String(item.metadata.name || '').trim()
     if (localName && matchedLocalKeys.has(`id:${localName}`)) continue
-    if (cloudItems.some(cloud => localMatchesCloudPlugin(item, cloud))) continue
     if (id) merged.set(`runtime:${id}`, item)
     else if (identity) merged.set(`runtime:${identity}`, item)
   }
@@ -401,25 +417,122 @@ function markMatchedLocalKeys(matchedLocalKeys: Set<string>, local: InstalledPlu
   if (localName) matchedLocalKeys.add(`id:${localName}`)
 }
 
-/** Every local row that represents the same cloud plugin (Codex + store ZIP). */
-function localRowsMatchingCloudPlugin(
-  localItems: InstalledPlugin[],
-  cloud: InstalledPlugin
-): InstalledPlugin[] {
-  return localItems.filter(
-    local => hasLocalCodexMaterialization(local) && localMatchesCloudPlugin(local, cloud)
-  )
+type Materialization = { item: InstalledPlugin; priority: number }
+type MatchGroup = { hasLocal?: boolean; preferred?: Materialization; accepted?: boolean }
+
+function indexCloudAddresses(cloudItems: InstalledPlugin[]) {
+  const numbered = new Map<string, MatchGroup>()
+  const unnumbered = new Map<string, MatchGroup>()
+  const prefixes = new Set<string>()
+  const cloud = cloudItems.map(item => {
+    const id = item.spec.pluginId
+    const index = typeof id === 'number' ? numbered : unnumbered
+    const addresses: string[] = []
+    if (typeof id === 'number') addresses.push('id:' + id)
+    const install = localPluginId(item)
+    if (install !== null) addresses.push('install:' + install)
+    const identity = pluginIdentity(item)
+    if (identity) addresses.push('identity:' + identity)
+    const key = pluginKey(item)
+    if (key) {
+      addresses.push('key:' + key)
+      for (let end = key.indexOf('-'); end >= 0; end = key.indexOf('-', end + 1))
+        prefixes.add(key.slice(0, end))
+    }
+    return addresses.map(address => {
+      const group = index.get(address) ?? {}
+      index.set(address, group)
+      return group
+    })
+  })
+  return { cloud, numbered, unnumbered, prefixes }
 }
 
-function pickPreferredLocalMaterialization(
-  matches: InstalledPlugin[]
-): InstalledPlugin | undefined {
-  if (matches.length === 0) return undefined
-  const storeDirMatch = matches.find(item => {
-    const id = (localPluginId(item) || String(item.metadata.name || '')).trim()
-    return /^\d+-wegent-/.test(id)
+/**
+ * Index local and cloud plugin membership in both directions. Each lookup takes the
+ * position in its corresponding input list. Membership includes sources that
+ * are not materialized. Selection and acceptance only concern installed copies.
+ * Duplicate names share a group without enumerating cloud × local pairs.
+ */
+export function indexPluginMatches(cloudItems: InstalledPlugin[], localItems: InstalledPlugin[]) {
+  const index = indexCloudAddresses(cloudItems)
+  const local = localItems.map((item, i) => {
+    const groups = localMatchGroups(item, index)
+    for (const group of groups) group.hasLocal = true
+    if (groups.length && hasLocalCodexMaterialization(item)) {
+      const id = (localPluginId(item) || String(item.metadata.name || '')).trim()
+      // Prefer a store directory, then the first item in input order.
+      const priority = /^\d+-wegent-/.test(id) ? i : localItems.length + i
+      for (const group of groups) {
+        if (!group.preferred || priority < group.preferred.priority)
+          group.preferred = { item, priority }
+      }
+    }
+    return groups
   })
-  return storeDirMatch ?? matches[0]
+  return {
+    preferred(i: number) {
+      let best: Materialization | undefined
+      for (const { preferred } of index.cloud[i])
+        if (preferred && (!best || preferred.priority < best.priority)) best = preferred
+      return best?.item
+    },
+    accept(i: number) {
+      for (const group of index.cloud[i]) group.accepted = true
+    },
+    accepted: (i: number) =>
+      local[i].some(group => group.accepted) && hasLocalCodexMaterialization(localItems[i]),
+    hasLocal: (i: number) => index.cloud[i].some(group => group.hasLocal),
+    hasCloud: (i: number) => local[i].length > 0,
+  }
+}
+
+function localMatchGroups(
+  item: InstalledPlugin,
+  { numbered, unnumbered, prefixes }: ReturnType<typeof indexCloudAddresses>
+) {
+  const groups: MatchGroup[] = []
+  if (!numbered.size && !unnumbered.size) return groups
+  const link = linkedCloudPluginId(item)
+  const add = (group?: MatchGroup) => {
+    if (group) groups.push(group)
+  }
+  // A plugin link is conclusive only for cloud rows with a numeric ID.
+  if (link !== null) {
+    add(numbered.get('id:' + link))
+    if (!unnumbered.size) return groups
+  }
+  const lookup = (address: string) => {
+    if (link === null) add(numbered.get(address))
+    add(unnumbered.get(address))
+  }
+  const install = linkedCloudInstalledPluginId(item)
+  if (install !== null) {
+    lookup('install:' + install)
+    return groups
+  }
+  lookup('identity:' + pluginIdentity(item))
+  if (isInternalDeviceMarketplaceId(marketplaceKey(item))) lookup('key:' + pluginKey(item))
+  const id = (localPluginId(item) || '').trim()
+  const name = String(item.metadata.name || '').trim()
+  if (link === null) {
+    for (let end = id.indexOf('-'); end >= 0; end = id.indexOf('-', end + 1))
+      add(numbered.get('id:' + id.slice(0, end)))
+  }
+  // A directory can contain a hyphenated key anywhere between dashes or at
+  // the end. Stop extending a candidate as soon as no cloud key continues it.
+  for (const raw of id === name ? [id] : [id, name]) {
+    const parts = raw.toLowerCase().split('-')
+    for (let i = 1; i < parts.length; i++) {
+      let key = parts[i]
+      for (let j = i + 1; ; j++) {
+        lookup('key:' + key)
+        if (j === parts.length || !prefixes.has(key)) break
+        key += '-' + parts[j]
+      }
+    }
+  }
+  return groups
 }
 
 /**

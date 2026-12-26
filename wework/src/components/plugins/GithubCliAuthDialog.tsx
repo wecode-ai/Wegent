@@ -15,6 +15,7 @@ export function GithubCliAuthDialog({
   target = GITHUB_CLI_TARGET,
   transport,
   title,
+  description,
   testId = 'plugin-github-cli-auth-dialog',
 }: {
   onSuccess: () => void
@@ -22,6 +23,7 @@ export function GithubCliAuthDialog({
   target?: LocalConnectorAuthTarget
   transport?: LocalConnectorAuthTransport
   title?: string
+  description?: string
   testId?: string
 }) {
   const { t } = useTranslation()
@@ -43,9 +45,10 @@ export function GithubCliAuthDialog({
           transport={transport}
           title={title || t('workbench.github_cli_login_title')}
           description={
-            target.pluginKey === 'github'
+            description ??
+            (target.pluginKey === 'github'
               ? t('workbench.github_cli_login_description')
-              : t('standIn.git.gitlab_login_description')
+              : t('standIn.git.gitlab_login_description'))
           }
           onSuccess={onSuccess}
           onCancel={onCancel}

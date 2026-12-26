@@ -17,11 +17,7 @@ import type {
   WorkspaceRuntimeTaskAddress,
   WorkspaceTaskBinding,
 } from '@wegent/collaboration'
-import {
-  IssueDetailDraftProvider,
-  issueNeedsUser,
-  pendingIssueHumanRequests,
-} from '@wegent/collaboration'
+import { IssueDetailDraftProvider, pendingIssueHumanRequests } from '@wegent/collaboration'
 import { TabsList, TabsRoot } from '@wegent/collaboration/controls/Tabs'
 import { useElementWidth, useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -293,9 +289,7 @@ export function WeworkPersonalHome({
         project.project_store === 'local'
           ? (localUserIds ?? [userId])
           : (project.current_user_id ?? userId)
-      const requests = pendingIssueHumanRequests(item).filter(request =>
-        issueNeedsUser({ ...item, human_requests: [request] }, viewer)
-      )
+      const requests = pendingIssueHumanRequests(item, viewer)
       return requests.length ? { ...item, human_requests: requests } : null
     }
   }, [projectsById, localUserIds, userId])

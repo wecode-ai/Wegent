@@ -1,3 +1,4 @@
+import { verifyRemoteDeviceConnections } from '../modules/device-management.mjs'
 import {
   createAccountAuthFixture,
   seedHistoricalAccountAuth,
@@ -789,6 +790,11 @@ export async function createDesktopScenario({
                 await invokeCloud(expected)
               },
             })
+            await verifyRemoteDeviceConnections(
+              control,
+              REMOTE_DOCKER_DEVICE_ID,
+              cloud.remoteDockerExecutorRuntimeLogPath
+            )
           },
         ],
         [

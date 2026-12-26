@@ -225,6 +225,7 @@ import {
   resolveRuntimeProviderExtension,
   resolveRuntimeProvider,
   supportsRuntimeCapability,
+  type ProjectDevicePluginApi,
   type RuntimeOfficialModel as CodexOfficialModel,
   type RuntimeOfficialModelList as CodexOfficialModelList,
   type RuntimeProviderId,
@@ -3563,6 +3564,7 @@ export function createLocalAppServices(
     }),
     viewerUserIds: Object.freeze([...new Set([LOCAL_USER.id, currentLocalParticipant.id])]),
   }
+  let devicePlugins: { deviceId: string; api: ProjectDevicePluginApi } | undefined
   const projectPluginApi: NonNullable<WorkbenchServices['pluginApi']> = {
     async listPlugins() {
       // Agent configuration must remain local-only. Both app/list and
@@ -4568,14 +4570,14 @@ export function createLocalAppServices(
     deps.listCloudInstalledPlugins ?? (async () => [])
   )
   const composerCatalogApi: NonNullable<WorkbenchServices['composerCatalogApi']> = {
-    async readCatalog(address, forceRefresh) {
+    async readCatalog(address, forceRefresh, options) {
       const deviceId = await getLocalDeviceId()
       // New workspaces can open with the local alias before discovery completes.
       // Existing tasks must still match the exact executor that owns them.
       const localWorkspace = 'scope' in address && address.deviceId === LOCAL_DEVICE_ID
       if (!localWorkspace && address.deviceId !== deviceId)
         throw new Error(`executor-not-local:${address.deviceId}`)
-      return localCatalog.readCatalog({ ...address, deviceId }, forceRefresh)
+      return localCatalog.readCatalog({ ...address, deviceId }, forceRefresh, options)
     },
     async readPluginImage(targetDeviceId, path) {
       const deviceId = await getLocalDeviceId()
@@ -4742,8 +4744,14 @@ export function createLocalAppServices(
       }
     ),
     composerCatalogApi,
-    projectDevicePluginApi: () =>
-      resolveRuntimeProviderExtension('plugins').createLocalProjectDevicePluginApi(),
+    projectDevicePluginApi(deviceId: string) {
+      if (devicePlugins?.deviceId !== deviceId) {
+        const api =
+          resolveRuntimeProviderExtension('plugins').createLocalProjectDevicePluginApi(deviceId)
+        devicePlugins = { deviceId, api }
+      }
+      return devicePlugins.api
+    },
     pluginApi: projectPluginApi,
     branchNameApi,
     textGenerationApi,

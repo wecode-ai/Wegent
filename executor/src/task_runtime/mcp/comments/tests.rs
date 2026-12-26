@@ -79,7 +79,9 @@ async fn backend_comment_tools_use_the_visible_issue_activity() {
                 body["mentions"],
                 json!([{"type": "user", "id": "52", "label": "Reviewer"}])
             );
-            if body["collaboration"].is_object() {
+            if body["collaboration"]["wait_for_reply"] == true {
+                assert!(body.get("reply_to_comment_id").is_none());
+            } else if body["collaboration"].is_object() {
                 assert_eq!(body["reply_to_comment_id"], "start-of-current-turn");
                 let mut first = first_publication.lock().unwrap();
                 if let Some(original) = first.as_ref() {
@@ -199,6 +201,39 @@ async fn backend_comment_tools_use_the_visible_issue_activity() {
     assert_eq!(published["collaboration"]["device_id"], "cloud-device");
     assert_eq!(published["collaboration"]["task_id"], "owned-runtime");
     assert!(published["collaboration"]["message_id"].is_string());
+    let question = json!({
+        "item_id":"ISSUE-1", "body":"Review report", "wait_for_reply":true,
+        "mentions":[{"type":"user","id":"52","label":"Reviewer"}],
+        "collaboration":{"turn_id":"forged"}
+    });
+    let ask = async |grant: &SpaceContextGrant| {
+        call_backend_tool(
+            &BackendToolContext {
+                grant: Some(grant),
+                ..context
+            },
+            "add_board_item_comment",
+            &question,
+        )
+        .await
+        .map(|response| response["collaboration"].clone())
+    };
+    let member = ask(&grant).await.unwrap();
+    assert_eq!(member["wait_for_reply"], true);
+    assert!(member.get("turn_id").is_none());
+    grant.role = Some(SpaceContextRole::Manager);
+    assert!(ask(&grant).await.is_err());
+    let turn = format!("{}-execution-12", "a".repeat(64));
+    grant.manager_turn_id = Some(turn.clone());
+    let first = ask(&grant).await.unwrap();
+    assert_eq!(first["turn_id"], turn);
+    assert_eq!(first["wait_for_reply"], true);
+    assert_eq!(ask(&grant).await.unwrap(), first);
+    grant.manager_turn_id = Some(format!("{}-execution-13", "a".repeat(64)));
+    let next = ask(&grant).await.unwrap();
+    assert_ne!(next["message_id"], first["message_id"]);
+    grant.item_id = Some("another-issue".into());
+    assert!(ask(&grant).await.is_err());
     let comments = call_backend_tool(
         &context,
         "list_board_item_comments",
