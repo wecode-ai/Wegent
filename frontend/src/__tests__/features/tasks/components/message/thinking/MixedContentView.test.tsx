@@ -419,7 +419,7 @@ describe('MixedContentView', () => {
             title: 'Inspect backend',
             agent_type: 'Explore',
             summary: 'Inspection completed',
-            status: 'done',
+            status: 'completed',
             children: [
               {
                 id: 'child-text',
@@ -444,6 +444,9 @@ describe('MixedContentView', () => {
 
     const subagent = screen.getByTestId('subagent-block')
     expect(subagent).toHaveTextContent('Inspect backend')
+    expect(screen.getByTestId('subagent-status')).toHaveTextContent(
+      'thinking.subagent.status_completed'
+    )
     expect(screen.queryByText('Found the parser path')).not.toBeInTheDocument()
 
     fireEvent.click(subagent)
@@ -526,7 +529,7 @@ describe('MixedContentView', () => {
             type: 'subagent',
             tool_use_id: 'Agent_1',
             title: 'Reverse linked list',
-            status: 'done',
+            status: 'completed',
             children: [
               {
                 id: 'Write_1',
@@ -543,6 +546,7 @@ describe('MixedContentView', () => {
     )
 
     expect(screen.getByTestId('subagent-group-block')).toBeInTheDocument()
+    expect(screen.getByText('thinking.subagent.parallel_progress')).toBeInTheDocument()
     expect(screen.queryByTestId('subagent-block')).not.toBeInTheDocument()
     expect(screen.getAllByTestId('subagent-tree-item')).toHaveLength(2)
     expect(screen.getAllByTestId('tool-block')).toHaveLength(1)

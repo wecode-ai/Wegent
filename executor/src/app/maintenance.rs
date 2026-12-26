@@ -194,6 +194,15 @@ fn visit(root: &Path, action: impl Fn(&Path, &str) -> io::Result<()>) {
     }
 }
 
+struct CargoCacheLock(File);
+
+impl Drop for CargoCacheLock {
+    fn drop(&mut self) {
+        // A concurrent fork can retain the open file description until exec.
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
+
 fn clean_cargo_cache(target: &Path, cutoff: SystemTime) -> io::Result<()> {
     const TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
     if !real_dir(target) {
@@ -233,7 +242,7 @@ fn clean_cargo_cache(target: &Path, cutoff: SystemTime) -> io::Result<()> {
             if fs2::FileExt::try_lock_exclusive(&file).is_err() {
                 return Ok(());
             }
-            locks.push(file);
+            locks.push(CargoCacheLock(file));
         }
     }
     if !locks.is_empty() {

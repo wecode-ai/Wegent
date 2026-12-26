@@ -41,12 +41,80 @@ pub const LOCAL_GIT_ENV_KEYS: &[&str] = &[
     "GIT_DISCOVERY_ACROSS_FILESYSTEM",
 ];
 
-/// Remove git repository-selector variables from an async child environment.
-pub fn sanitize_git_env(env: &HashMap<String, String>) -> HashMap<String, String> {
-    env.iter()
-        .filter(|(key, _)| !LOCAL_GIT_ENV_KEYS.contains(&key.as_str()))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect()
+/// Keep Git discovery and the child process on the same workspace-independent PATH.
+pub struct GitEnvironment<'a> {
+    values: &'a HashMap<String, String>,
+    path: Option<std::ffi::OsString>,
+    #[cfg(windows)]
+    launch: tokio::sync::OnceCell<(std::path::PathBuf, Vec<String>)>,
+}
+
+impl<'a> GitEnvironment<'a> {
+    pub fn new(values: &'a HashMap<String, String>) -> std::io::Result<Self> {
+        let path = values.get("PATH");
+        #[cfg(windows)]
+        let path = path.or_else(|| {
+            values
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
+                .map(|(_, v)| v)
+        });
+        let path = path
+            .map(|value| {
+                let paths = std::env::split_paths(value).filter(|path| path.is_absolute());
+                let path = std::env::join_paths(paths).map_err(|error| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidInput, error)
+                })?;
+                // An empty PATH entry also searches the working directory.
+                if path.is_empty() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "Git requires an absolute directory in PATH",
+                    ));
+                }
+                Ok(path)
+            })
+            .transpose()?;
+        Ok(Self {
+            values,
+            path,
+            #[cfg(windows)]
+            launch: tokio::sync::OnceCell::new(),
+        })
+    }
+
+    pub async fn command(&self) -> std::io::Result<Command> {
+        #[cfg(windows)]
+        let mut command = {
+            // PATH can include network drives. Resolve once per operation, off the async worker.
+            let (program, prefix) = self
+                .launch
+                .get_or_try_init(|| {
+                    let path = self.path.clone();
+                    tokio::task::spawn_blocking(move || {
+                        crate::process::spawn_program_parts_with_path("git", path.as_deref())
+                    })
+                })
+                .await
+                .map_err(std::io::Error::other)?;
+            let mut command = Command::new(program);
+            command.args(prefix);
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = Command::new("git");
+        hide_windows_console(&mut command);
+        self.apply(&mut command);
+        Ok(command)
+    }
+
+    pub fn apply(&self, command: &mut Command) {
+        command.env_clear().envs(self.values);
+        if let Some(path) = &self.path {
+            command.env("PATH", path);
+        }
+        clear_local_git_env(command.as_std_mut());
+    }
 }
 
 /// Remove git repository-selector variables from a synchronous child command.
@@ -101,16 +169,31 @@ pub async fn run_git_capture(
     timeout: Duration,
     max_output_bytes: usize,
 ) -> Result<GitCapture, GitRunError> {
-    capture_git(
-        args,
-        None,
-        cwd,
-        env,
-        timeout,
-        max_output_bytes,
-        DirectoryMode::Shared,
-    )
-    .await
+    GitEnvironment::new(env)
+        .map_err(|error| git_error(error.to_string(), false))?
+        .capture(args, cwd, timeout, max_output_bytes)
+        .await
+}
+
+impl GitEnvironment<'_> {
+    pub async fn capture(
+        &self,
+        args: &[String],
+        cwd: Option<&Path>,
+        timeout: Duration,
+        max_output_bytes: usize,
+    ) -> Result<GitCapture, GitRunError> {
+        capture_git(
+            args,
+            None,
+            cwd,
+            self,
+            timeout,
+            max_output_bytes,
+            DirectoryMode::Shared,
+        )
+        .await
+    }
 }
 
 /// Bridge synchronous discovery to the shared bounded runner, including inside Tokio workers.
@@ -160,7 +243,7 @@ pub async fn run_git_capture_for_removal(
         args,
         None,
         Some(cwd),
-        env,
+        &GitEnvironment::new(env).map_err(|error| git_error(error.to_string(), false))?,
         timeout,
         max_output_bytes,
         DirectoryMode::Exclusive,
@@ -180,7 +263,7 @@ pub async fn run_git_capture_with_input(
         args,
         Some(input),
         cwd,
-        env,
+        &GitEnvironment::new(env).map_err(|error| git_error(error.to_string(), false))?,
         timeout,
         max_output_bytes,
         DirectoryMode::Shared,
@@ -192,7 +275,7 @@ async fn capture_git(
     args: &[String],
     input: Option<&[u8]>,
     cwd: Option<&Path>,
-    env: &HashMap<String, String>,
+    env: &GitEnvironment<'_>,
     timeout: Duration,
     max_output_bytes: usize,
     mode: DirectoryMode,
@@ -218,9 +301,11 @@ async fn capture_git(
         ),
         None => None,
     };
-    let mut command = Command::new("git");
-    hide_windows_console(&mut command);
-    command.args(args).env_clear().envs(sanitize_git_env(env));
+    let mut command = time::timeout_at(deadline, env.command())
+        .await
+        .map_err(|_| git_error("Git executable lookup timed out", true))?
+        .map_err(|error| git_error(error.to_string(), false))?;
+    command.args(args);
     if let Some(path) = cwd {
         command.current_dir(path);
     }
@@ -446,6 +531,58 @@ fn truncate_bytes(bytes: &[u8], max_bytes: usize) -> (Vec<u8>, bool) {
 /// Convert an owned argument list into a slice-friendly owned vector.
 pub fn owned_args(args: &[&str]) -> Vec<String> {
     args.iter().map(|arg| (*arg).to_owned()).collect()
+}
+
+#[cfg(test)]
+mod git_environment_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn git_path_never_searches_relative_to_the_workspace() {
+        let first = std::env::temp_dir().join("first");
+        let second = std::env::temp_dir().join("second");
+        let path = std::env::join_paths([
+            Path::new("."),
+            &first,
+            Path::new(""),
+            Path::new("bin"),
+            &second,
+        ])
+        .unwrap();
+        let mut env = HashMap::from([("PATH".to_owned(), path.into_string().unwrap())]);
+        let command = GitEnvironment::new(&env).unwrap().command().await.unwrap();
+        let expected = std::env::join_paths([first, second]).unwrap();
+        assert!(command
+            .as_std()
+            .get_envs()
+            .any(|(key, value)| key == "PATH" && value == Some(expected.as_os_str())));
+
+        env.insert("PATH".to_owned(), ".".to_owned());
+        assert!(GitEnvironment::new(&env).is_err());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn git_resolves_a_cmd_shim_from_the_filtered_child_path() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let target = root.path().join("git.exe");
+        std::fs::write(&target, []).unwrap();
+        std::fs::write(
+            bin.join("git.cmd"),
+            format!("\"{}\" %*\r\n", target.display()),
+        )
+        .unwrap();
+        let path = std::env::join_paths([Path::new("."), &bin]).unwrap();
+        let env = HashMap::from([("Path".to_owned(), path.into_string().unwrap())]);
+        let git = GitEnvironment::new(&env).unwrap();
+        let command = git.command().await.unwrap();
+        assert_eq!(command.as_std().get_program(), target.as_os_str());
+        std::fs::remove_file(bin.join("git.cmd")).unwrap();
+        let next = git.command().await.unwrap();
+        assert_eq!(next.as_std().get_program(), target.as_os_str());
+    }
 }
 
 #[cfg(test)]
