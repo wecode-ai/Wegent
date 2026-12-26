@@ -1921,6 +1921,61 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         child => child.type === 'text' && child.content
       )
 
+    it('does not restore a withdrawn link when the same read replaces its owner', async () => {
+      const parent = turn('A', 2, owner)
+      read([parent, turn('B', 4, output('draft', 3))], null)
+      await load()
+      expect(children()).toEqual(['draft'])
+      for (const child of [undefined, output('draft', 3, 'final'), undefined]) {
+        read([parent, turn('B', 4, child)], null)
+        await act(async () => {
+          await state.reloadTranscript(first, 'reconnect')
+        })
+        expect(children()).toEqual(child ? ['final'] : [])
+      }
+    })
+
+    it('follows nested ownership across pages and refreshes the inner output alone', async () => {
+      const inner = {
+        ...owner,
+        id: 'inner',
+        position: 3,
+        block: {
+          ...owner.block,
+          id: 'inner',
+          agent_thread_id: 'inner-thread',
+          parent_tool_use_id: 'worker',
+        },
+      }
+      const latest = (value?: string) => {
+        const page = turn('C', 5)
+        if (value) {
+          const item = output('nested', 6, value)
+          item.block.parent_tool_use_id = 'inner'
+          page.items.push(item)
+        }
+        read([page], 'before-C')
+      }
+      latest('initial')
+      await load()
+      read([turn('B', 4, inner)], 'before-B')
+      await act(() => state.loadMoreMessagesBefore())
+      read([turn('A', 2, owner)], null)
+      await act(() => state.loadMoreMessagesBefore())
+      const agents = () => collectMobileSubagents(state.messages)
+      expect(agents()).toMatchObject([
+        { id: 'worker', children: [{ id: 'inner' }] },
+        { id: 'inner', children: [{ content: 'initial' }] },
+      ])
+      for (const value of ['updated', undefined, 'restored']) {
+        latest(value)
+        await act(async () => {
+          await state.reloadTranscript(first, 'reconnect')
+        })
+        expect(agents()[1]?.children).toMatchObject(value ? [{ id: 'nested', content: value }] : [])
+      }
+    })
+
     it('keeps local output before a later child-only page through reconnects', async () => {
       const childOnly = (value: string) => ({
         ...turn('C', 6),

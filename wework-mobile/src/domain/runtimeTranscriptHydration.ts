@@ -58,7 +58,7 @@ export function hydrateRuntimeTranscript(
   const gaps = options.recovering || partial ? new Map<ChatMessage, InterruptedRow>() : undefined
   const edges = options.changedThread ? undefined : options.edges
   const { children, turns } = latestPageSource(transcript)
-  const updates = parentUpdates(edges, children)
+  const updates = parentUpdates(edges, children, turns)
   // Guidance can move a command between views. Collect exits for the
   // incoming native turns during the existing pass over observed items.
   const commandExits: CommandExits = new Map()
@@ -77,9 +77,12 @@ export function hydrateRuntimeTranscript(
   const incoming = excludeSupersededMessages(latest.page.messages, superseded)
   const snapshot = chatReducer([], { type: 'replace', messages: incoming })
   const snapshotIds = new Set(snapshot.map(message => message.id))
-  let firstOverlap = previous.findIndex(message => snapshotIds.has(message.id))
+  let firstOverlap = snapshotIds.size
+    ? previous.findIndex(message => snapshotIds.has(message.id))
+    : -1
   // A child-only page has no visible row. A verified native overlap still
   // covers the old tail, but not the earlier parent that owns those children.
+  let hiddenTail: Map<string, number> | undefined
   if (
     firstOverlap < 0 &&
     edges &&
@@ -88,19 +91,12 @@ export function hydrateRuntimeTranscript(
     latest.edges.latestChildren?.links.size &&
     !superseded.has(latest.first.id)
   ) {
-    const replaced = new Set<string | null>()
-    for (const id of edges.latest.keys()) {
-      if (id === latest.first.id || replaced.size) replaced.add(id)
+    hiddenTail = new Map()
+    for (const [id, source] of edges.latest) {
+      if (id && (id === latest.first.id || hiddenTail.size))
+        hiddenTail.set(id, source.sessionOffset ?? 0)
     }
-    firstOverlap = previous.findIndex(message => {
-      const id = message.subtaskId
-      return (
-        !!id &&
-        replaced.has(id) &&
-        (message.sessionOffset ?? 0) === (edges.latest.get(id)?.sessionOffset ?? 0)
-      )
-    })
-    if (firstOverlap < 0) firstOverlap = previous.length
+    firstOverlap = previous.length
   }
   const disjoint = firstOverlap < 0 || latest.gap !== undefined
   const resetPagination = loaded && disjoint
@@ -151,6 +147,14 @@ export function hydrateRuntimeTranscript(
   const retained: ChatMessage[] = []
   previous.forEach((message, index) => {
     const turn = activeTurn(message)
+    // Find the first replaced row during retention, not in a second history scan.
+    if (hiddenTail) {
+      const id = message.sessionOffset ? message.subtaskId : turn
+      if (id && hiddenTail.get(id) === (message.sessionOffset ?? 0)) {
+        firstOverlap = index
+        hiddenTail = undefined
+      }
+    }
     // A steer creates a new reply row, but only the first response may
     // identify its opening user. Carry proof across views of this turn only.
     if (openingTurn && turn === openingTurn && sameMessageTurn(message, first)) {
@@ -164,7 +168,7 @@ export function hydrateRuntimeTranscript(
       message = refreshRetainedParent(
         message,
         slots,
-        edges?.latestChildren,
+        edges,
         latest.edges.latestChildren,
         latest.edges.latest,
         superseded

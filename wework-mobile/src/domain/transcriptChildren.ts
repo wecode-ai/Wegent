@@ -18,9 +18,11 @@ import type { TranscriptEdges } from './runtimeTranscript'
 interface Child {
   turnId: string
   block: ProcessingBlock
+  agent?: string
 }
 export interface PendingChildren {
   links: BTree<string, Child[]>
+  parents: BTree<string, string>
 }
 
 function key(session: number | undefined, id: string) {
@@ -29,6 +31,7 @@ function key(session: number | undefined, id: string) {
 
 export function pendingChildren(turns: Turn[], later?: PendingChildren): PendingChildren {
   const page = new Map<string, Child[]>()
+  let parents: BTree<string, string> = later?.parents ?? EmptyBTree
   for (const turn of turns) {
     if (!turn.id) continue
     for (const item of turn.items) {
@@ -36,7 +39,11 @@ export function pendingChildren(turns: Turn[], later?: PendingChildren): Pending
       const block = item.block
       if (!block.parentToolUseId) continue
       const parent = key(turn.sessionOffset, block.parentToolUseId)
-      const child = { turnId: turn.id, block }
+      const child: Child = { turnId: turn.id, block }
+      if (block.type === 'subagent') {
+        child.agent = key(turn.sessionOffset, block.id)
+        parents = parents.with(child.agent, parent, true)
+      }
       const children = page.get(parent)
       if (children) children.push(child)
       else page.set(parent, [child])
@@ -46,7 +53,7 @@ export function pendingChildren(turns: Turn[], later?: PendingChildren): Pending
   for (const [parent, children] of page) {
     links = links.with(parent, prependHistory(children, links.get(parent) ?? [], 0), true)
   }
-  return { links }
+  return { links, parents }
 }
 
 // A verified overlap preserves the older cursor. The prefix leaving the
@@ -65,12 +72,37 @@ export function advanceChildHistory(
   }
   if (!moved.size) return olderChildren
   let links: BTree<string, Child[]> = olderChildren?.links ?? EmptyBTree
+  let parents: BTree<string, string> = olderChildren?.parents ?? EmptyBTree
   for (const [parent, children] of latestChildren.links.entries()) {
-    const prefix = children.filter(child => moved.has(child.turnId))
+    const prefix = children.filter(child => {
+      if (!moved.has(child.turnId)) return false
+      if (child.agent) parents = parents.with(child.agent, parent, true)
+      return true
+    })
     if (prefix.length)
       links = links.with(parent, appendHistory(links.get(parent) ?? [], prefix), true)
   }
-  return { links }
+  return { links, parents }
+}
+
+// Follow only reachable owners. Set iteration visits newly discovered
+// agents once, including when the protocol repeats a parent or forms a cycle.
+function linkedBlocks(
+  owners: Set<string>,
+  sources: (PendingChildren | undefined)[],
+  superseded: ReadonlySet<string>
+) {
+  const blocks: ProcessingBlock[] = []
+  for (const owner of owners) {
+    for (const source of sources) {
+      for (const link of source?.links.get(owner) ?? []) {
+        if (superseded.has(link.turnId)) continue
+        if (link.agent) owners.add(link.agent)
+        blocks.push(link.block)
+      }
+    }
+  }
+  return blocks
 }
 
 export function attachLaterChildren(
@@ -84,15 +116,10 @@ export function attachLaterChildren(
   turns.forEach((turn, index) => {
     let items: Turn['items'] | undefined
     turn.items.forEach((item, slot) => {
-      if (item.type !== 'block' || item.block.type !== 'subagent') return
+      if (item.type !== 'block' || item.block.type !== 'subagent' || item.block.parentToolUseId)
+        return
       const owner = key(turn.sessionOffset, item.block.id)
-      const children: ProcessingBlock[] = []
-      for (const source of [history, latest]) {
-        for (const link of source?.links.get(owner) ?? []) {
-          // Include local links before later ones. Nesting de-duplicates by block ID.
-          if (!superseded.has(link.turnId)) children.push(link.block)
-        }
-      }
+      const children = linkedBlocks(new Set([owner]), [history, latest], superseded)
       if (!children.length) return
       const [block] = nestWorkbenchProcessingBlocks([item.block, ...children])
       if (!block || block.type !== 'subagent' || block.id !== item.block.id) return
@@ -113,14 +140,38 @@ interface ParentSlot {
 
 // Record affected slots while indexing replay text. Unrelated tools and
 // parent rows must not be traversed again to refresh one child.
-export function parentUpdates(edges: TranscriptEdges | undefined, latest?: PendingChildren) {
+export function parentUpdates(
+  edges: TranscriptEdges | undefined,
+  latest?: PendingChildren,
+  turns?: TranscriptEdges['latest']
+) {
   const previous = edges?.latestChildren
-  if (!edges || (!previous?.links.size && !latest?.links.size)) return
+  const earlier = edges?.olderChildren
+  if (!edges || (!previous?.links.size && !latest?.links.size && !earlier?.links.size)) return
+  const ancestors = new Set<string>()
+  const parents = edges.olderChildren?.parents
+  if (parents?.size) {
+    for (const source of [previous, latest]) {
+      for (const child of source?.links.keys() ?? []) {
+        let parent = parents.get(child)
+        while (parent && !ancestors.has(parent)) {
+          ancestors.add(parent)
+          parent = parents.get(parent)
+        }
+      }
+    }
+  }
   const targets = new Map<ChatMessage, ParentSlot[]>()
   function observe(message: ChatMessage, id: string, index: number) {
     if (!message.subtaskId) return
     const owner = key(message.sessionOffset, id)
-    if (!previous?.links.has(owner) && !latest?.links.has(owner)) return
+    if (
+      !previous?.links.has(owner) &&
+      !latest?.links.has(owner) &&
+      !ancestors.has(owner) &&
+      !(turns?.has(message.subtaskId) && earlier?.links.has(owner))
+    )
+      return
     const slots = targets.get(message) ?? []
     slots.push({ index, owner })
     targets.set(message, slots)
@@ -128,32 +179,43 @@ export function parentUpdates(edges: TranscriptEdges | undefined, latest?: Pendi
   return { observe, targets }
 }
 
-// A partial reconnect may replace child output without returning its earlier
-// owner. Update only that page's children, before replaying concurrent events.
+// Remove links owned by the replaced page even when the parent is also in
+// that page. Otherwise live recovery can restore the withdrawn children.
 export function refreshRetainedParent(
   row: ChatMessage,
   slots: ParentSlot[],
-  previous: PendingChildren | undefined,
+  previous: TranscriptEdges | undefined,
   latest: PendingChildren | undefined,
   refreshed: ReadonlyMap<string | null, Turn>,
   superseded: ReadonlySet<string>
 ) {
-  if (!row.subtaskId || !row.blocks?.length || refreshed.has(row.subtaskId)) return row
+  if (!row.subtaskId || !row.blocks?.length) return row
+  const sources = [previous?.latestChildren]
+  if (refreshed.has(row.subtaskId)) sources.push(previous?.olderChildren)
   let blocks: ChatMessage['blocks']
   for (const { index, owner } of slots) {
     const block = row.blocks[index]!
     if (block.type !== 'subagent') continue
-    const remove = new Set<string>()
-    for (const link of previous?.links.get(owner) ?? []) {
-      if (refreshed.has(link.turnId) || superseded.has(link.turnId)) remove.add(link.block.id)
+    const owners = new Set<string>()
+    function retain(agent: ChatSubagentBlock, parent: string): ChatSubagentBlock {
+      owners.add(parent)
+      if (!agent.children?.length) return agent
+      const remove = new Set<string>()
+      for (const source of sources) {
+        for (const link of source?.links.get(parent) ?? []) {
+          if (refreshed.has(link.turnId) || superseded.has(link.turnId)) remove.add(link.block.id)
+        }
+      }
+      const children = reconcileChildren(agent.children, child => {
+        if (remove.has(child.id)) return
+        return child.type === 'subagent' ? retain(child, key(row.sessionOffset, child.id)) : child
+      })
+      return children === agent.children ? agent : { ...agent, children }
     }
-    const children: ProcessingBlock[] = []
-    for (const link of latest?.links.get(owner) ?? []) {
-      if (!superseded.has(link.turnId)) children.push(link.block)
-    }
-    if (!remove.size && !children.length) continue
-    const retained = block.children?.filter(child => !remove.has(child.id))
-    const [updated] = nestWorkbenchProcessingBlocks([{ ...block, children: retained }, ...children])
+    const retained = retain(block, owner)
+    const children = linkedBlocks(owners, [latest], superseded)
+    if (retained === block && !children.length) continue
+    const [updated] = nestWorkbenchProcessingBlocks([retained, ...children])
     if (updated?.type !== 'subagent' || updated.id !== block.id) continue
     blocks = replaceBlockContents(blocks ?? row.blocks, index, {
       ...block,
@@ -163,25 +225,33 @@ export function refreshRetainedParent(
   return blocks ? { ...row, blocks } : row
 }
 
-// Supersession can arrive after the child turn has rolled off the latest
-// page. Its canonical source survives on the nested block, not the parent.
-function retainedChildren(children: ProcessingBlock[], removed: ReadonlySet<string>) {
+function reconcileChildren(
+  children: ProcessingBlock[],
+  visit: (block: ProcessingBlock) => ProcessingBlock | undefined
+) {
   let kept: ProcessingBlock[] | undefined
   children.forEach((child, index) => {
-    if (removed.has(child.subtaskId)) {
-      kept ??= children.slice(0, index)
-      return
-    }
-    if (child.type === 'subagent' && child.children?.length) {
-      const nested = retainedChildren(child.children, removed)
-      if (nested !== child.children) {
-        kept ??= children.slice(0, index)
-        child = { ...child, children: nested }
-      }
-    }
-    kept?.push(child)
+    const next = visit(child)
+    if (next !== child) kept ??= children.slice(0, index)
+    if (next) kept?.push(next)
   })
   return kept ?? children
+}
+
+// Supersession can arrive after the child turn has rolled off the latest
+// page. Its canonical source survives on the nested block, not the parent.
+function retainedChildren(
+  children: ProcessingBlock[],
+  removed: ReadonlySet<string>
+): ProcessingBlock[] {
+  return reconcileChildren(children, child => {
+    if (removed.has(child.subtaskId)) return
+    if (child.type === 'subagent' && child.children?.length) {
+      const nested = retainedChildren(child.children, removed)
+      if (nested !== child.children) return { ...child, children: nested }
+    }
+    return child
+  })
 }
 
 // The snapshot reconciler already visits every block to preserve answer state.
