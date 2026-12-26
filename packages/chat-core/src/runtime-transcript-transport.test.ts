@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import { describe, expect, it, vi } from 'vitest'
-import { readRuntimeTranscript } from './runtime-transcript-transport'
+import { readRuntimeTaskList, readRuntimeTranscript } from './runtime-transcript-transport'
 
 const address = { taskId: 'task-1', threadId: 'thread-1', deviceId: 'device-1', refresh: true }
 const chunkSize = 360 * 1024
@@ -162,4 +162,31 @@ describe('lossless transcript transfer', () => {
       await readRuntimeTranscript(address, vi.fn().mockResolvedValue(valid.packets[0]))
     ).toEqual(JSON.parse('{"__proto__":"value"}'))
   })
+})
+
+it('stops reading a task list when cancelled as the second chunk arrives', async () => {
+  const controller = new AbortController()
+  const payload = Buffer.alloc(chunkSize).toString('base64')
+  let offset = 0
+  const request = async () => {
+    const start = offset
+    offset += chunkSize
+    if (start === chunkSize) controller.abort()
+    return {
+      taskListProtocolVersion: 1,
+      transfer: {
+        snapshotId: 'a'.repeat(32),
+        offset: start,
+        totalBytes: 3 * chunkSize,
+        encoding: 'gzip+base64+json',
+        nextOffset: offset < 3 * chunkSize ? offset : null,
+        payload,
+      },
+    }
+  }
+
+  await expect(readRuntimeTaskList({}, request, controller.signal)).rejects.toMatchObject({
+    name: 'AbortError',
+  })
+  expect(offset).toBe(2 * chunkSize)
 })

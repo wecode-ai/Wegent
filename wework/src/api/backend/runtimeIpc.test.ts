@@ -44,6 +44,18 @@ describe('desktop runtime IPC adapter', () => {
     expect(client.dispose).toBe(sharedClient.dispose)
     expect(RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS).toBe(15_000)
 
+    const controller = new AbortController()
+    controller.abort()
+    sharedClient.request.mockImplementationOnce(
+      async (_method, _params, _device, _timeout, signal) => {
+        signal.throwIfAborted()
+      }
+    )
+    await expect(
+      client.request('runtime.tasks.list', {}, 'cloud-1', undefined, controller.signal)
+    ).rejects.toBe(controller.signal.reason)
+    expect(getNetworkDiagnosticsSnapshot()).toBeNull()
+
     sharedClient.request.mockRejectedValueOnce(new Error('device offline'))
     await expect(client.request('runtime.tasks.list', {}, 'cloud-1')).rejects.toThrow(
       'device offline'

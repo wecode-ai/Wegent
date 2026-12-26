@@ -235,6 +235,11 @@ describe('createAuthenticatedSocketClient', () => {
     })
     await vi.waitFor(() => expect(rawSocket.socket.connect).toHaveBeenCalledTimes(1))
     expect(settled).toBe(false)
+    const controller = new AbortController()
+    const cancelled = client.ensureConnected(controller.signal)
+    controller.abort()
+    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' })
+    expect(settled).toBe(false)
 
     rawSocket.trigger('connect')
     await connection

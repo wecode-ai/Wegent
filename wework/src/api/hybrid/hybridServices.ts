@@ -387,9 +387,13 @@ export function createHybridWorkbenchServices(
       method: string,
       params?: Record<string, unknown>,
       deviceId?: string,
-      timeoutMs?: number
+      timeoutMs?: number,
+      signal?: AbortSignal
     ): Promise<T> => {
       account?.signal.throwIfAborted()
+      if (method === 'runtime.tasks.list' && signal) {
+        return cloudRuntimeTransport.request<T>(method, params, deviceId, timeoutMs, signal)
+      }
       return isNativeModelRuntimeMethod(method) && hasNativeModelReference(params)
         ? invokeDesktopHost<T>(
             'modelConfiguration.requestRuntime',
@@ -707,7 +711,16 @@ export function createHybridWorkbenchServices(
       return api
     }
     const api = createRuntimeWorkApiFromIpc(
-      (method, params) => {
+      (method, params, _deviceId, requestOptions) => {
+        if (method === 'runtime.tasks.list' && requestOptions?.signal) {
+          return cloudRuntimeIpc.request(
+            method,
+            params,
+            logicalDeviceId,
+            undefined,
+            requestOptions.signal
+          )
+        }
         const handle = params?.runtimeHandle as { wegentTeam?: { id?: number } } | undefined
         if (method === 'runtime.tasks.create' && handle?.wegentTeam?.id) {
           // The Backend caps execution at 600 seconds and allows five more for its ACK.

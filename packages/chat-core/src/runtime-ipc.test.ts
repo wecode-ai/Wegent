@@ -23,6 +23,14 @@ const onReconnect = vi.fn<(_callback: () => void) => () => void>(
 vi.mock("./socket", () => ({
   createSocketClient: vi.fn(() => ({
     socket,
+    getRawSocket: () => ({
+      timeout: (ms: number) => ({
+        emit(event: string, request: unknown, ack: (error: Error | null, result: unknown) => void) {
+          expect(ms).toBeGreaterThan(0)
+          socket.emit(event, request, (result: unknown) => ack(null, result))
+        },
+      }),
+    }),
     ensureConnected,
     connect,
     disconnect,
@@ -228,6 +236,75 @@ describe("createCloudRuntimeIpcClient", () => {
     ).rejects.toMatchObject({ code: "forbidden" });
     client.dispose();
   });
+
+  it('keeps cloud task list filters and rejects a changed snapshot before publishing', async () => {
+    const content = Array.from({ length: 26000 }, (_, i) =>
+      createHash('sha256').update(String(i)).digest('hex')
+    ).join('')
+    const expected = { success: true, workspaces: [{ tasks: [{ title: content }] }] }
+    const bytes = gzipSync(JSON.stringify(expected))
+    const chunk = 360 * 1024
+    expect(bytes.length).toBeGreaterThan(2 * chunk)
+    let changed = false
+    const released: string[] = []
+    let abortAfterFirst: AbortController | undefined
+    socket.emit.mockImplementation((_event, request, acknowledge) => {
+      expect(request.device_id).toBe('cloud-device')
+      expect(request.params).toMatchObject({ pendingOnly: true, taskListProtocolVersion: 1 })
+      const cursor = request.params.taskListTransfer
+      if (cursor?.release) {
+        released.push(cursor.snapshotId)
+        acknowledge({ ok: true, result: { success: true } })
+        return
+      }
+      abortAfterFirst?.abort()
+      const offset = cursor?.offset ?? 0
+      if (cursor) expect(cursor.snapshotId).toBe('a'.repeat(32))
+      const end = Math.min(offset + chunk, bytes.length)
+      acknowledge({
+        ok: true,
+        result: {
+          success: true,
+          taskListProtocolVersion: 1,
+          transfer: {
+            snapshotId: (changed && offset ? 'b' : 'a').repeat(32),
+            offset,
+            totalBytes: bytes.length,
+            encoding: 'gzip+base64+json',
+            nextOffset: end < bytes.length ? end : null,
+            payload: bytes.subarray(offset, end).toString('base64'),
+          },
+        },
+      })
+    })
+    const client = createCloudRuntimeIpcClient({
+      socketBaseUrl: 'https://cloud.example.com',
+      socketPath: '/socket.io',
+      getToken: () => 'token',
+    })
+    const list = () => client.request('runtime.tasks.list', { pendingOnly: true }, 'cloud-device')
+    await expect(list()).resolves.toEqual(expected)
+    expect(released).toEqual([])
+    changed = true
+    await expect(list()).rejects.toThrow('incomplete cloud task list')
+    expect(released).toEqual(['a'.repeat(32)])
+    const controller = new AbortController()
+    abortAfterFirst = controller
+    const pending = client.request(
+      'runtime.tasks.list',
+      { pendingOnly: true },
+      'cloud-device',
+      undefined,
+      controller.signal
+    )
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(released).toEqual(['a'.repeat(32), 'a'.repeat(32)])
+    const waiting = new AbortController()
+    socket.emit.mockImplementationOnce(() => waiting.abort())
+    await expect(client.request('runtime.tasks.list', {}, 'cloud-device', undefined, waiting.signal))
+      .rejects.toMatchObject({ name: 'AbortError' })
+    expect(socket.off).toHaveBeenCalledWith('disconnect', socket.on.mock.calls.at(-1)?.[1])
+  })
 
   it("assembles transcript chunks through the owning cloud device", async () => {
     const content = Array.from({ length: 18_000 }, (_, index) =>
