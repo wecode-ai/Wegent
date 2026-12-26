@@ -9,11 +9,19 @@ use crate::{
         session::ChatSessionSetup,
     },
 };
-use anyhow::Result;
+use anyhow::{Result, ensure};
+use serde_json::Value;
 use std::sync::Arc;
+use wegent_protocol::dispatch::ExecutionRequest;
+use wegent_task_store::task_store_subscription_reads::session_start_message_id;
 
 #[path = "subscription_dispatch/objects.rs"]
 mod objects;
+
+const REPLAY_PREFIX: &str = "Conversation history (JSON, for context):\n[";
+const REPLAY_SUFFIX: &str = "]\n\nCurrent request:\n";
+const REPLAY_WRAPPER_BYTES: usize = REPLAY_PREFIX.len() + REPLAY_SUFFIX.len();
+const MIN_MESSAGE_BYTES: usize = br#"{"role":"user","content":"a"}"#.len();
 
 pub(super) async fn submit(
     app: &Arc<AppState>,
@@ -46,7 +54,7 @@ pub(super) async fn submit(
 
 async fn dispatch(
     app: &AppState,
-    data: ContextData,
+    mut data: ContextData,
     setup: ChatSessionSetup,
     bots: TeamBots,
     bot: KindRow,
@@ -54,6 +62,13 @@ async fn dispatch(
     let Some(objects) = objects::load(app, &data, &setup).await? else {
         return Ok(());
     };
+    let session_start = session_start_message_id(&setup.task_json);
+    ensure!(
+        session_start == session_start_message_id(&objects.task)
+            && session_start.is_none_or(|start| start <= setup.user_message_id)
+            && super::context::execution_owns_placement(&objects.task, data.execution.id),
+        "Subscription execution placement changed before dispatch"
+    );
     let member = &objects.team.json.0["spec"]["members"][0];
     let request_id = format!("sub-celery-{}-{}", data.subscription.id, data.execution.id);
     use wegent_execution_preparation::subscription::HistoryLimit;
@@ -103,8 +118,8 @@ async fn dispatch(
                 executor_name: &objects.executor_name,
                 executor_namespace: &objects.executor_namespace,
                 executor_deleted: objects.executor_deleted,
-                new_session: false,
-                allow_new_session_fallback: false,
+                new_session: session_start == Some(setup.user_message_id),
+                allow_new_session_fallback: session_start.is_some(),
                 knowledge_base_refs: &[],
                 knowledge_base_names: &[],
                 web_runtime_guidance: false,
@@ -126,6 +141,33 @@ async fn dispatch(
         )
     })?;
     request.is_subscription = true;
+    if let Some(budget) = (session_start.is_some()
+        && request.new_session
+        && data.history_limit() > 0
+        && matches!(
+            create::routing::shell_type(&request).as_str(),
+            "ClaudeCode" | "Codex"
+        ))
+    .then(|| replay_budget(&request))
+    .filter(|budget| *budget >= REPLAY_WRAPPER_BYTES + MIN_MESSAGE_BYTES)
+    {
+        if let Some(dialogue) = data.cold_dialogue.take() {
+            apply_previous_dialogue(&mut request.prompt, dialogue.into_iter().map(Ok), budget)?;
+        } else if setup.memory_history.is_none() {
+            let rows = super::context::reload_history(app, &data, &setup).await?;
+            apply_previous_dialogue(
+                &mut request.prompt,
+                super::history::recent_dialogue(&rows),
+                budget,
+            )?;
+        } else {
+            apply_previous_dialogue(
+                &mut request.prompt,
+                super::history::recent_dialogue(&setup.existing_subtasks),
+                budget,
+            )?;
+        }
+    }
     let device = objects.task["spec"]["device_id"]
         .as_str()
         .filter(|id| !id.is_empty());
@@ -166,4 +208,121 @@ async fn dispatch(
         super::super::project::managed::dispatch(app, &request).await?
     }
     Ok(())
+}
+
+fn replay_budget(request: &ExecutionRequest) -> usize {
+    // The same model metadata is used by the native harness. Count bytes
+    // conservatively, leaving space for the current input and reserved output.
+    const DEFAULT_REPLAY_BYTES: usize = 64 * 1024;
+    let model = &request.model_config;
+    let size = |key: &str| {
+        wegent_llm_proxy::model_config::positive_token_limit(model.get(key))
+            .and_then(|n| usize::try_from(n).ok())
+    };
+    let window = size("model_context_window").or_else(|| size("context_window"));
+    let Some(window) = window else {
+        return DEFAULT_REPLAY_BYTES;
+    };
+    window
+        .saturating_sub(size("max_output_tokens").unwrap_or_default())
+        .saturating_sub(request.system_prompt.len())
+        .saturating_sub(request.prompt.as_str().map_or(0, str::len))
+        .min(super::history::REPLAY_BYTE_LIMIT)
+}
+
+fn apply_previous_dialogue(
+    prompt: &mut Value,
+    history: impl IntoIterator<Item = Result<Value>>,
+    budget: usize,
+) -> Result<()> {
+    let Some(current) = prompt.as_str() else {
+        return Ok(());
+    };
+    let mut remaining = budget.saturating_sub(REPLAY_WRAPPER_BYTES);
+    let mut replay = Vec::new();
+    let mut history = history.into_iter();
+    while remaining >= MIN_MESSAGE_BYTES
+        && let Some(message) = history.next()
+    {
+        let message = message?;
+        if message["content"].as_str().map_or(0, str::len) >= remaining {
+            break;
+        }
+        let encoded = serde_json::to_string(&message)?;
+        let size = encoded.len() + usize::from(!replay.is_empty());
+        if size > remaining {
+            break;
+        }
+        replay.push(encoded);
+        remaining -= size;
+    }
+    if !replay.is_empty() {
+        replay.reverse();
+        let mut expanded = String::from(REPLAY_PREFIX);
+        expanded.push_str(&replay.join(","));
+        expanded.push_str(REPLAY_SUFFIX);
+        expanded.push_str(current);
+        *prompt = Value::String(expanded);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_large_model_window_does_not_remove_the_replay_ceiling() {
+        let mut request = ExecutionRequest {
+            model_config: json!({"context_window": 2_000_000}),
+            ..ExecutionRequest::default()
+        };
+        assert_eq!(
+            replay_budget(&request),
+            super::super::history::REPLAY_BYTE_LIMIT
+        );
+        request.model_config = json!({"context_window": 1024, "max_output_tokens": 256});
+        request.prompt = json!("abc");
+        request.system_prompt = "def".into();
+        assert_eq!(replay_budget(&request), 762);
+        request.model_config =
+            json!({"model_context_window":0, "context_window":" 1024 ", "max_output_tokens":"256"});
+        assert_eq!(replay_budget(&request), 762);
+    }
+
+    #[test]
+    fn replay_never_skips_a_newer_message_to_fit_an_older_one() {
+        for content in ["x".repeat(200), "\\".repeat(50)] {
+            let mut prompt = json!("trigger");
+            let history = [
+                json!({"role":"assistant","content":content}),
+                json!({"role":"user","content":"old"}),
+            ];
+            apply_previous_dialogue(
+                &mut prompt,
+                history.into_iter().map(Ok),
+                REPLAY_WRAPPER_BYTES + 90,
+            )
+            .unwrap();
+            assert_eq!(prompt, "trigger");
+        }
+    }
+
+    #[test]
+    fn replay_keeps_recent_dialogue_and_the_original_trigger_within_budget() {
+        let history = [
+            json!({"role": "assistant", "content": "\\".repeat(1024)}),
+            json!({"role": "user", "content":"older prompt"}),
+            json!({"role": "assistant", "content":"recent result"}),
+        ];
+        let mut prompt = json!("unchanged trigger");
+        let budget = 120;
+        apply_previous_dialogue(&mut prompt, history.into_iter().rev().map(Ok), budget).unwrap();
+        let expanded = prompt.as_str().unwrap();
+        assert!(expanded.contains("recent result"));
+        assert!(!expanded.contains("older prompt"));
+        assert!(expanded.ends_with("unchanged trigger"));
+        assert!(expanded.len() <= budget + "unchanged trigger".len());
+    }
 }

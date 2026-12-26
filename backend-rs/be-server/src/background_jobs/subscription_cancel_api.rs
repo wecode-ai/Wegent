@@ -73,7 +73,7 @@ async fn cancel_owned(
         .map_err(unavailable)?;
     let task: i64 = row.get_required("task_id").map_err(unavailable)?;
     if task > 0 {
-        match execution::cancel_task(app, task, uid).await {
+        match execution::cancel_linked_task(app, task, uid, execution_id).await {
             // The task transaction expires the refreshed execution in the Source session.
             Ok(true) => {
                 row = mysql

@@ -296,6 +296,7 @@ class SubscriptionExecutionFixture(unittest.TestCase):
         *,
         preserve_history: bool = False,
         history_message_count: int = 10,
+        device_id: str | None = None,
         managed: bool = False,
     ) -> int:
         suffix = self.suffix
@@ -303,7 +304,8 @@ class SubscriptionExecutionFixture(unittest.TestCase):
         if self.shell_type != "Chat" and not managed:
             execution_target = {
                 "type": "local",
-                "device_id": os.environ.get("E2E_DEVICE_ID", "e2e-platform-device-1"),
+                "device_id": device_id
+                or os.environ.get("E2E_DEVICE_ID", "e2e-platform-device-1"),
             }
         self._api(
             "POST",
@@ -903,6 +905,100 @@ class SubscriptionExecutionNotificationDirectives(SubscriptionExecutionFixture):
 
 
 class CoordinateSubscriptionNotification(SubscriptionExecutionFixture):
+    def test_claudecode_target_switch_keeps_model_history(self) -> None:
+        self.shell_type = "ClaudeCode"
+        model_url = "http://localhost:9999"
+        first_device = os.environ.get("E2E_DEVICE_ID", "e2e-claudecode-device")
+        second_device = os.environ.get(
+            "E2E_COMPACTION_DEVICE_ID", "e2e-claudecode-compaction-device"
+        )
+        devices = {
+            item["device_id"]: item
+            for item in self._api("GET", "/api/devices").json()["items"]
+        }
+        for device in (first_device, second_device):
+            self.assertIn(device, devices)
+            self.assertEqual(devices[device]["status"], "online")
+        first_route = devices[first_device].get("socket_device_id") or first_device
+        second_route = devices[second_device].get("socket_device_id") or second_device
+        first_prompt = f"device-switch-first-{self.suffix}"
+        first_reply = f"device-switch-reply-{self.suffix}"
+        second_prompt = f"device-switch-second-{self.suffix}"
+        for prompt, reply in ((first_prompt, first_reply), (second_prompt, "Switched")):
+            self.client.post(
+                f"{model_url}/stream-rules",
+                json={"matchText": prompt, "responseContent": reply},
+            ).raise_for_status()
+            self.addCleanup(
+                self.client.delete,
+                f"{model_url}/stream-rules",
+                params={"matchText": prompt},
+            )
+        team = self._create_shell_resources("ClaudeCode")
+        subscription = self._create_subscription(
+            first_prompt, team, None, preserve_history=True, device_id=first_device
+        )
+        path = f"/api/subscriptions/{subscription}"
+        first_execution = self._api("POST", f"{path}/trigger").json()
+        first = self._wait_execution(subscription, first_execution["id"])
+        if first["task_id"]:
+            self.created.append(("task", first["task_id"]))
+        self.assertEqual(first["status"], "COMPLETED", first["error"])
+        self.assertIn(first_reply, first["summary"])
+        self.client.delete(
+            f"{model_url}/stream-rules", params={"matchText": first_prompt}
+        ).raise_for_status()
+
+        self._api(
+            "PUT",
+            path,
+            json={
+                "prompt_template": second_prompt,
+                "execution_target": {"type": "local", "device_id": second_device},
+            },
+        )
+        second_execution = self._api("POST", f"{path}/trigger").json()
+        second = self._wait_execution(subscription, second_execution["id"])
+        if second["task_id"] and second["task_id"] != first["task_id"]:
+            self.created.append(("task", second["task_id"]))
+        self.assertEqual(second["status"], "COMPLETED", second["error"])
+        self.assertIn("Switched", second["summary"])
+        self.assertEqual(second["task_id"], first["task_id"])
+        with SessionLocal() as db:
+            task = db.get(TaskResource, second["task_id"])
+            self.assertEqual(task.json["spec"]["device_id"], second_device)
+            saved = db.get(Kind, subscription)
+            self.assertEqual(saved.json["_internal"]["bound_task_id"], task.id)
+            assistants = (
+                db.query(Subtask)
+                .filter(
+                    Subtask.task_id == task.id, Subtask.role == SubtaskRole.ASSISTANT
+                )
+                .order_by(Subtask.message_id)
+                .all()
+            )
+            self.assertEqual(len(assistants), 2)
+            self.assertEqual(assistants[0].executor_name, f"device-{first_route}")
+            self.assertEqual(assistants[1].executor_name, f"device-{second_route}")
+
+        captures = self.client.get(f"{model_url}/captured-requests")
+        captures.raise_for_status()
+        prompts = [
+            json.dumps(capture["body"].get("messages", []))
+            for capture in captures.json()
+            if capture["url"].split("?", 1)[0].endswith("/messages")
+        ]
+        self.assertTrue(
+            any(
+                all(
+                    marker in prompt
+                    for marker in (first_prompt, first_reply, second_prompt)
+                )
+                for prompt in prompts
+            ),
+            "The new device model call did not receive both earlier turns and the current prompt",
+        )
+
     def test_silent_report_survives_coordinate_capability_warning(self) -> None:
         self._assert_coordinate_report_delivery(
             "No incidents in the scheduled check", "【静默】", []

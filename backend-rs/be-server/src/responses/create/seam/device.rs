@@ -76,7 +76,7 @@ pub(super) async fn dispatch_device_turn(
     device_route: &str,
     owner_user_id: i64,
 ) -> Result<(), FastApiError> {
-    set_subtask_executor(state, request, device_route, owner_user_id).await?;
+    let tables = set_subtask_executor(state, request, device_route, owner_user_id).await?;
     let Some(redis) = state.redis.as_ref() else {
         tracing::error!(task_id = request.task_id, "device dispatch has no Redis");
         return Err(FastApiError::internal());
@@ -116,10 +116,74 @@ pub(super) async fn dispatch_device_turn(
         &format!("device:{owner_user_id}:{device_route}"),
         &host,
     );
-    use brz_redis::Redis as _;
     let fence_key = format!("task:delete-fence:{}", request.task_id);
+    if request.is_subscription {
+        // Serialize the final publish with cancellation. A committed cancellation
+        // invalidates the assistant even if a later turn uses the same device.
+        use brz_mysql::MysqlTransaction as _;
+        let sql = format!(
+            "SELECT t.id FROM {} t STRAIGHT_JOIN {} s ON s.task_id=t.id \
+             WHERE t.id=? AND t.user_id=? AND t.is_active IN (1,2) AND t.kind='Task' \
+             AND s.id=? AND s.user_id=t.user_id AND s.status='RUNNING' AND s.executor_name=? \
+             AND JSON_UNQUOTE(JSON_EXTRACT(t.json,'$.status.status'))='RUNNING' FOR UPDATE",
+            tables.tasks, tables.subtasks
+        );
+        let mut delivered = false;
+        let result = crate::transaction_outcome::run(
+            &state.mysql,
+            async |tx| {
+                let bound: Option<i64> = tx
+                    .fetch_optional(
+                        sql,
+                        (
+                            request.task_id,
+                            owner_user_id,
+                            request.subtask_id,
+                            format!("device-{device_route}"),
+                        ),
+                    )
+                    .await
+                    .map_err(|error| {
+                        tracing::error!(%error, "subscription publication check failed");
+                        FastApiError::internal()
+                    })?;
+                if bound.is_none() {
+                    return Err(FastApiError::detail(
+                        StatusCode::CONFLICT,
+                        "Subscription turn superseded",
+                    ));
+                }
+                publish_device(redis, request.task_id, fence_key, &message).await?;
+                delivered = true;
+                Ok(crate::transaction_outcome::Completion::Commit(()))
+            },
+            FastApiError::internal,
+        )
+        .await;
+        // This transaction only holds a lock. The RUNNING write committed
+        // before it began, and a confirmed publish can no longer be rejected.
+        if delivered && result.is_err() {
+            tracing::warn!(
+                task_id = request.task_id,
+                subtask_id = request.subtask_id,
+                "subscription publication succeeded before the lock transaction failed"
+            );
+            return Ok(());
+        }
+        return result;
+    }
+    publish_device(redis, request.task_id, fence_key, &message).await
+}
+
+async fn publish_device(
+    redis: &brz_redis::RedisService,
+    task_id: i64,
+    fence_key: String,
+    message: &str,
+) -> Result<(), FastApiError> {
+    use brz_redis::Redis as _;
     let published: Result<i64, _> = redis
-        .eval(PUBLISH_UNLESS_DELETING, [fence_key], [message.as_str()])
+        .eval(PUBLISH_UNLESS_DELETING, [fence_key], [message])
         .await;
     match published {
         Ok(1) => Ok(()),
@@ -128,7 +192,7 @@ pub(super) async fn dispatch_device_turn(
             "Task deletion prevents device execution",
         )),
         Err(error) => {
-            tracing::error!(%error, task_id = request.task_id, "task:execute publish failed");
+            tracing::error!(%error, task_id, "task:execute publish failed");
             Err(FastApiError::internal())
         }
     }
@@ -154,7 +218,7 @@ async fn set_subtask_executor(
     request: &ExecutionRequest,
     runtime_device_id: &str,
     owner_user_id: i64,
-) -> Result<(), FastApiError> {
+) -> Result<wegent_task_store::task_store_edit::MessageEditTables, FastApiError> {
     let redis = state.redis.as_ref().ok_or_else(FastApiError::internal)?;
     let turn = wegent_execution_completion::persist::DeviceTurn {
         task: request.task_id,
@@ -239,7 +303,7 @@ async fn set_subtask_executor(
             "Subtask is no longer dispatchable",
         ));
     }
-    Ok(())
+    Ok(tables)
 }
 
 /// Dispatch the Responses turn through the ordinary traditional-device path.

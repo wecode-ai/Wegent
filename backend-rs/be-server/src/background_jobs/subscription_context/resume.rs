@@ -11,6 +11,7 @@ use wegent_task_store::{
     task_store_statements::{
         active_task_owned_labeled_statement, max_subtask_message_id_statement, subtask_projection,
     },
+    task_store_subscription_reads::{session_start_message_id, set_session_start_message_id},
 };
 
 struct Turn {
@@ -130,6 +131,7 @@ impl Turn {
         &self,
         tx: &mut MysqlTransactionService,
         ancestors: &[(Turn, i64)],
+        through: Option<i64>,
         limit: i64,
         memory: bool,
     ) -> Result<Vec<MysqlRow>> {
@@ -138,7 +140,7 @@ impl Turn {
         }
         let mut candidates = Vec::new();
         for (turn, cutoff) in
-            std::iter::once((self, None)).chain(ancestors.iter().map(|(t, c)| (t, Some(*c))))
+            std::iter::once((self, through)).chain(ancestors.iter().map(|(t, c)| (t, Some(*c))))
         {
             turn.check(tx, true).await?;
             let t = &turn.tables.subtasks;
@@ -202,6 +204,7 @@ impl Turn {
         tx: &mut MysqlTransactionService,
         before: &Value,
         document: &mut Value,
+        switched: bool,
     ) -> Result<AssistantExecutor> {
         self.check(tx, false).await?;
         let locked: MysqlRow = tx
@@ -223,16 +226,29 @@ impl Turn {
         let consumed = task_store::consume_executor_reference(document);
         if let Some(stripped) = consumed.stripped_json {
             *document = stripped;
+        }
+        if switched {
+            return Ok(AssistantExecutor::default());
+        }
+        if !consumed.executor.name.is_empty() {
             return Ok(consumed.executor);
         }
         self.check(tx, false).await?;
-        let previous: Option<MysqlRow> = tx
-            .fetch_optional(
+        let table = &self.tables.subtasks;
+        let previous: Option<MysqlRow> = if let Some(first) = session_start_message_id(document) {
+            tx.fetch_optional(
+                task_store::latest_assistant_executor_since_statement(table),
+                (self.task, first),
+            )
+            .await?
+        } else {
+            tx.fetch_optional(
                 task_store::latest_assistant_executor_statement(&self.tables.subtasks)
                     .replace('?', &self.task.to_string()),
                 (),
             )
-            .await?;
+            .await?
+        };
         let Some(row) = previous else {
             return Ok(AssistantExecutor::default());
         };
@@ -322,21 +338,15 @@ pub(super) async fn create(
             let hidden = task_column::<i64>(&row, "is_active") == Some(2);
             let raw_project_id = task_column::<i64>(&row, "project_id").filter(|id| *id > 0);
             let before = task_document(&row, owner)?;
+            ensure!(
+                !matches!(
+                    before["status"]["status"].as_str(),
+                    Some("PENDING" | "RUNNING" | "CANCELLING")
+                ),
+                "subscription task has another active turn"
+            );
             let mut doc = before.clone();
             let (bots, bot) = super::super::execution::bots(app, data).await?;
-            if let Some(device) = &data.device
-                && !device.trim().is_empty()
-                && doc["metadata"]["labels"]["taskType"]
-                    .as_str()
-                    .map(str::trim)
-                    != Some("code")
-                && doc["spec"]["device_id"]
-                    .as_str()
-                    .is_none_or(|id| id.trim().is_empty())
-            {
-                doc["spec"]["device_id"] = json!(device.trim());
-                let _device_updated = chrono::Local::now();
-            }
             let pending = chrono::Local::now();
             continuation::mark_pending(&mut doc, &model::iso(pending.naive_local()));
             let mut updated = chrono::Local::now();
@@ -347,12 +357,13 @@ pub(super) async fn create(
             }
             let ancestors = Turn::ancestors(app, tx, task, &before).await?;
             let existing_subtasks = turn
-                .history(tx, &ancestors, data.history_limit(), false)
+                .history(tx, &ancestors, None, data.history_limit(), false)
                 .await?;
             let memory_history = turn
                 .history(
                     tx,
                     &ancestors,
+                    None,
                     model::setting("MEMORY_CONTEXT_MESSAGES", 3).saturating_sub(1) as i64,
                     true,
                 )
@@ -366,11 +377,17 @@ pub(super) async fn create(
                 )
                 .await?;
             let ids = next_message_ids(maximum.max(ancestors.first().map(|(_, cutoff)| *cutoff)));
+            let starts_session =
+                apply_execution_target(&mut doc, data.device.as_deref(), ids.next_message_id);
+            if session_start_message_id(&doc).is_some() {
+                doc["metadata"]["labels"]["backgroundExecutionId"] =
+                    json!(data.execution.id.to_string());
+            }
             // Resolve the storage used by each member of the pair before taking
             // the executor lock. Both must still refer to the same physical task.
             turn.check(tx, false).await?;
             turn.check(tx, false).await?;
-            let executor = turn.executor(tx, &before, &mut doc).await?;
+            let executor = turn.executor(tx, &before, &mut doc, starts_session).await?;
             let reserved = turn.reserve(app, tx).await?;
             let at = |time: chrono::DateTime<chrono::Local>| {
                 time.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
@@ -401,6 +418,7 @@ pub(super) async fn create(
                     StatementArg::Int(task),
                 ],
             )?;
+            verify_execution_target(tx, data).await?;
             tx.execute(update, ()).await?;
             let inserted = task_store::create_subtask_pair_with_resolved_executor(
                 tx,
@@ -413,17 +431,6 @@ pub(super) async fn create(
                 &executor,
             )
             .await?;
-            if let (Some(redis), Some(created)) =
-                (app.redis.as_ref(), inserted.assistant_created_at)
-                && let Err(error) = crate::task_run_metrics::record_inserted_assistant_subtask(
-                    redis,
-                    inserted.assistant_subtask_id,
-                    created,
-                )
-                .await
-            {
-                tracing::warn!(%error,"subscription task metrics publish failed");
-            }
             let setup = session::ChatSessionSetup {
                 task_id: task,
                 workspace_id: 0,
@@ -446,6 +453,117 @@ pub(super) async fn create(
         || anyhow::anyhow!("subscription continuation failed"),
     )
     .await?;
+    if let (Some(redis), Some(created)) = (app.redis.as_ref(), setup.assistant_created_at)
+        && let Err(error) = crate::task_run_metrics::record_inserted_assistant_subtask(
+            redis,
+            setup.assistant_subtask_id,
+            created,
+        )
+        .await
+    {
+        tracing::warn!(%error,"subscription task metrics publish failed");
+    }
     finish_creation(app, data, &mut setup, &turn.tables, hidden).await?;
     Ok((setup, bots, bot))
+}
+
+pub(in crate::background_jobs) async fn reload_history(
+    app: &AppState,
+    data: &ContextData,
+    setup: &session::ChatSessionSetup,
+) -> Result<Vec<MysqlRow>> {
+    let task = setup.task_id;
+    let turn = Turn {
+        tables: app.task_store.message_edit_tables(task).await?,
+        lookup: app.task_store.task_lookup(task),
+        task,
+        owner: data.subscription.user_id,
+    };
+    transaction_outcome::run(
+        &app.mysql,
+        async |tx| {
+            let row = turn.read_task(tx).await?;
+            let doc = task_document(&row, turn.owner)?;
+            let ancestors = Turn::ancestors(app, tx, task, &doc).await?;
+            let history = turn
+                .history(
+                    tx,
+                    &ancestors,
+                    Some(setup.user_message_id - 1),
+                    data.history_limit(),
+                    false,
+                )
+                .await?;
+            Ok(Completion::Rollback(history))
+        },
+        || anyhow::anyhow!("failed to reload subscription history for dispatch"),
+    )
+    .await
+}
+
+pub(in crate::background_jobs) fn target_changed(task: &Value, configured: Option<&str>) -> bool {
+    let current = task["spec"]["device_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    current != configured
+}
+
+fn apply_execution_target(task: &mut Value, configured: Option<&str>, message_id: i64) -> bool {
+    if !target_changed(task, configured) {
+        // Editing an earlier message can truncate the session's first turn.
+        // Start a fresh native session at the newly allocated turn.
+        if session_start_message_id(task).is_some_and(|start| start >= message_id) {
+            set_session_start_message_id(task, message_id);
+            return true;
+        }
+        return false;
+    }
+
+    task["spec"]["device_id"] = json!(configured);
+    if configured.is_some() {
+        task["metadata"]["labels"]["taskType"] = json!("task");
+    } else if task["metadata"]["labels"]["taskType"] == "task"
+        && let Some(labels) = task["metadata"]["labels"].as_object_mut()
+    {
+        labels.remove("taskType");
+    }
+    set_session_start_message_id(task, message_id);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_device_preserves_history_and_moves_the_native_session_boundary() {
+        let mut task = json!({
+            "metadata": {"labels": {"taskType": "task"}},
+            "spec": {"device_id": "a", "fork": {
+                "sourceTaskId": 11, "afterMessageId": 4,
+                "runtime": {"sessions": [{"sessionId": "old"}]}
+            }}
+        });
+        assert!(apply_execution_target(&mut task, Some("b"), 17));
+        assert_eq!(task["spec"]["device_id"], "b");
+        assert_eq!(task["spec"]["fork"]["sourceTaskId"], 11);
+        assert_eq!(task["spec"]["fork"]["afterMessageId"], 4);
+        assert_eq!(
+            task["spec"]["fork"]["runtime"]["sessions"][0]["sessionId"],
+            "old"
+        );
+        assert_eq!(session_start_message_id(&task), Some(17));
+        assert!(!apply_execution_target(&mut task, Some("b"), 19));
+        assert_eq!(session_start_message_id(&task), Some(17));
+        assert!(apply_execution_target(&mut task, None, 19));
+        assert!(task["spec"]["device_id"].is_null());
+        assert_eq!(session_start_message_id(&task), Some(19));
+        assert!(apply_execution_target(&mut task, Some("a"), 21));
+        assert_eq!(task["spec"]["device_id"], "a");
+        assert_eq!(session_start_message_id(&task), Some(21));
+        assert!(apply_execution_target(&mut task, Some("a"), 9));
+        assert_eq!(session_start_message_id(&task), Some(9));
+        assert!(!apply_execution_target(&mut task, Some("a"), 11));
+    }
 }
