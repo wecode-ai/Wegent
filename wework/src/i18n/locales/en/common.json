@@ -7619,7 +7619,7 @@
       "receive_participating_issues_help": "Receive issues that list me as a participant across all projects.",
       "receive_independent_issues": "Independent issues",
       "default_processing": "Default for new projects",
-      "role_help": "Talk to any assistant directly, or ask the default assistant to delegate work."
+      "role_help": "Chat with any assistant or ask the default assistant to delegate"
     },
     "memory": {
       "title": "Memory",

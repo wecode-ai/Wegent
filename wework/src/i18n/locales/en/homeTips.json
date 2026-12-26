@@ -345,7 +345,7 @@
     {
       "id": "subagent",
       "module": "chat",
-      "text": "When AI delegates work, each robot on the right represents a subagent. Click one to see which tools it used and what it found."
+      "text": "Click the subagent progress beside the elapsed time in chat to see all subagents in the right panel."
     },
     {
       "id": "running",

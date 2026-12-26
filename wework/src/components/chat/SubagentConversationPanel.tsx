@@ -27,6 +27,7 @@ interface SubagentConversationPanelProps {
 }
 
 interface SubagentOverviewPanelProps {
+  focusRequest?: { activityId: string }
   blocks: SubagentBlock[]
   onSelect: OpenSubagent
 }
@@ -77,6 +78,7 @@ export function SubagentEnvironmentSummary({ blocks, onOpen }: SubagentEnvironme
 
 export const SubagentOverviewPanel = memo(function SubagentOverviewPanel({
   blocks,
+  focusRequest,
   onSelect,
 }: SubagentOverviewPanelProps) {
   const { t } = useTranslation('chat')
@@ -89,7 +91,12 @@ export const SubagentOverviewPanel = memo(function SubagentOverviewPanel({
       <div className="mx-auto w-full max-w-lg">
         {blocks.length ? (
           <DesktopConversationTranslation>
-            <SubagentActivityGroup blocks={blocks} onOpenSubagent={onSelect} variant="overview" />
+            <SubagentActivityGroup
+              focusRequest={focusRequest}
+              blocks={blocks}
+              onOpenSubagent={onSelect}
+              variant="overview"
+            />
           </DesktopConversationTranslation>
         ) : (
           <div className="text-center text-sm text-text-muted">{t('subagent.no_active')}</div>
