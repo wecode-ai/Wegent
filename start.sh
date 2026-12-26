@@ -2555,6 +2555,8 @@ start_services() {
 
     # 1. Start Backend
     if [ "$start_backend" = true ]; then
+        # Route workbench operations back through this development gateway.
+        local -x WEGENT_WORKBENCH_API_ORIGIN="http://127.0.0.1:$BACKEND_PORT"
         local backend_process_command="export WEGENT_LOCAL_LEGACY=1 && export WEGENT_HYBRID_STATE_FILE=\"$PID_DIR/backend-hybrid.state\" && export WEGENT_REPOSITORY_ROOT=\"$SCRIPT_DIR\" && export WEGENT_RS_PROJECT_DIR=\"$SCRIPT_DIR/$backend_rs_dir\" && exec \"$backend_rs_launcher\" --host 0.0.0.0 --port $BACKEND_PORT"
 
         # EXECUTOR_MANAGER_URL: URL for backend to call executor_manager

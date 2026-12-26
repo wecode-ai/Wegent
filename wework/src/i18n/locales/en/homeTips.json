@@ -975,6 +975,14 @@
     {
       "id": "ganttSchedule",
       "text": "Drag an unscheduled Issue from below the Gantt chart onto the timeline to set its dates."
+    },
+    {
+      "id": "customMcp",
+      "text": "Choose Plugins → Create → Add MCP server to give Codex access to your tools on this device."
+    },
+    {
+      "id": "linkProjectIssue",
+      "text": "Choose “Link existing sub-issue” in issue details, select another project, then search by title or ID."
     }
   ]
 }

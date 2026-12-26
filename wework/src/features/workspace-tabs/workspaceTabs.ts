@@ -1,3 +1,6 @@
+import { resolveDshRoute } from '@/features/dsh-runtime/dshRoutes'
+import { getDshApps } from '@/features/dsh-runtime/dshApps'
+
 export type WorkspaceTabKind = 'task' | 'board' | 'agent' | 'auxiliary'
 
 export interface WorkspaceTab {
@@ -178,5 +181,3 @@ export const workspaceTabParams = {
   id: WORKSPACE_TAB_PARAM,
   title: WORKSPACE_TAB_TITLE_PARAM,
 }
-import { resolveDshRoute } from '@/features/dsh-runtime/dshRoutes'
-import { getDshApps } from '@/features/dsh-runtime/dshApps'

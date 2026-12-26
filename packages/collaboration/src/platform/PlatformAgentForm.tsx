@@ -20,7 +20,8 @@ import { AgentTeamPanel } from './AgentTeamPanel'
 import { ConfirmDialog } from './ConfirmDialog'
 import { MaintainedAgentForm } from './MaintainedAgentForm'
 import { agentAccessMessages } from './agentAccessMessages'
-import { marketPermissions } from './agentMarketModel'
+import { AgentInstancePanel } from './AgentInstancePanel'
+import { agentMarketMessages, marketPermissions } from './agentMarketModel'
 import type { AgentProject } from './ProjectAgentPages'
 import { platformMessages, type PlatformMessages } from './platformMessages'
 import type { CollaborationPlatformHostAdapter } from './types'
@@ -329,6 +330,16 @@ export function PlatformAgentForm(props: Props) {
     savingAccess: savingAccess || savingPolicy,
     ownerType: agent?.owner_type,
     maintainer: project?.editor ? project.name : ownerName + summary + more,
+    instance:
+      !creating && !project && !local && teamId && host.agentInstances && tab === 'basics' ? (
+        <AgentInstancePanel
+          key={teamId}
+          team={teamId}
+          api={host.agentInstances}
+          copy={agentMarketMessages[locale].instance}
+          manage
+        />
+      ) : null,
     delegate:
       permissions?.delegate && teamId && host.delegateIssue
         ? () => host.delegateIssue?.({ kind: 'agent', id: teamId })

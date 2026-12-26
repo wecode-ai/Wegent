@@ -39,6 +39,7 @@ import { parseStandInEntry, type StandInEntryError } from './standInEntry'
 import { StandInHomeSetup } from './StandInHomeSetup'
 import { StandInHomeWorkspace } from './StandInHomeWorkspace'
 import { StandInOverviewPage } from './StandInOverviewPage'
+import { StandInGroupVisibilitySetting } from './StandInGroupVisibilitySetting'
 import { StandInRoleLifecycle } from './StandInRoleLifecycle'
 import { StoppedStandInRoles } from './StoppedStandInRoles'
 import type { StandInStarterRequest } from './StandInWelcome'
@@ -271,13 +272,9 @@ function AccountStandInWorkspace({
     else if (
       binding &&
       (!target ||
-        (binding.status !== 'active' &&
-          binding.status !== 'stopping' &&
-          !(verifiedStoppedPrimary && entry.kind === 'identity') &&
-          !(binding.status === 'stopped' && entry.kind === 'conversation')))
+        (binding.status !== 'active' && binding.status !== 'stopping' && !verifiedStoppedPrimary))
     )
       entryError = 'not_found'
-    else if (entry.kind === 'conversation') entryError = 'unsupported'
     else if (result?.kind === 'error') entryError = result.error
   }
   const entryLoading =
@@ -399,6 +396,10 @@ function AccountStandInWorkspace({
     availableDeviceIds
   )
   const bindDevice = (device: string) => instance.bind({ userId, backendUrl, deviceId: device })
+  const groupVisibility =
+    account && readAccount && publishAccount && services.personalAssistantAccountApi
+      ? { account, readAccount, publishAccount, api: services.personalAssistantAccountApi }
+      : undefined
   const deviceManagement = (
     <Button
       variant="outline"
@@ -428,7 +429,6 @@ function AccountStandInWorkspace({
       )),
     [publishAccount, ownerId, localDeviceId, deviceId, devices, services]
   )
-
   const definitionBackupAction = account ? (
     <div className="flex flex-wrap items-center gap-2">
       <ControlButton
@@ -517,7 +517,7 @@ function AccountStandInWorkspace({
       {failure && !entryError && (
         <StandInRouteFailure
           inline={Boolean(binding)}
-          title={t('assistant.entry.loadTitle')}
+          title={t('standIn.entry.loadTitle')}
           description={failure}
           retryTestId="stand-in-project-catalog-retry"
           retryDisabled={
@@ -557,7 +557,7 @@ function AccountStandInWorkspace({
       )}
       {entryError ? (
         <StandInRouteFailure
-          title={t('assistant.entry.linkTitle')}
+          title={t('standIn.entry.linkTitle')}
           description={
             entryError === 'lookup_failed' &&
             (failure || (result?.kind === 'error' && result.cause))
@@ -566,7 +566,7 @@ function AccountStandInWorkspace({
                   result?.kind === 'error' ? result.cause : undefined,
                   'load_settings_failed'
                 ))
-              : t(`assistant.entry.errors.${entryError}`)
+              : t(`standIn.entry.errors.${entryError}`)
           }
           onReturn={returnToAssistant}
           onRetry={
@@ -603,6 +603,9 @@ function AccountStandInWorkspace({
             {t('standIn.workspace.execution_device_help')}
           </p>
           {deviceManagement}
+          {!embedded && binding.status === 'unavailable' && groupVisibility && (
+            <StandInGroupVisibilitySetting source={groupVisibility} />
+          )}
         </section>
       ) : embedded && recoveryContent ? (
         recoveryContent
@@ -632,91 +635,95 @@ function AccountStandInWorkspace({
           )}
         </StandInHomeSetup>
       ) : api ? (
-        <>
-          <StandInOverviewPage
-            key={JSON.stringify([ownerId, selectedDevice, contentRoute])}
-            ref={overview}
-            rightWorkspaceAction={rightWorkspaceAction}
-            stoppedContent={recoveryContent}
-            linkedRole={independentRole?.profileId}
-            directoryErrorForDevice={directory?.errorForDevice}
-            primarySettingsActions={definitionBackupAction}
-            roleLifecycleActions={roleLifecycleActions}
-            isKnownAssistantDevice={isKnownAssistantDevice}
-            account={account}
-            onBindDevice={
-              account && publishAccount && services.personalAssistantAccountApi
-                ? async (roleId, device) => {
-                    if (roleId === '@primary') return bindDevice(device)
-                    const currentAccount = readAccount?.() ?? account
-                    const definitions = currentAccount.definitions.map(entry => ({
-                      roleId: entry.roleId,
-                      name: assistantDefinitionName(entry) ?? '',
-                      prompt: entry.ghost.spec.systemPrompt,
-                      executionDeviceId:
-                        entry.roleId === roleId
-                          ? device
-                          : entry.bot.spec?.execution_policy?.environment_id,
-                    }))
-                    const cloudApi = services.personalAssistantAccountApi!
-                    try {
-                      publishAccount(
-                        await cloudApi.updateDefinitions(currentAccount.revision, definitions)
+        <StandInOverviewPage
+          key={JSON.stringify([ownerId, selectedDevice, contentRoute])}
+          ref={overview}
+          rightWorkspaceAction={rightWorkspaceAction}
+          stoppedContent={recoveryContent}
+          linkedRole={independentRole?.profileId}
+          directoryErrorForDevice={directory?.errorForDevice}
+          primarySettingsActions={definitionBackupAction}
+          groupVisibility={groupVisibility}
+          roleLifecycleActions={roleLifecycleActions}
+          isKnownAssistantDevice={isKnownAssistantDevice}
+          account={account}
+          onBindDevice={
+            account && publishAccount && services.personalAssistantAccountApi
+              ? async (roleId, device) => {
+                  if (roleId === '@primary') return bindDevice(device)
+                  const currentAccount = readAccount?.() ?? account
+                  const definitions = currentAccount.definitions.map(entry => ({
+                    roleId: entry.roleId,
+                    name: assistantDefinitionName(entry) ?? '',
+                    prompt: entry.ghost.spec.systemPrompt,
+                    executionDeviceId:
+                      entry.roleId === roleId
+                        ? device
+                        : entry.bot.spec?.execution_policy?.environment_id,
+                  }))
+                  const cloudApi = services.personalAssistantAccountApi!
+                  try {
+                    publishAccount(
+                      await cloudApi.updateDefinitions(currentAccount.revision, definitions)
+                    )
+                  } catch (cause) {
+                    const latest = await cloudApi.get().catch(() => null)
+                    if (latest) {
+                      publishAccount(latest)
+                      if (
+                        latest.definitions.find(entry => entry.roleId === roleId)?.bot.spec
+                          ?.execution_policy?.environment_id === device
                       )
-                    } catch (cause) {
-                      const latest = await cloudApi.get().catch(() => null)
-                      if (latest) {
-                        publishAccount(latest)
-                        if (
-                          latest.definitions.find(entry => entry.roleId === roleId)?.bot.spec
-                            ?.execution_policy?.environment_id === device
-                        )
-                          return
-                      }
-                      throw cause
+                        return
                     }
+                    throw cause
                   }
-                : undefined
-            }
-            onSelectAssistantDevice={independentRole ? undefined : bindDevice}
-            initialProfileId={pendingSettingsRequest ? roleLocation?.roleId : undefined}
-            initialSelectedRoleId={roleLocation?.roleId}
-            reportOpen={reportOpen}
-            onReportChange={setReportOpen}
-            starterHome={starterHome}
-            pendingStarter={pendingStarter}
-            onStarterRequestChange={setPendingStarter}
-            initialDeviceId={selectedDevice}
-            primaryDeviceId={deviceId}
-            roleLocations={directory?.roles}
-            localDeviceId={localDeviceId}
-            entryRequestKey={entryRequestKey}
-            entryRoute={contentRoute}
-            settingsRequestKey={pendingSettingsRequest}
-            onSettingsRequestOpened={setOpenedSettingsRequest}
-            initialWorkView={scheduled ? 'scheduled' : creating ? 'create' : 'work'}
-            onSelectLocation={
-              independentRole
-                ? (device, role, openSettings) => {
-                    if (!role || role === '@primary') returnToAssistant()
-                    else {
-                      const params = new URLSearchParams({ deviceId: device, profileId: role })
-                      if (openSettings) params.set('settingsRequest', crypto.randomUUID())
-                      navigateTo('/stand-in?' + params.toString())
-                    }
+                }
+              : undefined
+          }
+          onSelectAssistantDevice={independentRole ? undefined : bindDevice}
+          initialProfileId={pendingSettingsRequest ? roleLocation?.roleId : undefined}
+          initialSelectedRoleId={roleLocation?.roleId}
+          reportOpen={reportOpen}
+          onReportChange={setReportOpen}
+          starterHome={starterHome}
+          pendingStarter={pendingStarter}
+          onStarterRequestChange={setPendingStarter}
+          initialDeviceId={selectedDevice}
+          primaryDeviceId={deviceId}
+          roleLocations={directory?.roles}
+          localDeviceId={localDeviceId}
+          entryRequestKey={entryRequestKey}
+          entryRoute={contentRoute}
+          settingsRequestKey={pendingSettingsRequest}
+          onSettingsRequestOpened={setOpenedSettingsRequest}
+          initialWorkView={scheduled ? 'scheduled' : creating ? 'create' : 'work'}
+          onSelectLocation={
+            independentRole
+              ? (device, role, openSettings) => {
+                  if (!role || role === '@primary') returnToAssistant()
+                  else {
+                    const params = new URLSearchParams({ deviceId: device, profileId: role })
+                    if (openSettings) params.set('settingsRequest', crypto.randomUUID())
+                    navigateTo('/stand-in?' + params.toString())
                   }
-                : workspaceSource.selectLocation
-            }
-            api={api}
-            projects={projects}
-            services={assistantServices}
-            devices={devices}
-            userId={ownerId}
-            active={active}
-            onCancel={onClose}
-            onOpenTask={onOpenTask}
-          />
-        </>
+                }
+              : workspaceSource.selectLocation
+          }
+          api={api}
+          projects={projects}
+          projectDirectory={{
+            loading: view.loadingProjects,
+            error: Boolean(projectError),
+            refresh: workspaceSource.reloadProjects,
+          }}
+          services={assistantServices}
+          devices={devices}
+          userId={ownerId}
+          active={active}
+          onCancel={onClose}
+          onOpenTask={onOpenTask}
+        />
       ) : (
         <p role="alert" className="p-5 text-sm">
           {t('standIn.errors.backend_connection_unavailable')}

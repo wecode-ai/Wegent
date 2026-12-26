@@ -87,8 +87,8 @@ export function standInProcessingActor(
   running: boolean
 ) {
   const origin = handle?.origin as Record<string, unknown> | undefined
-  return running && origin?.initiatedBy === 'stand_in' && typeof origin.roleName === 'string'
-    ? { kind: 'stand_in' as const, name: origin.roleName }
+  return running && origin?.initiatedBy === 'stand_in'
+    ? { kind: 'stand_in' as const, name: '' }
     : undefined
 }
 

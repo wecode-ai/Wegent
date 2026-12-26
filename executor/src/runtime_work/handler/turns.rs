@@ -1245,6 +1245,9 @@ impl RuntimeWorkRpcHandler {
             }
         }
         let journaled_goal = self.turn_runs_active_goal(&turn);
+        if !journaled_goal {
+            command_journal::bind_recovery_command(&mut turn);
+        }
         let previous_goal_status = self
             .store
             .read_task(&local_task_id, |link| link.goal_execution_status.clone())

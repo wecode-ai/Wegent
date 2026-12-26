@@ -64,6 +64,11 @@ export function hostDisconnectHandler(ctx) {
   return () => exit(0)
 }
 
+// Only trusted services on the private pipe can send requests with a browser session.
+function privateCapability(name) {
+  return name.startsWith('secureStorage.') || name === 'browser.projectPost'
+}
+
 async function describe(req, res, client) {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     methodNotAllowed(res, 'GET, HEAD')
@@ -75,9 +80,7 @@ async function describe(req, res, client) {
     200,
     {
       ...description,
-      capabilities: description.capabilities.filter(
-        capability => !capability.startsWith('secureStorage.')
-      ),
+      capabilities: description.capabilities.filter(capability => !privateCapability(capability)),
     },
     req.method === 'HEAD'
   )
@@ -94,9 +97,12 @@ async function invoke(req, res, client) {
     if (!isRecord(body) || typeof body.capability !== 'string' || !isRecord(body.params)) {
       throw new ElectronHostError('invalid_params', 'Request must contain capability and params')
     }
-    // Secret operations are available only to trusted DSH services over the private host pipe.
-    if (body.capability.startsWith('secureStorage.')) {
-      throw new ElectronHostError('capability_denied', 'Secret storage is not available over HTTP')
+    // Browser writes and secrets stay on the private host pipe.
+    if (privateCapability(body.capability)) {
+      throw new ElectronHostError(
+        'capability_denied',
+        'Private operation is not available over HTTP'
+      )
     }
     const result = await client.invoke(body.capability, body.params)
     sendJson(res, 200, { ok: true, result: result ?? null })

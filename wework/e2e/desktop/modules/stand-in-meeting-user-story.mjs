@@ -27,6 +27,7 @@ const RECORD = 'MEETING_MATERIALS_SOURCE'
 const WORK = 'MEETING_PREPARATION_READ_ORIGINAL'
 const TITLE = '发布评审会原始材料'
 const REQUEST = '整理下一场会议的背景、待确认问题和相关资料，标出信息冲突。'
+const DELEGATED = '正在核对会议原始材料，简报完成后会直接在这里告诉你。'
 const RESULT = '发布评审会：导出功能已完成，回滚负责人仍需确认。'
 const MATERIALS = `${RECORD}
 会议名称：发布评审会
@@ -72,7 +73,7 @@ export function createMeetingUserStory(options) {
     const created = output(body, 'meeting-story-delegate')
     assert.equal(created.accepted, true)
     workerTaskId = created.taskId
-    return [assistantMessage('正在核对会议原始材料，简报完成后会直接在这里告诉你。')]
+    return [assistantMessage(DELEGATED)]
   }
 
   function readMaterials(body) {
@@ -208,6 +209,12 @@ export function createMeetingUserStory(options) {
           'clickWhenEnabled',
           `${STORY_CHAT} [data-testid="send-message-button"]`
         )
+        // Delegation and the return of the worker's result are separate assistant turns.
+        await control.command('waitFor', `${STORY_CHAT} [data-testid="message-assistant"]`, {
+          text: DELEGATED,
+          timeoutMs: options.modelResponseTimeoutMs,
+        })
+        assert.ok(workerTaskId, 'The assistant must delegate the meeting brief before reporting it')
         const transcript = await assertStoryPrimaryOutcome(
           control,
           (method, params) => rpc(control, method, params),

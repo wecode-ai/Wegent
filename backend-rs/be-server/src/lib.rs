@@ -181,6 +181,9 @@ pub use mcp::interactive_form_question::{
 };
 #[cfg(test)]
 mod app_test_support;
+#[cfg(test)]
+#[path = "../tests/support/assignments_fixture.rs"]
+pub mod assignments_fixture;
 mod external_connector_authorization;
 mod mcp_authorization;
 mod mcp_identity;

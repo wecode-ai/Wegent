@@ -26,6 +26,7 @@
 //! ordered by `delivered_at DESC`. `_delivery_response` renders the row fields,
 //! its `delivery_asset` rows ordered by `relative_path`, and the
 //! `metadata.fulfillments` list.
+mod assets;
 mod detail;
 
 use chrono::NaiveDateTime;

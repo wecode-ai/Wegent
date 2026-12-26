@@ -1,14 +1,11 @@
 import { useState, type FormEvent } from 'react'
 
-import { SelectField } from '@wegent/collaboration/controls/SelectField'
-import { Textarea } from '@wegent/collaboration/controls/Textarea'
-import { Button } from '@wegent/collaboration/markdown/Button'
-import { TextField as Input } from '@wegent/collaboration/controls/TextField'
-import { useTranslation } from '@/hooks/useTranslation'
-import type {
-  ExternalAgentRegistration,
-  ExternalAgentRegistrationResult,
-} from '@/api/agentResources'
+import { SelectField } from '../controls/SelectField'
+import { Textarea } from '../controls/Textarea'
+import { Button } from '../markdown/Button'
+import { TextField as Input } from '../controls/TextField'
+import type { CollaborationTranslate } from '../i18n'
+import type { ExternalAgentRegistration, ExternalAgentRegistrationResult } from './externalAgentApi'
 
 const templates = {
   'application/json': [
@@ -38,16 +35,24 @@ const templates = {
 type ContentType = keyof typeof templates
 
 type Props = {
+  translate: CollaborationTranslate
   create(input: ExternalAgentRegistration): Promise<ExternalAgentRegistrationResult>
   checkConnection(agentId: string): Promise<{ connected: boolean }>
   onBack(): void
   onCreated(keepOpen?: boolean): Promise<void>
 }
 
-export function ExternalProjectAgentForm({ create, checkConnection, onBack, onCreated }: Props) {
-  const { t, i18n } = useTranslation('common')
+export function ExternalProjectAgentForm({
+  translate: t,
+  create,
+  checkConnection,
+  onBack,
+  onCreated,
+}: Props) {
   const [name, setName] = useState('')
-  const [type, setType] = useState<'hook' | 'worker'>('hook')
+  const [type, setType] = useState<ExternalAgentRegistration['type']>('hook')
+  const [cardUrl, setCardUrl] = useState('')
+  const [token, setToken] = useState('')
   const [url, setUrl] = useState('')
   const [method, setMethod] = useState('POST')
   const [contentType, setContentType] = useState<ContentType>('application/json')
@@ -82,24 +87,40 @@ export function ExternalProjectAgentForm({ create, checkConnection, onBack, onCr
       const result =
         saved ??
         (await create(
-          type === 'worker'
-            ? { name: name.trim(), type }
-            : {
+          type === 'a2a'
+            ? {
                 name: name.trim(),
                 type,
-                hook: {
-                  url: url.trim(),
-                  method,
-                  contentType,
-                  template,
-                  headers: authorization ? { Authorization: authorization } : {},
+                a2a: {
+                  cardUrl: cardUrl.trim(),
+                  bearerToken: token.trim() || undefined,
                 },
               }
+            : type === 'worker'
+              ? { name: name.trim(), type }
+              : {
+                  name: name.trim(),
+                  type,
+                  hook: {
+                    url: url.trim(),
+                    method,
+                    contentType,
+                    template,
+                    headers: authorization ? { Authorization: authorization } : {},
+                  },
+                }
         ))
+      setToken('')
       setSaved(result)
       await onCreated(Boolean(result.workerToken && !saved))
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t('externalAgent.saveFailed'))
+      setError(
+        type === 'a2a'
+          ? t('externalAgent.a2aError')
+          : cause instanceof Error
+            ? cause.message
+            : t('externalAgent.saveFailed')
+      )
     } finally {
       setBusy(false)
     }
@@ -165,7 +186,7 @@ export function ExternalProjectAgentForm({ create, checkConnection, onBack, onCr
             <a
               className="justify-self-start text-sm text-text-primary underline underline-offset-4"
               data-testid="external-agent-worker-guide"
-              href={`https://github.com/wecode-ai/Wegent/blob/main/docs/${i18n.language.startsWith('zh') ? 'zh' : 'en'}/wework/external-agent-protocol.md`}
+              href={`https://github.com/wecode-ai/Wegent/blob/main/docs/${t.locale === 'zh-CN' ? 'zh' : 'en'}/wework/external-agent-protocol.md`}
               target="_blank"
               rel="noreferrer"
             >
@@ -196,18 +217,45 @@ export function ExternalProjectAgentForm({ create, checkConnection, onBack, onCr
             </label>
             <label className="grid gap-1 text-sm">
               {t('externalAgent.transport')}
-              <SelectField<'hook' | 'worker'>
+              <SelectField<ExternalAgentRegistration['type']>
                 value={type}
                 options={[
                   { value: 'hook', label: t('externalAgent.hook') },
                   { value: 'worker', label: t('externalAgent.worker') },
+                  { value: 'a2a', label: t('externalAgent.a2a') },
                 ]}
                 onChange={setType}
                 testId="external-agent-transport"
                 accessibleLabel={t('externalAgent.transport')}
               />
             </label>
-            {type === 'hook' ? (
+            {type === 'a2a' ? (
+              <>
+                <label className="grid gap-1 text-sm">
+                  {t('externalAgent.cardUrl')}
+                  <Input
+                    type="url"
+                    value={cardUrl}
+                    required
+                    placeholder="https://agent.example.com/.well-known/agent-card.json"
+                    data-testid="external-agent-card-url"
+                    onChange={e => setCardUrl(e.target.value)}
+                  />
+                  <span className="text-text-secondary">{t('externalAgent.a2aHint')}</span>
+                </label>
+                <label className="grid gap-1 text-sm">
+                  {t('externalAgent.bearerToken')}
+                  <Input
+                    type="password"
+                    maxLength={4096}
+                    autoComplete="off"
+                    value={token}
+                    data-testid="external-agent-bearer"
+                    onChange={e => setToken(e.target.value)}
+                  />
+                </label>
+              </>
+            ) : type === 'hook' ? (
               <>
                 <label className="grid gap-1 text-sm">
                   {t('externalAgent.hookUrl')}
@@ -225,7 +273,10 @@ export function ExternalProjectAgentForm({ create, checkConnection, onBack, onCr
                     {t('externalAgent.method')}
                     <SelectField
                       value={method}
-                      options={['POST', 'PUT', 'PATCH'].map(value => ({ value, label: value }))}
+                      options={['POST', 'PUT', 'PATCH'].map(value => ({
+                        value,
+                        label: value,
+                      }))}
                       onChange={setMethod}
                       testId="external-agent-hook-method"
                       accessibleLabel={t('externalAgent.method')}

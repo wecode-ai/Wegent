@@ -29,6 +29,7 @@ mod assistant;
 mod create;
 mod invitations;
 mod participants;
+mod progress;
 pub(crate) mod share;
 use participants::{ResourceInvitation, ResourceParticipant};
 
@@ -38,13 +39,14 @@ fn select_issue(include_attachments: bool) -> String {
     } else {
         "JSON_REMOVE(loop_items.metadata,'$.share.files')"
     };
+    let due_at = effective_due_at();
     let people = collaborator_people("loop_items.id", false);
     let direct_people = collaborator_people("loop_items.id", true);
     let invited_user = collaborator_exists("loop_items.id", "u.id");
     format!(
         "SELECT id,NULLIF(parent_id,'') AS parent_id,COALESCE(title,'') AS title,description,status,priority,created_by_user_id AS creator_id,NULLIF(assignee_user_id,0) AS assignee_id,version,
          CAST(JSON_SET({metadata},
-           '$.due_at',COALESCE(DATE_FORMAT({STORED_DUE_AT},'%Y-%m-%d'),NULLIF(JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata,'$.due_at')),'null')),
+           '$.due_at',{due_at},
            '$.participants',COALESCE({people},JSON_ARRAY()),
            '$.direct_participants',COALESCE({direct_people},JSON_ARRAY())) AS JSON) AS metadata,
          CAST(DATE_SUB(created_at, INTERVAL 8 HOUR) AS CHAR) AS created_at,CAST(DATE_SUB(updated_at, INTERVAL 8 HOUR) AS CHAR) AS updated_at,(SELECT COALESCE(JSON_OBJECTAGG(CAST(u.id AS CHAR),u.user_name),JSON_OBJECT()) FROM users u WHERE u.id=loop_items.created_by_user_id OR {invited_user}) AS people FROM loop_items"
@@ -52,6 +54,12 @@ fn select_issue(include_attachments: bool) -> String {
 }
 const STORED_DUE_AT: &str = "CASE WHEN loop_items.due_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01') THEN NULL ELSE loop_items.due_at END";
 const LIVE: &str = "resource_type='task' AND (cloud_project_id IS NULL OR cloud_project_id='') AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))";
+
+fn effective_due_at() -> String {
+    format!(
+        "COALESCE(DATE_FORMAT({STORED_DUE_AT},'%Y-%m-%d'),NULLIF(JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata,'$.due_at')),'null'))"
+    )
+}
 
 fn unset_due_at_sql(required_columns: &std::collections::HashSet<String>) -> &'static str {
     if required_columns.contains("due_at") {
@@ -166,8 +174,11 @@ impl Issue {
     }
 
     fn can_run_assignment(&self, user: i32) -> bool {
-        self.can_read(user)
-            && self.assignee_id == Some(user)
+        self.can_read(user) && self.has_active_assignment(user)
+    }
+
+    fn has_active_assignment(&self, user: i32) -> bool {
+        self.assignee_id == Some(user)
             && !self.metadata.0.archived
             && self.status != "completed"
             && self.metadata.0.assignment_id.is_some()
@@ -247,7 +258,6 @@ impl Input {
                 .parent_id
                 .as_ref()
                 .is_some_and(|id| id.trim().is_empty() || id.len() > 64)
-            || (self.request_id.is_some() && self.parent_id.is_none())
             || self
                 .due_at
                 .as_ref()
@@ -438,11 +448,28 @@ fn creation_id(user_id: i32, body: &Input) -> Result<String, FastApiError> {
     match body.request_id.as_deref() {
         Some(request) => {
             let request_id = normalize_creation_request_id(request)
-                .ok_or_else(|| invalid("Invalid child Issue request ID"))?;
-            Ok(format!("child-{user_id}-{request_id}"))
+                .ok_or_else(|| invalid("Invalid Issue request ID"))?;
+            let scope = if body.parent_id.is_some() {
+                "child"
+            } else {
+                "personal"
+            };
+            Ok(format!("{scope}-{user_id}-{request_id}"))
         }
         None => identifier(),
     }
+}
+
+fn same_request(previous: &Issue, user: i32, body: &Input) -> bool {
+    previous.creator_id == user
+        && previous.parent_id == body.parent_id
+        && previous.title == body.title.trim()
+        && previous.description == body.description
+        && previous.assignee_id == body.assignee_id
+        && previous.metadata.0.direct_people() == body.metadata().participants
+        && previous.metadata.0.assignee_resource == body.assignee_resource
+        && participants::references(&previous.metadata.0.resource_participants)
+            == body.resource_participants
 }
 
 fn normalize_creation_request_id(request_id: &str) -> Option<String> {
@@ -557,6 +584,16 @@ async fn create_issue_record(
             )
             .await;
             if let Err(error) = inserted {
+                // Let the primary key serialize concurrent sends. Never emit a second
+                // assignment or notification for a receipt that already committed.
+                if project.is_none() && upload.is_none() && body.request_id.is_some()
+                    && error.database_code() == Some(1062)
+                {
+                    return Ok(match locked(tx, id).await? {
+                        Some(previous) if same_request(&previous, user_id, &body) => Ok(Vec::new()),
+                        _ => Err(Admission::Conflict),
+                    });
+                }
                 if let Some(target) = project.filter(|_| upload.is_none() && error.database_code() == Some(1062)) {
                     let previous: Option<(String, i32)> = tx.fetch_optional(
                         "SELECT cloud_project_id,created_by_user_id FROM loop_items WHERE id=? AND resource_type='task' AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) FOR UPDATE",
@@ -893,16 +930,17 @@ struct Comment {
     assistant_name: Option<String>,
 }
 
-impl From<&MessageRow> for Comment {
-    fn from(row: &MessageRow) -> Self {
+impl Comment {
+    fn for_viewer(row: &MessageRow, viewer: i32) -> Self {
+        let author_id = row.sender_id.parse().unwrap_or_default();
         let assistant_name = row
             .metadata
             .as_ref()
             .and_then(|metadata| metadata.0["assistant_name"].as_str())
-            .map(str::to_owned);
+            .map(|name| if author_id == viewer { name } else { "AI" }.to_owned());
         Self {
             id: row.message_id.clone(),
-            author_id: row.sender_id.parse().unwrap_or_default(),
+            author_id,
             body: row.content.clone(),
             created_at: utc_timestamp(row.created_at)
                 .format("%Y-%m-%d %H:%M:%S%.6f")
@@ -929,6 +967,10 @@ enum DiscussionView {
 #[serde(deny_unknown_fields)]
 struct CommentInput {
     body: String,
+    #[serde(default)]
+    assistant_generated: bool,
+    request_id: Option<String>,
+    assignment_version: Option<i64>,
     #[serde(default)]
     mentioned_user_ids: Vec<i32>,
     #[serde(default)]
@@ -959,11 +1001,20 @@ async fn list_comments(
         .map_err(internal)?;
     let messages = messages.ok_or_else(missing)?;
     Ok(match query.0.view {
-        DiscussionView::Comment => json!(messages.iter().map(Comment::from).collect::<Vec<_>>()),
+        DiscussionView::Comment => json!(
+            messages
+                .iter()
+                .map(|row| Comment::for_viewer(row, user.0.id))
+                .collect::<Vec<_>>()
+        ),
         DiscussionView::Message => Value::Array(
             messages
                 .iter()
-                .map(|row| shared_message_payload(&message_view(row)))
+                .map(|row| {
+                    let mut view = shared_message_payload(&message_view(row));
+                    row.restore_private_sender(i64::from(user.0.id), &mut view);
+                    view
+                })
                 .collect(),
         ),
     })
@@ -979,8 +1030,15 @@ async fn comment(
     if body.body.trim().is_empty() {
         return Err(invalid("Comment is empty"));
     }
-    let id = identifier()?;
     let actor = user.0.id;
+    let id = match &body.request_id {
+        Some(key) => {
+            let key = normalize_creation_request_id(key)
+                .ok_or_else(|| invalid("Invalid comment request ID"))?;
+            format!("comment-{actor}-{key}")
+        }
+        None => identifier()?,
+    };
     let mut recipients = body.mentioned_user_ids;
     recipients.sort_unstable();
     recipients.dedup();
@@ -999,13 +1057,16 @@ async fn comment(
             }
             let issue = locked_issue_node(tx, issue_id).await?;
             let actor_id = actor.to_string();
-            let (sender_type, sender_name) = issue_message_sender(&row, &actor_id, None);
+            // Attribution is limited to the signed-in account. A caller can
+            // mark its text as generated, never assert a verified source or role.
+            let label = body.assistant_generated.then_some("AI");
+            let (sender_type, sender_name) = issue_message_sender(&row, &actor_id, label);
             let mut message = issue_message(
                 &row,
                 &id,
                 (&actor_id, sender_type, &sender_name),
                 body.body.trim(),
-                None,
+                label,
             );
             message.metadata["mentions"] = json!(recipients.iter().map(|recipient| json!({
                 "type":"user", "id":recipient.to_string(),
@@ -1021,6 +1082,31 @@ async fn comment(
                 reply_root = root;
                 message.reply_to_message_id = parent_id;
                 message.thread_root_message_id = &reply_root;
+            }
+            // The Issue lock covers both the receipt check and publication. Check
+            // current access and the original audience even for a replay.
+            if body.request_id.is_some() {
+                let prior: Option<(String, String, Json<Value>)> = tx.fetch_optional(
+                    "SELECT content,COALESCE(reply_to_message_id,''),COALESCE(metadata,JSON_OBJECT()) FROM project_chat_messages WHERE message_id=? AND task_id=? AND project_id='' AND sender_id=? AND status='completed' AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) FOR UPDATE",
+                    (id.as_str(), issue_id, actor_id.as_str()),
+                ).await?;
+                if let Some((text, reply, metadata)) = prior {
+                    let audience = |m: &Value| m["mentions"].as_array().into_iter().flatten()
+                        .map(|mention| mention["id"].clone()).collect::<Vec<_>>();
+                    return Ok(if text == body.body.trim()
+                        && reply == body.reply_to_comment_id.as_deref().unwrap_or_default()
+                        && metadata.0["assistant_name"].is_string() == body.assistant_generated
+                        && audience(&metadata.0) == audience(&message.metadata)
+                    { Ok(Vec::new()) } else { Err(Admission::Conflict) });
+                }
+            }
+            // A replay above only returns a receipt. A new reminder must still
+            // match the assignment the caller observed before composing it.
+            if let Some(version) = body.assignment_version
+                && (row.version != version
+                    || !matches!(recipients.as_slice(), [person] if row.has_active_assignment(*person)))
+            {
+                return Ok(Err(Admission::Conflict));
             }
             let recipients: Vec<i64> = recipients.iter().copied().map(i64::from).collect();
             let (_, notices) = publish_comment_on(
@@ -1075,6 +1161,7 @@ async fn write_comment(
     message.metadata["stand_in"] = json!({
         "user_id":author_id, "role_id":assistant.role,
         "device_id":assistant.device, "task_id":assistant.task, "binding_id":assistant.binding,
+        "assignment_id":issue.metadata.0.assignment_id,
     });
     insert_message_on(tx, &message).await?;
     crate::stand_in_comment_events::enqueue_comment_on(

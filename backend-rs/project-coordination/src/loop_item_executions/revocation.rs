@@ -4,8 +4,10 @@
 
 //! Revoke lost execution authority in the writer transaction. Runtime notifications
 //! are deliberately returned to the caller and published only after commit.
+mod authority_batch;
 use super::runner_eligibility::{IssueSource, RevocationChecks, check_execution};
 use crate::project_execution::{Execution, unset};
+pub(super) use authority_batch::{AuthorityBatch, DeviceChecks};
 use brz_mysql::{MysqlResult, MysqlService, MysqlTransaction, MysqlTransactionService};
 use chrono::Utc;
 use futures_util::future::BoxFuture;
@@ -92,7 +94,7 @@ pub(crate) async fn revoke_deleted_agent_work(
         "SELECT {EXECUTION_COLUMNS} FROM ({ids}) candidates
         STRAIGHT_JOIN loop_item_executions ON loop_item_executions.id=candidates.id"
     );
-    revoke_candidates(tx, state, caller, None, sql, IssueSource::Queue(None)).await
+    revoke_candidates(tx, state, caller, None, sql).await
 }
 
 const ACTIVE: &str = "loop_item_executions.status IN ('pending_approval', 'waiting_runtime', 'queued', 'claimed', 'running')";
@@ -303,6 +305,72 @@ pub async fn revoke_workspace_work(
     Ok(batch)
 }
 
+/// A project belongs to this workspace only if it has exactly one approved parent.
+pub fn workspace_project_ids(workspace: i64) -> String {
+    format!(
+        "SELECT p.id FROM resource_members link
+ JOIN loop_items p ON p.id=CAST(link.resource_id AS CHAR CHARACTER SET ascii) AND p.resource_type='project'
+ WHERE link.resource_type='CloudProject' AND link.entity_type='workspace'
+ AND link.entity_id='{workspace}' AND link.status='approved' AND NOT EXISTS (
+ SELECT 1 FROM resource_members other WHERE other.resource_type='CloudProject'
+ AND other.resource_id=link.resource_id AND other.entity_type='workspace'
+ AND other.status='approved' AND other.entity_id<>link.entity_id)"
+    )
+}
+
+/// Runtime routing supersedes the requested device. The disjoint probes use
+/// their respective owner/device indexes even when the workspace is large.
+fn device_candidates(workspace: i64, owner: i32, aliases: &[String]) -> Option<String> {
+    if aliases.is_empty() {
+        return None;
+    }
+    let ids = aliases
+        .iter()
+        .map(|s| quote_sql_literal(s))
+        .collect::<Vec<_>>()
+        .join(",");
+    let projects = workspace_project_ids(workspace);
+    let active =
+        format!("{ACTIVE} AND executor_owner_user_id={owner} AND execution_environment<>'wegent'");
+    Some(format!("SELECT {EXECUTION_COLUMNS} FROM (
+        SELECT id AS target_id FROM loop_item_executions WHERE {active} AND runtime_device_id IN ({ids})
+        UNION ALL
+        SELECT id AS target_id FROM loop_item_executions WHERE {active} AND runtime_device_id='' AND execution_device_id IN ({ids})
+    ) targets STRAIGHT_JOIN loop_item_executions ON loop_item_executions.id=targets.target_id
+    WHERE loop_item_executions.cloud_project_id IN ({projects})"))
+}
+
+pub async fn recheck_workspace_device(
+    tx: &mut MysqlTransactionService,
+    state: &ProjectState,
+    workspace: i64,
+    caller: i32,
+    owner: i32,
+    aliases: &[String],
+) -> MysqlResult<PendingCancellations> {
+    let Some(sql) = device_candidates(workspace, owner, aliases) else {
+        return Ok(PendingCancellations::default());
+    };
+    revoke_candidates(tx, state, caller, None, sql).await
+}
+
+pub async fn recheck_workspace_scope(
+    tx: &mut MysqlTransactionService,
+    state: &ProjectState,
+    workspace: i64,
+    caller: i32,
+    member: Option<i32>,
+) -> MysqlResult<PendingCancellations> {
+    let projects = workspace_project_ids(workspace);
+    let actor = member
+        .map(|id| format!(" AND loop_item_executions.assigner_user_id={id}"))
+        .unwrap_or_default();
+    let sql = execution_selection(&format!(
+        "{ACTIVE}{actor} AND loop_item_executions.cloud_project_id IN ({projects})"
+    ));
+    revoke_candidates(tx, state, caller, None, sql).await
+}
+
 pub(crate) async fn revoke_unauthorized_project_work(
     tx: &mut MysqlTransactionService,
     state: &ProjectState,
@@ -312,15 +380,7 @@ pub(crate) async fn revoke_unauthorized_project_work(
     assigner_user_id: Option<i32>,
 ) -> MysqlResult<PendingCancellations> {
     let sql = project_candidates(project_id, assigner_user_id);
-    revoke_candidates(
-        tx,
-        state,
-        caller_id,
-        retained_agent,
-        sql,
-        IssueSource::Queue(None),
-    )
-    .await
+    revoke_candidates(tx, state, caller_id, retained_agent, sql).await
 }
 
 /// The project UPDATE already established the row exists and holds its write lock.
@@ -331,7 +391,7 @@ pub(crate) async fn recheck_updated_project(
     caller_id: i32,
 ) -> MysqlResult<PendingCancellations> {
     let sql = project_candidates(project_id, None);
-    revoke_candidates(tx, state, caller_id, None, sql, IssueSource::UpdatedProject).await
+    revoke_candidates(tx, state, caller_id, None, sql).await
 }
 
 fn project_candidates(project_id: i64, assigner_user_id: Option<i32>) -> String {
@@ -345,7 +405,6 @@ async fn revoke_candidates(
     caller_id: i32,
     retained_agent: Option<&ChatAgentRow>,
     sql: String,
-    _issues: IssueSource<'_>,
 ) -> MysqlResult<PendingCancellations> {
     // Already revoked executions are retried by the background sweep. Rechecking
     // and republishing them would duplicate both authority reads and stop RPCs.
@@ -388,23 +447,32 @@ async fn denied_executions(
         ..Default::default()
     };
     let mut denied = Vec::new();
-    for row in rows {
-        let execution = QueueExecution::from_row(&row);
-        let denial = check_execution(
-            &mysql,
-            redis,
-            &execution,
-            IssueSource::UpdatedProject,
-            Some(caller_id),
-            Some(&mut checks),
-            false,
-        )
-        .await?;
-        if let Some(reason) = denial {
-            denied.push((
-                Execution::from(row),
-                format!("{REVOCATION_NOTE_PREFIX}{reason}"),
-            ));
+    let mut remaining = rows.into_iter();
+    while !remaining.as_slice().is_empty() {
+        let batch: Vec<_> = remaining
+            .by_ref()
+            .take(128)
+            .map(|row| (QueueExecution::from_row(&row), row))
+            .collect();
+        checks.devices = DeviceChecks::default();
+        let authority = AuthorityBatch::load(&mysql, &batch, retained_agent).await?;
+        for (execution, row) in batch {
+            let denial = check_execution(
+                &mysql,
+                redis,
+                &execution,
+                IssueSource::Revocation(&authority),
+                Some(caller_id),
+                Some(&mut checks),
+                false,
+            )
+            .await?;
+            if let Some(reason) = denial {
+                denied.push((
+                    Execution::from(row),
+                    format!("{REVOCATION_NOTE_PREFIX}{reason}"),
+                ));
+            }
         }
     }
     Ok(denied)

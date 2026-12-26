@@ -124,6 +124,7 @@ export interface DeliveryFinalizeInput {
 }
 
 export interface CloudLoopItem {
+  related_issues?: CollaborationIssue['related_issues']
   resource_participants?: CollaborationIssue['resource_participants']
   human_requests?: CollaborationIssue['human_requests']
   milestone_id?: string | null
@@ -857,6 +858,8 @@ export function createDeliveryApi(client: HttpClient) {
     listLoopItems(
       projectId: CloudProjectIdInput,
       filters?: {
+        hierarchy?: boolean
+        signal?: AbortSignal
         assigneeType?: 'user' | 'agent' | 'team'
         assigneeId?: string | number
         executionState?: string
@@ -868,8 +871,12 @@ export function createDeliveryApi(client: HttpClient) {
         query.set('assignee_id', String(filters.assigneeId))
       }
       if (filters?.executionState) query.set('execution_state', filters.executionState)
+      if (filters?.hierarchy) query.set('hierarchy', 'true')
       const suffix = query.toString() ? `?${query.toString()}` : ''
-      return client.get(`/v1/cloud-projects/${projectId}/loop-items${suffix}`)
+      return client.get(
+        `/v1/cloud-projects/${projectId}/loop-items${suffix}`,
+        ...cancellation(filters?.signal)
+      )
     },
     listLoopItemsPage(
       projectId: CloudProjectIdInput,

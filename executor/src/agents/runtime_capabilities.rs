@@ -61,6 +61,7 @@ pub use codex::prepare_codex_runtime;
 pub(crate) use codex::prepare_codex_runtime_locked;
 pub(super) mod codex_coordinate;
 pub(super) use codex_mcp::prepare_templates as configure_codex_mcp_servers;
+pub(crate) use codex_mcp::{is_host_mcp_server, validate_native_mcp_server};
 use skill_archive::{expected_hash, publish_archive};
 pub(crate) use user_input_attachments::{prepare_user_input_response, PreparedUserInputResponse};
 pub(super) use wegent_filesystem::json_file::write_json_file;
@@ -569,11 +570,7 @@ fn inject_managed_wework_mcps(
         request,
         !crate::task_runtime::mcp::native_project_manager(request)?,
     )? {
-        let timeout = if name == crate::workbench_control::SERVER_NAME {
-            crate::workbench_control::read_budget::TOOL_TIMEOUT_SECONDS
-        } else {
-            crate::task_runtime::mcp::SPACE_MCP_TOOL_TIMEOUT_SECONDS
-        };
+        let timeout = crate::task_runtime::mcp::managed_tool_timeout_seconds(name);
         mcp_servers.insert(
             name.to_owned(),
             json!({

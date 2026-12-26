@@ -80,7 +80,7 @@ async fn admit<T>(
     plan.await.map(Some)
 }
 
-pub(super) async fn routing_error(
+pub(crate) async fn routing_error(
     tx: &mut brz_mysql::MysqlTransactionService,
     state: &AppState,
     actor: i32,
@@ -114,13 +114,19 @@ pub(super) async fn routing_error(
         Ok(values) => values,
         Err(error) => return Ok(error),
     };
-    let user = mysql
-        .fetch_one(crate::user_reader::USER_BY_ID_QUERY, (actor,))
-        .await?;
-    let catalog = crate::runner_cloud_models::RunnerCloudModels::new(state);
-    let models = match catalog.model_choices(&mysql, &user).await {
-        Ok(values) => values,
-        Err(error) => return Ok(error),
+    let fixed_native =
+        choice.model_policy["mode"] == "fixed" && choice.model_policy["model"]["source"] != "cloud";
+    let models = if choice.runtime == "acp" || fixed_native {
+        Vec::new()
+    } else {
+        let user = mysql
+            .fetch_one(crate::user_reader::USER_BY_ID_QUERY, (actor,))
+            .await?;
+        let catalog = crate::runner_cloud_models::RunnerCloudModels::new(state);
+        match catalog.model_choices(&mysql, &user).await {
+            Ok(values) => values,
+            Err(error) => return Ok(error),
+        }
     };
     let (code, message) = choice.detail();
     let mut body = json!({"detail":{"error_code":code,"message":message}});

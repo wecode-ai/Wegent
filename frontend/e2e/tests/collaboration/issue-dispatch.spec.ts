@@ -272,3 +272,91 @@ test.describe('Issue Dispatch human assignment', () => {
     }
   })
 })
+
+test('dispatches to people, reconciles the receipt and verifies both deliveries without an assistant', async ({
+  page,
+  request,
+}) => {
+  const suffix = Date.now().toString()
+  const fixture = await createProjectFixture(page, suffix, 'Prepare release review')
+  const member = await addProjectMember(page, REGULAR_USER.username)
+  const owner = await webApi<{ id: number }>(page, '/api/users/me')
+  await page.goto(fixture.projectPath)
+  const goal = 'Collect release evidence ' + suffix
+  const brief = 'Verify the Windows installer'
+  await page.getByTestId('project-member-dispatch').click()
+  await page.getByTestId('project-dispatch-goal').fill(goal)
+  await expect(page.getByTestId('project-dispatch-confirm')).toBeDisabled()
+  await page.getByTestId('project-dispatch-recipients').click()
+  await page.getByTestId('project-dispatch-recipients-option-' + owner.id).click()
+  await page.getByTestId('project-dispatch-recipients-option-' + member).click()
+  await page.getByTestId('project-dispatch-recipients-search').press('Escape')
+  await page.getByTestId('project-dispatch-brief-' + member).fill(brief)
+
+  const endpoint = '/api/v1/cloud-projects/' + fixture.projectId + '/assistant-dispatches'
+  const delivery = page.waitForResponse(
+    response =>
+      response.request().method() === 'POST' && new URL(response.url()).pathname === endpoint
+  )
+  await page.getByTestId('project-dispatch-confirm').click()
+  const response = await delivery
+  expect(response.ok(), await response.text()).toBe(true)
+  const input = response.request().postDataJSON()
+  expect(input.recipientType).toBe('user')
+  expect(input.assignments).toHaveLength(2)
+  expect(input.assignments).toEqual(
+    expect.arrayContaining([
+      { userId: owner.id, brief: goal },
+      { userId: Number(member), brief },
+    ])
+  )
+  const result = await response.json()
+  await expect(page).toHaveURL(
+    url => url.pathname === fixture.projectPath + '/issues/' + result.rootIssueId
+  )
+  await waitForIssueDrawerToSettle(page)
+  expect(result.children).toHaveLength(2)
+  const child = result.children.find((row: { userId: number }) => row.userId === Number(member))
+  expect(child).toEqual({ userId: Number(member), issueId: expect.any(String), status: 'pending' })
+  const receipt = await webApi(page, endpoint, { method: 'POST', body: input })
+  expect(receipt).toMatchObject({
+    replayed: true,
+    rootIssueId: result.rootIssueId,
+    children: result.children,
+  })
+  await page.goto(fixture.projectPath + '/issues/' + child.issueId)
+  await waitForIssueDrawerToSettle(page)
+  await expect(page.getByTestId('cloud-todo-detail-assignee')).toHaveAttribute(
+    'data-value',
+    'user:' + member
+  )
+  const recipient = createApiClient(request)
+  expect((await recipient.login(REGULAR_USER.username, REGULAR_USER.password, 1)).status).toBe(200)
+  const path = '/api/v1/loop-items/' + child.issueId
+  const assigned = await recipient.get<SavedIssue & { version: number }>(path)
+  expect(assigned.data).toMatchObject({
+    parent_id: result.rootIssueId,
+    assignee_user_id: Number(member),
+    description: brief,
+  })
+  expect(
+    (await recipient.patch(path, { version: assigned.data?.version, status: 'completed' })).status
+  ).toBe(200)
+  expect(await webApi(page, path)).toMatchObject({ status: 'completed' })
+  const own = result.children.find((row: { userId: number }) => row.userId === owner.id)
+  for (const id of [own.issueId, result.rootIssueId]) {
+    const issuePath = '/api/v1/loop-items/' + id
+    const issue = await webApi<SavedIssue & { version: number }>(page, issuePath)
+    expect(issue.assignee_user_id).toBe(owner.id)
+    await webApi(page, issuePath, {
+      method: 'PATCH',
+      body: { version: issue.version, status: 'completed' },
+    })
+  }
+  await page.goto(fixture.projectPath + '/issues/' + result.rootIssueId)
+  await waitForIssueDrawerToSettle(page)
+  await expect(page.getByTestId('cloud-todo-detail-status')).toHaveAttribute(
+    'data-value',
+    'completed'
+  )
+})

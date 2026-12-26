@@ -1,3 +1,8 @@
+import {
+  PREVIEW_SCHEME,
+  registerWorkspacePreview,
+  serveWorkspacePreview,
+} from './host/workspace-preview.js'
 import { installDevicePermissions } from './host/browser-device-permissions.js'
 import { ModelConfigurationStore } from './host/model-configuration-store.js'
 import { ModelRuntimeRequest } from './host/model-runtime-request.js'
@@ -275,6 +280,16 @@ import { createPortableHistoryReader } from './host/portable-history.js'
 import { fixedWorkspaceWindowDescriptors } from './host/fixed-workspace-window-restore.js'
 
 protocol.registerSchemesAsPrivileged([
+  {
+    scheme: PREVIEW_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
   {
     scheme: MCP_APP_SCHEME,
     privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
@@ -2470,6 +2485,19 @@ function installIpc(): void {
     }
     return portableHistory
   }
+  protocol.handle(PREVIEW_SCHEME, serveWorkspacePreview)
+  ipcMain.on('workspace:preview', (event, input) => {
+    const [port] = event.ports
+    if (!port) return
+    if (
+      !desktopRuntime ||
+      !dshWindowLabels.has(event.sender.id) ||
+      event.senderFrame !== event.sender.mainFrame ||
+      new URL(event.senderFrame.url).origin !== new URL(desktopRuntime.coreDshUrl()).origin
+    )
+      return port.close()
+    void registerWorkspacePreview(port, new URL(event.senderFrame.url).origin, input)
+  })
   ipcMain.handle('portable-history:list', (event, input: unknown) =>
     requirePortableHistory(event).list(input)
   )

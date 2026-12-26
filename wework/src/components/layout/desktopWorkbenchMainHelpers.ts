@@ -27,6 +27,10 @@ import type { WorkbenchSplitGroupsController } from './useWorkbenchSplitGroups'
 import { type DesktopReviewState } from './desktopWorkbenchPaneTypes'
 import type { RuntimeTaskAddress, RuntimeTaskForkRequest } from '@/types/api'
 import { nestWorkbenchProcessingBlocks, projectWorkbenchSubagentActivity } from '@wegent/chat-core'
+import {
+  getProcessingAnchor,
+  getSubagentConversationId,
+} from '@/components/chat/blocks/subagentPresentation'
 import type { SubagentBlock, WorkbenchMessage } from '@/types/workbench'
 import type {
   LocalHarnessSessionRegistrationOptions,
@@ -183,37 +187,15 @@ function readSubagentConversationBlocks(blocks: WorkbenchMessage['blocks']): Con
   return result
 }
 
-export function findSelectedSubagentConversation(
-  messages: WorkbenchMessage[],
-  conversationId: string | null
-): SubagentBlock | null {
-  if (!conversationId) return null
-
-  const getConversationId = (block: SubagentBlock) =>
-    block.agentThreadId ?? block.agentId ?? block.id
-  const findInBlocks = (blocks: SubagentBlock['children']): SubagentBlock | null => {
-    for (const block of blocks ?? []) {
-      if (block.type !== 'subagent') continue
-      if (getConversationId(block) === conversationId) return block
-      const nested = findInBlocks(block.children)
-      if (nested) return nested
-    }
-    return null
-  }
-
-  for (const message of messages) {
-    const found = findInBlocks(readSubagentConversationBlocks(message.blocks))
-    if (found) return found
-  }
-  return null
-}
-export function collectSubagentConversations(messages: WorkbenchMessage[]): SubagentBlock[] {
+export function collectSubagentConversations(messages: WorkbenchMessage[]) {
+  // The selected assignment survives thread allocation. The list still shows each thread once.
+  const byActivity = new Map<string, SubagentBlock>()
   const conversations = new Map<string, SubagentBlock>()
   const collect = (blocks: SubagentBlock['children']) => {
     for (const block of blocks ?? []) {
       if (block.type !== 'subagent') continue
-      const conversationId = block.agentThreadId ?? block.agentId ?? block.id
-      conversations.set(conversationId, block)
+      byActivity.set(getProcessingAnchor(block), block)
+      conversations.set(getSubagentConversationId(block), block)
       collect(block.children)
     }
   }
@@ -221,7 +203,7 @@ export function collectSubagentConversations(messages: WorkbenchMessage[]): Suba
   for (const message of messages) {
     collect(readSubagentConversationBlocks(message.blocks))
   }
-  return Array.from(conversations.values())
+  return { byActivity, conversations: Array.from(conversations.values()) }
 }
 export function createBottomPanelWorkspaceKey({
   currentRuntimeTask,

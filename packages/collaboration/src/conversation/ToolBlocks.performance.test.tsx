@@ -68,6 +68,53 @@ function tool(status: ToolBlock['status'] = 'done'): ToolBlock {
   }
 }
 
+it('keeps a parallel assignment focused and selectable as the runtime assigns its thread', () => {
+  const images = { identity: () => '', load: vi.fn(), download: vi.fn() }
+  const open = vi.fn()
+  const spawn: ToolBlock = {
+    id: 'spawn-1',
+    subtaskId: 1,
+    type: 'tool',
+    toolName: 'spawnAgent',
+    toolInput: { prompt: 'Review changes' },
+    status: 'streaming',
+    createdAt: Date.now(),
+  }
+  const update = (blocks: ToolBlock[]) => {
+    const message: WorkbenchMessage = {
+      id: 'reply',
+      role: 'assistant',
+      status: 'streaming',
+      content: '',
+      createdAt: new Date().toISOString(),
+      blocks,
+      runtimeDisplayItems: blocks.map(({ id }) => ({ id, type: 'block' })),
+    }
+    render(
+      <AssistantMessage
+        message={message}
+        imageServices={images}
+        devices={[]}
+        onOpenSubagent={open}
+      />
+    )
+  }
+
+  update([spawn])
+  const first = container.querySelector<HTMLButtonElement>(
+    '[data-testid="subagent-activity-chip"]'
+  )!
+  first.focus()
+  act(() => first.click())
+  update([
+    { ...spawn, status: 'done', toolOutput: { agentId: 'thread-1' } },
+    { ...spawn, id: 'spawn-2' },
+  ])
+  expect(document.activeElement).toBe(first)
+  act(() => first.click())
+  expect(open.mock.calls).toEqual([['spawn-1'], ['spawn-1']])
+})
+
 describe('processing clock render isolation', () => {
   it('keeps tool presentation stable while separate reasoning updates remain visible', () => {
     const summaryTiming = vi.spyOn(summary, 'useProcessingSummaryDuration')

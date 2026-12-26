@@ -232,6 +232,14 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
     setIndependentSelection({
       scope: templateScope,
       selection,
+      assignee:
+        selection &&
+        independentSelection.scope === templateScope &&
+        independentSelection.assignee?.kind === 'agent' &&
+        independentSelection.assignee.instanceId &&
+        (independentSelection.selection === null || independentSelection.selection === selection)
+          ? independentSelection.assignee
+          : undefined,
       delegated:
         selection != null &&
         independentSelection.scope === templateScope &&
@@ -488,10 +496,12 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
     navigation.getSnapshot,
     navigation.getSnapshot
   )
-  const setLocation: Dispatch<SetStateAction<CollaborationPlatformLocation>> = next =>
-    navigation.updateLocation(
-      typeof next === 'function' ? next(navigation.getSnapshot().location) : next
-    )
+  const setLocation: Dispatch<SetStateAction<CollaborationPlatformLocation>> = next => {
+    const current = navigation.getSnapshot().location
+    const target = typeof next === 'function' ? next(current) : next
+    if (target.projectId && target.projectId !== current.projectId) navigation.navigate(target)
+    else navigation.updateLocation(target)
+  }
   const navigatePlatform = useCallback<typeof navigation.navigate>(
     (...args) => {
       const current = navigation.getSnapshot().location
@@ -693,6 +703,7 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
             issueHomeDraft,
             templateStore,
             templateNavigation: true,
+            agentInstances: personalIssuesApi?.agentInstances,
             delegateIssue: (assignee, projectId) =>
               personalIssuesApi
                 ? setIndependentSelection({

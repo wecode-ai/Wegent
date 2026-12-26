@@ -29,10 +29,8 @@ import type {
   SharedWorkspaceGitRepositoriesApi,
   SharedWorkspaceProjectsApi,
   WorkspaceProjectAgent,
-  ProjectAssistantDispatchInput,
-  ProjectAssistantDispatchResult,
-  ProjectAssistantRosterEntry,
-  ProjectAssistantRosterInput,
+  ProjectMemberDispatchInput,
+  ProjectMemberDispatchResult,
   AssistantParticipation,
   AssistantParticipationWorkroom,
   SharedWorkspaceApi,
@@ -65,9 +63,7 @@ export interface SharedWorkspaceHttpApi {
     | "createCollaborationGroup"
     | "updateCollaborationGroup"
     | "removeCollaborationGroup"
-    | "listAssistantRoster"
-    | "saveAssistantRosterEntry"
-    | "createAssistantDispatch"
+    | "createMemberDispatch"
     | "backfillAssistantParticipations"
     | "listExecutionEnvironments"
     | "addExecutionEnvironment"
@@ -76,6 +72,7 @@ export interface SharedWorkspaceHttpApi {
   issues: Required<
     Pick<
       SharedWorkspaceApi["issues"],
+      | "list"
       | "submitRound"
       | "decideRound"
       | "listAssistantParticipations"
@@ -660,6 +657,19 @@ export function createSharedWorkspaceHttpApi(
       },
     },
     issues: {
+      async list(projectId, filters) {
+        const query = new URLSearchParams()
+        if (filters?.assigneeType) query.set('assignee_type', filters.assigneeType)
+        if (filters?.assigneeId != null) query.set('assignee_id', String(filters.assigneeId))
+        if (filters?.executionState) query.set('execution_state', filters.executionState)
+        if (filters?.hierarchy) query.set('hierarchy', 'true')
+        const suffix = query.size ? `?${query}` : ''
+        const path = `/v1/cloud-projects/${encoded(projectId)}/loop-items${suffix}`
+        const response = await transport.get<{ items: CollaborationIssue[] }>(
+          path, ...(filters?.signal ? [{ signal: filters.signal }] as const : [])
+        )
+        return response.items
+      },
       async submitRound(projectId, input) {
         await transport.post(`/v1/cloud-projects/${encoded(projectId)}/executions/batch`, input);
       },
@@ -713,21 +723,16 @@ export function createSharedWorkspaceHttpApi(
         );
         invalidateExecutionEnvironments();
       },
-      listAssistantRoster(projectId) {
-        return transport.get<ProjectAssistantRosterEntry[]>(
-          `/v1/cloud-projects/${encoded(projectId)}/assistant-roster`,
-        );
-      },
-      saveAssistantRosterEntry(projectId, input: ProjectAssistantRosterInput) {
-        return transport.post<ProjectAssistantRosterEntry>(
-          `/v1/cloud-projects/${encoded(projectId)}/assistant-roster`,
-          input,
-        );
-      },
-      createAssistantDispatch(projectId, input: ProjectAssistantDispatchInput) {
-        return transport.post<ProjectAssistantDispatchResult>(
+      createMemberDispatch(projectId, input: ProjectMemberDispatchInput) {
+        return transport.post<ProjectMemberDispatchResult>(
           `/v1/cloud-projects/${encoded(projectId)}/assistant-dispatches`,
-          input,
+          {
+            intentId: input.intentId,
+            goal: input.goal,
+            recipientType: "user",
+            confirmationState: input.confirmationState,
+            assignments: input.assignments.map(({ userId, brief }) => ({ userId, brief })),
+          },
         );
       },
       backfillAssistantParticipations(projectId, input) {

@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState } from 'react'
 import { Button } from '../markdown/Button'
 import { SelectField } from '../controls/SelectField'
+import { actionTargets, postSettings } from './browserPost'
+import { TextField } from '../controls/TextField'
 import { Checkbox } from '../controls/Checkbox'
 import {
   requireValue,
@@ -44,6 +46,8 @@ export function Installer({ draft, target, zh, saved, cancel, edit }: Props) {
   const modelCache = useRef(new Map<string, string>())
   const task = useRef<AbortController | undefined>(undefined)
   const def = binding.definition
+  const targets = useMemo(() => actionTargets(def), [def])
+  const settings = useMemo(() => postSettings(def), [def])
   const { device } = target
   const groups = useMemo(() => mcpGroups(draft.binding), [draft.binding])
   const workbenches = useMemo(() => {
@@ -161,7 +165,12 @@ export function Installer({ draft, target, zh, saved, cancel, edit }: Props) {
             : 'Replacing keeps the device’s progress, issue links and action receipts, then runs with the new grants.'}
         </p>
       )}
-      <Access binding={binding} zh={zh}>
+      <Access
+        binding={binding}
+        zh={zh}
+        busy={!!phase}
+        openBrowserSource={summary ? undefined : device.openBrowserSource}
+      >
         {groups.map(group => (
           <McpAuthorization
             key={group.url}
@@ -258,6 +267,29 @@ export function Installer({ draft, target, zh, saved, cancel, edit }: Props) {
           )}
         </div>
       )}
+      {settings.map(key => (
+        <label key={key} className="block space-y-1 break-all text-sm">
+          <span>
+            {zh ? '浏览器 POST 绑定值' : 'Browser POST setting'} · {key}
+          </span>
+          <TextField
+            data-testid={'integration-post-setting-' + key}
+            disabled={!!phase}
+            required
+            maxLength={256}
+            value={binding.postValues?.[key] ?? ''}
+            onChange={event =>
+              change({
+                postValues: {
+                  ...binding.postValues,
+                  [key]: event.target.value,
+                },
+                automatic: binding.automatic?.filter(id => !targets.get(id)?.post),
+              })
+            }
+          />
+        </label>
+      ))}
       {def.actions
         ?.filter(item => item.review !== 'required')
         .map(item => (
@@ -273,7 +305,8 @@ export function Installer({ draft, target, zh, saved, cancel, edit }: Props) {
                 change({ automatic: [...set] })
               }}
             />
-            {zh ? '授权自动发送到' : 'Automatically send to'} {item.url}
+            {item.kind === 'browserPost' && item.id + ' · '}
+            {zh ? '授权自动发送到' : 'Automatically send to'} {targets.get(item.id)?.url}
           </label>
         ))}
       {summary ? (
@@ -309,6 +342,7 @@ export function Installer({ draft, target, zh, saved, cancel, edit }: Props) {
           onClick={() => void run()}
           disabled={
             !!phase ||
+            settings.some(key => !binding.postValues?.[key]?.trim()) ||
             groups.some(group => group.sources.some(({ id }) => !binding.mcp?.[id])) ||
             (!!def.model && !binding.model) ||
             (!!def.collections?.length && !confirmed)

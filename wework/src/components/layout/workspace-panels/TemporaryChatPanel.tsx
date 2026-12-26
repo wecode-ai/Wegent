@@ -12,6 +12,8 @@ import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnersh
 import { track } from '@/telemetry/client'
 import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
+import { useStandInExternalDelivery } from '@/features/todo/useStandInExternalDelivery'
+import { approvalQueueView, readApprovalAttachment } from '@/features/todo/standInExternalApproval'
 import { sendTemporaryConversationMessage } from './temporaryChatConversationSend'
 import { sendTemporaryChatMessage } from './temporaryChatSend'
 import { ImageEditProvider } from '@/components/chat/image-preview/ImageEditContext'
@@ -190,6 +192,7 @@ export function TemporaryChatPanel({
   hideProcessing: hideProcessingRequested = false,
   isAssistantView = false,
   isDefaultAssistant = false,
+  externalProjects,
   initialAssistantMessageMotion,
   markReadWhenActive = false,
   nativeConversation = false,
@@ -841,6 +844,13 @@ export function TemporaryChatPanel({
     [acceptedSourceMessageIds, historySource, queuedMessages]
   )
 
+  const approvalQueue = useMemo(
+    () =>
+      isDefaultAssistant && visibleQueuedMessages.length
+        ? approvalQueueView(visibleQueuedMessages)
+        : null,
+    [isDefaultAssistant, visibleQueuedMessages]
+  )
   const [goalDraftActive, setGoalDraftActive] = useState(false)
 
   const paneStatus = useMemo(
@@ -950,6 +960,19 @@ export function TemporaryChatPanel({
   const showComposerWhilePending =
     allowMessagesDuringApproval &&
     (pendingRequest?.interactionKind ?? pendingRequest?.interaction_kind) === 'approval'
+  const externalDelivery = useStandInExternalDelivery(
+    services.projectSpaceDetailServices?.cloud,
+    externalProjects,
+    isDefaultAssistant && active && !readOnly && !pendingRequest
+      ? JSON.stringify([
+          instanceId,
+          state.user?.id,
+          address?.taskId,
+          activeThreadId,
+          explicitNewSession,
+        ])
+      : null
+  )
   const canSendWithCurrentModel = () => {
     if (sideDraft && !sideChatProjectChat.isModelSelectionReady) {
       setError(t('workbench.harness_model_required'))
@@ -1110,6 +1133,7 @@ export function TemporaryChatPanel({
           setLocalTask({ address: next, opening: !address && !replaceConversation }),
         setGoalDraftActive,
         setAcceptedSourceMessageIds,
+        takeExternalApproval: externalDelivery.take,
         onValidatedSubmit:
           isAssistantView && address ? () => remindOnUse?.(address.deviceId) : undefined,
         onValidSubmit,
@@ -1129,14 +1153,20 @@ export function TemporaryChatPanel({
     const message = conversationQueue.take(id)
     if (!message) return
     sessionCommands.noteDraftEdit()
-    setInput(message.imageMarkupDraftText ?? message.content)
+    setInput(
+      message.imageMarkupDraftText ??
+        readApprovalAttachment(message.content)?.draft ??
+        message.content
+    )
     setReplaceDraftKey(current => current + 1)
     sideChatProjectChat.resetAttachments()
     message.attachments?.forEach(sideChatProjectChat.addExistingAttachment)
   }
 
   const guideQueuedMessage = (id: string) => {
-    const queuedMessage = queuedMessages.find(message => message.id === id)
+    const queuedMessage = approvalQueue
+      ? approvalQueue.guidance(id)
+      : queuedMessages.find(message => message.id === id)
     if (!queuedMessage) return
     void sendQueuedMessageAsGuidance(queuedMessage)
   }
@@ -1413,6 +1443,9 @@ export function TemporaryChatPanel({
   const messageListWidthClass = isAssistantView
     ? DESKTOP_ASSISTANT_CONTENT_WIDTH_CLASS
     : DESKTOP_MESSAGE_LIST_CLASS
+  const toolbarLeading =
+    renderComposerToolbarLeading?.(showStarter) ??
+    (!showProjectWorkBar || !projectWork ? conversationToolSelector : undefined)
   const layout = (
     <TemporaryConversationLayout
       messageCount={hasVisibleContent ? Math.max(messageCount, 1) : 0}
@@ -1442,6 +1475,7 @@ export function TemporaryChatPanel({
               <StandInNotificationPrompt scopeKey={lifecycleStore.notificationScope} />
             )}
             {!readOnly && !pendingRequest && composerHeader}
+            {externalDelivery.summary}
             {!readOnly &&
               !pendingRequest &&
               filterByConversationTool &&
@@ -1609,8 +1643,14 @@ export function TemporaryChatPanel({
                       )
                     }
                     toolbarLeadingContext={
-                      renderComposerToolbarLeading?.(showStarter) ??
-                      (!showProjectWorkBar || !projectWork ? conversationToolSelector : undefined)
+                      externalDelivery.trigger ? (
+                        <>
+                          {toolbarLeading}
+                          {externalDelivery.trigger}
+                        </>
+                      ) : (
+                        toolbarLeading
+                      )
                     }
                     showModelSelector={showModelSelector}
                     modelSelectorOverride={
@@ -1647,7 +1687,8 @@ export function TemporaryChatPanel({
                       projectWorkBarTrailingContext ??
                       (showProjectWorkBar && projectWork ? conversationToolSelector : undefined)
                     }
-                    queuedMessages={visibleQueuedMessages}
+                    queuedMessages={approvalQueue?.messages ?? visibleQueuedMessages}
+                    canExpediteQueuedMessage={approvalQueue?.canExpedite}
                     onCancelQueuedMessage={cancelQueuedMessage}
                     onSendQueuedAsGuidance={opening ? undefined : guideQueuedMessage}
                     onEditQueuedMessage={editQueuedMessage}
