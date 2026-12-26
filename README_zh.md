@@ -1,247 +1,143 @@
+<img align="right" width="80" src="wework/resources/icons/128x128.png" alt="WeWork">
+
 # Wegent
 
-**开源 AI 工作台，支持个人使用和团队协作。**
+[English](README.md) · **简体中文**
 
-[English](README.md) | 简体中文
+**Wegent 是开源、可自托管的 AI 工作平台。** 在桌面端 **WeWork**，个人助理可以接手分给你的工作，项目智能体可以协调同事和其他智能体共同交付。独自工作时，你还可以让另一个模型监督 Codex，发现跑偏就及时纠正。
 
-[![CI](https://github.com/wecode-ai/Wegent/actions/workflows/test.yml/badge.svg)](https://github.com/wecode-ai/Wegent/actions/workflows/test.yml)
-[![License](https://img.shields.io/github/license/wecode-ai/Wegent)](LICENSE)
-[![GitHub Issues](https://img.shields.io/github/issues/wecode-ai/Wegent)](https://github.com/wecode-ai/Wegent/issues)
-<a href="https://linux.do">
-<img alt="LINUX DO"
-            src="https://img.shields.io/badge/LINUX-DO-FFB003.svg?logo=data:image/svg%2bxml;base64,DQo8c3ZnIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgd2lkdGg9IjEwMCIgaGVpZ2h0PSIxMDAiPjxwYXRoIGQ9Ik00Ni44Mi0uMDU1aDYuMjVxMjMuOTY5IDIuMDYyIDM4IDIxLjQyNmM1LjI1OCA3LjY3NiA4LjIxNSAxNi4xNTYgOC44NzUgMjUuNDV2Ni4yNXEtMi4wNjQgMjMuOTY4LTIxLjQzIDM4LTExLjUxMiA3Ljg4NS0yNS40NDUgOC44NzRoLTYuMjVxLTIzLjk3LTIuMDY0LTM4LjAwNC0yMS40M1EuOTcxIDY3LjA1Ni0uMDU0IDUzLjE4di02LjQ3M0MxLjM2MiAzMC43ODEgOC41MDMgMTguMTQ4IDIxLjM3IDguODE3IDI5LjA0NyAzLjU2MiAzNy41MjcuNjA0IDQ2LjgyMS0uMDU2IiBzdHlsZT0ic3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOmV2ZW5vZGQ7ZmlsbDojZWNlY2VjO2ZpbGwtb3BhY2l0eToxIi8+PHBhdGggZD0iTTQ3LjI2NiAyLjk1N3EyMi41My0uNjUgMzcuNzc3IDE1LjczOGE0OS43IDQ5LjcgMCAwIDEgNi44NjcgMTAuMTU3cS00MS45NjQuMjIyLTgzLjkzIDAgOS43NS0xOC42MTYgMzAuMDI0LTI0LjM4N2E2MSA2MSAwIDAgMSA5LjI2Mi0xLjUwOCIgc3R5bGU9InN0cm9rZTpub25lO2ZpbGwtcnVsZTpldmVub2RkO2ZpbGw6IzE5MTkxOTtmaWxsLW9wYWNpdHk6MSIvPjxwYXRoIGQ9Ik03Ljk4IDcwLjkyNmMyNy45NzctLjAzNSA1NS45NTQgMCA4My45My4xMTNRODMuNDI2IDg3LjQ3MyA2Ni4xMyA5NC4wODZxLTE4LjgxIDYuNTQ0LTM2LjgzMi0xLjg5OC0xNC4yMDMtNy4wOS0yMS4zMTctMjEuMjYyIiBzdHlsZT0ic3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOmV2ZW5vZGQ7ZmlsbDojZjlhZjAwO2ZpbGwtb3BhY2l0eToxIi8+PC9zdmc+" /></a>
+**[下载 WeWork](https://github.com/wecode-ai/Wegent/releases/latest)** · [协作关系图](#人和-ai-怎么协作) · [快速开始](#快速开始) · [自托管](#自托管) · [90 秒协作演示](https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-zh-20261109.mp4) · [文档](https://wecode-ai.github.io/wegent-docs/zh/)
 
-用 AI 写代码、处理文档、操作浏览器。创建自己的助理，或与同事和智能体一起完成项目。
+![WeWork 左侧是任务对话，右侧在内置浏览器中预览交互式流量仪表盘（演示数据）](docs/assets/images/wework-readme/zh/overview.webp)
 
-支持本地运行、多模型、跨设备和私有化部署。
+## 人和 AI 怎么协作
 
-[下载最新版 Wegent Desktop](https://github.com/wecode-ai/Wegent/releases/latest) · [快速开始](#快速开始) · [查看文档](https://wecode-ai.github.io/wegent-docs/zh/) · [参与贡献](CONTRIBUTING.md)
+**你和同事可以各自配备助理，项目也能由[智能体牵头](docs/zh/wework/projects.md#project-members)。** 你的助理可以找同事协作、跟进答复。同事决定亲自处理还是让自己的助理代办。项目智能体按职责分派工作，收齐各方成果后统一交付。
 
-![Wegent 工作台中并排显示会话和流量仪表盘](docs/assets/images/wework-readme/zh/overview.webp)
+```mermaid
+flowchart TB
+    accTitle: WeWork 如何连接负责人和不同团队
+    accDescr: 负责人设定目标并按需了解成果。你的团队与协作团队通过 WeWork 交接工作，成员各自授权助理，项目智能体负责分工与汇总。
+    lead(["部门负责人"]) --- me(["你的团队"])
+    lead <-->|定目标 · 按需汇总| hub["WeWork"]
+    lead --- peer(["协作团队"])
 
-## 功能一览
+    me <-->|本人授权| mine["你的助理"]
+    hub <-->|发起与跟进| mine
+    hub <-->|接手与交付| theirs["同事的助理"]
+    peer <-->|本人授权| theirs
+    hub <-->|分工与汇总| agent["项目智能体"]
+    mine -.- tools["钉钉 · 知识库 · GitHub"]
+    agent -.- tools
+    theirs -.- tools
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <a href="docs/zh/wework/workbench.md"><strong>AI 工作台</strong></a>
-      <p>让 AI 读文件、改代码、跑测试，逐行审查改动。</p>
-      <a href="docs/assets/images/wework-readme/zh/workbench.webp"><img src="docs/assets/images/wework-readme/zh/workbench.webp" width="100%" alt="会话旁的代码差异视图"></a>
-    </td>
-    <td width="50%" valign="top">
-      <a href="docs/zh/wework/user-guide/model-settings.md#parallel-models"><strong>并行任务</strong></a>
-      <p>把同一个问题发给多个模型，分屏对比回答，分别追问。</p>
-      <a href="docs/assets/images/wework-readme/zh/parallel.webp"><img src="docs/assets/images/wework-readme/zh/parallel.webp" width="100%" alt="分屏示例：从注册漏斗和流量结构分析转化率下降"></a>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <a href="docs/zh/wework/browser.md"><strong>内置浏览器</strong></a>
-      <p>让 AI 操作网页，选中页面元素就能提出修改意见。</p>
-      <a href="docs/assets/images/wework-readme/zh/browser.webp"><img src="docs/assets/images/wework-readme/zh/browser.webp" width="100%" alt="在内置浏览器中批注徒步路线页"></a>
-    </td>
-    <td width="50%" valign="top">
-      <a href="docs/zh/wework/interface-navigation.md"><strong>应用开发</strong></a>
-      <p>通过对话创建网站和小工具，边改边预览，完成后发布。</p>
-      <a href="docs/assets/images/wework-readme/zh/apps.webp"><img src="docs/assets/images/wework-readme/zh/apps.webp" width="100%" alt="项目成本计算器预览"></a>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <a href="docs/zh/wework/personal-stand-in.md"><strong>个人助理</strong></a>
-      <p>让助理记住你的偏好，连接邮箱和日历，提醒你跟进待办。</p>
-      <a href="docs/assets/images/wework-readme/zh/assistant.webp"><img src="docs/assets/images/wework-readme/zh/assistant.webp" width="100%" alt="个人助理的日程检查、知识归档和开发模板"></a>
-    </td>
-    <td width="50%" valign="top">
-      <a href="docs/zh/wework/personal-stand-in.md#assistant-teams"><strong>助理团队</strong></a>
-      <p>让不同专长的助理分工处理任务，由牵头助理汇总结果。</p>
-      <a href="docs/assets/images/wework-readme/zh/team.webp"><img src="docs/assets/images/wework-readme/zh/team.webp" width="100%" alt="数据分析师、产品研究员和牵头助理的分工"></a>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <a href="docs/zh/wework/tasks.md"><strong>定时任务</strong></a>
-      <p>定时生成每日简报、回顾一周工作，或检查待跟进的消息。</p>
-      <a href="docs/assets/images/wework-readme/zh/schedule.webp"><img src="docs/assets/images/wework-readme/zh/schedule.webp" width="100%" alt="每日简报、每周复盘和消息跟进计划"></a>
-    </td>
-    <td width="50%" valign="top">
-      <a href="docs/zh/wework/plugins-and-skills.md"><strong>插件与 Skills</strong></a>
-      <p>连接常用服务，安装现成的技能，或把自己的工作方法做成技能。</p>
-      <a href="docs/assets/images/wework-readme/zh/plugins.webp"><img src="docs/assets/images/wework-readme/zh/plugins.webp" width="100%" alt="插件市场中的开发工具"></a>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <a href="docs/zh/wework/projects.md#independent-issues"><strong>事项与交付</strong></a>
-      <p>从会话分享或直接创建事项，邀请同事讨论。关联项目后，可交付文件和消息。</p>
-      <a href="docs/assets/images/wework-readme/zh/issue.webp"><img src="docs/assets/images/wework-readme/zh/issue.webp" width="100%" alt="项目事项中的关联任务和交付记录"></a>
-    </td>
-    <td width="50%" valign="top">
-      <a href="docs/zh/wework/projects.md#agent-capabilities"><strong>独立智能体</strong></a>
-      <p>为智能体配置职责和工具，直接与它对话，或把事项指派给它。</p>
-      <a href="docs/assets/images/wework-readme/zh/agent.webp"><img src="docs/assets/images/wework-readme/zh/agent.webp" width="100%" alt="配置代码评审智能体的职责"></a>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <a href="docs/zh/wework/projects.md"><strong>项目协作</strong></a>
-      <p>与同事和 AI 一起推进项目，用看板、日历或甘特图跟进进度。</p>
-      <a href="docs/assets/images/wework-readme/zh/project.webp"><img src="docs/assets/images/wework-readme/zh/project.webp" width="100%" alt="看板上待确认和已完成的事项"></a>
-    </td>
-    <td width="50%" valign="top">
-      <a href="docs/zh/wework/devices.md"><strong>跨设备工作</strong></a>
-      <p>用手机接着处理云端任务。要继续电脑上的任务，请开启远程访问并保持电脑在线。</p>
-      <a href="docs/assets/images/wework-readme/zh/devices.webp"><img src="docs/assets/images/wework-readme/zh/devices.webp" width="100%" alt="云端连接设置中的「允许远程访问本机任务」开关"></a>
-    </td>
-  </tr>
-</table>
+    classDef org fill:#e4eeff,stroke:#4774ba,color:#143c75,font-size:20px,font-weight:bold,stroke-width:2px
+    classDef brand fill:#133d73,stroke:#133d73,color:#fff,font-size:28px,font-weight:bold
+    classDef ai fill:#e5f7f3,stroke:#459487,color:#15544d
+    classDef tool fill:#f4f6f9,stroke:#cad4e0,color:#526176,font-size:14px
+    class lead,me,peer org
+    class hub brand
+    class mine,theirs,agent ai
+    class tools tool
+    linkStyle default stroke:#65859f,stroke-width:1.6px
+```
 
-*截图使用演示数据，分屏中的回答为预置示例。*
+- **跨团队跟进，事项留在原项目。** 在[父事项下关联另一个项目已有的事项](docs/zh/wework/projects.md#link-sub-issues)，两边各用自己的看板，访问权限保持不变。
+- **负责人能直接拿到成果链接。** 群组所有者可以让自己的助理[汇总成员的 PR 和共享知识库文档](docs/zh/wework/personal-stand-in.md#从-group-成员收集工作成果)。群组直接成员的默认助理只返回所有者有权查看的成果链接。成员可关闭这项共享，私聊内容不会公开。
+- **只分享对话里的几行。** [选中文字创建事项](docs/zh/wework/tasks.md#share-conversation-as-issue)，提交前核对可见范围。后续对话不会同步过去。项目成员可以从关联任务中挑选文件、消息和说明，[交付到原事项](docs/zh/wework/projects.md#编辑交付物)。
+- **同事看过了，还是助理接手了？** [事项回执](docs/zh/wework/personal-stand-in.md#issue-分配接收回执)分别记录「本人已读」和「助理已接收」的时间。直接回复助理的评论，它就能在原会话继续处理。
+- **项目能沿用你的助理团队分工。** 管理员可以把[个人助理团队](docs/zh/wework/personal-stand-in.md#assistant-teams)的各个岗位绑定到已授权的项目智能体。个人连接和审批权留在本人账号。
 
-## 从个人到团队
+## 个人助理能替你跟进到哪一步
 
-- **分享工作**　从会话中选取内容，分享为事项，交给同事接手。无需先建项目。
-- **交给助理**　事项指派给你时，授权个人助理先处理，需要你决定时再请你确认。
-- **分派给智能体**　团队可以直接把事项交给智能体，也可以把[助理团队](docs/zh/wework/personal-stand-in.md#assistant-teams)用作项目协作小组。
-- **组织管理**　统一管理成员、权限、模型、知识库和执行设备。
+- **分给你的事项，助理可以先做。** 为[指定项目](docs/zh/wework/personal-stand-in.md#stand-in-source-session-policy)开启自动处理，按标签筛选事项。有人指派事项或在评论里 @ 你时，匹配的助理就能接手。
+- **评审意见直接交回写初稿的助理。** 多位助理[分工协作](docs/zh/wework/personal-stand-in.md#assistant-role-delegation)时，返工沿用原会话和工作目录。某一步失败可以单独重试，其他助理的成果仍然保留。
+- **办完的事进报告，需要你决定的事单独提醒。** [工作报告](docs/zh/wework/personal-stand-in.md#助理聊天与桌面通知)汇总自动处理的结果，列出还在等谁回复、等哪项检查。昨天没办完的事留在今天的「持续跟进」。
 
-## 一个 Issue，连接整支团队
+<details>
+<summary>查看助理团队分工和协作界面</summary>
 
-[![观看 90 秒宣传片：一个 Issue，连接整支团队](https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-zh-20261109.jpg)](https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-zh-20261109.mp4)
+![按角色设置每位助理的职责，指定牵头助理汇总结果](docs/assets/images/wework-readme/zh/team.webp)
 
-[观看完整视频（90 秒，中文）](https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-zh-20261109.mp4)
+[个人助理](docs/assets/images/wework-readme/zh/assistant.webp) · [定时任务](docs/assets/images/wework-readme/zh/schedule.webp) · [项目看板](docs/assets/images/wework-readme/zh/project.webp) · [事项与交付](docs/assets/images/wework-readme/zh/issue.webp) · [智能体配置](docs/assets/images/wework-readme/zh/agent.webp)
+
+</details>
+
+## 长任务不用一直盯着
+
+- **整份清单按顺序执行。** [按顺序发送](docs/zh/wework/tasks.md#sequential-messages)能把列表拆成多条消息，每条都能带附件。前一步设了目标，就等目标完成再发下一条。失败时保留余下步骤，整组可以保存复用。
+- **让另一个模型检查 Codex 有没有跑偏。** 开启[监督](docs/zh/wework/tasks.md#使用助理监督)，自选巡检模型和频率。发现遗漏要求或反复卡在同一步时，可以先给你建议，也可以自动发出纠正指令。
+- **CI 失败或收到评审意见，原会话自动继续。** [订阅 GitHub PR](docs/zh/wework/tasks.md#connection-event-waits) 后，保持执行设备在线。等待期间由插件跟踪状态，无需反复调用模型。
+- **Codex 订阅额度恢复后接着跑。** 本机 Codex 任务会[排队等待](docs/zh/wework/tasks.md#模型过载与额度恢复)，释放执行名额。重开 WeWork 仍保留等待记录，额度恢复后沿用原模型继续。
+- **电脑继续跑，手机上改方向。** 在电脑上开启[远程访问](docs/zh/wework/devices.md)并保持 WeWork 在线，用同一账号在[手机](docs/zh/wework/mobile.md)上看文件改动、回答问题，或直接给运行中的 Codex 补充要求。
+
+## 在工作台里比较方案、修改和验收
+
+- **同一个问题，最多四个模型并排做。** 新建普通 Codex 任务时可[多选兼容模型](docs/zh/wework/user-guide/model-settings.md#parallel-models)，共享第一条消息和附件，分别追问。选择新建工作树后，每个模型都在独立的 Git 工作树里修改文件。
+- **临时追问，挑出结论再带回主对话。** 选中一段回复[开侧聊](docs/zh/wework/workbench.md#temporary-chat)，只把想采用的几句放回主对话草稿。遇到 AI 等你回答的问题，也可以[先聊聊](docs/zh/wework/workbench.md#ai-questions)，想清楚再提交。
+- **直接在网页和图片上提意见。** 在[浏览器](docs/zh/wework/browser.md#browser-annotations)点选元素，预览文字、尺寸和间距的变化，按住对照原版。在[图片](docs/zh/wework/tasks.md#image-preview)上可以钉多条评论，把每条意见连同位置一起发给 AI。
+- **Excel 预览会提示过期风险。** [工作台](docs/zh/wework/workbench.md#file-tree-path-menu-and-ide)会重算常用公式、跨表引用和相关图表，提示无法重算的公式数量。原文件保持不变。
+
+<details>
+<summary>查看多模型分屏和工作台界面</summary>
+
+![多模型任务分屏显示，可在每一栏独立追问](docs/assets/images/wework-readme/zh/parallel.webp)
+
+[代码审查](docs/assets/images/wework-readme/zh/workbench.webp) · [网页批注](docs/assets/images/wework-readme/zh/browser.webp) · [应用预览](docs/assets/images/wework-readme/zh/apps.webp) · [插件市场](docs/assets/images/wework-readme/zh/plugins.webp) · [远程访问](docs/assets/images/wework-readme/zh/devices.webp)
+
+</details>
+
+*截图使用演示数据，分屏回答为预置示例。*
 
 ## 快速开始
 
-### 个人使用：在本地项目中完成一个任务
+### 在本机使用
 
-1. 从[最新版本页下载 Wegent Desktop](https://github.com/wecode-ai/Wegent/releases/latest) 并安装。
-2. 打开应用，按引导配置模型，添加或选择本地项目；本地工作无需登录 Wegent Backend。
-3. 创建任务，描述需要分析、修改或验证的内容。
-4. 查看智能体活动、命令输出、测试结果和文件 Diff，审查成果。
+1. [下载 WeWork（Wegent Desktop）](https://github.com/wecode-ai/Wegent/releases/latest)，选择适合 macOS、Windows 或 Linux 的 `WeWork_` 完整安装包。
+2. 在 **设置 → 个人 → 模型** 中登录 Codex 订阅，或[添加自己的模型服务](docs/zh/wework/user-guide/model-settings.md#model-controls)。本地任务无需登录 Wegent，模型请求会发往你选择的服务。
+3. 点击 **新建任务** 即可开始。处理已有文件时，先[添加本地项目](docs/zh/wework/getting-started.md#打开本地项目)。新任务可选已配置的 [Codex、Claude Code、OpenCode 或 Antigravity](docs/zh/wework/tasks.md#task-execution-tool)。
 
-### 团队协作：从一条事项开始
+### 和团队协作
 
-连接团队的 Wegent 服务，在「协作」中点「新建事项」，或在会话中点「分享为事项」。
+连接团队的 Wegent 服务，在 **协作 → 新建事项** 邀请同事或指派智能体。[独立事项](docs/zh/wework/projects.md#independent-issues)无需先建项目。选择项目后，团队可以在[看板](docs/zh/wework/projects.md#board-views)跟进进度。
 
-- **独立事项**　保留「未关联项目」，邀请同事并指定负责人。用「让 AI 帮我处理」创建个人任务后，在事项评论里分享结论。
-- **项目事项**　创建时选择项目，也可以稍后关联。打开关联任务，在工作台的「切换摘要」中选择「交付」，把文件、消息和说明交回事项。
+跨项目关联和成员成果汇总从 [WeWork 0.7.5-beta.2](https://github.com/wecode-ai/Wegent/releases/tag/wework-v0.7.5-beta.2) 起提供，团队服务也需支持相应功能。
 
-[独立事项指南](docs/zh/wework/projects.md#independent-issues) · [项目交付指南](docs/zh/wework/projects.md#编辑交付物) · [个人助理指南](docs/zh/wework/personal-stand-in.md)
+[配置个人助理](docs/zh/wework/personal-stand-in.md#assistant-first-use) · [安排定时任务](docs/zh/wework/tasks.md#personal-schedules) · [安装插件和技能](docs/zh/wework/plugins-and-skills.md) · [接入外部智能体](docs/zh/wework/external-agent-protocol.md)
 
-### 自托管 Wegent Web 和 Backend
+### 自托管
 
-使用 Docker 以 Standalone 模式启动自托管 Web 应用和 Backend：
+团队可自托管 Wegent Web 和后端，统一管理成员权限、模型、[知识库](docs/zh/wegent/user-guide/knowledge/knowledge-base-guide.md)和执行设备。
+
+在可信网络中的 macOS 或 Linux 主机上启动 Docker，确保端口 `3000` 可用。在仓库根目录运行[安装脚本](install.sh)，让任务在容器内执行。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/wecode-ai/Wegent/main/install.sh | bash -s -- --standalone
+bash install.sh --standalone --executor-mode container
 ```
 
-启动后打开 http://localhost:3000，按页面引导设置管理员密码并配置模型。更多部署方式见[安装指南](docs/zh/wegent/getting-started/installation.md)和 [Standalone 模式](docs/zh/wegent/deployment/standalone-mode.md)。
+打开安装器显示的地址（本机通常是 <http://localhost:3000>），为 `admin` 设置密码，在 **设置 → 模型** 中添加并测试模型。容器会对外发布端口，请限制网络访问。
 
-## 产品组成
-
-### Wework / Wegent Desktop
-
-Wework 是 Wegent 的桌面工作台，连接项目协作与实际执行。它保留完整的本地编码能力：按项目和任务组织会话，直接处理文件、运行命令和测试，在同一个工作台审查变更与 Diff。连接 Backend 后，还可使用共享项目空间、云端模型和远程执行设备。
-
-### Wegent Web 和 Backend
-
-Wegent Web 提供浏览器端项目协作、远程智能体、知识库、自动化和管理入口。智能体使用配置好的模型、知识、Skills 和工具；Backend 提供共享项目资源、访问权限、API、调度和执行设备管理。团队可以自托管 Web 和 Backend，管理服务与数据。
+[免克隆安装](docs/zh/wegent/deployment/standalone-mode.md) · [Web 快速开始](docs/zh/wegent/getting-started/quick-start.md) · [生产部署](docs/zh/wegent/getting-started/installation.md) · [故障排查](docs/zh/wegent/troubleshooting.md)
 
 ## 开发
 
-需要 Node.js 22.15+（22.x）或 23.8+，推荐 Node.js 24，并安装 pnpm：
+桌面端开发推荐 Node.js 24、[仓库指定版本的 pnpm](package.json) 和 Rust 工具链。在仓库根目录运行 `pnpm install`。macOS 使用 `pnpm --filter wework dev:mac`，[Windows 开发指南](docs/zh/wework/developer-guide/wework-windows.md)列出了额外依赖和启动命令。
 
-```bash
-pnpm install
-pnpm --filter wework dev
-```
-
-运行 macOS 桌面应用：
-
-```bash
-pnpm --filter wework dev:mac
-```
-
-桌面端的开发、构建和发布说明见 [wework/README.md](wework/README.md)；`wework/` 是当前桌面应用源码目录。
-
-桌面架构中，Electron 提供系统能力并管理进程，DeepSeek Harness（DSH）托管产品界面与插件，Executor 管理任务和会话并驱动 Codex 执行。插件扩展点见 [DSH 应用宿主](wework/dsh/app-wework/README.md)，多人协作的资源与执行边界见[云项目协作架构](docs/zh/wegent/developer-guide/cloud-project-collaboration.md)。
-
-## 仓库结构
-
-### 产品与服务
-
-| 目录                       | 职责                                         |
-| -------------------------- | -------------------------------------------- |
-| `wework/`                  | Wegent Desktop（Electron、Vite、React）      |
-| `wework-mobile/`           | 独立的 Expo iOS/Android 客户端               |
-| `frontend/`                | Wegent Web（Next.js、React）                 |
-| `backend/`                 | 默认公共 API、业务逻辑和数据模型             |
-| `backend-rs/`              | Rust 混合网关和已完成迁移的 API              |
-| `executor/`                | Rust 任务执行器、本地设备运行时和 Codex 集成 |
-| `executor_manager/`        | 服务端执行器调度、沙箱和任务编排             |
-| `chat_shell/`              | 轻量对话与智能体运行时                       |
-| `knowledge_runtime/`       | 知识索引和检索 API                           |
-| `knowledge_doc_converter/` | 文档解析与异步转换服务                       |
-
-### 共享代码与开发工具
-
-| 目录                | 职责                                               |
-| ------------------- | -------------------------------------------------- |
-| `knowledge_engine/` | 知识解析、索引、向量存储和检索的可复用 Python 内核 |
-| `shared/`           | 后端服务共享的 Python 模型、协议、工具和遥测能力   |
-| `packages/`         | Web 与桌面端共享的 TypeScript 聊天和协作组件       |
-| `sdk/`              | 插件认证、构建、创建和钉钉工作空间认证 SDK         |
-| `wegent-cli/`       | 管理 Wegent CRD 资源的 Python 命令行工具           |
-
-### 基础设施、测试与文档
-
-| 目录        | 职责                                                      |
-| ----------- | --------------------------------------------------------- |
-| `docker/`   | 各服务镜像、独立部署资源和 `docker/telemetry/` 可观测性栈 |
-| `scripts/`  | 安装、发布、验收、仓库策略和开发辅助脚本                  |
-| `tests/`    | 跨服务 Playwright 集成测试和安装脚本测试                  |
-| `docs/`     | 中英文用户文档、开发文档、架构方案和历史设计记录          |
-| `patches/`  | pnpm `patchedDependencies` 使用的第三方依赖补丁           |
-| `LICENSES/` | 仓库分发所需的第三方许可证文本                            |
-| `.github/`  | CI、发布工作流、复合 Action 和仓库自动化                  |
-
-### 根目录入口文件
-
-| 文件                                   | 职责                               |
-| -------------------------------------- | ---------------------------------- |
-| `start.sh`、`install.sh`               | 本地启动和自托管安装入口           |
-| `build_image.sh`、`build_image_mac.sh` | 多架构与本机 Docker 镜像构建入口   |
-| `docker-compose*.yml`                  | 默认、构建和 E2E Compose 编排      |
-| `package.json`、`pnpm-workspace.yaml`  | JavaScript/TypeScript 工作区定义   |
-| `pyproject.toml`、`uv.lock`            | 仓库级 Python 工具配置和锁定元数据 |
-| `AGENTS.md`、`CLAUDE.md`               | 贡献规则及其兼容符号链接           |
-
-## 文档
-
-- [Wegent Desktop 文档](docs/zh/wework/README.md)
-- [桌面端开发与发布](wework/README.md)
-- [Wegent 快速开始](docs/zh/wegent/getting-started/quick-start.md)
-- [安装与部署](docs/zh/wegent/getting-started/installation.md)
-- [核心概念](docs/zh/wegent/concepts/core-concepts.md)
-- [开发者指南](docs/zh/wegent/developer-guide/README.md)
-- [故障排查](docs/zh/wegent/troubleshooting.md)
+- **客户端**　[桌面端与构建](wework/README.md) · [移动端](wework-mobile/) · [Web](frontend/) · [共享协作组件](packages/collaboration/)
+- **服务端**　[主 API 与混合网关](backend-rs/) · [知识库 API](backend/) · [任务执行器](executor/) · [执行器调度](executor_manager/)
+- **扩展开发**　[开发者指南](docs/zh/wegent/developer-guide/README.md) · [DSH 应用宿主](wework/dsh/app-wework/README.md) · [云项目协作架构](docs/zh/wegent/developer-guide/cloud-project-collaboration.md)
 
 ## 参与贡献
 
-欢迎提交问题、改进文档、贡献代码或分享新的使用方式。
+[![CI](https://github.com/wecode-ai/Wegent/actions/workflows/test.yml/badge.svg)](https://github.com/wecode-ai/Wegent/actions/workflows/test.yml)
 
-- [贡献指南](CONTRIBUTING.md)
-- [安全策略](SECURITY.md)
-- [问题反馈](https://github.com/wecode-ai/Wegent/issues)
-- 钉钉社区群：“wework社区交流”，群号 `190890002451`
-- [Discord 社区](https://discord.gg/MVzJzyqEUp)
-- [开源许可证](LICENSE)
+[贡献指南](CONTRIBUTING.md) · [问题反馈](https://github.com/wecode-ai/Wegent/issues) · [安全策略](SECURITY.md) · [Apache 2.0 许可证](LICENSE)
+
+[Discord](https://discord.gg/MVzJzyqEUp) · [LINUX DO](https://linux.do) · 钉钉「wework社区交流」群号 `190890002451`
 
 ## 贡献者
 
-感谢所有帮助 Wegent 持续成长的贡献者。
+感谢每一位帮助 Wegent 成长的贡献者。
 
 <!-- readme: contributors -start -->
 <table>
