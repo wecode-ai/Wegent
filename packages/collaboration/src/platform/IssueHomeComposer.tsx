@@ -83,6 +83,7 @@ export function IssueHomeComposer({
   ref,
   value,
   onChange,
+  onDraftProjectChange,
   onSubmit,
   pending,
   members,
@@ -106,6 +107,7 @@ export function IssueHomeComposer({
   ref: Ref<ComposerInputHandle>
   value: string
   onChange(value: string): void
+  onDraftProjectChange?(id: string | null): void
   onSubmit(
     content: string,
     owner: IssueHomeOwner | null,
@@ -164,8 +166,19 @@ export function IssueHomeComposer({
       ),
     [members, agents, groups, projectId, translate, currentUserId]
   )
-  const addFiles = attachmentDraft.add
-  const removeFiles = attachmentDraft.remove
+  const draftText = draft.external === value ? draft.value : value
+  const updateDraftProject = (text: string) => {
+    const dirty = Boolean(text || attachmentDraft.getSnapshot().length)
+    if (!dirty || projectId) onDraftProjectChange?.(dirty ? projectId : null)
+  }
+  const addFiles: typeof attachmentDraft.add = input => {
+    attachmentDraft.add(input)
+    updateDraftProject(draftText)
+  }
+  const removeFiles: typeof attachmentDraft.remove = matches => {
+    attachmentDraft.remove(matches)
+    updateDraftProject(draftText)
+  }
   const removeFile = (id: number | string) => removeFiles(item => item.id === id)
   const issueCandidates = issues.map(issue => ({
     id: `issue-${issue.id}`,
@@ -183,8 +196,11 @@ export function IssueHomeComposer({
     }
     return null
   }
-  const draftChanged = (nextValue: string) => setDraft({ external: value, value: nextValue })
-  const automaticOwner = firstMentionedMember(draft.external === value ? draft.value : value)
+  const draftChanged = (nextValue: string) => {
+    setDraft({ external: value, value: nextValue })
+    if (Boolean(draftText) !== Boolean(nextValue)) updateDraftProject(nextValue)
+  }
+  const automaticOwner = firstMentionedMember(draftText)
   const ownerId = ownerOverride?.projectId === projectId ? ownerOverride.id : automaticOwner
   const ownerControl = (
     <IssueOwnerPicker
@@ -246,6 +262,7 @@ export function IssueHomeComposer({
   }
   const resetDraft = () => {
     attachmentDraft.reset()
+    onDraftProjectChange?.(null)
     setOwnerOverride(null)
     setDraft({ external: value, value: '' })
   }

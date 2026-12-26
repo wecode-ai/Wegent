@@ -20,6 +20,7 @@ import type { PlatformMessages } from './platformMessages'
 
 export function IssueHomeLauncher({
   draft,
+  onDraftProjectChange,
   messages,
   projects,
   workspaces,
@@ -36,6 +37,7 @@ export function IssueHomeLauncher({
   onTaskCreated,
 }: {
   draft?: CollaborationPlatformHostAdapter['issueHomeDraft']
+  onDraftProjectChange?(id: string | null): void
   currentUserId?: number
   embedded?: boolean
   onTaskCreated?: NonNullable<
@@ -160,6 +162,7 @@ export function IssueHomeLauncher({
       currentUserId={currentUserId}
       ref={composerRef}
       value={content}
+      onDraftProjectChange={onDraftProjectChange}
       onChange={value => {
         if (!value && draft && draft.getRevision() !== contentRevision) return
         setContent(value)

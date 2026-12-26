@@ -275,7 +275,7 @@ function ProjectRow({
               type="button"
               variant="ghost"
               size="sm"
-              className="relative shrink-0 px-2 text-text-secondary"
+              className="relative shrink-0 px-2 text-text-secondary max-md:min-w-11"
               aria-label={collaborationMessages[locale].automaticProcessing}
               tooltip={collaborationMessages[locale].automaticProcessing}
               aria-description={project.name}

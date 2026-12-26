@@ -29,15 +29,20 @@ export function usePlatformCreationState(api: SharedWorkspaceApi, input: Platfor
 }
 
 export function useIssueHomeProjects(
-  { projects, workspaces }: PlatformCreationInput['state'],
-  { capabilities, issueHomeDraft, renderPersonalHome }: PlatformCreationInput['host']
+  { projects, workspaces, loading, error }: PlatformCreationInput['state'],
+  { capabilities, issueHomeDraft, renderPersonalHome }: PlatformCreationInput['host'],
+  home: boolean
 ) {
   const [localId, setLocalId] = useState<string | null>(null)
-  const includeAll = capabilities.projectNavigation === 'projects'
+  const [draftProjectId, setDraftProjectId] = useState<string | null>(null)
+  const scopedWorkspaces = capabilities.projectNavigation === 'projects' ? null : workspaces
   const personal = Boolean(renderPersonalHome)
+  const hasDraft = Boolean(draftProjectId && personal && home)
+  if (draftProjectId && !hasDraft) setDraftProjectId(null)
   const domainProjects = useMemo(() => {
-    if (includeAll && !personal) return projects
-    const workspaceIds = includeAll ? null : new Set(workspaces.map(workspace => workspace.id))
+    if (!scopedWorkspaces && !personal) return projects
+    const workspaceIds =
+      scopedWorkspaces && new Set(scopedWorkspaces.map(workspace => workspace.id))
     const eligible = new Map<string, CollaborationProject>()
     for (const project of projects) {
       if (workspaceIds && (!project.workspace_id || !workspaceIds.has(project.workspace_id)))
@@ -46,15 +51,17 @@ export function useIssueHomeProjects(
       eligible.set(project.id, project)
     }
     return projectDirectory.snapshot(eligible)
-  }, [includeAll, personal, projects, workspaces])
-  const selectedId = issueHomeDraft ? issueHomeDraft.projectId : localId
-  // An explicit draft must never move to a different project when access changes.
+  }, [personal, projects, scopedWorkspaces])
+  // Pin even an implicit default once editing starts. Only eligible projects can be submitted.
+  const selectedId = (issueHomeDraft ? issueHomeDraft.projectId : localId) ?? draftProjectId
   const selected = selectedId
     ? projectDirectory.byId(domainProjects).get(selectedId)
     : domainProjects[0]
   return {
     domainProjects,
-    rootIssueProject: selected ?? null,
+    hasDraft,
+    onDraftProjectChange: personal && home ? setDraftProjectId : undefined,
+    rootIssueProject: hasDraft && (loading || error) ? null : (selected ?? null),
     onSelectProject: issueHomeDraft?.onSelectProject ?? setLocalId,
   }
 }

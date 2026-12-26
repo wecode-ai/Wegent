@@ -26,7 +26,6 @@ import {
   type NavigationCollections,
   mergeByKey,
   mergeNavigationProjects,
-  mergeRootNavigationSnapshots,
   loadNavigationCollections,
 } from './platformNavigationCollections'
 export interface PlatformLocationObservation {
@@ -316,6 +315,9 @@ export function createCollaborationPlatformSource(
       }))
       let successfulNavigationLoads = 0
       let workspaces: CollaborationWorkspace[] = []
+      let refreshedProjects: CollaborationProject[] = []
+      let myWork: RootNavigationSnapshot['myWork'] = []
+      let collaborationGroups: CollaborationGroup[] = []
       const initialWorkspaces = state.workspaces
       let partialWorkspaces = initialWorkspaces
       let primaryNavigationSettled = refreshCloudProjects
@@ -328,22 +330,15 @@ export function createCollaborationPlatformSource(
       })
       const saveNavigation = (
         workspaces: CollaborationWorkspace[],
-        incoming: CollaborationProject[]
+        projects: CollaborationProject[]
       ) => {
-        const projects = navigation.cache.projects.length
-          ? mergeNavigationProjects([incoming], navigation.cache.projects)
-          : incoming
         navigation.status =
           navigationIncomplete() || projectsLoading(projectLists) ? 'partial' : 'complete'
         navigation.cache = { workspaces, projects }
         return projects
       }
-      const publish = () => {
+      const publish = (navigationProjects = state.navigationProjects) => {
         if (!isCurrent()) return
-        const snapshot = mergeRootNavigationSnapshots(snapshots, workspaces)
-        const navigationProjects = primaryNavigationSettled
-          ? saveNavigation(snapshot.workspaces, snapshot.projects)
-          : mergeNavigationProjects([state.navigationProjects, snapshot.projects])
         setState(current => ({
           ...current,
           workspaces: primaryNavigationSettled ? workspaces : partialWorkspaces,
@@ -351,12 +346,13 @@ export function createCollaborationPlatformSource(
           workspaceNavigationContext: null,
           ...listState(),
           navigationProjects,
-          projects: navigationProjects,
+          // Cached links can stay visible, but only refreshed projects can authorize new work.
+          projects: primaryNavigationSettled ? navigationProjects : refreshedProjects,
           projectIssues: {},
-          myWork: snapshot.myWork,
+          myWork,
           members: [],
           agents: [],
-          collaborationGroups: snapshot.collaborationGroups,
+          collaborationGroups,
           executionEnvironments: [],
           ...(!market && { resources: emptyResources, loading: false, error: null }),
         }))
@@ -377,7 +373,27 @@ export function createCollaborationPlatformSource(
             ? mergeByKey([initialWorkspaces, workspaces], workspace => workspace.id)
             : workspaces
         }
-        if (successfulNavigationLoads > 0) publish()
+        if (update.myWork)
+          myWork = mergeByKey(
+            snapshots.map(source => source.myWork),
+            item => item.id
+          )
+        if (update.collaborationGroups)
+          collaborationGroups = mergeByKey(
+            snapshots.map(source => source.collaborationGroups),
+            group => group.id
+          )
+        if (update.projects) {
+          refreshedProjects = mergeNavigationProjects(
+            snapshots.map(source => source.projects),
+            navigation.cache.projects
+          )
+          publish(
+            projectsLoading(projectLists) && state.navigationProjects.length
+              ? mergeNavigationProjects([refreshedProjects, state.navigationProjects])
+              : refreshedProjects
+          )
+        } else if (successfulNavigationLoads > 0) publish()
       }
       const mergeCollaborationGroups = (index: number, groups: CollaborationGroup[]) => {
         updateSnapshot(index, {
@@ -439,7 +455,8 @@ export function createCollaborationPlatformSource(
                 project => (project.project_store === 'local') !== local
               )
               const incoming = mergeNavigationProjects(
-                local ? [projects, retained] : [retained, projects]
+                local ? [projects, retained] : [retained, projects],
+                navigation.cache.projects
               )
               const updated = saveNavigation(state.workspaces, incoming)
               setState(current => ({
@@ -499,7 +516,7 @@ export function createCollaborationPlatformSource(
       workspacesComplete = results.every(result => result.status === 'fulfilled')
       if (!isCurrent()) return
       if (successfulNavigationLoads > 0) {
-        publish()
+        publish(saveNavigation(workspaces, refreshedProjects))
       } else {
         navigation.status = 'partial'
         setState(current => ({

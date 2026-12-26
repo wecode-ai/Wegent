@@ -44,7 +44,7 @@ import type {
 import type { CollaborationDomain, CollaborationWorkspaceView } from './types'
 import { navigateWithin } from './workspaceNavigation'
 import { CollaborationPlatformNavigation } from './CollaborationPlatformNavigation'
-import { ProjectWorkbench, rootLocation } from './CollaborationPrimaryNavigation'
+import { currentRootView, ProjectWorkbench, rootLocation } from './CollaborationPrimaryNavigation'
 import { useCollaborationPlatformController } from './useCollaborationPlatformController'
 import { isCurrentDeviceCollaborationAgent } from './useGroupConfiguration'
 import { workspaceIssueOperationState } from './workspaceOperations'
@@ -89,8 +89,7 @@ function CollaborationPlatformAppContent({
 }: CollaborationPlatformAppProps) {
   const messages = platformMessages[locale]
   const translate = createCollaborationTranslator(locale)
-  const rootPage =
-    host.location.projectId || host.location.workspaceId ? undefined : host.location.rootView
+  const rootPage = currentRootView(host.location)
   const isMarketPage = rootPage === 'agents'
   const teamProjectId =
     isMarketPage && api.projects.listCollaborationGroups
@@ -101,8 +100,6 @@ function CollaborationPlatformAppContent({
   const isTemplatePage = rootPage === 'templates' && Boolean(host.templateStore)
   const isPersonalIssuesPage = Boolean(host.renderIssueList && rootPage?.startsWith('issues-'))
   const isIssuePage = Boolean(host.location.projectId && host.location.issueId)
-  const ownsPageRequests =
-    isDevicePage || isStandInPage || isTemplatePage || isPersonalIssuesPage || isIssuePage
   const deviceCatalog = useDeviceCatalog(api, isDevicePage, refreshKey, host.currentUser)
   const { state, commands, teamAgents } = useCollaborationPlatformController({
     api,
@@ -112,7 +109,12 @@ function CollaborationPlatformAppContent({
     delegationOpen,
     refreshKey,
   })
-  const { domainProjects, rootIssueProject, onSelectProject } = useIssueHomeProjects(state, host)
+  const { domainProjects, rootIssueProject, onSelectProject, hasDraft, onDraftProjectChange } =
+    useIssueHomeProjects(state, host, rootPage === 'home')
+  const showComposer = Boolean(domainProjects.length || hasDraft)
+  const ownsPageRequests =
+    isDevicePage || isStandInPage || isTemplatePage || isPersonalIssuesPage || isIssuePage
+  const keepContent = ownsPageRequests || hasDraft
   const defaultProjectWorkspace = useMemo(
     () =>
       state.workspaces.find(
@@ -377,14 +379,14 @@ function CollaborationPlatformAppContent({
     }
   }
   let content: React.ReactNode
-  if (state.loading && !ownsPageRequests) {
+  if (state.loading && !keepContent) {
     content = (
       <ProjectLoadingSkeleton
         label={translate('common.loading', '正在加载…')}
         layout={host.location.projectId && host.location.projectView === 'board' ? 'board' : 'list'}
       />
     )
-  } else if (state.error && !ownsPageRequests && !isMarketPage) {
+  } else if (state.error && !keepContent && !isMarketPage) {
     content = (
       <div className="flex items-start gap-2">
         <CollaborationCollapsedSidebarControl className="ml-3 mt-2.5" />
@@ -512,10 +514,6 @@ function CollaborationPlatformAppContent({
     host.location.rootView === 'stand-in'
   ) {
     const rootView = host.location.rootView ?? 'home'
-    const inboxItems = state.myWork.filter(item => {
-      const operation = workspaceIssueOperationState(item)
-      return item.is_unread || operation === 'failed' || operation === 'review'
-    })
     content =
       rootView === 'projects' ? (
         <CollaborationProjectsView
@@ -681,17 +679,18 @@ function CollaborationPlatformAppContent({
           title={messages.inbox}
           subtitle={messages.needsYourAction}
           empty={messages.noInboxItems}
-          items={inboxItems}
+          items={state.myWork.filter(item => {
+            const operation = workspaceIssueOperationState(item)
+            return item.is_unread || operation === 'failed' || operation === 'review'
+          })}
           locale={locale}
           messages={messages}
           onOpenItem={openMyWorkItem}
         />
-      ) : host.renderPersonalHome &&
-        host.createIndependentIssue &&
-        !domainProjects.length ? null : (
+      ) : host.renderPersonalHome && host.createIndependentIssue && !showComposer ? null : (
         <div
           className={
-            host.renderPersonalHome || (host.renderIssueComposer && domainProjects.length)
+            host.renderPersonalHome || (host.renderIssueComposer && showComposer)
               ? 'collaboration-task-home-page'
               : 'collaboration-platform-page collaboration-home-page'
           }
@@ -718,7 +717,7 @@ function CollaborationPlatformAppContent({
                 }
               />
             </>
-          ) : !domainProjects.length ? (
+          ) : !showComposer ? (
             <FirstWorkStarter
               onCreateIssue={host.createIndependentIssue}
               messages={messages}
@@ -732,6 +731,7 @@ function CollaborationPlatformAppContent({
                 if (project) issueCreation.recordCreatedTask(project, issue, task, confirmed)
               }}
               draft={host.issueHomeDraft}
+              onDraftProjectChange={onDraftProjectChange}
               renderTaskComposer={host.renderIssueComposer}
               currentUserId={
                 host.renderPersonalHome
@@ -798,9 +798,7 @@ function CollaborationPlatformAppContent({
       workspaces={state.workspaces}
       workspaceNavigationContext={state.workspaceNavigationContext}
       projects={state.navigationProjects}
-      navigationIncomplete={
-        state.navigationIncomplete || (ownsPageRequests && Boolean(state.error))
-      }
+      navigationIncomplete={state.navigationIncomplete || (keepContent && Boolean(state.error))}
       onRetryNavigation={commands.reload}
       canCreateWorkspace={canCreateCloudWorkspace}
       onCreateWorkspace={creation.openWorkspaceDialog}
