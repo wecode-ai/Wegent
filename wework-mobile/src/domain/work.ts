@@ -43,8 +43,13 @@ export function flattenConversations(
   return projectConversationStatus(collectConversations(work), runningByTask)
 }
 
+export interface IndexedConversation {
+  task: RuntimeTaskSummary
+  item: ConversationItem
+}
+
 export function indexConversations(work: RuntimeWorkListResponse) {
-  const tasks = new Map<string, RuntimeTaskSummary>()
+  const tasks = new Map<string, IndexedConversation>()
   return { tasks, items: collectConversations(work, tasks) }
 }
 
@@ -61,7 +66,7 @@ export function projectConversationStatus(
 
 function collectConversations(
   work: RuntimeWorkListResponse,
-  taskIndex?: Map<string, RuntimeTaskSummary>
+  taskIndex?: Map<string, IndexedConversation>
 ): ConversationItem[] {
   const items: ConversationItem[] = []
   for (const project of work.projects) {
@@ -197,15 +202,11 @@ export function taskAddress(
 function workspaceConversations(
   workspace: RuntimeDeviceWorkspace,
   project: RuntimeProjectRef | null,
-  taskIndex?: Map<string, RuntimeTaskSummary>
+  taskIndex?: Map<string, IndexedConversation>
 ): ConversationItem[] {
   return workspace.tasks.map(task => {
     const address = taskAddress(workspace, task)
-    if (taskIndex) {
-      const key = runtimeTaskKey(address)
-      if (!taskIndex.has(key)) taskIndex.set(key, task)
-    }
-    return {
+    const item: ConversationItem = {
       address,
       sourceWorkspacePath: workspace.workspacePath,
       title: task.title || '新会话',
@@ -223,6 +224,11 @@ function workspaceConversations(
       pinned: task.pinned,
       pinnedOrder: task.pinnedOrder,
     }
+    if (taskIndex) {
+      const key = runtimeTaskKey(address)
+      if (!taskIndex.has(key)) taskIndex.set(key, { task, item })
+    }
+    return item
   })
 }
 

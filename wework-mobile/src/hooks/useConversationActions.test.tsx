@@ -2,6 +2,7 @@ import React, { createRef } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RuntimeApi } from '@/services/runtimeApi'
+import { indexConversations } from '@/domain/work'
 import type { RuntimeTaskAddress, RuntimeWorkListResponse } from '@/types/runtime'
 import { useConversationActions } from './useConversationActions'
 
@@ -46,7 +47,7 @@ describe('conversation mutations', () => {
   function Harness() {
     actions = useConversationActions({
       api: api as unknown as RuntimeApi,
-      work,
+      tasks: indexConversations(work).tasks,
       currentAddress,
       reloadWork,
       setCurrentTitle,

@@ -39,7 +39,6 @@ import { PhoneProviderEditorScreen } from '@/components/PhoneProviderEditorScree
 import { phoneLocalModels } from '@/services/phoneLocalModels'
 import { useMobileDiagnostics } from '@/hooks/useMobileDiagnostics'
 import { darkTheme, lightTheme } from '@/theme'
-import { conversationPinTarget } from '@/domain/conversationActions'
 import { NativeErrorAlert } from '@/components/errors/NativeErrorAlert'
 import { PrivacyPolicyScreen } from '@/components/PrivacyPolicyScreen'
 import { beginMobileDiagnostic } from '@/services/mobileDiagnostics'
@@ -182,9 +181,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
     [runtime.work.projects]
   )
   const isNewConversation = !runtime.currentAddress && runtime.messages.length === 0
-  const pinTarget = runtime.currentAddress
-    ? conversationPinTarget(runtime.work, runtime.currentAddress)
-    : null
+  const pinTarget = runtime.currentPinTarget
   const selectedProject = useMemo(
     () =>
       workspaces.find(

@@ -26,7 +26,7 @@ import {
   type CommandExits,
   type InterruptedRow,
 } from './mobileMessageOrdering'
-import type { ChatMessage, ChatProcessingBlock, RuntimeTranscriptResponse } from '@/types/runtime'
+import type { ChatMessage, RuntimeTranscriptResponse } from '@/types/runtime'
 
 export function hydrateRuntimeTranscript(
   previous: ChatMessage[],
@@ -53,22 +53,12 @@ export function hydrateRuntimeTranscript(
   // Guidance can move a command between views. Collect exits for the
   // incoming native turns during the existing pass over observed items.
   const commandExits: CommandExits = new Map()
-  const observedText = indexAssistantText(previous, gaps, (message, block, slot) => {
-    if (block.type === 'subagent') updates?.observe(message, block.id, slot)
-    const turn = message.subtaskId
-    if (
-      !turn ||
-      block.type !== 'tool' ||
-      block.parentToolUseId ||
-      !turns?.has(turn) ||
-      !isTerminalBlockStatus(block.status) ||
-      !commandExecutionPayload(block)
-    )
-      return
-    const commands = commandExits.get(turn) ?? new Map()
-    commands.set(block.id, { message, block })
-    commandExits.set(turn, commands)
-  })
+  const observedText = indexAssistantText(
+    previous,
+    gaps,
+    updates?.observe,
+    turns && { turns, commandExits }
+  )
   const latest = latestTranscriptPage(transcript, edges, children, (turnId, id) =>
     observedText.has(textKey(turnId, id))
   )
@@ -301,19 +291,33 @@ function textKey(turnId: string, itemId: string): string {
 function indexAssistantText(
   messages: ChatMessage[],
   recovery?: Map<ChatMessage, InterruptedRow>,
-  observeBlock?: (row: ChatMessage, block: ChatProcessingBlock, index: number) => void
+  observeParent?: (row: ChatMessage, id: string, index: number) => void,
+  page?: { turns: TranscriptEdges['latest']; commandExits: CommandExits }
 ) {
   const index = new Map<string, { content: string }>()
   for (const message of messages) {
-    if (message.role !== 'assistant' || !message.subtaskId) continue
+    const turn = message.subtaskId
+    if (message.role !== 'assistant' || !turn) continue
+    const exits = page?.turns.has(turn) ? page.commandExits : undefined
     let gaps: InterruptedRow | undefined
     let slot = -1
     for (const block of message.blocks ?? []) {
       slot++
       const type = block.type
-      if (type === 'subagent' || type === 'tool') observeBlock?.(message, block, slot)
+      if (type === 'subagent') observeParent?.(message, block.id, slot)
+      if (
+        exits &&
+        type === 'tool' &&
+        !block.parentToolUseId &&
+        isTerminalBlockStatus(block.status) &&
+        commandExecutionPayload(block)
+      ) {
+        const commands = exits.get(turn) ?? new Map()
+        commands.set(block.id, { message, block })
+        exits.set(turn, commands)
+      }
       if (type !== 'text') continue
-      index.set(textKey(message.subtaskId, block.id), block)
+      index.set(textKey(turn, block.id), block)
       if (recovery && !block.parentToolUseId && hasTextGap(block)) {
         gaps ??= { positions: new Map(), blocks: new Map() }
         gaps.blocks.set(block.id, block)
@@ -323,7 +327,7 @@ function indexAssistantText(
     for (let position = 0; position < items.length; position++) {
       const item = items[position]!
       if (item.type !== 'assistant_text') continue
-      index.set(textKey(message.subtaskId, item.id), item)
+      index.set(textKey(turn, item.id), item)
       if (recovery && hasTextGap(item)) {
         gaps ??= { positions: new Map(), blocks: new Map() }
         gaps.positions.set(item.id, position)

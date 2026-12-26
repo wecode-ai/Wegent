@@ -1,29 +1,12 @@
-import type {
-  RuntimeTaskAddress,
-  RuntimeTaskSummary,
-  RuntimeWorkListResponse,
-} from '@/types/runtime'
+import type { ConversationItem, RuntimeTaskSummary } from '@/types/runtime'
 
-export function conversationPinTarget(work: RuntimeWorkListResponse, address: RuntimeTaskAddress) {
-  const groups = [
-    ...work.projects.map(group => ({
-      deviceId: group.project.stateDeviceId,
-      workspaces: group.deviceWorkspaces,
-    })),
-    { deviceId: null, workspaces: work.chats },
-  ]
-  for (const group of groups) {
-    for (const workspace of group.workspaces) {
-      if (workspace.deviceId !== address.deviceId) continue
-      const task = workspace.tasks.find(item => item.taskId === address.taskId)
-      if (!task) continue
-      const threadId = runtimeTaskThreadId(task)
-      return threadId
-        ? { deviceId: group.deviceId || workspace.deviceId, threadId, pinned: task.pinned === true }
-        : null
-    }
+export function conversationPinTarget(item: ConversationItem | undefined) {
+  if (!item?.pinThreadId) return null
+  return {
+    deviceId: item.projectStateDeviceId || item.address.deviceId,
+    threadId: item.pinThreadId,
+    pinned: item.pinned === true,
   }
-  return null
 }
 
 // Match PC workbenchRuntimeHelpers.getRuntimeTaskThreadId, including pending tasks.

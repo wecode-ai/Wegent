@@ -24,6 +24,7 @@ import {
   type RuntimeSendTransition,
 } from '@/domain/runtimeTaskLifecycle'
 import { createConversationWorkspace } from '@/domain/runtimeConversationWorkspace'
+import { conversationPinTarget } from '@/domain/conversationActions'
 import {
   allWorkspaces,
   flattenConversations,
@@ -147,7 +148,8 @@ export function useMobileRuntime(
     () => projectConversationStatus(items, taskRunningByKey),
     [items, taskRunningByKey]
   )
-  const currentTask = currentAddress ? tasks.get(runtimeTaskKey(currentAddress)) : undefined
+  const currentEntry = currentAddress ? tasks.get(runtimeTaskKey(currentAddress)) : undefined
+  const currentTask = currentEntry?.task
   const deviceModels = useMobileModels(
     {
       api,
@@ -335,7 +337,7 @@ export function useMobileRuntime(
     captureReceipt,
     isRunning: address => {
       const key = runtimeTaskKey(address)
-      return lifecycle.isRunning(key, tasks.get(key))
+      return lifecycle.isRunning(key, tasks.get(key)?.task)
     },
     modelSelection,
     captureTurnStart: address => {
@@ -1099,7 +1101,7 @@ export function useMobileRuntime(
   })
   const conversationActions = useConversationActions({
     api,
-    work,
+    tasks,
     currentAddress: currentAddressRef,
     reloadWork,
     setCurrentTitle,
@@ -1127,6 +1129,7 @@ export function useMobileRuntime(
     retryFailure,
     refreshDevices,
     conversations,
+    currentPinTarget: conversationPinTarget(currentEntry?.item),
     messages,
     currentAddress,
     currentTitle,

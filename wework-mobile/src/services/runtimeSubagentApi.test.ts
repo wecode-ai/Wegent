@@ -292,13 +292,18 @@ describe('isolated Mobile subagent transcript', () => {
 
   it.each([
     [transcript('parent-thread'), 'different thread'],
+    [{ ...transcript(), taskId: 'unrelated' }, 'different task'],
+    [{ ...transcript(), taskId: undefined }, 'different task'],
     [{ ...transcript(), turns: undefined }, 'canonical turns'],
-  ])('rejects a wrong thread or incomplete canonical response', async (body, message) => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(body))))
-    await expect(
-      new RuntimeApi(config).getSubagentTranscript(address, 'child-thread')
-    ).rejects.toThrow(message)
-  })
+  ])(
+    'rejects a wrong task, wrong thread or incomplete canonical response',
+    async (body, message) => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(body))))
+      await expect(
+        new RuntimeApi(config).getSubagentTranscript(address, 'child-thread')
+      ).rejects.toThrow(message)
+    }
+  )
 
   it('does not issue cancelled reads or publish a late result after cancellation', async () => {
     const fetch = vi.fn()

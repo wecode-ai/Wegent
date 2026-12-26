@@ -63,5 +63,7 @@ export async function readMobileSubagentTranscript(
   throwIfAborted(signal)
   if (response.threadId !== threadId)
     throw new Error('Runtime returned a different thread for the requested view')
+  if (response.taskId !== params.taskId)
+    throw new Error('Runtime returned a different task for the requested view')
   return projectMobileRuntimeTranscript(response)
 }

@@ -6,6 +6,7 @@ import type {
 } from '@/services/runtimePermissionPreference'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
+import type { conversationPinTarget } from '@/domain/conversationActions'
 import type {
   Attachment,
   ChatMessage,
@@ -39,6 +40,7 @@ export interface MobileRuntimeState {
   conversations: ConversationItem[]
   messages: ChatMessage[]
   currentAddress: RuntimeTaskAddress | null
+  currentPinTarget: ReturnType<typeof conversationPinTarget>
   currentTitle: string
   setConversationPinned: (address: RuntimeTaskAddress, pinned: boolean) => Promise<void>
   renameConversation: (address: RuntimeTaskAddress, title: string) => Promise<void>
