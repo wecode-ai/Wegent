@@ -50,6 +50,7 @@ import { recordMobileDiagnostic } from './mobileDiagnostics'
 import {
   MobileRequestNotSentError,
   MobileTransportError,
+  RuntimeApiError,
   mobileAbortError,
   throwIfAborted,
 } from './mobileAbort'
@@ -127,16 +128,7 @@ function remoteAccessDisabled(message: unknown) {
   )
 }
 
-export class RuntimeApiError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-    readonly detail?: unknown
-  ) {
-    super(message)
-    this.name = 'RuntimeApiError'
-  }
-}
+export { RuntimeApiError }
 
 interface RuntimeFileUploadResult {
   body: string

@@ -10,6 +10,7 @@ import {
 import { normalizeBlockStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
 import { chatReducer, type ChatAction } from './chatReducer'
 import { appendTextDelta, streamTextLength } from './mobileMessageFields'
+import { targetsNativeSubagent } from './mobileMessageOrdering'
 import type { ChatMessage, RuntimeTranscriptResponse } from '@/types/runtime'
 
 export function hydrateRuntimeTranscript(
@@ -60,16 +61,17 @@ export function hydrateRuntimeTranscript(
         !resetPagination &&
         (!idle || index < firstOverlap))
   )
-  // After a gap only an unbound send or a reply to a visible question can trail
-  // a disjoint page. New stream events are replayed below.
-  let messages = disjointRecovery
-    ? chatReducer(retained, { type: 'prepend', messages: incoming })
-    : chatReducer(retained, {
-        type: 'merge-latest',
-        messages: incoming,
-        running: transcript.running,
-        recovering: options.recovering,
-      })
+  // Local sends can already have receipts before the first successful page.
+  // A disjoint initial or recovery page precedes these live rows.
+  let messages =
+    firstOverlap < 0 && (!loaded || options.recovering)
+      ? chatReducer(retained, { type: 'prepend', messages: incoming })
+      : chatReducer(retained, {
+          type: 'merge-latest',
+          messages: incoming,
+          running: transcript.running,
+          recovering: options.recovering,
+        })
   const statusByTurn = new Map<string, ChatMessage['status']>()
   const runningCommands = new Map<string, Set<string>>()
   for (const message of snapshot) {
@@ -103,7 +105,13 @@ export function hydrateRuntimeTranscript(
         subtaskId &&
         settled &&
         name !== 'response.output_text.discarded' &&
-        !completesRunningCommand(name, data, runningCommands.get(subtaskId))
+        !completesIndependentBlock(
+          name,
+          data,
+          runningCommands.get(subtaskId),
+          subtaskId,
+          turnStatus === 'completed' && (!options.changedThread || threadId) ? messages : undefined
+        )
       )
         continue
       if (subtaskId && isTextDelta(name)) {
@@ -191,15 +199,21 @@ function indexAssistantText(messages: ChatMessage[]) {
   return index
 }
 
-function completesRunningCommand(
+function completesIndependentBlock(
   eventName: string,
   data: Record<string, unknown>,
-  running: ReadonlySet<string> | undefined
+  running: ReadonlySet<string> | undefined,
+  subtaskId: string,
+  messages?: ChatMessage[]
 ): boolean {
-  if (eventName !== 'response.block.updated' || !running?.size) return false
+  if (eventName !== 'response.block.updated') return false
   const inline = recordField(data, 'block')
   const id = idField(data, 'blockId') ?? idField(data, 'block_id') ?? idField(inline, 'id')
   const status =
     stringField(recordField(data, 'updates'), 'status') ?? stringField(inline, 'status')
-  return Boolean(id && running.has(id) && isTerminalBlockStatus(normalizeBlockStatus(status)))
+  if (!id || !isTerminalBlockStatus(normalizeBlockStatus(status))) return false
+  if (running?.has(id)) return true
+  // Native children settle independently. Replay only an update to a known
+  // block, never a replacement block or a new turn after parent completion.
+  return !!messages && data.block == null && targetsNativeSubagent(messages, subtaskId, id)
 }

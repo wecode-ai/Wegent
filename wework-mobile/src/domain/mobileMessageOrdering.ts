@@ -4,7 +4,12 @@ import { activeMessage, applyActivityDelta } from './messageActivity'
 import { UserMessageIndex, userMessageIndices } from './editableGuidance'
 import { retainPendingMobileUserInput } from './requestUserInput'
 import { indexMessages, ItemRows, replaceStreamRow } from './transcriptRows'
-import { childBlockIds, retainSubagentRows } from './mobileSubagents'
+import {
+  blockPosition,
+  childBlockIds,
+  mobileSubagentSummary,
+  retainSubagentRows,
+} from './mobileSubagents'
 import { runtimeAssistantViewId } from '../../../packages/chat-core/src/runtime-turn-projection'
 import {
   createResponseApiStreamState,
@@ -183,7 +188,12 @@ function preserveLiveProgress(live: ChatMessage, next: ChatMessage) {
     return prior?.type === 'assistant_text' && prior.content.startsWith(item.content) ? prior : item
   })
   const existing = new Map(live.blocks?.map(block => [block.id, block]))
+  const agents = new Set<string>()
   const blocks = (next.blocks ?? []).map(block => {
+    if (block.type === 'subagent') {
+      agents.add(block.id)
+      return block
+    }
     const local = existing.get(block.id)
     return local?.type === block.type &&
       isTerminalBlockStatus(local.status) &&
@@ -193,7 +203,14 @@ function preserveLiveProgress(live: ChatMessage, next: ChatMessage) {
   })
   // Distinct items may start with the same words. Only shared identities
   // establish coverage. Explicit replacements are applied by the event reducer.
-  const tail = current.slice(shared + 1)
+  let tail = current.slice(shared + 1)
+  // A restored parent already owns these items. A second flat copy would
+  // override a canonical child or attach it to a replacement agent.
+  if (agents.size)
+    tail = tail.filter(item => {
+      const parent = existing.get(item.id)?.parentToolUseId
+      return !parent || !agents.has(parent)
+    })
   const ordered = snapshot.concat(tail)
   const tailIds = new Set(tail.map(item => item.id))
   const extra = live.blocks?.filter(block => tailIds.has(block.id)) ?? []
@@ -206,6 +223,41 @@ function preserveLiveProgress(live: ChatMessage, next: ChatMessage) {
     ...(blocks.length || extra.length ? { blocks: blocks.concat(extra) } : {}),
     status: 'streaming' as const,
   }
+}
+
+// The parent transcript can contain only the native child placeholder. Its
+// next event may be an update by block ID, with neither content nor parent.
+function recoverSubagents(live: ChatMessage, next: ChatMessage) {
+  if (!next.blocks?.length || !live.blocks?.length) return next
+  let observed: ReturnType<typeof mobileSubagentSummary> | undefined
+  let blocks: ChatMessage['blocks']
+  for (const [index, block] of next.blocks.entries()) {
+    if (block.type !== 'subagent' || !block.agentThreadId || block.children?.length) continue
+    observed ??= mobileSubagentSummary([live])
+    const prior = observed.owners.latest(block.agentThreadId)
+    if (
+      prior?.id !== block.id ||
+      prior.agentThreadId !== block.agentThreadId ||
+      prior.subtaskId !== block.subtaskId ||
+      (prior.agentId && block.agentId && prior.agentId !== block.agentId)
+    )
+      continue
+    const children = prior.children
+    const settled = isTerminalBlockStatus(prior.status) && isActiveStatus(block.status)
+    if (!children?.length && !settled) continue
+    blocks ??= next.blocks.slice()
+    blocks[index] = {
+      ...block,
+      ...(children && { children }),
+      ...(settled && {
+        status: prior.status,
+        agentStatus: prior.agentStatus,
+        completedAt: prior.completedAt,
+        durationMs: prior.durationMs,
+      }),
+    }
+  }
+  return blocks ? { ...next, blocks } : next
 }
 
 // Either the native page or the local send may arrive first. The page owns
@@ -227,15 +279,16 @@ export function mergeLatestMessages(
   const canonical = uniqueMessages(snapshot).map(next => {
     const live = merged.get(next.id)
     if (live?.role === 'user' && next.role === 'user') return withUploadPreviews(live, next)
-    // Reconcile only a running view of the same turn. Terminal snapshots win.
     if (
-      running &&
-      next.role === 'assistant' &&
-      live?.role === 'assistant' &&
-      live.subtaskId &&
-      live.subtaskId === next.subtaskId &&
-      (next.status === 'pending' || next.status === 'streaming')
-    ) {
+      next.role !== 'assistant' ||
+      live?.role !== 'assistant' ||
+      !live.subtaskId ||
+      live.subtaskId !== next.subtaskId ||
+      (live.turnId ?? live.subtaskId) !== (next.turnId ?? next.subtaskId)
+    )
+      return next
+    next = recoverSubagents(live, next)
+    if (running && (next.status === 'pending' || next.status === 'streaming')) {
       if (live.status === 'completed' || live.status === 'failed') return live
       // Across a gap the executor owns this row. Buffered events received
       // during the read are replayed over it by hydrateRuntimeTranscript.
@@ -305,11 +358,7 @@ export interface StreamIdentity {
   parentToolUseId?: string
 }
 
-export function updateStreamAssistant(
-  state: ChatMessage[],
-  identity: StreamIdentity,
-  update: (message: ChatMessage) => ChatMessage
-): ChatMessage[] {
+function streamAssistantTarget(state: ChatMessage[], identity: StreamIdentity) {
   const positionsForState = streamPositions(state)
   const turn = positionsForState.turns.get(identity.subtaskId)
   const assistants = turn?.assistants
@@ -324,7 +373,29 @@ export function updateStreamAssistant(
   const owner =
     owners?.first(identity.itemId!) ??
     (identity.parentToolUseId ? owners?.first(identity.parentToolUseId) : undefined)
-  const index = owner ?? current
+  return { index: owner ?? current, earlier: owner !== undefined, boundary, assistants }
+}
+
+export function targetsNativeSubagent(state: ChatMessage[], subtaskId: string, itemId: string) {
+  const { index } = streamAssistantTarget(state, { subtaskId, itemId })
+  const row = state[index]
+  if (!row?.blocks || row.runtimeStatus === 'cancelled') return false
+  let position = blockPosition(row.blocks, itemId)
+  if (!position) return false
+  const child = !!position.parent
+  while (position.parent) position = position.parent
+  const agent = row.blocks[position.index]
+  return (
+    agent?.type === 'subagent' && !!agent.agentThreadId && (child || isActiveStatus(agent.status))
+  )
+}
+
+export function updateStreamAssistant(
+  state: ChatMessage[],
+  identity: StreamIdentity,
+  update: (message: ChatMessage) => ChatMessage
+): ChatMessage[] {
+  const { index, earlier, boundary, assistants } = streamAssistantTarget(state, identity)
   if (index < 0) {
     const afterUser = (assistants?.[0] ?? Infinity) < boundary
     const message = update({
@@ -349,7 +420,7 @@ export function updateStreamAssistant(
 
   const previous = state[index]!
   const message = update({ ...previous, taskId: identity.taskId ?? previous.taskId })
-  return replaceAssistant(state, index, message, owner !== undefined)
+  return replaceAssistant(state, index, message, earlier)
 }
 
 function replaceAssistant(

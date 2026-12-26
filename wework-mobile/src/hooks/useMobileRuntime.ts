@@ -32,7 +32,7 @@ import {
   runtimeWorkForDevices,
 } from '@/domain/work'
 import type { RuntimeSessionConfig } from '@/services/backendConfig'
-import { MobileRequestNotSentError } from '@/services/mobileAbort'
+import { isUndispatchedSend } from '@/services/mobileAbort'
 import type { RuntimeCacheSnapshot } from '@/services/runtimeCache'
 import { useMobileRuntimeSession, type MobileLocalRuntimeOptions } from './useMobileRuntimeSession'
 import { useMobileProjectCreation } from './useMobileProjectCreation'
@@ -881,9 +881,8 @@ export function useMobileRuntime(
         void reloadWork(resolvedAddress.deviceId).catch(readFailureRecorded)
         return true
       } catch (cause) {
-        // A synchronous throw or a preparation failure means no dispatch. A lost
-        // transport receipt alone cannot tell us if the executor accepted it.
-        if (!sendReceipt || cause instanceof MobileRequestNotSentError) delivery?.reject()
+        // Preserve uncertain deliveries until history or a stream event confirms them.
+        if (!sendReceipt || isUndispatchedSend(cause)) delivery?.reject()
         if (pendingCreation && replacedDraft()) return false
         if (!sendTransition && selectionRevisionRef.current !== selection) return false
         if (sendTransition && lifecycle.sendRejected(sendTransition)) {

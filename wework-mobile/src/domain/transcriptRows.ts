@@ -4,8 +4,6 @@ import type { ChatMessage } from '@/types/runtime'
 interface TranscriptRows {
   order: ChatMessage[]
   live?: ChatMessage[]
-  base?: ChatMessage[]
-  edits?: BTree<number, ChatMessage>
   changedIndex?: number
 }
 
@@ -66,10 +64,10 @@ export function changedStreamIndex(messages: ChatMessage[]) {
   return rows.get(messages)?.changedIndex
 }
 
-function indexedRows(source: TranscriptRows, read: (index: number) => ChatMessage) {
+function indexedView<T>(base: T[], read: (index: number) => T) {
   // Preserve normal array indexing, iteration, .at() and the reducer's immutable
   // array contract. The target is always the original order, never a proxy chain.
-  const view = new Proxy(source.base ?? source.order, {
+  return new Proxy(base, {
     get(target, key, receiver) {
       if (typeof key === 'string') {
         const index = Number(key)
@@ -82,16 +80,27 @@ function indexedRows(source: TranscriptRows, read: (index: number) => ChatMessag
     defineProperty: () => false,
     deleteProperty: () => false,
   })
-  rows.set(view, source)
-  return view
 }
 
+export function createIndexedEditor<T>() {
+  const versions = new WeakMap<T[], { base: T[]; edits: BTree<number, T> }>()
+  return (items: T[], index: number, value: T) => {
+    const previous = versions.get(items)
+    const base = previous?.base ?? items
+    const prior: BTree<number, T> = previous?.edits ?? EmptyBTree
+    const edits = prior.with(index, value, true)
+    const view = indexedView(base, i => edits.get(i) ?? base[i]!)
+    versions.set(view, { base, edits })
+    return view
+  }
+}
+
+const editRow = createIndexedEditor<ChatMessage>()
+
 export function replaceStreamRow(messages: ChatMessage[], index: number, message: ChatMessage) {
-  const order = messageOrder(messages)
-  const base = rows.get(messages)?.base ?? messages
-  const previous: BTree<number, ChatMessage> = rows.get(messages)?.edits ?? EmptyBTree
-  const edits = previous.with(index, message, true)
-  return indexedRows({ order, base, edits, changedIndex: index }, i => edits.get(i) ?? base[i]!)
+  const view = editRow(messages, index, message)
+  rows.set(view, { order: messageOrder(messages), changedIndex: index })
+  return view
 }
 
 export interface PreviewOverlay {
@@ -152,9 +161,10 @@ export function createPreviewOverlay(preview: ChatMessage[]): PreviewOverlay {
       }
       const offset = order.length - live.length
       const layout = order
-      last = indexedRows({ order, live }, index =>
+      last = indexedView(order, index =>
         index < offset ? layout[index]! : withAttachments(live[index - offset]!)
       )
+      rows.set(last, { order, live })
       return last
     },
   }

@@ -10,6 +10,7 @@ import { liveMessages, messageOrder } from '@/domain/transcriptRows'
 import { pendingMobileUserInput } from '@/domain/requestUserInput'
 import { projectAssistantTimeline } from '@/domain/messagePresentation'
 import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
+import { collectMobileSubagents, mobileSubagentActive } from '@/domain/mobileSubagents'
 import { MobileRuntimeCache } from '@/services/runtimeCache'
 import { RuntimeSessionCache } from '@/services/runtimeSessionCache'
 import { RuntimeStream } from '@/services/runtimeStream'
@@ -736,6 +737,119 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     }
   )
 
+  it('recovers native child progress and accepts its completion after the parent settles', async () => {
+    const agent = {
+      id: 'subagent-worker',
+      type: 'subagent',
+      agent_thread_id: 'worker',
+      agent_status: 'running',
+      status: 'streaming',
+    } as const
+    const child = {
+      id: 'subagent-worker:reply',
+      type: 'text',
+      parent_tool_use_id: agent.id,
+      content: 'Read',
+      status: 'streaming',
+    } as const
+    const history = (
+      running: boolean,
+      { threadId = 'root', turn = 'turn', worker = 'worker', text = '' } = {}
+    ) =>
+      projectMobileRuntimeTranscript({
+        taskId: first.taskId,
+        workspacePath: '/work',
+        runtime: 'codex',
+        threadId,
+        running,
+        messages: [],
+        turns: [
+          {
+            id: turn,
+            status: running ? 'inProgress' : 'completed',
+            items: [
+              {
+                type: 'block',
+                id: agent.id,
+                block: {
+                  ...agent,
+                  agent_thread_id: worker,
+                  children: text ? [{ ...child, content: text }] : [],
+                },
+              },
+            ],
+          },
+        ],
+      })
+    const dispatch = (name: string, data: Record<string, unknown>) =>
+      state.dispatchMessages({
+        type: 'stream',
+        event: { name, payload: { subtaskId: 'turn', threadId: 'root', data } },
+      })
+    const append = (content_delta: string) =>
+      dispatch('response.block.updated', {
+        block_id: child.id,
+        updates: { content_delta, status: 'streaming' },
+      })
+    const current = () => collectMobileSubagents(state.messages)[0]!
+    getTranscript.mockResolvedValue(history(true))
+    await load()
+    await act(() => {
+      dispatch('response.block.created', { block: child })
+      append(' files')
+      dispatch('response.output_text.delta', { item_id: 'draft', delta: 'Withdrawn' })
+    })
+    expect(current().children).toMatchObject([{ content: 'Read files' }])
+    await act(async () => {
+      const read = state.reloadTranscript(first, 'reconnect')
+      append(' now')
+      await read
+      append('!')
+    })
+    const resumed = current()
+    expect(state.messages).toMatchObject([{ content: '', status: 'streaming' }])
+    expect(
+      projectAssistantTimeline(state.messages[0]!).blocks.map(block => block.id)
+    ).not.toContain(child.id)
+    getTranscript.mockResolvedValue(history(false))
+    await act(async () => {
+      const read = state.reloadTranscript(first, 'reconnect')
+      dispatch('response.block.updated', {
+        block_id: agent.id,
+        updates: { status: 'done', agent_status: 'done' },
+      })
+      dispatch('response.block.updated', {
+        block_id: child.id,
+        updates: { content: 'Finished', status: 'done' },
+      })
+      await read
+    })
+    const completed = current()
+    await act(async () => {
+      await state.reloadTranscript(first, 'reconnect')
+    })
+    expect([resumed, completed, current()]).toMatchObject([
+      { children: [{ content: 'Read files now!' }] },
+      { status: 'done', agentStatus: 'done', children: [{ content: 'Finished', status: 'done' }] },
+      { status: 'done', agentStatus: 'done', children: [{ content: 'Finished', status: 'done' }] },
+    ])
+    expect(mobileSubagentActive(current())).toBe(false)
+    expect(state.messages).toMatchObject([{ status: 'completed', content: '' }])
+    for (const replacement of [{ worker: 'other' }, { threadId: 'new' }, { turn: 'other-turn' }]) {
+      getTranscript.mockResolvedValueOnce(history(false, { text: 'Native' }))
+      await act(async () => {
+        await state.reloadTranscript(first, 'reconnect')
+      })
+      expect(current().children).toMatchObject([{ content: 'Native' }])
+      getTranscript.mockResolvedValueOnce(history(false, replacement))
+      await act(async () => {
+        await state.reloadTranscript(first, 'reconnect')
+      })
+      expect(current().children ?? []).toEqual([])
+      expect(mobileSubagentActive(current())).toBe(true)
+    }
+  })
+
   it('keeps a terminal snapshot authoritative over buffered events for that same turn', async () => {
     const pending = deferred<RuntimeTranscriptResponse>()
     getTranscript.mockReturnValue(pending.promise)
@@ -979,6 +1093,49 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     expect(state.historyLoaded).toBe(true)
     await act(() => state.reset())
     expect(state.historyLoaded).toBe(false)
+  })
+
+  it('places retried first-page history before a send acknowledged before its reply', async () => {
+    await open()
+    getTranscript.mockRejectedValueOnce(new Error('offline'))
+    await act(async () => {
+      await expect(state.reloadTranscript(first)).rejects.toThrow('offline')
+    })
+    expect(state.historyLoaded).toBe(false)
+    await act(() => {
+      state.stageUserMessage({
+        type: 'optimistic-user',
+        id: 'client',
+        content: 'New',
+        createdAt: 1,
+      })
+      state.dispatchMessages({ type: 'user-delivered', id: 'client' })
+    })
+    expect(state.messages[0]).toMatchObject({ id: 'client', pendingDelivery: false })
+    getTranscript.mockResolvedValueOnce({
+      ...page('Old'),
+      running: false,
+      messages: [
+        ...page('Old').messages,
+        { id: 'old-reply', role: 'assistant', content: 'Earlier' },
+      ],
+    })
+    await act(async () => {
+      await state.reloadTranscript(first)
+      state.dispatchMessages({
+        type: 'stream',
+        event: {
+          name: 'response.output_text.delta',
+          payload: {
+            subtaskId: 'new-turn',
+            clientUserMessageId: 'client',
+            data: { delta: 'Answer' },
+          },
+        },
+      })
+    })
+    expect(state.messages.map(row => row.content)).toEqual(['Old', 'Earlier', 'New', 'Answer'])
+    expect(state.messages[2]).toMatchObject({ subtaskId: 'new-turn', pendingDelivery: false })
   })
 
   it('adopts a disjoint latest page and its cursor so cached history cannot hide a gap', async () => {

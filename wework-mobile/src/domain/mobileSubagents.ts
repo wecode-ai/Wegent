@@ -7,13 +7,17 @@ import {
 } from '../../../packages/chat-core/src/workbench-message-reducer'
 import type { ChatMessage, ChatProcessingBlock, ChatSubagentBlock } from '@/types/runtime'
 import { isActiveStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
-import { ItemRows } from './transcriptRows'
+import type { ProcessingBlock } from '../../../packages/chat-core/src/runtime-conversation'
+import { createIndexedEditor, ItemRows } from './transcriptRows'
 
 export function mobileSubagentId(block: ChatSubagentBlock): string {
   return block.agentThreadId ?? block.agentId ?? block.id
 }
 
-type Agents = Map<string, ChatSubagentBlock>
+interface Agents {
+  order: string[]
+  byId: BTree<string, ChatSubagentBlock>
+}
 interface AgentIndex {
   rows: BTree<number, Agents>
   owners: ItemRows<ChatSubagentBlock>
@@ -23,33 +27,78 @@ interface AgentIndex {
 const agentRows = new WeakMap<ChatMessage[], AgentIndex>()
 interface Projection {
   agents?: Agents
-  childIds: ReadonlySet<string>
+  children: ReadonlyMap<string, { parent: string; index: number }>
+  changed?: string[]
 }
 const projections = new WeakMap<ChatProcessingBlock[], Projection>()
-const roots = new WeakMap<ChatProcessingBlock[], ChatProcessingBlock[]>()
-const emptyProjection: Projection = { childIds: new Set() }
+const emptyProjection: Projection = { children: new Map() }
+const editBlock = createIndexedEditor<ChatProcessingBlock>()
+const editChild = createIndexedEditor<ProcessingBlock>()
 
-// A child can be nested by the executor even without a parentToolUseId on
-// the top-level copy. Reuse the projection only for a known parent narrative.
-export function retainParentNarrative(
-  previous: ChatProcessingBlock[] | undefined,
-  next: ChatProcessingBlock[],
+interface BlockPosition {
+  index: number
+  parent?: BlockPosition
+}
+interface BlockLayout {
+  positions: Map<string, BlockPosition>
+  allRoots: boolean
+  visible?: Map<string, number>
+}
+const layouts = new WeakMap<ChatProcessingBlock[], BlockLayout>()
+
+// Guidance splits a turn into rows. Within a row the executor can send
+// either flat blocks or nested history. Index the source and its projected
+// children independently since spawn/wait projection can change the order.
+function layout(blocks: ChatProcessingBlock[]) {
+  const cached = layouts.get(blocks)
+  if (cached) return cached
+  const positions = new Map<string, BlockPosition>()
+  let allRoots = true
+  function add(items: (ChatProcessingBlock | ProcessingBlock)[], parent?: BlockPosition) {
+    items.forEach((block, index) => {
+      const position = { index, parent }
+      if ((!parent && block.parentToolUseId) || positions.has(block.id)) allRoots = false
+      if (!parent || !positions.has(block.id)) positions.set(block.id, position)
+      if (block.type === 'subagent' && block.children) add(block.children, position)
+    })
+  }
+  add(blocks)
+  const result: BlockLayout = { positions, allRoots }
+  layouts.set(blocks, result)
+  return result
+}
+
+export function blockPosition(blocks: ChatProcessingBlock[], id: string) {
+  return layout(blocks).positions.get(id)
+}
+
+export function sameBlockLayout(before?: ChatProcessingBlock[], after?: ChatProcessingBlock[]) {
+  return before && after && layouts.has(before) && layouts.get(before) === layouts.get(after)
+}
+
+// Narrative edits cannot change the row's tool inputs or its child layout.
+// A nested copy may establish ownership even if this flat block has no parent ID.
+export function replaceBlockContents(
+  source: ChatProcessingBlock[],
+  index: number,
   block: ChatProcessingBlock
 ) {
-  if (
-    !previous ||
-    block.parentToolUseId ||
-    (block.type !== 'text' && block.type !== 'thinking' && block.type !== 'plan')
-  )
-    return
-  const projection = projections.get(previous)
-  if (projection && !projection.childIds.has(block.id)) projections.set(next, projection)
+  const next = editBlock(source, index, block)
+  if (block.type !== 'text' && block.type !== 'thinking' && block.type !== 'plan') return next
+  if (source[index]!.parentToolUseId !== block.parentToolUseId) return next
+  retainLayout(source, next, block.id)
+  const projection = projections.get(source)
+  if (projection?.children.has(block.id))
+    retainChildProjection(source, next, block.id, { ...block, type: block.type })
+  else if (projection) projections.set(next, projection)
+  return next
 }
 
 function projectAgents(source: ChatProcessingBlock[] | undefined): Projection {
   if (!source?.length) return emptyProjection
   const cached = projections.get(source)
   if (cached) return cached
+  layout(source)
   let hasNested = false
   const blocks = source.flatMap<WorkbenchProcessingBlock<unknown>>(block => {
     if (block.type === 'thinking' || block.type === 'text' || block.type === 'plan')
@@ -68,17 +117,19 @@ function projectAgents(source: ChatProcessingBlock[] | undefined): Projection {
     projections.set(source, emptyProjection)
     return emptyProjection
   }
-  const agents: Agents = new Map()
-  const childIds = new Set<string>()
-  const collect = (children: WorkbenchProcessingBlock<unknown>[], nested = false) => {
-    for (const child of children) {
-      if (nested) childIds.add(child.id)
-      if (child.type !== 'subagent') continue
+  const agents: Agents = { order: [], byId: new BTree() }
+  const children = new Map<string, { parent: string; index: number }>()
+  const collect = (items: WorkbenchProcessingBlock<unknown>[], parent?: string) => {
+    items.forEach((child, index) => {
+      if (parent !== undefined) children.set(child.id, { parent, index })
+      if (child.type !== 'subagent') return
       // Projected children preserve their runtime file-change contract.
       const agent = child as ChatSubagentBlock
-      agents.set(mobileSubagentId(agent), agent)
-      collect(child.children ?? [], true)
-    }
+      const id = mobileSubagentId(agent)
+      if (!agents.byId.has(id)) agents.order.push(id)
+      agents.byId.set(id, agent)
+      if (child.children) collect(child.children, id)
+    })
   }
   // A projected spawn can be the first owner for a flat child.
   collect(
@@ -86,88 +137,145 @@ function projectAgents(source: ChatProcessingBlock[] | undefined): Projection {
       ? projected
       : nestWorkbenchProcessingBlocks(projected)
   )
-  const projection = agents.size ? { agents, childIds } : emptyProjection
+  const projection = agents.order.length ? { agents, children } : emptyProjection
   projections.set(source, projection)
   return projection
 }
 
 export function childBlockIds(blocks: ChatProcessingBlock[] | undefined) {
-  return projectAgents(blocks).childIds
+  return projectAgents(blocks).children.keys()
 }
 
-// Runtime pages are already nested. A live child may still have a flat copy
-// for future deltas. Consume it only in its agent's own timeline.
+// The parent timeline and the agent timeline use the same ownership rules.
+// Keep an index only if the parent actually excludes any blocks.
+const roots = new WeakMap<ChatProcessingBlock[], ChatProcessingBlock[]>()
 export function rootProcessingBlocks(blocks: ChatProcessingBlock[] | undefined) {
   if (!blocks?.length) return blocks
   const cached = roots.get(blocks)
   if (cached) return cached
-  const children = childBlockIds(blocks)
-  // As in the desktop turn projection, an unloaded parent is not evidence
-  // that the child belongs to the main assistant.
-  let visible = blocks
-  if (children.size || blocks.some(block => block.parentToolUseId)) {
-    const otherParents = new Set(
-      blocks.filter(block => block.type !== 'subagent').map(block => block.id)
-    )
-    visible = blocks.filter(
-      block =>
-        !children.has(block.id) &&
-        (!block.parentToolUseId || otherParents.has(block.parentToolUseId))
-    )
+  const { positions, allRoots } = layout(blocks)
+  if (allRoots) return blocks
+  const { children } = projectAgents(blocks)
+  const visible = blocks.filter(block => {
+    if (children.has(block.id)) return false
+    if (!block.parentToolUseId) return true
+    const parent = positions.get(block.parentToolUseId)
+    return parent && !parent.parent && blocks[parent.index]?.type !== 'subagent'
+  })
+  if (visible.length === blocks.length) {
+    roots.set(blocks, blocks)
+    return blocks
   }
+  layout(blocks).visible = new Map(visible.map((block, index) => [block.id, index]))
   roots.set(blocks, visible)
   return visible
 }
 
-// The shared page projection nests children under the agent. Updates can
-// contain only a child ID, without repeating the parent or the full block.
+function retainLayout(previous: ChatProcessingBlock[], next: ChatProcessingBlock[], id: string) {
+  const index = layout(previous)
+  layouts.set(next, index)
+  const visible = roots.get(previous)
+  if (!visible) return
+  if (visible === previous) roots.set(next, next)
+  else {
+    const position = index.visible?.get(id)
+    roots.set(
+      next,
+      position === undefined
+        ? visible
+        : editBlock(visible, position, next[index.positions.get(id)!.index]!)
+    )
+  }
+}
+
+// Only the parent chain changes on a child delta. The shared projection still
+// owns insertion, removal, reparenting and spawn/wait reconciliation.
+function retainChildProjection(
+  previous: ChatProcessingBlock[],
+  next: ChatProcessingBlock[],
+  id: string,
+  updated: ProcessingBlock
+) {
+  const projection = projections.get(previous)
+  if (!projection?.agents) return
+  const { agents, children } = projection
+  const byId = agents.byId.clone()
+  const changed: string[] = []
+  let child = updated
+  if (child.type === 'subagent') {
+    const key = mobileSubagentId(child)
+    const prior = byId.get(key)
+    if (prior?.id !== id) return
+    child = { ...prior, ...child, children: prior.children }
+    byId.set(key, child)
+    changed.push(key)
+  }
+  let position = children.get(id)
+  if (!position) return
+  while (position) {
+    if (changed.length >= agents.order.length) return
+    const key = position.parent
+    const parent = byId.get(key)
+    if (!parent?.children || parent.children[position.index]?.id !== child.id) return
+    child = { ...parent, children: editChild(parent.children, position.index, child) }
+    byId.set(key, child)
+    changed.push(key)
+    position = children.get(parent.id)
+  }
+  projections.set(next, { children, agents: { order: agents.order, byId }, changed })
+}
+
+// Reconnect pages carry nested children, while a later event may contain only
+// a block ID. Patch the raw path too, so a future full projection sees the edit.
 export function updateNestedChild(
   message: ChatMessage,
   id: string,
   updates: Parameters<typeof mergeProcessingBlockUpdate>[1]
 ) {
-  if (!message.blocks || !childBlockIds(message.blocks).has(id)) return message
-  function updateAgent(agent: ChatSubagentBlock): ChatSubagentBlock {
+  const source = message.blocks
+  if (!source) return message
+  let position = blockPosition(source, id)
+  if (!position?.parent) return message
+  const path: number[] = []
+  while (position.parent) {
+    path.push(position.index)
+    position = position.parent
+  }
+  const parent = source[position.index]
+  if (parent?.type !== 'subagent') return message
+  let updated: ProcessingBlock | undefined
+  function patch(agent: ChatSubagentBlock, depth: number): ChatSubagentBlock {
     const children = agent.children
-    if (!children) return agent
-    for (const [i, child] of children.entries()) {
-      if (
-        child.id === id &&
-        updates.status &&
-        isTerminalBlockStatus(child.status) &&
-        isActiveStatus(updates.status)
-      )
+    const index = path[depth]!
+    const child = children?.[index]
+    if (!children || !child) return agent
+    let next: ProcessingBlock
+    if (depth > 0) {
+      if (child.type !== 'subagent') return agent
+      next = patch(child, depth - 1)
+    } else {
+      if (updates.status && isTerminalBlockStatus(child.status) && isActiveStatus(updates.status))
         return agent
-      const next =
-        child.id === id
-          ? mergeProcessingBlockUpdate(child, updates)
-          : child.type === 'subagent'
-            ? updateAgent(child)
-            : child
-      if (next === child) continue
-      const changed = children.slice()
-      changed[i] = next
-      return { ...agent, children: changed }
+      next = updated = mergeProcessingBlockUpdate(child, updates)
     }
-    return agent
+    return next === child ? agent : { ...agent, children: editChild(children, index, next) }
   }
-  for (const [index, block] of message.blocks.entries()) {
-    if (block.type !== 'subagent') continue
-    const updated = updateAgent(block)
-    if (updated === block) continue
-    const blocks = message.blocks.slice()
-    blocks[index] = updated
-    return { ...message, blocks }
+  const changed = patch(parent, path.length - 1)
+  if (!updated) return message
+  const blocks = editBlock(source, position.index, changed)
+  if (updates.parentToolUseId === undefined) {
+    retainLayout(source, blocks, parent.id)
+    retainChildProjection(source, blocks, id, updated)
   }
-  return message
+  return { ...message, blocks }
 }
 
-function updateRow(summary: AgentIndex, index: number, agents?: Agents) {
-  const ids = new Set(summary.rows.get(index)?.keys())
-  for (const id of agents?.keys() ?? []) ids.add(id)
+function updateRow(summary: AgentIndex, index: number, agents?: Agents, changed?: string[]) {
+  const ids =
+    changed ?? new Set([...(summary.rows.get(index)?.order ?? []), ...(agents?.order ?? [])])
   for (const id of ids) {
     const before = summary.owners.latest(id)
-    summary.owners.set(id, index, agents?.get(id))
+    summary.owners.set(id, index, agents?.byId.get(id))
     const after = summary.owners.latest(id)
     if (before && mobileSubagentActive(before)) summary.active--
     if (after && mobileSubagentActive(after)) summary.active++
@@ -182,7 +290,8 @@ export function retainSubagentRows(previous: ChatMessage[], next: ChatMessage[],
   const summary = agentRows.get(previous)
   if (!summary) return
   const sameBlocks = previous[index]!.blocks === next[index]!.blocks
-  const agents = sameBlocks ? undefined : projectAgents(next[index]!.blocks).agents
+  const projection = sameBlocks ? undefined : projectAgents(next[index]!.blocks)
+  const agents = projection?.agents
   if (sameBlocks || agents === summary.rows.get(index)) {
     agentRows.set(next, summary)
     return
@@ -192,7 +301,7 @@ export function retainSubagentRows(previous: ChatMessage[], next: ChatMessage[],
     owners: summary.owners.clone(),
     active: summary.active,
   }
-  updateRow(updated, index, agents)
+  updateRow(updated, index, agents, projection?.changed)
   agentRows.set(next, updated)
 }
 
@@ -212,9 +321,9 @@ export function mobileSubagentSummary(messages: ChatMessage[]) {
 export function collectMobileSubagents(messages: ChatMessage[]): ChatSubagentBlock[] {
   const summary = mobileSubagentSummary(messages)
   if (!summary.ordered) {
-    const conversations: Agents = new Map()
+    const conversations = new Map<string, ChatSubagentBlock>()
     for (const agents of summary.rows.values()) {
-      for (const [id, block] of agents) conversations.set(id, block)
+      for (const id of agents.order) conversations.set(id, agents.byId.get(id)!)
     }
     summary.ordered = [...conversations.values()]
   }

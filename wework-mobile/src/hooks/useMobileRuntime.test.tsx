@@ -1779,11 +1779,11 @@ describe('creating a conversation on the only computer', () => {
     }
   })
 
-  it('drops messages rejected by the attachment and session guards before HTTP dispatch', async () => {
+  it('drops only messages blocked by attachment, session and device checks before dispatch', async () => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     await mount()
     await act(() => state.openConversation(state.conversations[0]!))
-    const { RuntimeApi } =
+    const { RuntimeApi, RuntimeApiError } =
       await vi.importActual<typeof import('@/services/runtimeApi')>('@/services/runtimeApi')
     const api = new RuntimeApi(null)
     mocks.sendMessage.mockImplementation(api.sendMessage.bind(api))
@@ -1796,6 +1796,71 @@ describe('creating a conversation on the only computer', () => {
       })
       expect(state.error).toContain(error)
       expect(state.messages.some(row => row.role === 'user')).toBe(false)
+    }
+    api.updateBackend(config, 7)
+    const detail = 'Device not found or access denied'
+    const fetcher = vi.fn<typeof fetch>()
+    vi.stubGlobal('fetch', fetcher)
+    try {
+      const submit = async (id: string, status: number, body: object, beforeReply?: () => void) => {
+        mocks.randomUUID.mockReturnValueOnce(id)
+        fetcher.mockImplementationOnce(async () => {
+          beforeReply?.()
+          return new Response(JSON.stringify(body), { status })
+        })
+        await act(async () => {
+          expect(await state.send('Question')).toBe(status === 200)
+        })
+        expect(fetcher).toHaveBeenLastCalledWith(
+          `${config.apiBaseUrl}/runtime-work/send`,
+          expect.objectContaining({ method: 'POST' })
+        )
+        expect(JSON.parse(String(fetcher.mock.lastCall![1]?.body))).toMatchObject({
+          address: { deviceId: 'app-record-11', taskId: 'task' },
+          clientUserMessageId: id,
+        })
+      }
+      await submit('missing', 404, { detail })
+      const rejected = mocks.sendMessage.mock.results.at(-1)!.value
+      await expect(rejected).rejects.toBeInstanceOf(RuntimeApiError)
+      await expect(rejected).rejects.toMatchObject({ status: 404, detail: { detail } })
+      expect(state.error).toBe(detail)
+      expect(state.running).toBe(false)
+      expect(state.messages.some(row => row.role === 'user')).toBe(false)
+      await submit('retry', 200, { accepted: true, taskId: 'task' })
+      expect(fetcher).toHaveBeenCalledTimes(2)
+      expect(state.messages.filter(row => row.role === 'user')).toEqual([
+        expect.objectContaining({ id: 'retry', pendingDelivery: false }),
+      ])
+      await act(() =>
+        mocks.lifecycleSubscribe.mock.lastCall![0](state.currentAddress, {
+          name: 'response.completed',
+          payload: {},
+        })
+      )
+      await submit('other', 404, { detail: 'Not Found' })
+      await submit('different-body', 404, { message: detail })
+      await submit('gateway', 502, { detail })
+      await submit('bound', 404, { detail }, () =>
+        mocks.conversationSubscribe.mock.lastCall![1]({
+          name: 'response.created',
+          payload: {
+            ...state.currentAddress,
+            clientUserMessageId: 'bound',
+            subtaskId: 'turn',
+            data: {},
+          },
+        })
+      )
+      expect(state.messages.filter(row => row.role === 'user')).toMatchObject([
+        { id: 'retry', pendingDelivery: false },
+        { id: 'other', pendingDelivery: true },
+        { id: 'different-body', pendingDelivery: true },
+        { id: 'gateway', pendingDelivery: true },
+        { id: 'bound', subtaskId: 'turn' },
+      ])
+    } finally {
+      vi.unstubAllGlobals()
     }
   })
 

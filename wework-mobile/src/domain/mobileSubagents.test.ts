@@ -54,6 +54,12 @@ describe('Mobile subagent PC projection parity', () => {
     dispatch('response.block.created', { block: child })
     append(' files')
     const live = visible()
+    const sibling = {
+      ...rawAgent,
+      id: 'other-block',
+      agent_thread_id: 'other-thread',
+      status: 'done' as const,
+    }
     const page = projectMobileRuntimeTranscript({
       taskId: 'task',
       workspacePath: '/project',
@@ -67,6 +73,7 @@ describe('Mobile subagent PC projection parity', () => {
           status: 'inProgress',
           items: [
             { id: rawAgent.id, type: 'block', block: rawAgent },
+            { id: sibling.id, type: 'block', block: sibling },
             {
               id: 'guide',
               type: 'user_message',
@@ -83,8 +90,12 @@ describe('Mobile subagent PC projection parity', () => {
       ],
     })
     state = hydrateRuntimeTranscript(state, page, [], true, { recovering: true }).messages
+    const before = collectMobileSubagents(state)
+    expect(before[1]?.id).toBe(sibling.id)
     append(' now')
     const resumed = visible()
+    expect(collectMobileSubagents(state)[1]).toBe(before[1])
+    expect(before[0]?.children).toMatchObject([{ content: 'Read files' }])
     expect([live, resumed]).toMatchObject([
       { child: [{ id: child.id, content: 'Read files' }], main: [] },
       { child: [{ id: child.id, content: 'Read files now' }], main: [] },

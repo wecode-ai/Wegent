@@ -1,5 +1,11 @@
 import { userMessageIndices } from './editableGuidance'
-import { retainParentNarrative, rootProcessingBlocks, updateNestedChild } from './mobileSubagents'
+import {
+  blockPosition,
+  replaceBlockContents,
+  rootProcessingBlocks,
+  sameBlockLayout,
+  updateNestedChild,
+} from './mobileSubagents'
 import { changedStreamIndex, retainMessageOrder } from './transcriptRows'
 import { applyGuidanceEvent, projectMobileGuidance } from './mobileGuidance'
 import {
@@ -100,7 +106,7 @@ interface BlockUpdates {
 
 function sameUserInput(before: ChatMessage, after: ChatMessage) {
   if (before.status !== after.status) return false
-  if (before.blocks === after.blocks) return true
+  if (before.blocks === after.blocks || sameBlockLayout(before.blocks, after.blocks)) return true
   const changed = (a: ChatMessage, b: ChatMessage) =>
     a.blocks?.some(
       (block, index) =>
@@ -422,12 +428,13 @@ function applyRuntimeEvent(
 }
 
 function appendReasoning(message: ChatMessage, chunk: string, offset?: number): ChatMessage {
-  const blocks = [...(message.blocks ?? [])]
-  const last = blocks.at(-1)
-  if (last?.type === 'thinking' && last.status === 'streaming') {
-    blocks[blocks.length - 1] = appendTextDelta(last, chunk, offset)
-    retainParentNarrative(message.blocks, blocks, last)
+  const source = message.blocks ?? []
+  const last = source.at(-1)
+  let blocks
+  if (last?.type === 'thinking' && last.status === 'streaming' && !last.parentToolUseId) {
+    blocks = replaceBlockContents(source, source.length - 1, appendTextDelta(last, chunk, offset))
   } else {
+    blocks = [...source]
     blocks.push({
       id: `thinking-${message.subtaskId}-${blocks.filter(block => block.type === 'thinking').length + 1}`,
       subtaskId: message.subtaskId ?? '',
@@ -455,17 +462,16 @@ function appendTextItem(
   const representedAsBlock =
     !message.runtimeDisplayItems ||
     message.runtimeDisplayItems.some(item => item.id === itemId && item.type === 'block')
-  const block = representedAsBlock
-    ? message.blocks?.find(block => block.id === itemId && block.type === 'text')
-    : undefined
+  const position =
+    representedAsBlock && message.blocks ? blockPosition(message.blocks, itemId) : undefined
+  const block = position && !position.parent ? message.blocks?.[position.index] : undefined
   if (block?.type === 'text') {
     if (mode === 'snapshot')
       return updateBlock(message, itemId, { content: incoming, status: 'done' })
     const next = appendTextDelta(block, incoming, offset)
     if (next === block) return message
     next.contentOriginalChars = undefined
-    const blocks = message.blocks!.map(item => (item === block ? next : item))
-    retainParentNarrative(message.blocks, blocks, block)
+    const blocks = replaceBlockContents(message.blocks!, position!.index, next)
     return { ...clearError(message), blocks, streamingThinkingContent: undefined }
   }
   const items = displayItems(message)
@@ -684,12 +690,14 @@ function blockUpdates(updates: Record<string, unknown>): BlockUpdates {
 }
 
 function updateBlock(message: ChatMessage, blockId: string, updates: BlockUpdates): ChatMessage {
-  const current = message.blocks?.find(block => block.id === blockId)
-  if (!current) return updateNestedChild(message, blockId, updates)
+  if (!message.blocks) return message
+  const position = blockPosition(message.blocks, blockId)
+  if (!position) return message
+  if (position.parent) return updateNestedChild(message, blockId, updates)
+  const current = message.blocks[position.index]!
   if (updates.status && isTerminalBlockStatus(current.status) && isActiveStatus(updates.status))
     return message
-  const blocks = (message.blocks ?? []).map(block => {
-    if (block.id !== blockId) return block
+  function withUpdates(block: ChatProcessingBlock): ChatProcessingBlock {
     if (block.type === 'subagent')
       return mergeProcessingBlockUpdate(block, updates) as ChatSubagentBlock
     const status = updates.status ?? block.status
@@ -747,8 +755,8 @@ function updateBlock(message: ChatMessage, blockId: string, updates: BlockUpdate
         content: `${block.content}${updates.contentDelta}`,
       }),
     }
-  })
-  if (updates.parentToolUseId === undefined) retainParentNarrative(message.blocks, blocks, current)
+  }
+  const blocks = replaceBlockContents(message.blocks, position.index, withUpdates(current))
   const updatedMessage = {
     ...clearError(message),
     blocks,
@@ -763,6 +771,7 @@ function updateBlock(message: ChatMessage, blockId: string, updates: BlockUpdate
           ? undefined
           : message.streamingThinkingContent,
   }
+  if (sameBlockLayout(message.blocks, blocks)) return updatedMessage
   const fileChanges = fileChangesFromBlocks(blocks)
   return fileChanges ? { ...updatedMessage, fileChanges } : updatedMessage
 }

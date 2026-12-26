@@ -1025,5 +1025,12 @@ describe('chatReducer', () => {
     expect(append('！', 2)).toBe('你🙂！')
     expect(append('改🙂', 1)).toBe('你改🙂')
     expect(append('。', 3)).toBe('你改🙂。')
+    const full = '你改🙂。 😃\n🚀'
+    expect(append(' 😃\n🚀', 4)).toBe(full)
+    expect(append('🚀', 7)).toBe(full)
+    expect(append('🙂。 😃', 2)).toBe(full)
+    expect(append('\n', 6)).toBe(full)
+    expect(append('更🤖', 5)).toBe('你改🙂。 更🤖')
+    expect(append('🤖', 6)).toBe('你改🙂。 更🤖')
   })
 })

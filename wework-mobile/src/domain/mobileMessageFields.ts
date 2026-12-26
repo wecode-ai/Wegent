@@ -1,3 +1,5 @@
+import { EmptyBTree, type default as BTree } from 'sorted-btree'
+
 export function parseRecord(value: unknown): Record<string, unknown> | undefined {
   if (value && typeof value === 'object' && !Array.isArray(value))
     return value as Record<string, unknown>
@@ -33,16 +35,34 @@ export function finiteNumber(value: unknown): number | undefined {
 }
 
 type TextSnapshot = { content: string }
-const textLengths = new WeakMap<TextSnapshot, number>()
+type PairIndex = BTree<number, number>
+const textIndexes = new WeakMap<TextSnapshot, PairIndex>()
 
-// Executor offsets count Unicode code points. Keep this local to immutable
-// text snapshots so a normal append measures only the new fragment.
+// Each surrogate pair adds one UTF-16 unit. Store its code-point position
+// and cumulative count, sharing all untouched branches across snapshots.
+function indexPairs(previous: PairIndex, position: number, text: string) {
+  let pairs = previous
+  for (const point of text) {
+    if (point.length === 2) {
+      if (pairs === previous) pairs = previous.clone()
+      pairs.set(position, pairs.size + 1)
+    }
+    position++
+  }
+  return pairs
+}
+
+function pairsOf(item: TextSnapshot) {
+  let pairs = textIndexes.get(item)
+  if (!pairs) {
+    pairs = indexPairs(EmptyBTree, 0, item.content)
+    textIndexes.set(item, pairs)
+  }
+  return pairs
+}
+
 export function streamTextLength(item: TextSnapshot) {
-  const known = textLengths.get(item)
-  if (known !== undefined) return known
-  const length = Array.from(item.content).length
-  textLengths.set(item, length)
-  return length
+  return item.content.length - pairsOf(item).size
 }
 
 export function appendTextDelta<T extends TextSnapshot>(
@@ -52,19 +72,19 @@ export function appendTextDelta<T extends TextSnapshot>(
 ): T {
   if (!delta) return item
   let prefix = item.content
-  let length = streamTextLength(item)
+  let pairs = pairsOf(item)
+  let length = prefix.length - pairs.size
   if (offset !== undefined && offset >= 0 && offset < length) {
     const start = Math.trunc(offset)
-    const index =
-      start === 0 || length === prefix.length
-        ? start
-        : Array.from(prefix).slice(0, start).join('').length
+    const extra = pairs.nextLowerPair(start)?.[1] ?? 0
+    const index = start + extra
     if (prefix.startsWith(delta, index)) return item
     prefix = prefix.slice(0, index)
+    if (extra !== pairs.size) pairs = extra ? pairs.withoutRange(start, length, false) : EmptyBTree
     length = start
   }
   const next = { ...item, content: prefix + delta }
-  textLengths.set(next, length + Array.from(delta).length)
+  textIndexes.set(next, indexPairs(pairs, length, delta))
   return next
 }
 
