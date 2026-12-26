@@ -4331,7 +4331,7 @@
     "cloud_connection_online_devices": "在线云设备",
     "managed_plugins_title": "服务器插件",
     "managed_plugins_notice": "开启后，此服务器提供的代码将在本机运行。你的选择仅对当前账号和设备生效。",
-    "managed_plugins_retry": "插件同步失败，点击重试",
+    "managed_plugins_failed": "插件同步失败，开关显示上次同步的设置。",
     "cloud_connection_disconnect": "断开连接",
     "cloud_models_title": "云端模型",
     "cloud_models_desc": "服务端模型会出现在工作台模型选择器里。",

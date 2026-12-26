@@ -67,7 +67,7 @@ import {
 import { findMarketplaceItemForInstalled } from '@/components/plugins/findMarketplaceItemForInstalled'
 import { ownedPersonalPluginSourceKey } from './workspace/personalPluginCloudInstall'
 
-export type PluginManagementTab = 'codex' | 'core-dsh' | 'mcp' | 'marketplaces'
+export type PluginManagementTab = 'codex' | 'core-dsh' | 'managed' | 'mcp' | 'marketplaces'
 interface SourceOptions {
   initialTab?: PluginManagementTab
   cacheKey: string

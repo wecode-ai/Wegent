@@ -438,7 +438,7 @@ describe('EmbeddedBrowserBridge', () => {
     expect(browser.evaluate).toHaveBeenCalledTimes(1)
   })
 
-  test('waits for initial navigation when state already advertises the requested URL', async () => {
+  test('reveals the retained tab while waiting for its pending navigation to the same URL', async () => {
     const executorHome = await mkdtemp(join(tmpdir(), 'wework-browser-bridge-'))
     const browser = fakeBrowser()
     browser.has.mockReturnValue(true)
@@ -476,6 +476,7 @@ describe('EmbeddedBrowserBridge', () => {
           expect.any(AbortSignal)
         )
       )
+      expect(browser.requestPanel).toHaveBeenCalledWith('workspace-browser', true)
       expect(completed).toBe(false)
     } finally {
       finishNavigation()
@@ -2433,6 +2434,7 @@ function fakeBrowser() {
   const activeLabel = vi.fn((label: string) => label)
   const has = vi.fn<(label?: string) => boolean>(() => false)
   const requestOpen = vi.fn()
+  const requestPanel = vi.fn<EmbeddedBrowserManager['requestPanel']>()
   type FixtureState = Pick<
     BrowserPageState,
     'label' | 'nativeLabel' | 'title' | 'url' | 'isLoading' | 'navigationError'
@@ -2507,6 +2509,7 @@ function fakeBrowser() {
     navigationToken,
     approvalPage,
     requestOpen,
+    requestPanel,
     state,
     navigate,
     waitForNavigation,
@@ -2545,6 +2548,7 @@ function fakeBrowser() {
     navigate,
     waitForNavigation,
     requestOpen,
+    requestPanel,
     showAgentCursor,
     state,
     uploadFiles,

@@ -1566,6 +1566,31 @@ fn set_local_project_default_space_payload(
     }
 }
 
+/// Merge under the same lock as UI project edits. A stale task must never
+/// recreate a removed project or replace its writable roots or space binding.
+pub(crate) fn patch_local_project_ai_settings(
+    key: &str,
+    patch: Map<String, Value>,
+) -> Result<Value, String> {
+    project_state_store::update(|payload| {
+        let project = payload
+            .get(LOCAL_PROJECTS_KEY)
+            .and_then(|projects| projects.get(key))
+            .and_then(Value::as_object)
+            .filter(|project| project.get("id").is_none_or(|id| id == key))
+            .ok_or("Unknown local project")?;
+        let mut settings = match project.get("aiSettings") {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(current)) => current.clone(),
+            _ => return Err("Unreadable project AI settings".to_owned()),
+        };
+        settings.extend(patch);
+        let value = Value::Object(settings);
+        set_local_project_ai_settings_payload(payload, key, value.clone());
+        Ok((value, true))
+    })
+}
+
 fn set_local_project_ai_settings_payload(
     payload: &mut Map<String, Value>,
     project_key: &str,

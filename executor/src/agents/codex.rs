@@ -159,6 +159,7 @@ mod child;
 mod exit_confirmation;
 pub use exit_confirmation::AgentShutdownError;
 mod plugin_selection;
+use plugin_selection::TurnInput;
 #[path = "codex/plugin_skills.rs"]
 mod plugin_skills;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3167,7 +3168,7 @@ async fn drive_codex_turn(
     let mut early_request_context = None;
     let result: Result<CodexAppServerTurn, String> = async {
         let request = &prepared.request;
-        let awaits_initial_goal_turn = initial_thread_goal.is_some() && !request.ephemeral;
+        let initial_thread_goal = initial_thread_goal.filter(|_| !request.ephemeral);
         client.prepare_thread_policy(request, &mut launch_config).await?;
         ensure_codex_turn_not_cancelled(&mut cancellation)?;
         if let Some(admission) = event_goal.as_ref() {
@@ -3230,23 +3231,14 @@ async fn drive_codex_turn(
             None => None,
         };
         let process_generation = client.current_process_generation().await;
-        let mut resolved_model = (None, None);
         let mut process_restarted = false;
-        let thread_id = match thread_plan.start {
+        let (thread_id, response_model) = match thread_plan.start {
             CodexThreadStart::Direct(thread_id) => {
-                if let Some(process) = client.state.lock().await.process.as_ref() {
-                    resolved_model = process
-                        .notifications
-                        .native_activity
-                        .lock()
-                        .expect("native model registry lock")
-                        .model_identity(&thread_id);
-                }
                 let mut thread_fields = task_fields(&request.task_id, &request.subtask_id);
                 thread_fields.push(("operation", "thread/direct".to_owned()));
                 thread_fields.push(("thread_id", thread_id.clone()));
                 log_executor_event("codex shared thread request skipped", &thread_fields);
-                thread_id
+                (thread_id, None)
             }
             CodexThreadStart::Request { operation, params } => {
                 let mut thread_fields = task_fields(&request.task_id, &request.subtask_id);
@@ -3291,11 +3283,10 @@ async fn drive_codex_turn(
                         return Err("Codex did not apply the required source permissions and reviewer".into());
                     }
                 }
-                resolved_model = native_activity::model_identity(&response);
                 launch_config.plugins.inherit(&mut response);
                 thread_fields.push(("thread_id", thread_id.clone()));
                 log_executor_event(if private_owner.is_some() { "codex thread request finished" } else { "codex shared thread request finished" }, &thread_fields);
-                thread_id
+                (thread_id, Some(native_activity::model_identity(&response)))
             }
         };
         if let Some(owner) = private_owner {
@@ -3313,20 +3304,23 @@ async fn drive_codex_turn(
             client.mark_thread_active(&thread_id).await;
             subscribed_thread_id = Some(thread_id.clone());
         }
-        if let Some(mcp_configuration) = requested_thread_configuration {
+        let next_configuration = requested_thread_configuration.map(|mcp_configuration| {
             let next_configuration = mcp_reload::thread_context_configuration_after_resume(
                 previous_task_identity.as_ref(),
                 mcp_configuration,
                 requested_thread_reloaded || process_restarted,
             );
             mcp_reload::log_thread_credential_record(&thread_id, &next_configuration);
-            client
-                .state
-                .lock()
-                .await
-                .thread_context_configurations
-                .insert(thread_id.clone(), next_configuration);
-        }
+            next_configuration
+        });
+        // Resolve the model and its capabilities together before admitting new input.
+        let resolved_model = {
+            let mut server = client.state.lock().await;
+            if let Some(config) = next_configuration {
+                server.thread_context_configurations.insert(thread_id.clone(), config);
+            }
+            launch_config.resolve_turn_model(server.process.as_ref(), &thread_id, response_model)
+        };
         drop(thread_admission);
         state.set_root_thread_id(thread_id.clone());
         bind_local_proxy_thread(&launch_config, &thread_id)?;
@@ -3348,12 +3342,6 @@ async fn drive_codex_turn(
                 )
             }
         };
-        let resolved_model = native_activity::reporting_model_identity(
-            resolved_model,
-            launch_config.thread_model.take(),
-            launch_config.inference_model_provider.as_deref(),
-        );
-        launch_config.thread_model = resolved_model.0.clone();
         if let Some(callback) = thread_started {
             callback(thread_id.clone(), resolved_model.0, resolved_model.1)?;
         }
@@ -3396,10 +3384,9 @@ async fn drive_codex_turn(
             if let Some(deliver) = input_delivery.as_ref() { deliver(&thread_id, None)?; }
             let response = admission.activate_shared(client, &launch_config, &mut turn_request_context, &thread_id).await?;
             sync_goal_status_from_response(&mut state, &response);
-        } else if awaits_initial_goal_turn {
-            if let Some(settings_params) =
-                thread_collaboration_mode_update_params(&thread_id, request, &launch_config)
-            {
+        } else if let Some(goal) = &initial_thread_goal {
+            let (goal_params, settings) = initial_goal_params(&thread_id, request, &launch_config, goal)?;
+            if let Some(settings_params) = settings {
                 turn_request_context
                     .request(
                         client,
@@ -3409,10 +3396,6 @@ async fn drive_codex_turn(
                     )
                     .await?;
             }
-            let goal = initial_thread_goal
-                .as_ref()
-                .expect("initial goal must exist when awaiting its turn");
-            let goal_params = thread_goal_set_params(&thread_id, goal)?;
             // Setting an active Goal can start inference immediately.
             ensure_codex_turn_not_cancelled(&mut cancellation)?;
             if let Some(deliver) = input_delivery.as_ref() { deliver(&thread_id, None)?; }
@@ -3478,12 +3461,7 @@ async fn drive_codex_turn(
         }
         // A one-shot native process can exit immediately after emitting turn/completed.
         // Hold its mailbox while delivering the buffered turn, including after EOF.
-        let runtime_notifications = client.with_existing_process(|process| {
-            launch_config.plugins.model_supports_hosted_tools = launch_config.thread_model
-                .as_deref()
-                .is_some_and(|model| process.child.supports_hosted_tools(model));
-            process.notifications.clone()
-        }).await?;
+        let runtime_notifications = client.with_existing_process(|process| process.notifications.clone()).await?;
         let wait_for_goal_continuation = state.goal_is_active();
         let expected_client_user_message_id = request_client_user_message_id(request);
         let mcp_tool_approval = codex_mcp_tool_approval(request);
@@ -3503,7 +3481,7 @@ async fn drive_codex_turn(
         }
         let continuation = quota_resume.is_some() || interrupted_turn.is_some();
         let mut turn_fields = codex_turn_fields(request, &thread_id);
-        let active_turn_id = if awaits_initial_goal_turn || awaits_event_goal_turn || resume_goal_only || restored_quota_goal {
+        let active_turn_id = if initial_thread_goal.is_some() || awaits_event_goal_turn || resume_goal_only || restored_quota_goal {
             if resume_goal_only {
                 if let Some(deliver) = input_delivery.as_ref() { deliver(&thread_id, None)?; }
             }
@@ -8032,7 +8010,12 @@ async fn initial_goal_image_params(
     }))
 }
 
-fn thread_goal_set_params(thread_id: &str, goal: &Value) -> Result<Value, String> {
+fn initial_goal_params(
+    thread_id: &str,
+    request: &ExecutionRequest,
+    launch_config: &CodexLaunchConfig,
+    goal: &Value,
+) -> Result<(Value, Option<Value>), String> {
     let objective = goal
         .get("objective")
         .and_then(Value::as_str)
@@ -8053,7 +8036,13 @@ fn thread_goal_set_params(thread_id: &str, goal: &Value) -> Result<Value, String
     if let Some(token_budget) = goal.get("tokenBudget").or_else(|| goal.get("token_budget")) {
         params.insert("tokenBudget".to_owned(), token_budget.clone());
     }
-    Ok(Value::Object(params))
+    // A Goal starts its own turn, so send any settings together before activation.
+    let mut settings = turn_settings(request, launch_config, TurnInput::Text(objective));
+    let update = (!settings.is_empty()).then(|| {
+        settings.insert("threadId".into(), json!(thread_id));
+        Value::Object(settings)
+    });
+    Ok((Value::Object(params), update))
 }
 
 fn thread_resume_params(
@@ -8084,15 +8073,17 @@ fn thread_resume_params(
     Value::Object(params)
 }
 
-fn thread_collaboration_mode_update_params(
-    thread_id: &str,
+fn turn_settings(
     request: &ExecutionRequest,
     launch_config: &CodexLaunchConfig,
-) -> Option<Value> {
-    Some(json!({
-        "threadId": thread_id,
-        "collaborationMode": codex_collaboration_mode_payload(request, launch_config)?,
-    }))
+    input: TurnInput<'_>,
+) -> Map<String, Value> {
+    let mut settings = Map::new();
+    launch_config.plugins.apply(input, &mut settings);
+    if let Some(mode) = codex_collaboration_mode_payload(request, launch_config) {
+        settings.insert("collaborationMode".into(), mode);
+    }
+    settings
 }
 
 fn insert_codex_developer_instructions(
@@ -8141,9 +8132,8 @@ fn turn_start_params(
     launch_config: &CodexLaunchConfig,
     input: Vec<Value>,
 ) -> Value {
-    let mut params = serde_json::Map::new();
+    let mut params = turn_settings(request, launch_config, TurnInput::Items(&input));
     params.insert("threadId".to_owned(), Value::String(thread_id.to_owned()));
-    launch_config.plugins.apply(&input, &mut params);
     params.insert("input".to_owned(), Value::Array(input));
     if let Some(client_user_message_id) = request_client_user_message_id(request) {
         params.insert(
@@ -8172,9 +8162,6 @@ fn turn_start_params(
     }
     if let Some(summary) = &launch_config.summary {
         params.insert("summary".to_owned(), Value::String(summary.clone()));
-    }
-    if let Some(collaboration_mode) = codex_collaboration_mode_payload(request, launch_config) {
-        params.insert("collaborationMode".to_owned(), collaboration_mode);
     }
     if let Some(additional_context) = codex_additional_context(request, launch_config) {
         params.insert("additionalContext".to_owned(), additional_context);

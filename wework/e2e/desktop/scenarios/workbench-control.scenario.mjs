@@ -1,3 +1,4 @@
+import { createWorkbenchControlSettings } from '../modules/workbench-control-settings.mjs'
 import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
@@ -86,7 +87,7 @@ function callResult(body, callId) {
   return output
 }
 
-export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
+export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTimeoutMs }) {
   const collaboration = createWorkbenchControlCollaboration({
     uiTimeoutMs,
     modelResponseTimeoutMs,
@@ -310,7 +311,9 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     }).events
   }
 
+  const settings = createWorkbenchControlSettings({ uiTimeoutMs, findValue })
   const steps = [
+    ...settings.steps,
     [
       'get_control_context',
       () => ({}),
@@ -943,6 +946,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         name: 'eredis',
         workspace_path: saved.roots[0],
       }
+      await settings.prepare(control, resultDir)
       active = true
       const issue = await request(`/api/v1/cloud-projects/${cloudProject.id}/loop-items`, {
         title: 'Scoped continuation',

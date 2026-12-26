@@ -112,7 +112,7 @@ pub(super) async fn insert_issue(
         ("created_by_user_id", issue.actor.to_string()),
         (
             "assignee_user_id",
-            if input.is_local_human_assignment() {
+            if !input.report_only && input.is_local_human_assignment() {
                 issue.assignee.to_string()
             } else {
                 schema.unset("assignee_user_id", "0").into()

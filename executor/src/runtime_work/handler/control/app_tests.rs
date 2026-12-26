@@ -154,6 +154,23 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
             ] {
                 tool(&runtime, &context, name, json!({})).await;
             }
+            let limits = tool(&runtime,&context,"update_workbench_settings",json!({"scope":"runtime","patch":{"maxConcurrentAgentTasks":3}})).await;
+            assert_eq!(limits["settings"],handler.get_runtime_settings().await.unwrap());
+            let project=handler.upsert_local_project(json!({
+                "projectKey":"settings-test","name":"Test","roots":[root.path()],
+                "aiSettings":{"instructions":"initial","modelSelection":{"modelName":"model"},"plugins":[{"id":"preserved"}]}
+            })).await.unwrap();
+            let target=&project["projectKey"];
+            let changed=tool(&runtime,&context,"update_workbench_settings",json!({
+                "scope":"project","target":target,"patch":{"instructions":"revised"}
+            })).await;
+            let read=tool(&runtime,&context,"get_workbench_settings",json!({"scope":"project","target":target})).await;
+            assert_eq!(read["settings"]["instructions"],"revised");
+            assert_eq!(read["settings"]["modelSelection"]["modelName"],"model");
+            assert_eq!(changed,read);
+            let index=CodexGlobalProjectIndex::load();
+            let saved=index.project_for_key("settings-test").unwrap();
+            assert_eq!(saved.ai_settings.as_ref().unwrap()["plugins"][0]["id"],"preserved");
             let supervisor = tool(
                 &runtime,
                 &context,

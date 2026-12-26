@@ -109,6 +109,7 @@ export interface WorkspaceBrowserPanelProps {
   label?: string
   ownerLabel?: string
   onCloseBrowserTab?(closedNativeLabel: string): void
+  onPanelRequest?(visible: boolean, nativeLabel: string): void
   onSelectTabIndex?(index: number | 'last'): void
   onMediaChange?(media: EmbeddedBrowserPageState['media']): void
   onDocumentChange?(documentId?: string, activity?: EmbeddedBrowserPageState['activity']): void

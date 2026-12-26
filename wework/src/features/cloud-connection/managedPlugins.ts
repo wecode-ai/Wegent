@@ -1,6 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { CloudConnectionContextValue, ManagedPluginControls } from './CloudConnectionContext'
 
+type PluginChange = Parameters<ManagedPluginControls['refresh']>[0]
+
 async function loadClient(ctx: Context, source: string, signal: AbortSignal) {
   const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
   try {
@@ -36,8 +38,24 @@ export function startManagedPlugins(
   const { signal } = lifetime
   let timer: ReturnType<typeof setTimeout> | undefined
   const clients = new Map<string, Awaited<ReturnType<typeof loadClient>>>()
-  let items: ManagedPluginControls['items'] = []
-  let busy = false
+  let controls: ManagedPluginControls | undefined
+  let syncing = false
+  let pendingChange: PluginChange
+
+  function refresh(change?: PluginChange) {
+    if (signal.aborted || !controls?.items.length || controls.busy) return
+    publish(controls.items, controls.failed, true)
+    // A retry can join an in-flight read, but a toggle needs its own write.
+    if (syncing) pendingChange = change
+    else void sync(change)
+  }
+
+  function publish(items: ManagedPluginControls['items'], failed: boolean, busy: boolean) {
+    if (!items.length && !controls?.items.length) return
+    if (controls?.items === items && controls.busy === busy && controls.failed === failed) return
+    controls = { items, busy, failed, refresh }
+    update(controls)
+  }
 
   async function reset() {
     const previous = [...clients.values()]
@@ -49,13 +67,11 @@ export function startManagedPlugins(
     await Promise.all([reset(), backend.request('release', { owner })]).catch(() => {})
   }
 
-  async function refresh(change?: { id: string; enabled: boolean }) {
-    if (busy || signal.aborted) return
-    busy = true
+  async function sync(change?: PluginChange) {
+    syncing = true
     clearTimeout(timer)
-    if (change) update({ items, busy, failed: false, refresh })
+    let items = controls?.items ?? []
     let failed = false
-    let changed = Boolean(change)
     try {
       const token = getTokenForAccount?.(apiBaseUrl, userId)
       if (!token || !apiBaseUrl || !userId) throw Error('Missing session')
@@ -65,7 +81,6 @@ export function startManagedPlugins(
       } | null>('sync', { owner, apiBaseUrl, userId, token, change })
       if (signal.aborted) return await release()
       if (!result) return
-      changed = true
       items = result.items
       const keep = new Set(result.clients.map(p => p.hash))
       for (const [hash, fiber] of clients) {
@@ -87,14 +102,17 @@ export function startManagedPlugins(
       await release()
       if (!signal.aborted) console.warn('[Managed plugins] Synchronization failed')
     } finally {
-      busy = false
+      syncing = false
       if (!signal.aborted) {
-        if (changed || failed) update({ items, busy, failed, refresh })
-        timer = setTimeout(refresh, 240000)
+        const next = items.length ? pendingChange : undefined
+        pendingChange = undefined
+        publish(items, failed, !!next)
+        if (next) void sync(next)
+        else timer = setTimeout(sync, 240000)
       }
     }
   }
-  void refresh()
+  void sync()
   return () => {
     lifetime.abort()
     clearTimeout(timer)

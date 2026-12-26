@@ -285,6 +285,10 @@ pub(super) fn capability(name: &str) -> Value {
         "run_automation" => object(json!({"run":nullable(run())}), &["run"]),
         "list_automation_runs" => object(json!({"items":array(run())}), &["items"]),
         "get_runtime_settings" => settings(),
+        "get_workbench_settings" | "update_workbench_settings" => object(
+            json!({"settings":{"type":"object"},"schema":{"type":"object"}}),
+            &["settings", "schema"],
+        ),
         "get_runtime_capacity" => capacity(),
         "list_models" => model_catalog(),
         _ => super::catalog::assistants::output(name)

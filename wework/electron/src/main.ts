@@ -119,6 +119,7 @@ import {
 import { EmbeddedBrowserBridge } from './host/embedded-browser-bridge.js'
 import { LiveProcessDiagnostics } from './host/live-process-diagnostics.js'
 import { LiveRendererDiagnostics } from './host/live-renderer-diagnostics.js'
+import { publishPreferences, workbenchSettings } from './host/workbench-settings.js'
 import { WeworkDesktopControlBridge } from './host/wework-desktop-control-bridge.js'
 import { completeE2ERuntimeControl } from './host/e2e-runtime-request.js'
 import {
@@ -1744,7 +1745,8 @@ async function waitWithBudget(task: Promise<void>, budgetMs: number): Promise<vo
 
 async function updateDesktopPreferences(
   patch: Record<string, unknown>,
-  expectedTelemetryConsentRevision?: number
+  expectedTelemetryConsentRevision?: number,
+  verify?: () => Promise<void>
 ): Promise<Record<string, unknown>> {
   if (!desktopPreferences) throw new Error('Desktop preferences are unavailable')
   if (Object.hasOwn(patch, 'appearanceThemeSnapshot') && patch.appearanceThemeSnapshot !== null) {
@@ -1752,7 +1754,7 @@ async function updateDesktopPreferences(
     if (!snapshot) throw new Error('appearanceThemeSnapshot is invalid')
     patch = { ...patch, appearanceThemeSnapshot: snapshot }
   }
-  const updated = await desktopPreferences.update(patch, expectedTelemetryConsentRevision)
+  const updated = await desktopPreferences.update(patch, expectedTelemetryConsentRevision, verify)
   if (Object.hasOwn(patch, 'appearanceMode') || Object.hasOwn(patch, 'appearanceThemeSnapshot')) {
     desktopAppearance.update(updated)
   }
@@ -3266,6 +3268,18 @@ async function configureDesktopRuntime(): Promise<void> {
     managedMcpNode:
       (process as NodeJS.Process & { helperExecPath?: string }).helperExecPath || process.execPath,
     requireExecutor: releaseActivationPending,
+    workbenchSettings: (args, verify) =>
+      workbenchSettings(
+        args,
+        () => requiredPreferences().readSnapshot(),
+        patch =>
+          publishPreferences(
+            updateDesktopPreferences(patch, undefined, verify),
+            enabled => systemSleep.setEnabled(enabled),
+            (type, payload) => desktopHostEvents.publish(type, payload)
+          ),
+        { apps: smartApps, plugins: desktopRuntime, verify }
+      ),
     confirmPluginInstall: request =>
       confirmCoreDshPluginInstall(request, mainWindow, nativeDialogLanguage),
     modelConfiguration,

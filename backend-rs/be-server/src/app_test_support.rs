@@ -51,6 +51,7 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
         project_service: std::sync::OnceLock::new(),
         completion_app: std::sync::OnceLock::new(),
         issue_page_cache: Default::default(),
+        public_feedback_channel: false,
         issue_creation_notices: Default::default(),
         issue_automation_events: Default::default(),
         callback_subscriptions: None,

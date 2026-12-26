@@ -162,6 +162,11 @@ mod tests {
             saved.runtime_handle = metadata;
             handler.store.upsert_task(saved.clone());
             for (name, args) in [
+                ("get_workbench_settings", json!({})),
+                (
+                    "update_workbench_settings",
+                    json!({"scope":"runtime","patch":{"maxConcurrentTasks":1}}),
+                ),
                 ("list_assistants", json!({})),
                 ("list_assistant_schedules", json!({"role_id":"example"})),
             ] {

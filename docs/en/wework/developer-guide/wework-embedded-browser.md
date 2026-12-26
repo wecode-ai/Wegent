@@ -138,7 +138,7 @@ This path must preserve these invariants:
 
 The model sees browser action tools, not raw Chromium APIs. Common capabilities include:
 
-- `browser_open` / `browser_navigate`: open or navigate pages.
+- `browser_open` and `browser_navigate` show the page in its own task by default. The first open creates the host through `open-request`. Reopening an existing tab sends a targeted `panel-request` even for the same URL. Tab selection, panel hiding and private handoff use the same presentation event. Use `browser_new_tab(background: true)` only for an explicit request to browse in the background. Navigation targeting that `tabId` preserves this choice. The `temporary` flag only affects cleanup.
 - `browser_inspect`: return a structured page inspection result.
 - `browser_click`, `browser_type`, `browser_fill`, `browser_press_key`, `browser_hover`, `browser_focus`: operate page elements.
 - `browser_scroll`, `browser_scroll_into_view`, `browser_select_option`, `browser_set_checked`: cover common scrolling and form controls.

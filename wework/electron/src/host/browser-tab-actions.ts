@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import { describeTab, tabDocumentId } from './browser-tab-directory.js'
 import type { EmbeddedBrowserManager } from './embedded-browser-manager.js'
 
@@ -98,16 +97,7 @@ export function tabActions(
     if (action === 'handoff') {
       browser.startHandoff(label)
     }
-    if (action !== 'hidePanel' || active === label) {
-      browser.requestOpen({
-        id: randomUUID(),
-        url: '',
-        baseLabel: owner,
-        targetLabel: label,
-        source: 'agent',
-        disposition: action === 'hidePanel' ? 'hide-panel' : 'select-tab',
-      })
-    }
+    browser.requestPanel(label, action !== 'hidePanel')
     return {
       ok: true,
       requested: action,

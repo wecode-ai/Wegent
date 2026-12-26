@@ -69,6 +69,29 @@ def seed(owner_id: int) -> None:
             dict(id=project_id, space=workspace_id, owner=owner_id),
         )
 
+        rule = {
+            "trigger_type": "event",
+            "event_type": "task.created",
+            "event_config": {"execution_target": "existing_issue", "tags": ["feedback"]},
+            "dispatch_target": {"kind": "human", "id": str(owner_id)},
+        }
+        db.execute(
+            text(
+                """
+                INSERT INTO loop_items (id,resource_type,cloud_project_id,description,
+                    created_by_user_id,status,metadata,created_at,updated_at)
+                VALUES (:id,'automation_rule',:project,'Feedback intake',:owner,
+                    'enabled',:metadata,NOW(),NOW())
+                """
+            ),
+            dict(
+                id=str(uuid.uuid4()),
+                project=str(project_id),
+                owner=owner_id,
+                metadata=json.dumps(rule),
+            ),
+        )
+
 
 if __name__ == "__main__":
     seed(int(sys.argv[1]))

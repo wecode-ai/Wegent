@@ -18,6 +18,7 @@ mod new_conversation;
 mod query;
 mod remote_continuation;
 mod schedules;
+mod settings;
 use authority::ControlOperationAuthority;
 use remote_continuation::validate_continuation_target;
 #[cfg(test)]
@@ -98,7 +99,12 @@ impl RuntimeWorkRpcHandler {
             required
         } else if workbench_control::is_scoped_connection_event_operation(operation) {
             ControlOperationAuthority::ScopedConnectionEvents
-        } else if calendar {
+        } else if calendar
+            || matches!(
+                operation,
+                "get_workbench_settings" | "update_workbench_settings"
+            )
+        {
             ControlOperationAuthority::DirectConfiguration
         } else {
             ControlOperationAuthority::Personal
@@ -223,6 +229,9 @@ impl RuntimeWorkRpcHandler {
             "find_conversations_by_change_request" => {
                 boxed_rpc(move || async move { self.control_find_pr(&args) })
             }
+            "get_workbench_settings" | "update_workbench_settings" => boxed_rpc(
+                move || async move { self.control_workbench_settings(context, args).await },
+            ),
             "get_runtime_settings" => {
                 boxed_rpc(move || async move { self.get_runtime_settings().await })
             }
