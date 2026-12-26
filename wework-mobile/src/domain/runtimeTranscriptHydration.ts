@@ -8,8 +8,8 @@ import {
 } from '../../../packages/chat-core/src/response-api-decoder'
 import { normalizeBlockStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
 import { chatReducer, type ChatAction } from './chatReducer'
-import { latestTranscriptPage, type TranscriptEdges } from './runtimeTranscript'
-import { refreshRetainedParent } from './transcriptChildren'
+import { latestPageChildren, latestTranscriptPage, type TranscriptEdges } from './runtimeTranscript'
+import { parentUpdates, refreshRetainedParent } from './transcriptChildren'
 import {
   appendTextDelta,
   hasTextGap,
@@ -42,11 +42,12 @@ export function hydrateRuntimeTranscript(
   // require recovery when an ordinary refresh advances beyond our window.
   const partial = options.edges && (transcript.beforeCursor || transcript.hasMoreBefore)
   const gaps = options.recovering || partial ? new Map<ChatMessage, InterruptedRow>() : undefined
-  const observedText = indexAssistantText(previous, gaps)
-  const latest = latestTranscriptPage(
-    transcript,
-    options.changedThread ? undefined : options.edges,
-    (turnId, id) => observedText.has(textKey(turnId, id))
+  const edges = options.changedThread ? undefined : options.edges
+  const children = latestPageChildren(transcript)
+  const updates = parentUpdates(edges, children)
+  const observedText = indexAssistantText(previous, gaps, updates?.observe)
+  const latest = latestTranscriptPage(transcript, edges, children, (turnId, id) =>
+    observedText.has(textKey(turnId, id))
   )
   const recovering = options.recovering || latest.gap
   const incoming = excludeSupersededMessages(latest.page.messages, superseded)
@@ -105,24 +106,18 @@ export function hydrateRuntimeTranscript(
       !resetPagination &&
       (!idle || index < firstOverlap))
   const retained: ChatMessage[] = []
-  const refreshChildren =
-    options.edges?.latestChildren?.links.size || latest.edges.latestChildren?.links.size
   previous.forEach((message, index) => {
     if (!keep(message, index)) return
-    if (refreshChildren && message.role === 'assistant' && message.subtaskId) {
-      const session =
-        options.edges?.olderChildren?.parents.get(message.subtaskId) ??
-        options.edges?.latestChildren?.parents.get(message.subtaskId)
-      if (session !== undefined)
-        message = refreshRetainedParent(
-          message,
-          session,
-          options.edges?.latestChildren,
-          latest.edges.latestChildren,
-          latest.edges.latest,
-          superseded
-        )
-    }
+    const slots = updates?.targets.get(message)
+    if (slots)
+      message = refreshRetainedParent(
+        message,
+        slots,
+        edges?.latestChildren,
+        children,
+        latest.edges.latest,
+        superseded
+      )
     retained.push(message)
   })
   // Local sends can already have receipts before the first successful page.
@@ -258,13 +253,21 @@ function textKey(turnId: string, itemId: string): string {
   return JSON.stringify([turnId, itemId])
 }
 
-function indexAssistantText(messages: ChatMessage[], recovery?: Map<ChatMessage, InterruptedRow>) {
+function indexAssistantText(
+  messages: ChatMessage[],
+  recovery?: Map<ChatMessage, InterruptedRow>,
+  observeParent?: (row: ChatMessage, id: string, index: number) => void
+) {
   const index = new Map<string, { content: string }>()
   for (const message of messages) {
     if (message.role !== 'assistant' || !message.subtaskId) continue
     let gaps: InterruptedRow | undefined
+    let slot = -1
     for (const block of message.blocks ?? []) {
-      if (block.type !== 'text') continue
+      slot++
+      const type = block.type
+      if (type === 'subagent') observeParent?.(message, block.id, slot)
+      if (type !== 'text') continue
       index.set(textKey(message.subtaskId, block.id), block)
       if (recovery && !block.parentToolUseId && hasTextGap(block)) {
         gaps ??= { positions: new Map(), blocks: new Map() }

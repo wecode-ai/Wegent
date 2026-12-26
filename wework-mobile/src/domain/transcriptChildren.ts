@@ -6,6 +6,8 @@ import type {
 import { nestWorkbenchProcessingBlocks } from '../../../packages/chat-core/src/workbench-message-reducer'
 import type { ChatMessage } from '@/types/runtime'
 import { normalizeBlock } from './mobileProcessingBlocks'
+import { replaceBlockContents } from './mobileSubagents'
+import type { TranscriptEdges } from './runtimeTranscript'
 
 // The PC projector hides a child until its owner is loaded. Keep only those
 // links across page boundaries, separately for the replaceable latest page.
@@ -79,11 +81,37 @@ export function attachLaterChildren(
   return restored ?? turns
 }
 
+interface ParentSlot {
+  index: number
+  owner: string
+}
+
+// Record affected slots while indexing replay text. Unrelated tools and
+// parent rows must not be traversed again to refresh one child.
+export function parentUpdates(edges: TranscriptEdges | undefined, latest?: PendingChildren) {
+  const previous = edges?.latestChildren
+  if (!edges || (!previous?.links.size && !latest?.links.size)) return
+  const targets = new Map<ChatMessage, ParentSlot[]>()
+  function observe(message: ChatMessage, id: string, index: number) {
+    if (!message.subtaskId) return
+    const session =
+      edges?.olderChildren?.parents.get(message.subtaskId) ??
+      previous?.parents.get(message.subtaskId)
+    if (session === undefined) return
+    const owner = key(session, id)
+    if (!previous?.links.has(owner) && !latest?.links.has(owner)) return
+    const slots = targets.get(message) ?? []
+    slots.push({ index, owner })
+    targets.set(message, slots)
+  }
+  return { observe, targets }
+}
+
 // A partial reconnect may replace child output without returning its earlier
 // owner. Update only that page's children, before replaying concurrent events.
 export function refreshRetainedParent(
   row: ChatMessage,
-  session: number,
+  slots: ParentSlot[],
   previous: PendingChildren | undefined,
   latest: PendingChildren | undefined,
   refreshed: ReadonlyMap<string | null, Turn>,
@@ -91,9 +119,9 @@ export function refreshRetainedParent(
 ) {
   if (!row.subtaskId || !row.blocks?.length || refreshed.has(row.subtaskId)) return row
   let blocks: ChatMessage['blocks']
-  for (const [index, block] of row.blocks.entries()) {
+  for (const { index, owner } of slots) {
+    const block = row.blocks[index]!
     if (block.type !== 'subagent') continue
-    const owner = key(session, block.id)
     const remove = new Set<string>()
     for (let link = previous?.links.get(owner); link; link = link.next) {
       if (refreshed.has(link.turnId) || superseded.has(link.turnId)) remove.add(link.block.id)
@@ -107,8 +135,10 @@ export function refreshRetainedParent(
     const [updated] = nestWorkbenchProcessingBlocks([{ ...block, children: retained }, ...children])
     const next = normalizeBlock(row.subtaskId, updated, block.createdAt)
     if (next?.type !== 'subagent' || next.id !== block.id) continue
-    blocks ??= row.blocks.slice()
-    blocks[index] = { ...block, children: next.children }
+    blocks = replaceBlockContents(blocks ?? row.blocks, index, {
+      ...block,
+      children: next.children,
+    })
   }
   return blocks ? { ...row, blocks } : row
 }

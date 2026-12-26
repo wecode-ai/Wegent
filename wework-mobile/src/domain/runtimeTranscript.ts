@@ -139,9 +139,15 @@ function restorePrefix(first: Turn, known: Turn | undefined, visible: VisibleTex
   }
 }
 
+export function latestPageChildren(page: RuntimeTranscriptResponse) {
+  const native = pageTurns.get(page.messages)
+  return native && pendingChildren(native.turns)
+}
+
 export function latestTranscriptPage(
   page: RuntimeTranscriptResponse,
   previous: TranscriptEdges | undefined,
+  latestChildren: PendingChildren | undefined,
   visible: VisibleText
 ) {
   const native = pageTurns.get(page.messages)
@@ -164,7 +170,7 @@ export function latestTranscriptPage(
   const edges: TranscriptEdges = {
     latest,
     oldest: sameTurn(oldest, first) ? first : oldest,
-    latestChildren: native && pendingChildren(native.turns),
+    latestChildren,
     olderChildren: previous?.olderChildren,
   }
   return { page, first, gap, edges }
