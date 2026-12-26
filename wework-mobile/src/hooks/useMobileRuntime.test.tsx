@@ -126,7 +126,7 @@ describe('creating a conversation on the only computer', () => {
     }
   )
 
-  it.each(['before', 'after', 'roundtrip', 'native', 'admitted'])(
+  it.each(['before', 'after', 'roundtrip', 'native', 'admitted', 'early', 'unrelated'])(
     'binds an interrupt receipt only to its confirmed thread (%s)',
     async order => {
       const { address } = await openRunning()
@@ -160,7 +160,9 @@ describe('creating a conversation on the only computer', () => {
           await send
         })
       if (order === 'before') await confirm()
-      const native = order === 'native' || order === 'admitted'
+      const admitted = order === 'admitted' || order === 'early'
+      const earlyReceipt = order === 'early' || order === 'unrelated'
+      const native = order === 'native' || admitted || earlyReceipt
       if (native) {
         const task = {
           taskId: address.taskId,
@@ -172,32 +174,35 @@ describe('creating a conversation on the only computer', () => {
           payload: {
             taskId: address.taskId,
             subtaskId: 'next',
-            clientUserMessageId:
-              order === 'admitted' ? mocks.sendMessage.mock.lastCall![2] : 'other',
+            clientUserMessageId: admitted ? mocks.sendMessage.mock.lastCall![2] : 'other',
             data: { task },
           },
         }
-        await act(() => {
-          if (order === 'admitted') {
-            const early = {
-              name: 'runtime.turn.updated',
-              payload: { ...event.payload, clientUserMessageId: undefined },
-            }
-            mocks.lifecycleSubscribe.mock.lastCall![0](address, early)
-            mocks.conversationSubscribe.mock.lastCall![1](early)
+        const publish = (value: typeof event) =>
+          act(() => {
+            mocks.lifecycleSubscribe.mock.lastCall![0](address, value)
+            mocks.conversationSubscribe.mock.lastCall![1](value)
+          })
+        if (order !== 'native') {
+          await publish({
+            name: 'runtime.turn.updated',
+            payload: { ...event.payload, clientUserMessageId: undefined },
+          })
+          if (earlyReceipt) {
+            await confirm()
+            expect(state.messages.some(row => row.content === 'old draft')).toBe(false)
           }
-          mocks.lifecycleSubscribe.mock.lastCall![0](address, event)
-          mocks.conversationSubscribe.mock.lastCall![1](event)
-        })
+        }
+        await publish(event)
       }
       await act(async () => {
         pending.resolve(history('second'))
       })
       if (order === 'roundtrip') await reconnect()
-      if (order !== 'before') await confirm()
+      if (order !== 'before' && !earlyReceipt) await confirm()
       expect(state.messages.map(m => m.content)).toEqual([
         order === 'roundtrip' ? 'first' : 'second',
-        ...(order === 'admitted' ? ['old draft'] : []),
+        ...(admitted ? ['old draft'] : []),
         ...(native ? [''] : []),
       ])
       mocks.randomUUID.mockReturnValueOnce('next-interrupt')
@@ -208,6 +213,56 @@ describe('creating a conversation on the only computer', () => {
     }
   )
 
+  it.each([true, false])(
+    'holds a direct receipt between thread rollover and prompt confirmation (accepted=%s)',
+    async accepted => {
+      mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+      await mount()
+      const item = state.conversations[0]!
+      const { taskId } = item.address
+      mocks.transcript.mockResolvedValue({
+        taskId,
+        threadId: 'previous',
+        running: false,
+        messages: [],
+      })
+      await act(() => state.openConversation(item))
+      const receipt = deferred<{ accepted: boolean }>()
+      mocks.sendMessage.mockReturnValueOnce(receipt.promise)
+      let send!: Promise<boolean>
+      await act(async () => {
+        send = state.send('Question', { attachmentIds: [42], attachments: [attachment] })
+      })
+      expect(mocks.sendMessage).toHaveBeenCalledOnce()
+      const client = mocks.sendMessage.mock.lastCall![2]
+      const task = {
+        taskId,
+        threadId: 'current',
+        runtimeHandle: { threadId: 'current', conversationSessions: [{ threadId: 'previous' }] },
+      }
+      const publish = (name: string, clientUserMessageId?: string) =>
+        act(() => {
+          const event = {
+            name,
+            payload: { taskId, subtaskId: 'opening', clientUserMessageId, data: { task } },
+          }
+          mocks.lifecycleSubscribe.mock.lastCall![0](item.address, event)
+          mocks.conversationSubscribe.mock.lastCall![1](event)
+        })
+      await publish('runtime.turn.updated')
+      await act(async () => {
+        receipt.resolve({ accepted })
+        expect(await send).toBe(accepted)
+      })
+      expect(state.messages).toEqual([])
+      await publish('response.created', client)
+      expect(state.messages.filter(m => m.role === 'user')).toMatchObject(
+        accepted
+          ? [{ id: client, content: 'Question', pendingDelivery: false, attachments: [attachment] }]
+          : []
+      )
+    }
+  )
   it('keeps a completed answer idle if its receipt arrives after the turn and transcript', async () => {
     const { item, initial, reply, pending } = await startAsyncAnswer()
     const id = mocks.sendMessage.mock.lastCall![2]

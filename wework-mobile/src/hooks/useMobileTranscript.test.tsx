@@ -2521,21 +2521,23 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
   })
 
   it('keeps a reused turn separate through native rotation, refresh and older pages', async () => {
-    const history = (content: string, threadId: string, sessionOffset = 0) =>
-      projectMobileRuntimeTranscript({
-        ...page('', content === 'new' ? 'older' : null),
+    const history = (content: string, threadId: string, sessionOffset = 0) => {
+      const active = threadId === 'b' && sessionOffset === 0
+      return projectMobileRuntimeTranscript({
+        ...page('', active ? 'older' : null),
         threadId,
-        running: content === 'new',
+        running: active,
         messages: [],
         turns: [
           {
             id: 'turn',
-            status: content === 'new' ? 'inProgress' : 'completed',
+            status: active ? 'inProgress' : 'completed',
             sessionOffset,
             items: [{ id: 'text', type: 'assistant_text', content }],
           },
         ],
       })
+    }
     getTranscript.mockResolvedValueOnce(history('old', 'a'))
     await load()
     const task = {
@@ -2577,6 +2579,12 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         },
       })
     )
+    expect(state.messages.map(row => row.content)).toEqual(['old', 'new!'])
+    getTranscript.mockResolvedValueOnce(history('new!', 'b'))
+    await act(async () => {
+      await state.reloadTranscript(first, 'reconnect')
+    })
+    expect(state.beforeCursor).toBeNull()
     expect(state.messages.map(row => row.content)).toEqual(['old', 'new!'])
   })
 

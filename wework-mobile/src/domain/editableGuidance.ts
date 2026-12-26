@@ -8,7 +8,7 @@ export class UserMessageIndex {
     private readonly positions = new Map<string, number>(),
     private readonly appended: BTree<string, number> = EmptyBTree,
     private replies: BTree<string, number> = EmptyBTree,
-    public unbound?: Map<string, ChatMessage>
+    public unbound: BTree<string, ChatMessage> = EmptyBTree
   ) {}
 
   position(id: string) {
@@ -54,7 +54,7 @@ export class UserMessageIndex {
     if (client && message.role === 'assistant' && message.subtaskId)
       this.replies = this.recordReply(client, position)
     if (message.role === 'user') {
-      if (unboundLocalPrompt(message)) (this.unbound ??= new Map()).set(message.id, message)
+      if (unboundLocalPrompt(message)) this.unbound = this.unbound.with(message.id, message, true)
       this.positions.set(message.id, position)
       this.lastGuidance = message.runtimeGuidance ? message.id : undefined
       this.editable = undefined

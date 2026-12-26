@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { EmptyBTree, type default as BTree } from 'sorted-btree'
 
 import { chatReducer, type ChatAction } from '@/domain/chatReducer'
 import {
@@ -47,7 +48,7 @@ interface ConversationSnapshot {
     owner: symbol
     client?: string
     turn?: string
-    prompts?: ReadonlyMap<string, ChatMessage>
+    prompts: BTree<string, ChatMessage>
   }
   store?: TranscriptPreview
   previewRead?: Promise<ChatMessage[]>
@@ -76,7 +77,7 @@ function changeReceiptOwner(entry: ConversationSnapshot, opening?: SegmentEvent)
     ? {
         owner: entry.receiptOwner,
         turn: opening.subtaskId,
-        prompts: userMessageIndices.get(entry.messages)?.unbound,
+        prompts: userMessageIndices.get(entry.messages)?.unbound ?? EmptyBTree,
       }
     : undefined
   entry.receiptOwner = Symbol()
@@ -99,7 +100,7 @@ function closeSegment(entry: ConversationSnapshot, previous: string, identity: S
   const preview = previewRows(entry.messages).map(row => ({
     ...row,
     threadId: previous,
-    id: entry.openingReceipt?.prompts?.has(row.id) ? row.id : JSON.stringify([previous, row.id]),
+    id: entry.openingReceipt?.prompts.has(row.id) ? row.id : JSON.stringify([previous, row.id]),
     status: 'completed' as const,
   }))
   entry.previewOverlay = preview.length ? createPreviewOverlay(preview) : undefined
@@ -131,8 +132,8 @@ function admitOpeningPrompt(entry: ConversationSnapshot, identity: SegmentEvent)
   )
     return
   opening.client = client
-  const prompt = opening.prompts?.get(client)
-  opening.prompts = undefined
+  const prompt = opening.prompts.get(client)
+  opening.prompts = EmptyBTree
   if (!prompt) return
   const restore: ChatAction = prompt.pendingDelivery
     ? { ...prompt, type: 'optimistic-user' }
@@ -497,11 +498,28 @@ export function useMobileTranscript(
       const key = runtimeTaskKey(address)
       const owner = entries.current.get(key)?.receiptOwner
       return (action: ChatAction) => {
-        const client =
+        if (!owner) return false
+        const current = entries.current.get(key)
+        const followUp =
           action.type === 'follow-up' && !action.correction && !action.message.runtimeGuidance
-            ? action.message.id
+            ? action.message
             : undefined
-        if (!owner || !acceptsReceipt(entries.current.get(key), owner, client)) return false
+        const client = action.type === 'user-delivered' ? action.id : followUp?.id
+        if (!acceptsReceipt(current, owner, client)) {
+          // The HTTP acknowledgement can arrive between the segment change
+          // and the native client ID. Keep it hidden until that ID matches.
+          const opening = current?.openingReceipt
+          if (client && opening?.owner === owner && opening.turn && !opening.client) {
+            const prompt = followUp ?? opening.prompts.get(client)
+            if (prompt)
+              opening.prompts = opening.prompts.with(
+                client,
+                { ...prompt, pendingDelivery: false },
+                true
+              )
+          }
+          return false
+        }
         dispatchToAddress(address, action)
         return true
       }
@@ -530,6 +548,7 @@ export function useMobileTranscript(
       const entry = entryFor(address)
       const owner = entry.receiptOwner
       const retained = () => acceptsReceipt(entries.current.get(key), owner, action.id)
+      const receive = captureReceipt(address)
       const previous = entry.messages
       const bufferedIndex = entry.buffered.length
       dispatchToAddress(address, action)
@@ -552,7 +571,11 @@ export function useMobileTranscript(
         return resolveMobileUserInput(next)
       }
       const reject = () => {
-        if (!retained()) return
+        if (!retained()) {
+          const opening = entries.current.get(key)?.openingReceipt
+          if (opening?.owner === owner) opening.prompts = opening.prompts.without(action.id)
+          return
+        }
         const next = withoutDraft(entry.messages)
         if (next === entry.messages) return
         entry.messages = next
@@ -562,9 +585,10 @@ export function useMobileTranscript(
           entry.hydrationMessages = withoutDraft(entry.hydrationMessages)
         publish(address, entry)
       }
-      return { address, retained, reject }
+      const accept = () => receive({ type: 'user-delivered', id: action.id })
+      return { address, retained, reject, accept }
     },
-    [currentAddress, dispatchMessages, dispatchToAddress, entryFor, publish]
+    [captureReceipt, currentAddress, dispatchMessages, dispatchToAddress, entryFor, publish]
   )
 
   const readMessages = useCallback(

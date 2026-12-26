@@ -30,6 +30,12 @@ import {
 } from './mobileMessageOrdering'
 import type { ChatMessage, RuntimeTranscriptResponse } from '@/types/runtime'
 
+// Latest-page events are scoped to the active native segment. A historical
+// turn can have the same ID without belonging to that page.
+function activeTurn(message: ChatMessage) {
+  return message.sessionOffset ? undefined : message.subtaskId
+}
+
 export function hydrateRuntimeTranscript(
   previous: ChatMessage[],
   transcript: RuntimeTranscriptResponse,
@@ -79,7 +85,7 @@ export function hydrateRuntimeTranscript(
   const snapshotTurns = new Set<string>()
   const unanswered = new Set<string>()
   for (const message of snapshot) {
-    const turn = message.subtaskId
+    const turn = activeTurn(message)
     if (!turn) continue
     if (message.role === 'user' && !snapshotTurns.has(turn)) unanswered.add(turn)
     if (message.role === 'assistant') unanswered.delete(turn)
@@ -105,28 +111,30 @@ export function hydrateRuntimeTranscript(
     prior.runtimeClientUserMessageId
       ? prior
       : undefined
-  const keep = (message: ChatMessage, index: number) =>
-    unboundLocalPrompt(message) ||
-    snapshotIds.has(message.id) ||
-    (splitReply &&
-      message.role === 'user' &&
-      !message.runtimeGuidance &&
-      message.id === splitReply.runtimeClientUserMessageId &&
-      sameMessageTurn(message, splitReply)) ||
-    // A running page can publish the question before its already observed reply.
-    (transcript.running === true &&
-      message.role === 'assistant' &&
-      message.status !== 'failed' &&
-      message.subtaskId &&
-      (unanswered.has(message.subtaskId) ||
-        (!disjointRecovery &&
-          message.status === 'streaming' &&
-          !snapshotTurns.has(message.subtaskId)))) ||
-    (!completeHistory &&
-      (!message.subtaskId || !snapshotTurns.has(message.subtaskId)) &&
-      !disjointRecovery &&
-      !resetPagination &&
-      (!idle || index < firstOverlap))
+  const keep = (message: ChatMessage, index: number) => {
+    const turn = activeTurn(message)
+    return (
+      unboundLocalPrompt(message) ||
+      snapshotIds.has(message.id) ||
+      (splitReply &&
+        message.role === 'user' &&
+        !message.runtimeGuidance &&
+        message.id === splitReply.runtimeClientUserMessageId &&
+        sameMessageTurn(message, splitReply)) ||
+      // A running page can publish the question before its already observed reply.
+      (transcript.running === true &&
+        message.role === 'assistant' &&
+        message.status !== 'failed' &&
+        turn &&
+        (unanswered.has(turn) ||
+          (!disjointRecovery && message.status === 'streaming' && !snapshotTurns.has(turn)))) ||
+      (!completeHistory &&
+        (!turn || !snapshotTurns.has(turn)) &&
+        !disjointRecovery &&
+        !resetPagination &&
+        (!idle || index < firstOverlap))
+    )
+  }
   const retained: ChatMessage[] = []
   previous.forEach((message, index) => {
     if (!keep(message, index)) return
@@ -162,8 +170,9 @@ export function hydrateRuntimeTranscript(
   const statusByTurn = new Map<string, ChatMessage['status']>()
   const runningCommands = new Map<string, Set<string>>()
   for (const message of snapshot) {
-    if (message.role !== 'assistant' || !message.subtaskId) continue
-    statusByTurn.set(message.subtaskId, message.status)
+    const turn = activeTurn(message)
+    if (message.role !== 'assistant' || !turn) continue
+    statusByTurn.set(turn, message.status)
     for (const block of message.blocks ?? []) {
       if (
         block.type !== 'tool' ||
@@ -171,9 +180,9 @@ export function hydrateRuntimeTranscript(
         commandExecutionPayload(block)?.status !== 'inProgress'
       )
         continue
-      const commands = runningCommands.get(message.subtaskId) ?? new Set<string>()
+      const commands = runningCommands.get(turn) ?? new Set<string>()
       commands.add(block.id)
-      runningCommands.set(message.subtaskId, commands)
+      runningCommands.set(turn, commands)
     }
   }
   const snapshotText = indexAssistantText(snapshot)
@@ -341,8 +350,8 @@ function indexAssistantText(
 ) {
   const index = new Map<string, { content: string }>()
   for (const message of messages) {
-    const turn = message.subtaskId
-    if (message.role !== 'assistant' || !turn || message.sessionOffset) continue
+    const turn = activeTurn(message)
+    if (message.role !== 'assistant' || !turn) continue
     const exits = page?.turns.has(turn) ? page.commandExits : undefined
     let gaps: InterruptedRow | undefined
     let slot = -1

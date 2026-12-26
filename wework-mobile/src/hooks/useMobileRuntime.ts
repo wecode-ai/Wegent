@@ -829,8 +829,7 @@ export function useMobileRuntime(
           const response = await sendReceipt
           if (response.accepted === false) delivery.reject()
           if (!response.accepted) throw new Error(response.error || '发送未被执行器接受')
-          if (delivery.retained())
-            dispatchToAddress(address, { type: 'user-delivered', id: userMessageId })
+          delivery.accept()
           return true
         }
 
