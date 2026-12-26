@@ -7,10 +7,10 @@ import {
 } from '../../../packages/chat-core/src/response-api-decoder'
 import { normalizeBlockStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
 import { chatReducer, type ChatAction } from './chatReducer'
-import type { MobileInputSettlement } from './requestUserInput'
+import { resolveMobileUserInput, type MobileInputSettlement } from './requestUserInput'
 import { latestPageSource, latestTranscriptPage, type TranscriptEdges } from './runtimeTranscript'
 import { parentUpdates, pruneRetainedParent, refreshRetainedParent } from './transcriptChildren'
-import { UserMessageIndex, userMessageIndices } from './editableGuidance'
+import { UserMessageIndex, userMessageIndex, userMessageIndices } from './editableGuidance'
 import { activeMessage, recordMessageActivity } from './messageActivity'
 import {
   appendTextDelta,
@@ -21,6 +21,8 @@ import {
 } from './mobileMessageFields'
 import {
   acceptsNativeBlockEvent,
+  bindStreamUser,
+  insertStreamUser,
   nativeSubagentStatus,
   nativeSubagentTarget,
   sameMessageTurn,
@@ -90,11 +92,13 @@ export function hydrateRuntimeTranscript(
   // on the preceding page, or its send receipt may still be in flight.
   const first = snapshot[0]
   const prior = previous[firstOverlap]
-  const splitReply =
+  const splitOpening =
     !options.changedThread &&
     (transcript.beforeCursor || transcript.hasMoreBefore) &&
     first?.role === 'assistant' &&
-    !first.runtimeClientUserMessageId &&
+    !first.runtimeClientUserMessageId
+  const splitReply =
+    splitOpening &&
     prior?.role === 'assistant' &&
     prior.id === first.id &&
     sameMessageTurn(prior, first) &&
@@ -181,6 +185,7 @@ export function hydrateRuntimeTranscript(
     }
   }
   const currentThread = transcript.threadId ?? options.previousThreadId
+  let openingClient: string | undefined
   for (const action of buffered) {
     // Only stream events carry a thread or turn we can match to the new history.
     if (options.changedThread && action.type !== 'stream') continue
@@ -200,6 +205,10 @@ export function hydrateRuntimeTranscript(
             (name === 'response.block.updated' && nativeSubagentStatus(data))))
       )
         continue
+      // A completed page supersedes the text, but the event can still be the
+      // first proof of which local prompt opened this turn.
+      if (splitOpening && subtaskId && subtaskId === first.subtaskId && !first.sessionOffset)
+        openingClient ??= identity.clientUserMessageId
       const turnStatus = subtaskId ? statusByTurn.get(subtaskId) : undefined
       const settled = turnStatus === 'completed' || turnStatus === 'failed'
       // A read started before a retry can still include the withdrawn draft,
@@ -225,7 +234,46 @@ export function hydrateRuntimeTranscript(
     }
     messages = chatReducer(messages, action, settledInputs)
   }
+  if (openingClient && first)
+    messages = restoreSplitPrompt(previous, messages, first, openingClient)
   return { messages, resetPagination, edges: latest.edges, firstTurn: latest.first }
+}
+
+// Reattach only the prompt confirmed by the stream. The send receipt may
+// precede the read, be replayed during it, or arrive after it completes.
+function restoreSplitPrompt(
+  previous: ChatMessage[],
+  messages: ChatMessage[],
+  first: ChatMessage,
+  client: string
+) {
+  const reply = messages[0]
+  if (!reply?.subtaskId || reply.id !== first.id || !sameMessageTurn(reply, first)) return messages
+  if (reply.runtimeClientUserMessageId && reply.runtimeClientUserMessageId !== client)
+    return messages
+  const current = userMessageIndex(messages).position(client)
+  const index = current ?? userMessageIndex(previous).position(client)
+  const prompt =
+    index === undefined ? undefined : (current === undefined ? previous : messages)[index]
+  if (
+    prompt &&
+    (prompt.id !== client ||
+      prompt.role !== 'user' ||
+      prompt.status !== 'completed' ||
+      prompt.runtimeGuidance ||
+      prompt.turnId ||
+      prompt.subtaskId)
+  )
+    return messages
+  let next = messages
+  if (!reply.runtimeClientUserMessageId) {
+    next = messages.slice()
+    next[0] = { ...reply, runtimeClientUserMessageId: client }
+  }
+  if (current !== undefined)
+    next = bindStreamUser(next, { subtaskId: reply.subtaskId, clientUserMessageId: client })
+  else if (prompt) next = insertStreamUser(next, prompt)
+  return next === messages ? messages : resolveMobileUserInput(next)
 }
 
 export function excludeSupersededMessages<

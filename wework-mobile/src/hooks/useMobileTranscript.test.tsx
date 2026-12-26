@@ -2006,12 +2006,25 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     }
   )
 
-  it('retains an accepted queued prompt when a split reconnect races its first reply', async () => {
+  async function sendBeforeReconnect(delivery: 'queued' | 'direct' | 'late') {
     getTranscript.mockResolvedValueOnce({ ...page('Earlier'), threadId: 'root', running: false })
     await load()
+    if (delivery === 'direct') {
+      await act(() => {
+        state.stageUserMessage({
+          type: 'optimistic-user',
+          id: 'ask',
+          content: 'Question',
+          createdAt: 1,
+        })
+        state.dispatchMessages({ type: 'user-delivered', id: 'ask' })
+      })
+      return
+    }
+    const acknowledgement = deferred<{ accepted: boolean; taskId: string }>()
     const queue = new FollowUpQueue(
       {
-        api: { sendMessage: vi.fn().mockResolvedValue({ accepted: true }), guideTask: vi.fn() },
+        api: { sendMessage: vi.fn().mockReturnValue(acknowledgement.promise), guideTask: vi.fn() },
         lifecycle: new RuntimeTaskLifecycleProjection(),
         publish: vi.fn(),
         captureReceipt: state.captureReceipt,
@@ -2026,38 +2039,142 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         pendingMessage('ask', 'Question', [], { modelName: 'model', options: {} })
       )
     })
-    expect(queue.getSnapshot()).toEqual([])
+    const accept = async () => {
+      await act(async () => {
+        acknowledgement.resolve({ accepted: true, taskId: first.taskId })
+        await acknowledgement.promise
+      })
+      expect(queue.getSnapshot()).toEqual([])
+    }
+    if (delivery === 'late') return accept
+    await accept()
+  }
+
+  it.each([
+    ['queued', 'inProgress'],
+    ['queued', 'completed'],
+    ['queued', 'failed'],
+    ['direct', 'completed'],
+    ['late', 'completed'],
+  ] as const)('retains an accepted %s prompt across a split %s reply', async (delivery, status) => {
+    const accept = await sendBeforeReconnect(delivery)
     const delayed = deferred<RuntimeTranscriptResponse>()
     getTranscript.mockReturnValueOnce(delayed.promise)
     let request!: Promise<unknown>
     await act(() => {
       request = state.reloadTranscript(first, 'reconnect')
     })
-    const append = (delta: string, offset: number) =>
+    const emit = (name: string, data: Record<string, unknown>) =>
       act(() =>
         state.dispatchMessages({
           type: 'stream',
           event: {
-            name: 'response.output_text.delta',
+            name,
             payload: {
               ...first,
               threadId: 'root',
               subtaskId: 'turn',
               clientUserMessageId: 'ask',
-              data: { item_id: 'text', delta, item_offset_chars: offset },
+              data,
             },
           },
         })
       )
+    const append = (delta: string, offset: number) =>
+      emit('response.output_text.delta', { item_id: 'text', delta, item_offset_chars: offset })
+    const running = status === 'inProgress'
     await append('!', 4)
-    expect(state.messages.at(-2)?.content).toBe('Question')
+    if (delivery !== 'late') expect(state.messages.at(-2)?.content).toBe('Question')
+    if (!running)
+      await emit('response.' + status, { response: { status, output_text: 'Earlier output' } })
+    const tail = projectMobileRuntimeTranscript({
+      ...page('', 'older'),
+      threadId: 'root',
+      running,
+      hasMoreBefore: true,
+      messages: [],
+      turns: [
+        {
+          id: 'turn',
+          status,
+          items: [
+            {
+              id: 'text',
+              type: 'assistant_text',
+              position: 3,
+              content: running ? 'Done' : 'Done!',
+            },
+          ],
+        },
+      ],
+    })
     await act(async () => {
-      delayed.resolve(splitPage('tail', true))
+      delayed.resolve(tail)
       await request
     })
-    expect(state.messages.map(row => row.content)).toEqual(['Question', 'Done!'])
-    await append('?', 5)
-    expect(state.messages.map(row => row.content)).toEqual(['Question', 'Done!?'])
+    await accept?.()
+    expect(state.messages).toMatchObject([
+      { role: 'user', content: 'Question', subtaskId: 'turn' },
+      {
+        role: 'assistant',
+        content: 'Done!',
+        runtimeClientUserMessageId: 'ask',
+        status: running ? 'streaming' : status,
+      },
+    ])
+    if (running) {
+      await append('?', 5)
+      expect(state.messages.map(row => row.content)).toEqual(['Question', 'Done!?'])
+    } else {
+      getTranscript.mockResolvedValueOnce(tail)
+      await act(async () => {
+        await state.reloadTranscript(first, 'reconnect')
+      })
+      expect(state.messages.map(row => row.content)).toEqual(['Question', 'Done!'])
+    }
+  })
+
+  it('keeps a blocking question actionable without a confirmed client binding', async () => {
+    await sendBeforeReconnect('queued')
+    const tail = projectMobileRuntimeTranscript({
+      ...page('', 'older'),
+      threadId: 'root',
+      running: true,
+      hasMoreBefore: true,
+      messages: [],
+      turns: [
+        {
+          id: 'turn',
+          status: 'inProgress',
+          items: [
+            {
+              id: 'question',
+              type: 'block',
+              position: 3,
+              block: {
+                id: 'question',
+                type: 'tool',
+                tool_name: 'request_user_input',
+                status: 'pending',
+                render_payload: {
+                  kind: 'request_user_input',
+                  requestId: 0,
+                  interactionScope: 'turn',
+                  questions: [{ id: 'choice', question: 'Choose' }],
+                },
+              },
+            },
+          ],
+        },
+      ],
+    })
+    for (let i = 0; i < 2; i++) {
+      getTranscript.mockResolvedValueOnce(tail)
+      await act(async () => {
+        await state.reloadTranscript(first, 'reconnect')
+      })
+      expect(pendingMobileUserInput(state.readMessages(first)).size).toBe(1)
+    }
   })
 
   it('keeps an accepted opening question before guidance from an older page', async () => {
