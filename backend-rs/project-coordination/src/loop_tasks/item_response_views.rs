@@ -6,6 +6,19 @@
 
 use super::*;
 
+pub(in crate::loop_tasks) fn coordination_header(
+    root: &Value,
+    dispatch: &str,
+    can_coordinate: bool,
+) -> Value {
+    let group = &root["group"];
+    json!({
+        "dispatchId":dispatch, "roundId":root["round"].as_i64().unwrap_or(1).to_string(),
+        "leader":group["leader"], "members":group["members"], "stages":group["stages"],
+        "canCoordinate":can_coordinate
+    })
+}
+
 /// `normalize_tags`: trim, dedupe, and cap a metadata tag list.
 pub(super) fn normalize_tags(value: Option<&Value>) -> Vec<String> {
     let Some(Value::Array(items)) = value else {

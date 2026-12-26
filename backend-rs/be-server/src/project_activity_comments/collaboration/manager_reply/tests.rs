@@ -3,6 +3,9 @@
 use super::super::{mentions::Staged, reply};
 use super::*;
 use wegent_project_coordination::project_chat_message::MESSAGE_COLUMNS;
+use wegent_runtime_execution::{
+    device_reconcile::apply_snapshot, runtime_projection::reload_execution,
+};
 
 async fn has_progress(tx: &mut impl MysqlTransaction, run: &Execution) -> MysqlResult<bool> {
     let mut args = Vec::new();
@@ -53,17 +56,112 @@ async fn manager_questions_resume_once_for_a_matching_reply() -> anyhow::Result<
             trigger.thread_root_message_id = "q".into();
             trigger.id += 1;
             let route = ReplyRoute::resolve(tx,run,&origin,&bound,&trigger,7).await?;
-            assert!(matches!(route,ReplyRoute::Manager(_)));
-            route.enqueued(tx,trigger.id,900).await?;
+            let ReplyRoute::Manager(answer) = &route else { panic!("expected manager answer") };
+            let mut continuation = origin.clone();
+            continuation["manager_question_root_id"] = json!(answer.root);
+            continuation["collaboration_dispatch_execution_id"] = json!(run.id);
+            continuation["comment_trigger_message_id"] = json!("reply");
+            continuation["comment_continue_task_id"] = json!(task);
+            let first = seed_attempt(tx, continuation, task).await?;
+            route.enqueued(tx,trigger.id,first).await?;
             assert!(has_progress(tx,run).await?);
             let (Json(root),):(Json<Value>,) = tx.fetch_optional("SELECT metadata FROM project_chat_messages WHERE message_id=?",(key.as_str(),)).await?.unwrap();
             assert!(root["pending_reply"].is_null());
-            assert_eq!(root["manager_reply_execution_id"],900);
-            assert_eq!(root["manager_answer"],json!({"question_id":bound.id,"dispatch_execution_id":run.id,"thread":"q","execution_id":900,"comment_id":trigger.id}));
+            assert_eq!(root["manager_reply_execution_id"],first);
+            let answer = &root["manager_answer"];
+            assert_eq!(answer["execution_id"], first);
+            assert_eq!(answer["comment_id"], trigger.id);
+            assert_eq!(answer["question"]["execution_id"], run.id);
+            assert_eq!(answer["question"]["question_id"], bound.id);
+            assert_eq!(answer["question"]["thread"], "q");
+            assert!(matches!(ReplyRoute::resolve(tx,run,&origin,&bound,&trigger,7).await?,ReplyRoute::Discussion));
             trigger.id += 1;
             assert!(matches!(ReplyRoute::resolve(tx,run,&origin,&bound,&trigger,7).await?,ReplyRoute::Discussion));
+            verify_retry(tx, first, run, &key).await?;
+            trigger.id -= 1;
+            assert!(matches!(ReplyRoute::resolve(tx,run,&origin,&bound,&trigger,7).await?,ReplyRoute::Discussion));
+            trigger.id += 1;
+            assert!(matches!(ReplyRoute::resolve(tx,run,&origin,&bound,&trigger,8).await?,ReplyRoute::Discussion));
+            assert!(matches!(ReplyRoute::resolve(tx,run,&origin,&bound,&trigger,7).await?,ReplyRoute::Manager(_)));
             Ok(())
         }).await?;
         Ok(())
     }).await
+}
+
+async fn seed_attempt(
+    tx: &mut impl MysqlTransaction,
+    origin: Value,
+    task: &str,
+) -> MysqlResult<i64> {
+    let intent = json!({"schema_version":2,"origin_context":origin,"runtime_selection":{}});
+    let id = tx
+        .execute(
+            "INSERT INTO loop_item_executions(loop_item_id,cloud_project_id,agent_id,
+        executor_owner_user_id,assigner_user_id,status,runtime_device_id,runtime_task_id,
+        execution_payload,error_message,max_retries,execution_scope,attempt_no)
+        VALUES ('root','1001','lead',7,7,'running','device',?,?,'',1,'comment:reply',1)",
+            (task, intent.to_string()),
+        )
+        .await?
+        .last_insert_id as i64;
+    tx.execute(
+        "INSERT INTO project_chat_messages(message_id,project_id,task_id,sender_type,
+        sender_id,sender_name,message_type,content,metadata,status,runtime_activity_key,
+        trigger_message_id,runtime_task_id)
+        VALUES ('answer-card','1001','root','agent','lead','Manager','agent_chunk','',?,
+        'streaming','card-key','reply',?)",
+        (Json(json!({"execution_id":id})), task),
+    )
+    .await?;
+    Ok(id)
+}
+
+async fn verify_retry(
+    tx: &mut brz_mysql::MysqlTransactionService,
+    first: i64,
+    run: &Execution,
+    key: &str,
+) -> MysqlResult<()> {
+    let activity = &crate::socketio::runtime_projection::ProjectActivities;
+    let row = reload_execution(tx, first).await?.unwrap();
+    let effects = apply_snapshot(tx, activity, &row, "failed", false, None)
+        .await?
+        .unwrap();
+    let retry = effects.matched.unwrap();
+    assert!(retry.id > first);
+    assert_eq!(retry.status_or_empty(), "queued");
+    assert_eq!(retry.runtime_task_id, row.runtime_task_id);
+    assert_eq!(effects.messages[0].status, "pending");
+    let (Json(root),): (Json<Value>,) = tx
+        .fetch_one(
+            "SELECT metadata FROM project_chat_messages WHERE message_id=?",
+            (key,),
+        )
+        .await?;
+    assert_eq!(root["manager_reply_execution_id"], retry.id);
+    assert_eq!(root["manager_answer"]["execution_id"], retry.id);
+    assert_eq!(root["manager_answer"]["question"]["recipients"], json!([7]));
+    row.restore_manager_question(tx).await?;
+    assert!(has_progress(tx, run).await?);
+    tx.execute(
+        "UPDATE loop_item_executions SET status='running',runtime_device_id='device' WHERE id=?",
+        (retry.id,),
+    )
+    .await?;
+    let attempt = reload_execution(tx, retry.id).await?.unwrap();
+    let effects = apply_snapshot(tx, activity, &attempt, "failed", false, None)
+        .await?
+        .unwrap();
+    assert_eq!(effects.matched.unwrap().status_or_empty(), "failed");
+    let (Json(root),): (Json<Value>,) = tx
+        .fetch_one(
+            "SELECT metadata FROM project_chat_messages WHERE message_id=?",
+            (key,),
+        )
+        .await?;
+    assert!(root["manager_answer"].is_null() && root["manager_reply_execution_id"].is_null());
+    assert_eq!(root["pending_reply"]["recipient_names"]["7"], "Owner");
+    assert!(has_progress(tx, run).await?);
+    Ok(())
 }

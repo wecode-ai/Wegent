@@ -238,6 +238,9 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
     if updated != 1 {
         return Ok(None);
     }
+    if matches!(status, "failed" | "cancelled") {
+        row.restore_manager_question(transaction).await?;
+    }
     if status == "completed" && is_collaboration_member(row) {
         record_member_result(transaction, row.id, note.as_deref().unwrap_or_default()).await?;
     }

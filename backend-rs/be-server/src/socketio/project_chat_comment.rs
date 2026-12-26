@@ -336,6 +336,9 @@ pub(super) async fn enqueue_root(
                 "continuation": continuation,
             });
         }
+        if let ReplyRoute::Manager(answer) = &route {
+            context["manager_question_root_id"] = json!(answer.root);
+        }
         let plan = queue::Admission {
             owner, assigner, agent_id: agent_id.to_owned(), team_id: 0,
             environment: environment.to_owned(), device_id: String::new(), context,

@@ -346,7 +346,7 @@ pub(super) struct CoordinationViewer<'a> {
 
 // Project only public comment references and the verified recipients. The
 // coordination root also holds execution and delivery data private to the run.
-fn pending_reply(root: &Value) -> Option<Value> {
+pub(super) fn pending_reply(root: &Value) -> Option<Value> {
     let pending = root.get("pending_reply")?;
     let question_id = pending["question_id"].as_u64().filter(|id| *id > 0)?;
     // A follow-up still belongs to the original dispatch execution. Compare
@@ -426,11 +426,9 @@ pub(super) async fn coordination_view(
             && group["leader"]["kind"] == "human"
             && crate::project_authority::integer(&group["leader"]["id"])
                 == Some(i64::from(viewer.id));
-        let mut view = json!({
-            "dispatchId":dispatch, "roundId":root.0["round"].as_i64().unwrap_or(1).to_string(),
-            "leader":group["leader"], "members":group["members"], "stages":group["stages"],
-            "canCoordinate":can_coordinate, "waitingForMembers":waiting, "assignments":assignments
-        });
+        let mut view = coordination_header(&root.0, dispatch, can_coordinate);
+        view["waitingForMembers"] = json!(waiting);
+        view["assignments"] = Value::Array(assignments);
         if status == "active"
             && !matches!(viewer.item_status, "completed" | "cancelled" | "archived")
             && let Some(reply) = pending_reply(&root.0)
@@ -903,6 +901,7 @@ fn activity_read_sequence(metadata: &ItemMetadata, user_id: i32) -> i64 {
 
 #[path = "item_response_views.rs"]
 mod item_response_views;
+pub(super) use item_response_views::coordination_header;
 use item_response_views::*;
 
 /// A metadata value that is a JSON string, cloned; otherwise `None`.

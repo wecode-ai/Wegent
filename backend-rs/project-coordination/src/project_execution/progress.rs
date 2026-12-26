@@ -57,8 +57,11 @@ pub fn output_probe(row: &Execution, args: &mut Vec<StatementArg>) -> Option<Str
         format!(
             " OR EXISTS (SELECT 1 FROM project_chat_messages WHERE message_id=? \
             AND message_type='coordination' AND status='active' \
-            AND COALESCE(metadata->'$.pending_reply.execution_id', \
-                metadata->'$.manager_answer.dispatch_execution_id')=CAST({} AS SIGNED))",
+            AND (metadata->'$.pending_reply.execution_id'=CAST({0} AS SIGNED) OR \
+                 (metadata->'$.manager_answer.question.execution_id'=CAST({0} AS SIGNED) \
+                  AND EXISTS (SELECT 1 FROM loop_item_executions a \
+                    WHERE a.id=CAST(project_chat_messages.metadata->>'$.manager_answer.execution_id' AS SIGNED) \
+                    AND a.status IN ('queued','claimed','running','waiting_runtime','pending_approval')))))",
             row.id
         )
     } else {

@@ -96,6 +96,7 @@ pub(super) fn accepts_reply(pending: &Value, trigger: i64, user: i64) -> bool {
     pending["question_id"]
         .as_i64()
         .is_some_and(|id| trigger > id)
+        && trigger > pending["after_comment_id"].as_i64().unwrap_or_default()
         && pending["recipients"]
             .as_array()
             .is_some_and(|ids| ids.iter().any(|id| *id == user))

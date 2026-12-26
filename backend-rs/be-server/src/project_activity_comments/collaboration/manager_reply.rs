@@ -23,10 +23,7 @@ pub(crate) fn manager_round_turn(dispatch: &str, round: &str) -> String {
 }
 
 pub(crate) struct ManagerReply {
-    root: i64,
-    dispatch_execution_id: i64,
-    question: i64,
-    thread: String,
+    pub(crate) root: i64,
 }
 
 async fn active_root(
@@ -163,12 +160,7 @@ impl ManagerReply {
         {
             return Ok(ReplyRoute::Discussion);
         }
-        Ok(ReplyRoute::Manager(Self {
-            root,
-            dispatch_execution_id: original.id,
-            question: pending["question_id"].as_i64().expect("accepted question"),
-            thread: thread.into(),
-        }))
+        Ok(ReplyRoute::Manager(Self { root }))
     }
 
     pub(crate) async fn answered(
@@ -177,13 +169,15 @@ impl ManagerReply {
         comment: i64,
         execution: i64,
     ) -> MysqlResult<()> {
-        let answer = json!({"dispatch_execution_id":self.dispatch_execution_id,"question_id":self.question,"thread":self.thread,"execution_id":execution,"comment_id":comment});
+        // Move the locked question intact so terminal failure can reopen it
+        // without reconstructing its recipients from a possibly edited comment.
         tx.execute(
             "UPDATE project_chat_messages SET metadata=JSON_SET(
              JSON_REMOVE(metadata,'$.pending_reply','$.progress_decision'),
              '$.manager_reply_execution_id',CAST(? AS SIGNED),'$.manager_reply_comment_id',CAST(? AS SIGNED),
-             '$.manager_answer',CAST(? AS JSON)) WHERE id=?",
-            (execution,comment,Json(answer),self.root),
+             '$.manager_answer',JSON_OBJECT('question',metadata->'$.pending_reply',
+             'execution_id',CAST(? AS SIGNED),'comment_id',CAST(? AS SIGNED))) WHERE id=?",
+            (execution,comment,execution,comment,self.root),
         ).await?;
         Ok(())
     }

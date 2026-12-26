@@ -56,10 +56,12 @@ impl DecisionReply {
             root["manager_reply_execution_id"] == self.execution
                 && answer["execution_id"] == self.execution
                 && answer["comment_id"] == self.comment
-                && answer["question_id"]
+                && answer["question"]["question_id"]
                     .as_i64()
                     .is_some_and(|id| id > 0 && id < self.comment)
-                && answer["thread"].as_str().is_some_and(|s| !s.is_empty())
+                && answer["question"]["thread"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty())
         };
         allowed.then_some(()).ok_or_else(denied)
     }
@@ -85,15 +87,20 @@ fn only_the_matching_answer_can_submit_once_and_replay_its_current_receipt() {
     let mut root = json!({"manager_reply_execution_id":4,"manager_reply_comment_id":12});
     assert!(reply.require_plan(&root, 9, "r1", None).is_err());
     root["manager_answer"] =
-        json!({"execution_id":4,"comment_id":12,"question_id":10,"thread":"thread"});
+        json!({"execution_id":4,"comment_id":12,"question":{"question_id":10,"thread":"thread"}});
     let other = DecisionReply {
         execution: 5,
         comment: 14,
     };
     assert!(other.claim(&mut root, 9, "active").is_err());
-    for field in ["execution_id", "comment_id", "question_id", "thread"] {
+    for field in [
+        "/execution_id",
+        "/comment_id",
+        "/question/question_id",
+        "/question/thread",
+    ] {
         let mut mismatch = root.clone();
-        mismatch["manager_answer"][field] = Value::Null;
+        *mismatch["manager_answer"].pointer_mut(field).unwrap() = Value::Null;
         assert!(reply.require_plan(&mismatch, 9, "r1", None).is_err());
     }
     reply.require_plan(&root, 9, "r1", None).unwrap();
