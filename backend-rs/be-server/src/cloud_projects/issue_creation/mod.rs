@@ -256,8 +256,8 @@ async fn write_issue(
     }
     let parent_security = if let Some(parent_id) = input.parent_id.as_deref() {
         let security =
-            match crate::issue_assignment::hierarchy::require_parent(tx, user.id, parent_id, None)
-                .await
+            match crate::issue_assignment::hierarchy::creation_parent(tx, user.id, parent_id)
+                .await?
             {
                 Ok(security) => security,
                 Err(error) => return Ok(Err(error)),

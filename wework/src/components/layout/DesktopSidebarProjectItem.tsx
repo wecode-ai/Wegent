@@ -38,7 +38,6 @@ import { cn } from '@/lib/utils'
 import type {
   DeviceInfo,
   ProjectWithTasks,
-  RuntimeIMNotificationSettingsResponse,
   RuntimeProjectAppearanceRequest,
   RuntimeProjectAppearance,
   RuntimeProjectPinRequest,
@@ -124,7 +123,6 @@ export function ProjectItem({
   splitGroupMemberships,
   unreadTaskKeys,
   collapsedReadTaskKeys,
-  imNotificationSettings,
   showDeviceMarker,
   sidebarStateDeviceId,
   onStartNewProjectChat,
@@ -140,7 +138,6 @@ export function ProjectItem({
   onRenameRuntimeTask,
   onArchiveRuntimeTask,
   onArchiveProjectConversations,
-  onToggleRuntimeTaskNotification,
   onOpenLocalHarnessSession,
   onCloseLocalHarnessSession,
   delegationGroups: providedDelegationGroups,
@@ -162,7 +159,6 @@ export function ProjectItem({
   splitGroupMemberships: Readonly<Record<string, WorkbenchSplitGroupMembership>>
   unreadTaskKeys: ReadonlySet<string>
   collapsedReadTaskKeys: ReadonlySet<string>
-  imNotificationSettings?: RuntimeIMNotificationSettingsResponse | null
   showDeviceMarker: boolean
   sidebarStateDeviceId?: string | null
   onStartNewProjectChat: (projectId: number) => void
@@ -189,10 +185,6 @@ export function ProjectItem({
     runtimeProjectKey: string,
     options?: ArchiveRuntimeTaskOptions
   ) => Promise<ArchiveRuntimeConversationsResult | void> | ArchiveRuntimeConversationsResult | void
-  onToggleRuntimeTaskNotification?: (
-    address: RuntimeTaskAddress,
-    subscribed: boolean
-  ) => Promise<void> | void
   onOpenLocalHarnessSession?: (sessionId: string) => void
   onCloseLocalHarnessSession?: (sessionId: string) => void | Promise<void>
   delegationGroups?: RuntimeSidebarDelegationGroup[]
@@ -774,7 +766,6 @@ export function ProjectItem({
               marked={task.pinned}
               indentClassName="pl-9"
               statusInIndent
-              imNotificationSettings={imNotificationSettings}
               showDeviceMarker={showDeviceMarker}
               onOpenRuntimeTask={onOpenRuntimeTask}
               onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
@@ -782,7 +773,6 @@ export function ProjectItem({
               onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
               onRenameRuntimeTask={onRenameRuntimeTask}
               onArchiveRuntimeTask={onArchiveRuntimeTask}
-              onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
             />
           ))}
         </div>
@@ -867,7 +857,6 @@ export function ProjectItem({
                         currentRuntimeTask={currentRuntimeTask}
                         splitGroupMemberships={splitGroupMemberships}
                         unreadTaskKeys={unreadTaskKeys}
-                        imNotificationSettings={imNotificationSettings}
                         showDeviceMarker={showDeviceMarker}
                         stateDeviceId={runtimeProjectWork?.project.stateDeviceId}
                         parentIndentClassName="pl-2.5"
@@ -879,7 +868,6 @@ export function ProjectItem({
                         onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
                         onRenameRuntimeTask={onRenameRuntimeTask}
                         onArchiveRuntimeTask={onArchiveRuntimeTask}
-                        onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                       />
                     ) : (
                       <RuntimeTaskRow
@@ -911,7 +899,6 @@ export function ProjectItem({
                         marked={group.parent.task.pinned}
                         indentClassName="pl-9"
                         statusInIndent
-                        imNotificationSettings={imNotificationSettings}
                         showDeviceMarker={showDeviceMarker}
                         onOpenRuntimeTask={onOpenRuntimeTask}
                         onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
@@ -919,7 +906,6 @@ export function ProjectItem({
                         onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
                         onRenameRuntimeTask={onRenameRuntimeTask}
                         onArchiveRuntimeTask={onArchiveRuntimeTask}
-                        onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                       />
                     )
                   }

@@ -28,6 +28,9 @@ function HomeTip() {
     <div className="mb-2 flex items-center justify-center gap-2 text-sm text-text-secondary">
       <Lightbulb aria-hidden="true" className="size-4 shrink-0" />
       <span aria-live="polite" aria-atomic="true" className="min-w-0 break-words">
+        <span className="mr-1 font-medium text-text-primary">
+          {t(`homeTips:modules.${homeTips.items[index].module}`)}
+        </span>{' '}
         {t(`homeTips:items.${index}.text`)}
       </span>
       <ControlButton

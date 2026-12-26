@@ -55,7 +55,6 @@
     "status_summary": "{{agents}}，{{status}}",
     "back": "返回主对话",
     "back_to_list": "返回子代理列表",
-    "group_count": "{{status}} · {{count}}",
     "no_active": "没有正在运行的子代理",
     "working": "正在工作",
     "status_working": "工作中",

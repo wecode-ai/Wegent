@@ -27,7 +27,7 @@
 }
 
 @container subagent-team (width < 21rem) {
-  .subagent-row {
+  .subagent-members {
     --row-size: max(48px, 3em);
   }
 
@@ -45,6 +45,48 @@
   width: var(--reach);
   height: 0;
   pointer-events: none;
+}
+
+.subagent-viewport {
+  container: subagent-viewport / scroll-state;
+}
+
+/* Keep the origin in view and bound each handoff to its own row on tall graphs. */
+@container subagent-viewport scroll-state(scrollable: y) {
+  .subagent-team > .subagent-face {
+    position: sticky;
+    align-self: flex-start;
+    top: calc(50% - 1rem);
+  }
+
+  .subagent-team > .subagent-face::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 100%;
+    width: 1rem;
+    border-top: 1px solid currentColor;
+    opacity: 0.5;
+  }
+
+  .subagent-members {
+    position: relative;
+    padding-left: 1rem;
+  }
+
+  .subagent-members::before {
+    content: '';
+    position: absolute;
+    left: 1rem;
+    inset-block: calc(var(--row-size) / 2 + 0.75rem);
+    border-left: 1px solid currentColor;
+    opacity: 0.5;
+  }
+
+  .subagent-route {
+    --reach: clamp(24px, 9cqi, 40px);
+    --rise: calc(sign(var(--team-center) - var(--member)) * 0.75rem);
+  }
 }
 
 .subagent-wire {
