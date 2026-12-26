@@ -43,6 +43,9 @@ fn only_a_running_assistant_can_acquire_or_reuse_its_binding() {
     row.executor_name = Some("different-executor".into());
     assert_eq!(row.binding_decision(&request), BindingDecision::Conflict);
     row.executor_name = Some(request.executor_name.clone());
+    row.executor_namespace = Some("different-namespace".into());
+    assert_eq!(row.binding_decision(&request), BindingDecision::Conflict);
+    row.executor_namespace = Some(request.executor_namespace.clone());
     row.status = "CANCELLED".into();
     assert_eq!(row.binding_decision(&request), BindingDecision::Obsolete);
 }
