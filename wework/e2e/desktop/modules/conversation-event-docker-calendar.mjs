@@ -13,7 +13,7 @@ const marker = 'REMOTE_PERSONAL_CALENDAR_DEADLINE'
 
 // Reuse two existing container replacements. Leave dispatch stopped across the first
 // discovery so the second worker must re-admit already persisted Pending events.
-export function createRemoteCalendarCheck({ workspacePath, workbenchReadyTimeoutMs }) {
+export function createRemoteCalendarCheck({ workbenchReadyTimeoutMs }) {
   const ids = {
     first: randomUUID(),
     second: randomUUID(),
@@ -48,17 +48,14 @@ export function createRemoteCalendarCheck({ workspacePath, workbenchReadyTimeout
         settings: {
           ...settings,
           primary: {
+            prompt: '',
+            preferences: '',
             ...settings.primary,
             enabled: true,
             model: {
               runtime: 'codex',
               provider: selectedModel.provider,
               model_id: selectedModel.model_id,
-            },
-            workspace: {
-              projectKey: 'calendar',
-              workspacePath,
-              executionMode: 'current_workspace',
             },
             calendar: { policy: { automatic: true, askBeforeAct: false, immediate: true } },
           },
