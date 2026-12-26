@@ -98,6 +98,14 @@ export type ProjectChatAgentInput = Pick<
 
 export function createProjectChatAgentApi(client: HttpClient) {
   return {
+    listExternalA2AServices(projectId: string, after?: string, signal?: AbortSignal) {
+      const path = '/v1/cloud-projects/' + encodeURIComponent(projectId) + '/external-agents/a2a'
+      const query = after === undefined ? '' : '?after=' + encodeURIComponent(after)
+      return client.get<{ items: { id: string; name: string }[]; nextCursor: string | null }>(
+        path + query,
+        { cache: 'no-store', signal }
+      )
+    },
     list(projectId: string) {
       return client.get<ProjectChatAgent[]>(`/v1/cloud-projects/${projectId}/chat-agents`)
     },

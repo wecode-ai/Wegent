@@ -452,7 +452,8 @@ async function verifyConversationRenameSpaceDoesNotDrag(control, taskRowTestId) 
   )
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    await control.command('doubleClick', taskRow)
+    await control.command('hover', taskRow)
+    await control.command('click', `[data-testid="runtime-local-task-rename-${taskId}"]`)
     await control.command('waitFor', renameInput, { visible: true })
     assert.equal(
       await control.command('getActiveElementTestId', 'body'),

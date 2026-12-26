@@ -185,26 +185,46 @@ impl Round<'_> {
             command["title"].as_str().unwrap_or_default(),
             command["instructions"].as_str().unwrap_or_default()
         );
-        let context = json!({
+        let mut context = json!({
             "dispatch_kind":"collaboration_group","collaboration_dispatch_execution_id":self.manager.execution,
-            "dispatch_role":"member","automatic":true,"runner_selection":null,"dispatch_task_id":self.issue.id,
+            "dispatch_role":"member","runner_selection":null,"dispatch_task_id":self.issue.id,
             "manager_agent_id":self.manager.agent,"dispatch_protocol_version":2,
             "assignment_key":self.issue.metadata.0["collaboration_group_assignment_key"],
             "collaboration_group_id":self.manager.group["id"],"dispatch_id":self.manager.dispatch,
             "coordination_round_id":self.round,"assignment_id":assignment,"run_id":run,
             "workflow_stage_id":command["workflow_stage_id"],"workflow_task_title":command["title"],"model":command["model_id"]
         });
-        let mut plan = Box::pin(assignments::admit_agent(
+        if self.manager.human() {
+            context["manager_agent_id"] = Value::Null;
+            context["collaboration_dispatch_execution_id"] = Value::Null;
+        }
+        let mut plan = match Box::pin(assignments::admit_agent(
             self.state,
             self.issue,
             agent,
             self.actor.into(),
             context,
             &instruction,
-            assignments::Selection::Manager(&self.manager.intent),
+            assignments::Selection::GroupMember {
+                leader: &self.manager.intent,
+                automatic: !self.manager.human(),
+            },
         ))
         .await
-        .map_err(|_| invalid("Member runtime unavailable"))?;
+        {
+            Ok(plan) => plan,
+            Err(error)
+                if self.manager.human()
+                    && error.is::<crate::background_jobs::project::routing::DeferredChoice>() =>
+            {
+                return Err(
+                    issue_assignment::routing_error(tx, self.state, self.actor, error)
+                        .await
+                        .map_err(internal)?,
+                );
+            }
+            Err(_) => return Err(invalid("Member runtime unavailable")),
+        };
         // Revalidate permissions on the same connection as the queue insert.
         queue::prepare_on(&mut &mut *tx, self.issue, &mut plan)
             .await
@@ -299,49 +319,69 @@ impl Round<'_> {
     }
 
     async fn owner(&self, tx: &mut Tx, owner: &Value) -> Result<(), Error> {
-        let human = owner["assignee_type"] == "human";
-        let (kind, key, name) = if human {
-            ("human", "human_user_id", "human_user_name")
-        } else {
-            ("agent", "agent_id", "agent_name")
-        };
-        let id = crate::json_compat::python_str(&owner[key]);
-        let name = owner[name].as_str().unwrap_or_default();
-        issue_assignment::record_round_owner(tx, self.issue, self.actor, kind, &id, name)
-            .await
-            .map_err(internal)?;
-        let mut meta = self.issue.meta();
-        let mut history = meta["assignment_history"]
-            .take()
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        history.push(json!({
-            "by_user_id":self.actor,"by_agent_id":self.manager.agent,"by_agent_name":self.manager.name,
+        project_owner(
+            tx,
+            self.issue,
+            self.actor,
+            if self.manager.human() {
+                None
+            } else {
+                Some(self.manager.agent.as_str())
+            },
+            &self.manager.name,
+            owner,
+        )
+        .await
+    }
+}
+
+pub(super) async fn project_owner(
+    tx: &mut Tx,
+    issue: &store::Node,
+    actor: i32,
+    agent_id: Option<&str>,
+    agent_name: &str,
+    owner: &Value,
+) -> Result<(), Error> {
+    let human = owner["assignee_type"] == "human";
+    let (kind, key, name) = if human {
+        ("human", "human_user_id", "human_user_name")
+    } else {
+        ("agent", "agent_id", "agent_name")
+    };
+    let id = crate::json_compat::python_str(&owner[key]);
+    let name = owner[name].as_str().unwrap_or_default();
+    issue_assignment::record_round_owner(tx, issue, actor, kind, &id, name)
+        .await
+        .map_err(internal)?;
+    let mut meta = issue.meta();
+    let mut history = meta["assignment_history"]
+        .take()
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    history.push(json!({
+            "by_user_id":actor,"by_agent_id":agent_id,"by_agent_name":agent_name,
             "to_type":if human{"user"}else{"agent"},"to_id":id,"to_name":name,
             "action":if history.is_empty(){"assign"}else{"reassign"},"at":store::iso(chrono::Utc::now().naive_utc())
         }));
-        meta["assignment_history"] = Value::Array(history);
-        let schema = crate::issue_write_schema::LoopNodeSchema::load(tx)
-            .await
-            .map_err(internal)?;
-        let unset_user = schema.unset("assignee_user_id", "0");
-        let team = schema.unset("assignee_team_id", "0");
-        let agent = if human { "" } else { id.as_str() };
-        let user = owner["human_user_id"].as_i64();
-        let sql = format!(
-            "UPDATE loop_items SET assignee_user_id=COALESCE(?,{unset_user}), \
-            assignee_agent_id=?, assignee_team_id={team}, metadata=?,updated_by_user_id=?, \
-            version=version+1, updated_at=now() WHERE id=? AND resource_type='task'"
-        );
-        tx.execute(
-            sql,
-            (user, agent, Json(meta), self.actor, self.issue.id.as_str()),
-        )
+    meta["assignment_history"] = Value::Array(history);
+    let schema = crate::issue_write_schema::LoopNodeSchema::load(tx)
         .await
         .map_err(internal)?;
-        Ok(())
-    }
+    let unset_user = schema.unset("assignee_user_id", "0");
+    let team = schema.unset("assignee_team_id", "0");
+    let agent = if human { "" } else { id.as_str() };
+    let user = owner["human_user_id"].as_i64();
+    let sql = format!(
+        "UPDATE loop_items SET assignee_user_id=COALESCE(?,{unset_user}), \
+            assignee_agent_id=?, assignee_team_id={team}, metadata=?,updated_by_user_id=?, \
+            version=version+1, updated_at=now() WHERE id=? AND resource_type='task'"
+    );
+    tx.execute(sql, (user, agent, Json(meta), actor, issue.id.as_str()))
+        .await
+        .map_err(internal)?;
+    Ok(())
 }
 
 pub(super) async fn submit(

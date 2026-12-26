@@ -275,7 +275,8 @@ export interface WorkbenchServices {
   readProjectRuntimeTaskSnapshot?: ReturnType<typeof createProjectRuntimeTaskSnapshotReader>
   /** Backend-free execution ports for locally owned projects in a connected workbench. */
   localExecutionServices?: Pick<WorkbenchServices, 'runtimeWorkApi' | 'deviceApi'>
-  composerCatalogApi?: Pick<ReturnType<typeof createRuntimeComposerApi>, 'readCatalog'>
+  composerCatalogApi?: Pick<ReturnType<typeof createRuntimeComposerApi>, 'readCatalog'> &
+    Partial<Pick<ReturnType<typeof createRuntimeComposerApi>, 'readPluginImage'>>
   pluginApi?: ProjectPluginCatalogApi
   projectDevicePluginApi?: (deviceId: string) => ProjectDevicePluginApi
   automationApi?: AutomationApi

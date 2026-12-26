@@ -44,6 +44,7 @@ for (const language of ['en', 'zh-CN']) {
         key.startsWith('core_dsh_plugins_') ||
         key.startsWith('feedback_submit_native_') ||
         key.startsWith('component_cache_') ||
+        key === 'close_dialog' ||
         key === 'feedback_submit' ||
         key === 'cancel'
     )
@@ -51,6 +52,10 @@ for (const language of ['en', 'zh-CN']) {
   await mkdir(resolve(root, 'dist/locales'), { recursive: true })
   await writeFile(resolve(root, `dist/locales/${language}.json`), JSON.stringify(copy))
 }
+await cp(
+  resolve(root, 'src/feedback-confirmation.html'),
+  resolve(root, 'dist/feedback-confirmation.html')
+)
 const annotationPreload = await rolldown({
   input: resolve(root, 'src/browser-annotation-preload.cts'),
   platform: 'node',

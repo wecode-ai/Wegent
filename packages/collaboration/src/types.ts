@@ -139,6 +139,8 @@ export interface IssueCoordination {
 }
 
 export interface CollaborationIssue {
+  related_issues?: CollaborationIssue[];
+  project_name?: string;
   detail_loaded?: boolean;
   coordination?: IssueCoordination | null;
   resource_participants?: Array<{
@@ -227,6 +229,7 @@ export interface DirectHumanAssignmentReceipt {
     | "failed"
     | "cancelled";
   reasonCode: string | null;
+  failureCode?: string | null;
   runtimeTaskId: string | null;
   deliveryId: string | null;
   publicMessageId?: string | null;

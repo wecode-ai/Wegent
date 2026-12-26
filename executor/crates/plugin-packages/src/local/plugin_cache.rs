@@ -182,6 +182,37 @@ pub fn read_active_codex_plugin_root(
         .map_err(|error| format!("Failed to read active Codex plugin root: {error}"))
 }
 
+/// Refresh an installed local skill plugin under the exclusive Home and marketplace
+/// locks, before the native app-server builds its first skill catalog.
+pub fn refresh_installed_local_plugin(
+    codex_home: &Path,
+    marketplace: &str,
+    source: &Path,
+) -> Result<(), String> {
+    use super::bundled_plugins::runtime_skill_revision;
+    let name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Missing plugin name")?;
+    let Some(root) = native_cache_directory(codex_home, &["plugins", "cache", marketplace, name])?
+    else {
+        return Ok(());
+    };
+    let destination = root.join("local");
+    let revision = runtime_skill_revision(source).ok_or("Invalid bundled skill revision")?;
+    if destination.exists() {
+        reject_symlink(&destination)?;
+        if runtime_skill_revision(&destination).as_ref() == Some(&revision) {
+            return Ok(());
+        }
+    }
+    let manifest = read_json_file(&source.join(".codex-plugin/plugin.json"), 1024 * 1024)?;
+    if manifest["name"] != name || manifest["version"] != "local" {
+        return Err("Unexpected local plugin identity".into());
+    }
+    replace_cache(source, &destination, || Ok(()))
+}
+
 fn native_cache_directory(codex_home: &Path, segments: &[&str]) -> Result<Option<PathBuf>, String> {
     if segments
         .iter()
@@ -203,6 +234,12 @@ fn native_cache_directory(codex_home: &Path, segments: &[&str]) -> Result<Option
 }
 
 fn selected_codex_plugin_root(path: &Path) -> io::Result<Option<PathBuf>> {
+    // Native local installs always outrank versions. Match DirEntry's no-follow
+    // semantics without enumerating retired versions on every tool-enabled turn.
+    let local = path.join("local");
+    if fs::symlink_metadata(&local).is_ok_and(|entry| entry.is_dir()) {
+        return local.canonicalize().map(Some);
+    }
     let mut versions = Vec::new();
     for entry in fs::read_dir(path)? {
         let entry = entry?;
@@ -386,6 +423,44 @@ fn copy_directory(source: &Path, destination: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_skill_catalog_path_survives_cache_upgrades() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let source = temp.path().join("sample-skills");
+        let skill = "skills/conversations/references/feedback.md";
+        let cache = home.join("plugins/cache/sample-market/sample-skills");
+        fs::create_dir_all(source.join(".codex-plugin")).unwrap();
+        fs::create_dir_all(source.join("skills/conversations/references")).unwrap();
+        fs::write(
+            source.join(".codex-plugin/plugin.json"),
+            r#"{"name":"sample-skills","version":"local"}"#,
+        )
+        .unwrap();
+        let publish = |content| {
+            fs::write(source.join(skill), content).unwrap();
+            super::super::bundled_plugins::publish_runtime_skill_revision(&source).unwrap();
+            refresh_installed_local_plugin(&home, "sample-market", &source).unwrap();
+        };
+        publish("initial");
+        assert!(!cache.exists());
+        fs::create_dir_all(cache.join("0.1.10")).unwrap();
+        let catalog = || {
+            read_codex_plugin_cache(&home, "sample-market", "sample-skills")
+                .unwrap()
+                .unwrap()
+                .root
+                .join(skill)
+        };
+        publish("first");
+        let path = catalog();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "first");
+        fs::remove_dir_all(cache.join("0.1.10")).unwrap();
+        publish("next");
+        assert_eq!(catalog(), path);
+        assert_eq!(fs::read_to_string(path).unwrap(), "next");
+    }
 
     #[test]
     fn cache_version_preference_matches_codex_native_ordering() {

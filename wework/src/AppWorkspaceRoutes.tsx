@@ -39,8 +39,6 @@ import { useCloudConnection } from '@/features/cloud-connection/useCloudConnecti
 import { cn } from '@/lib/utils'
 import { isSettingsRoute } from '@/lib/navigation'
 import { useExperimentalFeaturesState } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
-import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
-import { COLLABORATION_EXP_PATH } from '../dsh/ui-collaboration-exp/routing'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { inferWorkspaceTabKind, type WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
@@ -447,8 +445,6 @@ export function AppRoutes({
   const { user, isLoading } = useAuth()
   const cloudConnection = useCloudConnection()
   const experimentalFeatures = useExperimentalFeaturesState()
-  const preferencesLoaded = Boolean(useAppPreferencesState()?.loaded)
-  const experienceAvailable = registeredRoutes.some(route => route.path === COLLABORATION_EXP_PATH)
   const workspaceTabs = useOptionalWorkspaceTabs()
   const tabsSession = useContext(WorkspaceTabsSessionContext)
   const { user: workbenchIdentity, key: ownershipKey } = resolveWorkbenchOwnership(
@@ -536,7 +532,6 @@ export function AppRoutes({
               tabs: workspaceTabs,
               connection: cloudConnection,
               readStandInTask: services.standInApi?.readTask,
-              experiment: { loaded: preferencesLoaded, enabled: experienceAvailable },
               t,
             }
           : undefined,
@@ -557,8 +552,6 @@ export function AppRoutes({
       user,
       experimentalFeatures.loaded,
       cloudConnection,
-      preferencesLoaded,
-      experienceAvailable,
       t,
     ]
   )

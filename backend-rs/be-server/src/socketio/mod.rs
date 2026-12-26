@@ -32,6 +32,7 @@ pub mod device_auth_sync;
 pub mod device_disconnect;
 pub mod device_heartbeat;
 pub mod device_lifecycle;
+mod device_manager_refresh;
 pub mod device_pull;
 pub mod device_pull_claim;
 mod device_pull_payload;

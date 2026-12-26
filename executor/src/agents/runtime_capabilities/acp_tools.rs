@@ -183,10 +183,7 @@ pub(crate) async fn bind(
         for (name, config) in super::managed_mcp_configs_for_shell(request, true)? {
             let context = config.headers.get("X-Wework-Mcp-Context");
             if name == workbench_control::SERVER_NAME {
-                let Some(handle) = context else {
-                    continue;
-                };
-                match mcp_http::retain_control_mcp_context(handle) {
+                match mcp_http::retain_control_mcp_context(&config) {
                     Ok(lease) => tools._control = lease,
                     Err(_) => {
                         super::mcp_environment::log_server_unavailable(request, name, "context");
@@ -226,7 +223,7 @@ pub(crate) async fn bind_scoped_control(
     let Some(handle) = config.headers.get("X-Wework-Mcp-Context") else {
         return Ok(None);
     };
-    let lease = match mcp_http::retain_control_mcp_context(handle) {
+    let lease = match mcp_http::retain_control_mcp_context(&config) {
         Ok(lease) => lease,
         Err(_) => {
             super::mcp_environment::log_server_unavailable(
@@ -268,9 +265,13 @@ fn bind_interactive_tools(request: &ExecutionRequest, launch: &mut Launch) {
             headers,
         );
     }
-    if let Some((address, token)) = codex::mcp_config::diagnostics_mcp_endpoint() {
+    if let Some(endpoint) = codex::mcp_config::diagnostics_mcp_endpoint() {
         if workbench_control::ControlContext::authorized_address(request).is_some() {
-            launch.add_http_mcp_server("wework_diagnostics", address, authorization(token));
+            launch.add_http_mcp_server(
+                "wework_diagnostics",
+                endpoint.address,
+                authorization(endpoint.token),
+            );
         }
     }
 }

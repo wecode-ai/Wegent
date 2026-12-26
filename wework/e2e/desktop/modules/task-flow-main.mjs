@@ -1600,7 +1600,9 @@ async function main() {
             desktopAppPromise,
             cloudEnvironment.startRemoteExecutor(
               desktopScenario?.prepareRemoteExecutor
-                ? await desktopScenario.prepareRemoteExecutor(executorBinary)
+                ? await cloudEnvironment.observePreparation('remote-executor-prepare', () =>
+                    desktopScenario.prepareRemoteExecutor(executorBinary)
+                  )
                 : executorBinary,
               permissionModes
                 ? ({ appEnvironment }) => Object.assign(appEnvironment, permissionEnvironment)

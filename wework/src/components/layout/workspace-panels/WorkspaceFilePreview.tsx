@@ -42,10 +42,17 @@ import {
   type KeyboardEvent,
   type ProfilerOnRenderCallback,
 } from 'react'
+import { WorkspaceMediaPreview, WorkspaceStreamPreview } from './WorkspaceStreamPreview'
+import type { WorkspacePreviewSource } from './workspacePreviewSource'
 import { WorkspaceXMindPreview } from './WorkspaceXMindPreview'
 import { installCodeViewTextDrag } from './codeViewTextDrag'
 import { useWorkspaceCodeEditor } from './useWorkspaceCodeEditor'
-import { isHtmlFile, isMarkdownFile, workspaceFileViewerType } from './workspaceFileTypes'
+import {
+  isHtmlFile,
+  isMarkdownFile,
+  mimeTypeForFileName,
+  workspaceFileViewerType,
+} from './workspaceFileTypes'
 
 const PIERRE_WORKSPACE_CODE_VIEW_CSS = `
   :host {
@@ -118,7 +125,9 @@ const PIERRE_WORKSPACE_CODE_VIEW_CSS = `
   }
 `
 
-interface WorkspaceFilePreviewProps {
+export interface WorkspaceFilePreviewProps {
+  source?: WorkspacePreviewSource | null
+  streamUrl?: string
   file: WorkspaceTextFileResponse | null
   binaryFile?: {
     path: string
@@ -235,7 +244,9 @@ const WorkspaceBinaryFilePreview = memo(function WorkspaceBinaryFilePreview({
     [file.traceId, viewerType]
   )
 
-  if (/\.(mp4|ogv|webm)$/i.test(file.name)) return <WorkspaceVideoPreview file={file.file} />
+  const mediaType = mimeTypeForFileName(file.name)
+  if (/^(video|audio)\//.test(mediaType))
+    return <WorkspaceMediaPreview type={mediaType} source={file.file} />
 
   if (/\.xmind$/i.test(file.name)) {
     return (
@@ -378,30 +389,6 @@ function SpreadsheetRecalcNotice({ report }: { report: SpreadsheetRecalcReport }
   )
 }
 
-function WorkspaceVideoPreview({ file }: { file: File }) {
-  const bindVideo = useCallback(
-    (video: HTMLVideoElement | null) => {
-      if (!video) return
-      const value = URL.createObjectURL(file)
-      video.src = value
-      return () => {
-        video.removeAttribute('src')
-        video.load()
-        URL.revokeObjectURL(value)
-      }
-    },
-    [file]
-  )
-  return (
-    <video
-      data-testid="workspace-video-preview"
-      ref={bindVideo}
-      controls
-      className="h-full min-h-0 w-full flex-1 bg-background"
-    />
-  )
-}
-
 interface SelectionState {
   filePath: string
   targetKey: string
@@ -437,8 +424,7 @@ interface WorkspaceFilePreviewContentProps {
   onSave?: () => void
 }
 
-function WorkspaceHtmlPreview({ file }: { file: WorkspaceTextFileResponse }) {
-  const { t } = useTranslation('common')
+function WorkspaceHtmlPreview({ file, url }: { file: WorkspaceTextFileResponse; url?: string }) {
   return (
     <section
       data-testid="workspace-html-file-preview"
@@ -446,18 +432,11 @@ function WorkspaceHtmlPreview({ file }: { file: WorkspaceTextFileResponse }) {
     >
       <iframe
         title={file.name}
-        srcDoc={file.content}
+        src={url}
+        srcDoc={url ? undefined : file.content}
         sandbox="allow-forms allow-popups allow-scripts"
         className="h-full w-full border-0 bg-white"
       />
-      {file.truncated && (
-        <div
-          data-testid="workspace-html-file-preview-truncated"
-          className="absolute inset-x-0 bottom-0 border-t border-border bg-background/95 px-4 py-2 text-xs text-warning backdrop-blur wework:text-amber-700"
-        >
-          {t('workbench.workspace_file_truncated', '文件过大，仅显示前 256 KiB')}
-        </div>
-      )}
     </section>
   )
 }
@@ -471,7 +450,6 @@ function WorkspaceMarkdownPreview({
   onOpenFile?: WorkspaceFilePreviewProps['onOpenFile']
   targetLineStart?: number
 }) {
-  const { t } = useTranslation('common')
   const containerRef = useRef<HTMLElement>(null)
 
   const sourceLineRequest = useMemo(
@@ -519,11 +497,6 @@ function WorkspaceMarkdownPreview({
           onOpenFile={onOpenFile}
         />
       </div>
-      {file.truncated && (
-        <div className="sticky bottom-0 border-t border-border bg-background/95 px-4 py-2 text-xs text-warning backdrop-blur-sm wework:text-amber-700">
-          {t('workbench.workspace_file_truncated', '文件过大，仅显示前 256 KiB')}
-        </div>
-      )}
     </section>
   )
 }
@@ -841,11 +814,6 @@ function WorkspaceFilePreviewContent({
           </EditProvider>
         </PierreCodeProvider>
       </div>
-      {file.truncated && (
-        <div className="shrink-0 border-t border-border bg-background px-4 py-2 text-xs text-warning wework:text-amber-700">
-          {t('workbench.workspace_file_truncated', '文件过大，仅显示前 256 KiB')}
-        </div>
-      )}
       {activeCommentSelection && onAddCodeComment && (
         <div className="absolute bottom-4 left-4 right-4 rounded-xl border border-border bg-background p-3 shadow-xl">
           <div className="mb-2 flex items-center gap-2 text-sm font-medium text-text-primary">
@@ -895,7 +863,30 @@ function WorkspaceFilePreviewContent({
   )
 }
 
-export function WorkspaceFilePreview({
+export function WorkspaceFilePreview({ source, ...props }: WorkspaceFilePreviewProps) {
+  if (source)
+    return (
+      <WorkspaceStreamPreview
+        key={
+          props.file
+            ? JSON.stringify([
+                source.path,
+                props.file.size,
+                props.file.revision,
+                props.targetLineStart == null ? null : props.loadVersion,
+              ])
+            : source.traceId
+        }
+        {...props}
+        source={source}
+        render={next => <PreviewContent {...next} />}
+      />
+    )
+  return <PreviewContent {...props} />
+}
+
+function PreviewContent({
+  streamUrl,
   file,
   binaryFile,
   loading,
@@ -985,7 +976,7 @@ export function WorkspaceFilePreview({
   }
 
   if (!editing && isHtmlFile(file.name) && previewMode === 'preview') {
-    return <WorkspaceHtmlPreview file={file} />
+    return <WorkspaceHtmlPreview file={file} url={streamUrl} />
   }
 
   if (!editing && isMarkdownFile(file.name) && previewMode === 'preview') {

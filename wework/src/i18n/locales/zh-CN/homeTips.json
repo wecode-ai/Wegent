@@ -1,0 +1,1256 @@
+{
+  "modules": {
+    "workbench": "任务工作台",
+    "sidebar": "任务侧栏",
+    "composer": "任务输入区",
+    "chat": "任务对话",
+    "questions": "AI 提问",
+    "files": "右侧工作区 · 文件",
+    "review": "代码审核",
+    "browser": "内置浏览器",
+    "collab": "协作",
+    "assistants": "我的助理",
+    "scheduled": "已安排",
+    "plugins": "插件",
+    "notifications": "通知中心",
+    "cloud": "云端工作",
+    "settings": "设置"
+  },
+  "items": [
+    {
+      "id": "mention",
+      "module": "composer",
+      "text": "想接着之前的讨论提问？输入 @ 选中已有对话或协作事项（Issue），再写下这次要解决的问题。"
+    },
+    {
+      "id": "split",
+      "module": "workbench",
+      "text": "想并排比较两份方案？从左侧栏把另一个任务拖到当前对话的左边缘或右边缘。"
+    },
+    {
+      "id": "myWork",
+      "module": "collab",
+      "text": "打开「我的工作 → 待我处理」，查看分给你的未完成事项。默认会把等你回复或确认的排在前面。"
+    },
+    {
+      "id": "sideChat",
+      "module": "workbench",
+      "text": "想单独追问一个细节？点对话右侧工作区的「+」，选「临时聊天」，就能在旁边另开一段对话。"
+    },
+    {
+      "id": "plugin",
+      "module": "plugins",
+      "text": "想找 Wework 自带的工具？在插件市场把「来源」选为「内置插件」，再按名称搜索。"
+    },
+    {
+      "id": "skills",
+      "module": "composer",
+      "text": "输入 / 查看可用技能。选好技能后，补充要处理的内容和你希望得到的结果。"
+    },
+    {
+      "id": "center",
+      "module": "workbench",
+      "text": "分屏时，把左侧栏的任务拖到某个窗格中央，就能切换这个窗格里的对话，其他窗格保持原样。"
+    },
+    {
+      "id": "longChat",
+      "module": "chat",
+      "text": "想回看之前的讨论？将鼠标移到对话左侧的标记上预览内容，点击就能跳到那一轮。"
+    },
+    {
+      "id": "follow",
+      "module": "collab",
+      "text": "在「我的工作 → 我在跟进」查看你参与、由别人负责的未完成事项，了解最新进展。"
+    },
+    {
+      "id": "trust",
+      "module": "plugins",
+      "text": "第三方插件可能读取本机文件或发送数据。安装前请核对发布者，读完信任提示再决定。"
+    },
+    {
+      "id": "plan",
+      "module": "composer",
+      "text": "想先看方案再决定怎么做？输入 /plan，选「计划模式」后发送需求，让 AI 先列出步骤。"
+    },
+    {
+      "id": "browserTab",
+      "module": "composer",
+      "text": "内置浏览器开了多个网页时，输入 @ 选中要分析的标签页，再告诉 AI 要看什么。"
+    },
+    {
+      "id": "groupReturn",
+      "module": "sidebar",
+      "text": "任务旁的「分屏」编号相同，表示它们属于同一组。点其中一个任务，即可恢复整组分屏并切到该任务。"
+    },
+    {
+      "id": "pencil",
+      "module": "collab",
+      "text": "已有项目时，点「我的工作」标题右侧的铅笔，就能记下新事项，不用先打开项目看板。"
+    },
+    {
+      "id": "trial",
+      "module": "plugins",
+      "text": "不知道怎么用已安装的插件？在详情页点「试试这些任务」中的示例，改好草稿再发送。"
+    },
+    {
+      "id": "manual",
+      "module": "chat",
+      "text": "找不到某个功能时，可以直接问 AI「请查一下 Wework 手册，怎么打开终端？」"
+    },
+    {
+      "id": "lineBreak",
+      "module": "composer",
+      "text": "如果按 Enter 会发送消息，用 Shift + Enter 就能在同一条消息里换行，分开写目标和要求。"
+    },
+    {
+      "id": "closePane",
+      "module": "workbench",
+      "text": "分屏时想关掉其中一个窗格？在对应任务的标题栏选「分屏操作 → 关闭分屏」，其余对话会保留。"
+    },
+    {
+      "id": "fold",
+      "module": "collab",
+      "text": "记录事项时想先看看列表？点「我的工作」里的「收起创建区」，在本页重新展开就能接着写，附件也还在。"
+    },
+    {
+      "id": "diffWrap",
+      "module": "review",
+      "text": "代码太长看不全时，点审核工具栏的「启用自动换行」，就能读完整行，不用左右滚动。"
+    },
+    {
+      "id": "auth",
+      "module": "plugins",
+      "text": "装好插件却读不到应用里的内容？打开插件详情，在「应用授权」里检查对应应用是否已登录。"
+    },
+    {
+      "id": "reference",
+      "module": "composer",
+      "text": "不确定引用的对话是否选对？发送前点输入框中的引用标签查看原对话，草稿会保留。"
+    },
+    {
+      "id": "sidebar",
+      "module": "workbench",
+      "text": "在 Mac 上阅读长回复时，默认按 ⌘B 收起左侧栏，给对话腾出空间。再按一次可展开。"
+    },
+    {
+      "id": "toolLog",
+      "module": "chat",
+      "text": "想核对 AI 实际运行了哪些命令？在回复中展开已完成的工具调用，查看执行记录。"
+    },
+    {
+      "id": "narrow",
+      "module": "collab",
+      "text": "窗口太窄，看不到左侧项目列表时，点页面顶部的「协作导航」就能切换项目。"
+    },
+    {
+      "id": "authDevice",
+      "module": "plugins",
+      "text": "换设备运行任务后，打开新设备上的插件详情，查看「应用授权」，确认要用的应用已登录。"
+    },
+    {
+      "id": "issue",
+      "module": "chat",
+      "text": "消息里引用了协作事项（Issue）时，点它的引用标签，就能在项目看板里找到这条事项。"
+    },
+    {
+      "id": "queuedEdit",
+      "module": "composer",
+      "text": "消息排队后才发现写错了？在输入框上方找到那条消息，选「更多 → 编辑」，保存后排队顺序不变。"
+    },
+    {
+      "id": "right",
+      "module": "workbench",
+      "text": "想边聊边看文件？在 Mac 上默认按 ⌥⌘B 打开右侧工作区，再按一次就能收起。"
+    },
+    {
+      "id": "template",
+      "module": "collab",
+      "text": "新项目想沿用现成分工？在「项目 → 模板」预览成员职责，选「使用此模板」创建项目。"
+    },
+    {
+      "id": "calendarAsk",
+      "module": "assistants",
+      "text": "在「管理助理 → 连接 → 日历」开启「操作前询问我」并保存，普通日历任务里需要审批的操作就会交给你确认。"
+    },
+    {
+      "id": "config",
+      "module": "plugins",
+      "text": "想调整插件的默认参数？已安装的插件如支持配置，可在详情页打开「插件配置 → 默认配置」。"
+    },
+    {
+      "id": "file",
+      "module": "composer",
+      "text": "想让 AI 分析一份报告或截图？点输入框旁的「+ → 添加照片和文件」，选好附件再提问。"
+    },
+    {
+      "id": "bottom",
+      "module": "workbench",
+      "text": "在 Mac 上默认按 ⌘J 就能打开对话下方的面板，查看终端输出。再按一次可收起。"
+    },
+    {
+      "id": "shareAssistant",
+      "module": "assistants",
+      "text": "想让同事保留自己的助理副本？在「分享 → 分享助理或团队」勾选「允许接收人复制」再发送。"
+    },
+    {
+      "id": "saveTemplate",
+      "module": "collab",
+      "text": "想让下个项目沿用这套分工？打开「项目设置 → 配置共享」，选「保存到我的模板」。"
+    },
+    {
+      "id": "disable",
+      "module": "plugins",
+      "text": "在「管理插件」中停用暂时不用的插件，新对话里就不会再显示它。以后可以直接重新启用。"
+    },
+    {
+      "id": "remove",
+      "module": "composer",
+      "text": "选错文件时，发送前从草稿中移除附件即可。电脑上保存的原文件会保留。"
+    },
+    {
+      "id": "watchDoc",
+      "module": "chat",
+      "text": "如果连接的应用支持文档更新提醒，把文档链接发给 AI，告诉它「等这份文档更新后再总结改动」。"
+    },
+    {
+      "id": "resize",
+      "module": "sidebar",
+      "text": "任务标题太长、开头又相似时，把左侧栏的右边缘向右拖，就能看到更多标题文字。"
+    },
+    {
+      "id": "yaml",
+      "module": "collab",
+      "text": "要把项目配置发给同事复用，在「项目设置 → 配置共享」选「导出配置（YAML）」，分享前检查文件内容。"
+    },
+    {
+      "id": "zip",
+      "module": "plugins",
+      "text": "拿到插件 ZIP 压缩包后，选「创建 → 导入插件」打开文件，核对预览里的来源和内容再安装。"
+    },
+    {
+      "id": "childFromComment",
+      "module": "collab",
+      "text": "事项讨论里有了新待办？点评论下方的「创建子事项」，改好标题并指定负责人，单独跟踪进度。"
+    },
+    {
+      "id": "draw",
+      "module": "composer",
+      "text": "页面布局难用文字描述时，点「+ → 绘图」画出大致位置，再点「添加到对话」把草图附在消息里。"
+    },
+    {
+      "id": "arrows",
+      "module": "sidebar",
+      "text": "用键盘调整侧栏宽度时，按 Tab 选中右边的分隔条，再按 Home 缩到最窄，或按 End 展到最宽。"
+    },
+    {
+      "id": "assignment",
+      "module": "collab",
+      "text": "在「智能体 → 全部项目」选定项目，打开对应智能体的「编辑分工 → 配置共享」，可单独导出已保存的分工。"
+    },
+    {
+      "id": "sideDraft",
+      "module": "workbench",
+      "text": "在右侧「临时聊天」中选中想采用的结论，点「添加到主对话输入框」，就能在主对话草稿里继续编辑。"
+    },
+    {
+      "id": "sketch",
+      "module": "composer",
+      "text": "想给草图加个标注？发送前点草稿里的草图缩略图，选「编辑草图」，改好后点「保存草图」。"
+    },
+    {
+      "id": "discuss",
+      "module": "questions",
+      "text": "拿不准怎么回答时，点提问卡片上的「先聊聊」，在右侧讨论清楚后再提交答案。"
+    },
+    {
+      "id": "invite",
+      "module": "collab",
+      "text": "云端项目管理员在「项目成员 → 人员 → 邀请成员」里先选好角色，点击搜索结果就会立即添加对方。"
+    },
+    {
+      "id": "quote",
+      "module": "chat",
+      "text": "只想追问回复中的某句话？选中这句话并添加到输入框，再写下问题，让 AI 知道你指的是哪一段。"
+    },
+    {
+      "id": "connectors",
+      "module": "settings",
+      "text": "用 ChatGPT 登录 Codex 后，可在「集成 → 插件」开启「加载在线连接器」。各应用仍需单独授权。"
+    },
+    {
+      "id": "exitPlan",
+      "module": "composer",
+      "text": "确认方案后，点输入框中「计划模式」标签上的关闭按钮，退出规划后再让 AI 开始执行。"
+    },
+    {
+      "id": "inbox",
+      "module": "workbench",
+      "text": "在顶部标签栏点「+ → 待你处理」，可以一起查看等你回答的 AI 提问和需要你处理的项目事项。"
+    },
+    {
+      "id": "browserLogin",
+      "module": "browser",
+      "text": "AI 请你接管网页登录时，先核对网址。密码和验证码只填在目标网站上，别发到对话里。"
+    },
+    {
+      "id": "member",
+      "module": "collab",
+      "text": "在「项目设置 → 项目成员」中写明每个人的职责，方便 AI 分派事项。点输入框外即可保存。"
+    },
+    {
+      "id": "lang",
+      "module": "settings",
+      "text": "在「通用 → 界面语言」选择中文、英文或跟随系统。切换语言只影响本机界面，已有对话内容不变。"
+    },
+    {
+      "id": "goal",
+      "module": "composer",
+      "text": "需要 AI 持续跟进时，从「+」菜单设置目标，写清完成条件，如「修复登录问题并通过相关测试」。"
+    },
+    {
+      "id": "skillRefresh",
+      "module": "composer",
+      "text": "刚装的技能没出现在 Codex 对话里？在输入框重新输入 $，就能刷新技能列表，继续当前对话。"
+    },
+    {
+      "id": "notify",
+      "module": "notifications",
+      "text": "点右上角的铃铛，选「任务动态」查看任务进展，或选「协作通知」查看项目相关的提醒。"
+    },
+    {
+      "id": "rights",
+      "module": "collab",
+      "text": "想委托云端智能体处理事项，请所有者在「权限与共享」授予使用权限。要修改介绍或补充指令，需成为维护者。"
+    },
+    {
+      "id": "undo",
+      "module": "chat",
+      "text": "想撤回 AI 本轮修改的文件？点回复下方的「撤销」，先检查这些改动是否与后来的编辑冲突。"
+    },
+    {
+      "id": "send",
+      "module": "settings",
+      "text": "习惯按回车换行？在「通用 → 消息发送快捷键」改用 ⌘ + Enter 或 Ctrl + Enter 发送。"
+    },
+    {
+      "id": "supervise",
+      "module": "composer",
+      "text": "担心 Codex 偏离要求？从「+」菜单开启监督，定期检查进度。要提前检查，可点「环境 → 立即巡检」。"
+    },
+    {
+      "id": "origin",
+      "module": "notifications",
+      "text": "收到任务提醒却想不起前因后果？点这条通知回到原对话，查看 AI 在等你处理什么。"
+    },
+    {
+      "id": "subagent",
+      "module": "chat",
+      "text": "AI 分派工作时，连线右侧的机器人就是接手任务的子代理。点它能看到它用了哪些工具、得到了什么结果。"
+    },
+    {
+      "id": "running",
+      "module": "settings",
+      "text": "在「通用 → 运行中发送行为」选择「回复结束后发送」，AI 回复时发出的新消息就会默认排队。"
+    },
+    {
+      "id": "reason",
+      "module": "composer",
+      "text": "处理复杂问题时，选定支持调整推理强度的模型，再把旁边的滑杆向右拖，让模型多花些时间思考。"
+    },
+    {
+      "id": "allRead",
+      "module": "notifications",
+      "text": "看完提醒后可点「全部已读」清除未读标记。等你回答的问题仍会留在「待你处理」里。"
+    },
+    {
+      "id": "moveTask",
+      "module": "sidebar",
+      "text": "任务分错了项目？右键已启动的任务，选「移动到项目」。只能移到同一设备上的项目，任务仍在原目录运行。"
+    },
+    {
+      "id": "agent",
+      "module": "collab",
+      "text": "在「智能体 → 新建智能体」里先写清它负责什么。设备和模型可以等到每次委托时再选。"
+    },
+    {
+      "id": "access",
+      "module": "composer",
+      "text": "只想让 AI 检查代码、保留文件原样？发送前点输入区的权限图标，选择「只读」。"
+    },
+    {
+      "id": "channels",
+      "module": "notifications",
+      "text": "点右上角的铃铛，打开「通知设置」，按提醒类型分别选择应用内通知、系统通知或即时消息推送。"
+    },
+    {
+      "id": "timeZone",
+      "module": "assistants",
+      "text": "想让助理按异地时间执行任务？在「管理助理 → 连接 → 日历」编辑周期安排，点频率旁的齿轮设置时区。"
+    },
+    {
+      "id": "milestone",
+      "module": "collab",
+      "text": "要跟踪同一批交付，在项目的「里程碑」页新建里程碑并设置截止日期，再把相关事项关联到它。"
+    },
+    {
+      "id": "downloadPath",
+      "module": "settings",
+      "text": "在「通用 → 下载 → 位置」更改文件夹，之后下载的网页文件和对话附件会保存到这里，旧文件不移动。"
+    },
+    {
+      "id": "voice",
+      "module": "composer",
+      "text": "不方便打字时，点麦克风说出需求。停止录音后，先在输入框里校对识别出的文字再发送。"
+    },
+    {
+      "id": "assistantDevice",
+      "module": "assistants",
+      "text": "在「管理助理 → 运行环境」关闭「事项允许跨设备执行」并保存，事项任务就只在助理当前的执行设备上运行。"
+    },
+    {
+      "id": "execution",
+      "module": "collab",
+      "text": "想核对 AI 是否按要求完成任务？在事项详情的「执行记录」中点一条记录，对照事项要求和任务对话。"
+    },
+    {
+      "id": "askPath",
+      "module": "settings",
+      "text": "想把不同项目的文件分开存？在「通用 → 下载」开启「下载前询问保存位置」，每次下载都能选择文件夹。"
+    },
+    {
+      "id": "queue",
+      "module": "composer",
+      "text": "想等 AI 做完手头的事再给它下一步要求？写好消息，在发送菜单里选「当前回复结束后发送」。"
+    },
+    {
+      "id": "scheduleTask",
+      "module": "scheduled",
+      "text": "创建个人定时任务时，留意选了哪台设备。到执行时间，那台设备上的 Wework 要保持运行。"
+    },
+    {
+      "id": "full",
+      "module": "collab",
+      "text": "从事项的「执行记录」打开对话后，点对话顶部的「查看执行」，就能在完整任务页使用全部工具。"
+    },
+    {
+      "id": "closeMilestone",
+      "module": "collab",
+      "text": "在项目的「里程碑」页关闭里程碑前，先检查关联事项。关闭里程碑不会自动完成这些事项。"
+    },
+    {
+      "id": "limit",
+      "module": "settings",
+      "text": "同时跑多个任务时电脑卡顿？在「通用 → 运行」调低「个人任务并发上限」，超出上限的新任务会排队。"
+    },
+    {
+      "id": "standaloneIssue",
+      "module": "collab",
+      "text": "临时委托不必先建项目。登录云端账号后点「新建事项」，保留「不关联项目」，再选择负责人。"
+    },
+    {
+      "id": "guide",
+      "module": "composer",
+      "text": "AI 正在回复时想补充要求？写下补充内容，在发送菜单里选「引导当前回复」，让 AI 这轮就调整方向。"
+    },
+    {
+      "id": "backIssue",
+      "module": "collab",
+      "text": "从事项打开完整任务后，点任务页底部的「返回 Issue」可回到原事项追问，任务标签页仍会保留。"
+    },
+    {
+      "id": "milestoneArchive",
+      "module": "collab",
+      "text": "想找旧版本的归档事项？在项目的「里程碑」页打开对应版本，有归档事项时会显示「查看归档箱」。"
+    },
+    {
+      "id": "review",
+      "module": "chat",
+      "text": "想逐行核对 AI 这次改了什么？点回复下方文件变更区的「审核」，对照修改前后的代码。"
+    },
+    {
+      "id": "background",
+      "module": "settings",
+      "text": "想关掉窗口让本机任务继续执行？在「通用 → 运行」开启「关闭主窗口后后台运行」，别退出应用。"
+    },
+    {
+      "id": "interrupt",
+      "module": "composer",
+      "text": "AI 做错方向时，从发送菜单选「打断并立即发送」可停止当前回复并发出新要求。已写入的文件改动会保留。"
+    },
+    {
+      "id": "shareSelection",
+      "module": "chat",
+      "text": "想把一段讨论交给同事跟进？选中文字点「分享给他人」，核对高亮范围后再分享为协作事项。"
+    },
+    {
+      "id": "path",
+      "module": "files",
+      "text": "有多个同名文件时，右键预览上方的文件路径，选「复制路径」，粘贴到对话里告诉 AI 要检查哪一个。"
+    },
+    {
+      "id": "pinProject",
+      "module": "sidebar",
+      "text": "右键常用的代码项目，选「置顶项目」，下次就能在侧栏上方找到它。"
+    },
+    {
+      "id": "sleep",
+      "module": "settings",
+      "text": "长任务开始前，在「通用 → 运行」开启「任务运行时阻止电脑休眠」，避免电脑因长时间无人操作而休眠。"
+    },
+    {
+      "id": "browserPause",
+      "module": "browser",
+      "text": "AI 正在操作网页时，点击页面空白处就能暂停它并自己操作。处理完再点「交还 AI」。"
+    },
+    {
+      "id": "pause",
+      "module": "chat",
+      "text": "暂时不想让 AI 继续追踪目标时，点输入框附近的「暂停目标」。只停止当前回复，目标仍可能继续。"
+    },
+    {
+      "id": "content",
+      "module": "files",
+      "text": "想复制整份文本？打开文件，右键预览上方的路径，选「复制文件内容」，无需手动全选。"
+    },
+    {
+      "id": "rename",
+      "module": "sidebar",
+      "text": "代码项目名太长时，右键项目，选「编辑项目」或「重命名项目」改个短名。磁盘上的代码目录不会移动。"
+    },
+    {
+      "id": "pluginRepair",
+      "module": "plugins",
+      "text": "已安装的插件状态不对？点插件市场首页右上角的刷新按钮，让 Wework 核对并修复本机安装状态。"
+    },
+    {
+      "id": "performance",
+      "module": "settings",
+      "text": "排查卡顿时，在「通用 → 运行」开启「记录性能数据」，再重复刚才的操作，记录本机处理器和内存占用。"
+    },
+    {
+      "id": "markdown",
+      "module": "composer",
+      "text": "把 Markdown 格式的表格粘贴到输入框后，可以直接点单元格修改数据，再发给 AI。"
+    },
+    {
+      "id": "saveAs",
+      "module": "files",
+      "text": "想在别处留一份副本？打开本机文件，右键预览上方的路径，选「另存为…」并指定保存位置。"
+    },
+    {
+      "id": "fixPr",
+      "module": "sidebar",
+      "text": "合并请求的检查失败时，点任务左侧的 PR 或 MR 状态，选「让 AI 继续修复」，在原对话中接着处理。"
+    },
+    {
+      "id": "color",
+      "module": "sidebar",
+      "text": "代码项目名称相似时，右键项目选「更改项目颜色」，给文件夹图标换个颜色，方便区分。"
+    },
+    {
+      "id": "speed",
+      "module": "composer",
+      "text": "点输入区的速度数值，可以对比最近 20 次模型调用的输出速度。窗口太窄时，拉宽就能看到数值。"
+    },
+    {
+      "id": "cell",
+      "module": "composer",
+      "text": "在草稿里编辑表格时，按 Tab 跳到下一个单元格，按 Shift + Tab 回到上一个。"
+    },
+    {
+      "id": "retryModel",
+      "module": "chat",
+      "text": "模型没能完成回复时，点错误提示下的「切换模型并重试」，让另一个模型处理原来的请求。"
+    },
+    {
+      "id": "ide",
+      "module": "files",
+      "text": "想用熟悉的编辑器改文件？打开本机文件，右键预览上方的路径，从「打开方式」里选可用的编辑器。"
+    },
+    {
+      "id": "finder",
+      "module": "sidebar",
+      "text": "要找本机项目的代码目录，右键项目，在 Mac 上选「在 Finder 中显示」，在 Windows 上选「在资源管理器中显示」。"
+    },
+    {
+      "id": "tableCopy",
+      "module": "chat",
+      "text": "想把 AI 生成的表格用在文档里？将鼠标移到表格上，点复制按钮就能得到 Markdown 格式的表格。"
+    },
+    {
+      "id": "issueNumber",
+      "module": "collab",
+      "text": "按 ⌘K 或 Ctrl+K，输入完整事项编号（如 WEG-123），按回车即可打开，不用先找项目。"
+    },
+    {
+      "id": "tree",
+      "module": "sidebar",
+      "text": "要长期并行开发两个分支？右键支持工作树的 Git 项目，选「创建永久工作树」，为另一个分支保留独立目录。"
+    },
+    {
+      "id": "continuous",
+      "module": "composer",
+      "text": "要在 AI 工作时连续补充要求，先到「设置 → 通用 → AI 辅助」开启持续模式。选支持的模型后点推理滑杆旁的 ∞。"
+    },
+    {
+      "id": "tableView",
+      "module": "chat",
+      "text": "回复里的表格太宽时，把鼠标移到表格上点「展开表格」查看更多列，按 Esc 回到对话。"
+    },
+    {
+      "id": "recap",
+      "module": "assistants",
+      "text": "想知道助理哪里需要改进？打开「管理助理 → 记忆 → 近七天复盘」，点「查看工作案例」对照当时的回复。"
+    },
+    {
+      "id": "remote",
+      "module": "files",
+      "text": "本机文件已关联远程仓库时，右键预览上方的路径，选「在 GitHub 中打开」等选项，查看仓库中的版本。"
+    },
+    {
+      "id": "archiveAll",
+      "module": "sidebar",
+      "text": "项目结束后，右键代码项目选「归档所有聊天」，确认后就能批量归档项目对话，代码仓库会保留。"
+    },
+    {
+      "id": "splitWork",
+      "module": "assistants",
+      "text": "两件事被归到了一起？在工作预览里展开「关联消息」，点对应消息的「拆分」把它单独列为一项工作。"
+    },
+    {
+      "id": "title",
+      "module": "settings",
+      "text": "想在侧栏里快速找到旧对话？在「通用 → AI 辅助」开启「使用友好标题」，让模型为新任务拟标题。"
+    },
+    {
+      "id": "link",
+      "module": "composer",
+      "text": "要检查粘贴的网址，点草稿中的链接并打开网页，确认是想分享的页面后再发送。"
+    },
+    {
+      "id": "external",
+      "module": "browser",
+      "text": "点工具栏的「在外部浏览器中打开」，用系统浏览器查看当前网页。登录状态不会同步，可能需要重新登录。"
+    },
+    {
+      "id": "browserNote",
+      "module": "browser",
+      "text": "想告诉 AI 网页哪里要改？点工具栏的「批注页面」，选中元素写下要求，提交批注后可在任务草稿里检查。"
+    },
+    {
+      "id": "privacy",
+      "module": "settings",
+      "text": "在「通用 → 隐私」查看「帮助改进 Wework」的说明，随时决定是否分享应用使用数据。"
+    },
+    {
+      "id": "group",
+      "module": "composer",
+      "text": "在个人 Codex 对话里把多步指令写成列表，选「快捷短语 → 按顺序发送…」，每项会拆成一条消息。"
+    },
+    {
+      "id": "pageFind",
+      "module": "browser",
+      "text": "想在当前网页里找一句话？打开工具栏的「更多操作 → 在页面中查找」，输入关键词就能定位。"
+    },
+    {
+      "id": "fileTab",
+      "module": "files",
+      "text": "在文件树里按住 ⌘（Mac）或 Ctrl（其他系统）点击文件，就能用新标签页打开，保留当前预览。"
+    },
+    {
+      "id": "transfer",
+      "module": "collab",
+      "text": "交接事项时，在讨论区点「交给」选新负责人，写下进展和下一步，再点「发送并更新」完成转派。"
+    },
+    {
+      "id": "popup",
+      "module": "settings",
+      "text": "在「通用 → 弹出窗口」设置「弹出窗口快捷键」，在其他应用里也能快速唤起 Wework 记录想法。"
+    },
+    {
+      "id": "phrase",
+      "module": "composer",
+      "text": "经常要按相同顺序发送几条指令？在消息组里点「保存为快捷短语」，下次就能整组调出。"
+    },
+    {
+      "id": "diffLine",
+      "module": "review",
+      "text": "想看改动附近的代码？在变更对比中点击修改后这一侧的行号，就能跳到源文件的对应行。"
+    },
+    {
+      "id": "matches",
+      "module": "browser",
+      "text": "用「在页面中查找」搜索关键词后，按 Enter 跳到下一处，按 Shift + Enter 回到上一处。"
+    },
+    {
+      "id": "move",
+      "module": "collab",
+      "text": "汇报进展时，在事项讨论区点「移至」选好看板上的目标列，再点「发送并更新」，发评论的同时移动卡片。"
+    },
+    {
+      "id": "shortcuts",
+      "module": "settings",
+      "text": "忘了某个操作的组合键？在「个人 → 快捷键」搜索操作名称，就能看到这台电脑上设置的快捷键。"
+    },
+    {
+      "id": "exportText",
+      "module": "chat",
+      "text": "只想保存对话文字时，从会话菜单选择「导出会话」，格式选 Markdown，只勾选正文即可得到一个 .md 文件。"
+    },
+    {
+      "id": "draft",
+      "module": "composer",
+      "text": "编辑消息组时返回了普通输入框？从工具栏打开「快捷短语 → 继续编辑消息组…」，就能接着写。"
+    },
+    {
+      "id": "device",
+      "module": "browser",
+      "text": "想看网页在手机上的排版？打开「更多操作 → 显示设备工具栏」，选一款手机预览窄屏效果。"
+    },
+    {
+      "id": "close",
+      "module": "collab",
+      "text": "事项办完后，在讨论区写下结论，点发送按钮旁的箭头选「评论并关闭」，再发送即可同时关闭事项。"
+    },
+    {
+      "id": "expandPanel",
+      "module": "files",
+      "text": "文件预览太小时，点右侧工作区标题栏的「展开面板」放大查看。点「恢复面板」回到对话和文件并排的布局。"
+    },
+    {
+      "id": "root",
+      "module": "settings",
+      "text": "在「编码 → 工作树」设置「工作树根目录」，把新建的 Git 工作副本集中放在一个文件夹，原仓库位置不变。"
+    },
+    {
+      "id": "answer",
+      "module": "questions",
+      "text": "AI 问到界面上的问题时，把截图直接粘贴到提问卡片的回答框里，就能随答案一起提交。"
+    },
+    {
+      "id": "viewport",
+      "module": "browser",
+      "text": "要复现特定尺寸下的排版问题，打开「更多操作 → 显示设备工具栏」，输入网页显示区域的宽度和高度。"
+    },
+    {
+      "id": "multiModel",
+      "module": "composer",
+      "text": "想比较不同模型的答案？新建普通 Codex 任务时点「多选模型」，最多可让 4 个模型并排回答同一问题。"
+    },
+    {
+      "id": "reopen",
+      "module": "collab",
+      "text": "已解决的问题又出现了？打开原事项，点标题下的状态，改回「进行中」即可继续跟踪。"
+    },
+    {
+      "id": "cleanup",
+      "module": "settings",
+      "text": "开启「编码 → 工作树 → 自动删除旧工作树」前，先检查「自动删除限制」。它表示要保留的工作树数量。"
+    },
+    {
+      "id": "preset",
+      "module": "questions",
+      "text": "选好预设答案后想改用自己的说法？在提问卡片的回答框里输入文字，按 Enter 提交你写的答案。"
+    },
+    {
+      "id": "waitBuild",
+      "module": "chat",
+      "text": "等待代码构建时，把这次 GitHub Actions 运行的链接发给 AI，告诉它「构建结束后汇报结果」。"
+    },
+    {
+      "id": "comment",
+      "module": "collab",
+      "text": "在事项讨论里发错了评论，点自己评论下方的「删除」并确认。评论无法恢复，已有回复会保留。"
+    },
+    {
+      "id": "theme",
+      "module": "settings",
+      "text": "在「外观 → 主题」选择「系统」，电脑切换浅色和深色模式时，Wework 也会跟着切换。"
+    },
+    {
+      "id": "diagnose",
+      "module": "chat",
+      "text": "AI 回复失败时，展开错误卡片上的「错误详情」，查看是网络连接出了问题，还是模型请求过于频繁。"
+    },
+    {
+      "id": "collapse",
+      "module": "questions",
+      "text": "需要先查资料再回答时，点提问卡片上的「收起」。重新展开后，之前写的答案和附件还在。"
+    },
+    {
+      "id": "bookmark",
+      "module": "browser",
+      "text": "想把同一项目的参考网页放在一起？选「更多操作 → 收藏此页」，用项目名填写「文件夹」并保存书签。"
+    },
+    {
+      "id": "archive",
+      "module": "collab",
+      "text": "从事项详情右上角的「操作」菜单归档前，请核对子任务和正在执行的任务，以免误归档或中断工作。"
+    },
+    {
+      "id": "agentExample",
+      "module": "collab",
+      "text": "不确定怎样委托智能体？打开智能体详情，选「委托一次 → 填入示例」，把示例改成你需要的交付成果。"
+    },
+    {
+      "id": "retry",
+      "module": "questions",
+      "text": "提交答案前发现附件读取失败？把文件重新粘贴到提问卡片的回答框里，等读取成功再提交。"
+    },
+    {
+      "id": "editMark",
+      "module": "browser",
+      "text": "书签名称不好认？打开收藏过的网页，再选「更多操作 → 收藏此页」，改个好记的名称并保存。"
+    },
+    {
+      "id": "recover",
+      "module": "collab",
+      "text": "需要继续处理已归档的事项？在项目看板打开「已归档」，找到原事项，点「恢复」把它放回看板。"
+    },
+    {
+      "id": "connection",
+      "module": "cloud",
+      "text": "找不到之前用过的设备？点右上角的「连接设置」，核对当前登录的账号和云端域名是否与之前一致。"
+    },
+    {
+      "id": "contrast",
+      "module": "settings",
+      "text": "文字和背景颜色太接近？在「外观」里拖动「对比度」滑杆，调到文字容易辨认的位置。"
+    },
+    {
+      "id": "search",
+      "module": "sidebar",
+      "text": "想找以前聊过的任务？点左侧栏上方的放大镜，输入关键词，用上下方向键选中结果，按 Enter 打开。"
+    },
+    {
+      "id": "site",
+      "module": "browser",
+      "text": "想知道 AI 能在当前网站做什么？选「更多操作 → 网站信息与权限」，查看浏览、交互和下载等权限。"
+    },
+    {
+      "id": "replyTab",
+      "module": "composer",
+      "text": "输入框出现灰色回复建议时，按 Tab 就能把建议填入草稿。检查或修改后再发送。"
+    },
+    {
+      "id": "view",
+      "module": "collab",
+      "text": "项目管理员可从看板的视图菜单选「新建视图」，再设为项目默认视图，让成员进入项目时看到同一布局。"
+    },
+    {
+      "id": "accent",
+      "module": "settings",
+      "text": "自定义强调色后，在「外观 → 恢复配色强调色」点「恢复」，只还原当前配色的强调色，字体和背景不变。"
+    },
+    {
+      "id": "more",
+      "module": "sidebar",
+      "text": "展开项目后没找到以前的对话？点任务列表底部的「显示更多」，每次最多能再看到 10 条任务。"
+    },
+    {
+      "id": "browserSpace",
+      "module": "browser",
+      "text": "批注网页时想往下滚动？在批注输入框外按住空格键就能操作网页，松开后可继续批注。"
+    },
+    {
+      "id": "print",
+      "module": "browser",
+      "text": "要打印当前网页，打开工具栏的「更多操作 → 打印…」，在系统打印窗口选好打印机和页码范围。"
+    },
+    {
+      "id": "base",
+      "module": "collab",
+      "text": "想按项目的状态顺序查看进展？在看板的视图菜单中选「基础看板」，每一列对应一个状态。"
+    },
+    {
+      "id": "spinner",
+      "module": "sidebar",
+      "text": "收起的项目名旁有图标在转，表示还有任务正在运行。展开项目就能看到具体是哪些任务。"
+    },
+    {
+      "id": "reopenTab",
+      "module": "browser",
+      "text": "误关网页后，先点浏览器地址栏，再按 ⌘⇧T（Mac）或 Ctrl+Shift+T（其他系统）重新打开。"
+    },
+    {
+      "id": "shot",
+      "module": "browser",
+      "text": "想给 AI 看网页上的问题？选「更多操作 → 复制可见区域截图」，再把截图粘贴到对话输入框里。"
+    },
+    {
+      "id": "labels",
+      "module": "collab",
+      "text": "在看板工具栏的「全部标签」中勾选多个标签，就能看到带有其中任一标签的事项。筛选只对你生效。"
+    },
+    {
+      "id": "wallpaper",
+      "module": "settings",
+      "text": "想让浅色和深色界面用不同的背景图？在「外观」开启「区分浅色与暗色模式」，再分别选图。"
+    },
+    {
+      "id": "diffNote",
+      "module": "review",
+      "text": "想让 AI 修改几行代码？在变更对比中选中这几行，写下要求，点「添加评论」，再从对话输入框发送。"
+    },
+    {
+      "id": "read",
+      "module": "sidebar",
+      "text": "任务太多时，在侧栏上方的「任务视图」菜单选「收起已读会话」。下次可直接点菜单箭头左侧的图标。"
+    },
+    {
+      "id": "downloads",
+      "module": "browser",
+      "text": "下载大文件时，点地址栏旁的「下载」查看进度。下载完成后，点文件名就能打开文件。"
+    },
+    {
+      "id": "description",
+      "module": "collab",
+      "text": "新事项只有标题？点事项详情里的空白描述区，写清背景、目标和验收条件，让负责人知道怎样才算完成。"
+    },
+    {
+      "id": "exportOffline",
+      "module": "chat",
+      "text": "想离线查看图文对话？从会话菜单导出 HTML，只勾选正文和图片，图片会嵌入同一个网页文件。"
+    },
+    {
+      "id": "order",
+      "module": "sidebar",
+      "text": "多个任务正在排队时，把鼠标移到其中一条任务上，点上下箭头就能调整它的执行顺序。"
+    },
+    {
+      "id": "cache",
+      "module": "browser",
+      "text": "网页还是旧内容？点一下网页，按 ⌘⇧R（Mac）或 Ctrl+Shift+R（其他系统）绕过缓存刷新，保留 Cookie。"
+    },
+    {
+      "id": "quickAnswer",
+      "module": "questions",
+      "text": "窗口右上角出现 AI 提问提醒时，点开提醒就能直接回答，不用切回发出提问的任务。"
+    },
+    {
+      "id": "subtask",
+      "module": "collab",
+      "text": "点看板卡片的进度环，打开子任务看板。进度只统计本项目中你能看到且未归档的直接子任务。"
+    },
+    {
+      "id": "codex",
+      "module": "settings",
+      "text": "换电脑使用 Codex 订阅时，打开「模型 → Codex 订阅 → 管理账号」，点「登录」后在浏览器授权。"
+    },
+    {
+      "id": "urgent",
+      "module": "sidebar",
+      "text": "有任务需要优先执行时，右键正在排队的任务，选「移到队首」。正在运行的任务会继续执行。"
+    },
+    {
+      "id": "nextModel",
+      "module": "composer",
+      "text": "想换个模型接着聊？在输入区点模型名称切换。新模型从下一条消息开始使用，当前回复仍由原模型完成。"
+    },
+    {
+      "id": "models",
+      "module": "settings",
+      "text": "在「模型 → 添加模型」里获取不到列表？点「手动添加模型」，填入服务商提供的模型 ID。"
+    },
+    {
+      "id": "pin",
+      "module": "sidebar",
+      "text": "经常要回到同一段对话？右键对应任务选「置顶任务」，下次从侧栏的「置顶」区域直接打开。"
+    },
+    {
+      "id": "history",
+      "module": "browser",
+      "text": "想核对 AI 看过哪些网页？选「更多操作 → 历史记录」，把「浏览来源」设为 AI，再按日期查看。"
+    },
+    {
+      "id": "teamLead",
+      "module": "assistants",
+      "text": "要让多位助理分工合作，在「团队 → 创建团队」选一位牵头助理，写明各成员职责，方便牵头助理分派工作。"
+    },
+    {
+      "id": "sort",
+      "module": "collab",
+      "text": "在看板某列的「排序方式」中先按优先级排，再加「更新时间从新到旧」，同级事项就会按最近更新排序。"
+    },
+    {
+      "id": "test",
+      "module": "settings",
+      "text": "在「模型 → 添加模型」里展开要用的模型，点「测试连接」，保存前就能检查账号授权和工具调用。"
+    },
+    {
+      "id": "unread",
+      "module": "sidebar",
+      "text": "任务在后台完成后，任务名旁的小圆点表示有未读回复。点开任务查看结果，圆点就会消失。"
+    },
+    {
+      "id": "quota",
+      "module": "composer",
+      "text": "本机 Codex 订阅额度用完时，看输入区的倒计时就知道何时会重新检查额度，无需重复提交任务。"
+    },
+    {
+      "id": "tie",
+      "module": "collab",
+      "text": "想在看板同一列拖动卡片调整顺序？先把这一列的「排序方式」改为「手动排序」。"
+    },
+    {
+      "id": "restore",
+      "module": "sidebar",
+      "text": "误归档了单条任务？在顶部提示中点「撤销」，有效期为 8 秒。之后可从「设置 → 已归档任务」恢复。"
+    },
+    {
+      "id": "calendar",
+      "module": "collab",
+      "text": "要给跨天事项整体改期，在项目「日历」里拖动它的任意一段，开始和结束日期会一起移动。"
+    },
+    {
+      "id": "labelLane",
+      "module": "collab",
+      "text": "在自定义看板中，把卡片从状态列拖到标签列，就能给事项加上对应标签，同时保留原状态。"
+    },
+    {
+      "id": "online",
+      "module": "cloud",
+      "text": "「在线」列表也会显示忙碌的设备。准备委托任务时，先查看目标设备的状态，确认它是否空闲。"
+    },
+    {
+      "id": "delegate",
+      "module": "sidebar",
+      "text": "助理把工作分给其他助理后，点原对话左边的箭头，展开下方的子对话，查看各自的进度。"
+    },
+    {
+      "id": "gantt",
+      "module": "collab",
+      "text": "在项目的「甘特」视图中，拖动横条左端或右端调整开始或结束日期。拖动中间可整体改期，天数不变。"
+    },
+    {
+      "id": "taskImage",
+      "module": "composer",
+      "text": "本机 Codex 正在回复时，粘贴截图并选「引导当前回复」就能补充画面信息，单发截图也可以。"
+    },
+    {
+      "id": "offline",
+      "module": "cloud",
+      "text": "找不到设备时，把状态切到「全部」、类型切到「不限类型」，再清空搜索框，离线设备也会显示。"
+    },
+    {
+      "id": "find",
+      "module": "chat",
+      "text": "想找之前说过的原话？在当前对话按 ⌘F（Windows 或 Linux 用 Ctrl+F），输入关键词查找。"
+    },
+    {
+      "id": "pdf",
+      "module": "browser",
+      "text": "要保存正在看的 PDF，在任务输入框输入 @，选中打开这份 PDF 的浏览器标签页，再请 AI 保存文件。"
+    },
+    {
+      "id": "predict",
+      "module": "settings",
+      "text": "不需要输入框里的灰色回复建议时，在「通用 → AI 辅助」关闭「预测下一条回复」，节省模型额度。"
+    },
+    {
+      "id": "range",
+      "module": "collab",
+      "text": "事项跨好几天？在事项标题下的时间范围填好开始和结束时间。只填一个日期，日历和甘特图就只显示一天。"
+    },
+    {
+      "id": "type",
+      "module": "cloud",
+      "text": "要找注册过的电脑，在设备搜索框旁选「类型 → 已注册的电脑」。原有的状态筛选仍然生效。"
+    },
+    {
+      "id": "workspace",
+      "module": "composer",
+      "text": "想让 AI 修改已有代码？新建任务时在输入框上方选择代码项目，先核对设备和目录，再发送需求。"
+    },
+    {
+      "id": "browserImage",
+      "module": "browser",
+      "text": "想让 AI 分析网页上的图片？右键图片选「添加图片到对话草稿」，再回到输入框补充问题。"
+    },
+    {
+      "id": "docs",
+      "module": "browser",
+      "text": "有导出权限时，在任务输入框用 @ 选中网页，让 AI 把 Google 文档导出为 DOCX，或把幻灯片导出为 PPTX。"
+    },
+    {
+      "id": "grid",
+      "module": "collab",
+      "text": "在项目「表格」中选中多行可批量改状态。更新失败的事项会保持选中，方便你查看原因后单独重试。"
+    },
+    {
+      "id": "tabSearch",
+      "module": "browser",
+      "text": "标签页太多时，在地址栏输入网页标题的一部分，用方向键选中已打开的标签页，按 Enter 切回去。"
+    },
+    {
+      "id": "prefix",
+      "module": "cloud",
+      "text": "设备名称相似时，在设备搜索框输入设备 ID 或 IP 地址的前几位，就能在当前列表中缩小范围。"
+    },
+    {
+      "id": "standalone",
+      "module": "composer",
+      "text": "临时整理资料时，新建任务可以不选代码项目。AI 会在独立工作区里处理这次任务。"
+    },
+    {
+      "id": "linkTask",
+      "module": "collab",
+      "text": "在事项详情的「我的任务 → 关联已有任务」中，按标题或编号找到任务就能关联，不会重新执行。"
+    },
+    {
+      "id": "stage",
+      "module": "review",
+      "text": "要分批提交代码，在「未暂存」里把鼠标移到要提交的代码块上，点「暂存」就能单独选中这部分改动。"
+    },
+    {
+      "id": "hide",
+      "module": "cloud",
+      "text": "侧栏项目太多？在设备详情关闭「在本机显示此设备的项目」，只在本机隐藏这些项目，不会删除它们。"
+    },
+    {
+      "id": "recovery",
+      "module": "chat",
+      "text": "模型无法处理对话历史时，点错误卡片上的「在新对话中继续」。新草稿会引用原对话，补充要求后即可发送。"
+    },
+    {
+      "id": "sheets",
+      "module": "browser",
+      "text": "在任务输入框用 @ 选中 Google 表格。让 AI 导出整本选 XLSX，导出网址指定的工作表选 CSV，默认取第一张。"
+    },
+    {
+      "id": "editLast",
+      "module": "chat",
+      "text": "本机 Claude Code 回复结束后，鼠标移到你最后一条消息上，点下方的铅笔就能修改并重新发送。"
+    },
+    {
+      "id": "files",
+      "module": "collab",
+      "text": "在远程项目交付任务时，手动勾选要分享的对话附件。只有加入交付快照的附件才会出现在项目「文件」页。"
+    },
+    {
+      "id": "schedule",
+      "module": "assistants",
+      "text": "想让某位助理在指定时间办一件事？在「管理助理 → 连接 → 日历」点「添加事项」，频率选「仅一次」。"
+    },
+    {
+      "id": "model",
+      "module": "composer",
+      "text": "看到「暂无可用模型」时，点开输入区的模型选择器，进入模型设置添加模型或登录账号。"
+    },
+    {
+      "id": "worktreeArchive",
+      "module": "sidebar",
+      "text": "归档时若提示「工作树有未提交代码」，先提交或备份到其他目录。「强制归档」会删除工作树和未提交的改动。"
+    },
+    {
+      "id": "historyRun",
+      "module": "scheduled",
+      "text": "点个人定时任务查看「运行记录」。助理的定时安排要在对应助理的「管理助理 → 连接 → 日历」里查。"
+    },
+    {
+      "id": "board",
+      "module": "composer",
+      "text": "任务已关联协作事项时，点输入框上方的看板图标，就能在项目看板中定位这条事项。"
+    },
+    {
+      "id": "localUrl",
+      "module": "settings",
+      "text": "在「集成 → 浏览器」分别选择打开方式，让普通链接用系统浏览器打开，本机调试地址（localhost）用内置浏览器打开。"
+    },
+    {
+      "id": "stash",
+      "module": "composer",
+      "text": "开启「系统拖拽面板」后，把要复用的文字拖到「临时暂存」，稍后从「快捷短语 → 暂存区」插入草稿。"
+    },
+    {
+      "id": "localProject",
+      "module": "sidebar",
+      "text": "代码已在电脑上？点「项目」旁的添加按钮，选「本地项目」，选择现有代码目录就能在里面开始任务。"
+    },
+    {
+      "id": "memory",
+      "module": "assistants",
+      "text": "在「管理助理 → 记忆」添加聊天偏好时，用「在哪里使用」选择让所有助理参考，或只给指定助理。"
+    },
+    {
+      "id": "summary",
+      "module": "composer",
+      "text": "想核对关联事项的要求？点输入框上方的事项标题就能展开详情，再点一次收起。"
+    },
+    {
+      "id": "nameAssistant",
+      "module": "assistants",
+      "text": "多位助理都能接手时，在对话里直接点名你添加的助理，比如「请让周报助理整理本周进展」。"
+    },
+    {
+      "id": "branch",
+      "module": "composer",
+      "text": "开始改代码前，从输入区的分支菜单搜索本地 Git 分支。选中后，运行任务的设备会切换到该分支。"
+    },
+    {
+      "id": "forget",
+      "module": "assistants",
+      "text": "要移除过时的偏好，在「管理助理 → 记忆 → 全部记忆」找到对应记录，点「忘记」并确认。原对话会保留。"
+    },
+    {
+      "id": "project",
+      "module": "composer",
+      "text": "任务还没关联协作事项时，点输入框上方带下拉箭头的项目名，选择要关联的项目。"
+    },
+    {
+      "id": "timer",
+      "module": "chat",
+      "text": "想过一会儿再看进度？在当前对话告诉 AI「5 分钟后再检查」，让运行任务的设备保持在线。"
+    },
+    {
+      "id": "importBrowser",
+      "module": "settings",
+      "text": "在「集成 → 浏览器 → 导入浏览器资料」选择书签 HTML 文件。原有书签会保留，密码和登录状态不会导入。"
+    },
+    {
+      "id": "pr",
+      "module": "workbench",
+      "text": "在任务的「环境」面板查看合并请求（PR 或 MR）时，大图标表示合并状态，右下角的小图标表示自动检查结果。"
+    },
+    {
+      "id": "automation",
+      "module": "collab",
+      "text": "云端项目可在「项目设置 → 自动处理」中设置定时规则。即使关掉客户端，服务器也会按时触发规则。"
+    },
+    {
+      "id": "workdays",
+      "module": "scheduled",
+      "text": "把定时任务频率设为「每天」，勾选「仅中国大陆法定工作日执行」，就能跳过法定休息日并覆盖周末补班。"
+    },
+    {
+      "id": "fileRefresh",
+      "module": "files",
+      "text": "AI 改了正在看的文件？点预览上方的「刷新预览」重新读取文件，当前的源码或预览模式会保留。"
+    },
+    {
+      "id": "notificationFilter",
+      "module": "scheduled",
+      "text": "不想每次定时任务完成都收通知？打开任务，把「通知」改为「仅需要关注时」，跳过常规提醒。"
+    },
+    {
+      "id": "ganttSchedule",
+      "module": "collab",
+      "text": "打开项目的「甘特」视图，把下方未排期的事项拖到时间轴上的目标日期，就能为它排期。"
+    },
+    {
+      "id": "customMcp",
+      "module": "plugins",
+      "text": "要让本机 Codex 用自己的工具，在「创建 → 添加 MCP 服务器」配置可信的工具服务，保存后新建对话。"
+    },
+    {
+      "id": "linkProjectIssue",
+      "module": "collab",
+      "text": "在父事项描述上方点「关联已有子事项」，选择另一个项目，按标题或编号找到事项并确认关联。"
+    },
+    {
+      "id": "codeWorkspaceAssistants",
+      "module": "chat",
+      "text": "想知道这台电脑上有哪些助理可用？在你发起的代码项目对话里问「列出这台设备上的个人助理和启用状态」。"
+    }
+  ]
+}

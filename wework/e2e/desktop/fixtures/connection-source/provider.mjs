@@ -6,6 +6,7 @@ export const inject = ['weworkConnections']
 
 const LIST_FAIL_ONCE_PATH = fileURLToPath(new URL('./list-fail-once.flag', import.meta.url))
 const LIST_CALLS_LOG_PATH = fileURLToPath(new URL('./list-calls.jsonl', import.meta.url))
+const RECORD_ACTIONS_LOG_PATH = fileURLToPath(new URL('./record-actions.jsonl', import.meta.url))
 
 export async function apply(ctx) {
   await ctx.weworkConnections.register(ctx, new URL('./package.json', import.meta.url), {
@@ -92,6 +93,10 @@ export async function apply(ctx) {
           hasMore: false,
         }
       },
+      async executeAction(_ctx, { source, action }) {
+        await appendFile(RECORD_ACTIONS_LOG_PATH, `${JSON.stringify({ id: source.id, action })}\n`)
+        return { accepted: true }
+      },
       async validate(_ctx, source) {
         return source
       },
@@ -99,13 +104,13 @@ export async function apply(ctx) {
         return { cursor: '0' }
       },
       async collect(context, { source, checkpoint }) {
-        if (source.id === 'archive-record') {
+        if (['archive-record', 'permission-record'].includes(source.id)) {
           const result = await context.mcp.callTool('source', {
             server: source.server,
             tool: 'read_record',
             arguments: { query: source.id },
           })
-          if (result.isError) throw new Error('Archive source record read failed')
+          if (result.isError) throw new Error('Source event record read failed')
           const events = JSON.parse(result.structuredContent.value)
           return {
             events: events.slice(Number(checkpoint.cursor)),

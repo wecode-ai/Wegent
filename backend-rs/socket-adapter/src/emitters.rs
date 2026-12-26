@@ -267,6 +267,17 @@ impl SocketEmitters {
             .is_some_and(|namespace| !namespace.to(room.to_owned()).sockets().is_empty())
     }
 
+    pub fn disconnect_executor(&self, sid: &str) -> bool {
+        let Some(socket) = sid
+            .parse()
+            .ok()
+            .and_then(|id| self.io.of(EXECUTOR_NAMESPACE)?.get_socket(id))
+        else {
+            return false;
+        };
+        socket.disconnect().is_ok()
+    }
+
     /// `manager.is_connected(sid, namespace)`: whether this worker owns the
     /// addressed socket (the `ignore_queue=True` local-call decision).
     pub fn has_local_socket(&self, namespace: &str, socket_id: &str) -> bool {

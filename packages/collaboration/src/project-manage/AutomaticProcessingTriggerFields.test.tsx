@@ -182,6 +182,23 @@ it('preserves schedule scope and issue filters when switching local rule trigger
     await show({ ...project, project_store: 'backend', task_provider: 'github' })
     await click('enabled-draft')
     expect(update).toHaveBeenLastCalledWith(project.id, 'draft', { enabled: true, version: 1 })
+    await show({ ...project, project_store: 'backend', task_provider: 'local' })
+    await click('create')
+    await click('trigger-created')
+    const tag = field('tag')
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+        tag,
+        ' review '
+      )
+      tag.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(field('preview').textContent).toContain('review')
+    await click('save')
+    expect(create.mock.calls.at(-1)![1]).toMatchObject({
+      eventType: 'task.created',
+      eventConfig: { executionTarget: 'existing_issue', tags: ['review'] },
+    })
   } finally {
     await act(async () => root.unmount())
     node.remove()

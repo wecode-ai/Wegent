@@ -11,7 +11,7 @@ import { normalizeSelectValue } from '../controls/selectValue'
 import { CompositedSpinner } from '../issue-detail/CompositedSpinner'
 import { Button as ControlButton } from '../markdown/Button'
 import type { ComponentProps, ReactNode, UIEvent } from 'react'
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { IssueDetailDraftProvider } from '../issue-detail/IssueDetailDraft'
 import { PersonalHome } from './PersonalHome'
 import type { CollaborationPlatformHostAdapter } from './types'
@@ -145,13 +145,14 @@ export function PersonalIssuesView({
       : undefined,
     subscribeChanges
   )
-  const project = projects.find(project => project.id === selected?.issue.cloud_project_id)
+  const byProjectId = useMemo(() => new Map(projects.map(row => [row.id, row])), [projects])
+  const project = selected && byProjectId.get(selected.issue.cloud_project_id)
   const openIssue = (
     issue: WorkspaceMyWorkItem,
     taskRequest?: PersonalHomeIssueDetailContext['taskRequest']
   ) => {
     if (issue.can_view_detail === false) return
-    if (!renderIssueDetail || !projects.some(project => project.id === issue.cloud_project_id)) {
+    if (!renderIssueDetail || !byProjectId.has(issue.cloud_project_id)) {
       onOpenIssue(issue)
       return
     }
@@ -368,7 +369,15 @@ export function PersonalIssuesView({
                       current?.issue.id === issue.id ? { ...current, issue } : current
                     )
                   },
-                  onOpenIssue: issue => openIssue({ ...selected.issue, ...issue }),
+                  onOpenIssue: issue => {
+                    const target = byProjectId.get(issue.cloud_project_id)
+                    openIssue({
+                      ...issue,
+                      project_name: target?.name ?? issue.project_name ?? '',
+                      project_key: target?.project_key ?? '',
+                      has_active_task: false,
+                    })
+                  },
                   onOpenInProject: () => onOpenIssue(selected.issue),
                 })
               : independentId &&
@@ -383,7 +392,7 @@ export function PersonalIssuesView({
                     if (!issue) setIndependentId(undefined)
                   },
                   onOpenProjectIssue: (projectId, issueId) => {
-                    const project = projects.find(project => project.id === projectId)
+                    const project = byProjectId.get(projectId)
                     if (project)
                       onOpenIssue({
                         id: issueId,

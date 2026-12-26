@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { projectDirectory } from '../projectDirectory'
 import type { ResourceScope } from './resourceCatalogModel'
 import { createRequestCache } from '@wegent/chat-core/request-cache'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
@@ -24,7 +25,7 @@ import {
   type RootNavigationSnapshot,
   type NavigationCollections,
   mergeByKey,
-  reconcileNavigationProjects,
+  mergeNavigationProjects,
   mergeRootNavigationSnapshots,
   loadNavigationCollections,
 } from './platformNavigationCollections'
@@ -60,7 +61,9 @@ function projectVisible(
   const workspaceId =
     location.workspaceId ??
     state.workspace?.id ??
-    state.navigationProjects.find(project => project.id === location.projectId)?.workspace_id
+    (location.projectId
+      ? projectDirectory.byId(state.navigationProjects).get(location.projectId)?.workspace_id
+      : undefined)
   return (
     (!location.projectId && !workspaceId) ||
     location.projectId === project.id ||
@@ -218,7 +221,7 @@ export function createCollaborationPlatformSource(
     }
     let workspaceId = location.workspaceId
     let requestedProject = location.projectId
-      ? navigation.cache.projects.find(project => project.id === location.projectId)
+      ? projectDirectory.byId(navigation.cache.projects).get(location.projectId)
       : undefined
     let requestedProjectAuthorized = false
     if (!workspaceId && location.projectId) {
@@ -233,17 +236,14 @@ export function createCollaborationPlatformSource(
     }
     if (requestedProjectAuthorized && requestedProject && !workspaceId) {
       const project = requestedProject
-      navigation.cache.projects = mergeByKey(
-        [[project], navigation.cache.projects],
-        item => item.id
-      )
+      navigation.cache.projects = mergeNavigationProjects([[project], navigation.cache.projects])
       setState(current => ({
         ...current,
         workspace: null,
         workspaceNavigationContext: null,
         projects: [project],
         projectLists: {},
-        navigationProjects: mergeByKey([[project], current.navigationProjects], item => item.id),
+        navigationProjects: mergeNavigationProjects([[project], current.navigationProjects]),
         projectIssues: {},
         members: [],
         agents: [],
@@ -254,7 +254,7 @@ export function createCollaborationPlatformSource(
       }))
       const publishStandaloneNavigation = (collections: NavigationCollections) => {
         if (!isCurrent()) return
-        const projects = mergeByKey([collections.projects, [project]], item => item.id)
+        const projects = mergeNavigationProjects([collections.projects, [project]])
         navigation.cache = {
           workspaces: collections.workspaces,
           projects,
@@ -337,7 +337,9 @@ export function createCollaborationPlatformSource(
         workspaces: CollaborationWorkspace[],
         incoming: CollaborationProject[]
       ) => {
-        const projects = reconcileNavigationProjects(incoming, navigation.cache.projects)
+        const projects = navigation.cache.projects.length
+          ? mergeNavigationProjects([incoming], navigation.cache.projects)
+          : incoming
         navigation.status =
           navigationIncomplete() || projectsLoading(projectLists) ? 'partial' : 'complete'
         navigation.cache = { workspaces, projects }
@@ -348,7 +350,7 @@ export function createCollaborationPlatformSource(
         const snapshot = mergeRootNavigationSnapshots(snapshots, workspaces)
         const navigationProjects = primaryNavigationSettled
           ? saveNavigation(snapshot.workspaces, snapshot.projects)
-          : mergeByKey([state.navigationProjects, snapshot.projects], project => project.id)
+          : mergeNavigationProjects([state.navigationProjects, snapshot.projects])
         setState(current => ({
           ...current,
           workspaces: primaryNavigationSettled ? workspaces : partialWorkspaces,
@@ -443,9 +445,8 @@ export function createCollaborationPlatformSource(
               const retained = state.navigationProjects.filter(
                 project => (project.project_store === 'local') !== local
               )
-              const incoming = mergeByKey(
-                local ? [projects, retained] : [retained, projects],
-                project => project.id
+              const incoming = mergeNavigationProjects(
+                local ? [projects, retained] : [retained, projects]
               )
               const updated = saveNavigation(state.workspaces, incoming)
               setState(current => ({
@@ -523,22 +524,21 @@ export function createCollaborationPlatformSource(
         if (collections.projects === cachedNavigation.projects && !requestedProjectAuthorized) {
           return collections.projects
         }
-        return reconcileNavigationProjects(
-          mergeByKey(
-            [
-              requestedProjectAuthorized && requestedProject ? [requestedProject] : [],
-              collections.projects,
-              !requestedProjectAuthorized && requestedProject && pending ? [requestedProject] : [],
-            ],
-            project => project.id
-          ),
+        return mergeNavigationProjects(
+          [
+            requestedProjectAuthorized && requestedProject ? [requestedProject] : [],
+            collections.projects,
+            !requestedProjectAuthorized && requestedProject && pending ? [requestedProject] : [],
+          ],
           cachedNavigation.projects
         )
       }
       const publishNavigationTarget = (collections: NavigationCollections) => {
         if (!isCurrent()) return
         const projects = projectNavigation(collections, true)
-        const target = projects.find(project => project.id === location.projectId)
+        const target = location.projectId
+          ? projectDirectory.byId(projects).get(location.projectId)
+          : undefined
         // A partial project response can arrive before the workspace list. Keep the
         // resolved parent until the complete refresh can confirm its access scope.
         const workspace =
@@ -612,7 +612,7 @@ export function createCollaborationPlatformSource(
         projects: navigationProjects.filter(project => project.workspace_id === workspaceId),
       }))
       const targetProjectLoaded =
-        !location.projectId || navigationProjects.some(project => project.id === location.projectId)
+        !location.projectId || projectDirectory.byId(navigationProjects).has(location.projectId)
       if (
         (!location.projectId && navigationCollections.successfulLoads === 0) ||
         (!complete && !targetProjectLoaded)
@@ -751,7 +751,11 @@ export function createCollaborationPlatformSource(
   }
   const registerProject = (project: CollaborationProject) => {
     if (!listeners.size) return
-    const cachedProject = navigation.cache.projects.find(candidate => candidate.id === project.id)
+    const previous = navigation.cache.projects
+    const cachedProject = projectDirectory.byId(previous).get(project.id)
+    const projects = mergeNavigationProjects([[project], previous])
+    const updated = (rows: CollaborationProject[]) =>
+      rows === previous ? projects : mergeNavigationProjects([[project], rows])
     const cachedProjectExists = Boolean(cachedProject)
     navigation.cache = {
       workspaces: navigation.cache.workspaces.map(workspace =>
@@ -762,15 +766,11 @@ export function createCollaborationPlatformSource(
             }
           : workspace
       ),
-      projects: [
-        project,
-        ...navigation.cache.projects.filter(candidate => candidate.id !== project.id),
-      ],
+      projects,
     }
     setState(current => {
-      const projectExists = current.navigationProjects.some(
-        candidate => candidate.id === project.id
-      )
+      const projectExists = projectDirectory.byId(current.navigationProjects).has(project.id)
+      const navigationProjects = updated(current.navigationProjects)
       const updateWorkspace = (workspace: CollaborationWorkspace) =>
         workspace.id === project.workspace_id && !projectExists
           ? {
@@ -781,7 +781,9 @@ export function createCollaborationPlatformSource(
       return {
         ...current,
         projects: projectVisible(project, current, observation!.location)
-          ? [project, ...current.projects.filter(candidate => candidate.id !== project.id)]
+          ? current.projects === current.navigationProjects
+            ? navigationProjects
+            : updated(current.projects)
           : current.projects,
         projectIssues: {
           ...current.projectIssues,
@@ -790,10 +792,7 @@ export function createCollaborationPlatformSource(
             issues: [],
           },
         },
-        navigationProjects: [
-          project,
-          ...current.navigationProjects.filter(candidate => candidate.id !== project.id),
-        ],
+        navigationProjects,
         workspace: current.workspace ? updateWorkspace(current.workspace) : null,
         workspaces: current.workspaces.map(updateWorkspace),
       }

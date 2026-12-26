@@ -347,4 +347,72 @@ test.describe('Task member access through Rust routes', () => {
       await ownerApi.delete(projectPath)
     }
   })
+  test('only members can add users and only the owner can convert or remove', async () => {
+    const owner = await ownerApi.get<CurrentUserResponse>('/api/users/me')
+    const member = await memberApi.get<CurrentUserResponse>('/api/users/me')
+    expect(owner.status).toBe(200)
+    expect(member.status).toBe(200)
+    const reserved = await ownerApi.post<{ task_id: number }>('/api/tasks')
+    expect(reserved.status).toBe(200)
+    const taskId = reserved.data!.task_id
+    createdTaskId = taskId
+    const path = `/api/tasks/${taskId}`
+    const task = await ownerApi.post(path, {
+      prompt: 'Task membership permissions',
+      team_id: teamId,
+      type: 'offline',
+      task_type: 'code',
+      source: 'web',
+    })
+    expect(task.status).toBe(201)
+    const ownerId = owner.data!.id
+    const memberId = member.data!.id
+    memberFixture = {
+      taskId,
+      ownerUsername: owner.data!.user_name,
+      memberUserId: memberId,
+      memberUsername: member.data!.user_name,
+    }
+    const convert = path + '/convert-to-group-chat'
+    const members = path + '/members'
+    const add = (api: ApiClient, id: number) => api.post(members, { user_id: id })
+    const remove = (api: ApiClient, id: number) => api.delete(members + '/' + id)
+    expect((await memberApi.post(convert)).status).toBe(403)
+    expect((await add(ownerApi, memberId)).status).toBe(400)
+    expect((await ownerApi.post(convert)).status).toBe(200)
+    expect((await add(memberApi, memberId)).status).toBe(403)
+    expect((await add(ownerApi, -1)).status).toBe(404)
+    expect((await add(ownerApi, ownerId)).status).toBe(400)
+    expect((await remove(ownerApi, ownerId)).status).toBe(400)
+    expect((await remove(ownerApi, memberId)).status).toBe(404)
+    await expectTaskHidden(memberApi, taskId)
+
+    const added = await add(ownerApi, memberId)
+    expect(added.status).toBe(200)
+    expect(added.data).toEqual({
+      id: expect.any(Number),
+      task_id: taskId,
+      user_id: memberId,
+      username: member.data!.user_name,
+      avatar: null,
+      invited_by: ownerId,
+      inviter_name: owner.data!.user_name,
+      status: 'ACTIVE',
+      joined_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/),
+      is_owner: false,
+    })
+    expect((await add(ownerApi, memberId)).status).toBe(400)
+    expect((await remove(memberApi, memberId)).status).toBe(403)
+    const detail = await memberApi.get<TaskDetailResponse>(path)
+    expect(detail.status).toBe(200)
+    expect(detail.data).toMatchObject({
+      id: taskId,
+      is_group_chat: true,
+      is_group_owner: false,
+      member_count: 1,
+    })
+    expect((await remove(ownerApi, memberId)).status).toBe(200)
+    await expectTaskHidden(memberApi, taskId)
+    expect((await ownerApi.get<TaskDetailResponse>(path)).data?.member_count).toBe(0)
+  })
 })

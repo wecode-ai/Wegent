@@ -522,6 +522,7 @@ fn converts_the_recorded_running_task() {
         user_id: 301,
         json: brz_mysql::Json(brz_json::OpaqueJson::from(task_json())),
         created_at: None,
+        project_id: None,
     };
     let response =
         task_to_response_object(&task, "example#example-team", &[], None, &test_config())
@@ -557,6 +558,7 @@ fn failed_task_with_message_builds_error() {
             "status": {"status": "FAILED", "errorMessage": "boom"}
         }))),
         created_at: None,
+        project_id: None,
     };
     let response = task_to_response_object(&task, "m", &[], None, &test_config()).expect("builds");
     let error = response.error.expect("error present");
@@ -798,4 +800,31 @@ fn active_content_wins_when_a_chain_has_no_message_entry() {
         .collect();
     assert_eq!(serialized[1]["type"], "message");
     assert_eq!(serialized[1]["content"][0]["text"], "streamed");
+}
+
+#[test]
+fn task_project_id_is_echoed_and_zero_omitted() {
+    let mut task = TaskRow {
+        id: 1,
+        user_id: 1,
+        json: brz_mysql::Json(brz_json::OpaqueJson::from(task_json())),
+        created_at: None,
+        project_id: Some(2584),
+    };
+    let response = task_to_response_object(&task, "m", &[], None, &test_config()).expect("builds");
+    assert_eq!(response.project_id, Some(2584));
+    let rendered = serde_json::to_value(&response).unwrap();
+    // The key serializes after `previous_response_id`.
+    let text = serde_json::to_string(&rendered).unwrap();
+    let previous = text.find("\"previous_response_id\"").unwrap();
+    let project = text.find("\"project_id\"").unwrap();
+    assert!(previous < project);
+    assert_eq!(rendered["project_id"], serde_json::json!(2584));
+
+    // A zero/absent column mirrors the source's `or None` drop.
+    task.project_id = Some(0);
+    let response = task_to_response_object(&task, "m", &[], None, &test_config()).expect("builds");
+    assert_eq!(response.project_id, None);
+    let rendered = serde_json::to_value(&response).unwrap();
+    assert!(rendered.get("project_id").is_none());
 }

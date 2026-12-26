@@ -22,7 +22,7 @@ impl Repository {
     }
 }
 
-fn repository_parts(name: &str) -> Option<(&str, &str)> {
+pub(in crate::runtime_work) fn repository_parts(name: &str) -> Option<(&str, &str)> {
     name.split_once('/').filter(|(owner, repo)| {
         !owner.is_empty()
             && !repo.is_empty()

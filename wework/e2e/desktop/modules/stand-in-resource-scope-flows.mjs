@@ -1,9 +1,13 @@
-import { openStandInSettings } from './stand-in-profile-navigation.mjs'
+import {
+  closeStandInSettingsAfterBinding,
+  openStandInSettings,
+} from './stand-in-profile-navigation.mjs'
 import assert from 'node:assert/strict'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { ensureExperimentalFeaturesEnabled } from './preferences-automation-flows.mjs'
 import { openConnectionTypePicker } from './stand-in-flows.mjs'
+import { updateIssueAssistantDefinitions } from './stand-in-role-device-change.mjs'
 import { reloadMainWindow } from './workspace-flows.mjs'
 
 /** Exercise scope selection through the real renderer, RPC, provider and local settings store. */
@@ -11,6 +15,7 @@ export async function verifyStandInResourceScopes(
   control,
   rpc,
   providerId,
+  accountRequest,
   { restore = true } = {}
 ) {
   const user = 9001
@@ -56,6 +61,16 @@ export async function verifyStandInResourceScopes(
     await control.command('click', `[data-testid="${prefix}-search"]`)
     for (const resource of ['record-1', 'record-2'])
       await control.command('clickWhenEnabled', `[data-testid="${prefix}-result-${resource}"]`)
+    await control.command('clickWhenEnabled', '[data-testid="stand-in-processing-settings-toggle"]')
+    const policyId = `${prefix}-policy-record-1`
+    const confirm = `[data-testid="${policyId}-confirm-replies"]`
+    await control.command('waitFor', `${confirm}[aria-checked="true"]`)
+    await control.command('clickWhenEnabled', confirm)
+    await control.command('clickWhenEnabled', `[data-testid="${policyId}-keep-confirmation"]`)
+    await control.command('waitFor', `${confirm}[aria-checked="true"]`)
+    await control.command('clickWhenEnabled', confirm)
+    await control.command('clickWhenEnabled', `[data-testid="${policyId}-allow-replies"]`)
+    await control.command('waitFor', `${confirm}[aria-checked="false"]`)
     const draft = await rpc(control, 'runtime.stand_in.personal.get', { userId: user })
     assert.deepEqual(draft, all, 'Scope changes are a draft until saved')
     await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-save"]')
@@ -66,11 +81,55 @@ export async function verifyStandInResourceScopes(
       rows.map(row => row.id),
       ['record-1', 'record-2']
     )
+    assert.deepEqual(
+      rows.map(row => row.policy.askBeforeAct),
+      [false, true],
+      'Only the explicitly confirmed scope allows continuous replies'
+    )
     assert.ok(
       rows.every(
         row => row.scope === undefined && row.profile === 'fixture' && row.kind === 'record'
       )
     )
+    const readAccount = async () => (await accountRequest('/v1/personal-assistant')).assistant
+    const primaryDefinition = account => account.definitions.find(row => row.roleId === '@primary')
+    const primary = primaryDefinition(await readAccount())
+    assert.ok(primary?.settings, 'The primary profile save must sync portable settings')
+    const updateSettings = settings =>
+      updateIssueAssistantDefinitions(accountRequest, [
+        {
+          id: '@primary',
+          name: primary.team.metadata.displayName,
+          prompt: primary.ghost.spec.systemPrompt,
+          settings,
+        },
+      ])
+    // Signed-in profiles hydrate portable settings from the account after a reload.
+    await updateSettings({
+      ...primary.settings,
+      model: { runtime: 'claude_code', provider: 'fixture', model_id: 'fixture' },
+    })
+    try {
+      assert.equal(primaryDefinition(await readAccount()).settings.model.runtime, 'claude_code')
+      await reloadMainWindow(control, 'The primary assistant runtime change did not reload')
+      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+      await control.command('waitFor', '[data-testid="stand-in-overview"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
+      await open()
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="stand-in-processing-settings-toggle"]'
+      )
+      await control.command('waitFor', `[data-testid="${policyId}"]`)
+      assert.equal(
+        await control.command('getElementCount', confirm),
+        '0',
+        'A custom scope on Claude must not offer to disable confirmation'
+      )
+      await closeStandInSettingsAfterBinding(control)
+    } finally {
+      await updateSettings(primary.settings)
+    }
   } finally {
     if (restore) {
       const current = await rpc(control, 'runtime.stand_in.personal.get', { userId: user })

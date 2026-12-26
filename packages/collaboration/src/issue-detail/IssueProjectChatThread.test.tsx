@@ -758,11 +758,13 @@ describe("shared Issue threads", () => {
   });
 
   it.each([
-    { actorDisplayName: "Ada", memberNames: undefined },
-    { actorDisplayName: null, memberNames: new Map([["7", "Ada"]]) },
+    { actorDisplayName: "Ada", memberNames: undefined, viewerUserId: 8 },
+    { actorDisplayName: null, memberNames: new Map([["7", "Ada"]]), viewerUserId: undefined },
+    { actorDisplayName: "Ada", memberNames: undefined, viewerUserId: 7 },
   ])("shows a stand-in owner from public authorship or local members", ({
     actorDisplayName,
     memberNames,
+    viewerUserId,
   }) => {
     act(() =>
       root.render(
@@ -775,6 +777,7 @@ describe("shared Issue threads", () => {
             metadata: { execution_dispatch: "comment_only" },
           }}
           memberNames={memberNames}
+          viewerUserId={viewerUserId}
           mine={false}
           compact
           plain
@@ -785,7 +788,8 @@ describe("shared Issue threads", () => {
     );
     expect(
       container.querySelector(".task-detail-thread-message-author")?.textContent,
-    ).toBe("Ada (Reviewer)");
+    ).toBe(viewerUserId === 7 ? "Ada (Reviewer)" : "Ada (助理代办)");
+    if (viewerUserId !== 7) expect(container.innerHTML).not.toContain("Reviewer");
   });
 
   it("does not infer agent receipt from a saved mention", () => {

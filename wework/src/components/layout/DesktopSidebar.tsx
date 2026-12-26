@@ -122,12 +122,10 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
     splitGroupMemberships,
     visibleUnreadRuntimeTaskKeys,
     getRuntimeProjectStatus,
-    imNotificationSettings,
     onOpenRuntimeTask,
     onRenameRuntimeTask,
     onSetRuntimeTaskPinned,
     setRuntimeTaskPinnedOptimistically,
-    onToggleRuntimeTaskNotification,
     pinnedTaskItems,
     pinnedProjects,
     visiblePinnedTaskItems,
@@ -428,7 +426,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                     priorityReason={item.reason ?? undefined}
                     priorityLayout
                     indentClassName="pl-2"
-                    imNotificationSettings={imNotificationSettings}
                     showDeviceMarker={false}
                     stateDeviceId={item.projectStateDeviceId}
                     onOpenRuntimeTask={onOpenRuntimeTask}
@@ -438,7 +435,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                     onSetRuntimeTaskPinned={
                       onSetRuntimeTaskPinned ? setRuntimeTaskPinnedOptimistically : undefined
                     }
-                    onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                   />
                 )}
               />
@@ -516,7 +512,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                             )}
                             marked
                             indentClassName="pl-2.5"
-                            imNotificationSettings={imNotificationSettings}
                             showDeviceMarker={false}
                             stateDeviceId={projectWork?.project.stateDeviceId || workspace.deviceId}
                             onOpenRuntimeTask={onOpenRuntimeTask}
@@ -528,7 +523,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                             }
                             onRenameRuntimeTask={onRenameRuntimeTask}
                             onArchiveRuntimeTask={onArchiveRuntimeTask}
-                            onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                           />
                         )}
                       />
@@ -579,7 +573,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                             splitGroupMemberships={splitGroupMemberships}
                             unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
                             collapsedReadTaskKeys={collapsedReadTaskKeys}
-                            imNotificationSettings={imNotificationSettings}
                             showDeviceMarker={false}
                             sidebarStateDeviceId={sidebarStateDeviceId}
                             onToggleProject={handleToggleProject}
@@ -601,7 +594,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                             onRenameRuntimeTask={onRenameRuntimeTask}
                             onArchiveRuntimeTask={onArchiveRuntimeTask}
                             onArchiveProjectConversations={onArchiveProjectConversations}
-                            onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                             onOpenLocalHarnessSession={onOpenLocalHarnessSession}
                             onCloseLocalHarnessSession={onCloseLocalHarnessSession}
                             delegationGroups={projectDelegationGroupsById.get(project.id)}
@@ -726,7 +718,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                               splitGroupMemberships={splitGroupMemberships}
                               unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
                               collapsedReadTaskKeys={collapsedReadTaskKeys}
-                              imNotificationSettings={imNotificationSettings}
                               showDeviceMarker={false}
                               sidebarStateDeviceId={sidebarStateDeviceId}
                               onToggleProject={handleToggleProject}
@@ -748,7 +739,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                               onRenameRuntimeTask={onRenameRuntimeTask}
                               onArchiveRuntimeTask={onArchiveRuntimeTask}
                               onArchiveProjectConversations={onArchiveProjectConversations}
-                              onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                               onOpenLocalHarnessSession={onOpenLocalHarnessSession}
                               onCloseLocalHarnessSession={onCloseLocalHarnessSession}
                               delegationGroups={projectDelegationGroupsById.get(project.id)}
@@ -890,7 +880,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                                   currentRuntimeTask={currentRuntimeTask}
                                   splitGroupMemberships={splitGroupMemberships}
                                   unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
-                                  imNotificationSettings={imNotificationSettings}
                                   showDeviceMarker={false}
                                   parentIndentClassName="pl-0.5"
                                   parentFallbackIndentClassName={
@@ -905,7 +894,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                                       ? setRuntimeTaskPinnedOptimistically
                                       : undefined
                                   }
-                                  onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                                 />
                               )
                             }
@@ -931,7 +919,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                                   getRuntimeTaskReminderItemKey(workspace, task)
                                 )}
                                 indentClassName={hasDelegatedChatGroups ? 'pl-7' : 'pl-2.5'}
-                                imNotificationSettings={imNotificationSettings}
                                 showDeviceMarker={false}
                                 stateDeviceId={workspace.deviceId}
                                 onOpenRuntimeTask={onOpenRuntimeTask}
@@ -943,7 +930,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                                     ? setRuntimeTaskPinnedOptimistically
                                     : undefined
                                 }
-                                onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                               />
                             )
                           }}

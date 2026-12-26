@@ -23,7 +23,6 @@ import type {
   RuntimeTaskSummary,
   ProjectWithTasks,
   RuntimeDeviceWorkspace,
-  RuntimeIMNotificationSettingsResponse,
   RuntimeProjectWork,
   RuntimeTaskAddress,
   RuntimeWorkListResponse,
@@ -535,18 +534,6 @@ export function getSidebarDeviceStatusLabel(
 
 export function getRuntimeNotificationKey(address: RuntimeTaskAddress): string {
   return `${address.deviceId}\0${address.taskId}\0${address.workspacePath ?? ''}`
-}
-
-export function isRuntimeTaskNotificationSubscribed(
-  settings: RuntimeIMNotificationSettingsResponse | null | undefined,
-  address: RuntimeTaskAddress
-): boolean {
-  const key = getRuntimeNotificationKey(address)
-  return Boolean(
-    settings?.runtimeTaskSubscriptions?.some(
-      subscription => getRuntimeNotificationKey(subscription.address) === key
-    )
-  )
 }
 
 export function formatSidebarTemplate(template: string, values: Record<string, string>) {

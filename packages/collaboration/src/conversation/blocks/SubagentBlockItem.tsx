@@ -1,97 +1,239 @@
+import { Check, ChevronRight, CircleAlert, CirclePause, Mail } from 'lucide-react'
+import { memo, useId, type CSSProperties } from 'react'
+import { Tooltip } from '../../controls/Tooltip'
 import { Button as ControlButton } from '../../markdown/Button'
 import { useConversationTranslation } from '../ConversationTranslation'
-import { getSubagentName } from './subagentPresentation'
+import {
+  type OpenSubagent,
+  getProcessingAnchor,
+  getSubagentName,
+  getSubagentState,
+} from './subagentPresentation'
 import type { SubagentBlock } from './types'
-import { Tooltip } from '../../controls/Tooltip'
 
-interface SubagentActivityGroupProps {
-  blocks: SubagentBlock[]
-  onOpenSubagent?: (block: SubagentBlock) => void
+const layouts = {
+  inline: {
+    members: 'subagent-members',
+    groupId: 'subagent-activity-inline-group',
+    itemId: 'subagent-activity-chip',
+    statusId: 'subagent-activity-status',
+  },
+  overview: {
+    members: 'subagent-members flex-1',
+    groupId: 'subagent-overview-group',
+    itemId: 'subagent-overview-item',
+    statusId: 'subagent-overview-status',
+  },
 }
 
-export function SubagentActivityGroup({ blocks, onOpenSubagent }: SubagentActivityGroupProps) {
+interface SubagentActivityGroupProps {
+  variant?: keyof typeof layouts
+  blocks: SubagentBlock[]
+  onOpenSubagent?: OpenSubagent
+}
+
+type AgentState = ReturnType<typeof getSubagentState>
+
+const outcomes = {
+  done: <Check className="size-3.5 text-success" />,
+  interrupted: <CirclePause className="size-3.5 text-warning" />,
+  failed: <CircleAlert className="size-3.5 text-destructive" />,
+  working: null,
+}
+
+export function SubagentActivityGroup({
+  blocks,
+  onOpenSubagent,
+  variant = 'inline',
+}: SubagentActivityGroupProps) {
   const { t } = useConversationTranslation()
+  if (!blocks.length) return null
 
-  if (blocks.length === 0) return null
-
+  const layout = layouts[variant]
+  const active = blocks.some(block => getSubagentState(block) === 'working')
   return (
     <section
-      className="flex min-w-0 flex-wrap items-center gap-2"
+      className="subagent-team flex w-full min-w-0 items-center text-text-primary"
+      style={{ '--team-center': (blocks.length - 1) / 2 } as CSSProperties}
       aria-label={t('subagent.activity')}
-      data-testid="subagent-activity-inline-group"
+      data-testid={layout.groupId}
     >
-      {blocks.map(block => {
-        const name = getSubagentName(block, t)
-        const content = (
-          <>
-            <SubagentAvatar block={block} label={name} className="h-4 w-4" />
-            <span className="max-w-56 truncate">{name}</span>
-          </>
-        )
-        const className =
-          'inline-flex h-7 max-w-full items-center gap-1.5 rounded-full bg-muted px-2 text-sm text-text-secondary'
-
-        return onOpenSubagent ? (
-          <ControlButton
-            variant="unstyled"
-            key={block.id}
-            type="button"
-            className={`${className} cursor-pointer hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2`}
-            aria-label={t('subagent.open_agent', { name })}
-            onClick={() => onOpenSubagent(block)}
-            data-testid="subagent-activity-chip"
-          >
-            {content}
-          </ControlButton>
-        ) : (
-          <Tooltip key={block.id} label={name ?? ''} onlyWhenTruncated="not-full">
-            <span className={className} data-testid="subagent-activity-chip">
-              {content}
-            </span>
-          </Tooltip>
-        )
-      })}
-      <span className="text-sm text-text-secondary" data-testid="subagent-activity-status">
-        {getSubagentGroupStatus(blocks, t)}
-      </span>
+      <AgentFace state={active ? 'working' : 'idle'} className="size-8" />
+      <div className={layout.members}>
+        {blocks.map((block, index) => (
+          <SubagentRow
+            key={getProcessingAnchor(block)}
+            activityId={getProcessingAnchor(block)}
+            name={getSubagentName(block, t)}
+            state={getSubagentState(block)}
+            layout={layout}
+            index={index}
+            onOpen={onOpenSubagent}
+          />
+        ))}
+      </div>
     </section>
   )
 }
 
-function getSubagentGroupStatus(
-  blocks: SubagentBlock[],
-  t: (key: string, options?: Record<string, string | number>) => string
-): string {
-  if (blocks.some(block => block.status !== 'done' && block.status !== 'error')) {
-    return t('subagent.status_working')
-  }
-  if (blocks.some(block => block.agentStatus === 'interrupted')) {
-    return t('subagent.status_interrupted')
-  }
-  if (blocks.some(block => block.status === 'error')) {
-    return t('subagent.status_failed')
-  }
-  return t('subagent.status_done')
-}
+const SubagentRow = memo(function SubagentRow({
+  activityId,
+  name,
+  state,
+  layout,
+  index,
+  onOpen,
+}: {
+  activityId: string
+  name: string
+  state: AgentState
+  layout: (typeof layouts)[keyof typeof layouts]
+  index: number
+  onOpen?: OpenSubagent
+}) {
+  const { t } = useConversationTranslation()
+  const statusId = useId()
+  const status = t(`subagent.status_${state}`)
+  const content = (
+    <>
+      <AgentFace state={state} seed={activityId} className="size-6" />
+      <span className="subagent-label min-w-0 flex-1" aria-live="polite" aria-atomic="true">
+        <Tooltip label={name} onlyWhenTruncated="not-full">
+          <span className="min-w-0 truncate">{name}</span>
+        </Tooltip>
+        <span
+          className="flex shrink-0 items-center gap-1 text-xs text-text-secondary"
+          id={statusId}
+          data-testid={layout.statusId}
+        >
+          {outcomes[state]}
+          {status}
+        </span>
+      </span>
+      {onOpen && (
+        <ChevronRight
+          className="size-3.5 shrink-0 text-text-muted group-hover:text-text-primary"
+          aria-hidden="true"
+        />
+      )}
+    </>
+  )
+  const row = 'flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left text-sm'
+  return (
+    <div
+      className="subagent-row flex items-center"
+      data-state={state}
+      style={{ '--member': index } as CSSProperties}
+    >
+      <span className="subagent-route" aria-hidden="true">
+        <svg viewBox="0 0 60 30" preserveAspectRatio="none" className="subagent-wire">
+          <path
+            d="M0 30C20 30 40 0 60 0"
+            vectorEffect="non-scaling-stroke"
+            fill="none"
+            stroke="currentColor"
+          />
+        </svg>
+        <span className="subagent-delivery">
+          <span className="subagent-parcel">
+            <Mail className="size-3.5 bg-background" />
+          </span>
+        </span>
+      </span>
+      {onOpen ? (
+        <ControlButton
+          variant="unstyled"
+          type="button"
+          className={`${row} group cursor-pointer hover:bg-muted focus-visible:bg-muted`}
+          aria-label={t('subagent.open_agent', { name })}
+          aria-describedby={statusId}
+          onClick={() => onOpen(activityId)}
+          data-testid={layout.itemId}
+        >
+          {content}
+        </ControlButton>
+      ) : (
+        <span className={row} data-testid={layout.itemId}>
+          {content}
+        </span>
+      )}
+    </div>
+  )
+})
 
 export function SubagentAvatar({
   block,
-  label,
-  className = 'h-4 w-4',
+  className = 'size-6',
 }: {
   block: SubagentBlock
-  label: string
   className?: string
 }) {
-  const seed = block.agentThreadId || block.agentId || block.id
+  return (
+    <AgentFace
+      state={getSubagentState(block)}
+      seed={getProcessingAnchor(block)}
+      className={className}
+    />
+  )
+}
 
+const expressions = {
+  working: 'M9 12v3m6-3v3',
+  idle: 'M9 12v3m6-3v3',
+  done: 'M7 14l2-2 2 2m2 0 2-2 2 2',
+  interrupted: 'M7 14h3m4 0h3',
+  failed: 'M7 12l3 3m0-3-3 3m7-3 3 3m0-3-3 3',
+}
+
+const aerials = ['M12 7V3m-1 0h2', 'M9 7 7 4m8 3 2-3', 'M12 7V4h4']
+
+function AgentFace({
+  state,
+  className,
+  seed,
+}: {
+  state: AgentState | 'idle'
+  className: string
+  seed?: string
+}) {
   return (
     <span
-      className={`flex ${className} shrink-0 items-center justify-center rounded-full bg-text-primary text-xs font-medium leading-none text-background`}
+      className={`subagent-face relative shrink-0 ${className}`}
+      data-state={state}
       data-avatar-seed={seed}
       aria-hidden="true"
     >
-      {Array.from(label.trim())[0]?.toUpperCase() || 'A'}
+      <svg
+        viewBox="0 0 24 24"
+        className="size-full"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        fill="none"
+      >
+        <path
+          d={
+            seed
+              ? aerials[seed.charCodeAt(seed.length - 1) % aerials.length]
+              : 'M8 7 6 3l6 2 6-2-2 4'
+          }
+        />
+        <path d="M1.5 12v3m21-3v3" />
+        <rect x="4" y="7" width="16" height="13" rx="4.5" fill={seed ? 'none' : 'currentColor'} />
+      </svg>
+      <span className={`subagent-eyes absolute inset-0 ${seed ? '' : 'text-background'}`}>
+        <svg
+          viewBox="0 0 24 24"
+          className="size-full"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          fill="none"
+        >
+          <path d={expressions[state]} />
+        </svg>
+      </span>
     </span>
   )
 }

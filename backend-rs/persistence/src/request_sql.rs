@@ -40,7 +40,7 @@
 
 use async_trait::async_trait;
 use brz_mysql::{
-    FromMysqlRow, Mysql, MysqlExecution, MysqlResult, MysqlRow, MysqlService, MysqlTransaction,
+    FromMysqlRow, Mysql, MysqlExecution, MysqlResult, MysqlRow, MysqlTransaction,
     MysqlTransactionService,
 };
 
@@ -114,7 +114,7 @@ pub trait RequestSql: Send {
 }
 
 #[async_trait]
-impl RequestSql for &MysqlService {
+impl<M: Mysql> RequestSql for &M {
     async fn execute_statement(
         &mut self,
         route: RouteKey,

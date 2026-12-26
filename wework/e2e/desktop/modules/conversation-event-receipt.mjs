@@ -12,6 +12,7 @@ export function readConversationEventReceipt(executorHome, taskId, subscriptionK
     return database
       .prepare(
         `SELECT status, json_extract(value, '$.operation_id') AS operationId,
+                json_extract(value, '$.reused_operation_id') AS reusedOperationId,
                 json_extract(value, '$.observation_id') AS observationId,
                 json_extract(value, '$.error_code') AS errorCode,
                 json_extract(value, '$.session.engine') AS sessionEngine,

@@ -11,7 +11,7 @@
 //! `ClaudeCode` through a zero-row private read, a zero-row referenced read,
 //! and the public Shell, so its `shell_type` comes from the public Shell CRD's
 //! `spec.shellType`.
-use brz_mysql::{MysqlResult, MysqlService};
+use brz_mysql::{Mysql, MysqlResult};
 use brz_redis::Redis;
 
 use super::resolution::KindRow;
@@ -21,7 +21,7 @@ pub use wegent_capabilities::shell_lookup::resolve_shells;
 
 /// `get_shell_by_name`'s search, returning the resolved Shell row.
 pub async fn resolve_shell<R: Redis>(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     resolvers: &EntityResolvers<R>,
     redis: Option<&R>,
     user_id: i64,

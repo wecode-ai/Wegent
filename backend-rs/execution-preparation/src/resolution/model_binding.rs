@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    EntityResolvers, KindRow, ModelResolutionError, MysqlResult, MysqlService, NamedKindRow, Redis,
-    Value, bind_model_pointer, check_model_override, find_visible_model,
+    EntityResolvers, KindRow, ModelResolutionError, Mysql, MysqlResult, MysqlService, NamedKindRow,
+    Redis, Value, bind_model_pointer, check_model_override, find_visible_model,
 };
 
 pub(super) async fn find_model_with_namespace<R: Redis>(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     resolvers: &EntityResolvers<R>,
     redis: Option<&R>,
     user_id: i64,
@@ -113,7 +113,7 @@ pub async fn resolve_model_for_bot_with_override<R: Redis>(
 
 /// Resolve a selected model and its bindings with the caller's ordinary visibility.
 pub async fn resolve_execution_model<R: Redis>(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     resolvers: &EntityResolvers<R>,
     redis: Option<&R>,
     user_id: i64,

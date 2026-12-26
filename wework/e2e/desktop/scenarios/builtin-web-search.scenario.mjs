@@ -6,12 +6,14 @@ import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_SEND_BUTTON_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
+  DEFAULT_MODEL_ID,
   createSingleRootLocalProject,
   selectE2EModel,
 } from '../modules/shared.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { modelRequestTexts } from '../modules/model-tool-output.mjs'
+import { wireDeclarations } from '../modules/model-wire-contract.mjs'
 import { createSearchApiFixture } from '../modules/search-api-fixture.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 import {
@@ -24,12 +26,16 @@ import {
   requestContainsToolOutput,
   responseCompleted,
   responseCreated,
+  selectedToolCall,
+  selectProgrammaticExec,
+  toolOutputText,
 } from '../modules/response-protocol.mjs'
 
 const PLUGIN = 'wework-web-search-builtin'
 const PREFIX = 'WEWORK_BUILTIN_WEB_SEARCH'
 const PROVIDER = 'desktop-unconfigured-search'
 const ENDPOINT = 'https://search.example.invalid/never-requested'
+const INVENTORY_CALL = 'builtin-search-inventory'
 const CONFIG_CALL = 'builtin-search-configuration'
 const SEARCH_CALL = 'builtin-search-unconfigured'
 const SUCCESS_PROVIDER = 'desktop-search-fixture'
@@ -52,6 +58,7 @@ const literalMarkdown = value => value.replace(/[\\`*_[\]{}()#+\-.!|<>$~&]/g, '\
 export function createDesktopScenario({
   workspacePath,
   codexHome,
+  executorHome,
   uiTimeoutMs,
   workbenchReadyTimeoutMs,
 }) {
@@ -60,7 +67,7 @@ export function createDesktopScenario({
   let missingCredential
   let displayName
   let active = false
-  let phase = 'configuration'
+  let phase = 'native'
   let modelFailure
   let reportModelFailure
   const modelFailed = new Promise(resolve => {
@@ -80,6 +87,29 @@ export function createDesktopScenario({
   function assertPublicOutput(output) {
     for (const value of [configFile, missingCredential, ENDPOINT, searchApi.provider.base_url])
       assert.equal(output.includes(value), false, 'Search output disclosed private configuration')
+  }
+
+  function nativeSearchEvents(body) {
+    const output = toolOutputText(body, INVENTORY_CALL)
+    if (output === null) {
+      assert.ok(
+        !modelRequestTexts(body).includes(`${PLUGIN}:web-search`),
+        'The untagged task advertised the bundled search skill'
+      )
+      // Inspect actual tools without issuing a search to a native service.
+      const code = `text(ALL_TOOLS.filter(t => t.name === 'web__run' || t.name.includes('${PLUGIN.replaceAll('-', '_')}__')).map(t => t.name))`
+      return selectedToolCall(INVENTORY_CALL, { codeMode: selectProgrammaticExec(body, code) })
+    }
+    const names = JSON.parse(output)
+    const hosted = wireDeclarations(body, 'responses').some(tool => tool.type === 'web_search')
+    assert.ok(hosted || names.includes('web__run'), 'The model lost native web search')
+    assert.deepEqual(
+      names.filter(name => name !== 'web__run'),
+      [],
+      'The untagged task exposed the bundled search plugin alongside native search'
+    )
+    completed.add(phase)
+    return [assistantMessage(completion())]
   }
 
   function inspectConfiguration(body) {
@@ -177,8 +207,10 @@ export function createDesktopScenario({
 
   async function send(control, next, expectedTask) {
     phase = next
+    const mention =
+      phase === 'native' ? '' : ` [$${displayName}](plugin://${PLUGIN}@wework-personal)`
     await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
-      value: `${PREFIX}_${phase}${phase === 'success' ? ` ${searchApi.query}` : ''} [$${displayName}](plugin://${PLUGIN}@wework-personal)`,
+      value: `${PREFIX}_${phase}${phase === 'success' ? ` ${searchApi.query}` : ''}${mention}`,
     })
     await control.command('clickWhenEnabled', ACTIVE_SEND_BUTTON_SELECTOR)
     await Promise.race([
@@ -226,8 +258,17 @@ export function createDesktopScenario({
   }
 
   return {
+    codexConfigToml: 'web_search = "cached"',
+
     async prepareApp({ appEnvironment, control }) {
       assert.ok(appEnvironment.HOME, 'The desktop runner must provide an isolated HOME')
+      // This custom provider has no standalone endpoint. Hosted search needs full Responses.
+      const capabilities = join(executorHome, 'capabilities')
+      await mkdir(capabilities, { recursive: true })
+      await writeFile(
+        join(capabilities, 'model-catalog-overrides.json'),
+        JSON.stringify([{ slug: DEFAULT_MODEL_ID, fields: { use_responses_lite: false } }])
+      )
       searchApi = createSearchApiFixture(control.url)
       configFile = join(appEnvironment.HOME, '.config', 'wework-web-search', 'config.json')
       appEnvironment.WEWORK_SEARCH_CONFIG = configFile
@@ -284,7 +325,8 @@ export function createDesktopScenario({
       await createSingleRootLocalProject(control, workspacePath, 'builtin-web-search', uiTimeoutMs)
       await selectE2EModel(control)
       active = true
-      const original = await send(control, 'configuration')
+      const original = await send(control, 'native')
+      await send(control, 'configuration', original)
       assert.equal(configurationObserved, true)
       await send(control, 'unconfigured', original)
       assert.equal(searchFailureObserved, true)
@@ -295,7 +337,10 @@ export function createDesktopScenario({
       await send(control, 'success', original)
       assert.equal(searchSuccessObserved, true)
       await send(control, 'continuation', original)
-      assert.deepEqual([...completed], ['configuration', 'unconfigured', 'success', 'continuation'])
+      assert.deepEqual(
+        [...completed],
+        ['native', 'configuration', 'unconfigured', 'success', 'continuation']
+      )
       assert.equal(successfulAnswerObserved, true)
       console.log(
         '[builtin-web-search-success]',
@@ -333,6 +378,8 @@ export function createDesktopScenario({
         let events
         if (codexRequestKind(body) === 'prewarm') {
           events = [assistantMessage('Ready')]
+        } else if (phase === 'native') {
+          events = nativeSearchEvents(body)
         } else if (phase === 'continuation') {
           assert.equal(searchFailureObserved, true)
           assert.equal(searchSuccessObserved, true)

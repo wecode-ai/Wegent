@@ -115,7 +115,7 @@ pub struct LoopItemDetailResponse {
     #[serde(flatten)]
     pub item: LoopItemResponse,
     pub edit_context: Option<Value>,
-    pub related_issues: Vec<LoopItemResponse>,
+    pub related_issues: Vec<RelatedIssue>,
 }
 
 /// `LoopItemPermissions` (`app.schemas.delivery`).
@@ -197,38 +197,9 @@ struct SingleItem<'a> {
     execution: Option<&'a ExecutionFullRow>,
 }
 
-/// `LoopItemService.detail_values`: the `response_values` body plus the
-/// related issues the caller can see. `role` is the access the detail guard
-/// already resolved; the projection reuses it instead of reading access again
-/// (the source passes the same `CloudProjectAccess` into `response_values`).
-pub async fn detail_values(
-    state: &LoopItemReads<'_>,
-    item: TaskItemFullRow,
-    current_user: &UserRow,
-    project: &ProjectFacts<'_>,
-    role: &str,
-) -> Result<LoopItemDetailResponse, HttpError> {
-    // Resolve the main issue and its relatives in a single read context.
-    let mut items = LoopItemRepository::new(state.mysql)
-        .related_task_items(&item)
-        .await
-        .map_err(HttpError::internal)?;
-    items.insert(0, item);
-    let mut responses = response_values_many_with_role(state, &items, current_user, project, role)
-        .await?
-        .into_iter();
-    let base = responses.next().ok_or_else(HttpError::internal_detail)?;
-    let related_issues = if base.can_view_detail {
-        responses.filter(|issue| issue.can_view_detail).collect()
-    } else {
-        Vec::new()
-    };
-    Ok(LoopItemDetailResponse {
-        item: base,
-        edit_context: None,
-        related_issues,
-    })
-}
+#[path = "issue_hierarchy.rs"]
+mod hierarchy;
+pub use hierarchy::{IssueSummary, RelatedIssue, detail_values};
 
 /// `_human_binding_items`' metadata guard
 /// (`app/services/collaboration_human_assignments.py:82-89`): a stored
@@ -338,6 +309,32 @@ async fn response_values_with_execution(
         Some(SingleItem { execution }),
     )
     .await
+}
+
+// A round assignee works for the group. Only a matching, visible coordination
+// record lets a group coexist with a direct assignee on the same Issue.
+fn group_ownership(
+    item: &TaskItemFullRow,
+    metadata: &ItemMetadata,
+    coordinated: bool,
+) -> (Option<String>, Option<String>) {
+    let Some(group) = metadata.collaboration_group.as_ref() else {
+        return (None, None);
+    };
+    let assigned = item.assignee_user_id.is_some_and(|id| id != 0)
+        || item
+            .assignee_agent_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty())
+        || item.assignee_team_id.is_some_and(|id| id != 0);
+    if assigned && !coordinated {
+        return (None, None);
+    }
+    let id = crate::project_group_access::member_id(group);
+    if id.is_empty() {
+        return (None, None);
+    }
+    (Some(id), json_string(group.get("name")))
 }
 
 pub(super) async fn coordination_view(
@@ -536,25 +533,6 @@ async fn response_values_in_context(
         None => None,
     };
 
-    // `metadata.get("collaboration_group")`; a concrete assignee wins over the
-    // group projection (`if item.assignee_user_id or item.assignee_agent_id or
-    // item.assignee_team_id: group = None`).
-    let has_assignee = item.assignee_user_id.is_some_and(|id| id != 0)
-        || item
-            .assignee_agent_id
-            .as_deref()
-            .is_some_and(|id| !id.is_empty())
-        || item.assignee_team_id.is_some_and(|id| id != 0);
-    let collaboration_group = (!has_assignee)
-        .then(|| json_object(metadata.collaboration_group.as_ref()))
-        .flatten();
-    let assignee_group_id = collaboration_group
-        .as_ref()
-        .and_then(|group| json_string(group.get("id")));
-    let assignee_group_name = collaboration_group
-        .as_ref()
-        .and_then(|group| json_string(group.get("name")));
-
     // `_present_cached_ai_state` then `execution_ai_state` (when a run exists).
     let cached_ai_state = present_cached_ai_state(
         state,
@@ -661,6 +639,8 @@ async fn response_values_in_context(
     } else {
         None
     };
+    let (assignee_group_id, assignee_group_name) =
+        group_ownership(item, metadata, coordination.is_some());
     Ok(LoopItemResponse {
         id: item.id.clone(),
         cloud_project_id: item.cloud_project_id.clone(),
@@ -709,7 +689,15 @@ async fn response_values_in_context(
         execution_error: overlay
             .error
             .or_else(|| json_string(metadata.execution_error.as_ref())),
-        automation: json_object(metadata.automation.as_ref()),
+        automation: json_object(metadata.automation.as_ref()).map(|mut automation| {
+            // Historical member dispatches stored private routing in the shared Issue context.
+            if let Some(fields) = automation.as_object_mut() {
+                fields.remove("assistant_roster_entry_id");
+                fields.remove("assistant_endpoint_ref");
+                fields.remove("assistant_autonomy_policy");
+            }
+            automation
+        }),
         workflow: json_object(metadata.workflow.as_ref()).map(|workflow| workflow_view(&workflow)),
         execution_config: execution_config_view(metadata.execution_config.as_ref()),
         priority: item.priority.clone().unwrap_or_default(),

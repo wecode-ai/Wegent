@@ -15,7 +15,103 @@ fn retryable_dispatch_error(error: &AppIpcError) -> bool {
     )
 }
 
+#[derive(Default)]
+struct TurnWait {
+    latest: Option<(u64, String)>,
+    ids: std::collections::HashSet<String>,
+}
+
+impl TurnWait {
+    // Only strictly ordered revisions prove supersession. Older installations
+    // persisted no version, so those intents need the normal cloud check.
+    fn register(&mut self, id: &str, version: u64) -> Option<(String, String)> {
+        let new_id = self.ids.insert(id.to_owned());
+        if version == 0 || (!new_id && self.latest.as_ref().is_some_and(|(v, _)| *v >= version)) {
+            return None;
+        }
+        let (old, current) = match &self.latest {
+            Some((v, _)) if *v == version => return None,
+            Some((v, current)) if *v > version => (id.to_owned(), current.clone()),
+            _ => {
+                let (_, old) = self.latest.replace((version, id.to_owned()))?;
+                (old, id.to_owned())
+            }
+        };
+        if old == current {
+            return None;
+        }
+        self.ids.remove(&old);
+        Some((old, current))
+    }
+}
+
+// SQLite owns the work. This index only shortens the wait until the next reconciliation.
+#[derive(Default)]
+pub(super) struct DispatchWaits {
+    waiting: Mutex<std::collections::HashMap<String, TurnWait>>,
+    ready: Mutex<std::collections::VecDeque<TurnWait>>,
+    pub(super) wake: tokio::sync::Notify,
+}
+
+impl DispatchWaits {
+    pub(super) fn release(&self, task: &str) {
+        if let Some(wait) = self.waiting.lock().unwrap().remove(task) {
+            self.ready.lock().unwrap().push_back(wait);
+            self.wake.notify_one();
+        }
+    }
+}
+
 impl RuntimeWorkRpcHandler {
+    pub(super) fn wait_for_issue_turn(&self, task: &str, id: &str, version: u64) {
+        if self.store.is_deleted_archived_task_id(task) {
+            return;
+        }
+        let previous = self
+            .dispatch_waits
+            .waiting
+            .lock()
+            .unwrap()
+            .entry(task.to_owned())
+            .or_default()
+            .register(id, version);
+        if let Some((old, current)) = previous {
+            if let Err(error) = self
+                .issue_store_pool
+                .open(&self.task_store_path)
+                .and_then(|store| store.discard_superseded_dispatch(&old, &current))
+            {
+                log_executor_event("Dispatch cleanup deferred", &[("error", error.to_string())]);
+            }
+        }
+        // Release may have raced persistence of the busy outcome.
+        if !self.is_busy_local_task(task) {
+            self.dispatch_waits.release(task);
+        }
+    }
+
+    pub(super) async fn resume_issue_dispatches(&self) -> Result<(), AppIpcError> {
+        let gate = self.task_send_gate("stand-in-dispatch-reconciliation");
+        let _guard = gate.lock().await;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
+        loop {
+            let Some(wait) = self.dispatch_waits.ready.lock().unwrap().pop_front() else {
+                break;
+            };
+            for id in wait.ids {
+                if let Some(intent) = store.stand_in_dispatch(&id).map_err(settings_error)? {
+                    if intent["errorCode"] == "stand_in_busy" {
+                        self.retry_dispatch(&store, id, &intent).await;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn queue_stand_in_dispatches(
         &self,
         configs: &[Value],
@@ -82,12 +178,15 @@ impl RuntimeWorkRpcHandler {
         pending
             .into_iter()
             .map(|config| {
-                store.queue_stand_in_dispatch(&json!({
-            "backendUrl":backend,"deviceId":self.device_id,"userId":config["userId"],
-            "projectId":config["projectId"],"issueId":issue["id"],"roleId":config["id"],
-            "manual":config["manual"] == true,"intakeRouted":config["intakeRouted"] == true,
-            "binding":issue["human_task_binding"]
-        })).map_err(settings_error)
+                let intent = json!({
+                    "backendUrl":backend,"deviceId":self.device_id,"userId":config["userId"],
+                    "projectId":config["projectId"],"issueId":issue["id"],"roleId":config["id"],
+                    "manual":config["manual"] == true,"intakeRouted":config["intakeRouted"] == true,
+                    "binding":binding
+                });
+                store
+                    .queue_issue_dispatch(&intent, issue["version"].as_u64())
+                    .map_err(settings_error)
             })
             .collect()
     }
@@ -143,37 +242,58 @@ impl RuntimeWorkRpcHandler {
         {
             let attempts = intent["retryCount"].as_u64().unwrap_or_default();
             let delay = (5i64 * (1i64 << attempts.saturating_sub(1).min(10))).min(3600);
-            if intent["lastAttemptAt"]
+            if intent["errorCode"] == "stand_in_busy"
+                && intent["binding"]["dispatchRoundId"] == "direct"
+                && intent["manual"] != true
+            {
+                let identity = super::stand_in::stand_in_issue_identity(
+                    &json!({"userId":intent["userId"], "id":intent["roleId"], "projectStore":"cloud", "projectId":intent["projectId"]}),
+                    &json!({"id":intent["issueId"]}),
+                );
+                let task = self.store.issue_conversation(&identity).unwrap_or(identity);
+                if self.is_busy_local_task(&task) {
+                    self.wait_for_issue_turn(
+                        &task,
+                        &id,
+                        intent["issueVersion"].as_u64().unwrap_or_default(),
+                    );
+                    continue;
+                }
+            } else if intent["lastAttemptAt"]
                 .as_i64()
                 .is_some_and(|at| at + delay > now)
             {
                 continue;
             }
-            let result = self.reconcile_stand_in_dispatch(&store, &intent).await;
-            log_executor_event(
-                "stand-in dispatch reconciliation",
-                &[
-                    ("intent_id", id.clone()),
-                    (
-                        "code",
-                        result
-                            .as_ref()
-                            .err()
-                            .map(|error| error.code.clone())
-                            .unwrap_or_else(|| "completed".into()),
-                    ),
-                ],
-            );
-            // This attempt owns one intent and can retire a permanent rejection.
-            self.settle_stand_in_dispatches(
-                &[id],
-                result
-                    .as_ref()
-                    .err()
-                    .filter(|error| retryable_dispatch_error(error)),
-            );
+            self.retry_dispatch(&store, id, &intent).await;
         }
         Ok(())
+    }
+
+    async fn retry_dispatch(&self, store: &LocalTaskStore, id: String, intent: &Value) {
+        let result = self.reconcile_stand_in_dispatch(store, intent).await;
+        log_executor_event(
+            "stand-in dispatch reconciliation",
+            &[
+                ("intent_id", id.clone()),
+                (
+                    "code",
+                    result
+                        .as_ref()
+                        .err()
+                        .map(|error| error.code.clone())
+                        .unwrap_or_else(|| "completed".into()),
+                ),
+            ],
+        );
+        // This attempt owns one intent and can retire a permanent rejection.
+        self.settle_stand_in_dispatches(
+            &[id],
+            result
+                .as_ref()
+                .err()
+                .filter(|error| retryable_dispatch_error(error)),
+        );
     }
 
     async fn reconcile_stand_in_dispatch(
