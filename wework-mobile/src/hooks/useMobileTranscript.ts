@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 
-import { chatReducer, type ChatAction } from '@/domain/chatReducer'
+import { chatReducer, transcriptEventIdentity, type ChatAction } from '@/domain/chatReducer'
 import { userMessageIndices } from '@/domain/editableGuidance'
 import { resolveMobileUserInput } from '@/domain/requestUserInput'
 import { olderTranscriptPage, type TranscriptEdges } from '@/domain/runtimeTranscript'
-import { withoutSupersededChildren } from '@/domain/transcriptChildren'
 import {
   changedStreamIndex,
   createPreviewOverlay,
@@ -13,7 +12,6 @@ import {
 import {
   excludeSupersededMessages,
   hydrateRuntimeTranscript,
-  transcriptEventIdentity,
 } from '@/domain/runtimeTranscriptHydration'
 import { requestUserInputResponseKey } from '../../../packages/chat-core/src/runtime-user-input'
 import { MobileTransportError } from '@/services/mobileAbort'
@@ -360,8 +358,11 @@ export function useMobileTranscript(
     (address: RuntimeTaskAddress, action: ChatAction) => {
       const entry = entryFor(address)
       if (action.type === 'stream') {
-        const { subtaskId, threadId } = transcriptEventIdentity(action)
-        if (threadId && entry.threadId && threadId !== entry.threadId) {
+        const identity = transcriptEventIdentity(action.event.payload)
+        if (!identity || (identity.taskId && identity.taskId !== address.taskId)) return
+        const { subtaskId, threadId } = identity
+        const currentThread = entry.threadId ?? address.threadId
+        if (threadId && currentThread && threadId !== currentThread) {
           if (entry.hydrationMessages) entry.buffered.push(action)
           return
         }
@@ -543,6 +544,7 @@ export function useMobileTranscript(
           const hydrated = hydrateRuntimeTranscript(previous, transcript, buffered, entry.loaded, {
             superseded: entry.supersededTurnIds,
             changedThread,
+            previousThreadId: previousThread,
             recovering,
             edges: entry.edges,
           })
@@ -637,12 +639,10 @@ export function useMobileTranscript(
               type: 'prepend' as const,
               messages: excludeSupersededMessages(page.messages, superseded),
               boundary: page.boundary,
+              superseded,
             }
             const prependHistory = (rows: ChatMessage[]) =>
-              withoutSupersededChildren(
-                chatReducer(excludeSupersededMessages(rows, superseded), prepend),
-                superseded
-              )
+              chatReducer(excludeSupersededMessages(rows, superseded), prepend)
             entry.messages = prependHistory(entry.messages)
             for (const settled of entry.settledInputs.values())
               entry.messages = chatReducer(entry.messages, settled)

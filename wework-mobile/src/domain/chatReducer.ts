@@ -1,5 +1,6 @@
 import { userMessageIndex, userMessageIndices } from './editableGuidance'
 import type { JoinedReply } from './runtimeTranscript'
+import { withoutSupersededChildren } from './transcriptChildren'
 import {
   blockPosition,
   replaceBlockContents,
@@ -41,7 +42,7 @@ import {
   isRequestUserInputBlock,
   pendingMobileUserInput,
   retainPendingMobileUserInput,
-  preserveMobileUserInput,
+  reconcileMobileSnapshot,
   resolveMobileUserInput,
   settleMobileUserInput,
 } from './requestUserInput'
@@ -85,10 +86,16 @@ export interface RuntimeStreamEvent {
 export type ChatAction =
   | { type: 'follow-up'; message: ChatMessage; correction?: boolean }
   | { type: 'replace'; messages: RuntimeTranscriptMessage[] }
-  | { type: 'prepend'; messages: RuntimeTranscriptMessage[]; boundary?: JoinedReply }
+  | {
+      type: 'prepend'
+      messages: RuntimeTranscriptMessage[]
+      boundary?: JoinedReply
+      superseded?: ReadonlySet<string>
+    }
   | {
       type: 'merge-latest'
       messages: RuntimeTranscriptMessage[]
+      superseded?: ReadonlySet<string>
       splitReply?: ChatMessage
       running?: boolean
       recovery?: ReadonlyMap<ChatMessage, InterruptedRow>
@@ -175,11 +182,21 @@ export function chatReducer(state: ChatMessage[], action: ChatAction): ChatMessa
     }
     // A binding may move the user. Subsequent projection updates existing
     // rows or inserts an assistant, never reorders the bound snapshot.
-    return retainMessageOrder(bound, resolveMobileUserInput(preserveMobileUserInput(state, next)))
+    return retainMessageOrder(bound, resolveMobileUserInput(reconcileMobileSnapshot(state, next)))
   }
   const reduced = reduceChat(state, action)
-  if (reduced === state) return state
-  const next = resolveMobileUserInput(preserveMobileUserInput(state, reduced))
+  const removed =
+    action.type === 'prepend' || action.type === 'merge-latest' ? action.superseded : undefined
+  // An empty older page may still withdraw a nested child in a retained row.
+  if (reduced === state && !removed?.size) return state
+  const reconciled = reconcileMobileSnapshot(
+    state,
+    reduced,
+    removed?.size
+      ? (block, index, source) => withoutSupersededChildren(block, index, source, removed)
+      : undefined
+  )
+  const next = resolveMobileUserInput(reconciled)
   return action.type === 'user-input-response' || action.type === 'user-input-cancelled'
     ? retainMessageOrder(state, next)
     : next
@@ -833,24 +850,46 @@ function updateAssistantById(
   return state.map((message, messageIndex) => (messageIndex === index ? update(message) : message))
 }
 
-export function streamThreadId(payload: Record<string, unknown>, data: Record<string, unknown>) {
-  return (
-    idValue(payload.threadId) ??
-    idValue(payload.thread_id) ??
-    idValue(data.threadId) ??
-    idValue(data.thread_id)
-  )
+function eventThread(source: Record<string, unknown>) {
+  const camel = idValue(source.threadId)
+  const snake = idValue(source.thread_id)
+  if (camel && snake && camel !== snake) return null
+  return camel ?? snake
+}
+
+// Codex sends the admitted task on start and settlement. A colliding turn
+// ID is not proof that a receipt belongs to the conversation being read.
+export function transcriptEventIdentity(
+  payload: Record<string, unknown>,
+  data = eventData(payload)
+) {
+  const base = eventBase(payload, data)
+  if (data.taskId != null && idValue(data.taskId) !== base.taskId) return
+  const thread = eventThread(payload)
+  const inner = eventThread(data)
+  if (thread === null || inner === null || (thread && inner && thread !== inner)) return
+  let threadId = thread ?? inner
+  if (data.task != null) {
+    const task = record(data.task)
+    const owner = idValue(task.taskId) ?? idValue(task.task_id)
+    const nested = eventThread(task)
+    if (nested === null || (owner && owner !== base.taskId)) return
+    if (nested) {
+      if (!owner || (threadId && threadId !== nested)) return
+      threadId = nested
+    }
+  }
+  return { ...base, threadId }
 }
 
 function streamIdentity(state: ChatMessage[], { payload, name }: RuntimeStreamEvent) {
   const data = eventData(payload)
-  const base = eventBase(payload, data)
-  const subtaskId = base.subtaskId
-  if (!subtaskId) return null
+  const base = transcriptEventIdentity(payload, data)
+  if (!base?.subtaskId) return null
   const identity: StreamIdentity = {
-    subtaskId,
+    subtaskId: base.subtaskId,
     taskId: base.taskId,
-    threadId: streamThreadId(payload, data),
+    threadId: base.threadId,
     clientUserMessageId: base.clientUserMessageId,
     itemId:
       idValue(data.itemId) ??
@@ -860,10 +899,6 @@ function streamIdentity(state: ChatMessage[], { payload, name }: RuntimeStreamEv
       idValue(record(data.block).id) ??
       idValue(record(data.item).id) ??
       idValue(data.call_id),
-  }
-  if (name === 'response.created') {
-    const task = record(data.task)
-    if (base.taskId && task.taskId === base.taskId) identity.threadId ??= idValue(task.threadId)
   }
   return name === 'response.block.updated'
     ? nativeSubagentStatusTarget(state, identity, data)

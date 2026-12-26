@@ -1,19 +1,14 @@
 import { commandExecutionPayload } from '../../../packages/chat-core/src/command-execution'
 import {
-  eventBase,
   eventResult,
   idField,
   recordField,
   stringField,
 } from '../../../packages/chat-core/src/response-api-decoder'
 import { normalizeBlockStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
-import { chatReducer, streamThreadId, type ChatAction } from './chatReducer'
+import { chatReducer, transcriptEventIdentity, type ChatAction } from './chatReducer'
 import { latestPageChildren, latestTranscriptPage, type TranscriptEdges } from './runtimeTranscript'
-import {
-  parentUpdates,
-  refreshRetainedParent,
-  withoutSupersededChildren,
-} from './transcriptChildren'
+import { parentUpdates, refreshRetainedParent } from './transcriptChildren'
 import {
   appendTextDelta,
   hasTextGap,
@@ -37,6 +32,7 @@ export function hydrateRuntimeTranscript(
   options: {
     superseded?: ReadonlySet<string>
     changedThread?: boolean
+    previousThreadId?: string | null
     recovering?: boolean
     edges?: TranscriptEdges
   } = {}
@@ -129,15 +125,15 @@ export function hydrateRuntimeTranscript(
   // A disjoint initial or recovery page precedes these live rows.
   let messages =
     firstOverlap < 0 && (!loaded || recovering)
-      ? chatReducer(retained, { type: 'prepend', messages: incoming })
+      ? chatReducer(retained, { type: 'prepend', messages: incoming, superseded })
       : chatReducer(retained, {
           type: 'merge-latest',
           messages: incoming,
+          superseded,
           splitReply,
           running: transcript.running,
           recovery: recovering ? gaps : undefined,
         })
-  messages = withoutSupersededChildren(messages, superseded)
   const statusByTurn = new Map<string, ChatMessage['status']>()
   const runningCommands = new Map<string, Set<string>>()
   for (const message of snapshot) {
@@ -163,16 +159,19 @@ export function hydrateRuntimeTranscript(
       if (observedText.get(key)?.content !== item.content) observedText.delete(key)
     }
   }
+  const currentThread = transcript.threadId ?? options.previousThreadId
   for (const action of buffered) {
     // Only stream events carry a thread or turn we can match to the new history.
     if (options.changedThread && action.type !== 'stream') continue
     if (action.type === 'stream') {
       const { name, payload } = action.event
       const data = eventResult(payload)
-      const { subtaskId, threadId } = transcriptEventIdentity(action)
+      const identity = transcriptEventIdentity(payload, data)
+      if (!identity || (identity.taskId && identity.taskId !== transcript.taskId)) continue
+      const { subtaskId, threadId } = identity
       if (
         (subtaskId && superseded.has(subtaskId)) ||
-        (threadId && transcript.threadId && threadId !== transcript.threadId) ||
+        (threadId && currentThread && threadId !== currentThread) ||
         (options.changedThread &&
           !threadId &&
           (!subtaskId ||
@@ -206,15 +205,6 @@ export function hydrateRuntimeTranscript(
     messages = chatReducer(messages, action)
   }
   return { messages, resetPagination, edges: latest.edges, firstTurn: latest.first }
-}
-
-export function transcriptEventIdentity(action: Extract<ChatAction, { type: 'stream' }>) {
-  const { payload } = action.event
-  const data = eventResult(payload)
-  return {
-    subtaskId: eventBase(payload, data).subtaskId,
-    threadId: streamThreadId(payload, data),
-  }
 }
 
 export function excludeSupersededMessages<

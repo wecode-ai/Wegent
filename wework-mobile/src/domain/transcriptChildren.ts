@@ -4,9 +4,8 @@ import type {
   RuntimeConversationTurn as Turn,
 } from '../../../packages/chat-core/src/runtime-conversation'
 import { nestWorkbenchProcessingBlocks } from '../../../packages/chat-core/src/workbench-message-reducer'
-import type { ChatMessage } from '@/types/runtime'
+import type { ChatMessage, ChatProcessingBlock, ChatSubagentBlock } from '@/types/runtime'
 import { crossTurnParents, replaceBlockContents } from './mobileSubagents'
-import { createIndexedEditor } from './transcriptRows'
 import type { TranscriptEdges } from './runtimeTranscript'
 
 // Track flat links even after their owner arrives. A later read can replace
@@ -153,27 +152,19 @@ function retainedChildren(children: ProcessingBlock[], removed: ReadonlySet<stri
   return kept ?? children
 }
 
-const editRetainedRow = createIndexedEditor<ChatMessage>()
-
-export function withoutSupersededChildren(rows: ChatMessage[], removed: ReadonlySet<string>) {
-  if (!removed.size) return rows
-  let next = rows
-  rows.forEach((row, i) => {
-    if (!row.blocks?.length) return
-    const parents = crossTurnParents(row.blocks)
-    if (!parents) return
-    let blocks = row.blocks
-    for (const [index, turns] of parents) {
-      const block = blocks[index]!
-      if (block.type !== 'subagent' || !block.children?.length) continue
-      if (!intersects(turns, removed)) continue
-      const children = retainedChildren(block.children, removed)
-      if (children !== block.children)
-        blocks = replaceBlockContents(blocks, index, { ...block, children })
-    }
-    if (blocks !== row.blocks) next = editRetainedRow(next, i, { ...row, blocks })
-  })
-  return next
+// The snapshot reconciler already visits every block to preserve answer state.
+// Only inspect nested output on a parent whose child turns were withdrawn.
+export function withoutSupersededChildren(
+  block: ChatSubagentBlock,
+  index: number,
+  blocks: ChatProcessingBlock[],
+  removed: ReadonlySet<string>
+) {
+  if (!block.children?.length) return block
+  const turns = crossTurnParents(blocks)?.get(index)
+  if (!turns || !intersects(turns, removed)) return block
+  const children = retainedChildren(block.children, removed)
+  return children === block.children ? block : { ...block, children }
 }
 
 function intersects(a: ReadonlySet<string>, b: ReadonlySet<string>) {

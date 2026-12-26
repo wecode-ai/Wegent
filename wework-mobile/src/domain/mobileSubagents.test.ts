@@ -33,7 +33,7 @@ const history = (blocks: Record<string, unknown>[]) =>
   })
 
 describe('Mobile subagent PC projection parity', () => {
-  it.each([8, 128, 512])('keeps child deltas independent of %i main tools', count => {
+  it.each([8, 128, 512])('keeps child and reasoning deltas independent of %i main tools', count => {
     const preview = createPreviewOverlay(
       chatReducer([], {
         type: 'replace',
@@ -41,6 +41,7 @@ describe('Mobile subagent PC projection parity', () => {
       })
     )
     let state = history([
+      { id: 'earlier', type: 'thinking', content: 'First', status: 'streaming' },
       { id: 'root', type: 'thinking', content: 'Main', status: 'streaming' },
       ...Array.from({ length: count }, (_, i) => ({
         id: `tool-${i}`,
@@ -96,6 +97,21 @@ describe('Mobile subagent PC projection parity', () => {
       'content',
       'Read files now'
     )
+    const snapshot = state
+    for (const [block_id, updates, expected] of [
+      ['earlier', { content_delta: ' step' }, 'Main thought'],
+      ['root', { content: '  ' }, 'First step'],
+      ['earlier', { content: '' }, undefined],
+      ['root', { content_delta: 'Next' }, '  Next'],
+    ] as const) {
+      dispatch('response.block.updated', { block_id, updates })
+      expect(preview.rows(state).at(-1)?.streamingThinkingContent).toBe(expected)
+      expect(timeline().blocks).toBe(main)
+      expect(reads).toBe(0)
+    }
+    state = snapshot
+    dispatch('response.block.updated', { block_id: 'root', updates: { content: '' } })
+    expect(state[0]!.streamingThinkingContent).toBe('First')
   })
 
   it('keeps batched parent notes independent of reasoning and hides only exact reply copies', () => {

@@ -15,6 +15,8 @@ import type { WorkbenchMessage } from '../../../packages/chat-core/src/workbench
 import { conversationMessages } from '../../../packages/collaboration/src/conversation/messages'
 import type {
   ChatMessage,
+  ChatProcessingBlock,
+  ChatSubagentBlock,
   ChatToolBlock,
   RequestUserInputPayload,
   RequestUserInputResponse,
@@ -108,12 +110,23 @@ function collectPendingInput(messages: ChatMessage[]): Map<string, RequestUserIn
   return pending
 }
 
-function updateUserInputBlocks(
+type UpdateAgent = (
+  block: ChatSubagentBlock,
+  index: number,
+  blocks: ChatProcessingBlock[]
+) => ChatSubagentBlock
+
+function updateSnapshotBlocks(
   messages: ChatMessage[],
-  update: (block: ChatToolBlock) => ChatToolBlock
+  update: (block: ChatToolBlock) => ChatToolBlock,
+  updateAgent?: UpdateAgent
 ): ChatMessage[] {
   return messages.map(message => {
-    const blocks = message.blocks?.map(block => (block.type === 'tool' ? update(block) : block))
+    const blocks = message.blocks?.map((block, index, source) => {
+      const type = block.type
+      if (type === 'tool') return update(block)
+      return updateAgent && type === 'subagent' ? updateAgent(block, index, source) : block
+    })
     return blocks?.some((block, index) => block !== message.blocks?.[index])
       ? { ...message, blocks }
       : message
@@ -124,14 +137,14 @@ export function applyMobileUserInputResponse(
   messages: ChatMessage[],
   response: RequestUserInputResponse
 ): ChatMessage[] {
-  return updateUserInputBlocks(
+  return updateSnapshotBlocks(
     messages,
     block => applyRequestUserInputResponseToBlock(block, response) as ChatToolBlock
   )
 }
 
 export function settleMobileUserInput(messages: ChatMessage[], key: string): ChatMessage[] {
-  return updateUserInputBlocks(messages, block => {
+  return updateSnapshotBlocks(messages, block => {
     if (
       !isPendingRequestUserInputBlock(block) ||
       requestUserInputPayloadKey(block.renderPayload) !== key
@@ -145,37 +158,42 @@ export function settleMobileUserInput(messages: ChatMessage[], key: string): Cha
   })
 }
 
-export function preserveMobileUserInput(
+export function reconcileMobileSnapshot(
   previous: ChatMessage[],
-  snapshot: ChatMessage[]
+  snapshot: ChatMessage[],
+  updateAgent?: UpdateAgent
 ): ChatMessage[] {
   let previousBlocks: Map<string, ChatToolBlock> | undefined
-  return updateUserInputBlocks(snapshot, block => {
-    if (!isRequestUserInputBlock(block)) return block
-    // Ordinary command output cannot restore an answer. Build the lookup
-    // only when the new page contains a question, preserving the last owner.
-    if (!previousBlocks) {
-      previousBlocks = new Map()
-      for (const message of previous) {
-        for (const prior of message.blocks ?? []) {
-          if (prior.type === 'tool') previousBlocks.set(prior.id, prior)
+  return updateSnapshotBlocks(
+    snapshot,
+    block => {
+      if (!isRequestUserInputBlock(block)) return block
+      // Ordinary command output cannot restore an answer. Build the lookup
+      // only when the new page contains a question, preserving the last owner.
+      if (!previousBlocks) {
+        previousBlocks = new Map()
+        for (const message of previous) {
+          for (const prior of message.blocks ?? []) {
+            if (prior.type === 'tool') previousBlocks.set(prior.id, prior)
+          }
         }
       }
-    }
-    const local = previousBlocks.get(block.id)
-    if (!local || local === block || !isRequestUserInputBlock(local)) return block
-    if (
-      requestUserInputPayloadKey(local.renderPayload) !==
-      requestUserInputPayloadKey(block.renderPayload)
-    )
-      return block
-    if (
-      local.renderPayload.interactionStatus === 'cancelled' &&
-      isPendingRequestUserInputBlock(block)
-    )
-      return local
-    return preserveRequestUserInputResponse(local, block) as ChatToolBlock
-  })
+      const local = previousBlocks.get(block.id)
+      if (!local || local === block || !isRequestUserInputBlock(local)) return block
+      if (
+        requestUserInputPayloadKey(local.renderPayload) !==
+        requestUserInputPayloadKey(block.renderPayload)
+      )
+        return block
+      if (
+        local.renderPayload.interactionStatus === 'cancelled' &&
+        isPendingRequestUserInputBlock(block)
+      )
+        return local
+      return preserveRequestUserInputResponse(local, block) as ChatToolBlock
+    },
+    updateAgent
+  )
 }
 
 export function directApprovalKind(payload: RequestUserInputPayload) {

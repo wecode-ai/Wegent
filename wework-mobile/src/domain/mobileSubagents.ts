@@ -1,4 +1,4 @@
-import BTree from 'sorted-btree'
+import BTree, { EmptyBTree } from 'sorted-btree'
 import {
   mergeProcessingBlockUpdate,
   nestWorkbenchProcessingBlocks,
@@ -61,6 +61,7 @@ interface BlockPosition {
 }
 interface BlockLayout {
   positions: Map<string, BlockPosition>
+  thinkingPositions: BTree<number, boolean>
   crossTurnParents?: Map<number, Set<string>>
   parent?: object
   thinking?: object
@@ -109,6 +110,7 @@ function layout(blocks: ChatProcessingBlock[]) {
   const cached = layouts.get(blocks)
   if (cached) return cached
   const positions = new Map<string, BlockPosition>()
+  let thinkingPositions: BTree<number, boolean> | undefined
   let allRoots = true
   let firstTimed = -1
   let lastTimed = -1
@@ -129,7 +131,9 @@ function layout(blocks: ChatProcessingBlock[]) {
       }
       if (!parent) {
         if (keepsTimelineOpen(block)) collapseBlockers++
-        if (block.type !== 'thinking') {
+        if (block.type === 'thinking') {
+          if (block.content.trim()) (thinkingPositions ??= new BTree()).set(index, true)
+        } else {
           if (firstTimed < 0) firstTimed = index
           lastTimed = index
         }
@@ -146,6 +150,7 @@ function layout(blocks: ChatProcessingBlock[]) {
   add(blocks)
   const result: BlockLayout = {
     positions,
+    thinkingPositions: thinkingPositions ?? EmptyBTree,
     crossTurnParents,
     allRoots,
     firstTimed,
@@ -310,20 +315,27 @@ export function rootProcessingBlocks(blocks: ChatProcessingBlock[] | undefined) 
   if (!blocks?.length) return blocks
   const cached = roots.get(blocks)
   if (cached) return cached
-  const { positions, allRoots } = layout(blocks)
+  const index = layout(blocks)
+  const { positions, allRoots } = index
   if (allRoots) return blocks
   const { children } = projectAgents(blocks)
-  const visible = blocks.filter(block => {
+  const isRoot = (block: ChatProcessingBlock) => {
     if (block.type === 'subagent' || children.has(block.id)) return false
     if (!block.parentToolUseId) return true
     const parent = positions.get(block.parentToolUseId)
     return parent && !parent.parent && blocks[parent.index]?.type !== 'subagent'
+  }
+  const visible = blocks.filter((block, position) => {
+    if (isRoot(block)) return true
+    if (block.type === 'thinking')
+      index.thinkingPositions = index.thinkingPositions.without(position)
+    return false
   })
   if (visible.length === blocks.length) {
     roots.set(blocks, blocks)
     return blocks
   }
-  layout(blocks).visible = new Map(visible.map((block, index) => [block.id, index]))
+  index.visible = new Map(visible.map((block, position) => [block.id, position]))
   roots.set(blocks, visible)
   return visible
 }
@@ -353,11 +365,15 @@ export function thinkingAfterBlock(
   )
     return message.streamingThinkingContent
   if (!thinking) return undefined
-  for (let index = root.length - 1; index >= 0; index--) {
-    const item = root[index]
-    if (item?.type === 'thinking' && item.content.trim()) return item.content
-  }
-  return undefined
+  const last = layout(blocks).thinkingPositions.maxKey()
+  const item = last === undefined ? undefined : blocks[last]
+  return item?.type === 'thinking' ? item.content : undefined
+}
+
+function updatePreviewPosition(positions: BTree<number, boolean>, index: number, content: string) {
+  const present = Boolean(content.trim())
+  if (present === positions.has(index)) return positions
+  return present ? positions.with(index, true) : positions.without(index)
 }
 
 function retainLayout(
@@ -376,6 +392,10 @@ function retainLayout(
     delta || visibleChanged
       ? {
           ...index,
+          thinkingPositions:
+            visibleChanged && block.type === 'thinking'
+              ? updatePreviewPosition(index.thinkingPositions, changed, block.content)
+              : index.thinkingPositions,
           parent:
             visibleChanged && block.type !== 'thinking'
               ? nextTimelineContent(index.parent, block)
@@ -498,8 +518,7 @@ function editProjectedChild(children: ProcessingBlock[], index: number, child: P
   const next = editChild(children, index, child)
   let texts = previewTexts.get(children)
   if (texts) {
-    if (child.type === 'text' && Boolean(child.content.trim()) !== texts.has(index))
-      texts = texts.has(index) ? texts.without(index) : texts.with(index, true)
+    if (child.type === 'text') texts = updatePreviewPosition(texts, index, child.content)
     previewTexts.set(next, texts)
   }
   return next

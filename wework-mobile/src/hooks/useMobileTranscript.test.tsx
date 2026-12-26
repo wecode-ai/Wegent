@@ -161,6 +161,72 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     expect(state.messages.map(message => message.content)).toEqual(['new', 'new-thread'])
   })
 
+  it('binds only task-scoped receipts when the new thread reuses a turn ID', async () => {
+    const history = (threadId?: string) =>
+      projectMobileRuntimeTranscript({
+        ...page(''),
+        threadId,
+        running: true,
+        messages: [],
+        turns: [
+          {
+            id: 'turn',
+            status: 'inProgress',
+            items: [{ id: 'item', type: 'assistant_text', content: 'Live' }],
+          },
+        ],
+      })
+    const notify = (threadId: string, user: string, taskId = first.taskId, direct?: string) =>
+      state.dispatchMessages({
+        type: 'stream',
+        event: {
+          name: 'response.created',
+          payload: {
+            taskId: first.taskId,
+            subtaskId: 'turn',
+            clientUserMessageId: user,
+            threadId: direct,
+            data: {
+              task: { taskId, threadId },
+              response: { status: 'in_progress', turnId: 'turn' },
+            },
+          },
+        },
+      })
+    getTranscript.mockResolvedValueOnce(history('A'))
+    await load()
+    for (const [previous, next] of [
+      ['A', 'B'],
+      ['B', 'A'],
+      ['A', 'B'],
+    ] as const) {
+      const pending = deferred<RuntimeTranscriptResponse>()
+      getTranscript.mockReturnValueOnce(pending.promise)
+      await act(async () => {
+        const read = state.reloadTranscript(first, 'reconnect')
+        notify(previous, 'old-user')
+        pending.resolve(history(next))
+        await read
+      })
+      expect(state.messages[0]?.runtimeClientUserMessageId).toBeUndefined()
+      await act(() => {
+        notify(previous, 'late-user')
+        notify(next, 'wrong-task', 'other')
+        notify(previous, 'conflict', first.taskId, next)
+      })
+      expect(state.messages[0]?.runtimeClientUserMessageId).toBeUndefined()
+      getTranscript.mockResolvedValueOnce(history())
+      await act(async () => {
+        const read = state.reloadTranscript(first, 'reconnect')
+        notify(previous, 'late-buffered')
+        await read
+      })
+      expect(state.messages[0]?.runtimeClientUserMessageId).toBeUndefined()
+      await act(() => notify(next, 'correct'))
+      expect(state.messages[0]?.runtimeClientUserMessageId).toBe('correct')
+    }
+  })
+
   it('keeps superseded turns out of late older pages and stream updates', async () => {
     await load()
     const pending = deferred<RuntimeTranscriptResponse>()
@@ -1961,7 +2027,7 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     expect(before.map(row => row.content)).toEqual(['Question', 'Done!'])
   })
 
-  it('drops a superseded child after its turn rolls out of a shorter page', async () => {
+  it.each(['latest', 'older'])('drops a superseded child on a partial %s page', async source => {
     const { agent, child, current } = nativeChildStream()
     const tail = {
       id: 'tail',
@@ -1998,18 +2064,34 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
               tail,
             ],
       })
-    getTranscript.mockResolvedValueOnce(history(false))
+    getTranscript.mockResolvedValueOnce({
+      ...history(false),
+      hasMoreBefore: true,
+      beforeCursor: 'older',
+    })
     await load()
     const snapshot = state.messages
     const before = [{ content: 'Keep' }, { content: 'Read' }]
     expect(current().children).toMatchObject(before)
-    for (const removed of [[], ['follow-up'], ['follow-up']]) {
-      getTranscript.mockResolvedValueOnce(history(true, removed))
-      await act(async () => {
-        await state.reloadTranscript(first, 'reconnect')
+    if (source === 'older') {
+      getTranscript.mockResolvedValueOnce({
+        ...page(''),
+        messages: [],
+        threadId: 'root',
+        supersededTurnIds: ['follow-up'],
       })
-      expect(current().children).toMatchObject(removed.length ? [{ content: 'Keep' }] : before)
+      await act(() => state.loadMoreMessagesBefore())
+      expect(state.beforeCursor).toBeNull()
+    } else {
+      for (const [step, removed] of [[], ['follow-up'], []].entries()) {
+        getTranscript.mockResolvedValueOnce(history(true, removed))
+        await act(async () => {
+          await state.reloadTranscript(first, 'reconnect')
+        })
+        expect(current().children).toMatchObject(step ? [{ content: 'Keep' }] : before)
+      }
     }
+    expect(current().children).toMatchObject([{ content: 'Keep' }])
     expect(state.messages.map(row => row.subtaskId)).toEqual(['spawn', 'tail'])
     expect(collectMobileSubagents(snapshot)[0]?.children).toMatchObject(before)
   })
