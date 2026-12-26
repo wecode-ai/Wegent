@@ -571,21 +571,12 @@ impl RuntimeWorkIndex {
             self.apply_collection_metadata(collection);
         }
         for (id, change) in changes.tasks {
-            // An append preserves every previously indexed transcript position.
-            let previous = if matches!(
-                &change,
-                sqlite::TaskRowChange::Delta {
-                    clear_messages: false,
-                    ..
-                }
-            ) {
-                self.detach_task(&id)
-            } else {
-                self.remove_task(&id)
-            };
             match change {
+                sqlite::TaskRowChange::CiRemovals(removals) => {
+                    removals.apply(self.tasks.get_mut(&id).expect("validated CI wait task"));
+                }
                 sqlite::TaskRowChange::Full(persisted) => {
-                    let task = if let Some(mut task) = previous {
+                    let task = if let Some(mut task) = self.remove_task(&id) {
                         task.snapshot_revision = persisted.snapshot_revision.clone();
                         persisted.apply_to(&mut task);
                         task
@@ -601,6 +592,12 @@ impl RuntimeWorkIndex {
                     appended,
                     presentations,
                 } => {
+                    // An append preserves every previously indexed transcript position.
+                    let previous = if clear_messages {
+                        self.remove_task(&id)
+                    } else {
+                        self.detach_task(&id)
+                    };
                     let mut task = previous.expect("SQLite turn delta requires a loaded task");
                     apply_sqlite_turn_delta(
                         &mut task,
@@ -612,7 +609,9 @@ impl RuntimeWorkIndex {
                     );
                     self.replace_task(task);
                 }
-                sqlite::TaskRowChange::Deleted => {}
+                sqlite::TaskRowChange::Deleted => {
+                    self.remove_task(&id);
+                }
             }
         }
         for (id, thread) in changes.native_visibility {

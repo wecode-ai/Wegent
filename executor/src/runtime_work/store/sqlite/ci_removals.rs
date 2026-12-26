@@ -4,6 +4,7 @@
 
 //! Persist intermediate CI cancellations without rewriting the task's metadata blob.
 
+use super::ci_waits::{active_wait, Removal, Removals};
 use super::*;
 use crate::runtime_work::CONNECTION_EVENT_SUBSCRIPTIONS;
 
@@ -17,7 +18,7 @@ pub(super) const SCHEMA: &str = "
         subscription_key TEXT NOT NULL,
         revision TEXT NOT NULL,
         generation INTEGER NOT NULL,
-        PRIMARY KEY (task_id, wait_id)
+        PRIMARY KEY (task_id, generation)
     ) STRICT, WITHOUT ROWID;
     CREATE TRIGGER IF NOT EXISTS runtime_work_ci_waits_replaced
     AFTER UPDATE OF metadata ON runtime_work_tasks
@@ -157,13 +158,44 @@ fn invalid() -> io::Error {
     )
 }
 
-#[derive(serde::Deserialize)]
-struct Removal {
-    binding: String,
-    id: String,
-    key: String,
-    revision: String,
-    generation: u64,
+pub(super) fn read_changes(
+    db: &Connection,
+    task: &RuntimeTaskLink,
+    generations: &[u64],
+) -> io::Result<Option<Removals>> {
+    let Some(first) = generations.first() else {
+        return Ok(None);
+    };
+    let mut query = db
+        .prepare_cached(
+            "SELECT binding, wait_id, subscription_key, revision, generation
+             FROM runtime_work_ci_wait_removals
+             WHERE task_id = ?1 AND generation >= ?2 ORDER BY generation",
+        )
+        .map_err(io::Error::other)?;
+    let changes = query
+        .query_map(params![task.local_task_id, first], |row| {
+            Ok(Removal {
+                binding: row.get(0)?,
+                id: row.get(1)?,
+                key: row.get(2)?,
+                revision: row.get(3)?,
+                generation: row.get(4)?,
+            })
+        })
+        .map_err(io::Error::other)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(io::Error::other)?;
+    // Normal metadata writes have the same empty turn record. Checkpoints
+    // may also have folded a prefix of the changes into the base task.
+    if !changes
+        .iter()
+        .map(|r| r.generation)
+        .eq(generations.iter().copied())
+    {
+        return Ok(None);
+    }
+    Ok(Removals::prepare(task, changes))
 }
 
 fn apply(task: &mut PersistedRuntimeTask, bytes: &[u8]) -> io::Result<()> {
@@ -207,12 +239,7 @@ fn remove_subscriptions(handle: &mut Value, mut keys: HashMap<String, bool>) -> 
         else {
             return true;
         };
-        valid &= !*seen
-            && item["wait_for_event"] == true
-            && matches!(
-                item["status"].as_str(),
-                Some("preparing" | "armed" | "pending")
-            );
+        valid &= !*seen && active_wait(item);
         *seen = true;
         false
     });
@@ -273,6 +300,91 @@ pub(super) fn restore(
         }
     }
     Ok(())
+}
+
+#[test]
+fn peers_apply_only_new_ci_removals_and_reload_after_other_writes() {
+    let root = tempfile::tempdir().unwrap();
+    let legacy = root.path().join("index.json");
+    let path = root.path().join("tasks.sqlite");
+    let owner = RuntimeWorkStore::open_device(legacy.clone(), &path, true);
+    let mut task = RuntimeTaskLink::new_pending("task".into(), "".into(), "Task".into());
+    let mut items = Vec::new();
+    for key in ["a", "b", "c", "d", "e", "keep"] {
+        task.runtime_handle["delegatedCiWait"]["scope"][format!("wait-{key}")] = Value::Bool(true);
+        items.push(serde_json::json!({
+            "subscription_key":key, "wait_for_event":true, "status":"armed"
+        }));
+    }
+    task.runtime_handle[CONNECTION_EVENT_SUBSCRIPTIONS] = Value::Array(items);
+    owner.try_upsert_task(task).unwrap();
+    let peer = RuntimeWorkStore::open_device(legacy.clone(), &path, false);
+    let lagging = RuntimeWorkStore::open_device(legacy, &path, false);
+    let remove = |key: &str| {
+        assert!(owner
+            .remove_ci_wait("task", "scope", &format!("wait-{key}"), key, "wait-keep")
+            .unwrap())
+    };
+    let visible = |store: &RuntimeWorkStore| {
+        let task = store.get_task_summary("task").unwrap();
+        (task.snapshot_revision, task.runtime_handle)
+    };
+    let projection = || {
+        peer.read_task("task", |task| {
+            let items = task.runtime_handle[CONNECTION_EVENT_SUBSCRIPTIONS]
+                .as_array()
+                .unwrap();
+            (
+                items.as_ptr(),
+                task.task_list_connection_events.slots.clone(),
+            )
+        })
+        .unwrap()
+    };
+    let original = projection().0;
+    remove("a");
+    let first = projection().1.unwrap();
+    remove("b");
+    remove("c");
+    let (items, slots) = projection();
+    assert_eq!(items, original);
+    assert!(Arc::ptr_eq(&first, &slots.unwrap()));
+    assert_eq!(visible(&peer), visible(&owner));
+
+    // A checkpoint can fold just a prefix of another reader's pending changes.
+    peer.checkpoint_ci_waits(Instant::now() + Duration::from_secs(5))
+        .unwrap();
+    remove("d");
+    assert_eq!(visible(&lagging), visible(&owner));
+    owner
+        .try_update_task("task", |task| {
+            task.runtime_handle["executionRequest"]["user_id"] = serde_json::json!(42);
+        })
+        .unwrap()
+        .unwrap();
+    remove("e");
+    let check_owner = |reader: &RuntimeWorkStore| {
+        assert_eq!(
+            reader.read_task("task", |task| {
+                task.runtime_handle["executionRequest"]["user_id"].as_i64()
+            }),
+            Some(Some(42))
+        );
+        assert_eq!(visible(reader), visible(&owner));
+    };
+    check_owner(&peer);
+    // A gap before an otherwise valid point removal must not hide a changed owner.
+    let sql = Connection::open(&path).unwrap();
+    assert_eq!(
+        sql.execute(
+            "DELETE FROM runtime_work_changes WHERE generation =
+             (SELECT generation - 1 FROM runtime_work_import)",
+            []
+        )
+        .unwrap(),
+        1
+    );
+    check_owner(&lagging);
 }
 
 #[test]

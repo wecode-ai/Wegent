@@ -551,7 +551,7 @@ impl RuntimeTaskLink {
     }
 
     pub fn list_summary(&self) -> Self {
-        self.project_list_summary(false)
+        self.project_list_summary(SummaryTarget::Internal)
     }
 
     pub(super) fn context_search_summary(&self) -> Self {
@@ -573,7 +573,7 @@ impl RuntimeTaskLink {
     }
 
     pub(super) fn task_list_summary(&self) -> Self {
-        self.project_list_summary(true)
+        self.project_list_summary(SummaryTarget::ClientList)
     }
 
     pub(super) fn control_continuation_snapshot(&self) -> Self {
@@ -615,7 +615,7 @@ impl RuntimeTaskLink {
         }
     }
 
-    // Cancellation checks the current identity and a single journal row.
+    // Cancellation and observation check the identity and a single journal row.
     // Never copy the frozen completion set or sibling payloads for that check.
     pub(super) fn event_identity_snapshot(&self) -> Self {
         self.execution_snapshot_without(&[
@@ -649,8 +649,8 @@ impl RuntimeTaskLink {
         )
     }
 
-    fn project_list_summary(&self, share_connection_events: bool) -> Self {
-        let events = if share_connection_events {
+    fn project_list_summary(&self, target: SummaryTarget) -> Self {
+        let events = if matches!(target, SummaryTarget::ClientList) {
             self.runtime_handle
                 .get(CONNECTION_EVENT_SUBSCRIPTIONS)
                 .and_then(Value::as_array)
@@ -658,10 +658,8 @@ impl RuntimeTaskLink {
         } else {
             None
         };
-        let runtime_handle = Value::Object(project_runtime_handle_list(
-            &self.runtime_handle,
-            events.is_some(),
-        ));
+        let runtime_handle =
+            Value::Object(project_runtime_handle_list(&self.runtime_handle, target));
         self.with_projected_handle(runtime_handle, events.unwrap_or_default())
     }
 
@@ -1127,7 +1125,10 @@ fn local_task_json_with_location(
         Value::Object(handle) => handle,
         _ => Map::new(),
     };
-    runtime_handle.retain(|key, _| !runtime_handle_list_payload_key(key));
+    runtime_handle.retain(|key, _| !runtime_handle_list_payload_key(key) && !private_ci_field(key));
+    if let Some(Value::Object(result)) = runtime_handle.get_mut("standInResult") {
+        result.retain(|key, _| !private_ci_result_field(key));
+    }
     apply_runtime_handle_list_summary_fields(&mut runtime_handle, fields);
     apply_runtime_handle_identity(&mut runtime_handle, &link, permissions);
     let mut task = Map::new();
@@ -1386,26 +1387,66 @@ fn apply_runtime_handle_identity(
 }
 
 pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<String, Value> {
-    project_runtime_handle_list(runtime_handle, false)
+    project_runtime_handle_list(runtime_handle, SummaryTarget::Client)
+}
+
+enum SummaryTarget {
+    Internal,
+    Client,
+    ClientList,
+}
+
+// Only the executor consumes the live and frozen sets of wait IDs. Filter
+// before cloning so a task-list request never copies either set into IPC.
+fn private_ci_field(key: &str) -> bool {
+    matches!(
+        key,
+        "delegatedCiWait"
+            | "delegatedCiWaitSeq"
+            | "delegatedCiClosedCommand"
+            | "delegatedCiRepositories"
+    )
+}
+
+fn private_ci_result_field(key: &str) -> bool {
+    matches!(key, "ciWaits" | "ciWaitsSeq" | "ciOutcome")
 }
 
 fn project_runtime_handle_list(
     runtime_handle: &Value,
-    share_connection_events: bool,
+    target: SummaryTarget,
 ) -> Map<String, Value> {
+    let client = !matches!(target, SummaryTarget::Internal);
     let mut summary: Map<String, Value> = runtime_handle
         .as_object()
         .map(|object| {
             object
                 .iter()
-                .filter(|(key, _)| !runtime_handle_list_payload_key(key))
-                .map(|(key, value)| (key.clone(), value.clone()))
+                .filter(|(key, _)| {
+                    !(runtime_handle_list_payload_key(key) || client && private_ci_field(key))
+                })
+                .map(|(key, value)| {
+                    if client && key == "standInResult" {
+                        if let Some(result) = value.as_object() {
+                            let visible = result
+                                .iter()
+                                .filter(|(field, _)| !private_ci_result_field(field))
+                                .map(|(field, value)| (field.clone(), value.clone()))
+                                .collect();
+                            return (key.clone(), Value::Object(visible));
+                        }
+                    }
+                    (key.clone(), value.clone())
+                })
                 .collect()
         })
         .unwrap_or_default();
     apply_runtime_handle_list_summary_fields(
         &mut summary,
-        runtime_handle_list_summary_fields(runtime_handle, !share_connection_events),
+        runtime_handle_list_summary_fields(
+            runtime_handle,
+            !matches!(target, SummaryTarget::ClientList),
+        ),
     );
     summary
 }

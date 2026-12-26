@@ -548,13 +548,7 @@ impl RuntimeWorkRpcHandler {
         let projection = event_store::lock_projection(task);
         let path = self.event_subscription_path();
         if event_store::has_pending_ci_settlement(&path, task)? {
-            let current =
-                event_store::read(&path, event_store::Scope::TaskProjection(task), |state| {
-                    Ok(state.clone())
-                })?;
-            if !self.project_task_connection_subscriptions(&projection, current) {
-                return Err(projection_error());
-            }
+            self.reconcile_task_projection(&projection)?;
         }
         Ok(())
     }

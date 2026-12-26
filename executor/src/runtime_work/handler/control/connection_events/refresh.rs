@@ -12,14 +12,18 @@ impl RuntimeWorkRpcHandler {
             .store
             .read_task(task, RuntimeTaskLink::shell_execution_snapshot)
             .ok_or_else(|| invalid("Conversation not found"))?;
-        if context.ci_only() {
+        let ci_only = context.ci_only();
+        if ci_only {
             self.authorize_ci_task(&context, &link).await?;
-        } else {
-            self.authorize_connection_event_target(&context, &link)
-                .await?;
         }
+        self.authorize_connection_event_target(&context, &link)
+            .await?;
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
         let _guard = gate.lock().await;
+        if ci_only {
+            // The assignment may change while cloud access or the task gate is pending.
+            self.check_current_ci_binding(&link)?;
+        }
         let id = self.subscription_id(task, &key);
         let mut record = event_store::read(
             &self.event_subscription_path(),

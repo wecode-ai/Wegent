@@ -831,14 +831,8 @@ impl RuntimeWorkRpcHandler {
             }
             self.check_current_ci_binding(&link)?;
             let projection = event_store::lock_projection(task);
-            let projected = event_store::read(
-                &self.event_subscription_path(),
-                event_store::Scope::TaskProjection(task),
-                |state| Ok(state.clone()),
-            )?;
-            if !self.project_task_connection_subscriptions(&projection, projected)
-                || self.store.read_loaded_task(task, projected_wait) != Some(true)
-            {
+            self.reconcile_task_projection(&projection)?;
+            if self.store.read_loaded_task(task, projected_wait) != Some(true) {
                 return Err(ci::projection_error());
             }
         }
@@ -986,14 +980,29 @@ impl RuntimeWorkRpcHandler {
                 let task = snapshot["task_id"].as_str().unwrap_or_default().to_owned();
                 by_task.entry(task).or_default().push((id, snapshot));
             }
-            let mut workers = stream::iter(by_task.into_values())
-                .map(|records| async move {
+            let mut workers = stream::iter(by_task)
+                .map(|(task, records)| async move {
+                    let mut project_observations = false;
                     for (id, snapshot) in records {
-                        if let Err(error) =
-                            Box::pin(self.poll_conversation_subscription(&id, snapshot)).await
+                        if let Err(error) = Box::pin(self.poll_subscription(
+                            &id,
+                            snapshot,
+                            &mut project_observations,
+                        ))
+                        .await
                         {
                             log_executor_event(
                                 "Conversation event processing deferred",
+                                &[("code", error.code)],
+                            );
+                        }
+                    }
+                    if project_observations {
+                        if let Err(error) =
+                            self.reconcile_task_projection(&event_store::lock_projection(&task))
+                        {
+                            log_executor_event(
+                                "Conversation event projection deferred",
                                 &[("code", error.code)],
                             );
                         }
@@ -1009,10 +1018,27 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    #[cfg(test)]
     async fn poll_conversation_subscription(
         &self,
         id: &str,
         snapshot: Value,
+    ) -> Result<(), AppIpcError> {
+        let task = snapshot["task_id"].as_str().unwrap().to_owned();
+        let mut project_observations = false;
+        self.poll_subscription(id, snapshot, &mut project_observations)
+            .await?;
+        if project_observations {
+            self.reconcile_task_projection(&event_store::lock_projection(&task))?;
+        }
+        Ok(())
+    }
+
+    async fn poll_subscription(
+        &self,
+        id: &str,
+        snapshot: Value,
+        project_observations: &mut bool,
     ) -> Result<(), AppIpcError> {
         let settling = snapshot["ci_settlement_pending"] == true;
         let cleanup = ci::queue_cleanup_pending(&snapshot);
@@ -1145,16 +1171,20 @@ impl RuntimeWorkRpcHandler {
             }
             return self.save_event_subscription(id, &record);
         }
-        self.collect_or_cancel_subscription(id, record, false).await
+        self.collect_or_cancel_subscription(id, record, Some(project_observations))
+            .await
     }
 
     async fn collect_or_cancel_subscription(
         &self,
         id: &str,
         record: Value,
-        cloud: bool,
+        local_batch: Option<&mut bool>,
     ) -> Result<(), AppIpcError> {
-        if let Err(error) = Box::pin(self.collect_conversation_subscription(id, record)).await {
+        let cloud = local_batch.is_none();
+        if let Err(error) =
+            Box::pin(self.collect_conversation_subscription(id, record, local_batch)).await
+        {
             let mut record = event_store::read(
                 &self.event_subscription_path(),
                 event_store::Scope::Row("operations", id),
@@ -1197,11 +1227,19 @@ impl RuntimeWorkRpcHandler {
         &self,
         id: &str,
         mut record: Value,
+        local_batch: Option<&mut bool>,
     ) -> Result<(), AppIpcError> {
         let task = record["task_id"].as_str().unwrap().to_owned();
+        let observing_ci = record["ci_binding"].is_string() && record["status"] == "armed";
         let Some(link) = self
             .store
-            .read_task(&task, RuntimeTaskLink::shell_execution_snapshot)
+            .read_task(&task, |link| {
+                if observing_ci {
+                    link.event_identity_snapshot()
+                } else {
+                    link.shell_execution_snapshot()
+                }
+            })
             .filter(|link| link.status != "archived" && !self.archived_link_is_deleted(link))
         else {
             record["status"] = json!("cancelled");
@@ -1281,9 +1319,11 @@ impl RuntimeWorkRpcHandler {
                         .ok_or_else(|| invalid("Subscription no longer exists"))
                 },
             )?;
-            if record["status"] == "cancelled" {
+            if !matches!(record["status"].as_str(), Some("armed" | "pending")) {
                 return Ok(());
             }
+            let deferred = local_batch.filter(|_| observing_ci && record["status"] == "armed");
+            let previous = deferred.as_ref().map(|_| record.clone());
             record["last_collected_at"] = observation["last_collected_at"].clone();
             record["resource_states"] = observation["resource_states"].clone();
             record["observed_events"] = json!(observation["sequence"]
@@ -1294,15 +1334,34 @@ impl RuntimeWorkRpcHandler {
                 record["error_code"] = observation["error_code"].clone();
                 record["retry_pending"] = observation["retry_pending"].clone();
             }
-            if !record["error_code"].is_null() && record["status"] == "armed" {
-                return self.save_event_subscription(id, &record);
+            if record["error_code"].is_null() || record["status"] != "armed" {
+                let retained = observation["events"]
+                    .as_array()
+                    .ok_or_else(|| invalid("Missing observation events"))?;
+                record["resource_events"] = json!(retained.iter().rev().filter(|entry| resource_delivery::active_observed_event(&record, entry)).take(64).map(|entry| { let event=&entry["event"]; json!({"key":entry["key"],"topicId":event["topicId"],"external":{"headSha":event["external"]["headSha"],"objectKind":event["external"]["objectKind"],"conclusion":event["external"]["payload"]["conclusion"],"status":event["external"]["payload"]["status"]}}) }).collect::<Vec<_>>());
+                if record["pending_wakeup"] == true {
+                    record["pending_wakeup"] = json!(false);
+                }
             }
-            let retained = observation["events"]
-                .as_array()
-                .ok_or_else(|| invalid("Missing observation events"))?;
-            record["resource_events"] = json!(retained.iter().rev().filter(|entry| resource_delivery::active_observed_event(&record, entry)).take(64).map(|entry| { let event=&entry["event"]; json!({"key":entry["key"],"topicId":event["topicId"],"external":{"headSha":event["external"]["headSha"],"objectKind":event["external"]["objectKind"],"conclusion":event["external"]["payload"]["conclusion"],"status":event["external"]["payload"]["status"]}}) }).collect::<Vec<_>>());
-            if record["pending_wakeup"] == true {
-                record["pending_wakeup"] = json!(false);
+            if let (Some(project), Some(previous)) = (deferred, previous) {
+                // Health updates do not change the set of waits. Never overwrite a
+                // concurrent capture, cancellation or replacement with this snapshot.
+                if previous != record {
+                    let _projection = event_store::lock_projection(&task);
+                    event_store::update(
+                        &self.event_subscription_path(),
+                        event_store::Scope::Row("operations", id),
+                        |state| {
+                            if state["operations"][id] == previous {
+                                state["operations"][id] = record;
+                            }
+                            Ok(())
+                        },
+                    )?;
+                }
+                // Reconcile even an unchanged journal after interrupted projection.
+                *project = true;
+                return Ok(());
             }
             self.save_event_subscription(id, &record)?;
         }

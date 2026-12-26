@@ -78,14 +78,20 @@ impl RuntimeWorkRpcHandler {
                 }
                 // A journaled wait can be missing from an interrupted task write.
                 // Reconcile before acknowledging that cancellation.
-                event_store::read(
-                    &self.event_subscription_path(),
-                    event_store::Scope::TaskProjection(task),
-                    |state| Ok(state.clone()),
-                )?
+                event_store::read_task_projection(&self.event_subscription_path(), projection)?
             }
         };
         Ok(self.project_task_connection_subscriptions(projection, full))
+    }
+
+    pub(super) fn reconcile_task_projection(
+        &self,
+        projection: &event_store::ProjectionGuard<'_>,
+    ) -> Result<(), AppIpcError> {
+        let state = event_store::read_task_projection(&self.event_subscription_path(), projection)?;
+        self.project_task_connection_subscriptions(projection, state)
+            .then_some(())
+            .ok_or_else(ci::projection_error)
     }
 
     pub(super) fn project_task_connection_subscriptions(

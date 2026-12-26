@@ -701,7 +701,14 @@ fn task_list_overlay_uses_the_same_compact_subscriptions_as_the_task_response() 
         "external":{"objectKind":"check_run","headSha":"failed-head","conclusion":"failure"}
     });
     let link = RuntimeTaskLink {
-        runtime_handle: json!({"connectionEventSubscriptions":[
+        runtime_handle: json!({
+            "delegatedCiWait":{"scope":{"id":true}},
+            "delegatedCiWaitSeq":{"scope":42},
+            "delegatedCiClosedCommand":"command",
+            "delegatedCiRepositories":{"repo":true},
+            "standInResult":{"status":"waiting_ci","generation":1,
+                "ciWaits":{"id":true},"ciWaitsSeq":42,"ciOutcome":{"status":"cancelled"}},
+            "connectionEventSubscriptions":[
             armed,
             {"subscription_key":"done","status":"delivered","source":source,
              "handled_events":[failure],"resource_events":[{"id":"historical-only"}]},
@@ -714,8 +721,38 @@ fn task_list_overlay_uses_the_same_compact_subscriptions_as_the_task_response() 
         "handled_events":[failure]
     }]);
     let direct = local_task_json(link.clone());
-    let ordinary = local_task_json(link.list_summary());
+    let internal = link.list_summary();
+    for field in [
+        "delegatedCiWait",
+        "delegatedCiWaitSeq",
+        "delegatedCiClosedCommand",
+        "delegatedCiRepositories",
+        "standInResult",
+    ] {
+        assert_eq!(internal.runtime_handle[field], link.runtime_handle[field]);
+    }
+    let ordinary = local_task_json(internal);
     let mut ipc = link.task_list_summary();
+    let client = Value::Object(runtime_handle_list_summary_map(&link.runtime_handle));
+    for handle in [
+        &direct["runtimeHandle"],
+        &ordinary["runtimeHandle"],
+        &ipc.runtime_handle,
+        &client,
+    ] {
+        for field in [
+            "delegatedCiWait",
+            "delegatedCiWaitSeq",
+            "delegatedCiClosedCommand",
+            "delegatedCiRepositories",
+        ] {
+            assert!(handle.get(field).is_none());
+        }
+        assert_eq!(
+            handle["standInResult"],
+            json!({"status":"waiting_ci","generation":1})
+        );
+    }
     assert_eq!(
         direct["runtimeHandle"][CONNECTION_EVENT_SUBSCRIPTIONS],
         expected

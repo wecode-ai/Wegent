@@ -42,7 +42,7 @@ fn repeated_event_reuses_guidance_receipt_after_the_conversation_is_idle() {
             }).unwrap();
 
             assert!(!handler.is_busy_local_task("caller"));
-            handler.collect_conversation_subscription(&subscription_id, pending).await.unwrap();
+            handler.collect_conversation_subscription(&subscription_id, pending, None).await.unwrap();
 
             let saved = event_store::read(
                 &handler.event_subscription_path(),
@@ -98,7 +98,7 @@ fn received_event_enters_the_message_queue_while_the_conversation_is_busy() {
             state["observations"]["observation"] = json!({"events":[{"key":key,"sequence":1,"event":event}]}); Ok(())
         }).unwrap();
         assert!(handler.is_busy_local_task("caller"));
-        handler.collect_conversation_subscription(id,record).await.unwrap();
+        handler.collect_conversation_subscription(id,record,None).await.unwrap();
         let saved = event_store::transact(&handler.event_subscription_path(),|state|Ok(state["operations"][id].clone())).unwrap();
         let receipt = handler.control_get_operation(&context("caller"),&json!({"operation_id":operation})).await.unwrap();
         assert_eq!(receipt["operation"]["delivery_status"],"accepted", "{receipt}");
@@ -106,7 +106,7 @@ fn received_event_enters_the_message_queue_while_the_conversation_is_busy() {
         let queued = handler.turn_scheduler.lock().unwrap().queued_turns.snapshot();
         assert_eq!(queued.len(),1);
         assert_eq!(queued[0].request.extra["resource_event_keys"],json!([key]));
-        handler.collect_conversation_subscription(id,saved).await.unwrap();
+        handler.collect_conversation_subscription(id,saved,None).await.unwrap();
         assert_eq!(handler.turn_scheduler.lock().unwrap().queued_turns.snapshot().len(),1,"The accepted event must not be enqueued twice");
         let unrelated = handler.control_continue(
             &context("caller"), link, json!({
@@ -1120,6 +1120,35 @@ async fn verify_point_cancellations(
     db: &rusqlite::Connection,
     database: &std::path::Path,
 ) {
+    // Both armed waits share the observation collected earlier. Publish the
+    // current health for both in one task update, without launching a turn.
+    db.execute_batch(
+        "CREATE TABLE observation_writes (task TEXT);
+         CREATE TRIGGER count_observations AFTER UPDATE OF metadata ON runtime_work_tasks
+         WHEN NEW.task_id='caller' BEGIN INSERT INTO observation_writes VALUES (NEW.task_id); END;",
+    )
+    .unwrap();
+    Box::pin(handler.dispatch_conversation_connection_events(true, false))
+        .await
+        .unwrap();
+    let observed = handler.store.get_task_summary("caller").unwrap();
+    let armed: Vec<_> = observed.runtime_handle["connectionEventSubscriptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["status"] == "armed")
+        .collect();
+    assert_eq!(armed.len(), 2);
+    assert!(armed.iter().all(|item| item["observed_events"].is_u64()));
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM observation_writes", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    db.execute_batch("DROP TRIGGER count_observations; DROP TABLE observation_writes;")
+        .unwrap();
+
     // A previous release had the two recovery indexes only. Live operations
     // must still work before and during an interrupted maintenance pass.
     let path = handler.event_subscription_path();

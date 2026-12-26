@@ -121,6 +121,170 @@ fn desktop_refresh_reuses_collection_and_queues_cloud_refresh_without_model_work
     });
 }
 
+fn ci_refresh_server(
+    runtime: RuntimeWorkRpcHandler,
+    discovered: Value,
+    counts: Arc<Mutex<(usize, usize)>>,
+) -> axum::Router {
+    let checks = counts.clone();
+    let collections = counts;
+    axum::Router::new()
+        .route("/api/v1/loop-items/issue", axum::routing::get(|headers: axum::http::HeaderMap| async move {
+            let reassigned = headers[axum::http::header::AUTHORIZATION] == "Bearer reassigned";
+            axum::Json(json!({
+                "id":"issue","cloud_project_id":"project","status":"in_progress",
+                "assignee_user_id":if reassigned { 99 } else { 7 },
+                "human_task_binding":{"humanAssignmentId":"initial"},"permissions":{"execute":true}
+            }))
+        }))
+        .route("/api/v1/runtime-tasks/cloud-context", axum::routing::get(move |uri: axum::http::Uri, headers: axum::http::HeaderMap| {
+            assert_eq!(uri.query(), Some("device_id=app-record-83&task_id=task"));
+            checks.lock().unwrap().0 += 1;
+            let session = &headers[axum::http::header::AUTHORIZATION];
+            if session == "Bearer changed" {
+                runtime.store.update_task_without_snapshot("task", |link| {
+                    link.runtime_handle["origin"]["humanAssignmentId"] = json!("replacement");
+                }).unwrap();
+            }
+            let allowed = session != "Bearer hidden";
+            async move { axum::Json(json!({"loop_item_id":"issue","loop_item":{"can_view_detail":allowed}})) }
+        }))
+        .route("/wework/connections/v1/rpc", axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            let input = &body["input"];
+            let result = match body["method"].as_str().unwrap() {
+                "listResources" => json!({"items":[discovered]}),
+                "validate" => input.clone(),
+                "initializeObservation" => json!({"source":input,"checkpoint":{}}),
+                "collectObservation" => {
+                    assert_eq!(input["force"], true);
+                    collections.lock().unwrap().1 += 1;
+                    json!({"events":[],"nextCheckpoint":{"cursor":1},"resourceStates":[{"data":{"state":"OPEN"}}]})
+                }
+                method => panic!("Unexpected connection method: {method}"),
+            };
+            async move { axum::Json(json!({"ok":true,"result":result})) }
+        }))
+}
+
+fn cloud_issue_context(handler: &RuntimeWorkRpcHandler, root: &std::path::Path) -> ControlContext {
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    let mut settings = store.personal_stand_in(7, &handler.device_id).unwrap();
+    settings["primary"] = json!({
+        "enabled":true,"prompt":"Review","preferences":"",
+        "collaboration":{"enabled":true,"allProjects":true,"projects":[],"excludedProjects":[],
+            "tags":[],"policy":{"automatic":true,"askBeforeAct":true}}
+    });
+    store
+        .save_personal_stand_in(7, &handler.device_id, settings)
+        .unwrap();
+    let mut link = RuntimeTaskLink::new_pending_with_runtime(
+        "task".into(),
+        root.display().to_string(),
+        "Review".into(),
+        "acp",
+    );
+    link.runtime_handle = json!({
+        "runtime":"acp","executorSession":{"sessionId":"review-session"},
+        "changeRequests":["https://github.com/org/repo/pull/1"],"executionRequest":{"user_id":7},
+        "origin":{"type":"issue_dispatch","projectStore":"cloud","initiatedBy":"stand_in",
+            "standInId":"@primary","userId":7,"deviceId":handler.device_id,"runtimeTaskId":"task",
+            "publicConversation":true,"trigger":"assignment","cloudProjectId":"project",
+            "loopItemId":"issue","humanAssignmentId":"initial"}
+    });
+    let identity =
+        crate::runtime_work::handler::stand_in_task_permissions::issue_conversation_identity(
+            &link.runtime_handle["origin"],
+        );
+    let mut request = runtime_event_request_from_link(&link);
+    crate::runtime_work::api_context::inject_current_session(
+        &mut request,
+        &handler.device_id,
+        "task",
+    );
+    handler.store.upsert_task(link);
+    handler
+        .store
+        .bind_issue_conversation(&identity, "task")
+        .unwrap();
+    ControlContext::for_connection_events(&request).unwrap()
+}
+
+#[test]
+fn desktop_ci_refresh_requires_current_assignment_and_cloud_task_access() {
+    let _guard = crate::test_env::lock();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let _home = EnvGuard::home(root.path().to_str().unwrap());
+            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false")
+                .with_backend_device_route(Arc::new(Mutex::new(Some("app-record-83".into()))));
+            let source = json!({
+                "providerId":"@wegent/dsh-connection-git/github","profile":"[\"https://github.com\",\"7\"]",
+                "kind":"repository","id":"42","name":"org/repo","transport":"cli",
+                "monitoredObjects":[{"entityKind":"change_request","number":1}]
+            });
+            let counts = Arc::new(Mutex::new((0, 0)));
+            let app = ci_refresh_server(handler.clone(), source.clone(), counts.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            handler.configure_connection_host(json!({
+                "url":format!("http://{address}/wework/connections/v1/rpc"),"token":"a".repeat(64)
+            })).unwrap();
+            let connect = |session: &str| {
+                *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+                    backend_url: format!("http://{address}"),
+                    auth_token: session.into(),
+                    authenticated_user_id: Some(7),
+                    ..Default::default()
+                });
+            };
+            connect("current");
+            let context = cloud_issue_context(&handler, root.path());
+            assert!(context.ci_only());
+            let armed = handler.call(&context, "subscribe_connection_events", json!({
+                "subscription_key":"watch","source":source,"git_wait":"merge","wait_for_event":true,
+                "continuation":"Inspect CI"
+            })).await.unwrap();
+            assert_eq!(armed["subscription"]["status"], "armed");
+            let id = handler.subscription_id("task", "watch");
+            let saved = || event_store::read(
+                &handler.event_subscription_path(), event_store::Scope::Row("operations", &id),
+                |state| Ok(state["operations"][&id].clone())
+            ).unwrap();
+            assert!(saved()["ci_binding"].is_string());
+            let ipc = crate::local::app_ipc::AppIpcServer::new().with_runtime_work_handler(handler.clone());
+            let refresh = || ipc.dispatch("device.execute_command", json!({
+                "command_key":"connection_observation_refresh","args":["task","watch"]
+            }));
+            for (session, checks, collections) in [
+                ("hidden", 1, 0),
+                ("current", 1, 1),
+                ("reassigned", 0, 0),
+                ("changed", 1, 0),
+            ] {
+                connect(session);
+                let before = saved();
+                let (checked, collected) = *counts.lock().unwrap();
+                let result = refresh().await;
+                if session == "current" {
+                    let receipt = result.unwrap();
+                    assert_eq!(receipt["stdout"]["subscription"]["resource_states"][0]["data"]["state"], "OPEN");
+                } else {
+                    assert_eq!(result.unwrap_err().code, "permission_denied", "{session}");
+                    assert_eq!(saved(), before, "{session}");
+                }
+                assert_eq!(*counts.lock().unwrap(), (checked + checks, collected + collections), "{session}");
+                assert!(handler.command_journal.lock().unwrap().is_empty());
+            }
+            server.abort();
+            let _ = server.await;
+        });
+}
+
 #[test]
 fn desktop_cancellation_is_exact_durable_and_does_not_resume_goals_or_models() {
     let _guard = crate::test_env::lock();

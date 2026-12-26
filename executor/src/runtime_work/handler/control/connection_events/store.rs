@@ -405,6 +405,13 @@ pub(super) fn has_pending_ci_settlement(path: &Path, task: &str) -> Result<bool,
         .map_err(storage)
 }
 
+pub(super) fn read_task_projection(
+    path: &Path,
+    projection: &ProjectionGuard<'_>,
+) -> Result<Value, AppIpcError> {
+    load(&open(path)?, Scope::TaskProjection(projection.task))
+}
+
 pub(super) fn read<T>(
     path: &Path,
     scope: Scope<'_>,
