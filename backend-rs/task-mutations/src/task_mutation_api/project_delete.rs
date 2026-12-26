@@ -42,6 +42,7 @@ enum Outcome {
     Deleted,
     Busy,
     Queued,
+    RetainedChat,
     QueuedAfterClose,
     Failed,
     Unavailable,
@@ -198,10 +199,14 @@ async fn claim(
             }
             let mut target = device::Target::from_payload(&task.payload);
             let runtime = project_deletion_executor_refs(tx, tables, id, owner).await?;
+            if runtime.has_unfinished_chat {
+                skipped = Outcome::RetainedChat;
+                return Err(MysqlError::RowNotFound);
+            }
             let (refs, cleanup_chat_sandbox) = match project_runtime_refs(
                 standalone,
                 runtime.pending,
-                runtime.has_unfinished_chat,
+                runtime.has_chat,
                 inprocess_stage_has_finished(
                     target.is_finished(),
                     task.payload["status"]["status"].as_str(),
@@ -301,18 +306,17 @@ fn project_cleanup_targets(refs: RuntimeRefs) -> (Vec<(String, String)>, Vec<Str
 fn project_runtime_refs(
     standalone: bool,
     mut refs: RuntimeRefs,
-    has_unfinished_chat: bool,
+    recorded_chat: bool,
     finished: bool,
 ) -> Result<(RuntimeRefs, bool), Outcome> {
-    // Keep the task visible until its in-process Chat run finishes.
-    if has_unfinished_chat {
-        return Err(Outcome::Queued);
-    }
     if standalone {
         let original_count = refs.len();
         refs.retain(|(_, name)| !INPROCESS_CHAT_EXECUTORS.contains(&name.as_str()));
         // A mixed history may have a task sandbox and a distinct executor.
-        let has_chat = refs.len() < original_count;
+        let has_chat = recorded_chat || refs.len() < original_count;
+        if has_chat && !finished {
+            return Err(Outcome::Queued);
+        }
         let cleanup_chat_sandbox =
             has_chat && refs.iter().any(|(_, name)| !name.starts_with("device-"));
         return Ok((refs, cleanup_chat_sandbox));
@@ -331,8 +335,7 @@ fn filter_inprocess_chat(
     });
     let had_chat = executors.len() < original_count;
     if had_chat && !finished {
-        // There is no executor Pod to stop. Let the in-process run finish
-        // before retrying, without committing the project-deleting state.
+        // The saved Chat ref does not identify the current unfinished stage.
         return Err(Outcome::Queued);
     }
     Ok((executors, had_chat))
@@ -530,6 +533,7 @@ pub(super) async fn batch(
         match outcome {
             Outcome::Deleted => results.deleted_task_ids.push(id.to_string()),
             Outcome::Busy => results.busy_task_ids.push(id.to_string()),
+            Outcome::RetainedChat => results.retained_chat_task_ids.push(id.to_string()),
             Outcome::Queued | Outcome::QueuedAfterClose => {
                 results.queued_task_ids.push(id.to_string())
             }
@@ -713,11 +717,8 @@ mod tests {
         let manager = ExecutorManager::new(format!("http://{address}")).unwrap();
         let (refs, cleanup_chat_sandbox) = project_runtime_refs(
             true,
-            vec![
-                (Some("worker".into()), "job-42".into()),
-                (None, "inprocess-chat".into()),
-            ],
-            false,
+            vec![(Some("worker".into()), "job-42".into())],
+            true,
             true,
         )
         .unwrap();
@@ -870,14 +871,14 @@ mod tests {
     }
 
     #[test]
-    fn standalone_filters_local_markers() {
+    fn standalone_queues_ambiguous_stages_and_filters_completed_local_markers() {
         let refs = vec![
             (None, "inprocess_chat".into()),
             (Some("standalone".into()), "inprocess-chat".into()),
             (Some("executor".into()), "real-pod".into()),
         ];
         let (remaining, cleanup_chat_sandbox) =
-            project_runtime_refs(true, refs.clone(), false, false).unwrap();
+            project_runtime_refs(true, refs.clone(), false, true).unwrap();
         assert_eq!(
             remaining,
             vec![(Some("executor".into()), "real-pod".into())]

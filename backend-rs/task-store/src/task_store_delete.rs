@@ -205,6 +205,7 @@ pub struct ProjectDeletionExecutorRefs {
     pub runtime: ProjectDeletionRuntime,
     pub running_devices: Vec<String>,
     pub has_unfinished_chat: bool,
+    pub has_chat: bool,
 }
 
 /// Read pending runtime refs and whether any subtask is still running.
@@ -235,8 +236,10 @@ pub async fn project_deletion_executor_refs(
     let [chat_executor, legacy_chat_executor] = INPROCESS_CHAT_EXECUTORS;
     let chat_names = format!("('{chat_executor}', '{legacy_chat_executor}')");
     let local_namespace = format!("({table}.executor_namespace <=> '{INPROCESS_CHAT_NAMESPACE}')");
+    let local_chat =
+        format!("({local_namespace} AND COALESCE({table}.executor_name IN {chat_names}, FALSE))");
     let inprocess_chat = format!(
-        "(({local_namespace} AND COALESCE({table}.executor_name IN {chat_names}, FALSE)) \
+        "({local_chat} \
           OR COALESCE(JSON_EXTRACT({table}.result, '{EMBEDDED_CHAT_DISPATCH_PATH}') = CAST('true' AS JSON), FALSE))"
     );
     let sql = format!(
@@ -248,10 +251,11 @@ pub async fn project_deletion_executor_refs(
                         AND NOT {local_namespace} AND {table}.executor_name NOT IN {chat_names}
                         AND NOT {inprocess_chat} THEN 1
                     ELSE 2 END) AS runtime_state,
-                MAX(CASE WHEN {unfinished} AND {inprocess_chat} THEN 1 ELSE 0 END)
-                    AS has_unfinished_chat
+                MAX(CASE WHEN {unfinished} THEN CASE WHEN {inprocess_chat} THEN 2 ELSE 0 END
+                         WHEN {local_chat} THEN 1 ELSE 0 END)
+                    AS chat_state
          FROM {table}
-         WHERE {table}.task_id = ? AND ({pending} OR {unfinished}){filter}
+         WHERE {table}.task_id = ? AND ({pending} OR {unfinished} OR {local_chat}){filter}
          GROUP BY pending_namespace, pending_executor"
     );
     let rows: Vec<(Option<String>, Option<String>, i64, i64)> =
@@ -260,8 +264,10 @@ pub async fn project_deletion_executor_refs(
     let mut runtime = ProjectDeletionRuntime::Finished;
     let mut running_devices = Vec::new();
     let mut has_unfinished_chat = false;
-    for (namespace, name, runtime_state, unfinished_chat) in rows {
-        has_unfinished_chat |= unfinished_chat != 0;
+    let mut has_chat = false;
+    for (namespace, name, runtime_state, chat_state) in rows {
+        has_unfinished_chat |= chat_state == 2;
+        has_chat |= chat_state != 0;
         let state = match runtime_state {
             0 => ProjectDeletionRuntime::Finished,
             1 => ProjectDeletionRuntime::RunningExternal,
@@ -282,6 +288,7 @@ pub async fn project_deletion_executor_refs(
         runtime,
         running_devices,
         has_unfinished_chat,
+        has_chat,
     })
 }
 
@@ -328,7 +335,7 @@ mod tests {
                     ("pending_namespace", Value::Text("standalone".into())),
                     ("pending_executor", Value::Text("inprocess-chat".into())),
                     ("runtime_state", Value::I64(0)),
-                    ("has_unfinished_chat", Value::I64(0)),
+                    ("chat_state", Value::I64(1)),
                 ];
                 let mut rows = vec![chat.clone()];
                 if state != 0 {
@@ -344,7 +351,7 @@ mod tests {
                         ("pending_namespace", Value::Null),
                         ("pending_executor", name),
                         ("runtime_state", Value::I64(state)),
-                        ("has_unfinished_chat", Value::I64(i64::from(marked_chat))),
+                        ("chat_state", Value::I64(if marked_chat { 2 } else { 0 })),
                     ]);
                 }
                 (chat, rows)
@@ -392,6 +399,7 @@ mod tests {
                 if state == 1 { vec!["live"] } else { vec![] }
             );
             assert_eq!(runtime.has_unfinished_chat, marked_chat);
+            assert!(runtime.has_chat);
             let queries = database.queries();
             let aggregate = queries
                 .iter()

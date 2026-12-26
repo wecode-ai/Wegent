@@ -162,12 +162,15 @@ def add_turn(db, owner_id, task_id, message_id, namespace, name, status):
     return turn.id
 
 
-async def batch(client, project_id, task_id):
+async def batch(client, project_id, *task_ids):
     return json_response(
         await client.request(
             "DELETE",
             "/api/tasks/bulk",
-            json={"project_id": project_id, "task_ids": [str(task_id)]},
+            json={
+                "project_id": project_id,
+                "task_ids": [str(task_id) for task_id in task_ids],
+            },
         )
     )
 
@@ -442,7 +445,48 @@ def mark_pending_before_dispatch(user_id):
             db.commit()
 
 
-async def run_package_cases(api_url):
+async def consume_chat(api, payload):
+    async with api.stream("POST", "/api/v1/responses", json=payload) as stream:
+        assert stream.status_code == 200, await stream.aread()
+        async for _ in stream.aiter_lines():
+            pass
+
+
+async def assert_running_chat_retained(api, model, user_id, name, payload):
+    async with asyncio.TaskGroup() as group:
+        stream = group.create_task(consume_chat(api, payload))
+        await wait_for_model(model, name, 1)
+        project, task, result = find_chat(user_id)
+        assert result.get("_embedded_chat_dispatch") is True, result
+        with completed_task(user_id, f"{name}-completed", project) as finished_task:
+            response = await batch(api, project, task, finished_task)
+            assert response["deleted_task_ids"] == [str(finished_task)]
+            assert response["retained_chat_task_ids"] == [str(task)]
+            assert task_state(finished_task) == TaskResource.STATE_DELETED
+            assert task_state(task) == TaskResource.STATE_ACTIVE
+            assert not stream.done(), "Bulk delete interrupted the running Chat"
+            folder_path = f"/api/projects/{project}"
+            assert (await api.get(folder_path)).status_code == 200
+            assert (
+                await api.delete(folder_path, params={"require_empty": "true"})
+            ).status_code == 409
+            json_response(
+                await model.post("/stream-rules/release", json={"matchText": name})
+            )
+            await asyncio.wait_for(stream, 15)
+            with SessionLocal() as db:
+                assert (
+                    db.query(Subtask)
+                    .filter_by(task_id=task, role=SubtaskRole.ASSISTANT)
+                    .one()
+                    .status
+                    == SubtaskStatus.COMPLETED
+                ), "The retained Chat did not complete normally"
+            assert task_state(task) == TaskResource.STATE_ACTIVE
+            await assert_deleted(api, project, task, await batch(api, project, task))
+
+
+async def run_package_cases(api_url, *, retain_running_chat=False):
     with owner() as (user_id, name, headers):
         async with AsyncExitStack() as stack:
             api = await stack.enter_async_context(
@@ -470,6 +514,9 @@ async def run_package_cases(api_url):
             stack.push_async_callback(
                 model.delete, "/stream-rules", params={"matchText": name}
             )
+            if retain_running_chat:
+                await assert_running_chat_retained(api, model, user_id, name, payload)
+                return
             with mark_pending_before_dispatch(user_id):
                 response = await api.post("/api/v1/responses", json=payload, timeout=15)
             assert response.status_code == 409, response.text
@@ -500,6 +547,7 @@ def main():
         asyncio.run(run_manager_cases(url))
     else:
         asyncio.run(run_package_cases(url))
+        asyncio.run(run_package_cases(url, retain_running_chat=True))
 
 
 if __name__ == "__main__":

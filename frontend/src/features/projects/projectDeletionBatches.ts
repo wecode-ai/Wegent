@@ -23,6 +23,7 @@ export interface ProjectDeletionProgress {
   remaining: number
   batchSize: number
   retrying: number
+  retainedChat: number
   unconfirmed: number
 }
 
@@ -79,11 +80,12 @@ export async function runProjectDeletionBatches({
     remaining: targetIds.length,
     batchSize: Math.min(targetIds.length, BATCH_SIZE),
     retrying: 0,
+    retainedChat: 0,
     unconfirmed: 0,
   }
   const canSend = () => !stop.aborted && isCurrent()
   const publish = () => {
-    progress.remaining = pendingIds.size
+    progress.remaining = pendingIds.size + progress.retainedChat
     progress.retrying = retrying.size
     progress.unconfirmed = unconfirmed.size
     if (isCurrent()) onProgress({ ...progress })
@@ -202,6 +204,7 @@ export async function runProjectDeletionBatches({
 
         if (!result) lastUncertainBatch = batch
         const deleted = new Set(result?.deleted_task_ids)
+        const retainedChat = new Set(result?.retained_chat_task_ids)
         const failed = new Set([
           ...(result?.failed_task_ids ?? []),
           ...(result?.busy_task_ids ?? []),
@@ -210,6 +213,10 @@ export async function runProjectDeletionBatches({
         const confirmedDeleted: string[] = []
         for (const id of batch) {
           if (!pendingIds.has(id)) continue
+          if (retainedChat.has(id) && settle(id)) {
+            progress.retainedChat++
+            continue
+          }
           if (!result) {
             unconfirmed.set(id, Symbol())
             uncheckedIds.add(id)
