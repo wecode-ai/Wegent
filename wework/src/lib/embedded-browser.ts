@@ -94,7 +94,7 @@ export interface EmbeddedBrowserOpenRequest {
   baseLabel: string
   source: EmbeddedBrowserOpenSource
   agentAttributed?: boolean
-  disposition: 'new-tab' | 'current-tab' | 'restore-tab' | 'select-tab' | 'hide-panel'
+  disposition: 'new-tab' | 'current-tab' | 'restore-tab'
   background?: boolean
   expiresAt?: number
   targetLabel?: string
@@ -213,6 +213,7 @@ interface ElectronBrowserHostEvent {
     | 'find-request'
     | 'local-file-preview'
     | 'open-request'
+    | 'panel-request'
     | 'resize-request'
     | 'page-state'
     | 'popup'
@@ -405,6 +406,7 @@ export interface EmbeddedBrowserTabEventHandlers {
   annotationRequest?: (request: EmbeddedBrowserAnnotationRequest) => void
   annotationState?: (state: BrowserAnnotationState) => void
   closeRequest?: (event: EmbeddedBrowserCloseRequest) => void
+  panelRequest?: (event: BrowserPanelTarget & { visible: boolean }) => void
   draftImage?: (request: BrowserDraftImageRequest) => void
   localFilePreview?: (event: EmbeddedBrowserLocalFilePreviewEvent) => void
   pageState?: (event: EmbeddedBrowserPageState) => void
@@ -476,6 +478,7 @@ export function listenEmbeddedBrowserTabEvents(
   bind('agent-cursor', handlers.agentCursor)
   bind('annotation-request', handlers.annotationRequest)
   bind('close-request', handlers.closeRequest)
+  bind('panel-request', handlers.panelRequest)
   bind('draft-image', handlers.draftImage)
   bind('local-file-preview', handlers.localFilePreview)
   bind('page-state', handlers.pageState)

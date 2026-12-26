@@ -628,6 +628,7 @@ export function DesktopWorkbenchPaneView({
                 browserStates={browserStates}
                 browserTransferSourceLabels={browserTransferSourceLabels}
                 onBrowserStateChange={updateBrowserState}
+                onBrowserPanelRequest={model.onBrowserPanelRequest}
                 onReloadSmartAppDevelopmentPreview={reloadSmartAppDevelopmentPreview}
                 onAddSmartAppDevelopmentPlugin={addSmartAppDevelopmentPlugin}
                 onVerifySmartAppDevelopmentPreview={verifySmartAppDevelopmentPreview}

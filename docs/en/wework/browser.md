@@ -61,7 +61,9 @@ AI can help with the following actions.
 - Checking the console and accessibility tree for one page, or capturing a viewport, a whole page or a rectangle.
 - Saving selected assets, an open PDF or downloaded files and calling page tools within the approved scope.
 
-In the composer, type `@` and part of a title or URL to refer to a browser tab in this task. Switching tabs preserves the target. Select a fresh reference after that page navigates or closes. AI can open research tabs in the background, keep deliverables and private handoffs, and release its remaining idle temporary tabs.
+By default, AI shows pages in the task’s right workspace. If you collapse the panel, asking AI to open the same page again reveals the original tab. Ask explicitly to open pages in the background for quiet research. Opening a page in another task keeps your current task in view.
+
+In the composer, type `@` and part of a title or URL to refer to a browser tab in this task. Switching tabs preserves the target. Select a fresh reference after that page navigates or closes. AI keeps deliverables and private handoffs and releases its remaining idle temporary tabs.
 
 Complete sign-in and extra verification on the target page yourself. AI cannot read the page during a private handoff. Cancellation or a change of site stops the original request. Resume only when you are ready, then ask AI to check the new page. Keep passwords and verification codes out of chat.
 
