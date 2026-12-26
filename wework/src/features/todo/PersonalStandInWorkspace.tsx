@@ -533,7 +533,8 @@ function AccountStandInWorkspace({
       : offline && !recoveryContent
         ? deviceManagement('stand-in-open-offline-device-status')
         : null
-  const title = offline
+  const showOfflineMessage = offline && (!failure || offlineError)
+  const title = showOfflineMessage
     ? executionDevice?.name
       ? t('standIn.instance.named_offline', { name: executionDevice.name })
       : t('standIn.instance.offline')
@@ -544,8 +545,7 @@ function AccountStandInWorkspace({
             ? 'standIn.instance.activating'
             : 'standIn.device_unavailable'
         )
-  const description =
-    offline && (!failure || offlineError) ? t('standIn.instance.reconnect') : failure
+  const description = showOfflineMessage ? t('standIn.instance.reconnect') : failure
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="personal-stand-in-workspace">
       {showState && (
@@ -562,28 +562,26 @@ function AccountStandInWorkspace({
           onRetry={failure ? retryFailure : undefined}
           actions={deviceAction}
         >
-          {blocked && (
-            <>
-              <CollapsibleRoot
-                key={offline ? 'offline' : 'available'}
-                className="mt-3 text-sm text-text-secondary"
-                defaultOpen={!offline}
-              >
-                <CollapsibleTrigger data-testid="stand-in-device-switch-help">
-                  {t('standIn.instance.switch_help')}
-                </CollapsibleTrigger>
-                <CollapsiblePanel>
-                  <p className="mt-1 leading-relaxed">
-                    {t('standIn.workspace.execution_device_help')}
-                  </p>
-                </CollapsiblePanel>
-              </CollapsibleRoot>
-              {!embedded && binding?.status === 'unavailable' && groupVisibility && (
-                <div className="mt-6 border-t border-border">
-                  <StandInGroupVisibilitySetting source={groupVisibility} />
-                </div>
-              )}
-            </>
+          {(blocked || offline) && (
+            <CollapsibleRoot
+              key={offline ? 'offline' : 'available'}
+              className="mt-3 text-sm text-text-secondary"
+              defaultOpen={!offline}
+            >
+              <CollapsibleTrigger data-testid="stand-in-device-switch-help">
+                {t('standIn.instance.switch_help')}
+              </CollapsibleTrigger>
+              <CollapsiblePanel>
+                <p className="mt-1 leading-relaxed">
+                  {t('standIn.workspace.execution_device_help')}
+                </p>
+              </CollapsiblePanel>
+            </CollapsibleRoot>
+          )}
+          {blocked && !embedded && binding?.status === 'unavailable' && groupVisibility && (
+            <div className="mt-6 border-t border-border">
+              <StandInGroupVisibilitySetting source={groupVisibility} />
+            </div>
           )}
         </StandInRouteState>
       )}
