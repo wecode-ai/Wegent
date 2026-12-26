@@ -352,12 +352,44 @@ async fn exercise_http_binding(
         session
     );
 
-    let outcome = callback(
-        runtime,
-        inbox,
-        &wegent_database_migrations::test_support::uuid(),
-    )
-    .await?;
+    let pending_before = redis.get::<_, String>(key.as_str()).await?;
+    assert!(pending_before.is_some());
+    mysql
+        .execute(
+            "CREATE TRIGGER keep_subscription_binding BEFORE UPDATE ON kinds FOR EACH ROW \
+             SET NEW.json=OLD.json, NEW.updated_at=OLD.updated_at",
+            (),
+        )
+        .await?;
+    let delivery_id = wegent_database_migrations::test_support::uuid();
+    let suppressed = callback(runtime, inbox, &delivery_id).await?;
+    mysql
+        .execute("DROP TRIGGER keep_subscription_binding", ())
+        .await?;
+    assert_retry_binding(suppressed);
+    let Json(unchanged): Json<Value> = mysql
+        .fetch_one("SELECT json FROM kinds WHERE id=?", (SUBSCRIPTION,))
+        .await?;
+    assert_eq!(unchanged, before);
+    assert_eq!(redis.get::<_, String>(key.as_str()).await?, pending_before);
+    assert_eq!(
+        redis.get::<_, String>(index.as_str()).await?,
+        Some(key.clone())
+    );
+    redis
+        .publish(
+            "socketio",
+            r#"{"event":"fixture-unpersisted-binding-barrier"}"#,
+        )
+        .await?;
+    let message = tokio::time::timeout(Duration::from_secs(3), subscriber.next_message())
+        .await
+        .context("waiting for the unpersisted binding notification barrier")??
+        .context("Redis subscription closed")?;
+    let event: Value = serde_json::from_slice(message.payload.as_ref())?;
+    assert_eq!(event["event"], "fixture-unpersisted-binding-barrier");
+
+    let outcome = callback(runtime, inbox, &delivery_id).await?;
     assert_no_webhook(outcome);
     let Json(after): Json<Value> = mysql
         .fetch_one("SELECT json FROM kinds WHERE id=?", (SUBSCRIPTION,))

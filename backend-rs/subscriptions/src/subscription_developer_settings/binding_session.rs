@@ -26,7 +26,9 @@ mod store;
 
 use request::{CancelRequest, StartRequest};
 use store::PendingKeys;
-pub use store::{pending_binding_index, pending_binding_key, pending_binding_start_keys};
+pub use store::{
+    binding_log_id, pending_binding_index, pending_binding_key, pending_binding_start_keys,
+};
 
 #[derive(Default, Deserialize)]
 struct BindingQuery {
@@ -159,6 +161,13 @@ async fn start(
     let rollback = (result.is_err() && publishing).then_some(pending.as_str());
     keys.finish_start(&session, rollback).await;
     let change = result.map_err(internal_error)?.map_err(bad_request)?;
+    tracing::info!(
+        user_id = user,
+        channel_id = request.channel,
+        subscription_id = ?subscription,
+        binding_attempt = binding_log_id(&session),
+        "Subscription binding start published"
+    );
     change.invalidate(state, user, subscription).await;
     let mut response = response("waiting", subscription, request.channel, change.snapshot);
     response["session_id"] = json!(session);

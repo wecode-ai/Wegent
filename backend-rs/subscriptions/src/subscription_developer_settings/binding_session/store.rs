@@ -2,7 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::time::Duration;
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    time::Duration,
+};
 
 use brz_mysql::MysqlError;
 use brz_redis::{Redis, RedisError, RedisService, SetExpiration, SetOptions};
@@ -24,6 +27,13 @@ pub fn pending_binding_key(user: i64, channel: i64) -> String {
 
 pub fn pending_binding_start_keys(index: &str) -> [String; 2] {
     [format!("{index}:undo"), format!("{index}:start")]
+}
+
+/// Correlate binding diagnostics without logging session or message identifiers.
+pub fn binding_log_id(value: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
 }
 
 const READ_CURRENT: &str = r#"
@@ -67,6 +77,7 @@ return 1
 
 const FINISH: &str = r#"
 if redis.call('get', KEYS[4]) ~= ARGV[1] then return 0 end
+local outcome = 1
 -- A cancel or callback may have consumed the current attempt after commit.
 if ARGV[2] ~= '' and redis.call('get', KEYS[1]) == KEYS[2]
   and redis.call('get', KEYS[2]) == ARGV[2] then
@@ -84,11 +95,12 @@ if ARGV[2] ~= '' and redis.call('get', KEYS[1]) == KEYS[2]
     end
     restore(KEYS[1], saved[1])
     restore(KEYS[2], saved[2])
+    outcome = 2
   end
 end
 if ARGV[3] == 'start' then redis.call('del', KEYS[3]) end
 redis.call('del', KEYS[4])
-return 1
+return outcome
 "#;
 
 const DELETE: &str = r#"
@@ -103,6 +115,8 @@ return 1
 
 pub(super) struct PendingKeys<'a> {
     redis: &'a RedisService,
+    user: i64,
+    channel: i64,
     index: String,
     key: String,
     undo: String,
@@ -115,6 +129,8 @@ impl<'a> PendingKeys<'a> {
         let [undo, lease] = pending_binding_start_keys(&index);
         Self {
             redis,
+            user,
+            channel,
             undo,
             lease,
             index,
@@ -219,8 +235,18 @@ impl<'a> PendingKeys<'a> {
             .redis
             .eval(FINISH, self.write_keys(), [token, rollback, operation])
             .await;
-        if let Err(error) = result {
-            tracing::warn!(%error, "Could not finalize subscription binding mutation in Redis");
+        match result {
+            Ok(outcome) if !rollback.is_empty() => tracing::info!(
+                user_id = self.user,
+                channel_id = self.channel,
+                binding_attempt = binding_log_id(token),
+                outcome,
+                "Subscription binding Redis rollback finished"
+            ),
+            Err(error) => {
+                tracing::warn!(%error, "Could not finalize subscription binding mutation in Redis");
+            }
+            Ok(_) => {}
         }
     }
 
@@ -230,6 +256,13 @@ impl<'a> PendingKeys<'a> {
             .eval(DELETE, self.keys(), [session])
             .await
             .map_err(redis_error)?;
+        tracing::info!(
+            user_id = self.user,
+            channel_id = self.channel,
+            binding_attempt = binding_log_id(session),
+            deleted = deleted == 1,
+            "Subscription binding Redis cancellation finished"
+        );
         Ok(deleted == 1)
     }
 }

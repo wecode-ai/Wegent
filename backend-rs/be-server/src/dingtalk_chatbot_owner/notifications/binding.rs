@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use wegent_channel_streaming::dingtalk_chatbot::{ChatbotMessage, ResolvedChatbotMessage};
 use wegent_python_compat::json_compat::python_truthy;
 use wegent_subscriptions::{
-    BindingConfirmation, ConfirmedBinding, confirm_developer_binding, invalidate_kind_cache,
-    pending_binding_index, pending_binding_key, pending_binding_start_keys,
+    BindingConfirmation, ConfirmedBinding, binding_log_id, confirm_developer_binding,
+    invalidate_kind_cache, pending_binding_index, pending_binding_key, pending_binding_start_keys,
 };
 
 use super::super::conversation::primary_value;
@@ -63,13 +63,13 @@ if lease then
 end
 if index ~= KEYS[2] then return 0 end
 local current = redis.call("get",KEYS[2])
-if not current then redis.call("del",KEYS[1]); return 0 end
+if not current then redis.call("del",KEYS[1]); return 2 end
 if current ~= ARGV[1] then return 0 end
 -- Publish before mutating the pending state so a delivery failure can retry.
 if ARGV[3] ~= "" and redis.call("publish","socketio",ARGV[3]) == 0 then return -1 end
 if redis.call("publish","socketio",ARGV[4]) == 0 then return -1 end
 if ARGV[2] == "" then
-  redis.call("del",KEYS[1],KEYS[2])
+  return 10 + redis.call("del",KEYS[1],KEYS[2])
 else
   redis.call("setex",KEYS[2],600,ARGV[2])
   redis.call("setex",KEYS[1],600,KEYS[2])
@@ -399,6 +399,7 @@ async fn publish_completion(
     let group_event = group.map_or_else(String::new, |payload| {
         event_message(user, "subscription:group_info_received", payload)
     });
+    let channel_id = binding_id(&pending.update.payload["channel_id"]);
     let update_event = event_message(
         user,
         "subscription:group_binding_updated",
@@ -421,7 +422,19 @@ async fn publish_completion(
         applied >= 0,
         "DingTalk binding confirmation has no Socket.IO subscriber"
     );
-    Ok(applied == 1)
+    let cleared = (10..=12).contains(&applied);
+    if cleared || applied == 2 {
+        tracing::info!(
+            user_id = user,
+            channel_id = ?channel_id,
+            subscription_id = ?pending.subscription_id,
+            binding_attempt = binding_log_id(&pending.session_id),
+            redis_outcome = if cleared { "cleared" } else { "stale_index_deleted" },
+            deleted_keys = if cleared { applied - 10 } else { 1 },
+            "DingTalk binding Redis update finished"
+        );
+    }
+    Ok(applied == 1 || cleared)
 }
 
 fn preferences(raw: &str, channel: i64, address: Value) -> String {
