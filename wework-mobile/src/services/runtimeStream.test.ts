@@ -3,9 +3,11 @@ import { gzipSync, strToU8 } from 'fflate'
 import { io } from 'socket.io-client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import * as transcriptBinding from '../../modules/wework-transcript'
 import { createPredictionCache, createReplyPredictions } from './replyPredictions'
 import { RuntimeStream } from './runtimeStream'
 import { RuntimeApi } from './runtimeApi'
+import { TRANSCRIPT_ACK_TIMEOUT_MS } from './mobileTranscriptTransfer'
 import { loadMobileWorkspaceChanges } from './mobileWorkspaceGit'
 import { installReactNativeAbortGlobals } from '../../test/reactNativeAbortController'
 import type { DeviceInfo } from '@/types/runtime'
@@ -128,7 +130,8 @@ describe('RuntimeStream', () => {
     expect(request).toHaveBeenCalledWith(
       'runtime.tasks.cancel',
       { deviceId, taskId: 'task' },
-      75_000
+      75_000,
+      undefined
     )
     expect(emit).not.toHaveBeenCalled()
     await expect(
@@ -155,7 +158,8 @@ describe('RuntimeStream', () => {
     expect(request).toHaveBeenCalledWith(
       'runtime.text.predict_reply',
       { ...address, requestId: 'reply-prediction-prediction-uuid', latestTurnId: 'one' },
-      30_000
+      30_000,
+      signal
     )
     expect(emit).not.toHaveBeenCalled()
     const remote = {
@@ -280,6 +284,35 @@ describe('RuntimeStream', () => {
     await rejected
     ack({ ok: true, result: { private: 'account-a' } })
     await expect(stream.request('runtime.tasks.list', {}, 'remote')).rejects.toThrow('请先登录')
+  })
+
+  it('releases a compressed RPC on logout without draining the remaining output', async () => {
+    const stream = await createStream(config)
+    const decoder = transcriptBinding.createTranscriptDecoder()
+    const read = vi.spyOn(decoder, 'read')
+    const release = vi.spyOn(decoder, 'release')
+    const factory = vi
+      .spyOn(transcriptBinding, 'createTranscriptDecoder')
+      .mockReturnValueOnce(decoder)
+    try {
+      const pending = stream.request('runtime.tasks.list', {}, 'remote')
+      const rejected = expect(pending).rejects.toThrow('账号已变化')
+      await Promise.resolve()
+      const acknowledge = emit.mock.calls.at(-1)![2]
+      acknowledge({
+        ok: true,
+        result: {
+          __runtimeRpcEncoding: 'gzip+base64+json',
+          payload: base64.encode(gzipSync(strToU8(JSON.stringify('a'.repeat(512 * 1024))))),
+        },
+      })
+      stream.updateBackend(null)
+      await rejected
+      expect(read).toHaveBeenCalledOnce()
+      expect(release).toHaveBeenCalledOnce()
+    } finally {
+      factory.mockRestore()
+    }
   })
 
   it('preserves local event subscriptions and RPC through Backend logout', async () => {
@@ -814,7 +847,21 @@ describe('RuntimeStream', () => {
     ).resolves.toMatchObject(transcript)
   })
 
+  it('bounds the client wait for a lost transcript ACK and ignores late delivery', async () => {
+    vi.useFakeTimers()
+    const stream = await createStream(config)
+    const read = stream.getTranscript({ deviceId: 'device-1', taskId: 'task-1' })
+    const failed = expect(read).rejects.toThrow('runtime.tasks.transcript 请求超时')
+    await vi.advanceTimersByTimeAsync(TRANSCRIPT_ACK_TIMEOUT_MS)
+    await failed
+    const [, request, acknowledge] = emit.mock.calls[0]!
+    expect(request.timeout_seconds).toBe(15)
+    acknowledge({ ok: true, result: { turns: [] } })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('loads the latest canonical page through the PC chunked transcript protocol', async () => {
+    vi.useFakeTimers()
     vi.stubGlobal('atob', undefined)
     const transcript = {
       taskId: 'task-1',
@@ -847,26 +894,35 @@ describe('RuntimeStream', () => {
         })
         return
       }
-      acknowledge({
-        ok: true,
-        result: {
-          transcriptProtocolVersion: 2,
-          transfer: {
-            encoding: 'gzip+base64+json',
-            snapshotId,
-            totalBytes: bytes.length,
-            offset,
-            nextOffset: offset === 0 ? split : null,
-            payload: base64.encode(bytes.slice(offset, offset === 0 ? split : undefined)),
-          },
-        },
-      })
+      // At 128 kbps the maximum wire payload needs over 30 seconds per ACK.
+      setTimeout(
+        () =>
+          acknowledge({
+            ok: true,
+            result: {
+              transcriptProtocolVersion: 2,
+              transfer: {
+                encoding: 'gzip+base64+json',
+                snapshotId,
+                totalBytes: bytes.length,
+                offset,
+                nextOffset: offset === 0 ? split : null,
+                payload: base64.encode(bytes.slice(offset, offset === 0 ? split : undefined)),
+              },
+            },
+          }),
+        31_000
+      )
     })
     const stream = await createStream(config)
 
-    await expect(
-      stream.getTranscript({ deviceId: 'device-1', taskId: 'task-1', threadId: 'thread-1' })
-    ).resolves.toMatchObject({
+    const read = stream.getTranscript({
+      deviceId: 'device-1',
+      taskId: 'task-1',
+      threadId: 'thread-1',
+    })
+    await vi.advanceTimersByTimeAsync(62_000)
+    await expect(read).resolves.toMatchObject({
       beforeCursor: 'native-older-page',
       hasMoreBefore: true,
       messages: [{ role: 'assistant', content: '历史消息' }],
@@ -882,6 +938,7 @@ describe('RuntimeStream', () => {
       query,
       { ...query, transcriptTransfer: { snapshotId, offset: split } },
     ])
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('rejects a transcript without canonical turns like PC', async () => {
