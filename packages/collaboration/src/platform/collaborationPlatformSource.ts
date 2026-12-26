@@ -177,16 +177,9 @@ export function createCollaborationPlatformSource(
       location.agentTeamProjectId !== undefined &&
       !!api.projects.listCollaborationGroups
     const market = rootView === 'agents' && atRoot && !teams ? api.resources : undefined
-    const cachedRoot =
-      atRoot &&
-      !force &&
-      navigation.status === 'complete' &&
-      (market ||
-        teams ||
-        rootView === 'home' ||
-        rootView === 'projects' ||
-        rootView === 'devices' ||
-        rootView.startsWith('issues-'))
+    // Only inbox and team directories collect extra data during the navigation read.
+    const needsRootData = rootView === 'inbox' || rootView === 'teams'
+    const cachedRoot = atRoot && !force && navigation.status === 'complete' && !needsRootData
     if (!market) marketCatalog = undefined
     const marketResources = marketCatalog?.snapshot
     const projectLists: ProjectLists = {}

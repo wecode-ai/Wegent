@@ -1008,6 +1008,22 @@ export function createDesktopScenario({
       await click(control, selector('collaboration-primary-home'))
       await wait(control, selector('personal-home-empty'), { visible: true })
 
+      // Starting from an empty inbox needs only a title and keeps the issue private.
+      await wait(control, selector('personal-home-browse-templates'), { visible: true })
+      await click(control, selector('personal-home-create-issue'))
+      await wait(control, title, { visible: true })
+      assert.equal(await control.command('getValue', title), '')
+      await wait(control, `${save}:disabled`, { visible: true })
+      await control.command('fill', title, { value: 'Review my notes' })
+      await wait(control, `${save}:enabled`, { visible: true })
+      assert.match(
+        await control.command('getText', selector('task-issue-share-visibility')),
+        /仅自己可见|Only you can see this issue/
+      )
+      await click(control, selector('independent-issue-editor-cancel'))
+      await click(control, selector('independent-issue-discard-confirm'))
+      await wait(control, dialog, { visible: false })
+
       await request(`/v1/personal-issues/${issue.id}`, {
         method: 'PATCH',
         body: {

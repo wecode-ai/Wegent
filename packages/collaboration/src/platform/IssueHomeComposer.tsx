@@ -1,5 +1,6 @@
 import { useId, useMemo, useState, useSyncExternalStore, type Ref, type ReactNode } from 'react'
 import type { Attachment } from '@wegent/chat-core/runtime'
+import { projectDirectory } from '../projectDirectory'
 import { ComposerProjectSelector } from '../composer/ComposerProjectSelector'
 import type { ComposerExternalMentionCandidate } from '../composer/composerAutocompleteInputTypes'
 import { ProjectComposerBody, ComposerToolbar, type ComposerInputHandle } from '../composer'
@@ -32,6 +33,7 @@ const emptyGroups: CollaborationGroup[] = []
 type PendingFile = IssueHomePendingFile
 export interface IssueHomeTaskComposerProps {
   active?: boolean
+  selectedProject?: CollaborationProject
   projects: CollaborationProject[]
   workspaces?: CollaborationWorkspace[]
   projectId: string
@@ -200,6 +202,7 @@ export function IssueHomeComposer({
     standInId?: string,
     startTask?: (content: string, files: File[]) => Promise<boolean>
   ) => {
+    if (!projectId) return false
     const mentions = parseComposerMentions(draft)
     if (
       mentions.some(
@@ -246,6 +249,13 @@ export function IssueHomeComposer({
     setOwnerOverride(null)
     setDraft({ external: value, value: '' })
   }
+  const project = projectDirectory.byId(projects).get(projectId)
+  const hostComposer = Boolean(renderTaskComposer)
+  const projectOptions = useMemo(
+    () =>
+      hostComposer ? [] : projects.map(project => ({ value: project.id, label: project.name })),
+    [projects, hostComposer]
+  )
   const projectSelector = (
     <ComposerProjectSelector
       testId="collaboration-issue-project"
@@ -254,7 +264,7 @@ export function IssueHomeComposer({
       value={projectId}
       disabled={pending || taskPending}
       onChange={onSelectProject}
-      options={projects.map(project => ({ value: String(project.id), label: project.name }))}
+      options={projectOptions}
     />
   )
   const validationError = referenceError ? translate('issue_creation.invalid_reference') : null
@@ -262,6 +272,7 @@ export function IssueHomeComposer({
     return (
       <>
         {renderTaskComposer({
+          selectedProject: project,
           projects,
           workspaces,
           projectId,
@@ -317,7 +328,7 @@ export function IssueHomeComposer({
         onSubmit={value => submit(value, undefined, undefined, task?.submit)}
         disabled={pending || (task?.pending ?? false)}
         requireText
-        isModelSelectionReady={task?.ready ?? true}
+        isModelSelectionReady={Boolean(projectId) && (task?.ready ?? true)}
         placeholder={
           browserHome && !task
             ? browserHome.translate('issue_creation.web_record_placeholder')
@@ -362,7 +373,7 @@ export function IssueHomeComposer({
             models={[]}
             selectedModel={null}
             selectedModelOptions={{}}
-            isModelSelectionReady={task?.ready ?? true}
+            isModelSelectionReady={Boolean(projectId) && (task?.ready ?? true)}
             renderModelSelector={() => null}
             onSelectModel={() => {}}
             onSelectModelOption={() => {}}
@@ -389,7 +400,6 @@ export function IssueHomeComposer({
       </>
     )
   const runtime = browserHome.api.runtime
-  const project = projects.find(item => item.id === projectId)
   const taskAvailable = Boolean(runtime && browserHome.api.taskBindings)
   const mode = taskMode && taskAvailable ? 'task' : 'record'
   return (

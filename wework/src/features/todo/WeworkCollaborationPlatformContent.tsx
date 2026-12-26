@@ -48,13 +48,7 @@ import { WorkspaceRunnerRegistrationDialog } from '@/features/collaboration/Work
 import { navigateTo } from '@/lib/navigation'
 import { createLocalWorkspaceApi } from './localWorkspaceApi'
 import { createWeworkPlatformApi, adaptWeworkWorkspaceApi } from './weworkPlatformApi'
-import {
-  CollaborationTemplateStore,
-  browserTemplatePersistence,
-  createCollaborationTemplateRemote,
-} from '@wegent/collaboration/templates'
-import { createHttpClient } from '@/api/http'
-import { getRuntimeConfig } from '@/config/runtime'
+import { useCollaborationTemplates } from './useCollaborationTemplates'
 import {
   useCallback,
   useMemo,
@@ -177,11 +171,17 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
   )
   const standInProjects = useStandInProjects(props.services, props.devices, Number(props.user.id))
   const cloudConnection = useOptionalCloudConnection()
-  const templateOwnerId =
-    cloudConnection.user?.id && cloudConnection.user.id > 0
-      ? cloudConnection.user.id
-      : Number(props.user.id)
-  const templateBackend = cloudConnection.apiBaseUrl ?? getRuntimeConfig().apiBaseUrl
+  const locale = i18n.language.startsWith('zh') ? 'zh-CN' : 'en'
+  const authenticated =
+    cloudConnection.isConnected && Boolean(props.services.sharedWorkspaceApi?.workspaces)
+  const {
+    templateScope,
+    templateBackend,
+    templateStore,
+    resumeTemplate,
+    projectTemplateRequest,
+    requestError,
+  } = useCollaborationTemplates(cloudConnection, Number(props.user.id), locale, authenticated)
   const [independentSelection, setIndependentSelection] = useState<{
     scope: string
     selection: string | null | undefined
@@ -199,7 +199,6 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
     () => (personal ? observePersonalIssues(personal, cloudUserId) : null),
     [personal, cloudUserId]
   )
-  const templateScope = `${templateBackend}:${cloudConnection.user?.id ? 'account' : 'local'}:${templateOwnerId}`
   if (
     personalIssuesApi &&
     (appliedFocus?.scope !== templateScope || appliedFocus.key !== focusKey)
@@ -245,32 +244,8 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
         independentSelection.scope === templateScope &&
         independentSelection.delegated,
     })
-  const templateStore = useMemo(
-    () =>
-      new CollaborationTemplateStore({
-        scope: templateScope,
-        ownerId: templateOwnerId,
-        persistence: browserTemplatePersistence(templateScope, localStorage),
-        remote: cloudConnection.isConnected
-          ? createCollaborationTemplateRemote(
-              createHttpClient({
-                baseUrl: templateBackend,
-                getToken: () => cloudConnection.token,
-                redirectOnUnauthorized: false,
-              })
-            )
-          : undefined,
-      }),
-    [
-      templateBackend,
-      templateOwnerId,
-      templateScope,
-      cloudConnection.isConnected,
-      cloudConnection.token,
-    ]
-  )
   const [cloudLoginIntent, setCloudLoginIntent] = useState<
-    'general' | 'issue' | 'resume-issue' | null
+    'general' | 'issue' | 'resume-issue' | { templateKey: string } | null
   >(null)
   if (cloudLoginIntent === 'resume-issue' && personalIssuesApi) {
     setIndependentSelection({ scope: templateScope, selection: null })
@@ -309,7 +284,6 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
     }),
     [details]
   )
-  const locale = useMemo(() => (i18n.language.startsWith('zh') ? 'zh-CN' : 'en'), [i18n.language])
   const collaborationUserName =
     props.user.user_name.trim().toLowerCase() === 'local'
       ? locale === 'zh-CN'
@@ -646,15 +620,17 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
         onClose={migration.close}
         onConfirm={migration.confirm}
       />
+      {requestError}
       {cloudLoginIntent && cloudLoginIntent !== 'resume-issue' && (
         <CloudConnectionDialog
           open
           intent={cloudLoginIntent === 'issue' ? 'independent-issue' : undefined}
           onlineCloudDeviceCount={0}
           onClose={() => setCloudLoginIntent(null)}
-          onConnected={() =>
-            setCloudLoginIntent(current => (current === 'issue' ? 'resume-issue' : null))
-          }
+          onConnected={() => {
+            if (typeof cloudLoginIntent === 'object') resumeTemplate(cloudLoginIntent.templateKey)
+            setCloudLoginIntent(cloudLoginIntent === 'issue' ? 'resume-issue' : null)
+          }}
           onOpenSettings={() => {
             setCloudLoginIntent(null)
             props.onOpenSettings?.({ settingsPage: 'connections' })
@@ -702,6 +678,7 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
             accountScope: templateScope,
             issueHomeDraft,
             templateStore,
+            projectTemplateRequest,
             templateNavigation: true,
             agentInstances: personalIssuesApi?.agentInstances,
             delegateIssue: (assignee, projectId) =>
@@ -810,15 +787,16 @@ function PlatformContent(props: WeworkCollaborationPlatformProps) {
               name: collaborationUserName,
             },
             cloudAccess: {
-              authenticated: cloudConnection.isConnected && Boolean(api?.workspaces),
-              requestLogin: () => setCloudLoginIntent('general'),
+              authenticated,
+              requestLogin: templateKey =>
+                setCloudLoginIntent(templateKey ? { templateKey } : 'general'),
             },
             renderExecutionEnvironmentPreferences: () => <DefaultRunnerSetting />,
             renderIssueComposer: composerProps => (
               <WeworkIssueHomeComposer
                 {...composerProps}
                 renderTaskComposer={draft => {
-                  const project = draft.projects.find(item => item.id === draft.projectId)
+                  const project = draft.selectedProject
                   const taskApi = project?.project_store === 'local' ? localProjectApi : api
                   return taskApi ? (
                     <PersonalHomeTaskComposer

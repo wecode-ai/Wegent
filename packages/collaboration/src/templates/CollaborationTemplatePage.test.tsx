@@ -5,6 +5,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { useRequestedTemplate } from './context'
 import { CollaborationTemplatePage } from './CollaborationTemplatePage'
 import { createTemplatePageNavigation, templatePageDetail } from './templatePageNavigation'
 import { browserTemplatePersistence, CollaborationTemplateStore } from './store'
@@ -40,6 +41,23 @@ function pageStore(
     persistence: { read: async () => [...records], write },
   })
 }
+
+it('discards a pending template lookup when the active account changes', async () => {
+  const previous = pageStore()
+  const pending = Promise.withResolvers<void>()
+  vi.spyOn(previous, 'load').mockReturnValue(pending.promise)
+  const next = pageStore(remote())
+  function Request({ store }: { store: CollaborationTemplateStore }) {
+    const { data, error } = useRequestedTemplate(store, '0:system:product-lifecycle', 'en')
+    return error ? 'error' : data?.document.spec.displayName
+  }
+  await act(async () => root.render(<Request store={previous} />))
+  vi.spyOn(next, 'getRecord').mockReturnValue(undefined)
+  await act(async () => root.render(<Request store={next} />))
+  expect(container.textContent).toBe('error')
+  await act(async () => pending.resolve())
+  expect(container.textContent).toBe('error')
+})
 
 async function renderEmbedded(store: CollaborationTemplateStore) {
   const navigation = createTemplatePageNavigation(store)

@@ -267,6 +267,7 @@
   border-top: 1px solid rgb(var(--color-border));
 }
 .collaboration-template-dialog > footer {
+  flex-wrap: wrap;
   padding: 16px 28px;
   justify-content: flex-end;
   flex: none;
@@ -279,6 +280,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+.collaboration-template-preview {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+.collaboration-template-preview p {
+  margin: 0;
 }
 .collaboration-template-preview > p {
   margin: 0 0 12px;
@@ -298,9 +306,8 @@
 }
 .collaboration-template-roles {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  margin: 16px 0 24px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: 12px;
 }
 .collaboration-template-roles strong {
   font-weight: 500;
@@ -310,17 +317,30 @@
   margin: 4px 0 0;
 }
 .collaboration-template-stages {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 0;
-  list-style: none;
+  margin: 0 0 16px;
+  padding-inline-start: 2em;
+  list-style: decimal;
 }
 .collaboration-template-stages li {
-  padding: 5px 8px;
-  border-radius: 6px;
-  background: rgb(var(--color-bg-muted));
-  font-size: var(--text-sm);
+  padding-block: 8px;
+  border-bottom: 1px solid rgb(var(--color-border));
+}
+.collaboration-template-stages li::marker {
+  color: rgb(var(--color-text-secondary));
+  font-variant-numeric: tabular-nums;
+}
+.collaboration-template-step {
+  display: grid;
+  gap: 4px;
+}
+.collaboration-template-step > :empty {
+  display: none;
+}
+@container (min-width: 36rem) {
+  .collaboration-template-step {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    gap: 16px;
+  }
 }
 .collaboration-template-preview [data-slot='collapsible'] {
   margin-top: 16px;

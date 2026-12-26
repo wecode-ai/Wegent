@@ -85,7 +85,7 @@
     {
       "id": "pencil",
       "module": "collab",
-      "text": "Once you have a project, click the pencil next to My work to record a new issue without opening the project board."
+      "text": "If you can create project issues, select Project work in the My work header to record an issue or create a task."
     },
     {
       "id": "trial",
@@ -165,7 +165,7 @@
     {
       "id": "template",
       "module": "collab",
-      "text": "To start a project with predefined roles, open Projects → Templates, review the roles and choose Use template."
+      "text": "Want AI to handle recurring work for your team? Open Projects → Browse workflows → View template to check who handles each step, what they deliver and how to review it."
     },
     {
       "id": "calendarAsk",
@@ -445,7 +445,7 @@
     {
       "id": "standaloneIssue",
       "module": "collab",
-      "text": "For a one-off assignment, sign in to your cloud account, click New issue, keep No project selected and choose an assignee."
+      "text": "Sign in to the cloud and open Collaboration → New issue. Keep No project and yourself as the assignee to create a private issue with just a title."
     },
     {
       "id": "guide",

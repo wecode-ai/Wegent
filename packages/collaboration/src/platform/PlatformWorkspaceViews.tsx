@@ -699,7 +699,7 @@ export function WorkspaceProjectPicker({
                   ? 'collaboration-project-workspace-cloud-login'
                   : 'collaboration-project-workspace-cloud-create'
               }
-              onClick={cloudLoginRequired ? cloudAccess.requestLogin : onCreateCloudWorkspace}
+              onClick={cloudLoginRequired ? () => cloudAccess.requestLogin() : onCreateCloudWorkspace}
             >
               <span className="collaboration-project-card-mark">
                 <Cloud aria-hidden="true" />

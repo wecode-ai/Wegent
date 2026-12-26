@@ -316,6 +316,7 @@ function ScopedCollaborationTemplatePage({
   locale,
   mode = 'desktop',
   onUse,
+  onUseExisting,
   embedded = false,
   inSection = false,
   navigation: hostNavigation,
@@ -325,6 +326,7 @@ function ScopedCollaborationTemplatePage({
   locale: CollaborationLocale
   mode?: 'desktop' | 'marketplace'
   onUse?(record: TemplateRecord): void
+  onUseExisting?(record: TemplateRecord): void
   embedded?: boolean
   inSection?: boolean
   navigation?: TemplatePageNavigation
@@ -388,6 +390,47 @@ function ScopedCollaborationTemplatePage({
   const [selectedInstalled, setSelectedInstalled] = useState(false)
   const [status, setStatus] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const downloaded = rawSelected && cachedPreview(store, rawSelected)
+  const useLabel = onUseExisting
+    ? downloaded
+      ? m.newProject
+      : m.downloadNew
+    : downloaded
+      ? m.use
+      : m.download
+  const prepareRecord = async (accept?: (record: TemplateRecord) => void) => {
+    if (!rawSelected) return
+    setBusy(true)
+    setError(null)
+    try {
+      let record = cachedPreview(store, rawSelected)
+      if (!record) {
+        const cached = detailState.selectedCache
+        if (cached && cached !== rawSelected && hasTemplateConflict(cached)) {
+          setError(m.cloudDraftConflict)
+          return
+        }
+        if (rawSelected.id === null || rawSelected === cached || cached?.pendingSync)
+          throw new TemplateCacheConflict()
+        record = await store.download(rawSelected.id, {
+          record: rawSelected,
+          cached,
+        })
+      }
+      if (!current() || !catalog.hasSubscribers()) return
+      store.assertCurrent(record)
+      if (accept) {
+        setSelected(null)
+        accept(localizeBuiltinTemplateRecord(record, locale))
+      } else {
+        setStatus(m.added)
+      }
+    } catch {
+      setError(m.failed)
+    } finally {
+      if (current()) setBusy(false)
+    }
+  }
   const pageRef = useRef<HTMLElement>(null)
   const returnTrigger = useRef<HTMLElement | null>(null)
   const focusTarget = useMemo(
@@ -764,6 +807,18 @@ function ScopedCollaborationTemplatePage({
                   {status ?? (selectedInstalled ? m.cloudAdded : m.cloudAdd)}
                 </ControlButton>
               ) : null}
+              {publication !== 'confirm' && onUseExisting && (
+                <ControlButton
+                  variant="outline"
+                  size="sm"
+                  type="button"
+                  data-testid="template-use-existing"
+                  disabled={busy}
+                  onClick={() => prepareRecord(onUseExisting)}
+                >
+                  {downloaded ? m.applyExisting : m.downloadExisting}
+                </ControlButton>
+              )}
               {publication !== 'confirm' && (mode !== 'marketplace' || onUse) && (
                 <ControlButton
                   variant="unstyled"
@@ -771,45 +826,9 @@ function ScopedCollaborationTemplatePage({
                   className="collaboration-primary-button"
                   data-testid="template-use"
                   disabled={busy || (!onUse && !!status)}
-                  onClick={async () => {
-                    setBusy(true)
-                    setError(null)
-                    try {
-                      let record = cachedPreview(store, rawSelected)
-                      if (!record) {
-                        const cached = detailState.selectedCache
-                        if (cached && cached !== rawSelected && hasTemplateConflict(cached)) {
-                          setError(m.cloudDraftConflict)
-                          return
-                        }
-                        if (
-                          rawSelected.id === null ||
-                          rawSelected === cached ||
-                          cached?.pendingSync
-                        )
-                          throw new TemplateCacheConflict()
-                        record = await store.download(rawSelected.id, {
-                          record: rawSelected,
-                          cached,
-                        })
-                      }
-                      if (!current() || !catalog.hasSubscribers()) return
-                      store.assertCurrent(record)
-                      if (onUse) {
-                        setSelected(null)
-                        onUse(localizeBuiltinTemplateRecord(record, locale))
-                      } else {
-                        setStatus(m.added)
-                      }
-                    } catch {
-                      setError(m.failed)
-                    } finally {
-                      if (current()) setBusy(false)
-                    }
-                  }}
+                  onClick={() => prepareRecord(onUse)}
                 >
-                  {(mode === 'marketplace' ? null : status) ??
-                    (cachedPreview(store, rawSelected) ? m.use : m.download)}
+                  {(mode === 'marketplace' ? null : status) ?? useLabel}
                 </ControlButton>
               )}
             </>
