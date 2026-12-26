@@ -7,7 +7,6 @@ export { default as ThinkingDisplay } from './ThinkingDisplay'
 export { default } from './ThinkingDisplay'
 
 // View containers
-export { default as SimpleThinkingView } from './SimpleThinkingView'
 export { default as DetailedThinkingView } from './DetailedThinkingView'
 
 // Reasoning display for DeepSeek R1 and similar models
@@ -20,7 +19,6 @@ export { default as ToolResultItem } from './components/ToolResultItem'
 export { default as TodoListDisplay } from './components/TodoListDisplay'
 export { default as SystemInfoDisplay } from './components/SystemInfoDisplay'
 export { default as ErrorDisplay } from './components/ErrorDisplay'
-export { default as CollapsibleContent } from './components/CollapsibleContent'
 export { default as ScrollToBottom } from './components/ScrollToBottom'
 
 // Hooks
@@ -38,7 +36,6 @@ export type {
   TodoListDisplayProps,
   SystemInfoDisplayProps,
   ErrorDisplayProps,
-  CollapsibleContentProps,
   ScrollToBottomProps,
   ScrollState,
 } from './types'

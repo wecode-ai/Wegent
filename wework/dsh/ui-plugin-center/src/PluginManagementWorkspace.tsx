@@ -1,3 +1,4 @@
+import { DeviceManagementButton } from '@/features/device-management/DeviceManagementButton'
 import { ManagedPluginSection } from './ManagedPluginSection'
 import { getToken } from '@/api/auth'
 import { createHttpClient } from '@/api/http'
@@ -315,7 +316,7 @@ function PluginManagementWorkspaceContent({
           'pt-[27px]',
         ].join(' ')}
       >
-        <header className="mb-5">
+        <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="heading-base tracking-tight text-text-primary">
               {t('workbench.plugins_manage_plugins', '管理插件')}
@@ -324,6 +325,7 @@ function PluginManagementWorkspaceContent({
               {t('workbench.plugins_manage_plugins_description', '管理已安装插件。')}
             </p>
           </div>
+          <DeviceManagementButton />
         </header>
         <ManagedPluginSection />
         {showCoreDshTab ? (

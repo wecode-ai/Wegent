@@ -9,6 +9,7 @@ import {
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import { useDOMEvent, useWindowEvent } from '../dom-events'
 import type { ScrollableMessageAreaProps } from './scrollableMessageTypes'
+import { messageScrollState } from './messageHistory'
 import { scrollPositionKey } from './conversationScrollGeometry'
 import { useConversationFooterHeight } from './useConversationFooterHeight'
 import type { ConversationVirtualizer } from './useConversationVirtualizer'
@@ -192,7 +193,7 @@ export function useConversationScrollController(options: Options) {
     captureNativeScrollRange: resource.captureNativeScrollRange,
     virtualAnchorToEnd:
       snapshot.virtualAnchorToEnd &&
-      !messages.some(message => message.status === 'streaming') &&
+      messageScrollState(messages).streaming.length === 0 &&
       !autoScrollSuspended,
     virtualAnchor:
       snapshot.mode === 'navigate' || snapshot.mode === 'drag'

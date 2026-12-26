@@ -87,6 +87,7 @@ interface ToolBlocksDisplayProps {
   onOpenAssistantPlan?: (request: AssistantPlanOpenRequest) => void
   hideRequestUserInputBlocks?: boolean
   hiddenRequestUserInputIds?: ReadonlySet<string>
+  hideSubagents?: boolean
   onOpenSubagent?: OpenSubagent
 }
 
@@ -109,6 +110,7 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
   onOpenAssistantPlan,
   hideRequestUserInputBlocks = false,
   hiddenRequestUserInputIds,
+  hideSubagents,
   onOpenSubagent,
 }: ToolBlocksDisplayProps) {
   recordComponentRenderDiagnostic('tool-blocks-display')
@@ -193,6 +195,7 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
     }
 
     blocks.forEach(block => {
+      if (hideSubagents && block.type === 'subagent') return
       if (!isRequestUserInputBlock(block)) {
         pendingRegularBlocks.push(block)
         return
@@ -231,7 +234,7 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
 
     flushRegularBlocks()
     return { displayItems: items, toolApprovals }
-  }, [blocks, hiddenRequestUserInputIds, hideRequestUserInputBlocks])
+  }, [blocks, hiddenRequestUserInputIds, hideRequestUserInputBlocks, hideSubagents])
   const rows = useMemo(
     () =>
       displayItems.filter(
@@ -454,6 +457,7 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
   )
 
   if (blocks.length === 0 && !isStreaming) return null
+  if (hideSubagents && !showSummary && !displayItems.length) return null
 
   const processingBody = (
     <>

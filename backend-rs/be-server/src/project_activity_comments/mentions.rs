@@ -162,6 +162,7 @@ pub(super) struct Issue {
 #[derive(Default)]
 pub(super) struct Staged {
     pub(super) recipients: BTreeSet<i32>,
+    pub(super) recipient_names: std::collections::BTreeMap<i32, String>,
     wake: Value,
     notices: Vec<Notification>,
 }
@@ -272,6 +273,12 @@ pub(super) async fn stage_as(
             }
             Audience::Discussion => "Mentioned user is not a project member",
         })));
+    }
+    if matches!(audience, Audience::Blocking) {
+        staged.recipient_names = selected
+            .values()
+            .map(|user| (user.id, user.user_name.clone()))
+            .collect();
     }
     let board =
         json!({"board_config":config.and_then(|m|m.board_config.as_ref()).map(|v|v.to_value())});

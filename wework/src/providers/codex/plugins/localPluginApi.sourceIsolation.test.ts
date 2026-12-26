@@ -12,6 +12,7 @@ import {
 } from './localPluginApi'
 import { resolveLocalPluginInventory } from '@/features/plugins/pluginInventorySources'
 import { ExpiredPluginInventoryRequest } from './installedCatalog'
+import { createLocalProjectDevicePluginApi } from './projectDevicePlugins'
 import { withPersonalInventoryDetails } from './personalInventory'
 import { toInstalledPluginItem } from '@/components/plugins/installedPluginPresentation'
 import { findPackableCreatedPlugin } from '../../../../dsh/ui-plugin-center/src/pluginOwnerLocalPackage'
@@ -846,6 +847,19 @@ describe('local plugin source isolation', () => {
     failures.clear()
     empty.add('executor.plugins.store.list')
     expect((await api.listInstalledPlugins({ refresh: true })).items).toEqual([])
+  })
+
+  test('rejects a local enablement write if the executor changes before dispatch', async () => {
+    const api = createLocalProjectDevicePluginApi(mocks.deviceId)
+    const plugins = await api.readInstalledPlugins()
+    const personal = plugins.find(plugin => plugin.spec.source.pluginKey === 'personal-tool')!
+    expect(personal).toBeDefined()
+    const pending = api.setPluginEnabled(personal, false)
+    mocks.runtimeInstanceId = 'replacement'
+    await expect(pending).rejects.toBeInstanceOf(ExpiredPluginInventoryRequest)
+    expect(mocks.request.mock.calls.some(([, data]) => data?.method === 'config/value/write')).toBe(
+      false
+    )
   })
 
   test('does not retain another device and rejects a cold total failure', async () => {

@@ -34,22 +34,7 @@ async fn seed(mysql: &MysqlService) {
         .await
         .unwrap();
     mysql
-        .execute(
-            "CREATE TABLE wework_notifications (
-                id VARCHAR(36) PRIMARY KEY,
-                user_id BIGINT NOT NULL,
-                actor_user_id BIGINT NOT NULL,
-                kind VARCHAR(64) NOT NULL,
-                title VARCHAR(256) NOT NULL,
-                body TEXT NOT NULL,
-                url VARCHAR(2048) NOT NULL,
-                payload JSON NOT NULL,
-                created_at DATETIME(6) NOT NULL,
-                is_read BOOLEAN NOT NULL,
-                read_status_changed_at DATETIME(6) NOT NULL
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
-            (),
-        )
+        .execute(crate::app_test_support::WEWORK_NOTIFICATIONS_DDL, ())
         .await
         .unwrap();
     let integers = [

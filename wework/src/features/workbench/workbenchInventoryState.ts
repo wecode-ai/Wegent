@@ -1,3 +1,4 @@
+import { findRuntimeProjectWorkByUiId } from '@wegent/chat-core/runtime-task-lookup'
 import { taskAddressRuntimeField } from '@/providers'
 import { dequal } from 'dequal'
 import type {
@@ -18,6 +19,7 @@ import {
   standaloneRuntimeProjectKey,
 } from '@/lib/runtime-project'
 import { findWorkbenchDevice, workbenchDeviceMatchesId } from '@/lib/workbench-device'
+import { runtimeWorkspaceMatches, workspaceLookup } from './runtimeWorkspaceIndex'
 import {
   findRuntimeTaskProjectWork,
   getDefaultProjectDeviceWorkspaceId,
@@ -89,179 +91,184 @@ export function mergeRuntimeWorkPreservingTaskOrder(
   const normalizedNext = next ? normalizeRuntimeWorkTasks(next) : null
   if (!normalizedCurrent || !normalizedNext) return normalizedNext
 
-  const nextProjectTaskKeys = new Map(
-    normalizedNext.projects.map(projectWork => [
-      runtimeProjectUiId(projectWork.project),
-      collectRuntimeTaskKeys(projectWork.deviceWorkspaces),
-    ])
-  )
-  const nextChatTaskKeys = collectRuntimeTaskKeys(normalizedNext.chats)
+  const merge = new WorkspaceMerge()
+  const projects = mergeProjects(merge, normalizedCurrent, normalizedNext.projects)
+  const pendingChatTask = pendingTaskFilter(normalizedNext.chats)
+  const chats = merge.workspaces(normalizedCurrent.chats, normalizedNext.chats, pendingChatTask)
+  merge.preserveOptimistic(normalizedCurrent.chats, chats, pendingChatTask)
+  let totalTasks = countRuntimeTasks(chats)
+  for (const project of projects) {
+    project.totalTasks = countRuntimeTasks(project.deviceWorkspaces)
+    totalTasks += project.totalTasks
+  }
+  return reuseSnapshot(normalizedCurrent, { ...normalizedNext, projects, chats, totalTasks })
+}
 
-  const mergeProjectWorkspace = (
-    projectWork: RuntimeProjectWork,
-    workspace: RuntimeDeviceWorkspace
-  ): RuntimeDeviceWorkspace => {
-    const currentWorkspace = findMatchingProjectRuntimeWorkspace(
-      normalizedCurrent,
-      projectWork,
-      workspace
-    )
-    if (!currentWorkspace) return workspace
-    const resolvedTaskKeys =
-      nextProjectTaskKeys.get(runtimeProjectUiId(projectWork.project)) ?? new Set<string>()
-    return reuseSnapshot(currentWorkspace, {
-      ...workspace,
-      tasks: mergeRuntimeTasks(
-        currentWorkspace.tasks,
-        workspace.tasks,
-        workspace.deviceId,
-        resolvedTaskKeys
+function mergeProjects(
+  merge: WorkspaceMerge,
+  current: RuntimeWorkListResponse,
+  next: RuntimeProjectWork[]
+) {
+  const pendingByProject = new Map(
+    next.map(work => [runtimeProjectUiId(work.project), pendingTaskFilter(work.deviceWorkspaces)])
+  )
+  const byId = new Map<number, RuntimeProjectWork>()
+  const projects = next.map(work => {
+    const id = runtimeProjectUiId(work.project)
+    const previous = findRuntimeProjectWorkByUiId(current, id)
+    const merged = {
+      ...work,
+      deviceWorkspaces: merge.workspaces(
+        previous?.deviceWorkspaces,
+        work.deviceWorkspaces,
+        pendingByProject.get(id)!
       ),
+    }
+    if (!byId.has(id)) byId.set(id, merged)
+    return merged
+  })
+  for (const work of current.projects) {
+    const id = runtimeProjectUiId(work.project)
+    const target = byId.get(id)
+    const pending = pendingByProject.get(id) ?? isFreshOptimisticRuntimeTask
+    if (target) {
+      merge.preserveOptimistic(work.deviceWorkspaces, target.deviceWorkspaces, pending)
+      continue
+    }
+    const deviceWorkspaces = work.deviceWorkspaces
+      .map(workspace => optimisticWorkspaceOnly(workspace, pending))
+      .filter((workspace): workspace is RuntimeDeviceWorkspace => Boolean(workspace))
+    if (deviceWorkspaces.length) {
+      const retained = { ...work, deviceWorkspaces }
+      projects.push(retained)
+      byId.set(id, retained)
+    }
+  }
+  return projects
+}
+
+// Keep lookup state local to a refresh. Only output arrays grow, by appending
+// optimistic workspaces that have not appeared in the executor snapshot yet.
+class WorkspaceMerge {
+  private readonly lookups = new Map<RuntimeDeviceWorkspace[], ReturnType<typeof workspaceLookup>>()
+  private readonly tasks = new Map<RuntimeDeviceWorkspace, ReturnType<typeof indexTasks>>()
+
+  private find(workspaces: RuntimeDeviceWorkspace[], workspace: RuntimeDeviceWorkspace) {
+    if (workspaces.length <= 1) {
+      const first = workspaces[0]
+      return first && runtimeWorkspaceMatches(first, workspace) ? first : undefined
+    }
+    let lookup = this.lookups.get(workspaces)
+    if (!lookup) {
+      lookup = workspaceLookup(workspaces)
+      this.lookups.set(workspaces, lookup)
+    }
+    return lookup(workspace)
+  }
+
+  workspaces(
+    current: RuntimeDeviceWorkspace[] | undefined,
+    next: RuntimeDeviceWorkspace[],
+    isPending: PendingTaskFilter
+  ): RuntimeDeviceWorkspace[] {
+    if (!current?.length) return next.slice()
+    return next.map(workspace => {
+      const previous = this.find(current, workspace)
+      if (!previous) return workspace
+      let index = this.tasks.get(previous)
+      if (index?.isPending !== isPending) {
+        index = indexTasks(previous, isPending)
+        this.tasks.set(previous, index)
+      }
+      return reuseSnapshot(previous, {
+        ...workspace,
+        tasks: mergeRuntimeTasks(previous.tasks, workspace.tasks, index),
+      })
     })
   }
 
-  const mergeChatWorkspace = (workspace: RuntimeDeviceWorkspace): RuntimeDeviceWorkspace => {
-    const currentWorkspace = findMatchingChatRuntimeWorkspace(normalizedCurrent, workspace)
-    if (!currentWorkspace) return workspace
-    return reuseSnapshot(currentWorkspace, {
-      ...workspace,
-      tasks: mergeRuntimeTasks(
-        currentWorkspace.tasks,
-        workspace.tasks,
-        workspace.deviceId,
-        nextChatTaskKeys
-      ),
-    })
-  }
-
-  const projects = preserveMissingOptimisticProjects(
-    normalizedCurrent.projects,
-    normalizedNext.projects.map(project => ({
-      ...project,
-      deviceWorkspaces: project.deviceWorkspaces.map(workspace =>
-        mergeProjectWorkspace(project, workspace)
-      ),
-    })),
-    nextProjectTaskKeys
-  )
-  const chats = preserveMissingOptimisticWorkspaces(
-    normalizedCurrent.chats,
-    normalizedNext.chats.map(mergeChatWorkspace),
-    nextChatTaskKeys
-  )
-  const merged = {
-    ...normalizedNext,
-    projects,
-    chats,
-  }
-
-  return reuseSnapshot(normalizedCurrent, {
-    ...merged,
-    totalTasks: countRuntimeWorkTasks(merged),
-  })
-}
-
-function normalizeRuntimeWorkTasks(runtimeWork: RuntimeWorkListResponse): RuntimeWorkListResponse {
-  const normalizeWorkspace = (workspace: RuntimeDeviceWorkspace): RuntimeDeviceWorkspace => {
-    const tasks = workspace.tasks.map(normalizeRuntimeTaskSummary)
-    return tasks.some((task, index) => task !== workspace.tasks[index])
-      ? { ...workspace, tasks }
-      : workspace
-  }
-  return reuseSnapshot(runtimeWork, {
-    ...runtimeWork,
-    projects: runtimeWork.projects.map(project => ({
-      ...project,
-      deviceWorkspaces: project.deviceWorkspaces.map(normalizeWorkspace),
-    })),
-    chats: runtimeWork.chats.map(normalizeWorkspace),
-  })
-}
-
-function findMatchingProjectRuntimeWorkspace(
-  runtimeWork: RuntimeWorkListResponse,
-  projectWork: RuntimeProjectWork,
-  target: RuntimeDeviceWorkspace
-): RuntimeDeviceWorkspace | null {
-  const projectKey = runtimeProjectUiId(projectWork.project)
-  const currentProject = runtimeWork.projects.find(
-    project => runtimeProjectUiId(project.project) === projectKey
-  )
-  return (
-    currentProject?.deviceWorkspaces.find(workspace =>
-      runtimeWorkspaceMatches(workspace, target)
-    ) ?? null
-  )
-}
-
-function findMatchingChatRuntimeWorkspace(
-  runtimeWork: RuntimeWorkListResponse,
-  target: RuntimeDeviceWorkspace
-): RuntimeDeviceWorkspace | null {
-  return runtimeWork.chats.find(workspace => runtimeWorkspaceMatches(workspace, target)) ?? null
-}
-
-function runtimeWorkspaceMatches(
-  current: RuntimeDeviceWorkspace,
-  target: RuntimeDeviceWorkspace
-): boolean {
-  if (current.deviceId !== target.deviceId || current.workspacePath !== target.workspacePath) {
-    return false
-  }
-  if (
-    current.workspaceKind &&
-    target.workspaceKind &&
-    current.workspaceKind !== target.workspaceKind
+  preserveOptimistic(
+    current: RuntimeDeviceWorkspace[],
+    merged: RuntimeDeviceWorkspace[],
+    isPending: PendingTaskFilter
   ) {
-    return false
+    for (const workspace of current) {
+      if (!workspace.tasks.some(isOptimisticRuntimeTask) || this.find(merged, workspace)) continue
+      const pending = optimisticWorkspaceOnly(workspace, isPending)
+      if (pending) merged.push(pending)
+    }
   }
-  if (
-    current.projectId != null &&
-    target.projectId != null &&
-    current.projectId !== target.projectId
-  ) {
-    return false
+}
+
+function mapChanged<T>(items: T[], update: (item: T) => T): T[] {
+  let result = items
+  items.forEach((item, index) => {
+    const updated = update(item)
+    if (item === updated) return
+    if (result === items) result = items.slice()
+    result[index] = updated
+  })
+  return result
+}
+
+function normalizeRuntimeWorkTasks(work: RuntimeWorkListResponse): RuntimeWorkListResponse {
+  const normalizeWorkspace = (workspace: RuntimeDeviceWorkspace) => {
+    const tasks = mapChanged(workspace.tasks, normalizeRuntimeTaskSummary)
+    return workspace.tasks === tasks ? workspace : { ...workspace, tasks }
   }
-  if (current.worktreeId && target.worktreeId && current.worktreeId !== target.worktreeId) {
-    return false
-  }
-  return true
+  const projects = mapChanged(work.projects, project => {
+    const deviceWorkspaces = mapChanged(project.deviceWorkspaces, normalizeWorkspace)
+    return project.deviceWorkspaces === deviceWorkspaces
+      ? project
+      : { ...project, deviceWorkspaces }
+  })
+  const chats = mapChanged(work.chats, normalizeWorkspace)
+  return projects === work.projects && chats === work.chats ? work : { ...work, projects, chats }
+}
+
+// A workspace without worktree metadata may match multiple incoming
+// workspaces. Only visit the tasks each one will actually display.
+function indexTasks(workspace: RuntimeDeviceWorkspace, isPending: PendingTaskFilter) {
+  const byId = new Map<string, number[]>()
+  const pending: number[] = []
+  workspace.tasks.forEach((task, index) => {
+    const positions = byId.get(task.taskId)
+    if (positions) positions.push(index)
+    else byId.set(task.taskId, [index])
+    if (isPending(task, workspace.deviceId)) pending.push(index)
+  })
+  return { byId, pending, isPending }
 }
 
 function mergeRuntimeTasks(
-  currentTasks: RuntimeDeviceWorkspace['tasks'],
-  nextTasks: RuntimeDeviceWorkspace['tasks'],
-  deviceId: string,
-  resolvedTaskKeys: ReadonlySet<string>
+  current: RuntimeTaskSummary[],
+  next: RuntimeTaskSummary[],
+  { byId, pending }: ReturnType<typeof indexTasks>
 ) {
-  const nextById = new Map(nextTasks.map(task => [task.taskId, task]))
-  const merged = currentTasks
-    .map(task => {
+  const nextById = new Map<string, RuntimeTaskSummary>()
+  for (const task of next) nextById.set(task.taskId, task)
+  const retained = pending.filter(index => !nextById.has(current[index].taskId))
+  const appended: RuntimeTaskSummary[] = []
+  for (const [id, task] of nextById) {
+    const positions = byId.get(id)
+    if (!positions) appended.push(task)
+    else for (const position of positions) retained.push(position)
+  }
+
+  const ordered = retained
+    .sort((a, b) => a - b)
+    .map(index => {
+      const task = current[index]
       const nextTask = nextById.get(task.taskId)
-      if (nextTask) {
-        return reuseSnapshot(
-          task,
-          shouldReplaceRuntimeTaskProjection(task, nextTask)
-            ? mergeRuntimeTaskSnapshotMetadata(nextTask, task)
-            : mergeRuntimeTaskListState(task, nextTask)
-        )
-      }
-      if (
-        isFreshOptimisticRuntimeTask(task) &&
-        !resolvedTaskKeys.has(runtimeTaskKey(deviceId, task))
-      ) {
-        return task
-      }
-      return null
+      if (!nextTask) return task
+      return reuseSnapshot(
+        task,
+        shouldReplaceRuntimeTaskProjection(task, nextTask)
+          ? mergeRuntimeTaskSnapshotMetadata(nextTask, task)
+          : mergeRuntimeTaskListState(task, nextTask)
+      )
     })
-    .filter((task): task is RuntimeDeviceWorkspace['tasks'][number] => Boolean(task))
-  const mergedIds = new Set(merged.map(task => task.taskId))
-  nextById.forEach(task => {
-    if (!mergedIds.has(task.taskId)) {
-      merged.push(task)
-    }
-  })
-  return merged
+  return ordered.concat(appended)
 }
 
 function mergeRuntimeTaskListState(
@@ -302,78 +309,25 @@ function collectRuntimeTaskKeys(workspaces: RuntimeDeviceWorkspace[]): Set<strin
   return keys
 }
 
+type PendingTaskFilter = (task: RuntimeTaskSummary, deviceId: string) => boolean
+
+// Build the cross-workspace inventory only when an optimistic task could
+// have moved to another workspace during creation.
+function pendingTaskFilter(workspaces: RuntimeDeviceWorkspace[]): PendingTaskFilter {
+  let resolved: Set<string> | undefined
+  return (task, deviceId) => {
+    if (!isFreshOptimisticRuntimeTask(task)) return false
+    resolved ??= collectRuntimeTaskKeys(workspaces)
+    return !resolved.has(runtimeTaskKey(deviceId, task))
+  }
+}
+
 function optimisticWorkspaceOnly(
   workspace: RuntimeDeviceWorkspace,
-  resolvedTaskKeys: ReadonlySet<string>
+  isPending: PendingTaskFilter
 ): RuntimeDeviceWorkspace | null {
-  const tasks = workspace.tasks.filter(
-    task =>
-      isFreshOptimisticRuntimeTask(task) &&
-      !resolvedTaskKeys.has(runtimeTaskKey(workspace.deviceId, task))
-  )
+  const tasks = workspace.tasks.filter(task => isPending(task, workspace.deviceId))
   return tasks.length > 0 ? { ...workspace, tasks } : null
-}
-
-function preserveMissingOptimisticWorkspaces(
-  currentWorkspaces: RuntimeDeviceWorkspace[],
-  nextWorkspaces: RuntimeDeviceWorkspace[],
-  resolvedTaskKeys: ReadonlySet<string>
-): RuntimeDeviceWorkspace[] {
-  const mergedWorkspaces = [...nextWorkspaces]
-  currentWorkspaces.forEach(currentWorkspace => {
-    if (mergedWorkspaces.some(workspace => runtimeWorkspaceMatches(workspace, currentWorkspace))) {
-      return
-    }
-    const optimisticWorkspace = optimisticWorkspaceOnly(currentWorkspace, resolvedTaskKeys)
-    if (optimisticWorkspace) {
-      mergedWorkspaces.push(optimisticWorkspace)
-    }
-  })
-  return mergedWorkspaces
-}
-
-function preserveMissingOptimisticProjects(
-  currentProjects: RuntimeProjectWork[],
-  nextProjects: RuntimeProjectWork[],
-  resolvedTaskKeysByProject: ReadonlyMap<number, ReadonlySet<string>>
-): RuntimeProjectWork[] {
-  const mergedProjects = [...nextProjects]
-  currentProjects.forEach(currentProject => {
-    const projectId = runtimeProjectUiId(currentProject.project)
-    const resolvedTaskKeys = resolvedTaskKeysByProject.get(projectId) ?? new Set<string>()
-    const existingIndex = mergedProjects.findIndex(
-      project => runtimeProjectUiId(project.project) === projectId
-    )
-    if (existingIndex < 0) {
-      const optimisticWorkspaces = currentProject.deviceWorkspaces
-        .map(workspace => optimisticWorkspaceOnly(workspace, resolvedTaskKeys))
-        .filter((workspace): workspace is RuntimeDeviceWorkspace => Boolean(workspace))
-      if (optimisticWorkspaces.length > 0) {
-        mergedProjects.push({
-          ...currentProject,
-          deviceWorkspaces: optimisticWorkspaces,
-          totalTasks: countRuntimeTasks(optimisticWorkspaces),
-        })
-      }
-      return
-    }
-
-    const deviceWorkspaces = preserveMissingOptimisticWorkspaces(
-      currentProject.deviceWorkspaces,
-      mergedProjects[existingIndex].deviceWorkspaces,
-      resolvedTaskKeys
-    )
-    mergedProjects[existingIndex] = {
-      ...mergedProjects[existingIndex],
-      deviceWorkspaces,
-      totalTasks: countRuntimeTasks(deviceWorkspaces),
-    }
-  })
-
-  return mergedProjects.map(project => ({
-    ...project,
-    totalTasks: countRuntimeTasks(project.deviceWorkspaces),
-  }))
 }
 
 function upsertRuntimeTask(

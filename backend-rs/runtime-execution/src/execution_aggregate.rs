@@ -18,6 +18,7 @@ use std::sync::LazyLock;
 
 use crate::sql_support::StatementArg;
 pub use wegent_project_coordination::project_execution::AUTHORIZATION_REVOKED;
+use wegent_project_coordination::project_execution::manager_reply::ManagerAnswer;
 use wegent_project_coordination::project_execution::{STALL_NOTE, revoked_cancellation};
 
 /// `CAPACITY_STATUSES`: the execution statuses that still accept events.
@@ -106,6 +107,24 @@ pub struct ExecutionRow {
 }
 
 impl ExecutionRow {
+    pub async fn restore_manager_question(
+        &self,
+        tx: &mut impl MysqlTransaction,
+    ) -> MysqlResult<()> {
+        if !self
+            .execution_scope
+            .as_deref()
+            .is_some_and(|scope| scope.starts_with("comment:"))
+        {
+            return Ok(());
+        }
+        let intent = crate::execution_intent::execution_intent(self.execution_payload.as_deref());
+        if let Some(answer) = ManagerAnswer::from_origin(self.id, &intent["origin_context"]) {
+            answer.restore(tx).await?;
+        }
+        Ok(())
+    }
+
     /// Only a server-requested stop can replace the generic Runtime ACK.
     pub(crate) fn stop_note(&self, status: &str) -> Option<&str> {
         self.execution_note.as_deref().filter(|s| {
@@ -229,6 +248,7 @@ pub async fn accept_observation<T: MysqlTransaction>(
     row: &ExecutionRow,
     seq: i64,
     now: NaiveDateTime,
+    first_output: Option<&str>,
 ) -> MysqlResult<u64> {
     let next_status = if row.status_or_empty() == "cancel_requested" {
         "cancel_requested"
@@ -242,7 +262,7 @@ pub async fn accept_observation<T: MysqlTransaction>(
             "UPDATE loop_item_executions SET status=?, observed_state='running', \
              sync_state='in_sync', error_message='', termination_reason='', observed_at=?, \
              started_at=?, heartbeat_at=?, lease_expires_at=?, last_event_seq=?, \
-             version=version+1, updated_at=? \
+             execution_payload=COALESCE(?,execution_payload), version=version+1, updated_at=? \
              WHERE id=? AND version=? AND status IN \
              ('running', 'claimed', 'cancel_requested') AND last_event_seq < ?",
             (
@@ -252,6 +272,7 @@ pub async fn accept_observation<T: MysqlTransaction>(
                 now,
                 lease_expires_at,
                 seq,
+                first_output,
                 now,
                 row.id,
                 row.version.unwrap_or(0),

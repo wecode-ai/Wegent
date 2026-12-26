@@ -1,4 +1,5 @@
-import type { StandInRole, StandInSourceConnection } from '@/api/personalStandIn'
+import type { ConnectionScopeBinding } from './standInConnectionSettingsModel'
+import type { StandInSourceConnection } from '@/api/personalStandIn'
 import type { StandInExecutorApi } from '@/api/standIn'
 import { GITHUB_CLI_TARGET, isGithubCliTarget } from '@/api/local/githubCli'
 import { isGitlabCliTarget } from '@/api/local/gitlabCli'
@@ -9,11 +10,9 @@ type Resource = Pick<
   StandInSourceConnection,
   'id' | 'name' | 'profile' | 'kind' | 'providerId' | 'configurationSummary'
 >
-interface GitInput {
-  role: StandInRole
+type GitInput = ConnectionScopeBinding & {
   savedConnections?: readonly StandInSourceConnection[]
   disabled: boolean
-  onChange(role: StandInRole): void
 }
 interface GitState {
   instance: string
@@ -54,15 +53,15 @@ export function createGitConnectionsModel(
 ) {
   const platform = providerId.slice(GIT_CONNECTION_PREFIX.length)
   const configuredInstances = new Set(
-    (initial.role.connections ?? [])
+    (initial.role?.connections ?? [])
       .filter(row => row.providerId === providerId)
       .map(row => instanceOrigin(profileInstance(row.profile)))
       .filter(value => value !== null)
   )
-  const hasPersonalScope = initial.role.connections?.some(
+  const hasPersonalScope = initial.role?.connections?.some(
     row => row.providerId === providerId && row.kind === 'personal'
   )
-  const hasRepositoryScope = initial.role.connections?.some(
+  const hasRepositoryScope = initial.role?.connections?.some(
     row => row.providerId === providerId && row.kind === 'repository'
   )
   let input = initial
@@ -287,6 +286,7 @@ export function createGitConnectionsModel(
     },
     changeScope(remove: readonly Resource[], add: readonly Resource[] = []) {
       if (!listeners.size || input.disabled || state.busy) return
+      if (!input.role) return
       const authorized = state.accountStatus === 'ready' ? state.accounts : []
       const available = new Set(
         [...authorized, ...(authorized.length ? state.items : [])].map(resourceKey)
@@ -326,7 +326,7 @@ export function createGitConnectionsModel(
       }
       if (
         connections.length === (input.role.connections?.length ?? 0) &&
-        connections.every((row, index) => row === input.role.connections?.[index])
+        connections.every((row, index) => row === input.role?.connections?.[index])
       )
         return
       const next = { ...input.role, connections }

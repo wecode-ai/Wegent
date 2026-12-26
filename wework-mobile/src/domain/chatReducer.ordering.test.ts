@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { chatReducer, type ChatAction } from './chatReducer'
+import { chatReducer, type ChatAction, type RuntimeStreamEvent } from './chatReducer'
+import { projectAssistantTimeline } from './messagePresentation'
 import { hydrateRuntimeTranscript } from './runtimeTranscriptHydration'
 import type { RuntimeTranscriptResponse } from '@/types/runtime'
 
@@ -226,5 +227,157 @@ describe('live user and assistant order', () => {
       'turnId'
     )
     expect(result.messages.map(message => message.role)).toEqual(['assistant', 'user'])
+  })
+})
+
+describe('command events and transcript ordering', () => {
+  it.each(['done', 'error'] as const)(
+    'keeps an observed command exit (%s) across stale refreshes and page overlaps',
+    status => {
+      const command = {
+        id: 'command',
+        type: 'tool',
+        tool_name: 'bash',
+        status: 'pending',
+        render_payload: { kind: 'command_execution', status: 'inProgress', processId: '42' },
+      }
+      const stale = {
+        id: 'runtime-view:turn:assistant',
+        role: 'assistant',
+        subtaskId: 'turn',
+        content: 'Finished',
+        status: 'done',
+        blocks: [command],
+      }
+      const initial = chatReducer([], { type: 'replace', messages: [stale] })
+      const result = {
+        status,
+        toolOutput: 'output',
+        renderPayload: {
+          kind: 'command_execution',
+          status: status === 'done' ? 'completed' : 'failed',
+          exitCode: status === 'done' ? 0 : 1,
+        },
+      }
+      const exited = chatReducer(initial, {
+        type: 'stream',
+        event: {
+          name: 'response.block.updated',
+          payload: { subtaskId: 'turn', data: { block_id: 'command', updates: result } },
+        },
+      })
+      const refreshed = hydrateRuntimeTranscript(
+        exited,
+        {
+          taskId: 'task',
+          workspacePath: '/work',
+          runtime: 'codex',
+          running: false,
+          messages: [
+            { ...stale, content: 'Updated answer' },
+            { ...stale, id: 'runtime-view:other:assistant', subtaskId: 'other' },
+          ],
+        },
+        [],
+        true
+      ).messages
+      expect(refreshed).toMatchObject([
+        { content: 'Updated answer', blocks: [result] },
+        { subtaskId: 'other', blocks: [{ id: 'command', status: 'pending' }] },
+      ])
+      const partial = chatReducer([], {
+        type: 'replace',
+        messages: [{ ...stale, blocks: [{ ...command, render_payload: undefined }] }],
+      })
+      const paged = chatReducer(partial, {
+        type: 'prepend',
+        messages: [{ ...stale, blocks: [{ ...command, ...result }] }],
+      })
+      expect(paged).toMatchObject([{ blocks: [result] }])
+    }
+  )
+
+  it('keeps a running process truthful after turn completion and handles its late exit', () => {
+    const command = {
+      id: 'command',
+      type: 'tool',
+      tool_name: 'bash',
+      status: 'streaming',
+      renderPayload: { kind: 'command_execution', status: 'inProgress' },
+    }
+    const running = chatReducer([], {
+      type: 'stream',
+      event: {
+        name: 'response.block.created',
+        payload: { subtaskId: 'turn', data: { block: command } },
+      },
+    })
+    const interaction = chatReducer(running, {
+      type: 'stream',
+      event: {
+        name: 'response.block.updated',
+        payload: {
+          subtaskId: 'turn',
+          data: {
+            block_id: 'command',
+            updates: { render_payload: { kind: 'command_execution', processId: '42', stdin: '' } },
+          },
+        },
+      },
+    })
+    const reply = chatReducer(interaction, {
+      type: 'stream',
+      event: {
+        name: 'response.completed',
+        payload: { subtaskId: 'turn', data: { value: '完成。' } },
+      },
+    })
+    expect(reply[0]).toMatchObject({
+      status: 'completed',
+      content: '完成。',
+      blocks: [{ status: 'streaming', renderPayload: { status: 'inProgress', processId: '42' } }],
+    })
+    const exitEvent: RuntimeStreamEvent = {
+      name: 'response.block.updated',
+      payload: {
+        subtaskId: 'turn',
+        data: {
+          block_id: 'command',
+          block: {
+            ...command,
+            status: 'done',
+            renderPayload: { kind: 'command_execution', status: 'completed' },
+          },
+          updates: { status: 'done' },
+        },
+      },
+    }
+    const exited = hydrateRuntimeTranscript(
+      reply,
+      {
+        taskId: 'task',
+        workspacePath: '/work',
+        runtime: 'codex',
+        running: false,
+        messages: [
+          {
+            ...reply[0],
+            blocks: [command],
+            runtimeItems: reply[0].runtimeDisplayItems,
+          },
+        ],
+      },
+      [{ type: 'stream', event: exitEvent }],
+      true
+    ).messages
+    expect(exited[0]).toMatchObject({
+      status: 'completed',
+      content: '完成。',
+      blocks: [{ status: 'done' }],
+    })
+    expect(projectAssistantTimeline(exited[0]).segments).toMatchObject([
+      { kind: 'processing', blocks: [{ id: 'command', status: 'done' }] },
+      { kind: 'content', content: '完成。' },
+    ])
   })
 })

@@ -16,6 +16,8 @@ import {
   isRemoteDevice,
 } from '@/lib/device-capabilities'
 
+import { getProjectDeviceId } from '@/lib/workbench-device'
+import { getSidebarDeviceIndex } from './sidebarProjectGroups'
 import { standaloneRuntimeProjectKey } from '@/lib/runtime-project'
 
 import type {
@@ -23,7 +25,6 @@ import type {
   RuntimeTaskSummary,
   ProjectWithTasks,
   RuntimeDeviceWorkspace,
-  RuntimeIMNotificationSettingsResponse,
   RuntimeProjectWork,
   RuntimeTaskAddress,
   RuntimeWorkListResponse,
@@ -192,9 +193,7 @@ export function handleSidebarRowKeyDown(event: KeyboardEvent<HTMLDivElement>, on
   onOpen()
 }
 
-export function getProjectDeviceId(project: ProjectWithTasks): string | undefined {
-  return project.config?.execution?.deviceId ?? project.config?.device_id
-}
+export { getProjectDeviceId }
 
 export function getSidebarDeviceState(
   deviceId: string | null | undefined,
@@ -202,20 +201,8 @@ export function getSidebarDeviceState(
 ): SidebarDeviceState | null {
   if (!deviceId) return null
 
-  const device =
-    devices.find(item =>
-      [
-        item.device_id,
-        item.app_device_id,
-        item.socket_device_id,
-        ...(item.runtime_routes ?? []).map(route => route.device_id),
-      ].includes(deviceId)
-    ) ??
-    (deviceId === 'local-device'
-      ? (devices.find(item => item.device_type === 'local' && item.status === 'online') ??
-        devices.find(item => item.device_type === 'local') ??
-        null)
-      : null)
+  const location = getSidebarDeviceIndex(devices)(deviceId)
+  const device = location && devices[location.position]
   return {
     deviceId: device?.device_id ?? deviceId,
     device: device ?? undefined,
@@ -535,18 +522,6 @@ export function getSidebarDeviceStatusLabel(
 
 export function getRuntimeNotificationKey(address: RuntimeTaskAddress): string {
   return `${address.deviceId}\0${address.taskId}\0${address.workspacePath ?? ''}`
-}
-
-export function isRuntimeTaskNotificationSubscribed(
-  settings: RuntimeIMNotificationSettingsResponse | null | undefined,
-  address: RuntimeTaskAddress
-): boolean {
-  const key = getRuntimeNotificationKey(address)
-  return Boolean(
-    settings?.runtimeTaskSubscriptions?.some(
-      subscription => getRuntimeNotificationKey(subscription.address) === key
-    )
-  )
 }
 
 export function formatSidebarTemplate(template: string, values: Record<string, string>) {

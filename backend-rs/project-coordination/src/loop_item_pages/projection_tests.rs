@@ -114,24 +114,32 @@ async fn related_item_permission_is_checked_before_assignee_lookup() {
         .unwrap();
         assert_eq!(response.can_view_detail(), visible);
         let queries = mysql.queries();
-        assert_eq!(queries.len(), 3);
-        assert!(
-            queries[0]
-                .sql
-                .contains("loop_items.resource_type IN ('collaborator')")
-        );
-        assert!(
-            queries[0]
-                .sql
-                .contains("loop_items.resource_type IN ('execution')")
-        );
-        assert!(
-            queries[0]
-                .sql
-                .contains("loop_items.resource_type IN ('chat_agent')")
-        );
-        assert!(queries[1].sql.contains("WHERE users.id = 20"));
-        assert!(queries[2].sql.contains("FROM loop_item_executions"));
+        // Maintainers are already authorized by role. Viewers still need
+        // the full related-item check before any profile lookups.
+        let lookups = if role == "Maintainer" {
+            assert_eq!(queries.len(), 2);
+            &queries[..]
+        } else {
+            assert_eq!(queries.len(), 3);
+            assert!(
+                queries[0]
+                    .sql
+                    .contains("loop_items.resource_type IN ('collaborator')")
+            );
+            assert!(
+                queries[0]
+                    .sql
+                    .contains("loop_items.resource_type IN ('execution')")
+            );
+            assert!(
+                queries[0]
+                    .sql
+                    .contains("loop_items.resource_type IN ('chat_agent')")
+            );
+            &queries[1..]
+        };
+        assert!(lookups[0].sql.contains("WHERE users.id = 20"));
+        assert!(lookups[1].sql.contains("FROM loop_item_executions"));
     }
 }
 

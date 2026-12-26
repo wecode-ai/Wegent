@@ -304,6 +304,10 @@ fn verify_direct_inquiry(project: bool) {
                 })
             }}));
             handler.register_stand_in_task_dispatcher();
+            // The first Goal read otherwise boots the native fixture inside the
+            // send deadline. Require readiness separately, before issuing the MCP call.
+            tokio::time::timeout(Duration::from_secs(5),handler.try_ensure_notification_router())
+                .await.expect("Native inquiry fixture did not start").unwrap();
             crate::task_runtime::mcp_http::ensure_space_mcp_http_endpoint().await.unwrap();
             let request:ExecutionRequest=serde_json::from_value(json!({"task_id":task_id,"user_id":7,"origin":origin,"runtime_command_id":"ask","runtimeLocalTaskId":task_id,"runtimeDeviceId":"inquiry-device"})).unwrap();
             let config=crate::task_runtime::mcp::stand_in_mcp_client_config(&request).unwrap().unwrap();
@@ -331,7 +335,10 @@ fn verify_direct_inquiry(project: bool) {
                     _ = entered.notified() => {},
                     early = &mut task => panic!("Inquiry finished before sending: {early:?}"),
                 }
-            }).await.expect("Inquiry did not reach the provider send");
+            }).await.unwrap_or_else(|_| panic!(
+                "Inquiry did not reach the provider send (Issue reads: {}, provider sends: {})",
+                issue_reads.load(Ordering::SeqCst), sends.load(Ordering::SeqCst)
+            ));
             let id=inquiry_id(&task_id,"question");
             assert_eq!(handler.read_inquiry(&id).unwrap()["status"],"submitting");
             handler.poll_connection_observation_sources().await.unwrap();

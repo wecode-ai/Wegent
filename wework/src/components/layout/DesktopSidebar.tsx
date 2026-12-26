@@ -26,10 +26,7 @@ import { rightWorkspaceDshSidebar } from './workspace-panels/rightWorkspaceDshSi
 import { navigateTo } from '@/lib/navigation'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 
-import {
-  getRuntimeProjectReorderRequest,
-  getRuntimeProjectSidebarStateKey,
-} from '@/lib/runtime-project-state'
+import { getRuntimeProjectSidebarStateKey } from '@/lib/runtime-project-state'
 import { cn } from '@/lib/utils'
 import { SidebarWorklistsScroll } from './SidebarWorklistsScroll'
 
@@ -55,6 +52,8 @@ import {
   getRuntimeTaskSortableId,
   getRuntimeTaskSplitGroup,
 } from './desktopSidebarHelpers'
+import { DesktopSidebarProjectList } from './DesktopSidebarProjectList'
+import type { SidebarProject } from './sidebarProjectGroups'
 import { ProjectItem } from './DesktopSidebarProjectItem'
 import { RuntimeTaskRow } from './DesktopSidebarTaskRow'
 import { SidebarDelegatedTaskGroup } from './SidebarDelegatedTaskGroup'
@@ -122,12 +121,10 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
     splitGroupMemberships,
     visibleUnreadRuntimeTaskKeys,
     getRuntimeProjectStatus,
-    imNotificationSettings,
     onOpenRuntimeTask,
     onRenameRuntimeTask,
     onSetRuntimeTaskPinned,
     setRuntimeTaskPinnedOptimistically,
-    onToggleRuntimeTaskNotification,
     pinnedTaskItems,
     pinnedProjects,
     visiblePinnedTaskItems,
@@ -160,6 +157,9 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
     projectCreateDialogOpen,
     showEmptyProjectCreateAction,
     regularSortableProjects,
+    projectGroups,
+    groupProjectsByDevice,
+    setGroupProjectsByDevice,
     displayedChatsExpanded,
     standaloneLocalHarnessSessions,
     chatTaskItemsWithPinState,
@@ -185,6 +185,49 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
     hideResizeHandle,
     handleResizeStart,
   } = model
+  const renderProject = ({ project, runtimeProjectWork }: SidebarProject, grouped = false) => (
+    <ProjectItem
+      nowMs={nowMs}
+      project={project}
+      groupedByDevice={grouped}
+      expanded={displayedExpandedProjectIds.has(project.id)}
+      localHarnessSessions={localHarnessSessionsByProjectId.get(project.id) ?? []}
+      activeLocalHarnessSessionId={activeLocalHarnessSessionId}
+      devices={devices}
+      runtimeProjectWork={runtimeProjectWork}
+      runtimeProjectStatus={getRuntimeProjectStatus(runtimeProjectWork)}
+      currentRuntimeTask={currentRuntimeTask}
+      splitGroupMemberships={splitGroupMemberships}
+      unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
+      collapsedReadTaskKeys={collapsedReadTaskKeys}
+      showDeviceMarker={false}
+      sidebarStateDeviceId={sidebarStateDeviceId}
+      onToggleProject={handleToggleProject}
+      onStartNewProjectChat={onStartNewProjectChat}
+      onRemoveProject={onRemoveProject}
+      onCreatePermanentWorktree={onCreatePermanentWorktree}
+      onSetRuntimeProjectPinned={onSetRuntimeProjectPinned}
+      onSetRuntimeProjectAppearance={onSetRuntimeProjectAppearance}
+      onReorderRuntimeProjectTasks={onReorderRuntimeProjectTasks}
+      onSetRuntimeTaskPinned={
+        onSetRuntimeTaskPinned ? setRuntimeTaskPinnedOptimistically : undefined
+      }
+      onRenameProject={openProjectEditor}
+      onOpenRuntimeTask={onOpenRuntimeTask}
+      onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
+      onRenameRuntimeTask={onRenameRuntimeTask}
+      onArchiveRuntimeTask={onArchiveRuntimeTask}
+      projectArchives={model.projectArchives}
+      onArchiveProjectConversations={onArchiveProjectConversations}
+      onOpenLocalHarnessSession={onOpenLocalHarnessSession}
+      onCloseLocalHarnessSession={onCloseLocalHarnessSession}
+      delegationGroups={projectDelegationGroupsById.get(project.id)}
+      expandedDelegationKeys={expandedDelegationKeys}
+      onToggleDelegationParent={onToggleDelegationParent}
+      onActivateDelegationParent={onActivateDelegationParent}
+      onActivateDelegationChild={onActivateDelegationChild}
+    />
+  )
   return (
     <DesktopSidebarFrame
       containerTestId={containerTestId}
@@ -428,7 +471,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                     priorityReason={item.reason ?? undefined}
                     priorityLayout
                     indentClassName="pl-2"
-                    imNotificationSettings={imNotificationSettings}
                     showDeviceMarker={false}
                     stateDeviceId={item.projectStateDeviceId}
                     onOpenRuntimeTask={onOpenRuntimeTask}
@@ -438,7 +480,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                     onSetRuntimeTaskPinned={
                       onSetRuntimeTaskPinned ? setRuntimeTaskPinnedOptimistically : undefined
                     }
-                    onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                   />
                 )}
               />
@@ -516,7 +557,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                             )}
                             marked
                             indentClassName="pl-2.5"
-                            imNotificationSettings={imNotificationSettings}
                             showDeviceMarker={false}
                             stateDeviceId={projectWork?.project.stateDeviceId || workspace.deviceId}
                             onOpenRuntimeTask={onOpenRuntimeTask}
@@ -528,7 +568,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                             }
                             onRenameRuntimeTask={onRenameRuntimeTask}
                             onArchiveRuntimeTask={onArchiveRuntimeTask}
-                            onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                           />
                         )}
                       />
@@ -563,54 +602,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                               : null,
                           })
                         }}
-                        renderItem={({ project, runtimeProjectWork }) => (
-                          <ProjectItem
-                            nowMs={nowMs}
-                            project={project}
-                            expanded={displayedExpandedProjectIds.has(project.id)}
-                            localHarnessSessions={
-                              localHarnessSessionsByProjectId.get(project.id) ?? []
-                            }
-                            activeLocalHarnessSessionId={activeLocalHarnessSessionId}
-                            devices={devices}
-                            runtimeProjectWork={runtimeProjectWork}
-                            runtimeProjectStatus={getRuntimeProjectStatus(runtimeProjectWork)}
-                            currentRuntimeTask={currentRuntimeTask}
-                            splitGroupMemberships={splitGroupMemberships}
-                            unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
-                            collapsedReadTaskKeys={collapsedReadTaskKeys}
-                            imNotificationSettings={imNotificationSettings}
-                            showDeviceMarker={false}
-                            sidebarStateDeviceId={sidebarStateDeviceId}
-                            onToggleProject={handleToggleProject}
-                            onStartNewProjectChat={onStartNewProjectChat}
-                            onRemoveProject={onRemoveProject}
-                            onCreatePermanentWorktree={onCreatePermanentWorktree}
-                            onReorderRuntimeProjects={onReorderRuntimeProjects}
-                            onSetRuntimeProjectPinned={onSetRuntimeProjectPinned}
-                            onSetRuntimeProjectAppearance={onSetRuntimeProjectAppearance}
-                            onReorderRuntimeProjectTasks={onReorderRuntimeProjectTasks}
-                            onSetRuntimeTaskPinned={
-                              onSetRuntimeTaskPinned
-                                ? setRuntimeTaskPinnedOptimistically
-                                : undefined
-                            }
-                            onRenameProject={openProjectEditor}
-                            onOpenRuntimeTask={onOpenRuntimeTask}
-                            onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
-                            onRenameRuntimeTask={onRenameRuntimeTask}
-                            onArchiveRuntimeTask={onArchiveRuntimeTask}
-                            onArchiveProjectConversations={onArchiveProjectConversations}
-                            onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
-                            onOpenLocalHarnessSession={onOpenLocalHarnessSession}
-                            onCloseLocalHarnessSession={onCloseLocalHarnessSession}
-                            delegationGroups={projectDelegationGroupsById.get(project.id)}
-                            expandedDelegationKeys={expandedDelegationKeys}
-                            onToggleDelegationParent={onToggleDelegationParent}
-                            onActivateDelegationParent={onActivateDelegationParent}
-                            onActivateDelegationChild={onActivateDelegationChild}
-                          />
-                        )}
+                        renderItem={renderProject}
                       />
                     )}
                   </section>
@@ -640,6 +632,16 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                                 isArchivingProjectSection,
                               onSelect: () => setArchiveSectionMode('projects'),
                             },
+                            ...(projectGroups.length > 1
+                              ? [
+                                  {
+                                    label: t('workbench.group_projects_by_device'),
+                                    testId: 'projects-section-group-by-device',
+                                    checked: groupProjectsByDevice,
+                                    onSelect: () => setGroupProjectsByDevice(grouped => !grouped),
+                                  },
+                                ]
+                              : []),
                             {
                               label: t(
                                 'workbench.show_offline_device_items',
@@ -687,77 +689,14 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                         />
                       )}
                       {sidebarProjects.length > 0 && (
-                        <SidebarSortableList
-                          testId="runtime-project-sortable-list"
-                          accessibleLabel={t('workbench.projects')}
-                          className="space-y-1"
-                          items={regularSortableProjects}
-                          getId={({ project }) => `project:${project.id}`}
-                          getLabel={({ project }) => project.name}
-                          canDrag={({ runtimeProjectWork }) =>
-                            Boolean(runtimeProjectWork?.project.key && onReorderRuntimeProjects)
-                          }
-                          onMove={async (moved, before) => {
-                            const movedRuntimeProject = moved.runtimeProjectWork
-                            if (!movedRuntimeProject || !onReorderRuntimeProjects) {
-                              throw new Error('Runtime project ordering is unavailable')
-                            }
-                            const request = getRuntimeProjectReorderRequest(
-                              movedRuntimeProject,
-                              before?.runtimeProjectWork,
-                              sidebarStateDeviceId
-                            )
-                            if (!request) throw new Error('Runtime project ordering is unavailable')
-                            await onReorderRuntimeProjects(request)
-                          }}
-                          renderItem={({ project, runtimeProjectWork }) => (
-                            <ProjectItem
-                              nowMs={nowMs}
-                              project={project}
-                              expanded={displayedExpandedProjectIds.has(project.id)}
-                              localHarnessSessions={
-                                localHarnessSessionsByProjectId.get(project.id) ?? []
-                              }
-                              activeLocalHarnessSessionId={activeLocalHarnessSessionId}
-                              devices={devices}
-                              runtimeProjectWork={runtimeProjectWork}
-                              runtimeProjectStatus={getRuntimeProjectStatus(runtimeProjectWork)}
-                              currentRuntimeTask={currentRuntimeTask}
-                              splitGroupMemberships={splitGroupMemberships}
-                              unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
-                              collapsedReadTaskKeys={collapsedReadTaskKeys}
-                              imNotificationSettings={imNotificationSettings}
-                              showDeviceMarker={false}
-                              sidebarStateDeviceId={sidebarStateDeviceId}
-                              onToggleProject={handleToggleProject}
-                              onStartNewProjectChat={onStartNewProjectChat}
-                              onRemoveProject={onRemoveProject}
-                              onCreatePermanentWorktree={onCreatePermanentWorktree}
-                              onReorderRuntimeProjects={onReorderRuntimeProjects}
-                              onSetRuntimeProjectPinned={onSetRuntimeProjectPinned}
-                              onSetRuntimeProjectAppearance={onSetRuntimeProjectAppearance}
-                              onReorderRuntimeProjectTasks={onReorderRuntimeProjectTasks}
-                              onSetRuntimeTaskPinned={
-                                onSetRuntimeTaskPinned
-                                  ? setRuntimeTaskPinnedOptimistically
-                                  : undefined
-                              }
-                              onRenameProject={openProjectEditor}
-                              onOpenRuntimeTask={onOpenRuntimeTask}
-                              onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
-                              onRenameRuntimeTask={onRenameRuntimeTask}
-                              onArchiveRuntimeTask={onArchiveRuntimeTask}
-                              onArchiveProjectConversations={onArchiveProjectConversations}
-                              onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
-                              onOpenLocalHarnessSession={onOpenLocalHarnessSession}
-                              onCloseLocalHarnessSession={onCloseLocalHarnessSession}
-                              delegationGroups={projectDelegationGroupsById.get(project.id)}
-                              expandedDelegationKeys={expandedDelegationKeys}
-                              onToggleDelegationParent={onToggleDelegationParent}
-                              onActivateDelegationParent={onActivateDelegationParent}
-                              onActivateDelegationChild={onActivateDelegationChild}
-                            />
-                          )}
+                        <DesktopSidebarProjectList
+                          projects={regularSortableProjects}
+                          groups={projectGroups}
+                          devices={devices}
+                          groupByDevice={groupProjectsByDevice}
+                          sidebarStateDeviceId={sidebarStateDeviceId}
+                          onReorder={onReorderRuntimeProjects}
+                          renderProject={renderProject}
                         />
                       )}
                     </>
@@ -890,7 +829,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                                   currentRuntimeTask={currentRuntimeTask}
                                   splitGroupMemberships={splitGroupMemberships}
                                   unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
-                                  imNotificationSettings={imNotificationSettings}
                                   showDeviceMarker={false}
                                   parentIndentClassName="pl-0.5"
                                   parentFallbackIndentClassName={
@@ -905,7 +843,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                                       ? setRuntimeTaskPinnedOptimistically
                                       : undefined
                                   }
-                                  onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                                 />
                               )
                             }
@@ -931,7 +868,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                                   getRuntimeTaskReminderItemKey(workspace, task)
                                 )}
                                 indentClassName={hasDelegatedChatGroups ? 'pl-7' : 'pl-2.5'}
-                                imNotificationSettings={imNotificationSettings}
                                 showDeviceMarker={false}
                                 stateDeviceId={workspace.deviceId}
                                 onOpenRuntimeTask={onOpenRuntimeTask}
@@ -943,7 +879,6 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                                     ? setRuntimeTaskPinnedOptimistically
                                     : undefined
                                 }
-                                onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                               />
                             )
                           }}

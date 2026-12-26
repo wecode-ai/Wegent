@@ -241,17 +241,21 @@ async fn image_stream_uses_the_runtime_request_and_forwards_image_blocks() {
         ..ExecutionRequest::default()
     };
     let input = BridgeInput {
-        model_string: "image-agent",
-        previous_response_id: None,
+        response: ResponseObject::in_progress(
+            TEST_TASK_ID,
+            TEST_CREATED_AT,
+            "image-agent",
+            None,
+            None,
+        ),
         request_id: "test",
-        created_at: TEST_CREATED_AT,
         target_url: Some(&url),
     };
     let mut bridge = Bridge::new(
         Box::new(UnavailableHost),
         None,
         &request,
-        &input,
+        input,
         Mode::ChatShell,
     )
     .unwrap();
@@ -289,10 +293,9 @@ async fn image_stream_uses_the_runtime_request_and_forwards_image_blocks() {
 fn callback_bridge(payloads: Vec<Vec<u8>>) -> (Bridge, std::sync::Arc<std::sync::Mutex<bool>>) {
     let (subscription, connected) =
         super::super::callback_source::test_support::scripted_source(payloads);
-    let mut queue = VecDeque::new();
-    for event in framing_events(TEST_TASK_ID, TEST_CREATED_AT, "test-model", None) {
-        queue.push_back(event);
-    }
+    let response =
+        ResponseObject::in_progress(TEST_TASK_ID, TEST_CREATED_AT, "test-model", None, None);
+    let queue = framing_events(&response).into();
     let mut poll = tokio::time::interval(CANCEL_POLL_INTERVAL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let bridge = Bridge {
@@ -318,12 +321,7 @@ fn callback_bridge(payloads: Vec<Vec<u8>>) -> (Bridge, std::sync::Arc<std::sync:
         frames: SseFrames::default(),
         poll,
         queue,
-        state: ResponseState::new(
-            format!("resp_{TEST_TASK_ID}"),
-            "test-model".to_string(),
-            TEST_CREATED_AT,
-            None,
-        ),
+        state: ResponseState::new(response),
         tool_states: HashMap::new(),
         device_text: DeviceTextOffsets::default(),
         registered: false,

@@ -26,8 +26,6 @@ import {
   Hourglass,
   Laptop,
   List,
-  MessageCircle,
-  MessageCircleOff,
   MessageCircleQuestionMark,
   Pin,
   RotateCw,
@@ -66,7 +64,8 @@ import { useRuntimeTaskRateLimitWait } from '@/features/workbench/useRuntimeTask
 import { WorkbenchQueueActionsContext } from '@/features/workbench/workbenchContexts'
 import { getRuntimeTaskThreadId } from '@/features/workbench/workbenchRuntimeHelpers'
 
-import { useExperimentalFeaturesEnabled } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
+import { buildRuntimeTaskRoute } from '@/lib/navigation'
+import { openWorkspaceRouteWindow } from '@/features/workspace-tabs/workspaceWindow'
 
 import { useTranslation } from '@/hooks/useTranslation'
 
@@ -76,7 +75,6 @@ import { SidebarTaskTitle } from './SidebarTaskTitle'
 import type {
   DeviceInfo,
   RuntimeDeviceWorkspace,
-  RuntimeIMNotificationSettingsResponse,
   RuntimeTaskAddress,
   RuntimeTaskPinRequest,
   RuntimeTaskSummary,
@@ -108,7 +106,6 @@ import {
   getRuntimeWorkspaceDeviceColor,
   getSidebarDeviceState,
   hasRuntimeTaskBranchWarning,
-  isRuntimeTaskNotificationSubscribed,
 } from './desktopSidebarHelpers'
 import type { ProjectCreateMenuPosition, RuntimeTaskPriorityReason } from './desktopSidebarTypes'
 import { ArchiveConversationsConfirmDialog } from './DesktopSidebarWidgets'
@@ -149,7 +146,6 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   unread,
   marked: controlledMarked,
   indentClassName = 'pl-12',
-  imNotificationSettings,
   showDeviceMarker,
   stateDeviceId,
   onOpenRuntimeTask,
@@ -157,7 +153,6 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   onSetRuntimeTaskPinned,
   onRenameRuntimeTask,
   onArchiveRuntimeTask,
-  onToggleRuntimeTaskNotification,
   priorityReason,
   priorityLayout = false,
   statusInIndent = false,
@@ -177,7 +172,6 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   unread?: boolean
   marked?: boolean
   indentClassName?: string
-  imNotificationSettings?: RuntimeIMNotificationSettingsResponse | null
   showDeviceMarker: boolean
   stateDeviceId?: string | null
   onOpenRuntimeTask?: (address: RuntimeTaskAddress) => Promise<void> | void
@@ -188,10 +182,6 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
     address: RuntimeTaskAddress,
     options?: ArchiveRuntimeTaskOptions
   ) => Promise<ArchiveRuntimeTaskResult | void> | ArchiveRuntimeTaskResult | void
-  onToggleRuntimeTaskNotification?: (
-    address: RuntimeTaskAddress,
-    subscribed: boolean
-  ) => Promise<void> | void
   priorityReason?: RuntimeTaskPriorityReason
   priorityLayout?: boolean
   statusInIndent?: boolean
@@ -203,7 +193,6 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
   delegatedParentTaskId?: string
 }) {
   const { t } = useTranslation('common')
-  const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled()
   const [optimisticMarked, setOptimisticMarked] = useState<{
     base: boolean
     value: boolean
@@ -299,14 +288,9 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
       ? Number(task.queuePosition)
       : null
   const threadId = getRuntimeTaskThreadId(task)
-  const notificationsSubscribed = isRuntimeTaskNotificationSubscribed(
-    imNotificationSettings,
-    taskAddress
-  )
   const persistedMarked = controlledMarked ?? task.pinned ?? false
   const marked =
     optimisticMarked?.base === persistedMarked ? optimisticMarked.value : persistedMarked
-  const notificationsDisabled = !workspace.available || !onToggleRuntimeTaskNotification
   const handleOpen = () => {
     if (disabled) return
     onMarkRuntimeTaskRead?.(taskAddress)
@@ -356,12 +340,6 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
     await runArchive({ force: true })
     setRuntimeTaskArchiveConfirmationActive(archiveKey, false)
   }
-  const handleToggleNotification = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    event.stopPropagation()
-    event.currentTarget.blur()
-    if (notificationsDisabled) return
-    void onToggleRuntimeTaskNotification?.(taskAddress, notificationsSubscribed)
-  }
   const forceStartTask = async () => {
     if (!queued || !workbench || forceStarting) return
     setForceStarting(true)
@@ -389,32 +367,8 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
       setQueueReordering(false)
     }
   }
-  const notificationActionLabel = notificationsSubscribed
-    ? t('workbench.unsubscribe_runtime_task_notifications', '取消任务通知')
-    : t('workbench.subscribe_runtime_task_notifications', '订阅任务通知')
-  const NotificationIcon = notificationsSubscribed ? MessageCircle : MessageCircleOff
-  const renderNotificationButton = (testId: string, iconTestId: string) => (
-    <Tooltip label={notificationActionLabel} testId={`${testId}-tooltip`}>
-      <ControlButton
-        variant="unstyled"
-        type="button"
-        data-testid={testId}
-        disabled={notificationsDisabled}
-        aria-pressed={notificationsSubscribed}
-        onClick={handleToggleNotification}
-        className={cn(
-          'flex h-5 w-5 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))] hover:text-[rgb(var(--color-sidebar-text-primary))] disabled:cursor-not-allowed disabled:opacity-45',
-          notificationsSubscribed && 'text-primary'
-        )}
-        aria-label={notificationActionLabel}
-      >
-        <NotificationIcon
-          data-testid={iconTestId}
-          className={cn('h-[15px] w-[15px]', notificationsSubscribed && 'fill-current')}
-        />
-      </ControlButton>
-    </Tooltip>
-  )
+  const renameLabel = t('workbench.rename_chat')
+  const renameDisabled = !workspace.available || !onRenameRuntimeTask
 
   return (
     <>
@@ -472,9 +426,15 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
             )
             if (interactive && !interactive.hasAttribute('data-sidebar-task-open')) return
             event.stopPropagation()
-            if (!disabled && onRenameRuntimeTask) {
-              setRenameOpen(true)
-            }
+            if (disabled) return
+            void openWorkspaceRouteWindow(
+              'task',
+              buildRuntimeTaskRoute(taskAddress),
+              task.title
+            ).catch(error => {
+              console.error('Failed to open conversation window', error)
+              workbench?.setWorkbenchError(t('workbench.conversation_window_failed'))
+            })
           }}
           className={cn(
             'runtime-task-row relative flex min-w-0 items-center rounded-[10px] pr-2 leading-5',
@@ -573,12 +533,6 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
               className="runtime-task-row-metadata flex items-center gap-1 text-xs text-[rgb(var(--color-sidebar-text-muted))]"
             >
               {trailingAccessory}
-              {experimentalFeaturesEnabled &&
-                notificationsSubscribed &&
-                renderNotificationButton(
-                  `runtime-local-task-notify-${task.taskId}`,
-                  `runtime-local-task-notify-icon-${task.taskId}`
-                )}
               <span className="flex h-[30px] w-[30px] items-center justify-center">
                 {showQueuedStatus ? (
                   <Tooltip
@@ -734,15 +688,25 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
                 queued ? 'w-[96px]' : 'w-[72px]'
               )}
             >
-              {experimentalFeaturesEnabled &&
-                renderNotificationButton(
-                  notificationsSubscribed
-                    ? `runtime-local-task-notify-hover-${task.taskId}`
-                    : `runtime-local-task-notify-${task.taskId}`,
-                  notificationsSubscribed
-                    ? `runtime-local-task-notify-hover-icon-${task.taskId}`
-                    : `runtime-local-task-notify-icon-${task.taskId}`
-                )}
+              <Tooltip
+                label={renameLabel}
+                testId={`runtime-local-task-rename-${task.taskId}-tooltip`}
+              >
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid={`runtime-local-task-rename-${task.taskId}`}
+                  disabled={renameDisabled}
+                  aria-label={renameLabel}
+                  onClick={event => {
+                    event.stopPropagation()
+                    setRenameOpen(true)
+                  }}
+                  className="flex h-5 w-5 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))] hover:text-[rgb(var(--color-sidebar-text-primary))] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Edit3 className="h-4 w-4" aria-hidden="true" />
+                </ControlButton>
+              </Tooltip>
               {queued ? (
                 <>
                   <Tooltip
@@ -940,26 +904,14 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
               onSelect: toggleTaskPinned,
             },
             {
-              label: t('workbench.rename_chat', '重命名任务'),
+              label: renameLabel,
               icon: Edit3,
               testId: `runtime-local-task-menu-rename-${task.taskId}`,
-              disabled: !workspace.available || !onRenameRuntimeTask,
+              disabled: renameDisabled,
               onSelect: () => setRenameOpen(true),
             },
           ]}
           afterExtensions={[
-            ...(experimentalFeaturesEnabled
-              ? [
-                  {
-                    label: notificationActionLabel,
-                    icon: NotificationIcon,
-                    testId: `runtime-local-task-menu-notify-${task.taskId}`,
-                    disabled: notificationsDisabled,
-                    onSelect: () =>
-                      onToggleRuntimeTaskNotification?.(taskAddress, notificationsSubscribed),
-                  },
-                ]
-              : []),
             {
               label: t('workbench.archive_runtime_task', '归档'),
               icon: Archive,
@@ -973,7 +925,7 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
       {renameOpen && (
         <TextInputDialog
           open
-          title={t('workbench.rename_chat', '重命名会话')}
+          title={renameLabel}
           label={t('workbench.chat_name', '会话名称')}
           description={t('workbench.rename_chat_description', '保持简短且易于识别')}
           initialValue={task.title}

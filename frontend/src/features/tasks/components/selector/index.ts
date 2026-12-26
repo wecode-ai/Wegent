@@ -15,15 +15,9 @@ export { default as BranchSelector } from './BranchSelector'
 export { default as RepositorySelector } from './RepositorySelector'
 export { default as UnifiedRepositorySelector } from './UnifiedRepositorySelector'
 export type { UnifiedRepositorySelectorProps } from './UnifiedRepositorySelector'
-export { default as SearchEngineSelector } from './SearchEngineSelector'
-export { default as DifyAppSelector } from './DifyAppSelector'
 export { SelectedTeamBadge } from './SelectedTeamBadge'
 
-// Video generation selectors (resolution and ratio only, model selector is unified)
-export { default as ResolutionSelector } from './ResolutionSelector'
-export type { ResolutionSelectorProps } from './ResolutionSelector'
-export { default as RatioSelector } from './RatioSelector'
-export type { RatioSelectorProps } from './RatioSelector'
+// Video generation selectors
 export { default as VideoSettingsPopover } from './VideoSettingsPopover'
 export type { VideoSettingsPopoverProps } from './VideoSettingsPopover'
 export { default as VideoGenerationModeSelector } from './VideoGenerationModeSelector'

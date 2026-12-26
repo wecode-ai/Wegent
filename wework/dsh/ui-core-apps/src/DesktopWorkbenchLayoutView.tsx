@@ -113,7 +113,6 @@ export function DesktopWorkbenchLayoutView({
     standalonePreferNativeLocalPicker,
     projectWorkEditProject,
     searchOpen,
-    imNotificationSettings,
     notice,
     projectCreateRequest,
     setCurrentPath,
@@ -158,7 +157,6 @@ export function DesktopWorkbenchLayoutView({
     collapseSidebar,
     sidebarWidth,
     handleSidebarResizeStart,
-    toggleRuntimeTaskNotification,
   } = model
   const standInSurface = useRef<HTMLDivElement>(null)
   const [focusStandInEntry, setFocusStandInEntry] = useState<number>()
@@ -219,7 +217,6 @@ export function DesktopWorkbenchLayoutView({
       splitGroupMemberships={sidebarSplitGroupMemberships}
       standaloneDeviceId={state.standaloneDeviceId}
       standaloneWorkspacePath={state.standaloneWorkspacePath}
-      imNotificationSettings={imNotificationSettings}
       unreadRuntimeTaskKeys={taskReminders.unreadTaskKeys}
       unreadKeySource={taskReminders.unreadKeySource}
       standInUnreadCount={taskReminders.standInUnreadCount}
@@ -257,7 +254,6 @@ export function DesktopWorkbenchLayoutView({
       onArchiveProjectConversations={onArchiveProjectConversations}
       onArchiveProjectsConversations={onArchiveProjectsConversations}
       onArchiveChatConversations={onArchiveChatConversations}
-      onToggleRuntimeTaskNotification={toggleRuntimeTaskNotification}
       onOpenStandaloneWorkspace={onOpenStandaloneWorkspace}
       onCreatePermanentWorktree={createPermanentWorktree}
       onSelectStandaloneDevice={selectStandaloneDevice}

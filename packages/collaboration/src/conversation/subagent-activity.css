@@ -1,6 +1,6 @@
 .subagent-team {
   container: subagent-team / inline-size;
-  --row-size: max(40px, 2em);
+  --row-size: max(32px, 2em);
 }
 
 .subagent-members {
@@ -12,6 +12,12 @@
   align-items: center;
   justify-content: space-between;
   column-gap: 1rem;
+}
+
+@media (min-width: 768px) {
+  .subagent-team[data-layout='inline'] {
+    --row-size: max(28px, 1.75em);
+  }
 }
 
 @media (max-width: 767px) {
@@ -27,8 +33,8 @@
 }
 
 @container subagent-team (width < 21rem) {
-  .subagent-row {
-    --row-size: max(48px, 3em);
+  .subagent-members {
+    --row-size: max(44px, 3em);
   }
 
   .subagent-label {
@@ -45,6 +51,48 @@
   width: var(--reach);
   height: 0;
   pointer-events: none;
+}
+
+.subagent-viewport {
+  container: subagent-viewport / scroll-state;
+}
+
+/* Keep the origin in view and bound each handoff to its own row on tall graphs. */
+@container subagent-viewport scroll-state(scrollable: y) {
+  .subagent-team > .subagent-face {
+    position: sticky;
+    align-self: flex-start;
+    top: calc(50% - 1rem);
+  }
+
+  .subagent-team > .subagent-face::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 100%;
+    width: 1rem;
+    border-top: 1px solid currentColor;
+    opacity: 0.5;
+  }
+
+  .subagent-members {
+    position: relative;
+    padding-left: 1rem;
+  }
+
+  .subagent-members::before {
+    content: '';
+    position: absolute;
+    left: 1rem;
+    inset-block: calc(var(--row-size) / 2 + 0.75rem);
+    border-left: 1px solid currentColor;
+    opacity: 0.5;
+  }
+
+  .subagent-route {
+    --reach: clamp(24px, 9cqi, 40px);
+    --rise: calc(sign(var(--team-center) - var(--member)) * 0.75rem);
+  }
 }
 
 .subagent-wire {
@@ -201,5 +249,53 @@
   }
   70% {
     transform: translateY(-1px);
+  }
+}
+
+.subagent-summary-faces {
+  display: flex;
+  --lag: 0ms;
+  height: 1.5rem;
+}
+
+.subagent-summary-faces .subagent-route {
+  --reach: 1.75rem;
+  --rise: 0px;
+  margin-right: 0.25rem;
+}
+
+.subagent-status-line {
+  container: subagent-status / inline-size;
+}
+
+.subagent-status-line .processing-toggle {
+  min-height: 1.75rem;
+}
+
+@container subagent-status (width < 30rem) {
+  .subagent-summary-faces {
+    display: none;
+  }
+}
+
+.subagent-error-count {
+  display: none;
+}
+
+@container subagent-status (width < 24rem) {
+  .subagent-progress-prefix {
+    display: none;
+  }
+
+  .subagent-error-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .subagent-error-count {
+    display: inline;
   }
 }

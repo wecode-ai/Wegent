@@ -16,11 +16,20 @@ import {
   WORKSPACE_NAVIGATION_EVENT,
   type WorkspaceNavigationDetail,
 } from '@/lib/navigation'
-import { getStandInErrorMessage, requiresStandInUpgrade } from '@/lib/stand-in-error-message'
+import {
+  getStandInErrorMessage,
+  isStandInDeviceOffline,
+  requiresStandInUpgrade,
+} from '@/lib/stand-in-error-message'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
 import { findWorkbenchDevice, getWorkbenchDeviceIds } from '@/lib/workbench-device'
 import type { DeviceInfo, RuntimeTaskAddress, User } from '@/types/api'
 import type { CollaborationProject } from '@wegent/collaboration'
+import {
+  CollapsiblePanel,
+  CollapsibleRoot,
+  CollapsibleTrigger,
+} from '@wegent/collaboration/controls/Collapsible'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { dequal } from 'dequal'
@@ -43,7 +52,7 @@ import { StandInGroupVisibilitySetting } from './StandInGroupVisibilitySetting'
 import { StandInRoleLifecycle } from './StandInRoleLifecycle'
 import { StoppedStandInRoles } from './StoppedStandInRoles'
 import type { StandInStarterRequest } from './StandInWelcome'
-import { StandInRouteFailure, StandInRouteLoading } from './StandInRouteState'
+import { StandInRouteState, StandInRouteLoading } from './StandInRouteState'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
 import { useStandInEntry } from './useStandInEntry'
 import { useStandInInstance } from './useStandInInstance'
@@ -400,11 +409,11 @@ function AccountStandInWorkspace({
     account && readAccount && publishAccount && services.personalAssistantAccountApi
       ? { account, readAccount, publishAccount, api: services.personalAssistantAccountApi }
       : undefined
-  const deviceManagement = (
+  const deviceManagement = (testId = 'stand-in-open-device-management') => (
     <Button
       variant="outline"
       size="sm"
-      data-testid="stand-in-open-device-management"
+      data-testid={testId}
       onClick={() => navigateTo('/cloud-work')}
     >
       {t('standIn.view_devices')}
@@ -478,7 +487,7 @@ function AccountStandInWorkspace({
     binding?.status === 'stopped' && !independentRole && target ? (
       <section className="space-y-4 p-5" data-testid="stand-in-instance-stopped">
         <h2 className="text-heading-sm font-medium">{t('standIn.instance.stopped')}</h2>
-        {deviceManagement}
+        {deviceManagement()}
         {verifiedStoppedPrimary && (
           <StoppedStandInRoles
             key={accountScope}
@@ -508,55 +517,76 @@ function AccountStandInWorkspace({
               {t('standIn.instance.retry_stop')}
             </Button>
           )}
-          {deviceManagement}
+          {deviceManagement()}
         </div>
       </section>
     ) : undefined
+  const needsDevice = binding?.status === 'unavailable' || binding?.status === 'activating'
+  const blocked = !entryLoading && target && needsDevice
+  const offlineError = !!failure && isStandInDeviceOffline(cause)
+  const offline = offlineError || (configuredDeviceOffline && (!embedded || blocked))
+  const showState = !entryError && (failure || blocked || offline)
+  const deviceAction = blocked
+    ? deviceManagement()
+    : upgradeRequired
+      ? deviceManagement('stand-in-view-devices')
+      : offline && !recoveryContent
+        ? deviceManagement('stand-in-open-offline-device-status')
+        : null
+  const showOfflineMessage = offline && (!failure || offlineError)
+  const title = showOfflineMessage
+    ? executionDevice?.name
+      ? t('standIn.instance.named_offline', { name: executionDevice.name })
+      : t('standIn.instance.offline')
+    : failure
+      ? t('standIn.entry.loadTitle')
+      : t(
+          binding?.status === 'activating'
+            ? 'standIn.instance.activating'
+            : 'standIn.device_unavailable'
+        )
+  const description = showOfflineMessage ? t('standIn.instance.reconnect') : failure
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="personal-stand-in-workspace">
-      {failure && !entryError && (
-        <StandInRouteFailure
-          inline={Boolean(binding)}
-          title={t('standIn.entry.loadTitle')}
-          description={failure}
+      {showState && (
+        <StandInRouteState
+          testId={blocked ? 'stand-in-instance-recovery' : undefined}
+          inline={Boolean(binding) && !blocked}
+          role={failure || offline ? 'alert' : 'status'}
+          title={title}
+          description={description}
           retryTestId="stand-in-project-catalog-retry"
           retryDisabled={
             instance.error ? busy : projectError ? view.loadingProjects : deviceRecovery?.pending
           }
-          onRetry={retryFailure}
-          actions={
-            upgradeRequired && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="min-h-11 md:min-h-8"
-                data-testid="stand-in-view-devices"
-                onClick={() => navigateTo('/cloud-work')}
-              >
-                {t('standIn.view_devices')}
-              </Button>
-            )
-          }
-        />
-      )}
-      {!embedded && configuredDeviceOffline && (
-        <div className="flex flex-wrap items-center gap-2 px-5 py-2">
-          <p role="alert" className="text-sm text-error">
-            {t('standIn.errors.device_offline')}
-          </p>
-          <Button
-            size="sm"
-            variant="outline"
-            data-testid="stand-in-open-offline-device-status"
-            onClick={() => navigateTo('/cloud-work')}
-          >
-            {t('standIn.view_devices')}
-          </Button>
-        </div>
+          onRetry={failure ? retryFailure : undefined}
+          actions={deviceAction}
+        >
+          {(blocked || offline) && (
+            <CollapsibleRoot
+              key={offline ? 'offline' : 'available'}
+              className="mt-3 text-sm text-text-secondary"
+              defaultOpen={!offline}
+            >
+              <CollapsibleTrigger data-testid="stand-in-device-switch-help">
+                {t('standIn.instance.switch_help')}
+              </CollapsibleTrigger>
+              <CollapsiblePanel>
+                <p className="mt-1 leading-relaxed">
+                  {t('standIn.workspace.execution_device_help')}
+                </p>
+              </CollapsiblePanel>
+            </CollapsibleRoot>
+          )}
+          {blocked && !embedded && binding?.status === 'unavailable' && groupVisibility && (
+            <div className="mt-6 border-t border-border">
+              <StandInGroupVisibilitySetting source={groupVisibility} />
+            </div>
+          )}
+        </StandInRouteState>
       )}
       {entryError ? (
-        <StandInRouteFailure
+        <StandInRouteState
           title={t('standIn.entry.linkTitle')}
           description={
             entryError === 'lookup_failed' &&
@@ -597,17 +627,7 @@ function AccountStandInWorkspace({
             </Button>
           ))}
         </section>
-      ) : binding.status === 'unavailable' || binding.status === 'activating' ? (
-        <section className="space-y-4 p-5" data-testid="stand-in-instance-recovery">
-          <p className="text-sm text-text-secondary">
-            {t('standIn.workspace.execution_device_help')}
-          </p>
-          {deviceManagement}
-          {!embedded && binding.status === 'unavailable' && groupVisibility && (
-            <StandInGroupVisibilitySetting source={groupVisibility} />
-          )}
-        </section>
-      ) : embedded && recoveryContent ? (
+      ) : needsDevice ? null : embedded && recoveryContent ? (
         recoveryContent
       ) : embedded ? (
         <StandInHomeSetup

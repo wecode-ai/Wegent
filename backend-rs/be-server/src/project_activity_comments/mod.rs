@@ -14,7 +14,10 @@ pub(crate) use automation::{BoardComment, board_comment, stage_board_comment, va
 mod automation_journal;
 mod collaboration;
 mod delete;
-pub(crate) use collaboration::{MemberReply, manager_session, next_manager};
+pub(crate) use collaboration::{
+    MANAGER_TURN_LIMIT, ReplyRoute, manager_resume_id, manager_round_turn, manager_session,
+    next_manager,
+};
 mod external;
 mod mentions;
 mod push;
@@ -31,6 +34,7 @@ pub(crate) use repository::{change_recipients_for_item_on, project_access_detail
 use brz_http_server::StatusCode;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use wegent_identity::flexible_auth::DeferredFlexibleUser;
 use wegent_project_coordination::cloud_projects::members;
 use wegent_project_coordination::cloud_projects::{cloud_project_not_found, parse_project_id};
@@ -125,6 +129,85 @@ struct ActivityCommentCreate {
     automation_source: Option<automation::AutomationPublicationSource>,
 }
 
+// MySQL TEXT limits bytes. Only automatic output can be shortened.
+pub(crate) const COMMENT_BYTES: usize = u16::MAX as usize;
+
+pub(crate) struct CommentBody<'a> {
+    original: &'a str,
+    normalized: &'a str,
+    pub text: Cow<'a, str>,
+    digest: Option<String>,
+    trimmed_digest: Option<String>,
+}
+
+impl<'a> CommentBody<'a> {
+    pub fn prepare(original: &'a str, automatic: bool) -> Result<Self, FastApiError> {
+        let normalized = original.trim();
+        let text = if automatic {
+            if normalized.is_empty() {
+                return Err(validation_error("body", "Empty automatic output"));
+            }
+            wegent_protocol::collaboration::activity_preview(normalized)
+        } else {
+            validate_content_size(original)?;
+            Cow::Borrowed(original)
+        };
+        let digest = (text != original).then(|| sha256_hex(original.as_bytes()));
+        let trimmed_digest =
+            (automatic && normalized.len() != original.len() && text != normalized)
+                .then(|| sha256_hex(normalized.as_bytes()));
+        Ok(Self {
+            original,
+            normalized,
+            text,
+            digest,
+            trimmed_digest,
+        })
+    }
+
+    // Decisions trim boundary whitespace. Public retries compare the entire
+    // request, but a repeated decision uses the normalized report identity.
+    fn decision_digest(&self) -> Option<&str> {
+        if self.original.len() != self.normalized.len() {
+            self.trimmed_digest.as_deref()
+        } else {
+            self.digest.as_deref()
+        }
+    }
+
+    pub fn record_digest(&self, metadata: &mut Value) {
+        if let Some(digest) = &self.digest {
+            metadata["collaboration_output_sha256"] = json!(digest);
+        }
+    }
+
+    pub fn decision(comment: &'a str, automatic: bool) -> Result<Self, FastApiError> {
+        let mut body = Self::prepare(comment, automatic && comment.len() > COMMENT_BYTES)?;
+        // A decision can fit in TEXT while its corresponding automatic
+        // output has already been shortened by the Executor.
+        if automatic
+            && body.digest.is_none()
+            && comment
+                .chars()
+                .nth(wegent_protocol::collaboration::ACTIVITY_PREVIEW_CHARS)
+                .is_some()
+        {
+            body.digest = Some(sha256_hex(comment.as_bytes()));
+        }
+        Ok(body)
+    }
+}
+
+fn validate_content_size(body: &str) -> Result<(), FastApiError> {
+    if body.len() > COMMENT_BYTES {
+        return Err(FastApiError::detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Issue comment exceeds 65535 UTF-8 bytes. Shorten the comment or attach the report.",
+        ));
+    }
+    Ok(())
+}
+
 impl ActivityCommentCreate {
     fn validate(&mut self) -> Result<(), FastApiError> {
         if self.body.is_empty() {
@@ -132,6 +215,9 @@ impl ActivityCommentCreate {
                 "body",
                 "String should have at least 1 character",
             ));
+        }
+        if self.collaboration.is_none() {
+            validate_content_size(&self.body)?;
         }
         if let Some(value) = &self.client_message_id {
             bounded(value, 1, 64, "client_message_id")?;
@@ -268,13 +354,22 @@ async fn add_activity_comment(
     project_id: &str,
     item_id: &str,
     #[auth] current_user: DeferredFlexibleUser,
+    #[header("authorization")] header: Option<&str>,
     body: Value,
 ) -> Result<Value, FastApiError> {
     let mut input = decode_body(body)?;
     input.validate()?;
     if input.collaboration.is_some() {
-        return collaboration::publish(state, &http, project_id, item_id, current_user, &input)
-            .await;
+        return collaboration::publish(
+            state,
+            &http,
+            project_id,
+            item_id,
+            current_user,
+            header,
+            &input,
+        )
+        .await;
     }
     let Some(identity) = input.stand_in.as_ref() else {
         return automation::publish(state, &http, project_id, item_id, current_user, &input).await;

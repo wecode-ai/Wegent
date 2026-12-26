@@ -3,34 +3,26 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { issueGroupLabel } from '../issueGroupLabel'
+import type { IssueParticipationSource } from '../issueParticipation'
 import { parseBackendTimestamp } from '../issue-detail/issueTimestamp'
 import { localDateKey } from '../project-schedule/model'
 import type { CollaborationPriority } from '../types'
 
-export interface CollaborationIssueCardItem {
-  assignee_user_id?: number | null
-  created_by_user_id?: number
-  created_by_user_name?: string | null
-  human_requests?: readonly import('../issueParticipation').IssueHumanRequest[]
-  status?: string
+export interface CollaborationIssueCardItem extends IssueParticipationSource {
   id: string
   title: string
   priority: CollaborationPriority
-  created_at?: string | null
   due_at?: string | null
   updated_at?: string | null
   tags?: readonly string[] | null
   is_unread?: boolean
   assignee_group_id?: string | null
   assignee_group_name?: string | null
-  assignee_name?: string | null
   assignee_agent_id?: string | null
   assignee_agent_name?: string | null
   assignee_team_id?: number | null
   assignee_team_name?: string | null
-  execution_state?: string | null
   ai_state?: { status?: string | null; agent_name?: string | null } | null
-  processing_actor?: { kind: 'agent' | 'stand_in'; name: string } | null
 }
 
 /**

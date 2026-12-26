@@ -20,7 +20,6 @@ pub(super) struct Command {
     round: Option<String>,
     runner: Value,
     execution: Option<crate::issue_assignment::Manager>,
-    decision: bool,
 }
 
 fn normalize(body: &mut Value) -> Result<(), Error> {
@@ -89,7 +88,11 @@ async fn submit(
         dispatch: field(&body, "dispatch_id", 255)?.into(),
         agent,
         runtime: optional(&body, "manager_runtime_task_id", 255)?,
-        turn: optional(&body, "manager_turn_id", 255)?,
+        turn: optional(
+            &body,
+            "manager_turn_id",
+            crate::project_activity_comments::MANAGER_TURN_LIMIT,
+        )?,
         round: optional(&body, "round_id", 128)?,
         runner: body["runner_selection"].clone(),
         execution: identity.as_ref().and_then(|v| {
@@ -100,7 +103,6 @@ async fn submit(
                     batch: Some(v.subtask_id),
                 })
         }),
-        decision: !batch,
     };
     let name = if batch {
         body["plan"] = json!({"round_id":command.round,"items":body["items"].take()});
@@ -138,8 +140,9 @@ async fn submit(
     } else {
         None
     };
-    let (result, effects) = run(
+    let (result, effects) = run_with_options(
         &state.mysql,
+        store::automation_write_options(),
         async move |tx| {
             let actor = flexible_user_in_transaction(tx, principal)
                 .await
@@ -220,7 +223,6 @@ pub(super) async fn authorize_http(
     if row.agent_id != *agent
         || (reply.is_none() && row.executor_owner_user_id != i64::from(user.id))
         || row.execution_environment == "wegent"
-        || (reply.is_some() && !cmd.decision)
         || context["manager_agent_id"] != *agent
         || !robot::authority::authorized_on(board.state, &mut &mut *tx, &row, Some(issue))
             .await
@@ -303,6 +305,9 @@ pub(super) async fn authorize_http(
         live: matches!(row.status.as_str(), "claimed" | "running" | "completed"),
         device: Some(Box::new(DeviceManager {
             conversation_device,
+            signed_dispatch: cmd.execution.as_ref().is_some_and(|signed| {
+                signed.execution == row.id && signed.task == Some(0) && signed.batch == Some(0)
+            }),
             dispatch: row,
             reply,
         })),

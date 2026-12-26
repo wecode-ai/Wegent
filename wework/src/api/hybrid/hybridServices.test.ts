@@ -323,6 +323,52 @@ test('refreshes an offline relay on demand and reuses the recovered route', asyn
   ).toHaveLength(2)
 })
 
+test('binds plugin changes to the selected marketplace and observed device lifetime', async () => {
+  status.mockResolvedValue({ running: false, deviceId: 'desktop' })
+  const remote = {
+    id: 2,
+    device_id: 'remote',
+    device_type: 'remote',
+    name: 'Remote',
+    status: 'online',
+    runtime_instance_id: 'first',
+  }
+  vi.stubGlobal('fetch', async () => Response.json({ items: [remote] }))
+  const enabled = new Map([
+    ['alpha', true],
+    ['beta', true],
+    ['wegent', true],
+  ])
+  remoteRequest.mockImplementation(async (_, { method, params }, deviceId) => {
+    if (deviceId !== 'remote') throw new Error('Wrong device')
+    if (method === 'plugin/installed')
+      return {
+        marketplaces: Array.from(enabled, ([name, active]) => ({
+          name,
+          plugins: [{ name: 'search', enabled: active }],
+        })),
+      }
+    if (method !== 'config/value/write') throw new Error('Unexpected marketplace discovery')
+    const market = /^plugins\."search@([^"]+)"\.enabled$/.exec(params.keyPath)?.[1]
+    if (!market) throw new Error('Missing marketplace')
+    enabled.set(market, params.value)
+    return {}
+  })
+  const { cloudBackgroundApi, projectDevicePluginApi } = createServices()
+  await cloudBackgroundApi!.listDevices!()
+  const api = projectDevicePluginApi!('remote')
+  const [, beta, managed] = await api.readInstalledPlugins()
+  await expect(api.setPluginEnabled(managed!, false)).rejects.toThrow()
+  await api.setPluginEnabled(beta!, false)
+  const refreshed = await api.readInstalledPlugins()
+  expect(refreshed.map(plugin => plugin.spec.enabled)).toEqual([true, false, true])
+  remote.runtime_instance_id = 'replacement'
+  await cloudBackgroundApi!.listDevices!()
+  await expect(api.setPluginEnabled(refreshed[0]!, false)).rejects.toThrow()
+  expect(enabled.get('alpha')).toBe(true)
+  expect(request).not.toHaveBeenCalled()
+})
+
 test('reports cloud catalog failures, shares a retry, and removes revoked models from the mixed catalog', async () => {
   const cloudModel = {
     name: 'cloud-model',

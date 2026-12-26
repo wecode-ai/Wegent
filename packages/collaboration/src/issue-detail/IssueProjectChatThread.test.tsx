@@ -123,7 +123,7 @@ describe("shared Issue threads", () => {
             canComment={false}
             send={vi.fn()}
             translate={translate}
-            executions={[]}
+            executionsById={new Map()}
             requireNativeHistoryGrant
             onOpenExecution={open}
           />,
@@ -233,7 +233,7 @@ describe("shared Issue threads", () => {
               canComment={false}
               send={vi.fn()}
               translate={translate}
-              executions={[]}
+              executionsById={new Map()}
             />
           ))}
         </>,
@@ -258,6 +258,7 @@ describe("shared Issue threads", () => {
   it.each([
     { activity_type: "member_execution" },
     { dispatch_role: "member", execution_id: 17 },
+    { dispatch_role: "manager", execution_id: 18 },
   ])("opens the authorized task from its public start for %j", (identity) => {
     const runtimeAddress = { deviceId: "executor", taskId: "member-task" };
     const execution: ProjectChatMessage = {
@@ -289,6 +290,22 @@ describe("shared Issue threads", () => {
       rootMessageId: start.messageId,
       replyToMessageId: start.messageId,
     };
+    const open = vi.fn()
+    const show = (messages: ProjectChatMessage[]) =>
+      act(() => root.render(
+        <IssueProjectChatThread
+          thread={groupIssueTimelineThreads(messages)[0]}
+          canComment={false}
+          send={vi.fn()}
+          translate={translate}
+          executionsById={new Map()}
+          requireNativeHistoryGrant
+          onOpenExecution={open}
+        />
+      ))
+    show([start])
+    expect(container.textContent).toContain('状态待核实')
+    expect(container.textContent).not.toContain('已完成')
     const threads = groupIssueTimelineThreads([result, start, execution]);
     expect(threads).toHaveLength(1);
     expect(threads[0].root).toMatchObject({
@@ -296,27 +313,18 @@ describe("shared Issue threads", () => {
       runtimeAddress,
       traceState: "available",
       traceRef: "member-trace",
-      metadata: { workflow_task_title: "Task" },
+      content: "",
+      metadata: { ...identity, workflow_task_title: "Task" },
     });
     expect(threads[0].replies).toEqual([result]);
 
-    const open = vi.fn();
-    act(() =>
-      root.render(
-        <IssueProjectChatThread
-          thread={threads[0]}
-          canComment={false}
-          send={vi.fn()}
-          translate={translate}
-          executions={[]}
-          requireNativeHistoryGrant
-          onOpenExecution={open}
-        />,
-      ),
-    );
+    show([result, start, execution])
+    expect(container.textContent).toContain('已完成')
+    expect(container.textContent).not.toContain('状态待核实')
     const badge = container.querySelector<HTMLButtonElement>(
       '[data-testid="cloud-task-activity-execution-badge-start"]',
     )!;
+    expect(container.textContent).not.toContain("开始处理");
     expect(badge.disabled).toBe(false);
     act(() => badge.click());
     expect(open).toHaveBeenCalledWith(
@@ -372,6 +380,25 @@ describe("shared Issue threads", () => {
     },
   );
 
+  it("suppresses a clipped task preview only for the same verified delivery", () => {
+    const preview = "🔍".repeat(500)
+    const activity = {
+      ...message,
+      content: preview + "…",
+      metadata: { dispatch_role: "member" },
+    }
+    const result = {
+      ...message,
+      messageId: "output",
+      content: preview + "verified",
+      metadata: { collaboration_execution_activity_id: message.messageId, collaboration_turn_output: true },
+    }
+    const user = { ...result, messageId: "human", sender: { ...result.sender, type: "user" as const } }
+    const roots = (rows: ProjectChatMessage[]) => groupIssueTimelineThreads(rows).map(row => row.root.content)
+    expect(roots([activity, result, user])).toEqual(["", result.content, user.content])
+    expect(roots([activity, user])).toEqual([activity.content, user.content])
+  })
+
   it("renders a linked public execution summary only in the dedicated Issue comment", () => {
     const summary = "Both discussion threads were answered.";
     const execution: ProjectChatMessage = {
@@ -410,7 +437,7 @@ describe("shared Issue threads", () => {
               canComment={false}
               send={vi.fn()}
               translate={translate}
-              executions={[]}
+              executionsById={new Map()}
             />
           ))}
         </>,
@@ -434,7 +461,7 @@ describe("shared Issue threads", () => {
           canComment
           send={vi.fn()}
           translate={translate}
-          executions={[]}
+          executionsById={new Map()}
         />,
       ),
     );
@@ -485,7 +512,7 @@ describe("shared Issue threads", () => {
           canComment
           send={vi.fn()}
           translate={translate}
-          executions={[]}
+          executionsById={new Map()}
           taskSummaryForMessage={() => ({
             title: "检查协作任务的工作树配置",
             stageName: "实现",
@@ -506,6 +533,30 @@ describe("shared Issue threads", () => {
       aside?.querySelector(".task-detail-thread-message-time")?.textContent,
     ).toBe("09-17 08:00");
   });
+
+  it('uses only the matching Issue execution when the queue page is absent', () => {
+    const show = (executionId: number) => act(() =>
+      root.render(
+        <IssueProjectChatThread
+          thread={{
+            root: {
+              ...message, content: '', status: 'pending',
+              metadata: { dispatch_role: 'manager', execution_id: 697, run_status: 'starting' },
+            }, replies: [],
+          }}
+          canComment
+          send={vi.fn()}
+          translate={translate}
+          executionsById={new Map()}
+          currentExecution={{ execution_id: executionId, execution_state: 'unknown' }}
+        />
+      )
+    )
+    show(697)
+    expect(container.textContent).toContain('状态待核实')
+    show(698)
+    expect(container.textContent).not.toContain('状态待核实')
+  })
 
   it("preserves the activity identity for a compact manager dispatch event", () => {
     act(() =>
@@ -536,7 +587,7 @@ describe("shared Issue threads", () => {
           canComment
           send={vi.fn()}
           translate={translate}
-          executions={[]}
+          executionsById={new Map()}
         />,
       ),
     );
@@ -598,7 +649,7 @@ describe("shared Issue threads", () => {
           canComment
           send={vi.fn()}
           translate={translate}
-          executions={[]}
+          executionsById={new Map()}
         />,
       ),
     );
@@ -632,7 +683,7 @@ describe("shared Issue threads", () => {
           canComment
           send={vi.fn()}
           translate={translate}
-          executions={[]}
+          executionsById={new Map()}
         />,
       ),
     );
@@ -666,7 +717,7 @@ describe("shared Issue threads", () => {
           canComment
           send={vi.fn()}
           translate={translate}
-          executions={[]}
+          executionsById={new Map()}
         />,
       ),
     );
@@ -696,7 +747,7 @@ describe("shared Issue threads", () => {
           canComment
           send={send}
           translate={translate}
-          executions={[]}
+          executionsById={new Map()}
         />,
       ),
     );
@@ -735,7 +786,7 @@ describe("shared Issue threads", () => {
           canComment={false}
           send={vi.fn()}
           translate={translate}
-          executions={[]}
+          executionsById={new Map()}
         />,
       ),
     );

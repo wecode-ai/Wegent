@@ -147,7 +147,9 @@ pub async fn verify_reconnect_projection(
         .expect("the reconciled execution still exists");
     let intent: Value =
         serde_json::from_str(execution.execution_payload.as_deref().unwrap_or_default())?;
-    assert_eq!(intent["assignment_result"], "Late member result");
+    assert!(intent.get("assignment_result").is_none());
+    let (brz_mysql::Json(late),):(brz_mysql::Json<Value>,) = mysql.fetch_one("SELECT JSON_EXTRACT(metadata,'$.result') FROM loop_items WHERE id=? AND resource_type='execution_result' AND cloud_project_id=? AND loop_item_id=?",(format!("execution-result-{execution_id}"),PROJECT,ISSUE)).await?;
+    assert_eq!(late, "Late member result");
 
     let member = mysql.execute(
         r#"INSERT INTO loop_item_executions(loop_item_id, cloud_project_id, agent_id, executor_owner_user_id, status, observed_state, runtime_device_id, runtime_task_id, execution_payload, error_message) VALUES (?, ?, ?, 7, 'running', 'running', 'fixture-device', 'fixture-member', '{"origin_context":{"dispatch_role":"member"}}', '')"#,
@@ -183,7 +185,9 @@ pub async fn verify_reconnect_projection(
             assert_eq!(completed.status_or_empty(), "completed");
             let payload: Value =
                 serde_json::from_str(completed.execution_payload.as_deref().unwrap()).unwrap();
-            assert_eq!(payload["assignment_result"], "Member delivered");
+            assert!(payload.get("assignment_result").is_none());
+            let (brz_mysql::Json(reported),):(brz_mysql::Json<Value>,)=tx.fetch_one("SELECT JSON_EXTRACT(metadata,'$.result') FROM loop_items WHERE id=? AND resource_type='execution_result'",(format!("execution-result-{member_id}"),)).await?;
+            assert_eq!(reported, "Member delivered");
             Ok(())
         })
         .await?;
@@ -203,10 +207,48 @@ pub async fn verify_reconnect_projection(
         assert_eq!(retries, 0, "A manual stop cannot restart on a failed heartbeat");
         Ok(())
     }).await?;
+    verify_manager_acceptance(mysql, ISSUE, PROJECT, AGENT).await?;
     verify_accept_before_completion(mysql, activities, ISSUE, PROJECT, AGENT).await?;
     verify_revocation_confirmation(mysql, activities, ISSUE, PROJECT, AGENT).await?;
     verify_revoked_manager(mysql, activities, ISSUE, PROJECT, AGENT).await?;
     verify_late_turns(mysql, activities, ISSUE, PROJECT, AGENT).await
+}
+
+async fn verify_manager_acceptance(
+    mysql: &MysqlService,
+    issue: &str,
+    project: &str,
+    agent: &str,
+) -> anyhow::Result<()> {
+    use wegent_project_coordination::project_execution::dispatch;
+    let group = json!({"id":"group","leader":{"kind":"agent","id":agent},"instructions":"说明".repeat(12000)});
+    let mut intent = json!({"schema_version":2,"dispatch_request":{"kind":"collaboration_group"},
+        "runtime_selection":{"executor_kind":"collaboration_group_dispatch"},
+        "origin_context":{"dispatch_protocol_version":2,"dispatch_role":"manager",
+            "manager_agent_id":agent,"collaboration_group":dispatch::group_reference(&group)}});
+    let request = json!({"origin":intent["origin_context"],"message":group["instructions"]});
+    dispatch::store_profile(&mut intent, &request);
+    let id=mysql.execute("INSERT INTO loop_item_executions(loop_item_id,cloud_project_id,agent_id,executor_owner_user_id,status,observed_state,runtime_device_id,runtime_task_id,execution_payload,error_message) VALUES(?,?,?,7,'claimed','accepted','manager-device','large-dispatch',?,'')",
+        (issue,project,agent,dispatch::encode(&intent)?)).await?.last_insert_id as i64;
+    mysql
+        .with_transaction(async |tx| {
+            runtime_projection::open_accepted_activity(tx, id, false)
+                .await?
+                .expect("manager activity");
+            Ok(())
+        })
+        .await?;
+    let (status,task,brz_mysql::Json(run)):(String,String,brz_mysql::Json<Value>)=mysql.fetch_one("SELECT status,runtime_task_id,JSON_EXTRACT(metadata,'$.run_status') FROM project_chat_messages WHERE runtime_device_id='manager-device' AND metadata->>'$.execution_id'=?",(id.to_string(),)).await?;
+    assert_eq!(
+        (status.as_str(), task.as_str(), run.as_str().unwrap()),
+        ("streaming", "large-dispatch-manager-initial", "running")
+    );
+    assert!(
+        read_reconciliation_rows(mysql, 7, "manager-device", None)
+            .await?
+            .is_empty()
+    );
+    Ok(())
 }
 
 async fn verify_late_turns(
@@ -218,7 +260,7 @@ async fn verify_late_turns(
 ) -> anyhow::Result<()> {
     let id = mysql.execute(
         "INSERT INTO loop_item_executions(loop_item_id,cloud_project_id,agent_id,executor_owner_user_id,status,observed_state,runtime_device_id,runtime_task_id,execution_payload,error_message)
-        VALUES (?,?,?,7,'claimed','accepted','fixture-device','revoked-live','{}','')", (issue,project,agent),
+        VALUES (?,?,?,7,'claimed','accepted','fixture-device','revoked-live',?,'')", (issue,project,agent,json!({"origin_context":{"dispatch_role":"member","dispatch_protocol_version":2}}).to_string()),
     ).await?.last_insert_id as i64;
     let previous: i64 = mysql.fetch_one("SELECT id FROM loop_item_executions WHERE runtime_task_id='revoked-live' AND id<? ORDER BY id DESC LIMIT 1",(id,)).await?;
     let old_turn = format!("revoked-live-execution-{previous}");
@@ -244,7 +286,8 @@ async fn verify_late_turns(
         .unwrap();
     assert_eq!(row.status_or_empty(), "claimed");
     assert_eq!(row.last_event_seq, Some(0));
-    let valid = json!({"eventSeq":14,"subtaskId":"new-native-turn","data":{"turnId":"new-native-turn","requestTurnId":format!("revoked-live-execution-{id}"),"value":"New output"}});
+    let report = "核对交付".repeat(7000);
+    let valid = json!({"eventSeq":14,"subtaskId":"new-native-turn","data":{"turnId":"new-native-turn","requestTurnId":format!("revoked-live-execution-{id}"),"value":report}});
     let event = runtime_projection::RuntimeIdentity {
         event_name: "response.completed",
         runtime_task_id: "revoked-live".into(),
@@ -253,6 +296,80 @@ async fn verify_late_turns(
     let (_, effects) =
         runtime_projection::project(mysql, activities, 7, "fixture-device", &event).await?;
     assert_eq!(effects.matched.unwrap().status_or_empty(), "completed");
+    let (brz_mysql::Json(full),):(brz_mysql::Json<Value>,)=mysql.fetch_one(
+        "SELECT JSON_EXTRACT(metadata,'$.result') FROM loop_items WHERE resource_type='execution_result' AND id=?",
+        (format!("execution-result-{id}"),)).await?;
+    assert_eq!(full, report);
+    // A revoked turn keeps its original empty activity. A new automatic
+    // assignment has its own runtime task, while a reply uses a trigger.
+    assert_revoked_result(mysql, issue, previous).await?;
+    verify_member_card(mysql, activities, project, issue, agent, &report).await
+}
+
+async fn verify_member_card(
+    mysql: &MysqlService,
+    activities: &impl ProjectionActivities<brz_mysql::MysqlTransactionService>,
+    project: &str,
+    issue: &str,
+    agent: &str,
+    report: &str,
+) -> anyhow::Result<()> {
+    let task = "member-long-output";
+    let intent = json!({"origin_context":{"dispatch_role":"member","dispatch_protocol_version":2}});
+    let id = mysql.execute(
+        "INSERT INTO loop_item_executions(loop_item_id,cloud_project_id,agent_id,executor_owner_user_id,status,observed_state,runtime_device_id,runtime_task_id,execution_payload,error_message)
+         VALUES (?,?,?,7,'claimed','accepted','fixture-device',?,?,'')", (issue,project,agent,task,intent.to_string()),
+    ).await?.last_insert_id as i64;
+    mysql
+        .with_transaction(async |tx| {
+            runtime_projection::open_accepted_activity(tx, id, false)
+                .await?
+                .expect("member ACK");
+            Ok(())
+        })
+        .await?;
+    let turn = format!("{task}-execution-{id}");
+    for (seq, name, data) in [
+        (
+            1,
+            "response.block.created",
+            json!({"block":{"id":"call-1","type":"tool","tool_name":"shell","arguments":"private tool input"}}),
+        ),
+        (2, "response.output_text.delta", json!({"delta":report})),
+        (3, "response.output_text.done", json!({"text":report})),
+        (4, "response.completed", json!({"value":report})),
+    ] {
+        let payload = json!({"eventSeq":seq,"subtaskId":turn,"data":data});
+        let event = runtime_projection::RuntimeIdentity {
+            event_name: name,
+            runtime_task_id: task.into(),
+            payload: &payload,
+        };
+        runtime_projection::project(mysql, activities, 7, "fixture-device", &event).await?;
+        let (card,):(String,)=mysql.fetch_one(
+            "SELECT content FROM project_chat_messages WHERE runtime_device_id='fixture-device' AND runtime_task_id=? AND metadata->>'$.execution_id'=?",
+            (task,id.to_string())).await?;
+        if seq <= 2 {
+            let (encoded,): (String,) = mysql
+                .fetch_one(
+                    "SELECT execution_payload FROM loop_item_executions WHERE id=?",
+                    (id,),
+                )
+                .await?;
+            assert_eq!(
+                serde_json::from_str::<Value>(&encoded)?["origin_context"]["runtime_output_execution_id"],
+                id
+            );
+            assert!(!encoded.contains("private tool input"));
+            assert!(card.is_empty());
+        } else {
+            assert_eq!(card, format!("{}…", "核对交付".repeat(125)), "{name}");
+        }
+    }
+    let (brz_mysql::Json(full),):(brz_mysql::Json<Value>,)=mysql.fetch_one(
+        "SELECT JSON_EXTRACT(metadata,'$.result') FROM loop_items WHERE resource_type='execution_result' AND id=?",
+        (format!("execution-result-{id}"),)).await?;
+    assert_eq!(full, report);
     Ok(())
 }
 
@@ -405,6 +522,13 @@ async fn assert_revoked_result(mysql: &MysqlService, issue: &str, id: i64) -> an
     );
     let intent: Value = serde_json::from_str(row.execution_payload.as_deref().unwrap())?;
     assert!(intent["assignment_result"].is_null());
+    let (stored,): (i64,) = mysql
+        .fetch_one(
+            "SELECT COUNT(*) FROM loop_items WHERE resource_type='execution_result' AND id=?",
+            (format!("execution-result-{}", row.id),),
+        )
+        .await?;
+    assert_eq!(stored, 0);
     assert_eq!(activity.status, "cancelled");
     assert!(!activity.content.contains("Withheld"));
     assert!(activity.metadata.0["public_execution_reply"].is_null());
@@ -482,6 +606,7 @@ async fn verify_indexed_reconciliation(mysql: &MysqlService) -> anyhow::Result<(
     mysql.execute(
         r#"INSERT INTO loop_item_executions(executor_owner_user_id,runtime_device_id,runtime_task_id,status,observed_state,sync_state,execution_payload,error_message) VALUES
           (7,'bounded-device','legacy-envelope','claimed','accepted','pending','{"executor_kind":"collaboration_group_dispatch","runtime_selection":false}',''),
+          (7,'bounded-device','broken-envelope','claimed','accepted','stale','{"origin_context":',''),
           (7,'bounded-device','native-with-invalid-legacy-payload','running','running','synced','invalid legacy payload',''),
           (7,'bounded-device','native-with-inner-selection','running','running','stale','{"executor_kind":"collaboration_group_dispatch","runtime_selection":{}}',''),
           (7,'other-device','foreign-device','running','running','stale','{}',''),

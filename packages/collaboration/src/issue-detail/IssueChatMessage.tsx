@@ -41,7 +41,7 @@ import {
 } from './issueCommentMentionHighlight'
 import { IssueActivityAvatar, IssueActivityMessage } from './IssueActivityPresentation'
 import { formatIssueTimestamp, issueActivityTimestamp } from './issueTimestamp'
-import { managerActivityPresentation } from './managerActivity'
+import { isManagerDiscussionAnchor, managerActivityPresentation } from './managerActivity'
 import { Tooltip } from '../controls/Tooltip'
 
 export interface ExecutionTaskSummary {
@@ -335,13 +335,12 @@ export function IssueChatMessage({
     'data-message-id': message.messageId,
     'data-flash': flash ? 'true' : undefined,
   }
-  const text = publicExecutionReplyText(message) ?? message.content
+  const isTurnStart = message.sender.type === 'agent' && message.metadata.collaboration_turn_start === true
+  const text = isTurnStart ? '' : (publicExecutionReplyText(message) ?? message.content)
   const externalProgress =
     typeof message.metadata.externalProgress === 'string' ? message.metadata.externalProgress : null
   const isAgent = message.sender.type === 'agent'
   const isManager = agentRole === 'manager'
-  const isManagerStatusComment =
-    isManager && message.metadata.activity_type === 'manager_status_comment'
   const activityAuthor = issueActivitySender(
     message,
     t('activity.delegated_by_assistant'),
@@ -400,7 +399,7 @@ export function IssueChatMessage({
     compact &&
     plain &&
     isManager &&
-    !isManagerStatusComment &&
+    !isManagerDiscussionAnchor(message.metadata) &&
     !hasManagerOutput &&
     !message.replyToMessageId
   ) {
@@ -586,13 +585,14 @@ export function IssueChatMessage({
           )}
         </div>
       ) : message.type === 'agent_status' &&
+        !isTurnStart &&
         !backendExecution &&
         (executionStatus === undefined || isStreaming) ? (
         <span className="text-sm text-text-muted">
           {t('activity.project_chat_processing_ellipsis')}
         </span>
       ) : null}
-      {isAgent && isStreaming ? (
+      {isAgent && isStreaming && !(isTurnStart && showInlineExecutionStatus) ? (
         <div
           role="status"
           data-testid={`task-activity-working-${message.messageId}`}

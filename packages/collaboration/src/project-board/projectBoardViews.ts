@@ -7,7 +7,7 @@ import type { ProjectBoardColumn } from './ProjectBoardBody'
 import type { ProjectBoardSort } from './projectBoardSorting'
 import type { CollaborationTranslate } from '../i18n'
 import { hasTooManyTags } from '../tagging'
-import { issueAwaitsUser, type IssueHumanRequest } from '../issueParticipation'
+import { issueAwaitsUser, type IssueParticipationSource } from '../issueParticipation'
 
 export interface SavedBoardColumn {
   id: string
@@ -59,11 +59,7 @@ export function defaultBoardViewId(config?: ProjectBoardViews | null): string {
 }
 
 export function matchesBoardView(
-  item: {
-    tags: string[]
-    status?: string
-    human_requests?: readonly IssueHumanRequest[]
-  },
+  item: IssueParticipationSource & { tags: string[] },
   view?: Pick<SavedBoardView, 'filter'> | null,
   userId?: import('../issueParticipation').IssueParticipationViewer
 ) {

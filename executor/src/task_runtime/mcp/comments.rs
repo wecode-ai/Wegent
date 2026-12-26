@@ -1,16 +1,68 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{json, string_argument, SpaceMcpRequestContext, TaskRuntime, Value};
+use super::{json, string_argument, SpaceContextGrant, SpaceMcpRequestContext, TaskRuntime, Value};
 use crate::protocol::ExecutionRequest;
 use crate::task_runtime::{
     store::{board_receipts::BoardWriteReceipt, task_provider},
     LocalCommentCreate, TaskProviderKind, TaskRuntimeError,
 };
+use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 #[cfg(test)]
 mod tests;
+
+pub(super) fn collaboration_source(
+    grant: Option<&SpaceContextGrant>,
+    body: &Value,
+    wait_for_reply: bool,
+) -> Result<Option<Value>, String> {
+    let Some((grant, dispatch_id)) = grant
+        .filter(|grant| grant.role.is_some())
+        .and_then(|grant| grant.dispatch_id.as_deref().map(|id| (grant, id)))
+    else {
+        return if wait_for_reply {
+            Err(
+                "Only the assigned collaboration manager or member can wait for an Issue reply"
+                    .into(),
+            )
+        } else {
+            Ok(None)
+        };
+    };
+    let address = super::delivery_address(Some(grant)).map_err(|error| error.to_string())?;
+    let mut source = json!({
+        "device_id": address.device_id,
+        "task_id": address.task_id,
+        "dispatch_id": dispatch_id,
+        "wait_for_reply": wait_for_reply
+    });
+    let message_id = if wait_for_reply || body["reply_to_comment_id"].is_string() {
+        // A manager reuses the same runtime task across multiple decisions.
+        let key = if wait_for_reply && super::is_manager_context(Some(grant)) {
+            let turn = grant
+                .manager_turn_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .ok_or("Collaboration manager turn identity is missing")?;
+            source["turn_id"] = json!(turn);
+            json!([
+                "manager-question",
+                turn,
+                body["reply_to_comment_id"],
+                body["body"]
+            ])
+        } else {
+            json!(["explicit-reply", body["reply_to_comment_id"], body["body"]])
+        };
+        format!("{:x}", Sha256::digest(key.to_string().as_bytes()))
+    } else {
+        uuid::Uuid::new_v4().to_string()
+    };
+    source["message_id"] = json!(message_id);
+    Ok(Some(source))
+}
 
 pub(super) async fn send_collaboration(request: reqwest::RequestBuilder) -> Result<Value, String> {
     // The member can start speaking before its running activity is recorded.
@@ -41,7 +93,7 @@ pub(super) fn create_schema() -> Value {
             "reply_to_comment_id": {"type": "string", "minLength": 1, "maxLength": 64},
             "wait_for_reply": {
                 "type":"boolean",
-                "description":"Backend collaboration members only. Set true for a blocking question with a structured user mention. Omit reply_to_comment_id to open a discussion. Keeps the assignment pending until that user replies. Omit for informational mentions."
+                "description":"Backend collaboration managers and members can set true for a blocking question with a structured user mention. Omit reply_to_comment_id to open a new discussion. The task resumes when the mentioned user replies to the question. Omit for informational mentions."
             },
             "mentions": {
                 "type": "array", "maxItems": 64,

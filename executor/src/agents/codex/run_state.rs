@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 
-use super::diagnostics::{json_string_field, serialized_json_len};
+use super::diagnostics::json_string_field;
 use super::{codex_error_message, extract_text, message_params, CodexResponseValueOrigin};
 use crate::{
     codex_phase::{codex_phase_is_final, codex_phase_is_process, CodexAgentMessagePhaseTracker},
@@ -437,7 +437,7 @@ fn log_codex_run_state_error(params: &Value) {
             ),
             (
                 "params_len",
-                serialized_json_len(params)
+                crate::json_size::try_encoded_len(params)
                     .map(|length| length.to_string())
                     .unwrap_or_else(|error| {
                         format!("failed to measure codex error params: {error}")

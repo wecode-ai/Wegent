@@ -392,3 +392,44 @@ for (const reloadObserver of [false, true]) {
     }
   })
 }
+
+test('a direct group invitation reaches the added user before they join the task room', async ({
+  history,
+  createHistoryAccount,
+}) => {
+  const member = await createHistoryAccount()
+  const { id } = checked(await member.api.get<{ id: number }>('/api/users/me'))
+  const team = await history.teamWithModes('invite-event', ['chat'], 'solo')
+  const task = await history.seed(team)
+  const path = '/api/tasks/' + task.id
+  const client = createAuthenticatedSocketClient({
+    socketBaseUrl: () => process.env.E2E_API_URL || 'http://localhost:8000',
+    getToken: () => member.token,
+    namespace: '/chat',
+  })
+  try {
+    checked(await history.api.post(path + '/convert-to-group-chat'))
+    await client.ensureConnected()
+    const events: unknown[] = []
+    client.getRawSocket()!.on('task:invited', (event: { task_id: number }) => {
+      if (event.task_id === task.id) events.push(event)
+    })
+    checked(await history.api.post(path + '/members', { user_id: id }))
+    await expect
+      .poll(() => events, {
+        timeout: 8_000,
+        message: 'The invited user receives the committed group membership in their personal room',
+      })
+      .toContainEqual(
+        expect.objectContaining({
+          task_id: task.id,
+          team_id: team.id,
+          invited_by: expect.objectContaining({ user_name: history.prefix }),
+          is_group_chat: true,
+        })
+      )
+  } finally {
+    client.dispose()
+    checked(await history.api.delete(path))
+  }
+})
