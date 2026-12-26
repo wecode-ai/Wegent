@@ -5,6 +5,7 @@ export interface RuntimeFailureAction {
   label: string
   error: string
   phoneOwned: boolean
+  accessRevoked?: true
   retrying: boolean
   retry: () => Promise<unknown>
 }
@@ -22,6 +23,8 @@ export function useRuntimeFailures() {
     (failure: Omit<RuntimeFailureAction, 'retrying'>) => {
       const next = { ...failure, retrying: pending.current.has(failure.id) }
       const index = entries.current.findIndex(item => item.id === failure.id)
+      // A transport error during reauthorization does not restore a revoked grant.
+      if (entries.current[index]?.accessRevoked) next.accessRevoked = true
       publish(
         index < 0
           ? [...entries.current, next]

@@ -40,6 +40,7 @@ function accessDenied(cause: unknown) {
 
 interface ConversationSnapshot {
   deviceId: string
+  receiptOwner: symbol
   store?: TranscriptPreview
   previewRead?: Promise<ChatMessage[]>
   previewOverlay?: PreviewOverlay
@@ -109,6 +110,7 @@ export function useMobileTranscript(
     if (!entry) {
       entry = {
         deviceId: address.deviceId,
+        receiptOwner: Symbol(),
         messages: [],
         beforeCursor: null,
         loaded: false,
@@ -356,11 +358,11 @@ export function useMobileTranscript(
       const entry = entryFor(address)
       if (action.type === 'stream') {
         const { subtaskId, threadId } = transcriptEventIdentity(action)
-        if (subtaskId && entry.supersededTurnIds.has(subtaskId)) return
         if (threadId && entry.threadId && threadId !== entry.threadId) {
           if (entry.hydrationMessages) entry.buffered.push(action)
           return
         }
+        if (subtaskId && entry.supersededTurnIds.has(subtaskId)) return
       }
       const key =
         action.type === 'user-input-response'
@@ -391,14 +393,14 @@ export function useMobileTranscript(
     [entryFor, publish]
   )
 
-  // A late receipt still belongs to a retained background conversation, but not
-  // to a reopened transcript with the same device, task and grant.
+  // Retain the original thread generation, not the whole conversation. A task
+  // can change threads and even return to the original ID while a send is in flight.
   const captureReceipt = useCallback(
     (address: RuntimeTaskAddress) => {
       const key = runtimeTaskKey(address)
-      const entry = entries.current.get(key)
+      const owner = entries.current.get(key)?.receiptOwner
       return (action: ChatAction) => {
-        if (!entry || entries.current.get(key) !== entry) return false
+        if (!owner || entries.current.get(key)?.receiptOwner !== owner) return false
         dispatchToAddress(address, action)
         return true
       }
@@ -425,7 +427,8 @@ export function useMobileTranscript(
       }
       const key = runtimeTaskKey(address)
       const entry = entryFor(address)
-      const retained = () => entries.current.get(key) === entry
+      const owner = entry.receiptOwner
+      const retained = () => entries.current.get(key)?.receiptOwner === owner
       const previous = entry.messages
       const bufferedIndex = entry.buffered.length
       dispatchToAddress(address, action)
@@ -523,10 +526,15 @@ export function useMobileTranscript(
           diagnostic('Read received', { receivedMessages: transcript.messages.length })
           if (entries.current.get(key) !== entry || entry.buffered !== buffered) return null
           receive?.(transcript)
+          const previousThread = entry.threadId ?? address.threadId
           const changedThread = Boolean(
-            entry.threadId && transcript.threadId && entry.threadId !== transcript.threadId
+            previousThread && transcript.threadId && previousThread !== transcript.threadId
           )
-          if (changedThread) entry.settledInputs.clear()
+          if (changedThread) {
+            entry.receiptOwner = Symbol()
+            entry.settledInputs.clear()
+            entry.supersededTurnIds.clear()
+          }
           for (const id of transcript.supersededTurnIds ?? []) entry.supersededTurnIds.add(id)
           const hydrated = hydrateRuntimeTranscript(
             changedThread ? [] : (entry.hydrationMessages ?? entry.messages),

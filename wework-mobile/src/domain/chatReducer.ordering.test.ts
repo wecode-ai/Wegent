@@ -615,19 +615,26 @@ describe('live user and assistant order', () => {
       runtime: 'codex',
       messages: [assistant],
     }
-    const result = hydrateRuntimeTranscript(
-      [],
-      transcript,
-      [{ type: 'optimistic-user', id: 'client-user', content: 'Question', createdAt: 1000 }, delta],
-      false
-    )
-    expect(result.messages.map(message => message.role)).toEqual(['user', 'assistant'])
-    expect(result.messages[1].content).toBe('Reply!')
-    expect(result.messages[0]).toMatchObject({
+    const prompt: ChatAction = {
+      type: 'optimistic-user',
       id: 'client-user',
-      subtaskId: 'turn',
-      turnId: 'turn',
-    })
+      content: 'Question',
+      createdAt: 1000,
+    }
+    for (const buffered of [
+      [prompt, delta],
+      [delta, prompt],
+    ]) {
+      const { messages } = hydrateRuntimeTranscript([], transcript, buffered, false)
+      expect(messages.map(message => message.role)).toEqual(['user', 'assistant'])
+      expect(messages[1].content).toBe('Reply!')
+      expect(messages[0]).toMatchObject({
+        id: 'client-user',
+        subtaskId: 'turn',
+        turnId: 'turn',
+      })
+      expect(chatReducer(messages, prompt)).toBe(messages)
+    }
   })
 
   it('does not attach an unrelated queued user to an autonomous reply', () => {
@@ -637,24 +644,20 @@ describe('live user and assistant order', () => {
       runtime: 'codex',
       messages: [assistant],
     }
-    const result = hydrateRuntimeTranscript(
-      [],
-      transcript,
-      [
-        {
-          type: 'optimistic-user',
-          id: 'different-user',
-          content: 'Queued question',
-          createdAt: 1000,
-        },
-        delta,
-      ],
-      false
-    )
-    expect(result.messages.find(message => message.id === 'different-user')).not.toHaveProperty(
-      'turnId'
-    )
-    expect(result.messages.map(message => message.role)).toEqual(['assistant', 'user'])
+    const prompt: ChatAction = {
+      type: 'optimistic-user',
+      id: 'different-user',
+      content: 'Queued question',
+      createdAt: 1000,
+    }
+    for (const buffered of [
+      [prompt, delta],
+      [delta, prompt],
+    ]) {
+      const { messages } = hydrateRuntimeTranscript([], transcript, buffered, false)
+      expect(messages.find(message => message.id === 'different-user')).not.toHaveProperty('turnId')
+      expect(messages.map(message => message.role)).toEqual(['assistant', 'user'])
+    }
   })
 })
 

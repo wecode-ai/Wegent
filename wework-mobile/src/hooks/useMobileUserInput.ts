@@ -28,7 +28,7 @@ interface MobileUserInputOptions {
   captureReceipt: CaptureReceipt
   isRunning: (address: RuntimeTaskAddress) => boolean
   modelSelection: ModelSelectionConfig | null
-  onTurnStarted: (address: RuntimeTaskAddress) => void
+  captureTurnStart: (address: RuntimeTaskAddress) => () => void
 }
 
 export function useMobileUserInput(options: MobileUserInputOptions) {
@@ -44,7 +44,7 @@ export function useMobileUserInput(options: MobileUserInputOptions) {
       captureReceipt,
       isRunning,
       modelSelection,
-      onTurnStarted,
+      captureTurnStart,
     } = optionsRef.current
     const address = currentAddress.current
     const key = requestUserInputResponseKey(response)
@@ -65,6 +65,7 @@ export function useMobileUserInput(options: MobileUserInputOptions) {
         } else {
           if (!modelSelection) throw new Error('请选择可用模型后重试')
           const id = Crypto.randomUUID()
+          const confirmTurn = captureTurnStart(address)
           const result = await api.sendMessage(address, message, id, modelSelection)
           if (!result.accepted) throw new Error(result.error || '回答未被执行器接受')
           if (!applyReceipt({ type: 'user-input-response', response })) return true
@@ -75,7 +76,7 @@ export function useMobileUserInput(options: MobileUserInputOptions) {
             createdAt: Date.now(),
           })
           applyReceipt({ type: 'user-delivered', id })
-          onTurnStarted(address)
+          confirmTurn()
           return true
         }
       } else {

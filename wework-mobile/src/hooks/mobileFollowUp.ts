@@ -35,6 +35,7 @@ interface Options extends FollowUpHost {
   preference: 'queue' | 'guide'
   running: boolean
   historyLoaded: boolean
+  accessRevoked?: boolean
   backendIdentity: string | null
   ownsLocal: (device: string) => boolean
   localScope?: string
@@ -52,6 +53,7 @@ export function useMobileFollowUp(options: Options) {
     selection,
     running,
     historyLoaded,
+    accessRevoked,
     current,
     readMessages,
   } = options
@@ -69,8 +71,10 @@ export function useMobileFollowUp(options: Options) {
     [registry, scope, api, lifecycle, publish, captureReceipt]
   )
   useLayoutEffect(() => {
-    queue?.observe(running, task, historyLoaded)
-  }, [queue, running, task, historyLoaded])
+    // An empty queue can be rebuilt on navigation while its grant is still denied.
+    if (accessRevoked) queue?.suspend()
+    queue?.observe(running, task, historyLoaded && !accessRevoked)
+  }, [queue, running, task, historyLoaded, accessRevoked])
   const revoke = useMemo(
     () => (target: RuntimeTaskAddress | ReadonlySet<string>) => {
       // Empty queues are not registered until the first draft is added.

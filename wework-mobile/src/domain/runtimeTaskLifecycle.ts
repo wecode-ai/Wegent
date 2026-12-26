@@ -63,8 +63,15 @@ export class RuntimeTaskLifecycleProjection {
     return new Map(this.runningByTask)
   }
 
-  isRunning(key: string) {
-    return this.runningByTask.get(key) === true
+  isRunning(key: string, task?: RuntimeTaskSummary) {
+    return projectedRuntimeTaskRunning(task, this.runningByTask.get(key))
+  }
+
+  // An asynchronous answer can finish before its acceptance arrives.
+  captureTurnStart(address: RuntimeTaskAddress) {
+    const key = runtimeTaskKey(address)
+    const revision = this.revisionByTask.get(key)
+    return () => this.revisionByTask.get(key) === revision && this.executorStarted(address)
   }
 
   canGuideTurn(key: string, running: boolean, task?: RuntimeTaskSummary): boolean {

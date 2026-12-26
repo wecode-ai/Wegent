@@ -126,7 +126,107 @@ describe('creating a conversation on the only computer', () => {
     }
   )
 
-  it('does not settle a new question or start a turn with an answer accepted after revocation', async () => {
+  it.each(['before', 'after', 'roundtrip'])(
+    'ignores an interrupt receipt %s rotating the active thread',
+    async order => {
+      const { address } = await openRunning()
+      const history = (threadId: string) => ({
+        taskId: address.taskId,
+        threadId,
+        running: true,
+        messages: [
+          { id: threadId, role: 'user', content: threadId, subtaskId: 'turn-' + threadId },
+        ],
+      })
+      const reconnect = () =>
+        act(async () => {
+          mocks.conversationSubscribe.mock.lastCall![2]()
+        })
+      mocks.transcript.mockResolvedValue(history('first'))
+      await reconnect()
+      const receipt = deferred<{ accepted: true }>()
+      mocks.sendMessage.mockReturnValueOnce(receipt.promise)
+      let send!: Promise<string>
+      await act(() => {
+        send = state.followUp!.submit('interrupt', 'old draft', [])
+      })
+      expect(mocks.sendMessage.mock.lastCall?.[1]).toBe('old draft')
+      const pending = deferred<ReturnType<typeof history>>()
+      mocks.transcript.mockReturnValueOnce(pending.promise)
+      await reconnect()
+      const confirm = () =>
+        act(async () => {
+          receipt.resolve({ accepted: true })
+          await send
+        })
+      if (order === 'before') await confirm()
+      await act(async () => {
+        pending.resolve(history('second'))
+      })
+      if (order === 'roundtrip') await reconnect()
+      if (order !== 'before') await confirm()
+      expect(state.messages.map(m => m.content)).toEqual([
+        order === 'roundtrip' ? 'first' : 'second',
+      ])
+      await act(async () => {
+        await state.followUp!.submit('interrupt', 'current draft', [])
+      })
+      expect(state.messages.at(-1)?.content).toBe('current draft')
+    }
+  )
+
+  it('keeps a completed answer idle if its receipt arrives after the turn and transcript', async () => {
+    const { item, initial, reply, pending } = await startAsyncAnswer()
+    const id = mocks.sendMessage.mock.lastCall![2]
+    const emit = (name: string, data: Record<string, unknown> = {}) => {
+      const payload = { ...item.address, clientUserMessageId: id, subtaskId: 'new-turn', data }
+      mocks.lifecycleSubscribe.mock.lastCall![0](item.address, { name, payload })
+      mocks.conversationSubscribe.mock.lastCall![1]({ name, payload })
+    }
+    await act(() => {
+      emit('response.created')
+      emit('response.output_text.delta', { item_id: 'answer', delta: 'Ok', item_offset_chars: 0 })
+    })
+    mocks.transcript.mockResolvedValueOnce({
+      ...initial,
+      messages: [
+        ...initial.messages,
+        {
+          id,
+          role: 'user',
+          subtaskId: 'new-turn',
+          turnId: 'new-turn',
+          clientUserMessageId: id,
+          content: 'One',
+        },
+        {
+          id: 'runtime-view:new-turn:assistant',
+          role: 'assistant',
+          subtaskId: 'new-turn',
+          turnId: 'new-turn',
+          content: 'Ok',
+          status: 'completed',
+        },
+      ],
+    })
+    await act(async () =>
+      emit('response.completed', { response: { status: 'completed', output_text: 'Ok' } })
+    )
+    expect(state.running).toBe(false)
+    await act(async () => {
+      reply.resolve({ accepted: true })
+      expect(await pending).toBe(true)
+    })
+    expect(state.running).toBe(false)
+    expect(state.messages.slice(-2).map(m => m.content)).toEqual(['One', 'Ok'])
+    mocks.randomUUID.mockReturnValueOnce('next-id')
+    await act(async () => {
+      expect(await state.send('Next')).toBe(true)
+    })
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(2)
+  })
+
+  async function startAsyncAnswer() {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     await mount()
     const item = state.conversations[0]!
@@ -137,7 +237,7 @@ describe('creating a conversation on the only computer', () => {
       delivery: 'async',
       questions: [{ id: 'choice', question: 'Choose' }],
     }
-    mocks.transcript.mockResolvedValue({
+    const initial = {
       taskId: 'task',
       running: false,
       messages: [
@@ -157,7 +257,8 @@ describe('creating a conversation on the only computer', () => {
           ],
         },
       ],
-    })
+    }
+    mocks.transcript.mockResolvedValue(initial)
     await act(() => state.openConversation(item))
     const response = {
       requestId: 0,
@@ -171,6 +272,11 @@ describe('creating a conversation on the only computer', () => {
       pending = state.respondToUserInput(response)
     })
     expect(mocks.sendMessage.mock.lastCall?.[1]).toBe('One')
+    return { item, initial, response, reply, pending }
+  }
+
+  it('does not settle a new question or start a turn with an answer accepted after revocation', async () => {
+    const { response, reply, pending } = await startAsyncAnswer()
     await denyOnReconnect()
     await retryDeniedHistory()
     const fresh = state.messages
@@ -204,6 +310,46 @@ describe('creating a conversation on the only computer', () => {
       expect(actions.queue!.getSnapshot()).toEqual([])
     }
   )
+
+  it('keeps a rebuilt queue paused until the same grant loads successfully', async () => {
+    const { address, complete } = await openRunning()
+    const item = state.conversations[0]!
+    const project = { ...address, projectSession: { projectId: 'project', issueId: 'issue' } }
+    await denyOnReconnect()
+    for (const status of [403, 502, 200]) {
+      await act(() => state.openConversation({ ...item, address: project }))
+      expect(state.historyFailure).toBeUndefined()
+      const page = deferred<{ taskId: string; running: boolean; messages: [] }>()
+      mocks.transcript.mockReturnValueOnce(page.promise)
+      let opening!: Promise<unknown>
+      await act(() => {
+        opening = state.openConversation(item)
+      })
+      const actions = state.followUp!
+      const queue = actions.queue!
+      try {
+        expect(state.historyFailure).toBeDefined()
+        await actions.submit('queue', 'draft-' + status, [])
+        await act(complete)
+        expect(mocks.sendMessage).not.toHaveBeenCalled()
+        expect(queue.getSnapshot()).toHaveLength(1)
+      } finally {
+        await act(async () => {
+          if (status === 200) page.resolve({ taskId: 'task', running: false, messages: [] })
+          else page.reject(Object.assign(new Error('Unavailable'), { status }))
+          await opening
+        })
+      }
+      if (status !== 200) {
+        expect(mocks.sendMessage).not.toHaveBeenCalled()
+        expect(state.historyFailure).toBeDefined()
+        expect(queue.getSnapshot()).toHaveLength(1)
+        queue.cancel(queue.getSnapshot()[0]!.id)
+      }
+      expect(queue.getSnapshot()).toEqual([])
+    }
+    expect(mocks.sendMessage.mock.calls.map(call => call[1])).toEqual(['draft-200'])
+  })
 
   it('keeps pending drafts and sends separate across grants for the same execution', async () => {
     const { actions, address, complete } = await openRunning()
@@ -243,6 +389,68 @@ describe('creating a conversation on the only computer', () => {
       [address, 'private'],
       [project, 'scoped'],
     ])
+  })
+
+  it('places each queued prompt before its early reply when history refresh fails', async () => {
+    const { actions, address } = await openRunning()
+    const emit = (name: string, subtaskId: string, data: Record<string, unknown>) => {
+      const { taskId, deviceId } = address
+      const clientUserMessageId = mocks.sendMessage.mock.lastCall?.[2]
+      const event = { name, payload: { taskId, deviceId, subtaskId, clientUserMessageId, data } }
+      mocks.lifecycleSubscribe.mock.lastCall![0](address, event)
+      mocks.conversationSubscribe.mock.lastCall![1](event)
+    }
+    const first = deferred<{ accepted: true }>()
+    const second = deferred<{ accepted: true }>()
+    mocks.sendMessage.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    mocks.randomUUID.mockReturnValueOnce('client-one').mockReturnValueOnce('client-two')
+    try {
+      await act(async () => {
+        await actions.submit('queue', 'One', [attachment])
+        await actions.submit('queue', 'Two', [])
+        emit('response.completed', 'previous', { value: 'Previous reply' })
+      })
+      for (const [turn, receipt, prompt, answer] of [
+        ['turn-one', first, 'One', 'First reply'],
+        ['turn-two', second, 'Two', 'Second reply'],
+      ] as const) {
+        expect(mocks.sendMessage.mock.lastCall?.[1]).toBe(prompt)
+        const client = mocks.sendMessage.mock.lastCall![2]
+        await act(async () => {
+          emit('response.created', turn, {})
+          emit('response.output_text.delta', turn, {
+            item_id: 'reply',
+            delta: answer,
+            item_offset_chars: 0,
+          })
+          mocks.transcript.mockRejectedValueOnce(new Error('offline-' + turn))
+          emit('response.completed', turn, {})
+        })
+        expect(state.failures).toMatchObject([{ error: 'offline-' + turn }])
+        const before = state.messages
+        expect(before.at(-1)).toMatchObject({ content: answer, status: 'completed' })
+        await act(async () => receipt.resolve({ accepted: true }))
+        expect(state.messages.slice(-2)).toMatchObject([
+          { role: 'user', id: client, turnId: turn, subtaskId: turn },
+          { role: 'assistant', subtaskId: turn, content: answer, status: 'completed' },
+        ])
+        expect(before.at(-1)?.content).toBe(answer)
+      }
+      expect(state.messages.map(row => row.content)).toEqual([
+        'Previous reply',
+        'One',
+        'First reply',
+        'Two',
+        'Second reply',
+      ])
+      expect(state.messages[1]?.attachments).toEqual([attachment])
+      expect(actions.queue!.getSnapshot()).toEqual([])
+    } finally {
+      await act(async () => {
+        first.resolve({ accepted: true })
+        second.resolve({ accepted: true })
+      })
+    }
   })
 
   it('holds an edit across completion and delivers the saved text once to its original conversation', async () => {

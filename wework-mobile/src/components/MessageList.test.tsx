@@ -778,6 +778,83 @@ describe('conversation waiting, streaming and native list integration (PC contra
     }
   )
 
+  it.each([8, 128, 512])(
+    'keeps completed reply copying independent of child edits and %i tools',
+    async count => {
+      const overlay = createPreviewOverlay([user])
+      let live: ChatMessage[] = []
+      const dispatch = (name: string, data: Record<string, unknown>) => {
+        live = chatReducer(live, {
+          type: 'stream',
+          event: { name, payload: { subtaskId: 'turn', data } },
+        })
+      }
+      const update = (block_id: string, updates: Record<string, unknown>) =>
+        dispatch('response.block.updated', { block_id, updates })
+      dispatch('response.completed', {
+        blocks: [
+          ...Array.from({ length: count }, (_, i) => ({
+            id: 'tool-' + i,
+            type: 'tool',
+            tool_name: 'bash',
+            status: 'done',
+          })),
+          { id: 'first', type: 'text', content: '  First ', status: 'done' },
+          { id: 'last', type: 'text', content: ' Last ', status: 'done' },
+          { id: 'agent', type: 'subagent', agent_thread_id: 'child', status: 'streaming' },
+          {
+            id: 'note',
+            type: 'text',
+            parent_tool_use_id: 'agent',
+            content: 'Private',
+            status: 'streaming',
+          },
+        ],
+      })
+      const initial = overlay.rows(live)
+      const paint = () => render(overlay.rows(live), { historyLoaded: false })
+      await paint()
+      expect(initial.map(row => row.content)).toEqual(['Hello', ''])
+      const copyId = 'message-assistant-copy-' + live[0]!.id
+      const copy = async (text: string) => {
+        vi.mocked(Clipboard.setStringAsync).mockClear().mockResolvedValueOnce(true)
+        await act(async () => button(copyId).props.onPress())
+        expect(Clipboard.setStringAsync).toHaveBeenCalledExactlyOnceWith(text)
+      }
+      let reads = 0
+      for (const block of live[0]!.blocks!) {
+        if (block.type !== 'tool') continue
+        Object.defineProperty(block, 'type', {
+          get() {
+            reads++
+            return 'tool'
+          },
+        })
+      }
+      for (const suffix of ['!', '!!']) {
+        update('note', { content_delta: '!' })
+        await paint()
+        expect(live[0]!.blocks!.at(-1)).toMatchObject({ content: 'Private' + suffix })
+        await copy('First\n\nLast')
+        expect(reads).toBe(0)
+      }
+      update('last', { content: ' Revised ' })
+      await paint()
+      await copy('First\n\nRevised')
+      update('first', { content: ' ' })
+      update('last', { content: '' })
+      await paint()
+      expect(renderer!.root.findAllByProps({ testID: copyId })).toHaveLength(0)
+      for (const text of [' Answer ', 'Updated']) {
+        dispatch('response.output_text.done', { item_id: 'reply', text })
+        await paint()
+        await copy(text.trim())
+      }
+      await render(initial, { historyLoaded: false })
+      await copy('First\n\nLast')
+    }
+  )
+
   it('keeps preview row keys stable while painting live edits and retiring recycled cells', async () => {
     const overlay = createPreviewOverlay([user, { ...assistant, id: 'cached', content: 'Cached' }])
     const delta = (messages: ChatMessage[], turn: string, text: string) =>

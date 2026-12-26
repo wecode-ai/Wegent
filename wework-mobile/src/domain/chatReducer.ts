@@ -53,6 +53,7 @@ import {
   acceptsNativeBlockEvent,
   bindStreamUser,
   discardStreamOutput,
+  insertStreamUser,
   withUploadPreviews,
   mergeLatestMessages,
   nativeSubagentBlock,
@@ -194,8 +195,9 @@ function reduceChat(
 ): ChatMessage[] {
   switch (action.type) {
     case 'follow-up': {
-      const index = userMessageIndices.get(state)?.position(action.message.id)
-      if (index === undefined) return action.correction ? state : [...state, action.message]
+      const index = userPosition(state, action.message.id)
+      if (index === undefined)
+        return action.correction ? state : insertStreamUser(state, action.message)
       if (!action.correction) return state
       const next = state.slice()
       next[index] = { ...state[index]!, content: action.message.content }
@@ -228,19 +230,16 @@ function reduceChat(
         next[index] = user
         return next
       }
-      return [
-        ...state,
-        {
-          id: action.id,
-          role: 'user',
-          content: visibleRuntimeUserMessage(action.content),
-          ...(action.questionReplies && { questionReplies: action.questionReplies }),
-          ...(action.attachments && { attachments: action.attachments }),
-          status: 'completed',
-          pendingDelivery: true,
-          createdAt: action.createdAt,
-        },
-      ]
+      return insertStreamUser(state, {
+        id: action.id,
+        role: 'user',
+        content: visibleRuntimeUserMessage(action.content),
+        ...(action.questionReplies && { questionReplies: action.questionReplies }),
+        ...(action.attachments && { attachments: action.attachments }),
+        status: 'completed',
+        pendingDelivery: true,
+        createdAt: action.createdAt,
+      })
     }
     case 'fail':
       return updateAssistantById(state, action.id, message => ({

@@ -17,10 +17,15 @@ import {
   createResponseApiStreamState,
   emitResponseApiEvent,
 } from '../../../packages/chat-core/src/response-api-stream'
-import type { ProcessingBlock } from '../../../packages/chat-core/src/runtime-conversation'
+import type {
+  ProcessingBlock,
+  WorkbenchMessage,
+} from '../../../packages/chat-core/src/runtime-conversation'
 import type { ChatBlockStatus, ChatMessage, ChatProcessingBlock } from '@/types/runtime'
 import { isActiveStatus, isTerminalBlockStatus, sameNativeSubagent } from './mobileProcessingBlocks'
 import { insertMissingOrderedEntries } from '../../../packages/chat-core/src/ordered-conversation-entries'
+
+type StreamRow = ChatMessage & Pick<WorkbenchMessage, 'runtimeClientUserMessageId'>
 
 interface TurnSlots {
   firstUser?: number
@@ -35,6 +40,7 @@ const positions = new WeakMap<
   ChatMessage[],
   {
     users: Map<string, number>
+    replies: Map<string, number>
     turns: BTree<string, TurnSlots>
   }
 >()
@@ -50,8 +56,12 @@ function streamPositions(messages: ChatMessage[]) {
 
 function positionBuilder() {
   const users = new Map<string, number>()
+  const replies = new Map<string, number>()
   const turns = new BTree<string, TurnSlots>()
-  function add({ role, id, subtaskId }: ChatMessage, index: number) {
+  function add(
+    { role, id, subtaskId, runtimeClientUserMessageId: client }: StreamRow,
+    index: number
+  ) {
     if (role === 'user' && !users.has(id)) users.set(id, index)
     if (!subtaskId) return
     let slots = turns.get(subtaskId)
@@ -62,9 +72,14 @@ function positionBuilder() {
     if (role === 'user') {
       slots.firstUser ??= index
       slots.lastUser = index
-    } else if (role === 'assistant') slots.assistants.push(index)
+    } else if (role === 'assistant') {
+      // A continuation can repeat the original client ID. Keep its first reply.
+      if (client && !users.has(client) && slots.firstUser === undefined && !replies.has(client))
+        replies.set(client, slots.assistants[0] ?? index)
+      slots.assistants.push(index)
+    }
   }
-  return { index: { users, turns }, add }
+  return { index: { users, replies, turns }, add }
 }
 
 // Only completed assistant rows disappear. Compact once and update shifted
@@ -121,6 +136,16 @@ function updateOwners(
     if (!previous.has(id)) (updated ??= owners.clone()).set(id, index, true)
   }
   return updated
+}
+
+// A queued send or asynchronous answer may be acknowledged after its reply.
+export function insertStreamUser(state: ChatMessage[], user: ChatMessage) {
+  const index = streamPositions(state).replies.get(user.id)
+  if (index === undefined) return [...state, user]
+  const subtaskId = state[index]!.subtaskId
+  const next = state.slice()
+  next.splice(index, 0, { ...user, subtaskId, turnId: subtaskId })
+  return next
 }
 
 export function bindStreamUser(
@@ -465,7 +490,7 @@ export function acceptsChildCreation(
 export function updateStreamAssistant(
   state: ChatMessage[],
   identity: StreamIdentity,
-  update: (message: ChatMessage) => ChatMessage
+  update: (message: StreamRow) => ChatMessage
 ): ChatMessage[] {
   const { index, earlier, boundary, assistants } = streamAssistantTarget(state, identity)
   if (index < 0) {
@@ -477,6 +502,7 @@ export function updateStreamAssistant(
       ),
       taskId: identity.taskId,
       subtaskId: identity.subtaskId,
+      runtimeClientUserMessageId: identity.clientUserMessageId,
       role: 'assistant',
       content: '',
       status: 'pending',
@@ -490,9 +516,16 @@ export function updateStreamAssistant(
     )
   }
 
-  const previous = state[index]!
-  const message = update({ ...previous, taskId: identity.taskId ?? previous.taskId })
-  return replaceAssistant(state, index, message, earlier)
+  const previous: StreamRow = state[index]!
+  const client = previous.runtimeClientUserMessageId ?? identity.clientUserMessageId
+  const message = update({
+    ...previous,
+    taskId: identity.taskId ?? previous.taskId,
+    runtimeClientUserMessageId: client,
+  })
+  const next = replaceAssistant(state, index, message, earlier)
+  if (client !== previous.runtimeClientUserMessageId) positions.delete(next)
+  return next
 }
 
 function replaceAssistant(

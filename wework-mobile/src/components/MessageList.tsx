@@ -438,11 +438,7 @@ const Message = memo(
           <FileChangesSummary summary={message.fileChanges} />
         ) : null}
         {message.status === 'completed' ? (
-          <AssistantCopyAction
-            content={extractCopyableAssistantText(message)}
-            messageId={message.id}
-            onCopied={recordOutputCopy}
-          />
+          <AssistantCopyAction message={message} onCopied={recordOutputCopy} />
         ) : null}
         {thinkingPreview ? <ThinkingIndicator preview={thinkingPreview} /> : null}
         {(message.status === 'pending' || message.status === 'streaming') &&
@@ -466,26 +462,28 @@ const Message = memo(
     [...previous.pendingInputKeys].every(key => next.pendingInputKeys.has(key))
 )
 
-function extractCopyableAssistantText(message: ChatMessage): string {
-  const direct = message.content.trim()
-  if (direct) return direct
-  const textParts = (rootProcessingBlocks(message.blocks) ?? []).flatMap(block =>
-    block.type === 'text' && block.content.trim().length > 0 ? [block.content.trim()] : []
-  )
-  return textParts.join('\n\n')
-}
-
 function AssistantCopyAction({
-  content,
-  messageId,
+  message,
   onCopied,
 }: {
-  content: string
-  messageId: string
+  message: ChatMessage
   onCopied?: (kind: 'assistant_message' | 'code_block') => void
 }) {
   const theme = useTheme()
   const tokens = mobileTokens(theme.dark)
+  const direct = message.content.trim()
+  // Child deltas replace the message but keep the parent's visible blocks.
+  const blocks = direct ? undefined : rootProcessingBlocks(message.blocks)
+  const content = useMemo(() => {
+    if (direct) return direct
+    const parts: string[] = []
+    for (const block of blocks ?? []) {
+      if (block.type !== 'text') continue
+      const text = block.content.trim()
+      if (text) parts.push(text)
+    }
+    return parts.join('\n\n')
+  }, [direct, blocks])
   const [copied, setCopied] = useState(false)
   const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -519,7 +517,7 @@ function AssistantCopyAction({
         hitSlop={{ top: 8, bottom: 8, left: 8, right: 12 }}
         onPress={copy}
         style={({ pressed }) => [styles.assistantCopyButton, pressed && styles.messagePressed]}
-        testID={`message-assistant-copy-${messageId}`}
+        testID={`message-assistant-copy-${message.id}`}
       >
         <Ionicons
           color={copied ? tokens.onlineDot : theme.colors.onSurfaceVariant}

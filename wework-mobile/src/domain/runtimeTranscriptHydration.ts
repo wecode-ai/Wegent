@@ -110,6 +110,8 @@ export function hydrateRuntimeTranscript(
     }
   }
   for (const action of buffered) {
+    // Only stream events carry a thread or turn we can match to the new history.
+    if (options.changedThread && action.type !== 'stream') continue
     if (action.type === 'stream') {
       const { name, payload } = action.event
       const data = eventResult(payload)

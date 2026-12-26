@@ -212,6 +212,7 @@ export function useMobileRuntime(
         label: `${phoneOwned ? '本机' : '云设备'}会话 · ${title}${older ? ' · 更早消息' : ''}`,
         error,
         phoneOwned,
+        ...(page === 'revoked' && { accessRevoked: true }),
         retry: retry ?? (() => transcriptRetry.current(address)),
       })
     },
@@ -306,17 +307,20 @@ export function useMobileRuntime(
     revokeSubscription
   )
 
-  const historyFailure = useMemo(() => {
-    if (historyLoaded || messages.length || !currentAddress || !failures.length) return
+  const transcriptFailure = useMemo(() => {
+    if (!currentAddress || !failures.length) return
     const id = `transcript:${runtimeTranscriptKey(currentAddress)}`
-    const failure = failures.find(item => item.id === id)
-    if (failure)
-      return {
-        error: failure.error,
-        retrying: failure.retrying,
-        retry: () => retryFailure(failure),
-      }
-  }, [currentAddress, failures, historyLoaded, messages.length, retryFailure])
+    return failures.find(item => item.id === id)
+  }, [currentAddress, failures])
+
+  const historyFailure = useMemo(() => {
+    if (historyLoaded || messages.length || !transcriptFailure) return
+    return {
+      error: transcriptFailure.error,
+      retrying: transcriptFailure.retrying,
+      retry: () => retryFailure(transcriptFailure),
+    }
+  }, [transcriptFailure, historyLoaded, messages.length, retryFailure])
 
   useLayoutEffect(
     () => stream.subscribeAccessRevoked?.(id => revokeDevices(new Set([id]))),
@@ -328,10 +332,15 @@ export function useMobileRuntime(
     currentAddress: currentAddressRef,
     readMessages,
     captureReceipt,
-    isRunning: address => runtimeTaskRunning(address, workRef.current, lifecycle.snapshot()),
+    isRunning: address => {
+      const key = runtimeTaskKey(address)
+      return lifecycle.isRunning(key, tasks.get(key))
+    },
     modelSelection,
-    onTurnStarted: address => {
-      if (lifecycle.executorStarted(address)) {
+    captureTurnStart: address => {
+      const confirm = lifecycle.captureTurnStart(address)
+      return () => {
+        if (!confirm()) return
         clearMobileTaskOutcome(address)
         publishTaskLifecycle()
       }
@@ -607,6 +616,7 @@ export function useMobileRuntime(
     preference: followUpPreference,
     running: currentTaskRunning,
     historyLoaded,
+    accessRevoked: transcriptFailure?.accessRevoked,
     backendIdentity,
     ownsLocal: device => Boolean(local?.ownsDevice(device)),
     localScope: local?.accountScope,

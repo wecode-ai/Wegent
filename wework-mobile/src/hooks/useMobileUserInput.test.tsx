@@ -39,7 +39,7 @@ describe('mobile user-input delivery matches PC cloud-device routing', () => {
       },
       isRunning: () => running,
       modelSelection: { modelName: 'gpt-6', modelType: 'public', options: {} },
-      onTurnStarted,
+      captureTurnStart: address => () => onTurnStarted(address),
     })
     return null
   }
