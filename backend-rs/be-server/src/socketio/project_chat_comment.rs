@@ -298,6 +298,7 @@ pub(super) async fn enqueue_root(
                 let mut inherited = group_context.as_object().cloned().unwrap_or_default();
                 inherited.remove("human_request_id");
                 inherited.extend(context.as_object().cloned().unwrap_or_default());
+                wegent_project_coordination::project_execution::progress::reset_output(&mut inherited);
                 context = Value::Object(inherited);
                 if context["collaboration_dispatch_execution_id"].is_null()
                     && selection["executor_kind"] == "collaboration_group_dispatch"
@@ -339,6 +340,7 @@ pub(super) async fn enqueue_root(
         if let ReplyRoute::Manager(answer) = &route {
             context["manager_question_root_id"] = json!(answer.root);
         }
+        wegent_project_coordination::project_execution::dispatch::reference_reply(&mut context);
         let plan = queue::Admission {
             owner, assigner, agent_id: agent_id.to_owned(), team_id: 0,
             environment: environment.to_owned(), device_id: String::new(), context,

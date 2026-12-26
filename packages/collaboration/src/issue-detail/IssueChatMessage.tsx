@@ -335,7 +335,8 @@ export function IssueChatMessage({
     'data-message-id': message.messageId,
     'data-flash': flash ? 'true' : undefined,
   }
-  const text = publicExecutionReplyText(message) ?? message.content
+  const isTurnStart = message.sender.type === 'agent' && message.metadata.collaboration_turn_start === true
+  const text = isTurnStart ? '' : (publicExecutionReplyText(message) ?? message.content)
   const externalProgress =
     typeof message.metadata.externalProgress === 'string' ? message.metadata.externalProgress : null
   const isAgent = message.sender.type === 'agent'
@@ -400,6 +401,7 @@ export function IssueChatMessage({
     compact &&
     plain &&
     isManager &&
+    !isTurnStart &&
     !isManagerStatusComment &&
     !hasManagerOutput &&
     !message.replyToMessageId
@@ -586,13 +588,14 @@ export function IssueChatMessage({
           )}
         </div>
       ) : message.type === 'agent_status' &&
+        !isTurnStart &&
         !backendExecution &&
         (executionStatus === undefined || isStreaming) ? (
         <span className="text-sm text-text-muted">
           {t('activity.project_chat_processing_ellipsis')}
         </span>
       ) : null}
-      {isAgent && isStreaming ? (
+      {isAgent && isStreaming && !(isTurnStart && showInlineExecutionStatus) ? (
         <div
           role="status"
           data-testid={`task-activity-working-${message.messageId}`}

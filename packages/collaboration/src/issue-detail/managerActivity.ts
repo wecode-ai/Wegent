@@ -61,6 +61,9 @@ export function managerActivityPresentation(
     };
   }
   const display = executionDisplayStatus(state) ?? "unknown";
+  if (display === 'unknown') {
+    return { label: translate('activity.queue_state_unknown'), planning: false }
+  }
   if (display !== "running" && display !== "succeeded") {
     return {
       label: taskExecutionStatusLabel(display, translate),

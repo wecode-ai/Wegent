@@ -163,12 +163,12 @@ async fn require_on(
     let issue = match locked_issue {
         Some(issue) => issue,
         None => {
-            fetched = issues::load_execution_issue(
+            fetched = Box::pin(issues::load_execution_issue(
                 &app.project_issues(),
                 &project,
                 &row.loop_item_id,
                 row.assigner_user_id,
-            )
+            ))
             .await?;
             &fetched
         }

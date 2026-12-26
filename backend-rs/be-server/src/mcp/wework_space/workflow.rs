@@ -8,11 +8,11 @@ use crate::{
     },
     http_compat::FastApiError as Error,
     issue_assignment::board::Board,
-    project_activity_comments::{manager_resume_id, manager_round_turn},
+    project_activity_comments::{CommentBody, manager_resume_id, manager_round_turn},
 };
 use brz_mysql::{Json, MysqlTransaction, MysqlTransactionService as Tx};
 use sha2::{Digest, Sha256};
-use wegent_backend_persistence::transaction_outcome::{Completion, run};
+use wegent_backend_persistence::transaction_outcome::{Completion, run, run_with_options};
 use wegent_project_coordination::{
     loop_item_executions::{TransactionView, manager_round_finished},
     project_chat_message::{
@@ -101,8 +101,9 @@ pub(super) async fn execute(
         actor: user,
         project: id,
     };
-    let (response, effects) = run(
+    let (response, effects) = run_with_options(
         &state.mysql,
+        store::automation_write_options(),
         async |tx| Box::pin(admit(tx, &board, Source::Managed(c), name, a, key)).await,
         Error::internal,
     )
@@ -148,12 +149,15 @@ async fn admit(
     key: &str,
 ) -> Result<Admission, Error> {
     let (state, user, id) = (board.state, board.actor, board.project);
+    // The Issue row serializes its manager decisions and batch receipts. Both
+    // entry points use READ COMMITTED so missing receipt and execution keys
+    // cannot take conflicting gap locks across otherwise unrelated Issues.
     let issue = store::locked(tx, "task", key)
         .await
         .map_err(internal)?
         .filter(|v| v.cloud_project_id == id.to_string())
         .ok_or_else(denied)?;
-    board.manager_project(tx).await?;
+    let (project, role) = board.manager_project(tx).await?;
     let (mut manager, task_id) = match source {
         Source::Managed(c) => (authorize(tx, state, user, c, &issue).await?, c.task_id),
         Source::Http(command) => (
@@ -179,9 +183,16 @@ async fn admit(
         }
         manager.group = snapshot.clone();
     }
-    if root["group"] != manager.group || root["pending_reply"].is_object() {
+    if root["pending_reply"].is_object()
+        || (row_missing && manager.group.get("snapshot_sha256").is_some())
+        || !wegent_project_coordination::project_execution::dispatch::matches_group(
+            &manager.group,
+            &root["group"],
+        )
+    {
         return Err(denied());
     }
+    manager.group = root["group"].clone();
     let submitting = name == "submit_workflow_plan";
     if let Some(reply) = manager.reply() {
         let device = manager.device.as_ref().ok_or_else(denied)?;
@@ -335,6 +346,7 @@ async fn admit(
                 effects,
             )));
         }
+        let public = manager.decision_comment(comment)?;
         let previous_batch = manager
             .open(
                 tx,
@@ -379,10 +391,11 @@ async fn admit(
                 manager.dispatch,
                 a["idempotency_key"].as_str().unwrap_or_default()
             ));
-            let data = json!({"dispatch_role":"manager","activity_type":"manager_status_comment","dispatch_id":manager.dispatch,"target_status":target,"reason":a["reason"],"manager_runtime_task_id":manager.turn});
+            let mut data = json!({"dispatch_role":"manager","activity_type":"manager_status_comment","dispatch_id":manager.dispatch,"target_status":target,"reason":a["reason"],"manager_runtime_task_id":manager.turn});
+            public.record_digest(&mut data);
             let message_id = store::new_uuid();
             let inserted = manager
-                .message(tx, &issue, &message_id, &client, comment, data)
+                .message(tx, &issue, &message_id, &client, &public.text, data)
                 .await?;
             comment_id = Some(inserted);
             effects.publish.push(message_id);
@@ -414,6 +427,39 @@ async fn admit(
     };
     let activity = message_activity_key(&root_id);
     tx.execute("INSERT INTO project_chat_messages(project_id,sender_type,sender_id,sender_name,message_id,runtime_activity_key,message_type,status,content,metadata) VALUES('','','','',?,?,'coordination',?,'',?) ON DUPLICATE KEY UPDATE status=VALUES(status),metadata=VALUES(metadata),updated_at=CURRENT_TIMESTAMP",(root_id,activity,next,Json(root))).await.map_err(internal)?;
+    // Confirm GitLab last, while the Issue lock still serializes decisions.
+    // A retry can adopt the same label if the provider succeeded but commit failed.
+    if name == "update_issue_status" && project.task_provider() == "gitlab" {
+        let ctx = brz_http_server::Context::current();
+        let http = state.attachment_http.with_context(&ctx);
+        let group = member_id(&manager.group);
+        let transition = wegent_project_coordination::loop_item_pages::GitLabManagerStatus {
+            item: key,
+            group: &group,
+            previous: &issue.status,
+            target: a["target_status"]
+                .as_str()
+                .ok_or_else(|| invalid("Invalid status"))?,
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            Box::pin(transition.sync(
+                &http,
+                &state.auth.jwt_key,
+                &TransactionView::new(tx, &state.mysql),
+                &project,
+                role,
+                user.id,
+            )),
+        )
+        .await
+        .map_err(|_| {
+            Error::detail(
+                brz_http_server::StatusCode::GATEWAY_TIMEOUT,
+                "GitLab status confirmation timed out",
+            )
+        })??;
+    }
     Ok(Completion::Commit((result, effects)))
 }
 
@@ -624,6 +670,15 @@ async fn authorize(
     })
 }
 impl Manager {
+    fn decision_comment<'a>(&self, comment: &'a str) -> Result<CommentBody<'a>, Error> {
+        // A decision is intentionally public. Preserve it whenever it fits,
+        // and never silently shorten a human decision or a directed reply.
+        let automatic = !self.human()
+            && self.reply().is_none()
+            && self.intent["origin_context"]["comment_trigger_message_id"].is_null();
+        CommentBody::decision(comment, automatic)
+    }
+
     fn reply(&self) -> Option<&DecisionReply> {
         self.device.as_ref()?.reply.as_ref()
     }
@@ -761,9 +816,9 @@ fn only_a_newer_comment_can_take_over_an_active_decision() {
     assert_eq!(root, recorded);
 }
 
-#[test]
-fn closed_turn_can_only_replay_its_original_receipt() {
-    let manager = Manager {
+#[cfg(test)]
+fn closed_manager() -> Manager {
+    Manager {
         agent: "agent".into(),
         name: "manager".into(),
         dispatch: "dispatch".into(),
@@ -775,7 +830,29 @@ fn closed_turn_can_only_replay_its_original_receipt() {
         first: "2".into(),
         has_device_turn: false,
         live: false,
-    };
+    }
+}
+
+#[test]
+fn oversized_automatic_decisions_do_not_shorten_human_or_directed_comments() {
+    let mut manager = closed_manager();
+    let mut text = "界".repeat(crate::project_activity_comments::COMMENT_BYTES / 3);
+    assert_eq!(manager.decision_comment(&text).unwrap().text, text);
+    text.push('!');
+    assert_eq!(
+        manager.decision_comment(&text).unwrap().text,
+        format!("{}…", "界".repeat(500))
+    );
+    manager.intent = json!({"origin_context":{"comment_trigger_message_id":"user"}});
+    assert!(manager.decision_comment(&text).is_err());
+    manager.intent = json!({});
+    manager.execution = 0;
+    assert!(manager.decision_comment(&text).is_err());
+}
+
+#[test]
+fn closed_turn_can_only_replay_its_original_receipt() {
+    let manager = closed_manager();
     let value = json!({"manager_runtime_task_id":"8","digest":"original"});
     assert!(manager.receipt(&value, "original", "digest").is_ok());
     assert!(manager.receipt(&value, "other", "digest").is_err());

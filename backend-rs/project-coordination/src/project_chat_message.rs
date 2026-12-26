@@ -562,6 +562,7 @@ pub fn shared_metadata(metadata: &Value, include_runtime: bool) -> serde_json::M
         "collaboration_public_reply",
         "public_execution_reply",
         "collaboration_turn_start",
+        "collaboration_turn_output",
         "collaboration_guidance",
         "collaboration_execution_activity_id",
         "execution_dispatch",
