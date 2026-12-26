@@ -1,6 +1,10 @@
 // Only user-facing preferences that can be changed without a separate permission
 // or consent flow belong here. Never serialize the underlying preferences object.
 export const workbenchDefaults = {
+  supervisorModelSelection: null,
+  projectAiModelSelection: null,
+  friendlyTaskTitleModel: null,
+  browserDownloadDirectory: null,
   appearanceMode: 'system',
   language: 'zh-CN',
   closeToTrayEnabled: true,

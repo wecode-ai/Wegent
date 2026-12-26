@@ -17,12 +17,23 @@ test('desktop settings filter private data and validate the whole patch before p
     { contextCompactionThreshold: 101 },
     { appearanceMode: 'blue' },
     { constructor: true },
+    { supervisorModelSelection: { modelName: 'local', apiKey: 'private' } },
+    { friendlyTaskTitleModel: { modelName: 'local' } },
+    { browserDownloadDirectory: '../relative' },
   ]) {
     await expect(
       workbenchSettings({ patch: { language: 'system', ...field } }, read, update)
     ).rejects.toThrow(InvalidSettings)
   }
   const { settings } = await workbenchSettings({}, read, update)
+  const patch = {
+    projectAiModelSelection: {
+      modelName: 'local',
+      modelType: 'runtime',
+      options: { effort: 'high' },
+    },
+  }
+  expect((await workbenchSettings({ patch }, read, update)).settings).toMatchObject(patch)
   expect(settings.language).toBe('en')
   expect(settings).not.toHaveProperty('cloudConnection')
   expect(settings).not.toHaveProperty('browserFullControl')

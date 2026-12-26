@@ -1,3 +1,4 @@
+import { createWorkbenchControlSettings } from '../modules/workbench-control-settings.mjs'
 import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
@@ -86,7 +87,7 @@ function callResult(body, callId) {
   return output
 }
 
-export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
+export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTimeoutMs }) {
   const collaboration = createWorkbenchControlCollaboration({
     uiTimeoutMs,
     modelResponseTimeoutMs,
@@ -310,80 +311,9 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     }).events
   }
 
-  // The owner asks the current task to change two settings without leaving chat.
-  // Verify both independent stores and restore them in the same conversation.
-  let originalDesktop
-  let originalRuntime
-  const desktopSettings = async () =>
-    JSON.parse(await localControl.command('getAppPreferences', 'body'))
-  const runtimeSettings = () =>
-    requestExecutor(localControl, 'runtime.settings.get', {}, uiTimeoutMs)
+  const settings = createWorkbenchControlSettings({ uiTimeoutMs, findValue })
   const steps = [
-    [
-      'get_workbench_settings',
-      () => ({}),
-      async value => {
-        const { settings, schema } = findValue(value, item => item.settings && item.schema)
-        assert.deepEqual(schema.browserLocalLinkTarget.enum, ['system', 'wework'])
-        assert.equal(Object.hasOwn(settings, 'cloudConnection'), false)
-        originalDesktop = settings.browserLocalLinkTarget
-        assert.equal((await desktopSettings()).browserLocalLinkTarget, originalDesktop)
-      },
-    ],
-    [
-      'update_workbench_settings',
-      () => ({
-        patch: { browserLocalLinkTarget: originalDesktop === 'system' ? 'wework' : 'system' },
-      }),
-      async value => {
-        const expected = originalDesktop === 'system' ? 'wework' : 'system'
-        assert.ok(findValue(value, item => item.settings?.browserLocalLinkTarget === expected))
-        assert.equal((await desktopSettings()).browserLocalLinkTarget, expected)
-      },
-    ],
-    [
-      'update_workbench_settings',
-      () => ({ patch: { browserLocalLinkTarget: originalDesktop } }),
-      async () => {
-        assert.equal((await desktopSettings()).browserLocalLinkTarget, originalDesktop)
-      },
-    ],
-    [
-      'get_workbench_settings',
-      () => ({ scope: 'runtime' }),
-      async value => {
-        originalRuntime = await runtimeSettings()
-        assert.ok(
-          findValue(
-            value,
-            item => item.maxConcurrentAgentTasks === originalRuntime.maxConcurrentAgentTasks
-          )
-        )
-      },
-    ],
-    [
-      'update_workbench_settings',
-      () => ({
-        scope: 'runtime',
-        patch: { maxConcurrentAgentTasks: originalRuntime.maxConcurrentAgentTasks === 1 ? 2 : 1 },
-      }),
-      async () => {
-        assert.deepEqual(await runtimeSettings(), {
-          ...originalRuntime,
-          maxConcurrentAgentTasks: originalRuntime.maxConcurrentAgentTasks === 1 ? 2 : 1,
-        })
-      },
-    ],
-    [
-      'update_workbench_settings',
-      () => ({
-        scope: 'runtime',
-        patch: { maxConcurrentAgentTasks: originalRuntime.maxConcurrentAgentTasks },
-      }),
-      async () => {
-        assert.deepEqual(await runtimeSettings(), originalRuntime)
-      },
-    ],
+    ...settings.steps,
     [
       'get_control_context',
       () => ({}),
@@ -1016,6 +946,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         name: 'eredis',
         workspace_path: saved.roots[0],
       }
+      await settings.prepare(control, resultDir)
       active = true
       const issue = await request(`/api/v1/cloud-projects/${cloudProject.id}/loop-items`, {
         title: 'Scoped continuation',

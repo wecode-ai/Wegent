@@ -90,7 +90,7 @@ async fn project_settings(key: String, patch: Option<Value>) -> Result<Value, Ap
         "modelSelection":{"type":["object","null"],"properties":{
             "modelName":text,"modelType":{"enum":["public","user","runtime","group",null]},
             "options":{"type":"object","additionalProperties":{"type":"string"}}
-        },"required":["modelName","modelType"],"additionalProperties":false},
+        },"required":["modelName"],"additionalProperties":false},
         "quickPhrases":{"type":"array","maxItems":100,"items":{"type":"object","required":["id","title","content","mode"],"additionalProperties":false,"properties":{
             "id":text,"title":text,"content":{"type":"string","minLength":1,"maxLength":16384},"mode":{"enum":["normal","plan","goal"]}
         }}}
@@ -117,7 +117,22 @@ async fn project_settings(key: String, patch: Option<Value>) -> Result<Value, Ap
     })
     .await
     .map_err(|_| AppIpcError::new("project_state_error", "Local project settings unavailable"))??;
-    let settings = json!({"instructions":value["instructions"].as_str().unwrap_or_default(),"modelSelection":value["modelSelection"],"quickPhrases":value.get("quickPhrases").cloned().unwrap_or_else(||json!([]))});
-    validate_patch(&schema, Some(&settings))?;
+    // Only project public fields that match their declared shape. An older or
+    // larger unrelated field must not turn a committed patch into a failed write.
+    let mut settings = json!({"instructions":"","modelSelection":null,"quickPhrases":[]});
+    let mut schema = schema;
+    if let Value::Object(fields) = &mut settings {
+        fields.retain(|key, output| {
+            let Some(saved) = value.get(key) else {
+                return true;
+            };
+            if !workbench_control::matches_schema(&schema[key], saved) {
+                schema[key]["currentValueUnavailable"] = json!(true);
+                return false;
+            }
+            *output = saved.clone();
+            true
+        });
+    }
     Ok(json!({"settings":settings,"schema":schema}))
 }

@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path'
 import type { SmartAppManager, SmartAppInstallation } from './smart-app-manager.js'
 import type { DesktopRuntime } from '../runtime/desktop-runtime.js'
 import type { CoreDshPlugin } from '../runtime/core-dsh-plugin-manager.js'
@@ -8,11 +9,44 @@ type Key = keyof typeof workbenchDefaults
 type Rule =
   | { type: 'boolean' }
   | { type: 'string'; minLength: number }
-  | { enum: readonly (string | number)[] }
+  | { enum: readonly (string | number | null)[] }
   | { type: 'integer'; minimum: number; maximum: number }
   | { type: 'shortcut' }
+  | { type: 'absolutePath'; nullable: true }
+  | {
+      type: 'object'
+      nullable: true
+      required: readonly string[]
+      properties: Schema
+      additionalProperties: false
+    }
+  | { type: 'object'; additionalProperties: { type: 'string' } }
 type NonBoolean = { [K in Key]: (typeof workbenchDefaults)[K] extends boolean ? never : K }[Key]
+const modelType = { enum: ['public', 'user', 'runtime', 'group', null] } as const
+const model = {
+  type: 'object',
+  nullable: true,
+  required: ['modelName'],
+  additionalProperties: false,
+  properties: {
+    modelName: { type: 'string', minLength: 1 },
+    modelType,
+    options: { type: 'object', additionalProperties: { type: 'string' } },
+  },
+} as const
 const rules: Record<NonBoolean, Rule> = {
+  supervisorModelSelection: model,
+  projectAiModelSelection: model,
+  friendlyTaskTitleModel: {
+    ...model,
+    required: ['modelName', 'executionModelId'],
+    properties: {
+      ...model.properties,
+      executionModelId: model.properties.modelName,
+      executionModelType: modelType,
+    },
+  },
+  browserDownloadDirectory: { type: 'absolutePath', nullable: true },
   appearanceMode: { enum: ['light', 'dark', 'system'] },
   language: { enum: ['zh-CN', 'en', 'system'] },
   supervisorPrinciples: { type: 'string', minLength: 0 },
@@ -33,6 +67,20 @@ function valid(schema: Schema, key: string, value: unknown): boolean {
   if (!Object.hasOwn(schema, key)) return false
   const rule = schema[key]
   if ('enum' in rule) return rule.enum.some(choice => choice === value)
+  if (rule.type === 'object') {
+    if (value === null) return 'nullable' in rule && rule.nullable
+    if (typeof value !== 'object' || Array.isArray(value)) return false
+    if (!('properties' in rule))
+      return Object.values(value).every(option => typeof option === rule.additionalProperties.type)
+    return (
+      rule.required.every(field => Object.hasOwn(value, field)) &&
+      Object.entries(value).every(([field, item]) => valid(rule.properties, field, item))
+    )
+  }
+  if (rule.type === 'absolutePath')
+    return (
+      value === null || (typeof value === 'string' && !value.includes('\0') && isAbsolute(value))
+    )
   if (rule.type === 'integer')
     return (
       typeof value === 'number' &&
