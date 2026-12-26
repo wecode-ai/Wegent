@@ -564,19 +564,11 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         execution_id: u64,
     ) -> bool {
-        let mut active = self
-            .active_local_executions
-            .lock()
-            .expect("active local execution map lock should not be poisoned");
-        let Some(control) = active.get_mut(local_task_id) else {
-            return false;
-        };
-        if control.execution_id != execution_id || !control.stop_requested {
-            return false;
-        }
-        self.finish_claimed_local_task(
+        // A provider can report terminal cancellation during input admission
+        // without a stop request. Only the generation owning the task may settle it.
+        self.finish_local_task_with_update(
             local_task_id,
-            active,
+            execution_id,
             "cancelled",
             Outcome::Unknown,
             |link| {

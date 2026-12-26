@@ -484,7 +484,7 @@ impl QueuedTurns {
         }
     }
 
-    fn remove_by_seq(&mut self, seq: i64) -> Option<SpawnTurnRequest> {
+    pub(super) fn remove_by_seq(&mut self, seq: i64) -> Option<SpawnTurnRequest> {
         self.order.remove_by_seq(seq)?;
         let turn = self.turns.remove(&seq)?;
         self.unindex_turn(seq, &turn);
