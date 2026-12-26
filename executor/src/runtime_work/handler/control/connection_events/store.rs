@@ -24,13 +24,32 @@ const ACTIVE_TASK_WAITS_SQL: &str =
     AND status IN ('needs_attention','cancelled','delivered')
     AND CASE WHEN json_valid(value) THEN json_extract(value,'$.ci_settlement_pending')=1 ELSE 0 END";
 
+// Use the identical expression in the active index and the release query.
+// Non-pending rows never need their provider payload parsed for this key.
+macro_rules! local_ci_wakeup {
+    () => {
+        "CASE WHEN status='pending' THEN CASE WHEN json_valid(value) THEN
+            json_type(value,'$.ci_binding')='text'
+            AND json_type(value,'$.pending_wakeup')='true'
+            AND json_extract(value,'$.cloud_subscription') IS NULL
+        ELSE 0 END ELSE 0 END"
+    };
+}
+
+const PENDING_TASK_SQL: &str = concat!(
+    "SELECT section,id,value FROM records INDEXED BY records_task_active
+     WHERE section='operations' AND active=1 AND task=?1 AND status='pending' AND ",
+    local_ci_wakeup!(),
+    "=1"
+);
+
 // Keep receipts without public metadata outside the projection index.
-const TASK_OPERATION_INDEXES: &str = "
+const TASK_OPERATION_INDEXES: &str = concat!("
     CREATE INDEX IF NOT EXISTS records_task_operation
         ON records(section,task,status,json_extract(value,'$.operation_id'))
         WHERE section='operations';
     CREATE INDEX IF NOT EXISTS records_task_active
-        ON records(task,status) WHERE section='operations' AND active=1;
+        ON records(task,status,", local_ci_wakeup!(), ") WHERE section='operations' AND active=1;
     CREATE INDEX IF NOT EXISTS records_ci_settlement
         ON records(task) WHERE section='operations' AND active=1 AND expires IS NULL
         AND status IN ('needs_attention','cancelled','delivered')
@@ -50,7 +69,7 @@ const TASK_OPERATION_INDEXES: &str = "
         )
         WHERE section='operations' AND active=1
           AND status IN ('preparing','armed','pending')
-          AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.wait_for_event')=1 ELSE 0 END;";
+          AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.wait_for_event')=1 ELSE 0 END;");
 
 pub(super) enum Scope<'a> {
     Row(&'a str, &'a str),
@@ -349,8 +368,7 @@ fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError>
             AND id IN (SELECT value FROM json_each(?2) UNION ALL SELECT ?1)", vec![id,old]),
         Scope::AwaitingEvent(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 AND status IN ('preparing','armed')", vec![task]),
         Scope::ActiveTaskWaits(task) => (ACTIVE_TASK_WAITS_SQL, vec![task]),
-        Scope::PendingTask(task) => ("SELECT section,id,value FROM records INDEXED BY records_task_active
-            WHERE section='operations' AND active=1 AND task=?1 AND status='pending'", vec![task]),
+        Scope::PendingTask(task) => (PENDING_TASK_SQL, vec![task]),
         Scope::TaskProjection(task) => (TASK_PROJECTION_SQL, vec![task]),
         Scope::Waiting(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 AND waiting=1", vec![task]),
         Scope::TaskEvents(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 UNION ALL SELECT section,id,value FROM records WHERE section='observations' AND id IN (SELECT source FROM records WHERE section='operations' AND task=?1)", vec![task]),

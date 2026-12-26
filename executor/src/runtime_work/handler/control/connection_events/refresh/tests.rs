@@ -125,6 +125,7 @@ fn ci_refresh_server(
     runtime: RuntimeWorkRpcHandler,
     discovered: Value,
     counts: Arc<Mutex<(usize, usize)>>,
+    deliver: bool,
 ) -> axum::Router {
     let checks = counts.clone();
     let collections = counts;
@@ -158,7 +159,16 @@ fn ci_refresh_server(
                 "collectObservation" => {
                     assert_eq!(input["force"], true);
                     collections.lock().unwrap().1 += 1;
-                    json!({"events":[],"nextCheckpoint":{"cursor":1},"resourceStates":[{"data":{"state":"OPEN"}}]})
+                    let events = if deliver {
+                        let sha = "a".repeat(40);
+                        json!([{"id":"new-status","eventType":"git.event","topicId":"https://github.com/org/repo/pull/1",
+                            "at":chrono::Utc::now().to_rfc3339(),
+                            "external":{"eventType":"tracked.status","headSha":sha,
+                                "payload":{"headRefOid":sha,"statusCheckRollup":{"state":"FAILURE"},"conclusion":"failure"}}}])
+                    } else {
+                        json!([])
+                    };
+                    json!({"events":events,"nextCheckpoint":{"cursor":1},"resourceStates":[{"data":{"state":"OPEN"}}]})
                 }
                 method => panic!("Unexpected connection method: {method}"),
             };
@@ -166,7 +176,11 @@ fn ci_refresh_server(
         }))
 }
 
-fn cloud_issue_context(handler: &RuntimeWorkRpcHandler, root: &std::path::Path) -> ControlContext {
+async fn cloud_issue_context(
+    handler: &RuntimeWorkRpcHandler,
+    root: &std::path::Path,
+    linked: bool,
+) -> ControlContext {
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
     let mut settings = store.personal_stand_in(7, &handler.device_id).unwrap();
     settings["primary"] = json!({
@@ -185,7 +199,7 @@ fn cloud_issue_context(handler: &RuntimeWorkRpcHandler, root: &std::path::Path) 
     );
     link.runtime_handle = json!({
         "runtime":"acp","executorSession":{"sessionId":"review-session"},
-        "changeRequests":["https://github.com/org/repo/pull/1"],"executionRequest":{"user_id":7},
+        "executionRequest":{"user_id":7},
         "origin":{"type":"issue_dispatch","projectStore":"cloud","initiatedBy":"stand_in",
             "standInId":"@primary","userId":7,"deviceId":handler.device_id,"runtimeTaskId":"task",
             "publicConversation":true,"trigger":"assignment","cloudProjectId":"project",
@@ -196,6 +210,22 @@ fn cloud_issue_context(handler: &RuntimeWorkRpcHandler, root: &std::path::Path) 
             &link.runtime_handle["origin"],
         );
     let mut request = runtime_event_request_from_link(&link);
+    if linked {
+        // Exercise revocation of a previously saved change request only.
+        link.runtime_handle["changeRequests"] = json!(["https://github.com/org/repo/pull/1"]);
+    } else {
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(
+            root.join(".git/config"),
+            "[remote \"origin\"]\nurl = https://github.com/org/repo.git\n",
+        )
+        .unwrap();
+        request
+            .runtime_workspace_roots
+            .push(root.display().to_string());
+        link.runtime_handle[ci::REPOSITORIES] =
+            ci::workspace_repositories(&request).await.unwrap().unwrap();
+    }
     crate::runtime_work::api_context::inject_current_session(
         &mut request,
         &handler.device_id,
@@ -217,12 +247,19 @@ fn desktop_ci_refresh_requires_current_assignment_and_cloud_task_access() {
         .build()
         .unwrap()
         .block_on(async {
-            verify_ci_refresh(false).await;
-            verify_ci_refresh(true).await;
+            verify_ci_refresh(RefreshCase::Reassignment).await;
+            verify_ci_refresh(RefreshCase::Unlink).await;
+            verify_ci_refresh(RefreshCase::RevokedBeforeWakeup).await;
         });
 }
 
-async fn verify_ci_refresh(unlink: bool) {
+enum RefreshCase {
+    Reassignment,
+    Unlink,
+    RevokedBeforeWakeup,
+}
+
+async fn verify_ci_refresh(case: RefreshCase) {
     let root = tempfile::tempdir().unwrap();
     let _home = EnvGuard::home(root.path().to_str().unwrap());
     let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false")
@@ -233,7 +270,8 @@ async fn verify_ci_refresh(unlink: bool) {
         "monitoredObjects":[{"entityKind":"change_request","number":1}]
     });
     let counts = Arc::new(Mutex::new((0, 0)));
-    let app = ci_refresh_server(handler.clone(), source.clone(), counts.clone());
+    let deliver = matches!(case, RefreshCase::RevokedBeforeWakeup);
+    let app = ci_refresh_server(handler.clone(), source.clone(), counts.clone(), deliver);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -251,19 +289,23 @@ async fn verify_ci_refresh(unlink: bool) {
         });
     };
     connect("current");
-    let context = cloud_issue_context(&handler, root.path());
+    let unlink = matches!(case, RefreshCase::Unlink);
+    let context = cloud_issue_context(&handler, root.path(), unlink).await;
     assert!(context.ci_only());
-    let armed = handler
-        .call(
-            &context,
-            "subscribe_connection_events",
-            json!({
-                "subscription_key":"watch","source":source,"git_wait":"merge","wait_for_event":true,
-                "continuation":"Inspect CI"
-            }),
-        )
-        .await
-        .unwrap();
+    let subscribe =
+        || {
+            handler.call(&context,"subscribe_connection_events",json!({
+        "subscription_key":"watch","source":source,"git_wait":"merge","wait_for_event":true,
+        "continuation":"Inspect CI"
+    }))
+        };
+    if deliver {
+        connect("hidden");
+        assert_eq!(subscribe().await.unwrap_err().code, "permission_denied");
+        assert_eq!(*counts.lock().unwrap(), (1, 0));
+        connect("current");
+    }
+    let armed = subscribe().await.unwrap();
     assert_eq!(armed["subscription"]["status"], "armed");
     let id = handler.subscription_id("task", "watch");
     let saved = || {
@@ -284,6 +326,22 @@ async fn verify_ci_refresh(unlink: bool) {
             }),
         )
     };
+    if deliver {
+        refresh().await.unwrap();
+        assert_eq!(saved()["status"], "pending");
+        connect("hidden");
+        let checks = counts.lock().unwrap().0;
+        Box::pin(handler.dispatch_conversation_connection_events(false, false))
+            .await
+            .unwrap();
+        assert_eq!(counts.lock().unwrap().0, checks + 1);
+        assert_eq!(saved()["status"], "cancelled");
+        assert_eq!(saved()["error_code"], "permission_denied");
+        assert!(handler.command_journal.lock().unwrap().is_empty());
+        server.abort();
+        let _ = server.await;
+        return;
+    }
     if unlink {
         handler
             .store

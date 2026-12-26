@@ -608,15 +608,7 @@ impl RuntimeTaskLink {
         self.execution_snapshot_without(&[])
     }
 
-    pub(super) fn event_control_snapshot(&self, operation: &str) -> Self {
-        if operation == "cancel_connection_event_subscription" {
-            self.event_identity_snapshot()
-        } else {
-            self.shell_execution_snapshot()
-        }
-    }
-
-    // Cancellation and observation check the identity and a single journal row.
+    // Event authorization checks the identity, not the public task projection.
     // Never copy the frozen completion set or sibling payloads for that check.
     pub(super) fn event_identity_snapshot(&self) -> Self {
         self.execution_snapshot_without(&[

@@ -15,9 +15,10 @@ impl RuntimeWorkRpcHandler {
         let ci_only = context.ci_only();
         if ci_only {
             self.authorize_ci_task(&context, &link).await?;
+        } else {
+            self.authorize_connection_event_target(&context, &link)
+                .await?;
         }
-        self.authorize_connection_event_target(&context, &link)
-            .await?;
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
         let _guard = gate.lock().await;
         if ci_only {

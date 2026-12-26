@@ -643,12 +643,26 @@ impl RuntimeWorkRpcHandler {
         if ci_only && !context.permits_ci(operation) {
             return Err(ci::denied());
         }
-        // Authorize listing against the same task snapshot used for the scoped read below.
-        if ci_only && !listing {
-            if let Some(result) = Box::pin(self.ci_operation(context, operation, &args)).await? {
-                return Ok(result);
+        // Authorize and arm against a single identity. Recheck that same
+        // identity under the task gate after any asynchronous call.
+        let task = &context.task_id;
+        let identity = || {
+            self.store
+                .read_task(task, RuntimeTaskLink::event_identity_snapshot)
+        };
+        let ci_link = if ci_only {
+            let link = identity().ok_or_else(ci::denied)?;
+            if !listing {
+                if let Some(result) =
+                    Box::pin(self.ci_operation(context, &link, operation, &args)).await?
+                {
+                    return Ok(result);
+                }
             }
-        }
+            Some(link)
+        } else {
+            None
+        };
         if operation == "validate_connection_manifest" {
             return self
                 .connection_call("validateManifest", None, args["manifest"].clone())
@@ -687,10 +701,8 @@ impl RuntimeWorkRpcHandler {
             )
             .await;
         }
-        let task = &context.task_id;
-        let link = self
-            .store
-            .read_task(task, |link| link.event_control_snapshot(operation))
+        let link = ci_link
+            .or_else(identity)
             .ok_or_else(|| invalid("Conversation not found"))?;
         if operation == "start_temporary_connection" {
             self.authorize_control_target(context, &link).await?;
@@ -710,7 +722,9 @@ impl RuntimeWorkRpcHandler {
         } else if listing {
             if ci::allows_issue_timer(&link) {
                 timers_only = !Box::pin(self.authorize_issue_event_listing(context, &link)).await?;
-                Box::pin(self.authorize_connection_event_target(context, &link)).await?;
+                if timers_only {
+                    Box::pin(self.authorize_connection_event_target(context, &link)).await?;
+                }
             } else {
                 Box::pin(self.authorize_ci_task(context, &link)).await?;
             }
@@ -975,12 +989,8 @@ impl RuntimeWorkRpcHandler {
                     .unwrap()
                     .iter()
                     .filter(|(_, record)| {
-                        if let Some(task) = released_task {
-                            return record["task_id"] == task
-                                && record["status"] == "pending"
-                                && record["ci_binding"].is_string()
-                                && record["pending_wakeup"] == true
-                                && record["cloud_subscription"].is_null();
+                        if released_task.is_some() {
+                            return true; // PendingTask selects only the released task's local CI wakeups.
                         }
                         if maintenance || local_timeout_due(record, now_ms()) {
                             return true;

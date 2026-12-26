@@ -421,7 +421,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         let link = self
             .store
-            .read_task(task, RuntimeTaskLink::shell_execution_snapshot)
+            .read_task(task, RuntimeTaskLink::event_identity_snapshot)
             .ok_or_else(denied)?;
         if !matches_ci_origin(request, &link.runtime_handle["origin"])
             || !matches_ci_delegation(request, &link.runtime_handle["executionRequest"])
@@ -540,6 +540,9 @@ impl RuntimeWorkRpcHandler {
                 return Err(denied());
             }
         }
+        // The assignment can remain active after access to the bound
+        // conversation has been revoked. Recheck both before resuming.
+        Box::pin(self.authorize_connection_event_target(context, link)).await?;
         self.check_current_ci_binding(link)
     }
 
@@ -729,30 +732,25 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn ci_operation(
         &self,
         context: &ControlContext,
+        link: &RuntimeTaskLink,
         operation: &str,
         args: &Value,
     ) -> Result<Option<Value>, AppIpcError> {
-        let link = self
-            .store
-            .read_task(&context.task_id, |link| {
-                link.event_control_snapshot(operation)
-            })
-            .ok_or_else(denied)?;
         if operation == "cancel_connection_event_subscription" {
             // An owner may stop a bound wait even after the underlying Issue closes
             // or the last native turn ended in failed/cancelled state.
-            self.check_ci_identity(context, &link)?;
-            self.verify_ci_runtime_user(&link).await?;
+            self.check_ci_identity(context, link)?;
+            self.verify_ci_runtime_user(link).await?;
             return Ok(None);
         }
-        if allows_issue_timer(&link) {
+        if allows_issue_timer(link) {
             if let Some(outcome) =
-                Box::pin(self.issue_timer_operation(context, &link, operation, args)).await?
+                Box::pin(self.issue_timer_operation(context, link, operation, args)).await?
             {
                 return Ok(outcome);
             }
         }
-        Box::pin(self.authorize_ci_task(context, &link)).await?;
+        Box::pin(self.authorize_ci_task(context, link)).await?;
         match operation {
             "list_connection_event_providers" => {
                 let provider = args["provider_id"].as_str();
@@ -783,8 +781,8 @@ impl RuntimeWorkRpcHandler {
                 }
                 let source = json!({"providerId":args["provider_id"], "profile":json!([query["instance"]]).to_string(),
                     "name":query["repository"],"kind":"repository","monitoredObjects":query["monitoredObjects"]});
-                check_repository(&link, &source)?;
-                self.check_current_ci_binding(&link)?;
+                check_repository(link, &source)?;
+                self.check_current_ci_binding(link)?;
                 Ok(None)
             }
             "subscribe_connection_events" => {
@@ -792,8 +790,8 @@ impl RuntimeWorkRpcHandler {
                     return Err(denied());
                 }
                 let source = &args["source"];
-                check_repository(&link, source)?;
-                self.check_current_ci_binding(&link)?;
+                check_repository(link, source)?;
+                self.check_current_ci_binding(link)?;
                 Ok(None)
             }
             _ => Err(denied()),

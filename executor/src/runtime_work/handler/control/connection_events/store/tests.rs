@@ -242,6 +242,43 @@ fn indexed_waits_and_reclamation_do_not_scan_archived_records() {
 }
 
 #[test]
+fn released_task_reads_only_its_pending_local_ci_wakeups() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("events.sqlite");
+    let waiting =
+        json!({"task_id":"task","status":"pending","ci_binding":"bound","pending_wakeup":true});
+    transact(&path, |state| {
+        let rows = &mut state["operations"];
+        rows["eligible"] = waiting.clone();
+        rows["other"] = waiting.clone();
+        rows["other"]["task_id"] = json!("other");
+        rows["timer"] = json!({"task_id":"task","status":"pending","pending_wakeup":true});
+        for i in 0..1024 {
+            let mut row = waiting.clone();
+            if i % 2 == 0 {
+                row["cloud_subscription"] = json!({"id":format!("cloud-{i}")});
+            } else {
+                row["pending_wakeup"] = json!(false);
+            }
+            rows[format!("other-{i}")] = row;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let db = open(&path).unwrap();
+    let found = load(&db, Scope::PendingTask("task")).unwrap();
+    assert_eq!(found["operations"], json!({"eligible":waiting}));
+    let mut query = db.prepare(PENDING_TASK_SQL).unwrap();
+    let ids = query
+        .query_map(["task"], |row| row.get::<_, String>(1))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(ids, ["eligible"]);
+    assert!(query.get_status(StatementStatus::VmStep) < 100);
+}
+
+#[test]
 fn source_refcounts_follow_activation_cancellation_and_bounded_cleanup() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("events.sqlite");
