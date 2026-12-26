@@ -13,14 +13,7 @@ async fn creation_response_survives_replica_lag() {
     let writer = fixture::Fixture::new().await;
     let reader = fixture::Fixture::new().await;
     for db in [&writer.mysql, &reader.mysql] {
-        crate::assignments_fixture::seed(db).await;
-        db.execute(
-            include_str!("../../../tests/fixtures/issue_executions.sql"),
-            (),
-        )
-        .await
-        .unwrap();
-        db.execute("UPDATE loop_items SET project_key='TEST', next_item_number=1, name='Board' WHERE id='1001'", ()).await.unwrap();
+        seed(db).await;
     }
     // The reader has the project and permissions but never receives the issue.
     let state = crate::app_test_support::app(reader.mysql.clone());
@@ -105,4 +98,98 @@ async fn creation_response_survives_replica_lag() {
     second.close().await;
     writer.close().await;
     reader.close().await;
+}
+
+async fn seed(db: &brz_mysql::MysqlService) {
+    crate::assignments_fixture::seed(db).await;
+    db.execute(
+        include_str!("../../../tests/fixtures/issue_executions.sql"),
+        (),
+    )
+    .await
+    .unwrap();
+    db.execute("UPDATE loop_items SET project_key='TEST', next_item_number=1, name='Board' WHERE id='1001'", ()).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL"]
+async fn explicit_creation_stages_one_assignment_even_on_replay() {
+    let db = fixture::Fixture::new().await;
+    seed(&db.mysql).await;
+    db.mysql
+        .execute(crate::app_test_support::WEWORK_NOTIFICATIONS_DDL, ())
+        .await
+        .unwrap();
+    let state = crate::app_test_support::app(db.mysql.clone());
+    let user: UserRow = db
+        .mysql
+        .fetch_one(
+            wegent_identity::auth::USER_BY_NAME_QUERY,
+            ("assignment-e2e-7",),
+        )
+        .await
+        .unwrap();
+    let actor = Arc::new(user);
+    for (request, mut body, expected, count) in [
+        ("implicit", json!({}), 7, 0),
+        (
+            "self",
+            json!({"assignee_type":"user","assignee_id":"7","notify_assignee":true}),
+            7,
+            1,
+        ),
+        (
+            "other",
+            json!({"assignee_type":"user","assignee_id":"8"}),
+            8,
+            1,
+        ),
+        (
+            "silent",
+            json!({"assignee_type":"user","assignee_id":"8","notify_assignee":false}),
+            8,
+            0,
+        ),
+    ] {
+        body["request_id"] = json!(request);
+        body["title"] = json!(request);
+        let input = Input::decode(body).unwrap();
+        let mut id = None;
+        for _ in 0..2 {
+            let (saved, _) = db
+                .mysql
+                .with_transaction(async |tx| {
+                    Box::pin(write_issue(
+                        &state,
+                        tx,
+                        1001,
+                        actor.clone(),
+                        &input,
+                        "open",
+                        None,
+                    ))
+                    .await
+                })
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.item.assignee_user_id, Some(expected));
+            assert_eq!(
+                id.get_or_insert_with(|| saved.item.id.clone()),
+                &saved.item.id
+            );
+        }
+        let issue = id.unwrap();
+        let notices: Vec<i32> = db.mysql.fetch_all(
+            "SELECT user_id FROM wework_notifications WHERE kind='issue_dispatch_assignment' AND payload->>'$.itemId'=?",
+            (issue.as_str(),),
+        ).await.unwrap();
+        let events: Vec<i32> = db.mysql.fetch_all(
+            "SELECT user_id FROM loop_items WHERE resource_type='stand_in_issue_event' AND metadata->>'$.itemId'=?",
+            (issue.as_str(),),
+        ).await.unwrap();
+        assert_eq!(notices, vec![expected; count], "{request}");
+        assert_eq!(events, notices, "{request}");
+    }
+    db.close().await;
 }

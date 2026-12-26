@@ -125,3 +125,34 @@ export async function verifyCollaborationBatchTools({ request, project }) {
   assert.deepEqual(afterLatest.results[0].result.comments, [])
   assert.equal(afterLatest.results[0].result.history_complete, false)
 }
+
+export async function createAssignmentBatch({ space, call, denied, cases, invalid, ownerToken }) {
+  const operation_key = `assignment-create-${process.pid}`
+  const name = 'batch_create_board_items'
+  const args = {
+    operation_key,
+    items: cases.map(({ key, fields }) => ({
+      space,
+      request_id: key,
+      item: { title: `${operation_key}-${key}`, ...fields },
+    })),
+  }
+  const created = await call(name, args)
+  assert.equal(created.counts.succeeded, cases.length, JSON.stringify(created))
+  assert.deepEqual(await call(name, args), created, 'Assignment batch replay changed the receipt')
+  for (const [index, entry] of invalid.entries()) {
+    await denied(
+      name,
+      {
+        operation_key: `${operation_key}-invalid-${index}`,
+        items: [{ space, request_id: 'invalid', ...entry }],
+      },
+      ownerToken
+    )
+  }
+  return args.items.map(({ request_id, item }) => {
+    const result = created.results.find(row => row.request_id === request_id)
+    assert.ok(result?.target?.item_id, JSON.stringify(result))
+    return { id: result.target.item_id, title: item.title }
+  })
+}

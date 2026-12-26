@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { access } from 'node:fs/promises'
 import { join } from 'node:path'
+import { verifyIssueCreationAssignments } from './collaboration-issue-assignments.mjs'
 
 /**
  * Exercise the migrated WeWork Space MCP tools that the batch suites do not
@@ -278,6 +279,16 @@ export async function verifyCollaborationSpaceTools({
   assert.equal(promoted.role, 'Developer')
   assert.equal(promoted.direct_role, 'Developer')
   assert.equal(promoted.capability_description, 'space tools e2e')
+  const owner = await rest(ownerToken, '/api/users/me')
+  await verifyIssueCreationAssignments({
+    cloud,
+    space,
+    owner,
+    recipient,
+    recipientToken,
+    call,
+    denied,
+  })
   await denied('update_space_member', { space, user_id: recipient.id }, ownerToken, {
     code: 'invalid_request',
   })
