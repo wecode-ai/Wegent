@@ -12,6 +12,7 @@ use wegent_project_coordination::loop_tasks::{
         ACTIVE_ASSIGNED_ISSUES_SQL, PARTICIPATING_ISSUES_SQL, collaborator_exists,
         invited_issue_ids_on,
     },
+    item_access::{NativeIssueProject, native_issue_projects_on},
     loop_repository::related_item_predicate_sql,
 };
 use wegent_project_coordination::project_chat_message::{
@@ -375,6 +376,7 @@ struct Issue {
     tags: Option<Json<Value>>,
     status_history: Option<Json<Value>>,
     assignee_user_id: Option<i64>,
+    assignment_id: Option<String>,
     independent_access: bool,
     related: bool,
     participant: bool,
@@ -409,6 +411,8 @@ async fn read_issues(
             CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.security_level')),'null')
                 AS CHAR CHARACTER SET utf8mb4) AS security_level,
             status, JSON_EXTRACT(metadata,'$.tags') AS tags, {status_history} AS status_history, assignee_user_id,
+            CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.assignment_id')),'null')
+                AS CHAR CHARACTER SET utf8mb4) AS assignment_id,
             {invitation} AS participant,
             COALESCE((created_by_user_id={user} OR {invitation}),false) AS independent_access,
             COALESCE(({related}),false) AS related
@@ -419,48 +423,9 @@ async fn read_issues(
     ).await
 }
 
-#[derive(FromMysqlRow)]
-struct Project {
-    id: String,
-    priority: i64,
-    default_security: Option<String>,
-}
-
-async fn read_projects(
-    tx: &mut impl MysqlExecutor,
-    user: i32,
-    ids: &BTreeSet<String>,
-) -> MysqlResult<BTreeMap<String, Project>> {
-    if ids.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    // Resolve current direct, inherited and public roles using the same CP
-    // permission query as the project list, in a single bounded batch.
-    let numeric = ids
-        .iter()
-        .filter_map(|id| id.parse::<i64>().ok())
-        .collect::<Vec<_>>();
-    if numeric.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let visible =
-        crate::cloud_projects::collaboration_access::access_sql_for_project_ids(user, &numeric);
-    let rows: Vec<Project> = tx.fetch_all(
-        format!("SELECT loop_items_id AS id, anon_1_priority AS priority,
-            CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(loop_items_metadata,'$.default_issue_security')),'null')
-                AS CHAR CHARACTER SET utf8mb4) AS default_security
-            FROM ({visible}) AS visible WHERE loop_items_id IN ({})
-            AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(loop_items_metadata,'$.task_provider')),'local') NOT IN ('github','gitlab','dingtalk_aitable')
-            AND (loop_items_deleted_at IS NULL OR loop_items_deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))",
-            placeholders(ids.len())),
-        args(ids.iter()),
-    ).await?;
-    Ok(rows.into_iter().map(|row| (row.id.clone(), row)).collect())
-}
-
 fn can_read(
     issue: &Issue,
-    projects: &BTreeMap<String, Project>,
+    projects: &BTreeMap<String, NativeIssueProject>,
     invited: &BTreeSet<String>,
 ) -> bool {
     match &issue.project_id {
@@ -468,14 +433,17 @@ fn can_read(
         Some(id) => {
             invited.contains(&issue.id)
                 || projects.get(id).is_some_and(|project| {
-                    let security = match issue.security_level.as_deref() {
-                        Some("open" | "related") => issue.security_level.as_deref(),
-                        _ => project.default_security.as_deref(),
-                    };
-                    project.priority <= 1 || security != Some("related") || issue.related
+                    project.can_read(issue.security_level.as_deref(), issue.related)
                 })
         }
     }
+}
+
+fn verified_stand_in_owner(row: &MessageRow, identity: &Value) -> Option<i64> {
+    if row.sender_type != "agent" || !identity["role_id"].is_string() {
+        return None;
+    }
+    identity["user_id"].as_i64().filter(|id| *id > 0)
 }
 
 fn stand_in(row: &MessageRow, viewer: i32) -> Value {
@@ -490,11 +458,12 @@ fn stand_in(row: &MessageRow, viewer: i32) -> Value {
     if owned_automation {
         return json!({"userId":row.sender_id,"deviceId":automation["device_id"],"taskId":automation["task_id"]});
     }
-    let mut result = if row.sender_type == "agent"
-        && identity["user_id"].as_i64().is_some_and(|id| id > 0)
-        && identity["role_id"].is_string()
-    {
-        json!({"userId":identity["user_id"].to_string(), "roleId":identity["role_id"]})
+    let mut result = if let Some(owner) = verified_stand_in_owner(row, identity) {
+        let mut author = json!({"userId":owner.to_string()});
+        if owner == i64::from(viewer) {
+            author["roleId"] = identity["role_id"].clone();
+        }
+        author
     } else if row.sender_type == "user"
         && row.sender_id == viewer.to_string()
         && (publication["verified"] == true || publication["source_verified"] == true)
@@ -523,7 +492,7 @@ fn render_event(
     viewer: i32,
 ) -> Value {
     let view = message_view(row);
-    let metadata = row.metadata();
+    let metadata = &view["metadata"];
     let mentions = metadata["mentions"].as_array().cloned().unwrap_or_default();
     let reply = parents
         .get(&row.reply_to_message_id)
@@ -537,6 +506,14 @@ fn render_event(
         Value::Null
     };
     let assistant = stand_in(row, viewer);
+    // An authenticated assignee publication is a directed answer only for the
+    // live assignment. Never use an assistant label or unverified mention.
+    let assignment = issue.assignment_id.as_ref().filter(|id| {
+        issue.project_id.is_none()
+            && metadata["stand_in"]["assignment_id"].as_str() == Some(id.as_str())
+            && verified_stand_in_owner(row, &metadata["stand_in"])
+                .is_some_and(|owner| issue.assignee_user_id == Some(owner))
+    });
     let tags = issue
         .tags
         .as_ref()
@@ -552,6 +529,7 @@ fn render_event(
         "sequence":event.sequence, "automationDepth":event.metadata.0["automationDepth"].as_i64().unwrap_or(4), "projectStore": if issue.project_id.is_some() {"cloud"} else {"independent"},
         "projectId":issue.project_id, "issueId":issue.id, "commentId":row.message_id,
         "issueStatus":issue.status, "issueTags":tags, "assigneeUserId":issue.assignee_user_id, "isParticipant":issue.participant,
+        "answerToAssignment":assignment,
         "replyToCommentId":view["replyToMessageId"], "generationSource":view["generationSource"],
         "publicationSource":view["publicationSource"], "actorUserId":actor,
         "mentions":mentions, "standIn":assistant, "replyToStandIn":reply_to,
@@ -687,7 +665,7 @@ pub(super) async fn query_with_messages_on(
         .map(|source| source.id.clone())
         .chain(issues.iter().filter_map(|issue| issue.project_id.clone()))
         .collect();
-    let projects = read_projects(tx, user, &project_ids).await?;
+    let projects = native_issue_projects_on(tx, user, &project_ids).await?;
     let invited_ids = issues
         .iter()
         .filter(|issue| issue.project_id.is_some())

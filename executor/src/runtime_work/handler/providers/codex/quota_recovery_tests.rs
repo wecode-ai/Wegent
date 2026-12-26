@@ -218,6 +218,8 @@ fn quota_wait_releases_capacity_and_preserves_the_original_request_on_disk() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("queue.json");
     let mut original = queued_wait("waiting", now_ms() + 3_600_000);
+    original.request.direct_owner_id = Some(7);
+    original.queue_direct_owner();
     let worktrees = WorktreeManager::new(root.path().join("worktrees.json"));
     let managed_root = root.path().join("worktrees");
     worktrees
@@ -245,6 +247,8 @@ fn quota_wait_releases_capacity_and_preserves_the_original_request_on_disk() {
         restored[0].request.model_config,
         original.request.model_config
     );
+    restored[0].restore_direct_owner();
+    assert_eq!(restored[0].request.direct_owner_id, Some(7));
     assert_eq!(restored[0].request.prompt, json!(""));
     assert_eq!(wait(&restored[0]).unwrap().recovery.turn_id, "failed");
     let mut scheduler = RuntimeTurnScheduler::new(RuntimeSettings::uniform(1), restored);

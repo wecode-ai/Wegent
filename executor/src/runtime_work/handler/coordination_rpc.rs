@@ -58,6 +58,7 @@ impl RuntimeWorkRpcHandler {
         if method == "runtime.coordination.contexts" {
             let store =
                 LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+            self.reconcile_personal_calendar(owner).await?;
             let settings = store
                 .personal_stand_in(owner, &self.device_id)
                 .map_err(settings_error)?;

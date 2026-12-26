@@ -2,6 +2,7 @@ import type { BrowserDataRange, BrowserRule } from '../shared/browser-profile.js
 import { DevelopmentPreferencesStore } from './development-cloud.js'
 import { LOCAL_PROXY_SETTINGS_STORAGE_KEY } from '../shared/local-proxy-config.js'
 import { registerModelConfigurationCapabilities } from './model-configuration-capabilities.js'
+import { isTaskInputMethod } from './model-interface-runtime.js'
 import { openInExternalBrowser } from './external-browser.js'
 import type { ModelConfigurationStore } from './model-configuration-store.js'
 import {
@@ -77,7 +78,11 @@ import { sendE2EKey, sendE2EText, type E2EKeyPhase } from './e2e-keyboard.js'
 import { inspectWorkspacePaths } from './workspace-path-inspector.js'
 import { readClipboardWorkspacePaths } from './workspace-path-clipboard.js'
 import { clipboardImageToPngDataUrl } from './clipboard-image-conversion.js'
-import { FeedbackBundleManager, type FeedbackExportRequest } from './feedback-bundle-manager.js'
+import {
+  FeedbackBundleManager,
+  type FeedbackExportRequest,
+  type RemoteDeviceLogBundle,
+} from './feedback-bundle-manager.js'
 import { captureWebContentsDataUrl } from './web-contents-capture.js'
 import type { TrayActivation, TrayMenuState, TraySnapshot } from './tray-manager.js'
 import type { StartupSplashSnapshot } from './startup-splash.js'
@@ -263,6 +268,7 @@ export interface ElectronDesktopServices {
   modelConfiguration?: ModelConfigurationStore
   syncLocalModels?: () => Promise<void>
   requestModelRuntime?: (input: Record<string, unknown>) => Promise<unknown>
+  submitTaskInput?: (method: string, params: Record<string, unknown>) => Promise<unknown>
   registerMcpAppCleanup?: (cleanup: () => Promise<void>) => void
   executorPid?: () => number | null
   requestMcpApp?: (payload: Record<string, unknown>) => Promise<unknown>
@@ -955,6 +961,11 @@ export function createElectronCapabilityRouter(
   router.register('browser.removeRequestHeaderRule', params =>
     browser.removeRequestHeaderRule(stringParam(params, 'id'))
   )
+  router.register('browser.projectPost', async (params, context) => {
+    if (context.principal !== WEWORK_APP_PRINCIPAL) throw new Error('Private browser operation')
+    const { projectPost } = await import('./project-source-post.js')
+    return projectPost(params)
+  })
   router.register('browser.projectPage', async (params, context) => {
     const { projectPage } = await import('./project-source-browser.js')
     return projectPage(params, context.principal)
@@ -1633,6 +1644,16 @@ export function createElectronCapabilityRouter(
       context.deferUntilResponseSent(e2eHost.scheduleCoreDshRestart)
     }
     return updated
+  })
+  router.register('runtime.submitTaskInput', (params, context) => {
+    const method = rawStringParam(params, 'method')
+    if (context.principal !== WEWORK_APP_PRINCIPAL || !isTaskInputMethod(method)) {
+      throw new HostCapabilityError('capability_denied', 'Expected a desktop task input')
+    }
+    if (!desktopServices.submitTaskInput) {
+      throw new HostCapabilityError('runtime_not_ready', 'Local execution is unavailable')
+    }
+    return desktopServices.submitTaskInput(method, recordParam(params, 'params'))
   })
   router.register('weworkSync.accountScope', params => {
     if (!desktopServices.weworkSyncAccountScope) {
@@ -2437,6 +2458,15 @@ function feedbackRequestParam(params: Record<string, unknown>): FeedbackExportRe
     taskContext: request.taskContext ?? null,
     composerDiagnostics: request.composerDiagnostics ?? null,
     conversationDiagnostics: request.conversationDiagnostics ?? null,
+    ...(request.networkDiagnostics !== undefined
+      ? { networkDiagnostics: request.networkDiagnostics ?? null }
+      : {}),
+    ...(request.runtimeErrorDiagnostics !== undefined
+      ? { runtimeErrorDiagnostics: request.runtimeErrorDiagnostics ?? null }
+      : {}),
+    ...(request.remoteDeviceLogs !== undefined
+      ? { remoteDeviceLogs: parseRemoteDeviceLogs(request.remoteDeviceLogs) }
+      : {}),
     attachments: attachments.map((attachment, index) => {
       const record = objectValue(attachment, `request.attachments[${index}]`)
       return {
@@ -2449,6 +2479,111 @@ function feedbackRequestParam(params: Record<string, unknown>): FeedbackExportRe
       }
     }),
   }
+}
+
+const MAX_REMOTE_LOG_BUNDLES = 4
+const MAX_REMOTE_LOGS_PER_BUNDLE = 16
+const MAX_REMOTE_METADATA_CHARS = 256
+const MAX_REMOTE_WARNING_CHARS = 1024
+const MAX_REMOTE_TOTAL_BYTES = 4 * 1024 * 1024
+
+function boundedNullableString(value: unknown, field: string, maxChars: number): string | null {
+  if (value == null) return null
+  if (typeof value !== 'string') invalidParam(field)
+  return value.length > maxChars ? `${value.slice(0, Math.max(0, maxChars - 1))}…` : value
+}
+
+function parseRemoteDeviceLogs(value: unknown): RemoteDeviceLogBundle[] | null {
+  if (value == null) return null
+  if (!Array.isArray(value) || value.length > MAX_REMOTE_LOG_BUNDLES) {
+    invalidParam('request.remoteDeviceLogs')
+  }
+  let aggregateBytes = 0
+  return value.map((item, index) => {
+    const record = objectValue(item, `request.remoteDeviceLogs[${index}]`)
+    const rawLogs = record.logs
+    if (!Array.isArray(rawLogs) || rawLogs.length > MAX_REMOTE_LOGS_PER_BUNDLE) {
+      invalidParam(`request.remoteDeviceLogs[${index}].logs`)
+    }
+    const deviceId = requiredStringValue(
+      record.deviceId,
+      `request.remoteDeviceLogs[${index}].deviceId`
+    )
+    if (deviceId.length > MAX_REMOTE_METADATA_CHARS) {
+      invalidParam(`request.remoteDeviceLogs[${index}].deviceId`)
+    }
+    const deviceName = boundedNullableString(
+      record.deviceName,
+      `request.remoteDeviceLogs[${index}].deviceName`,
+      MAX_REMOTE_METADATA_CHARS
+    )
+    const executorVersion = boundedNullableString(
+      record.executorVersion,
+      `request.remoteDeviceLogs[${index}].executorVersion`,
+      MAX_REMOTE_METADATA_CHARS
+    )
+    const os = boundedNullableString(
+      record.os,
+      `request.remoteDeviceLogs[${index}].os`,
+      MAX_REMOTE_METADATA_CHARS
+    )
+    const arch = boundedNullableString(
+      record.arch,
+      `request.remoteDeviceLogs[${index}].arch`,
+      MAX_REMOTE_METADATA_CHARS
+    )
+    const warning = boundedNullableString(
+      record.warning,
+      `request.remoteDeviceLogs[${index}].warning`,
+      MAX_REMOTE_WARNING_CHARS
+    )
+    const headerEstimateBytes = Buffer.byteLength(
+      `${deviceName ?? ''}${executorVersion ?? ''}${os ?? ''}${arch ?? ''}`,
+      'utf8'
+    )
+    aggregateBytes += Buffer.byteLength(warning ?? '', 'utf8')
+    const logs = rawLogs.map((logItem, logIndex) => {
+      const logRecord = objectValue(logItem, `request.remoteDeviceLogs[${index}].logs[${logIndex}]`)
+      const rawName = requiredStringValue(
+        logRecord.name,
+        `request.remoteDeviceLogs[${index}].logs[${logIndex}].name`
+      )
+      const name = rawName.slice(0, MAX_REMOTE_METADATA_CHARS)
+      if (typeof logRecord.content !== 'string') {
+        invalidParam(`request.remoteDeviceLogs[${index}].logs[${logIndex}].content`)
+      }
+      aggregateBytes += Buffer.byteLength(logRecord.content, 'utf8') + headerEstimateBytes
+      if (aggregateBytes > MAX_REMOTE_TOTAL_BYTES) {
+        invalidParam('request.remoteDeviceLogs')
+      }
+      return {
+        name,
+        content: logRecord.content,
+        truncated:
+          logRecord.truncated === undefined
+            ? undefined
+            : requiredBooleanValue(
+                logRecord.truncated,
+                `request.remoteDeviceLogs[${index}].logs[${logIndex}].truncated`
+              ),
+        sourceBytes:
+          logRecord.sourceBytes === undefined
+            ? undefined
+            : typeof logRecord.sourceBytes === 'number' && Number.isFinite(logRecord.sourceBytes)
+              ? logRecord.sourceBytes
+              : invalidParam(`request.remoteDeviceLogs[${index}].logs[${logIndex}].sourceBytes`),
+      }
+    })
+    return {
+      deviceId,
+      deviceName,
+      executorVersion,
+      os,
+      arch,
+      warning,
+      logs,
+    }
+  })
 }
 
 function feedbackDecisionParam(params: Record<string, unknown>): string {

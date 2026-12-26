@@ -1258,3 +1258,95 @@ test.describe('Collaboration cloud capabilities', () => {
     }
   })
 })
+
+test('a cloud agent keeps one-time delegation separate from a replaceable inbox', async ({
+  page,
+}) => {
+  await page.goto('/collaboration/agents')
+  await expect(page.getByTestId('collaboration-agents-page')).toBeVisible()
+  const name = 'e2e-contact-' + crypto.randomUUID()
+  const bot = await webApi<{ id: number }>(page, '/api/bots', {
+    method: 'POST',
+    body: {
+      name,
+      namespace: 'default',
+      shell_name: 'Codex',
+      system_prompt: 'Review project reports.',
+      execution_policy: { mode: 'user_select' },
+      model_policy: { mode: 'user_select' },
+      agent_config: {},
+    },
+  })
+  const cleanup = ['/api/bots/' + bot.id]
+  try {
+    const agent = await webApi<{ id: number; name: string }>(page, '/api/teams', {
+      method: 'POST',
+      body: {
+        name,
+        namespace: 'default',
+        bots: [{ bot_id: bot.id, role: 'worker', bot_prompt: '' }],
+        bind_mode: ['task'],
+        requires_workspace: false,
+        is_active: true,
+      },
+    })
+    cleanup.unshift(
+      '/api/teams/' + agent.id + '?force=true&confirm_name=' + encodeURIComponent(agent.name)
+    )
+    const path = '/api/v1/collaboration-agents/' + agent.id + '/instance'
+    const read = () => webApi<{ instance_id: string | null }>(page, path)
+    const profile = async () => {
+      await page.reload()
+      await page.getByTestId('collaboration-agents-search').fill(name)
+      await page.getByTestId('collaboration-agents-profile-' + agent.id).click()
+      await expect(
+        page.getByTestId('collaboration-agent-profile-delegate-' + agent.id)
+      ).toBeEnabled()
+    }
+    const manage = () => page.getByTestId('collaboration-agent-profile-manage-' + agent.id).click()
+    const toggle = page.getByTestId('agent-instance-toggle')
+    const change = async (enabled: boolean) => {
+      const updated = page.waitForResponse(
+        r => r.request().method() === 'PATCH' && new URL(r.url()).pathname === path
+      )
+      await toggle.click()
+      if (!enabled) await page.getByTestId('agent-instance-confirm-disable').click()
+      expect((await updated).ok()).toBeTruthy()
+      await expect(toggle).toBeEnabled()
+      return (await read()).instance_id
+    }
+    await profile()
+    expect((await read()).instance_id).toBeNull()
+    await manage()
+    const first = await change(true)
+    expect(first).toBeTruthy()
+    await profile()
+    await page.getByTestId('agent-instance-contact').click()
+    await page.getByTestId('independent-issue-title').fill('Review the incident report')
+    const created = page.waitForResponse(
+      r => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/v1/loop-items'
+    )
+    await page.getByTestId('independent-issue-save').click()
+    const issue = (await (await created).json()) as { id: string; version: number }
+    try {
+      await expect(page.getByTestId('issue-agent-message')).toBeVisible()
+      await expect(page.getByTestId('issue-agent-send')).toBeDisabled()
+      await profile()
+      await manage()
+      expect(await change(false)).toBeNull()
+      const next = await change(true)
+      expect(next).toBeTruthy()
+      expect(next).not.toBe(first)
+      expect(await change(false)).toBeNull()
+      await profile()
+      await expect(page.getByTestId('agent-instance-contact')).toHaveCount(0)
+    } finally {
+      await webApi(page, '/api/v1/personal-issues/' + encodeURIComponent(issue.id), {
+        method: 'DELETE',
+        body: { version: issue.version },
+      })
+    }
+  } finally {
+    for (const path of cleanup) await webApi(page, path, { method: 'DELETE' })
+  }
+})

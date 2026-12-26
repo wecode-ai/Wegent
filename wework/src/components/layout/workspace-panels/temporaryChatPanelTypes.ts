@@ -11,7 +11,9 @@ import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchCo
 import type { ProjectWithTasks, RuntimeSendRequest, RuntimeTaskAddress } from '@/types/api'
 import type { RuntimeTaskComposerCreateOptions } from '@/types/workbench'
 import type { AssistantMessageMotion } from './assistantMessageMotion'
+import type { ExternalProjectDirectory } from '@/features/todo/standInExternalApproval'
 export interface TemporaryChatPanelProps {
+  externalProjects?: ExternalProjectDirectory
   currentProject: ProjectWithTasks | null
   projectChatOverride?: WorkbenchPaneContextValue['projectChat']
   source: RuntimeTaskAddress | null

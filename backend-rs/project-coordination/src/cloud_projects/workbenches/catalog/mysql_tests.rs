@@ -13,23 +13,25 @@ async fn workbench_uses_existing_resources_and_revokes_immediately() {
     assert!(address.ip().is_loopback());
     let url = |name: &str| format!("mysql://root@{address}/{name}?ssl-mode=disabled");
     let admin = MysqlService::connect(&url("mysql")).await.unwrap();
-    let database = unique_database_name("workbench");
-    admin
-        .execute(format!("CREATE DATABASE {database}"), ())
-        .await
-        .unwrap();
-    let mysql = MysqlService::connect(&url(&database)).await.unwrap();
-    let result = tokio::spawn(verify(mysql.clone())).await;
-    mysql.close().await;
-    admin
-        .execute(format!("DROP DATABASE {database}"), ())
-        .await
-        .unwrap();
+    for required in [false, true] {
+        let database = unique_database_name("workbench");
+        admin
+            .execute(format!("CREATE DATABASE {database}"), ())
+            .await
+            .unwrap();
+        let mysql = MysqlService::connect(&url(&database)).await.unwrap();
+        let result = tokio::spawn(verify(mysql.clone(), required)).await;
+        mysql.close().await;
+        admin
+            .execute(format!("DROP DATABASE {database}"), ())
+            .await
+            .unwrap();
+        result.unwrap();
+    }
     admin.close().await;
-    result.unwrap();
 }
 
-async fn seed(mysql: &MysqlService) {
+async fn seed(mysql: &MysqlService, required: bool) {
     let schema: Value =
         serde_json::from_str(include_str!("../../../../../migrations/schema.json")).unwrap();
     for name in [
@@ -49,6 +51,20 @@ async fn seed(mysql: &MysqlService) {
         for sql in table["statements"].as_array().unwrap() {
             mysql.execute(sql.as_str().unwrap(), ()).await.unwrap();
         }
+    }
+    if required {
+        // Legacy tables use an empty project ID and have no project self-reference.
+        mysql
+            .execute(
+                "ALTER TABLE loop_items
+            DROP FOREIGN KEY loop_items_ibfk_1,
+            MODIFY cloud_project_id VARCHAR(64) NOT NULL DEFAULT '',
+            MODIFY name VARCHAR(255) NOT NULL DEFAULT '',
+            MODIFY path VARCHAR(700) NOT NULL DEFAULT ''",
+                (),
+            )
+            .await
+            .unwrap();
     }
     mysql
         .execute(
@@ -82,8 +98,8 @@ async fn summary(mysql: &MysqlService, project: i64) -> Vec<Candidate> {
         .unwrap()
 }
 
-async fn verify(mysql: MysqlService) {
-    seed(&mysql).await;
+async fn verify(mysql: MysqlService, required: bool) {
+    seed(&mysql, required).await;
     assert!(summary(&mysql, 101).await.is_empty());
     let (build, scan) = scan::inspect(json!({
         "manifest":{"version":"1","schemaVersion":1,"protocolMajor":1,"surface":"project",
@@ -107,6 +123,31 @@ async fn verify(mysql: MysqlService) {
     assert!(summary(&mysql, 102).await.is_empty());
     let rows = summary(&mysql, 101).await;
     assert_eq!(rows[0].entry.as_ref().unwrap().0["id"], installation);
+    for (session, issue) in [("normal", None), ("panel", Some("123"))] {
+        mysql
+            .execute(
+                sessions::INSERT_SESSION,
+                (
+                    session,
+                    installation.as_str(),
+                    7,
+                    1,
+                    1,
+                    chrono::Utc::now().timestamp() + 300,
+                    issue,
+                ),
+            )
+            .await
+            .unwrap();
+        let stored: String = mysql
+            .fetch_one(
+                "SELECT COALESCE(name,'') FROM loop_items WHERE id=?",
+                (session,),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stored, issue.unwrap_or_default());
+    }
     verify_data(&mysql, &installation).await;
     verify_upgrade(&mysql, &installation, build).await;
     for user in [7, 8] {

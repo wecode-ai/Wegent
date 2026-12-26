@@ -12,12 +12,18 @@ Wework 的插件能力兼容 Codex plugin、skill 和 app 机制。插件页负�
 
 - 顶部展示插件市场、已安装插件和搜索入口。
 - 右上角刷新按钮重新读取当前市场。
-- 右上角创建入口进入 Codex plugin creator 风格的创建页。
-- 管理入口进入已安装插件、skill 和 app 的启停与卸载视图。
+- 右上角创建菜单提供创建插件和添加 MCP 服务器等入口。
+- 管理入口用于管理已安装插件、技能、应用和本机自定义 MCP 服务器。
 
 插件市场不是本地模式和云端模式的二选一能力。Wework 默认展示 Codex app-server 返回的 OpenAI 官方市场，并允许用户添加多个命名市场；自定义市场可以来自 GitHub 仓库、远程地址或本地 `marketplace.json`/目录。没有可用市场时展示欢迎页，引导用户添加自定义市场或进入管理页。
 
 Codex 插件运行配置位于“设置 → 集成 → 插件”，当前提供远端 Apps / Connectors 开关。设置区不再提供独立的工作树管理页，也不再提供将 Claude 和 Codex 技能目录迁移为共享软链接的操作面板；工作树生命周期由会话流程管理，技能与插件内容由插件页和 Codex app-server 管理。
+
+### 自定义 MCP 服务器
+
+创建菜单和管理页的 MCP 标签共用[自定义 MCP 编辑器](../plugins-and-skills.md#custom-mcp)。服务器保存在本机 Codex 的用户配置中，独立于插件安装和云端同步。Executor 从 `config/read` 的用户配置层提取列表摘要或指定服务器的详情，排除由宿主管理的服务器。新增时按名称检查占用情况。
+
+写入时，Executor 根据服务器名称构造单个 TOML 键路径，通过 `config/batchWrite` 携带 `expectedVersion` 和 `reloadUserConfig: true` 提交修改。遇到版本冲突时需要重新加载配置，以免覆盖其他编辑。
 
 ### Codex 插件与 Wework 插件的边界
 
@@ -198,6 +204,14 @@ Wework 会把当前模型类别写入本地运行时请求。Codex 官方模型�
 
 从插件详情或市场列表点击“在对话中试用”时，Wework 会按 Codex 协议写入单条 plugin mention，而不是同时写入 plugin 和 skill 两条 mention。试用内容会进入新对话草稿，相关模板会显示在输入框上方；用户发送后，消息气泡继续把 `plugin://` mention 渲染成 badge，避免把协议字符串作为普通文本展示。
 
+### 原生工具与插件的选择
+
+Executor 在 `turn/start` 前通过 `PluginSelection` 合并当前路由的原生能力、项目绑定和输入中的插件或技能引用。每项可替代的插件通过 `prefer_native` 注册完整插件 ID 和能力是否可用。运行时保留线程中其他插件的禁用状态，通过 `disabledPluginIds` 更新本轮工具和技能，无需改写全局配置。空输入恢复中断任务时沿用原选择。
+
+联网搜索优先使用任务的 `web_search` 设置。任务未指定时，运行时复用当前 Codex Home 的配置。项目配置可能生效时，由 Codex 的 `config/read` 按工作目录和信任设置解析。线程重载和插件选择使用同一搜索模式。原生搜索已关闭或能力不明确时保留插件。
+
+支持独立搜索的路由默认优先使用原生搜索。托管搜索需要显式开启搜索，且提供商、传输协议和当前进程的模型配置都须支持托管工具。直连自定义服务可通过 `capabilities.external_web_access = true` 声明托管联网能力。Responses Lite 仅支持客户端工具，因此没有独立搜索端点时会保留插件。
+
 ### 内置联网搜索成功链路回归
 
 内置联网搜索的**协议集成 E2E**复用现有 `builtin-web-search` 桌面 checkpoint。完成现有桌面 E2E 的依赖和应用构建准备后，在仓库根目录运行：
@@ -206,7 +220,7 @@ Wework 会把当前模型类别写入本地运行时请求。Codex 官方模型�
 pnpm --filter wework e2e:desktop --segment builtin-web-search
 ```
 
-[场景实现](../../../../wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs)覆盖配置检查、未配置服务的失败、成功搜索和继续对话四个阶段。[搜索 API fixture](../../../../wework/e2e/desktop/modules/search-api-fixture.mjs)复用现有 `DesktopE2EServer` 的 loopback HTTP 路由，返回符合 SearXNG JSON 协议的测试响应。这个用例模拟搜索 API 和模型服务；Electron、Codex、生产 MCP 工具、HTTP 传输、搜索结果规范化、模型上下文传递及桌面 UI 均执行真实流程。
+[场景实现](../../../../wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs)先检查未指定插件时模型可见的原生搜索工具，并验证插件技能和工具均未暴露。此步骤不发起搜索请求。随后在同一线程显式选择插件，覆盖配置检查、未配置服务的失败、成功搜索和继续对话。[搜索 API fixture](../../../../wework/e2e/desktop/modules/search-api-fixture.mjs)复用现有 `DesktopE2EServer` 的 loopback HTTP 路由，返回符合 SearXNG JSON 协议的测试响应。这个用例模拟搜索 API 和模型服务；Electron、Codex、生产 MCP 工具、HTTP 传输、搜索结果规范化、模型上下文传递及桌面 UI 均执行真实流程。
 
 模型 fixture 在 MCP 调用前确认上下文不含测试响应中的唯一摘要和来源 URL；收到后续模型请求时，读取实际 MCP output，校验查询词、provider、检索时间与预期结果，再从返回的标题、摘要和 URL 生成助手回答。场景等待这些内容和来源链接在助手正文中显示，并检查成功搜索及后续消息继续使用原任务和 Codex thread。
 

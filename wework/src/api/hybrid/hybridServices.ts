@@ -387,7 +387,7 @@ export function createHybridWorkbenchServices(
       method: string,
       params?: Record<string, unknown>,
       deviceId?: string,
-      timeoutMs?: number
+      ...optionsForRequest: [timeoutMs?: number, signal?: AbortSignal]
     ): Promise<T> => {
       account?.signal.throwIfAborted()
       return isNativeModelRuntimeMethod(method) && hasNativeModelReference(params)
@@ -397,7 +397,7 @@ export function createHybridWorkbenchServices(
               method,
               params,
               deviceId,
-              timeoutMs,
+              timeoutMs: optionsForRequest[0],
               expectedUserId: options.user.id,
               target: {
                 apiBaseUrl: options.apiBaseUrl,
@@ -407,12 +407,7 @@ export function createHybridWorkbenchServices(
             },
             account?.signal
           )
-        : cloudRuntimeTransport.request<T>(
-            method,
-            params,
-            deviceId,
-            ...(timeoutMs === undefined ? [] : [timeoutMs])
-          )
+        : cloudRuntimeTransport.request<T>(method, params, deviceId, ...optionsForRequest)
     },
   }
   const cloudServices = createBackendWorkbenchServices({
@@ -707,7 +702,7 @@ export function createHybridWorkbenchServices(
       return api
     }
     const api = createRuntimeWorkApiFromIpc(
-      (method, params) => {
+      (method, params, _deviceId, requestOptions) => {
         const handle = params?.runtimeHandle as { wegentTeam?: { id?: number } } | undefined
         if (method === 'runtime.tasks.create' && handle?.wegentTeam?.id) {
           // The Backend caps execution at 600 seconds and allows five more for its ACK.
@@ -718,7 +713,8 @@ export function createHybridWorkbenchServices(
               method,
               params,
               logicalDeviceId,
-              RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS
+              RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS,
+              requestOptions?.signal
             )
           : cloudRuntimeIpc.request(method, params, logicalDeviceId)
       },
@@ -1946,12 +1942,34 @@ export function createHybridWorkbenchServices(
     composerCatalogApi: {
       async readCatalog(address, forceRefresh) {
         const runtime = await runtimeApiForDevice(address.deviceId)
-        const catalog =
-          runtime === localServices.runtimeWorkApi
-            ? localServices.composerCatalogApi
-            : cloudServices.composerCatalogApi
-        if (!catalog) throw new Error('Composer catalog service is unavailable')
-        return catalog.readCatalog(address, forceRefresh)
+        if (runtime === localServices.runtimeWorkApi) {
+          if (!localServices.composerCatalogApi)
+            throw new Error('Composer catalog service is unavailable')
+          return localServices.composerCatalogApi.readCatalog(address, forceRefresh)
+        }
+        if (!cloudServices.composerCatalogApi)
+          throw new Error('Composer catalog service is unavailable')
+        const resolvedDevice = runtimeDevices.resolve(address.deviceId)
+        const targetDeviceId =
+          resolvedDevice?.execution_target_id || resolvedDevice?.device_id || address.deviceId
+        return cloudServices.composerCatalogApi.readCatalog(
+          targetDeviceId === address.deviceId ? address : { ...address, deviceId: targetDeviceId },
+          forceRefresh
+        )
+      },
+      async readPluginImage(deviceId, path) {
+        const runtime = await runtimeApiForDevice(deviceId)
+        if (runtime === localServices.runtimeWorkApi) {
+          if (!localServices.composerCatalogApi?.readPluginImage)
+            throw new Error('Composer catalog service is unavailable')
+          return localServices.composerCatalogApi.readPluginImage(deviceId, path)
+        }
+        if (!cloudServices.composerCatalogApi?.readPluginImage)
+          throw new Error('Composer catalog service is unavailable')
+        const resolvedDevice = runtimeDevices.resolve(deviceId)
+        const targetDeviceId =
+          resolvedDevice?.execution_target_id || resolvedDevice?.device_id || deviceId
+        return cloudServices.composerCatalogApi.readPluginImage(targetDeviceId, path)
       },
     },
     branchNameApi: localServices.branchNameApi,
@@ -2107,6 +2125,13 @@ export function createHybridWorkbenchServices(
       resolve: cloudServices.temporaryConnectionApprovalApi.resolve,
     },
     personalAssistantAccountApi: cloudServices.personalAssistantAccountApi,
+    tailRemoteDeviceLogs: (deviceId, requestOptions) =>
+      cloudRuntimeIpc.request(
+        'runtime.diagnostics.tail_logs',
+        { maxBytes: requestOptions?.maxBytes ?? 512 * 1024 },
+        deviceId,
+        requestOptions?.timeoutMs ?? 6000
+      ),
     standInApi: {
       async binding(deviceId, operation, version, target) {
         return (await standInApiForDevice(deviceId)).binding(deviceId, operation, version, target)
@@ -2538,6 +2563,7 @@ export function createHybridWorkbenchServices(
     },
     getLocalRuntimeSidebarIdentity,
     executorClient: createExecutorClientFromApis({
+      isLocalDevice: isLocalDeviceId,
       transportKind: 'backend-relay',
       deviceApi: hybridDeviceApi,
       runtimeWorkApi: hybridRuntimeWorkApi,

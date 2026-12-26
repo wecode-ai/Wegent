@@ -341,7 +341,7 @@ function taskEventFilters(draft: AutomaticProcessingDraft, previousTag: string) 
   const keys = ['priorities', 'sources']
   // A new tag selection replaces the filter. An untouched selection retains
   // every alternative, including tags the single input cannot display.
-  if (draft.trigger !== 'tag_added' || draft.tag.trim() === previousTag) keys.push('tags')
+  if (draft.trigger === 'status_changed' || draft.tag.trim() === previousTag) keys.push('tags')
   const filters = eventFilters(record(draft.original?.eventConfig), keys)
   // Only creation events accept "local" as an alias for the Wework source.
   if (draft.original?.eventType === 'task.created' && Array.isArray(filters.sources)) {
@@ -476,12 +476,13 @@ export function automationPatch(
     return patch
   }
   switch (draft.trigger) {
+    case 'created':
     case 'tag_added': {
       if (draft.tag.trim() === previous.tag) break
       const config = { ...draft.original.eventConfig }
       const tags = Array.isArray(config.tags) ? config.tags : []
       // The single text field edits only the first alternative.
-      config.tags = [draft.tag.trim(), ...tags.slice(1)]
+      config.tags = [draft.tag.trim(), ...tags.slice(1)].filter(Boolean)
       patch.eventConfig = config
       return patch
     }

@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 pub(super) enum Stage {
     Outcomes,
     Publication,
+    Profiles,
     Continuation,
 }
 
@@ -17,6 +18,7 @@ impl Stage {
         match self {
             Self::Outcomes => "负责人暂时无法读取本轮成员状态。",
             Self::Publication => "成员已结束，暂时无法登记负责人的后续会话。",
+            Self::Profiles => "负责人会话已登记，暂时无法刷新本轮运行配置。",
             Self::Continuation => "成员已结束，负责人后续会话尚未成功启动。",
         }
     }
@@ -50,9 +52,11 @@ impl RuntimeWorkRpcHandler {
             "human_assignment_ids": command.human_assignment_ids,
             "dispatch_id": command.dispatch_id,
             "round_id": command.round_id,
+            "defer_results": true,
             "execution_ids": command.assignments.iter().filter_map(|a| a["execution_id"].as_i64()).collect::<Vec<_>>(),
         });
         let mut failures = 0;
+        let mut interval = CLOUD_COLLABORATION_POLL_INTERVAL;
         loop {
             let response = {
                 let _permit = ROUND_REQUESTS.acquire().await.map_err(|e| e.to_string())?;
@@ -64,7 +68,16 @@ impl RuntimeWorkRpcHandler {
                 Ok(outcomes) if cloud_collaboration_round_is_complete(command, &outcomes) => {
                     return Ok(outcomes);
                 }
-                Ok(_) => failures = 0,
+                Ok(outcomes) => {
+                    failures = 0;
+                    if !outcomes.iter().any(|o| o["status"] == "waiting_for_reply") {
+                        interval = CLOUD_COLLABORATION_POLL_INTERVAL;
+                    } else {
+                        sleep(interval).await;
+                        interval = (interval * 2).min(Duration::from_secs(30));
+                        continue;
+                    }
+                }
                 Err(error) => {
                     if !error.retryable {
                         return Err(error.message);

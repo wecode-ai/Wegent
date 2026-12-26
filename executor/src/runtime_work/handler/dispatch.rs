@@ -408,6 +408,9 @@ impl RuntimeWorkRpcHandler {
             "runtime.tasks.inspect_live_diagnostics" => {
                 boxed_rpc(move || async move { self.inspect_live_conversation(&payload).await })
             }
+            "runtime.diagnostics.tail_logs" => {
+                boxed_rpc(move || async move { self.tail_diagnostics_logs(&payload).await })
+            }
             "runtime.tasks.running_count" => {
                 boxed_rpc(move || async move { Ok(self.running_task_count()) })
             }
@@ -474,9 +477,6 @@ impl RuntimeWorkRpcHandler {
             }
             "runtime.tasks.interrupt_and_send" => {
                 boxed_rpc(move || async move { self.interrupt_and_send(payload).await })
-            }
-            "runtime.tasks.rollback" => {
-                boxed_rpc(move || async move { self.rollback_task(payload).await })
             }
             "runtime.tasks.guidance" => boxed_rpc(move || async move {
                 self.send_guidance_with_context(payload, None, true).await
@@ -863,6 +863,9 @@ impl RuntimeWorkRpcHandler {
             }
             "runtime.composer.catalog.read" => {
                 boxed_rpc(move || async move { self.read_composer_catalog(payload).await })
+            }
+            "runtime.composer.plugin_image.read" => {
+                boxed_rpc(move || async move { self.read_composer_plugin_image(payload).await })
             }
             "runtime.workspace.search" => {
                 boxed_rpc(move || async move { self.search_workspace(payload).await })

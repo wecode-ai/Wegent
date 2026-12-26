@@ -362,6 +362,8 @@ Interrupting stops the current response but does not roll back completed file ed
 If a command's exit result arrives after the response stops, its tool entry still updates to show the outcome and any output received.
 
 <a id="question-answers"></a>
+In a task conversation, lines connect the delegating agent on the left to its subagents on the right. An envelope travels out when work starts and back when it finishes. Each row shows **Working**, **Done**, **Interrupted**, or **Failed**. The lines and labels remain visible when you turn on Reduce Motion. Select a subagent to inspect its tool calls and results on the right.
+
 While a subagent is running, an empty task composer shows the Stop button. Enter a draft to show the Send button and send a follow-up message.
 When you reopen a stopped reply, Wework checks the child thread’s execution history. An interrupted subagent shows **Interrupted**. Select it to read the output saved before the interruption.
 

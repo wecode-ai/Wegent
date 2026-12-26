@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Archive project Issues under the same row locks as content edits.
+mod restore;
 mod upstream;
 use super::*;
 use crate::background_jobs::robot::{ProjectCancellations, cancel_binding};

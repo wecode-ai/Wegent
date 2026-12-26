@@ -257,67 +257,45 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         page: &Value,
     ) -> Result<(), AppIpcError> {
-        use crate::task_runtime::personal_stand_in::{training_memory_scope, DINGTALK_PROVIDER};
-
-        let source = &binding["source"];
-        if source["providerId"] != DINGTALK_PROVIDER || source["kind"] != "group" {
-            return Ok(());
-        }
-        let messages = page["messages"].as_array().into_iter().flatten();
+        // The reader has already normalized authors and native quote links.
+        // Ambiguous IDs on either side cannot establish a demonstration.
         let mut by_id = BTreeMap::new();
-        for message in messages.clone() {
-            if let Some(id) = message["id"].as_str() {
+        for message in page["messages"].as_array().into_iter().flatten() {
+            if let Some(id) = message["id"].as_str().filter(|id| !id.is_empty()) {
                 by_id
                     .entry(id)
                     .and_modify(|value| *value = None)
                     .or_insert(Some(message));
             }
         }
-        let settings = store
-            .configured_personal_stand_in(user, &self.device_id)
-            .map_err(super::stand_in::settings_error)?;
+        let demonstrations: Vec<_> = by_id
+            .values()
+            .flatten()
+            .filter(|reply| reply["author"] == "owner")
+            .filter_map(|reply| {
+                let quoted = reply["quotedMessageId"].as_str()?;
+                let scene = by_id.get(quoted)?.as_ref()?;
+                if scene["content"].as_str()?.trim().is_empty() {
+                    return None;
+                }
+                case_evidence(binding, task, "demonstration", scene, None, reply).ok()
+            })
+            .collect();
+        if demonstrations.is_empty() {
+            return Ok(());
+        }
         let role = binding["roleId"]
             .as_str()
             .ok_or_else(|| invalid("Missing case role"))?;
+        let settings = store
+            .configured_personal_stand_in(user, &self.device_id)
+            .map_err(super::stand_in::settings_error)?;
         let device = self
             .local_stand_in_role_device(&settings, role)
             .ok_or_else(|| invalid("Learning role moved to another device"))?;
-        let scope = training_memory_scope(source);
-        for reply in messages.filter(|message| message["author"] == "owner") {
-            let Some(scene) = reply["quotedMessageId"]
-                .as_str()
-                .and_then(|id| by_id.get(id).copied().flatten())
-                .filter(|scene| {
-                    scene["content"]
-                        .as_str()
-                        .is_some_and(|text| !text.trim().is_empty())
-                })
-            else {
-                continue;
-            };
-            let Ok(mut evidence) =
-                case_evidence(binding, task, "demonstration", scene, None, reply)
-            else {
-                continue;
-            };
-            let Some(content) = reply["content"].as_str() else {
-                continue;
-            };
-            evidence["trainingCase"]["evidenceOnly"] = json!(true);
-            if LocalTaskStore::training_memory_write_key(user, content, &evidence).is_err() {
-                continue;
-            }
-            super::stand_in_memory_review::memory_review_save_result(
-                store.save_verified_training_memory(
-                    user,
-                    &device,
-                    json!({
-                        "evidence":evidence,"content":content,"sourceTaskId":task,"scope":scope
-                    }),
-                ),
-            )?;
-        }
-        Ok(())
+        store
+            .save_verified_training_demonstrations(user, &device, demonstrations)
+            .map_err(super::stand_in::settings_error)
     }
 
     async fn training_message(

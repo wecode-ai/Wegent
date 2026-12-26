@@ -155,7 +155,7 @@ export function createWorkspaceControllerSource(initial: CollaborationWorkspaceC
       ]
       void (async () => {
         if (location.issueId) {
-          const issue = await currentCommands.loadSelectedIssue(location.issueId)
+          const issue = await currentCommands.loadSelectedIssue(location.issueId, projectId)
           if (!isCurrent()) return
           if (state.selectedIssueLoad?.status === 'unavailable') return
           if (issue?.invited_only) {

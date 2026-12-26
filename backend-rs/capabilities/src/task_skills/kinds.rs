@@ -233,8 +233,8 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
     /// The non-`default` group branch runs the same chain on `sql`: the group
     /// Team read, the namespace visibility fallback and the membership reads
     /// keep the source's transaction membership instead of splitting onto the
-    /// pool. Its native group-role pass stays on the pool (see
-    /// [`Self::team_share_permission_on`]).
+    /// pool. Use a transaction view for the store's entity and group-role
+    /// reads when the caller also owns the request transaction.
     pub async fn resolve_team_on(
         &self,
         sql: &mut dyn RequestSql,
@@ -286,6 +286,42 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
             .get_public_team_on(sql, namespace, name)
             .await?
             .map(kind_row))
+    }
+
+    /// Resolve a conversation's bound Team without considering same-name Teams.
+    pub async fn resolve_bound_team_on(
+        &self,
+        sql: &mut dyn RequestSql,
+        user_id: i64,
+        team_id: i64,
+    ) -> MysqlResult<Option<KindRow>> {
+        let Some(team) = repo::team_share_active_team_on(sql, team_id).await? else {
+            return Ok(None);
+        };
+        if team.kinds_user_id == user_id || team.kinds_user_id == 0 {
+            return Ok(Some(team));
+        }
+        if team.kinds_namespace != "default"
+            && (self.group_is_public_on(sql, &team.kinds_namespace).await?
+                || self
+                    .group_member_role_on(sql, &team.kinds_namespace, user_id)
+                    .await?
+                    .is_some())
+        {
+            return Ok(Some(team));
+        }
+        if self
+            .team_share_permission_in_namespace_on(
+                sql,
+                team_id,
+                user_id,
+                Some(&team.kinds_namespace),
+            )
+            .await?
+        {
+            return Ok(Some(team));
+        }
+        Ok(None)
     }
 
     /// `kindReader.get_by_name_and_namespace`'s Team branch for the
@@ -484,15 +520,25 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
 
     /// [`team_share_permission`](Self::team_share_permission) on the caller's
     /// request SQL handle: the member row, the entity bindings and the active
-    /// Team read all run on `sql`. The native group-role pass keeps its pool
-    /// path; it only runs for non-`default` namespaces, which the create flow
-    /// does not resolve through this entry.
+    /// Team read all run on `sql`. Entity and group-role reads use the store's
+    /// MySQL handle, which can be a view of the same transaction.
     pub async fn team_share_permission_on(
         &self,
         sql: &mut dyn RequestSql,
         team_id: i64,
         user_id: i64,
     ) -> Result<bool, brz_mysql::MysqlError> {
+        self.team_share_permission_in_namespace_on(sql, team_id, user_id, None)
+            .await
+    }
+
+    async fn team_share_permission_in_namespace_on(
+        &self,
+        sql: &mut dyn RequestSql,
+        team_id: i64,
+        user_id: i64,
+        known_namespace: Option<&str>,
+    ) -> MysqlResult<bool> {
         // `UnifiedShareService.check_permission`: direct member row first.
         if let Some(role) = repo::team_share_member_row_on(sql, team_id, user_id).await? {
             let effective = if role.is_empty() {
@@ -514,13 +560,21 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
         }
 
         // The native group-role pass only applies to non-default namespaces.
-        if let Some(team) = repo::team_share_active_team_on(sql, team_id).await?
-            && team.kinds_namespace != "default"
+        let loaded_team;
+        let namespace = match known_namespace {
+            Some(namespace) => Some(namespace),
+            None => {
+                loaded_team = repo::team_share_active_team_on(sql, team_id).await?;
+                loaded_team
+                    .as_ref()
+                    .map(|team| team.kinds_namespace.as_str())
+            }
+        };
+        if let Some(namespace) = namespace
+            && namespace != "default"
             && (self.resolvers.is_some() || self.erp.is_some())
         {
-            return self
-                .has_group_role(&team.kinds_namespace, user_id, "Reporter")
-                .await;
+            return self.has_group_role(namespace, user_id, "Reporter").await;
         }
         Ok(false)
     }
@@ -560,7 +614,8 @@ impl<'a, M: Mysql, R: Redis> KindCacheStore<'a, M, R> {
             let entries = &groups[entity_type.as_str()];
             let ids = entries.iter().map(|row| row.1.clone()).collect::<Vec<_>>();
             let matched = resolvers
-                .match_bindings(
+                .match_bindings_on(
+                    &mut &*self.mysql,
                     self.redis,
                     user_id,
                     &entity_type,

@@ -9,6 +9,8 @@ import { promisify } from 'node:util'
 import { packageDeviceConnectionRuntime } from '../../../scripts/package-connection-runtime.mjs'
 import { prepareBundledRuntimeCache } from './bundled-runtime-cache.mjs'
 import { until } from './plugin-regression-fixture.mjs'
+import { createPreparationObserver } from './preparation-progress.mjs'
+import { SELECTED_DESKTOP_SEGMENT } from './shared.mjs'
 import { openStandInSettings } from './stand-in-profile-navigation.mjs'
 
 const execute = promisify(execFile)
@@ -89,26 +91,35 @@ export async function assertShellOnlyConnectionRuntime(connectionRuntimeDir) {
   return packageRoots
 }
 
-async function installPackagedProcessRuntime({ binary, dwsSource, runtimes, delivery, resultDir }) {
+async function installPackagedProcessRuntime({
+  binary,
+  dwsSource,
+  runtimes,
+  delivery,
+  resultDir,
+  observe,
+}) {
   const staging = join(resultDir, 'cloud-device-runtime-stage')
   const archive = join(resultDir, 'wegent-executor-runtime-e2e.tar.gz')
   const checksumPath = `${archive}.sha256`
   await mkdir(staging, { recursive: true })
   try {
-    await packageCloudRuntime(runtimes, staging)
+    await observe('connection-runtime-package', () => packageCloudRuntime(runtimes, staging))
     await copyFile(binary, join(staging, basename(binary)))
     await copyFile(dwsSource, join(staging, 'dws'))
     await writeFile(join(staging, 'release.json'), JSON.stringify({ version: 'e2e' }) + '\n')
-    await execute('tar', [
-      '-czf',
-      archive,
-      '-C',
-      staging,
-      basename(binary),
-      'dws',
-      'connection-runtime',
-      'release.json',
-    ])
+    await observe('connection-runtime-archive', () =>
+      execute('tar', [
+        '-czf',
+        archive,
+        '-C',
+        staging,
+        basename(binary),
+        'dws',
+        'connection-runtime',
+        'release.json',
+      ])
+    )
     const hash = createHash('sha256')
     for await (const chunk of createReadStream(archive)) hash.update(chunk)
     const sha256 = hash.digest('hex')
@@ -170,6 +181,7 @@ async function installPackagedProcessRuntime({ binary, dwsSource, runtimes, deli
 }
 
 export async function prepareCloudConnectionExecutor(binary, resultDir) {
+  const observe = createPreparationObserver({ checkpoint: SELECTED_DESKTOP_SEGMENT })
   const resources = dirname(dirname(binary))
   const delivery = join(resultDir, 'cloud-device-bin')
   await mkdir(delivery)
@@ -180,13 +192,15 @@ export async function prepareCloudConnectionExecutor(binary, resultDir) {
   const dws = process.platform === 'win32' ? 'dws.exe' : 'dws'
   const dwsSource = join(dirname(binary), dws)
   if (process.platform === 'win32') {
-    await packageCloudRuntime(runtimes, delivery)
+    await observe('connection-runtime-package', () => packageCloudRuntime(runtimes, delivery))
     await assertShellOnlyConnectionRuntime(join(delivery, 'connection-runtime'))
     await copyFile(binary, executable)
     await copyFile(dwsSource, join(delivery, dws))
     return executable
   }
-  await installPackagedProcessRuntime({ binary, dwsSource, runtimes, delivery, resultDir })
+  await observe('connection-runtime-install', () =>
+    installPackagedProcessRuntime({ binary, dwsSource, runtimes, delivery, resultDir, observe })
+  )
   await assertShellOnlyConnectionRuntime(join(delivery, 'connection-runtime'))
   return executable
 }

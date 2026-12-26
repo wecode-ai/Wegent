@@ -5,6 +5,7 @@
 use super::*;
 use crate::local::plugin_cache::{native_cache_segment, read_codex_plugin_cache};
 use crate::local::plugin_catalog::list_wegent_store_plugins;
+use crate::local::plugin_images::{read_plugin_image, ReadPluginImageRequest};
 use crate::local::plugin_import::personal_plugin_source_exists;
 
 const INSTALLED_CATALOG_TIMEOUT: Duration = Duration::from_secs(8);
@@ -60,6 +61,22 @@ impl RuntimeWorkRpcHandler {
             ],
         );
         result
+    }
+
+    pub(super) async fn read_composer_plugin_image(
+        &self,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
+        let request = serde_json::from_value::<ReadPluginImageRequest>(payload)
+            .map_err(|_| AppIpcError::new("bad_request", "Invalid plugin image request"))?;
+        tokio::task::spawn_blocking(move || read_plugin_image(request))
+            .await
+            .map_err(|_| {
+                AppIpcError::new("plugin_image_read_failed", "Plugin image is unavailable")
+            })?
+            .map_err(|_| {
+                AppIpcError::new("plugin_image_read_failed", "Plugin image is unavailable")
+            })
     }
 
     fn composer_catalog_scope(&self, payload: &Value) -> Result<ComposerCatalogScope, AppIpcError> {

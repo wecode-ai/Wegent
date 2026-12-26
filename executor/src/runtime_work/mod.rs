@@ -62,8 +62,8 @@ mod transcript_transport;
 pub(crate) mod transcript_work;
 mod util;
 pub(crate) use util::{
-    calendar_confirmation, external_work_git_source, external_work_kind, external_work_policy,
-    ExternalWorkKind,
+    calendar_confirmation, custom_connection_work, external_work_git_source, external_work_kind,
+    external_work_policy, ExternalWorkKind,
 };
 pub(crate) use util::{is_stand_in_origin, stand_in_requires_confirmation};
 pub(crate) use util::{normalize_runtime_goal_timestamps, prompt_text};

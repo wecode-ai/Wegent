@@ -61,7 +61,9 @@ pub(super) fn call(
                 ),
             ],
         ));
-        return Err("Coordinator batch or tool is no longer available".into());
+        return Err(
+            crate::task_runtime::TaskRuntimeError::StandInCoordinatorUnavailable.to_string(),
+        );
     }
     if name == "read_intake" {
         if let Some(event_id) = arguments.get("eventId") {

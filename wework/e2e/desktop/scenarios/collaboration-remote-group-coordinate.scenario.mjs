@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createRemoteManagerCancellation } from '../modules/remote-manager-cancellation.mjs'
+import { blockingQuestion } from '../modules/collaboration-blocking-question.mjs'
 
 import {
   assistantMessage,
@@ -122,7 +123,9 @@ function managerToolEvents(body, toolName, toolCallId, argumentsValue) {
   ) {
     const selection = selectToolSearch(body, toolName)
     selection.codeMode.input = [
-      'if (ALL_TOOLS.some(tool => /(^|__)wework_control__/.test(tool.name))) throw new Error("Project manager exposed personal event subscriptions through wework_control")',
+      'const SCOPED_CONTROL_EVENTS = new Set(["list_connection_event_providers", "list_connection_event_resources", "subscribe_connection_events", "list_connection_event_subscriptions", "cancel_connection_event_subscription"])',
+      'const forbiddenControlTools = ALL_TOOLS.filter(tool => /(^|__)wework_control__/.test(tool.name) && !SCOPED_CONTROL_EVENTS.has(tool.name.split("__").pop()))',
+      'if (forbiddenControlTools.length > 0) throw new Error(`Project manager exposed personal control tools through wework_control: ${forbiddenControlTools.map(tool => tool.name).join(",")}`)',
       selection.codeMode.input,
     ].join('\n')
     return { mode: 'search', events: toolSearchResponseEvents(searchCallId, selection) }
@@ -395,6 +398,7 @@ export async function createDesktopScenario({
   let managerRuns = 0
   let managerReplyRequests = 0
   let managerRootCommentPosted = false
+  let pendingQuestion
   const deliveryEvidencePath = join(workspacePath, `delivery-evidence-${process.pid}.txt`)
   const deliveryEvidenceText = `${MARKER} delivery evidence`
   const cancellation = createRemoteManagerCancellation()
@@ -469,6 +473,10 @@ export async function createDesktopScenario({
 
       const requestRole = collaborationRequestRole(body)
       assert.ok(requestRole, '协作调度请求没有携带明确的 manager/member 请求上下文')
+      if (pendingQuestion) {
+        writeEvents(response, responseId, await pendingQuestion.events(body, requestRole))
+        return true
+      }
       if (requestRole === 'manager' && requestText.includes(cancellation.title)) {
         cancellation.hold(request, response)
         return true
@@ -1104,9 +1112,9 @@ export async function createDesktopScenario({
           { taskId: initialManagerTaskId, subscriptionKey: `${MARKER}_cancel` },
           REMOTE_DOCKER_DEVICE_ID
         )
-        assert.equal(denied.ok, false, 'Project manager accepted personal event control')
+        assert.equal(denied.ok, false, 'Cancelling an unknown manager subscription must fail')
         assert.equal(denied.error?.code, 'invalid_event_subscription')
-        assert.equal(denied.error?.message, 'Conversation no longer permits personal control')
+        assert.equal(denied.error?.message, 'Subscription not found in this conversation')
       })
 
       await captureScreenshot(
@@ -1261,6 +1269,30 @@ export async function createDesktopScenario({
       )
       await captureScreenshot(control, 'remote-group-coordinate-06-member-reply.png', 'body')
 
+      await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
+      await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
+      const questionIssue = await createIssue(
+        control,
+        request,
+        project.id,
+        uiTimeoutMs,
+        '执行成员向用户提问后继续原派工'
+      )
+      pendingQuestion = blockingQuestion({
+        request,
+        projectId: project.id,
+        issueId: questionIssue.id,
+        memberId: collectorAgentId,
+        user: await request('/api/users/me'),
+      })
+      await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
+      await pendingQuestion.verify(async (card, answer) => {
+        await control.command('waitFor', scoped(`[data-testid="${card}"]`), {
+          timeoutMs: uiTimeoutMs,
+        })
+        await replyToActivity(control, card, answer)
+      }, modelResponseTimeoutMs)
+      pendingQuestion = undefined
       await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
       await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
       const stopIssue = await createIssue(

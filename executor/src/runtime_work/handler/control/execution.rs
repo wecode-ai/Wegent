@@ -24,9 +24,18 @@ impl RuntimeWorkRpcHandler {
         &self,
         context: &ControlContext,
     ) -> Result<Option<super::super::turns::ControlAccountScope>, AppIpcError> {
+        self.control_account_scope_for(context, ControlOperationAuthority::DirectConfiguration)
+            .await
+    }
+
+    pub(super) async fn control_account_scope_for(
+        &self,
+        context: &ControlContext,
+        required: ControlOperationAuthority,
+    ) -> Result<Option<super::super::turns::ControlAccountScope>, AppIpcError> {
         use super::super::turns::{ControlAccountScope, StandInPermissionSource};
 
-        if let Some(connection) = self.desktop_control_connection(context).await? {
+        if let Some(connection) = self.desktop_control_connection(context, required).await? {
             return Ok(ControlAccountScope::from_connection(&connection));
         }
         let Some(user) = context
@@ -127,12 +136,24 @@ impl RuntimeWorkRpcHandler {
                         "Cloud model owner is missing",
                     )
                 })?;
+            let cloud_name = if link.runtime == "acp" {
+                options
+                    .get("weworkAntigravityModel")
+                    .filter(|value| value.as_str().is_some_and(|name| !name.trim().is_empty()))
+                    .or_else(|| selection.get("modelName"))
+                    .or_else(|| selection.get("model_name"))
+            } else {
+                selection
+                    .get("modelName")
+                    .or_else(|| selection.get("model_name"))
+            };
             payload["runnerRouting"] = json!({"model":{"runtime":link.runtime,"source":"cloud","cloud_model":{
-                "name":selection.get("modelName").or_else(|| selection.get("model_name")),"type":model_type,
+                "name":cloud_name,"type":model_type,
                 "namespace":options["weworkCloudModelNamespace"],"resource_user_id":owner}}});
             self.materialize_runner_cloud_models(&mut payload).await?;
         } else if self.runtime_model_config(&link.local_task_id).is_none()
             && request.model_config.get("base_url").is_some()
+            && request.model_config["wework_model_kind"] != "model-interface"
             && request
                 .model_config
                 .pointer("/runtime_config/codex/use_user_config")

@@ -15,6 +15,16 @@ use sha2::{Digest, Sha256};
 
 const CONFIRM_CONNECTION_WORK_ONCE: &str = "The owner requested native confirmation for this run only. Continue only the unfinished operation in this original work. Read its existing source context and execution history first. Do not resend anything already sent, do not replay all received messages, and never retry an unknown delivery. Prepare the exact recipient and complete contents and invoke the tool so the owner can confirm that specific operation. This does not change the source's persistent authorization.";
 
+pub(super) fn custom_codex_connection(runtime: &str, origin: &Value) -> bool {
+    is_codex_runtime(runtime) && crate::runtime_work::custom_connection_work(origin)
+}
+
+pub(super) fn manual_source_processing(request: &ExecutionRequest) -> bool {
+    ["standInManualDispatch", "standInManualConfirmation"]
+        .iter()
+        .any(|key| request.extra.get(*key) == Some(&Value::Bool(true)))
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) fn read_reconciled_stand_in_messages(
         &self,
@@ -132,20 +142,32 @@ impl RuntimeWorkRpcHandler {
     pub(super) fn refresh_stand_in_confirmation(
         &self,
         local_task_id: &str,
+        runtime: &str,
         request: &mut ExecutionRequest,
     ) -> Result<(), AppIpcError> {
+        self.refresh_source_policy(local_task_id, runtime, request)
+            .map(|_| ())
+    }
+
+    // Only a live batch bound to the same custom provider may use the role grant.
+    pub(super) fn refresh_source_policy(
+        &self,
+        local_task_id: &str,
+        runtime: &str,
+        request: &mut ExecutionRequest,
+    ) -> Result<bool, AppIpcError> {
         request.verified_dingtalk_source = None;
         let Some(origin) = request.extra.get("origin") else {
-            return Ok(());
+            return Ok(false);
         };
         if origin["initiatedBy"] != "stand_in" {
-            return Ok(());
+            return Ok(false);
         }
         if origin["type"] == "stand_in_schedule" {
-            return Ok(());
+            return Ok(false);
         }
         let Some(user) = origin["userId"].as_i64() else {
-            return Ok(());
+            return Ok(false);
         };
         if origin["type"] == "stand_in_task" {
             if origin["roleDelegation"].is_object() {
@@ -192,17 +214,17 @@ impl RuntimeWorkRpcHandler {
             if request.extra.get("standInManualConfirmation") == Some(&json!(true)) {
                 request.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(true);
             }
-            return Ok(());
+            return Ok(false);
         }
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         if matches!(
             origin["type"].as_str(),
             Some("dingtalk_work" | "connection_work")
         ) {
-            let (confirm, profile) =
-                self.connection_work_confirmation(&store, user, local_task_id, request)?;
+            let (confirm, profile, inherit) =
+                self.connection_work_confirmation(&store, user, local_task_id, runtime, request)?;
             request.verified_dingtalk_source = profile.map(|profile| (user, profile));
-            let manual = request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true));
+            let manual = manual_source_processing(request);
             request.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(confirm);
             request.extra.get_mut("origin").unwrap()["manual"] = json!(manual);
             if let Some(delegation) = request.extra.get_mut("standInDelegation") {
@@ -213,7 +235,7 @@ impl RuntimeWorkRpcHandler {
                     })?
                     .insert("askBeforeAct".into(), json!(confirm));
             }
-            return Ok(());
+            return Ok(inherit);
         }
         let settings = store
             .personal_stand_in(user, &self.device_id)
@@ -233,7 +255,7 @@ impl RuntimeWorkRpcHandler {
         if confirm {
             request.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     fn connection_work_confirmation(
@@ -241,8 +263,9 @@ impl RuntimeWorkRpcHandler {
         store: &LocalTaskStore,
         user: i64,
         local_task_id: &str,
+        runtime: &str,
         request: &ExecutionRequest,
-    ) -> Result<(bool, Option<String>), AppIpcError> {
+    ) -> Result<(bool, Option<String>, bool), AppIpcError> {
         let unavailable = || {
             AppIpcError::new("source_removed", "The work's verified source binding is unavailable; start it again from its work entry")
         };
@@ -286,8 +309,19 @@ impl RuntimeWorkRpcHandler {
             .iter()
             .find(|role| role["id"] == work["roleId"])
             .ok_or_else(unavailable)?;
-        let manual = request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true));
-        let mut confirm = manual;
+        let manual = manual_source_processing(request);
+        let custom = crate::runtime_work::custom_connection_work(origin);
+        let codex = is_codex_runtime(runtime);
+        let mut inherit = custom
+            && codex
+            && role["enabled"] == true
+            && settings["lifecycle"]["status"].is_null()
+            && !request.extra.contains_key("resource_event_keys");
+        let mut confirm = request.extra.get("standInManualConfirmation")
+            == Some(&Value::Bool(true))
+            || (manual && !custom)
+            // Other runtimes still couple source confirmation to native tool approval.
+            || (custom && !codex);
         let mut profile = messages
             .first()
             .and_then(|message| message["source"]["profile"].as_str());
@@ -317,10 +351,37 @@ impl RuntimeWorkRpcHandler {
             if !manual && (role["enabled"] != true || source["policy"]["automatic"] != true) {
                 return Err(unavailable());
             }
+            inherit &= origin["sourceProvider"]
+                == crate::task_runtime::personal_stand_in::source_provider(source);
             confirm |= message_requires_send_confirmation(source, message);
         }
-        Ok((confirm, profile.map(str::to_owned)))
+        Ok((confirm, profile.map(str::to_owned), inherit))
     }
+    // A cheap preflight for the optional cloud lookup only. The launch-time
+    // refresh verifies every bound message and rechecks the live policies.
+    pub(super) fn custom_connection_role(&self, turn: &SpawnTurnRequest) -> Option<(i64, String)> {
+        let origin = turn.request.extra.get("origin")?;
+        if !custom_codex_connection(&turn.runtime, origin)
+            || origin["initiatedBy"] != "stand_in"
+            || origin["deviceId"] != self.device_id
+        {
+            return None;
+        }
+        let user = origin["userId"].as_i64()?;
+        if turn.request.extra.get("user_id").and_then(Value::as_i64) != Some(user) {
+            return None;
+        }
+        let bindings = turn
+            .request
+            .extra
+            .get("standInSourceBindings")?
+            .as_array()?;
+        if bindings.is_empty() || turn.request.extra.contains_key("resource_event_keys") {
+            return None;
+        }
+        Some((user, origin["standInId"].as_str()?.to_owned()))
+    }
+
     fn stand_in_report_runs(
         &self,
         user: i64,
@@ -584,7 +645,7 @@ impl RuntimeWorkRpcHandler {
                 .map(|message| json!({"recordId":message["recordId"],"source":message["source"]}))
                 .collect::<Vec<_>>()),
         );
-        self.refresh_stand_in_confirmation(&task.local_task_id, &mut request)?;
+        self.refresh_stand_in_confirmation(&task.local_task_id, &task.runtime, &mut request)?;
         Ok(request)
     }
 
@@ -651,7 +712,7 @@ impl RuntimeWorkRpcHandler {
                 "Check the work history before starting it again",
             ));
         }
-        let mut ask = manual;
+        let mut ask = false;
         for message in &pending {
             let source = stand_in_connection(&role, &message["source"]).ok_or_else(|| {
                 AppIpcError::new("source_removed", "The source connection was removed")
@@ -673,7 +734,7 @@ impl RuntimeWorkRpcHandler {
             .filter_map(|message| message["recordId"].as_str().map(str::to_owned))
             .collect::<Vec<_>>();
         let client_id = dingtalk_client_id(work_id, &ids);
-        let origin = json!({"type":"connection_work","initiatedBy":"stand_in","userId":user,"standInId":role["id"],"roleName":role["name"],"deviceId":self.device_id,"workId":work_id,"askBeforeAct":ask,"manual":manual,"sourceProvider":crate::task_runtime::personal_stand_in::source_provider(&pending[0]["source"]),"sourceProviders":work_providers});
+        let mut origin = json!({"type":"connection_work","initiatedBy":"stand_in","userId":user,"standInId":role["id"],"roleName":role["name"],"deviceId":self.device_id,"workId":work_id,"askBeforeAct":ask || manual,"manual":manual,"sourceProvider":crate::task_runtime::personal_stand_in::source_provider(&pending[0]["source"]),"sourceProviders":work_providers});
         let context_pending =
             crate::task_runtime::mcp::connection_context::summarize(json!(pending));
         let gap_instructions =
@@ -694,7 +755,7 @@ impl RuntimeWorkRpcHandler {
         {
             config["workspace"]["executionMode"] = json!("git_worktree");
         }
-        config["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":ask});
+        config["handlingPolicy"] = json!({"automatic":true,"askBeforeAct":ask || manual});
         let mut dispatch = json!({"taskId":task_id,"title":work["title"],"message":prompt,"origin":origin,"clientUserMessageId":client_id,"queueIfBusy":true});
         if !manual {
             dispatch["commandId"] = json!(client_id);
@@ -719,8 +780,14 @@ impl RuntimeWorkRpcHandler {
                 return Err(error);
             }
         };
+        if custom_codex_connection(payload["runtime"].as_str().unwrap_or_default(), &origin) {
+            origin["askBeforeAct"] = json!(ask);
+            payload["origin"]["askBeforeAct"] = json!(ask);
+            payload["manualStandInDispatch"] = json!(manual);
+        } else {
+            payload["manualStandInConfirmation"] = json!(manual);
+        }
         payload["executionRequest"]["origin"] = origin;
-        payload["manualStandInConfirmation"] = json!(manual);
         payload["executionRequest"]["user_id"] = json!(user);
         payload["executionRequest"]["standInSourceBindings"] = json!(pending
             .iter()

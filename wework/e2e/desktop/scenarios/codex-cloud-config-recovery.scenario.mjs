@@ -305,14 +305,6 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
       const rejectionOffset = (await readFile(logPath, 'utf8')).length
       const protectedTask = await create('OFFICIAL_BUSY', { official: true })
       await waitTask(protectedTask, 'failed')
-      const rejected = await transcript(protectedTask)
-      assert.equal(rejected.running, false)
-      assert.equal(rejected.threadId, null)
-      // Prelaunch rejection creates no native turn, but a refreshed transcript
-      // still exposes the Runtime diagnostic as one synthetic failed turn.
-      assert.equal(rejected.turns.length, 1)
-      assert.equal(rejected.turns[0].status, 'failed')
-      assert.match(rejected.turns[0].error, /^Codex authentication mode is busy/)
       await waitForLogPattern(
         logPath,
         new RegExp(
@@ -327,6 +319,14 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
         ),
         { fromOffset: rejectionOffset, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
       )
+      // Task status can change before the diagnostic is stored. The terminal
+      // event above follows persistence of the single synthetic failed turn.
+      const rejected = await transcript(protectedTask)
+      assert.equal(rejected.running, false)
+      assert.equal(rejected.threadId, null)
+      assert.equal(rejected.turns.length, 1)
+      assert.equal(rejected.turns[0].status, 'failed')
+      assert.match(rejected.turns[0].error, /^Codex authentication mode is busy/)
       assert.equal(
         model.diagnostics().requests.filter(value => value.subscription).length,
         officialBefore

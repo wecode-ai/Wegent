@@ -12,6 +12,7 @@ import { TemporaryConnectionApprovals } from '@/components/plugins/TemporaryConn
 import { StandInConnectionCatalog } from './StandInConnectionCatalog'
 import { StandInConnectionSettings } from './StandInConnectionSettings'
 import { StandInSourceConnections } from './StandInSourceConnections'
+import { EMAIL_PROVIDER } from './standInEmailConnectionsModel'
 
 function createMetadataMailProvider(
   overrides: Partial<ConnectionProviderDescriptor> = {}
@@ -335,6 +336,74 @@ test('catalog and settings derive email/git metadata without hardcoded internal 
   )
   expect(screen.queryByRole('heading', { name: emailProvider.displayName })).not.toBeInTheDocument()
 })
+
+test.each(['claude_code', 'acp'] as const)(
+  'built-in email keeps reply confirmation settings for %s',
+  async runtime => {
+    const provider = createMetadataMailProvider({ id: EMAIL_PROVIDER, displayName: 'Email' })
+    const mailbox = {
+      id: 'acct-alice',
+      email: 'alice@example.com',
+      username: 'alice',
+      imap: { host: 'imap.example.com', port: 993, secure: true },
+      smtp: { host: 'smtp.example.com', port: 465, secure: true },
+    }
+    const scope = {
+      id: 'inbox',
+      providerId: EMAIL_PROVIDER,
+      kind: 'inbox',
+      profile: mailbox.id,
+      name: mailbox.email,
+      policy: { automatic: true, askBeforeAct: true },
+    }
+    const role: StandInRole = {
+      ...newStandInPrimaryRole('local'),
+      model: { runtime, provider: 'fixture', model_id: 'fixture' },
+      connections: [scope],
+    }
+    const api = {
+      connectionProviders: vi.fn(async () => ({ items: [provider] })),
+      emailAccounts: vi.fn(async () => ({ items: [mailbox] })),
+    } as unknown as StandInExecutorApi
+    const onChange = vi.fn()
+    render(
+      <StandInConnectionSettings
+        role={role}
+        projects={[]}
+        api={api}
+        deviceId="local"
+        localDeviceId="local"
+        disabled={false}
+        onChange={onChange}
+      />
+    )
+
+    fireEvent.click(await screen.findByTestId(`stand-in-add-${EMAIL_PROVIDER}-connection`))
+    await screen.findByTestId('stand-in-email-connections')
+    await waitFor(() =>
+      expect(screen.getByTestId(`stand-in-email-open-scope-${mailbox.id}`)).toBeEnabled()
+    )
+    fireEvent.click(screen.getByTestId(`stand-in-email-open-scope-${mailbox.id}`))
+    fireEvent.click(await screen.findByTestId('stand-in-processing-settings-toggle'))
+    const policy = `stand-in-email-policy-${mailbox.id}`
+    const toggle = screen.getByTestId(`${policy}-confirm-replies`)
+    expect(toggle).toBeChecked()
+    fireEvent.click(toggle)
+    const dialog = await screen.findByTestId(`${policy}-authorization-dialog`)
+    expect(dialog).toHaveTextContent(mailbox.email)
+    expect(dialog).toHaveTextContent('新收件人')
+    expect(onChange).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId(`${policy}-keep-confirmation`))
+    expect(toggle).toBeChecked()
+    expect(onChange).not.toHaveBeenCalled()
+    fireEvent.click(toggle)
+    fireEvent.click(await screen.findByTestId(`${policy}-allow-replies`))
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({
+      ...role,
+      connections: [{ ...scope, policy: { ...scope.policy, askBeforeAct: false } }],
+    })
+  }
+)
 
 test('TemporaryConnectionApprovals displays declaredCapabilities when non-empty and omits when absent', async () => {
   const api: TemporaryConnectionApprovalApi = {

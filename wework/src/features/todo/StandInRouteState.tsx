@@ -35,7 +35,7 @@ export function StandInRouteFailure({
   actions?: ReactNode
   inline?: boolean
 }) {
-  const { t } = useTranslation('collaborationExp')
+  const { t } = useTranslation('common')
   return (
     <section
       className={
@@ -58,7 +58,7 @@ export function StandInRouteFailure({
                 data-testid="stand-in-route-return"
                 onClick={onReturn}
               >
-                {t('assistant.entry.back')}
+                {t('standIn.entry.back')}
               </Button>
             )}
             {onRetry && (
@@ -69,7 +69,7 @@ export function StandInRouteFailure({
                 disabled={retryDisabled}
                 onClick={onRetry}
               >
-                {t('assistant.retry')}
+                {t('standIn.retry')}
               </Button>
             )}
             {actions}

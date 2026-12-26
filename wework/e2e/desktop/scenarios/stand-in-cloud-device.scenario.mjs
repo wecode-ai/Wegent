@@ -95,6 +95,8 @@ const LOCAL_REOPEN_PROMPT = 'LOCAL_STAND_IN_VERIFY_REOPENED_RELAY'
 const LOCAL_REOPEN_COMPLETE = 'LOCAL_STAND_IN_REOPENED_RELAY_CONFIRMED'
 const testId = id => `[data-testid=${JSON.stringify(id)}]`
 
+const assistantComposer = `${testId('stand-in-conversation')} ${testId('chat-message-input')}`
+
 // The existing cloud checkpoint owns binding, actual cancellation and offline recovery.
 export function createDesktopScenario({
   resultDir,
@@ -515,14 +517,11 @@ export function createDesktopScenario({
       CLOUD_DEVICE_ID
     )
     await verifyDefinitionBackupSettingsEntry(control)
-    await control.command('setAppPreferences', 'body', {
-      value: JSON.stringify({ collaborationExperienceEnabled: true }),
-    })
     await control.command('navigate', 'body', { value: '/stand-in' })
-    await control.command('clickWhenEnabled', testId('stand-in-dashboard-open'), {
+    await control.command('clickWhenEnabled', testId('stand-in-primary-open'), {
       timeoutMs: uiTimeoutMs,
     })
-    await control.command('waitFor', testId('collaboration-exp-assistant-input'), {
+    await control.command('waitFor', assistantComposer, {
       timeoutMs: uiTimeoutMs,
     })
     await stop(control)
@@ -530,9 +529,6 @@ export function createDesktopScenario({
       (await remoteRpc('runtime.stand_in.personal.get', { userId: USER })).lifecycle.status,
       'stopped'
     )
-    await control.command('setAppPreferences', 'body', {
-      value: JSON.stringify({ collaborationExperienceEnabled: false }),
-    })
   }
 
   async function verifyRegularBinding(control, localDevice, previousTeamId) {
@@ -951,16 +947,9 @@ export function createDesktopScenario({
       const localDevice = localIdentity.deviceId
       const remoteHome = dirname(cloud.remoteCodexHome)
       await ensureExperimentalFeaturesEnabled(control)
-      await control.command('setAppPreferences', 'body', {
-        value: JSON.stringify({ collaborationExperienceEnabled: false }),
-      })
       assert.equal((await readCloudAssistant()).assistant, null)
       await control.command('clickWhenEnabled', testId('personal-stand-in-button'))
-      await control.command(
-        'waitFor',
-        `${testId('stand-in-conversation')} [data-testid="chat-message-input"]`,
-        { visible: true, timeoutMs: uiTimeoutMs }
-      )
+      await control.command('waitFor', assistantComposer, { visible: true, timeoutMs: uiTimeoutMs })
       const beforeSetup = await readStandInBinding(control, uiTimeoutMs)
       assert.equal(beforeSetup.status, 'unbound')
       assert.equal(beforeSetup.target, null)

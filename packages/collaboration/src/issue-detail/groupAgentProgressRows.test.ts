@@ -206,12 +206,12 @@ describe('groupConsecutiveAgentProgressRows', () => {
         content: '收到',
       }),
     ]
-    const grouped = groupConsecutiveAgentProgressRows(rows)
+    const grouped = groupConsecutiveAgentProgressRows(rows, { delegatedLabel: '助理代办' })
     // Only standin-b + standin-b-2 (same actorUserId: '2') merge into 1 group with owner prefix.
     const groups = grouped.filter(row => row.kind === 'agent-progress-group')
     expect(groups).toHaveLength(1)
     if (groups[0].kind === 'agent-progress-group') {
-      expect(groups[0].author).toBe('bob (我的助理)')
+      expect(groups[0].author).toBe('bob (助理代办)')
       expect(groups[0].items.map(item => item.card.root.messageId)).toEqual([
         'standin-b',
         'standin-b-2',

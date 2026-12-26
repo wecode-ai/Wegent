@@ -10,12 +10,15 @@
 //! repository modules; only the projection text lives here so a projection
 //! change cannot drift between reads.
 
-/// Fields decoded by TaskItemFullRow when refreshing a written Issue.
-pub const TASK_ITEM_COLUMNS: &str = "loop_items.id AS loop_items_id, \
+macro_rules! task_item_columns {
+    ($description:literal, $metadata:literal) => {
+        concat!(
+            "loop_items.id AS loop_items_id, \
      loop_items.cloud_project_id AS loop_items_cloud_project_id, \
      loop_items.parent_id AS loop_items_parent_id, \
-     loop_items.title AS loop_items_title, \
-     loop_items.description AS loop_items_description, \
+     loop_items.title AS loop_items_title, ",
+            $description,
+            " AS loop_items_description, \
      loop_items.sequence_number AS loop_items_sequence_number, \
      loop_items.status AS loop_items_status, \
      loop_items.priority AS loop_items_priority, \
@@ -30,8 +33,24 @@ pub const TASK_ITEM_COLUMNS: &str = "loop_items.id AS loop_items_id, \
      loop_items.version AS loop_items_version, \
      loop_items.created_at AS loop_items_created_at, \
      loop_items.updated_at AS loop_items_updated_at, \
-     loop_items.completed_at AS loop_items_completed_at, \
-     loop_items.metadata AS loop_items_metadata";
+     loop_items.completed_at AS loop_items_completed_at, ",
+            $metadata,
+            " AS loop_items_metadata"
+        )
+    };
+}
+
+/// Fields decoded by TaskItemFullRow when refreshing a written Issue.
+pub const TASK_ITEM_COLUMNS: &str =
+    task_item_columns!("loop_items.description", "loop_items.metadata");
+
+/// Bound the extra payload to the reference fields and the visibility check.
+/// Descriptions and histories stay inside the source project.
+pub(super) const HIERARCHY_COLUMNS: &str = task_item_columns!(
+    "IF(loop_items.cloud_project_id = ?, loop_items.description, NULL)",
+    "IF(loop_items.cloud_project_id = ?, loop_items.metadata, \
+     JSON_OBJECT('security_level', JSON_EXTRACT(loop_items.metadata, '$.security_level')))"
+);
 
 /// The source's full column projection for `find_cloud_context`
 /// (`db.query(LoopItemTaskBinding)` labeled like SQLAlchemy's query rendering).

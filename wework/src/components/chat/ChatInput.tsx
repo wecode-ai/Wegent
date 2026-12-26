@@ -258,6 +258,7 @@ export interface ChatInputProps {
   onForceStartQueuedMessage?: (id: string) => void
   onRetryQueuedMessage?: (id: string) => void
   onSendQueuedAsGuidance?: (id: string) => void
+  canExpediteQueuedMessage?: (id: string) => boolean
   onInterruptAndSendQueuedMessage?: (id: string) => void
   onEditQueuedMessage?: (id: string) => void
   onReorderQueuedMessages?: (sourceId: string, targetId: string) => void
@@ -414,6 +415,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     onForceStartQueuedMessage,
     onRetryQueuedMessage,
     onSendQueuedAsGuidance,
+    canExpediteQueuedMessage,
     onInterruptAndSendQueuedMessage,
     onEditQueuedMessage,
     onReorderQueuedMessages,
@@ -1015,6 +1017,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     onForceStartQueuedMessage,
     onRetryQueuedMessage,
     onSendQueuedAsGuidance,
+    canExpediteQueuedMessage,
     onInterruptAndSendQueuedMessage,
     onEditQueuedMessage: onEditQueuedMessage ? handleEditQueuedMessage : undefined,
     onReorderQueuedMessages,

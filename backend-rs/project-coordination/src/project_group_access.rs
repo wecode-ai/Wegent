@@ -75,7 +75,7 @@ pub fn current_dispatch_id(metadata: &Value) -> Option<String> {
     Some(format!("collaboration-group:{group}:{key}"))
 }
 
-async fn authorized_definition_on(
+pub async fn authorized_definition_on(
     query: &mut impl MysqlExecutor,
     project_id: &str,
     id: &str,
@@ -213,6 +213,64 @@ pub async fn authorize_snapshot_on(
     Ok(())
 }
 
+// Match the functional index for project Agent bindings. Both checks choose the
+// same binding if an older group still references the Team rather than its Agent.
+const TEAM_KEY: &str = "CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS CHAR(24))";
+
+/// An Issue reply is reauthorized against the whole dispatch, including the
+/// leader and stage assignees. Never open a wait for a recipient who cannot
+/// see one of those Agents. The dispatch itself has already been authorized.
+pub async fn can_answer_on(
+    query: &mut impl MysqlExecutor,
+    project: &str,
+    group: &Value,
+    agent: &str,
+    recipients: &std::collections::BTreeSet<i32>,
+) -> brz_mysql::MysqlResult<bool> {
+    let Ok(members) = participants(group) else {
+        return Ok(false);
+    };
+    let mut ids = members
+        .into_iter()
+        .filter(|m| m["kind"] == "agent")
+        .map(member_id)
+        .collect::<std::collections::BTreeSet<_>>();
+    ids.insert(agent.to_owned());
+    let sole_recipient = recipients
+        .first()
+        .filter(|_| recipients.len() == 1)
+        .copied()
+        .map(i64::from);
+    // Older groups may refer to a Team rather than a project Agent. Resolve
+    // exact matches first, just like resolve_agent_on, then batch any Team IDs.
+    for field in ["id", TEAM_KEY] {
+        if ids.is_empty() {
+            break;
+        }
+        let placeholders = vec!["?"; ids.len()].join(",");
+        let params = std::iter::once(project.to_owned())
+            .chain(ids.iter().cloned())
+            .collect::<Vec<_>>();
+        let rows: Vec<(String, Option<i64>)> = query
+            .fetch_all(
+                format!(
+                    "SELECT {field},CASE WHEN BINARY metadata->>'$.visibility'='private'
+               THEN COALESCE(created_by_user_id,0) END FROM loop_items
+             WHERE cloud_project_id=? AND resource_type='chat_agent' AND status='active'
+             AND {LIVE} AND {field} IN ({placeholders}) ORDER BY id"
+                ),
+                params,
+            )
+            .await?;
+        for (id, owner) in rows {
+            if ids.remove(&id) && owner.is_some() && owner != sole_recipient {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(ids.is_empty())
+}
+
 pub async fn resolve_agent(mut mysql: &MysqlService, project_id: &str, id: &str) -> Result<Node> {
     resolve_agent_on(&mut mysql, project_id, id).await
 }
@@ -227,7 +285,7 @@ pub async fn resolve_agent_on(
         return Ok(agent);
     }
     // Older group definitions may store a Team ID instead of a Project Agent ID.
-    query.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE} AND CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS CHAR)=? LIMIT 1"),(project_id,id)).await?.context("Collaboration group member Agent is unavailable")
+    query.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE} AND {TEAM_KEY}=? ORDER BY id LIMIT 1"),(project_id,id)).await?.context("Collaboration group member Agent is unavailable")
 }
 
 /// The caller holds the Issue row lock through assignment and admission.

@@ -148,12 +148,6 @@ pub(super) fn prepare_request_with_model_hint(
             detail: format!("Failed to convert local model request: {error}"),
         })?;
         responses_body = converted;
-        if let Some(items) = responses_body
-            .get_mut("input")
-            .and_then(Value::as_array_mut)
-        {
-            merge_tool_outputs(items);
-        }
         request_policy::strip_incompatible_responses_history_ids(&mut responses_body);
         if tool_capabilities.function_tools_only {
             request_policy::retain_function_tools(&mut responses_body)?;
@@ -240,6 +234,7 @@ fn group_responses_tool_history(body: &mut Value) {
         return;
     };
     let mut pending = HashSet::new();
+    let mut extra_outputs = false;
     let mut group_start = 0;
     let mut commentary = Vec::new();
 
@@ -276,6 +271,11 @@ fn group_responses_tool_history(body: &mut Value) {
                     group.swap_with_slice(&mut ordered);
                 }
             }
+            // A second output for a completed call must not break a group
+            // while other calls are still pending.
+            (Some("function_call_output" | "custom_tool_call_output"), Some(_)) => {
+                extra_outputs = true;
+            }
             (Some("message"), _) if !pending.is_empty() && item["role"] == "assistant" => {
                 commentary.push(index);
             }
@@ -284,6 +284,11 @@ fn group_responses_tool_history(body: &mut Value) {
                 commentary.clear();
             }
         }
+    }
+    // Only index history if the normal grouping pass found an unmatched
+    // result. All providers need one output per invocation.
+    if extra_outputs {
+        merge_tool_outputs(items);
     }
 }
 

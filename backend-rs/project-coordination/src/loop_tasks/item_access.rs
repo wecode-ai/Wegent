@@ -14,6 +14,7 @@ use crate::http_compat::FastApiError;
 use brz_http_server::StatusCode;
 use brz_mysql::MysqlExecutor;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlRow, MysqlTransaction};
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::http_error::HttpError;
 use super::loop_repository::{TaskItemFullRow, has_permission, is_related_item_on};
@@ -31,6 +32,56 @@ pub struct ItemReadAccess {
     pub role: Option<String>,
     pub invited_only: bool,
     can_edit: bool,
+}
+
+/// Current role and security defaults for batch reads spanning native projects.
+#[derive(FromMysqlRow)]
+pub struct NativeIssueProject {
+    id: String,
+    pub(crate) name: Option<String>,
+    priority: i64,
+    default_security: Option<String>,
+}
+
+impl NativeIssueProject {
+    pub(crate) fn can_edit(&self) -> bool {
+        role_for_priority(self.priority).is_some_and(|role| has_permission(role, "Developer"))
+    }
+
+    pub fn can_read(&self, security_level: Option<&str>, related: bool) -> bool {
+        let level = security_level
+            .filter(|level| matches!(*level, "open" | "related"))
+            .or(self.default_security.as_deref());
+        self.priority <= 1 || level != Some("related") || related
+    }
+}
+
+pub async fn native_issue_projects_on(
+    tx: &mut impl MysqlExecutor,
+    user: i32,
+    ids: &BTreeSet<String>,
+) -> brz_mysql::MysqlResult<BTreeMap<String, NativeIssueProject>> {
+    use wegent_backend_persistence::sql_support::StatementArg;
+    let numeric = ids
+        .iter()
+        .filter_map(|id| id.parse::<i64>().ok())
+        .collect::<Vec<_>>();
+    if numeric.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let visible =
+        crate::cloud_projects::collaboration_access::access_sql_for_project_ids(user, &numeric);
+    let rows: Vec<NativeIssueProject> = tx.fetch_all(
+        format!("SELECT loop_items_id AS id, loop_items_name AS name, anon_1_priority AS priority,
+            CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(loop_items_metadata,'$.default_issue_security')),'null')
+                AS CHAR CHARACTER SET utf8mb4) AS default_security
+            FROM ({visible}) AS visible WHERE loop_items_id IN ({})
+            AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(loop_items_metadata,'$.task_provider')),'local') NOT IN ('github','gitlab','dingtalk_aitable')
+            AND (loop_items_deleted_at IS NULL OR loop_items_deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))",
+            vec!["?"; ids.len()].join(",")),
+        ids.iter().cloned().map(StatementArg::Str).collect::<Vec<_>>(),
+    ).await?;
+    Ok(rows.into_iter().map(|row| (row.id.clone(), row)).collect())
 }
 
 #[derive(Debug, FromMysqlRow)]
@@ -94,6 +145,10 @@ impl ItemReadAccess {
     /// The Source's Issue permission grants explicit invitees the same content
     /// and assignment permissions as Developers, without runner execution.
     pub fn can_assign(&self) -> bool {
+        self.can_edit
+    }
+
+    pub fn can_comment(&self) -> bool {
         self.can_edit
     }
 
@@ -273,7 +328,7 @@ pub async fn require_project_item_access_on(
 
 /// `item_security(item, project)`: the item's stored `security_level` when it
 /// is one of the known levels, otherwise the project's default.
-fn item_security(level: Option<&str>, project: &members::ProjectEntityRow) -> &'static str {
+pub fn item_security(level: Option<&str>, project: &members::ProjectEntityRow) -> &'static str {
     match level {
         Some("open") => "open",
         Some("related") => "related",

@@ -5,9 +5,19 @@
 //! Public application defaults with explicit, isolated test dependencies.
 use crate::{config, state::AppState};
 use std::sync::Arc;
+use std::time::Duration;
 
 #[path = "../tests/support/engineio_poll_client.rs"]
 pub(crate) mod engineio_poll_client;
+
+/// Real authentication requests can include cold signing-key setup or Redis
+/// lease work before the server sends the first response byte.
+pub(crate) fn auth_http_client_builder() -> brz_http::ClientBuilder {
+    brz_http::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .read_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
+}
 
 /// Exercise a prospective route cutover without changing the shipped table.
 pub(crate) fn cutover_route_table(rules: &[(&str, &[&str])]) -> crate::RouteTable {
