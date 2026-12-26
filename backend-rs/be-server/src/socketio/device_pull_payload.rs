@@ -12,6 +12,7 @@ use crate::state::AppState;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use wegent_project_coordination::project_execution::dispatch;
 
 /// Compile a queued execution using the same profile and transient
 /// authentication path as a direct Runtime request.
@@ -22,12 +23,25 @@ pub(super) async fn compile_request(
     prepared: &mut ClaimPreparation,
 ) -> anyhow::Result<Value> {
     let execution = row.execution();
+    if row.execution_payload.trim_start().starts_with('{')
+        && prepared.intent.as_object().is_none_or(|o| o.is_empty())
+    {
+        ensure!(
+            serde_json::from_str::<Value>(&row.execution_payload).is_ok(),
+            "Invalid queued execution intent"
+        );
+    }
     let mut selection = if prepared.intent["runtime_selection"].is_object() {
         prepared.intent["runtime_selection"].clone()
     } else {
         execution.selection()
     };
-    let context = execution.context();
+    let context = prepared
+        .intent
+        .get("origin_context")
+        .filter(|value| value.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     let group_dispatch = selection["executor_kind"] == "collaboration_group_dispatch";
     if group_dispatch {
         ensure!(
@@ -36,7 +50,15 @@ pub(super) async fn compile_request(
         );
     }
     let mut request = prepared.intent["runtime_request"].clone();
-    if group_dispatch || request.as_object().is_none_or(|request| request.is_empty()) {
+    let continuing = context["comment_continue_task_id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty());
+    let frozen = request["profile_ref"].is_string();
+    if !frozen
+        && (group_dispatch
+            || request.as_object().is_none_or(|request| request.is_empty())
+            || (!continuing && request.get("message").is_none()))
+    {
         let issue = store::get(&app.mysql, "task", &row.loop_item_id)
             .await?
             .context("Issue execution task is unavailable")?;
@@ -88,12 +110,68 @@ pub(super) async fn compile_request(
         // Preserve the compiled profile for continuations. Credentials are
         // added below only to the transport request.
         queue::validate_non_secret_plugins(&request["projectPlugins"])?;
-        prepared.intent["runtime_request"] = request.clone();
+        dispatch::store_profile(&mut prepared.intent, &request);
+        prepared.profile = dispatch::take_profile(&mut prepared.intent, row.id);
+    } else if context["dispatch_protocol_version"] == 2 {
+        dispatch::hydrate_profile(
+            &app.mysql,
+            &row.cloud_project_id,
+            &row.loop_item_id,
+            &context,
+            &mut request,
+        )
+        .await?;
+        request["attachments"] = context
+            .get("attachments")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        if let Some(origin) = request["origin"].as_object_mut() {
+            for (k, v) in context.as_object().into_iter().flatten() {
+                origin.entry(k).or_insert_with(|| v.clone());
+            }
+        }
+        if frozen && !continuing {
+            let instruction = dispatch::assignment_instruction(
+                &app.mysql,
+                &row.cloud_project_id,
+                &row.loop_item_id,
+                &row.agent_id,
+                &context,
+            )
+            .await?;
+            let issue = if request["runtime"] == "acp" {
+                Some(
+                    store::get(&app.mysql, "task", &row.loop_item_id)
+                        .await?
+                        .context("Issue unavailable")?,
+                )
+            } else {
+                None
+            };
+            request["message"] = json!(profile::issue_user_input(
+                &row.cloud_project_id,
+                &row.loop_item_id,
+                row.id,
+                &instruction,
+                "",
+                issue
+                    .as_ref()
+                    .map(|i| (i.title.as_str(), i.description.as_str()))
+            ));
+        } else if continuing && context["comment_sha256"].is_string() {
+            request["message"] = json!(
+                dispatch::reply(
+                    &app.mysql,
+                    &row.cloud_project_id,
+                    &row.loop_item_id,
+                    &context
+                )
+                .await?
+            );
+        }
     }
+    // A rejected claim must not start a detached manager.
     let actor = runtime_rpc::dispatch_actor(&execution, &context, command.owner_user_id);
-    let continuing = context["comment_continue_task_id"]
-        .as_str()
-        .is_some_and(|id| !id.is_empty());
     let manager_dispatch_id = if group_dispatch {
         Some(row.id)
     } else if continuing && context["dispatch_role"] == "manager" {
@@ -173,7 +251,7 @@ pub(super) async fn compile_request(
         let members = dispatch_profiles(app, command, row, prepared, &selection, &context).await?;
         payload["runtimeHandle"] = json!({
             "dispatchProtocolVersion":context["dispatch_protocol_version"].as_i64().unwrap_or(1), "collaborationDispatchTaskId": dispatch.runtime_task_id,
-            "collaborationManagerContext": context["execution_prompt"],
+            "collaborationManagerContext": dispatch::assignment_instruction(&app.mysql, &row.cloud_project_id, &row.loop_item_id, &row.agent_id, &context).await?,
             "collaborationMemberRuntimeProfiles": members
         });
     }

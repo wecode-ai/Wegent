@@ -106,7 +106,8 @@ pub async fn restore_discovered_activity<T: MysqlTransaction>(
     let content = final_text(identity.payload);
     let mut changed = false;
     if let Some(text) = content.as_deref() {
-        activity.content = text.to_owned();
+        activity.content =
+            crate::runtime_projection::activity_summary(&activity.metadata.0, text).into_owned();
         changed = true;
         if let Some(turn_id) = runtime_turn_id(identity.payload) {
             let mut metadata = activity.metadata.0.as_object().cloned().unwrap_or_default();
@@ -124,23 +125,14 @@ pub async fn restore_discovered_activity<T: MysqlTransaction>(
             && let Some(result) = content.as_deref()
             && execution_intent(row)["origin_context"]["dispatch_role"] == "member"
         {
-            transaction
-                .execute(
-                    "UPDATE loop_item_executions SET last_event_seq=?, \
-                     execution_payload=JSON_SET(execution_payload,'$.assignment_result',?) \
-                     WHERE loop_item_executions.id=?",
-                    (sequence, result, row.id),
-                )
-                .await?;
-        } else {
-            transaction
-                .execute(
-                    "UPDATE loop_item_executions SET last_event_seq=? \
-                     WHERE loop_item_executions.id=?",
-                    (sequence, row.id),
-                )
-                .await?;
+            crate::runtime_projection::record_member_result(transaction, row, result).await?;
         }
+        transaction
+            .execute(
+                "UPDATE loop_item_executions SET last_event_seq=? WHERE id=?",
+                (sequence, row.id),
+            )
+            .await?;
     }
     changed |= record_runtime_sequence(&mut activity, sequence);
     if changed || accepted_terminal {

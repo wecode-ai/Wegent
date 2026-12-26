@@ -123,6 +123,7 @@ export function useTaskActivityController({
   project,
   task,
   currentUserId,
+  onCommentPersisted,
   onTaskRead,
   onTaskUpdated,
   projectChatAgentApi,
@@ -471,19 +472,18 @@ export function useTaskActivityController({
       ? assignment
       : null
   }
-  function cardHasExecution(card: TaskReplyCard) {
-    return [card.root, ...card.replies].some(
-      message =>
-        message.sender.type === 'agent' &&
-        message.metadata.externalInvocation !== true &&
-        (message.metadata.execution_dispatch !== 'comment_only' ||
-          message.metadata.collaboration_turn_start === true)
+  function hasReplyExecution(message: ProjectChatMessage) {
+    return (
+      message.sender.type === 'agent' &&
+      message.metadata.externalInvocation !== true &&
+      (message.metadata.execution_dispatch !== 'comment_only' ||
+        message.metadata.collaboration_turn_start === true)
     )
   }
-  function cardReplyLabel(card: TaskReplyCard) {
-    if (humanDispatchForCard(card)) return t('workbench.task_activity_reply_start_new_task')
+  function cardReplyLabel(card: TaskReplyCard, isHumanDispatch: boolean) {
+    if (isHumanDispatch) return t('workbench.task_activity_reply_start_new_task')
     return t(
-      cardHasExecution(card)
+      hasReplyExecution(card.root) || card.replies.some(hasReplyExecution)
         ? 'workbench.task_activity_reply_action'
         : 'workbench.task_activity_reply_discussion'
     )
@@ -747,10 +747,18 @@ export function useTaskActivityController({
         ? indexIssueDiscussion(
             structuralTimeline,
             new Set([chatCurrentUserId, currentUserId].filter(id => id != null).map(String)),
-            discussionMemberNames
+            discussionMemberNames,
+            activityTranslate('activity.delegated_by_assistant')
           )
         : null,
-    [structuralTimeline, chatCurrentUserId, currentUserId, discussionMemberNames, separateHistory]
+    [
+      structuralTimeline,
+      chatCurrentUserId,
+      currentUserId,
+      discussionMemberNames,
+      separateHistory,
+      activityTranslate,
+    ]
   )
   const discussionOrder = useMemo(
     () => discussionIndex?.projectOrder(discussionTimeline),
@@ -1073,6 +1081,7 @@ export function useTaskActivityController({
           model: null,
         })
         persisted = true
+        onCommentPersisted?.()
         if (!isCurrent()) return { ok: true, persisted: true }
         activity.receiveMessages([message])
         void persistConversationAttachments(reply.attachments ?? [])
@@ -1100,6 +1109,7 @@ export function useTaskActivityController({
         executionProject: null,
         models: availableModels,
         onPersisted: () => {
+          onCommentPersisted?.()
           if (!isCurrent()) return
           followCard(card.root.messageId)
           void persistConversationAttachments(reply.attachments ?? [])
@@ -1181,6 +1191,7 @@ export function useTaskActivityController({
           : {}),
       })
       persisted = true
+      onCommentPersisted?.()
       if (!isCurrent()) return true
       followCard(message.messageId)
       activity.receiveMessages([message])
@@ -1272,6 +1283,8 @@ export function useTaskActivityController({
     requestDialogs,
     acceptTask,
     activeUserId,
+    cancelExternalTask:
+      projectLocation === 'cloud' ? services.agentResourceApi?.cancelExternalTask : undefined,
     activity,
     discussion,
     revealFirstUnread,

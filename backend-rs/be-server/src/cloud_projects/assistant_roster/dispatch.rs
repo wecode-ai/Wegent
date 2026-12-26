@@ -1,22 +1,26 @@
-use std::collections::{BTreeMap, BTreeSet};
+use super::batch::Batch;
+use crate::issue_notification::Notification;
+use crate::issue_write_schema::json_literal;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+use wegent_backend_persistence::sql_support::quote_sql_literal as literal;
 
 use brz_http_server::StatusCode;
 use brz_mysql::MysqlTransaction;
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::auth::SessionUser;
-use crate::background_jobs::project::{issues, store};
-use crate::cloud_projects::members::has_permission;
+use crate::background_jobs::project::{assignments, issues, store};
+use crate::cloud_projects::members::{self, has_permission};
 use crate::cloud_projects::role_for_priority;
 use crate::http_compat::FastApiError;
 use crate::state::AppState;
 
-use super::roster::{default_autonomy_policy, roster_entries};
+use super::roster::own_selection;
 use super::{
-    ProjectAssistantRosterEntry, authorize_project, automatic_for, capability_match, digest,
-    dispatch_status_for, dispatch_write_error, effective_autonomy_policy, text, wegent_agent_id,
+    ProjectAssistantRosterEntry, authorize_project, automatic_for, digest, dispatch_status_for,
+    dispatch_write_error, effective_autonomy_policy, text, wegent_agent_id,
 };
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -31,6 +35,9 @@ struct DispatchAssignment {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AssistantDispatchRequest {
+    // Older servers reject this discriminator instead of silently resolving a roster entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recipient_type: Option<String>,
     intent_id: String,
     goal: String,
     #[serde(default)]
@@ -50,20 +57,239 @@ fn default_risk_level() -> String {
     "high".into()
 }
 
-fn coordinator_entry<'a>(
-    manager: i64,
-    selected: &[(&DispatchAssignment, &'a ProjectAssistantRosterEntry)],
-    roster: &'a [ProjectAssistantRosterEntry],
-) -> Option<&'a ProjectAssistantRosterEntry> {
-    selected
-        .iter()
-        .find(|(assignment, _)| assignment.user_id == manager)
-        .map(|(_, entry)| *entry)
-        .or_else(|| {
-            roster
-                .iter()
-                .find(|entry| entry.user_id == manager && entry.enabled)
+fn recipients(
+    request: &AssistantDispatchRequest,
+    actor: i32,
+    maintainer: bool,
+) -> Result<(i32, HashSet<i32>, Option<&str>), FastApiError> {
+    let mut selected = HashSet::new();
+    let mut own_setting = None;
+    for row in &request.assignments {
+        let id = i32::try_from(row.user_id).map_err(|_| FastApiError::validation(json!([])))?;
+        if !selected.insert(id) {
+            return Err(FastApiError::detail(
+                StatusCode::CONFLICT,
+                "One member can have only one assignment per dispatch",
+            ));
+        }
+        if let Some(setting) = row.roster_entry_id.as_deref() {
+            // An old client may still choose its owner's own private setting.
+            // Never resolve a selector submitted on behalf of another member.
+            if request.recipient_type.is_some() || id != actor {
+                return Err(FastApiError::detail(
+                    StatusCode::CONFLICT,
+                    "Select a project member by userId without a private assistant",
+                ));
+            }
+            own_setting = Some(setting);
+        }
+    }
+    if request.confirmation_state != "confirmed" {
+        return Err(FastApiError::detail(
+            StatusCode::CONFLICT,
+            "Assistant dispatch requires confirmed assignments",
+        ));
+    }
+    let manager = i32::try_from(request.manager_user_id.unwrap_or(i64::from(actor)))
+        .map_err(|_| FastApiError::validation(json!([])))?;
+    if manager != actor && !selected.contains(&manager) && !maintainer {
+        return Err(FastApiError::forbidden(
+            "Dispatch coordinator must be a selected member or project maintainer",
+        ));
+    }
+    selected.insert(manager);
+    selected.insert(actor);
+    Ok((manager, selected, own_setting))
+}
+
+fn unauthorized() -> brz_mysql::MysqlError {
+    brz_mysql::MysqlError::InvalidQuery {
+        reason: "invalid dispatch recipient".into(),
+    }
+}
+
+struct Dispatch<'a> {
+    state: &'a AppState,
+    batch: Batch,
+    schema: crate::issue_write_schema::LoopNodeSchema,
+    project: &'a store::Node,
+    request: &'a AssistantDispatchRequest,
+    actor: i32,
+    dispatch_id: &'a str,
+    due_at: &'a str,
+    own_setting: Option<&'a ProjectAssistantRosterEntry>,
+    members: HashMap<i32, members::DispatchMember>,
+    pending: Vec<crate::background_jobs::project::notifications::Pending>,
+    queued: Vec<i64>,
+}
+
+impl Dispatch<'_> {
+    async fn flush(&mut self, tx: &mut impl MysqlTransaction) -> brz_mysql::MysqlResult<()> {
+        let issues = self.batch.flush(tx, &self.schema).await?;
+        let actor = self.members.get(&self.actor).ok_or_else(unauthorized)?;
+        let mut notices = Vec::new();
+        for issue in issues {
+            if let Some(id) = self.batch.assignments.remove(&issue.id) {
+                let user = i32::try_from(issue.assignee_user_id).map_err(|_| unauthorized())?;
+                let recipient = self.members.get(&user).ok_or_else(unauthorized)?;
+                notices.push(Notification::new(
+                    wegent_project_notifications::initial_assignment(
+                        self.project,
+                        &issue,
+                        actor,
+                        recipient,
+                        &id,
+                    ),
+                    self.actor,
+                ));
+            } else {
+                // Only the owner's explicitly selected and authorized project Agent can run here.
+                let entry = self
+                    .own_setting
+                    .filter(|entry| entry.user_id == issue.assignee_user_id)
+                    .ok_or_else(unauthorized)?;
+                let job = WegentEnqueue {
+                    project: self.project,
+                    issue: &issue,
+                    entry,
+                    dispatch_id: self.dispatch_id,
+                    brief: if issue.description.is_empty() {
+                        &self.request.goal
+                    } else {
+                        &issue.description
+                    },
+                    context: issue.metadata.0["automation"].clone(),
+                    assigner: i64::from(self.actor),
+                    dispatch_role: if issue.parent_id.is_empty() {
+                        "manager"
+                    } else {
+                        "member"
+                    },
+                };
+                if let Some(notice) =
+                    enqueue_wegent_agent(tx, self.state, &mut self.queued, job).await?
+                {
+                    self.pending.push(notice);
+                }
+            }
+        }
+        Notification::flush_many(tx, &notices).await?;
+        self.pending
+            .extend(notices.into_iter().map(Notification::into_pending));
+        Ok(())
+    }
+
+    fn issue(
+        &mut self,
+        sequence: i64,
+        parent: Option<&str>,
+        user_id: i32,
+        brief: &str,
+    ) -> brz_mysql::MysqlResult<DispatchChild> {
+        let recipient = self.members.get(&user_id).ok_or_else(unauthorized)?;
+        let user_name = &recipient.user_name;
+        let target = i64::from(user_id);
+        let own = self.own_setting.filter(|entry| entry.user_id == target);
+        let role = if parent.is_some() {
+            "member"
+        } else {
+            "manager"
+        };
+        let mut context = json!({
+            "dispatch_id": self.dispatch_id,
+            "intent_id": self.request.intent_id,
+            "assistant_dispatch": true,
+            "risk_level": self.request.risk_level,
+        });
+        let mut tags = vec!["assistant-dispatch"];
+        let mut title = self.request.goal.clone();
+        if let Some(root_id) = parent {
+            context["parent_issue_id"] = json!(root_id);
+            context["owner_user_id"] = json!(user_id);
+            tags.push("scoped-assignment");
+            title = format!("{title} · {user_name}");
+        }
+        let mut metadata = issues::issue_metadata(
+            self.project,
+            i64::from(self.actor),
+            &title,
+            brief,
+            &tags,
+            &context,
+        );
+        assignments::history(
+            &mut metadata,
+            i64::from(self.actor),
+            "user",
+            &target.to_string(),
+            user_name,
+        );
+        let status = own.map_or("pending", |entry| {
+            dispatch_status_for(entry, &self.request.risk_level)
+        });
+        if let Some(entry) = own {
+            metadata["assistant_owner_user_id"] = json!(user_id);
+            metadata["assistant_dispatch_role"] = json!(role);
+            metadata["assistant_endpoint_ref"] = json!(entry.endpoint_ref);
+            metadata["assistant_autonomy_policy"] =
+                effective_autonomy_policy(entry, &self.request.risk_level);
+            metadata["publish_policy"] = json!("summary_only");
+            metadata["awaiting_public_summary"] = json!(true);
+            metadata["risk_level"] = json!(&self.request.risk_level);
+            if status != "queued" {
+                metadata["queued_reason"] = json!(status);
+            }
+        }
+        let issue_id = format!("{}-{sequence}", self.project.project_key);
+        let initial = issues::initial_issue_status(
+            self.project,
+            i64::from(self.actor),
+            &context,
+            &mut metadata,
+        );
+        let mut fields = BTreeMap::from([
+            ("id", literal(&issue_id)),
+            ("resource_type", "'task'".to_string()),
+            ("cloud_project_id", literal(&self.project.id)),
+            ("sequence_number", sequence.to_string()),
+            ("created_by_user_id", self.actor.to_string()),
+            ("assignee_user_id", user_id.to_string()),
+            (
+                "title",
+                literal(&title.chars().take(255).collect::<String>()),
+            ),
+            ("description", literal(brief)),
+            ("priority", "'medium'".to_string()),
+            (
+                "status",
+                literal(if status == "queued" {
+                    "queued"
+                } else {
+                    initial
+                }),
+            ),
+            ("metadata", json_literal(&metadata)),
+        ]);
+        if let Some(parent) = parent {
+            fields.insert("parent_id", literal(parent));
+        }
+        if !self.due_at.is_empty() {
+            fields.insert("due_at", literal(self.due_at));
+        }
+        self.batch.tasks.push(fields);
+        if !own.is_some_and(|entry| {
+            entry.endpoint_kind == "wegent_agent" && automatic_for(entry, &self.request.risk_level)
+        }) {
+            self.batch
+                .assign(&self.project.id, &issue_id, self.actor, user_id, user_name);
+        }
+        Ok(DispatchChild {
+            issue_id,
+            user_id: target,
+            roster_entry_id: own.map(|entry| entry.id.clone()),
+            status: status.into(),
         })
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -71,7 +297,8 @@ fn coordinator_entry<'a>(
 pub(super) struct DispatchChild {
     pub(super) issue_id: String,
     pub(super) user_id: i64,
-    pub(super) roster_entry_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) roster_entry_id: Option<String>,
     pub(super) status: String,
 }
 
@@ -87,7 +314,11 @@ pub(super) struct AssistantDispatchResult {
 }
 
 fn validate_dispatch(input: &AssistantDispatchRequest) -> Result<(), FastApiError> {
-    if input.intent_id.trim().is_empty()
+    if input
+        .recipient_type
+        .as_deref()
+        .is_some_and(|kind| kind != "user")
+        || input.intent_id.trim().is_empty()
         || input.goal.trim().is_empty()
         || input.assignments.is_empty()
         || !matches!(input.risk_level.as_str(), "low" | "medium" | "high")
@@ -105,12 +336,8 @@ fn validate_dispatch(input: &AssistantDispatchRequest) -> Result<(), FastApiErro
 }
 
 fn validate_date(value: &str) -> Result<String, FastApiError> {
-    chrono::DateTime::parse_from_rfc3339(value)
-        .map(|_| value.to_string())
-        .or_else(|_| {
-            chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
-                .map(|_| format!("{value}T23:59:59+08:00"))
-        })
+    super::super::issue_creation::parse_issue_datetime(value)
+        .map(|date| date.format("%Y-%m-%d %H:%M:%S%.f").to_string())
         .map_err(|_| {
             FastApiError::detail(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -121,7 +348,7 @@ fn validate_date(value: &str) -> Result<String, FastApiError> {
 
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/assistant-dispatches")]
 async fn create_assistant_dispatch(
-    #[inject(state)] state: &AppState,
+    #[inject(state)] state: &Arc<AppState>,
     project_id: &str,
     #[auth] user: SessionUser,
     body: Value,
@@ -176,89 +403,21 @@ async fn create_assistant_dispatch(
         .and_then(|json| json.0.value.as_ref())
         .and_then(|metadata| metadata.task_provider.as_deref())
         .unwrap_or("local");
-    if matches!(task_provider, "github" | "gitlab") {
+    if matches!(task_provider, "github" | "gitlab" | "dingtalk_aitable") {
         return Err(FastApiError::detail(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Assistant dispatch requires a local Issue provider",
         ));
     }
-    let roster = roster_entries(state, &access.project.id).await?;
-    let roster_by_id = roster
-        .iter()
-        .map(|entry| (entry.id.as_str(), entry))
-        .collect::<BTreeMap<_, _>>();
-    let mut selected = Vec::new();
-    let mut users = BTreeSet::new();
-    for assignment in &request.assignments {
-        let entry = match assignment.roster_entry_id.as_deref() {
-            Some(id) => roster_by_id.get(id).copied(),
-            None => roster
-                .iter()
-                .find(|entry| entry.user_id == assignment.user_id && entry.enabled),
-        }
-        .filter(|entry| entry.user_id == assignment.user_id && entry.enabled)
-        .ok_or_else(|| {
-            FastApiError::detail(
-                StatusCode::CONFLICT,
-                "Assistant assignment is not in the authorized roster",
-            )
-        })?;
-        if !users.insert(assignment.user_id) {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
-                "One member can have only one assistant assignment per dispatch",
-            ));
-        }
-        selected.push((assignment, entry));
-    }
-    if request.confirmation_state != "confirmed" {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Assistant dispatch requires confirmed assignments",
-        ));
-    }
-    let manager = match request.manager_user_id {
-        Some(id) => id,
-        None => selected
-            .iter()
-            .max_by_key(|(_, entry)| capability_match(entry, &request.goal, &request.description))
-            .map(|(assignment, _)| assignment.user_id)
-            .unwrap_or_else(|| i64::from(user.id)),
-    };
-    let manager_roster_entry = coordinator_entry(manager, &selected, &roster);
-    if !users.contains(&manager)
-        && manager != i64::from(user.id)
-        && !has_permission(
+    let (manager, selected, private_setting) = recipients(
+        &request,
+        user.id,
+        has_permission(
             role_for_priority(access.priority).unwrap_or("Viewer"),
             "Maintainer",
-        )
-    {
-        return Err(FastApiError::forbidden(
-            "Dispatch coordinator must be a selected member or project maintainer",
-        ));
-    }
-    if !users.contains(&manager) && manager != i64::from(user.id) {
-        authorize_project(
-            &state.mysql,
-            project_id,
-            i32::try_from(manager).map_err(|_| FastApiError::validation(json!([])))?,
-            "Developer",
-        )
-        .await?;
-    }
-    let manager_name = if let Some(entry) = manager_roster_entry {
-        entry.user_name.clone()
-    } else if manager == i64::from(user.id) {
-        user.user_name.clone()
-    } else {
-        state
-            .user_reader
-            .get_entity_by_id(manager)
-            .await
-            .map_err(|_| FastApiError::internal())?
-            .map(|user| user.user_name)
-            .ok_or_else(|| FastApiError::validation(json!([])))?
-    };
+        ),
+    )?;
+    let project_number = crate::cloud_projects::parse_project_id(project_id)?;
     let due_at = request.due_at.as_deref().map(validate_date).transpose()?;
     let (result, pending, queued) = state
         .mysql
@@ -284,320 +443,103 @@ async fn create_assistant_dispatch(
                     Vec::new(),
                 ));
             }
-            let mut checked_entries = BTreeSet::new();
-            for entry in selected
-                .iter()
-                .map(|(_, entry)| *entry)
-                .chain(manager_roster_entry)
-            {
-                if !checked_entries.insert(entry.id.as_str()) {
-                    continue;
-                }
-                let current = store::locked(tx, "project_assistant_roster", &entry.id)
-                    .await?
-                    .ok_or_else(|| brz_mysql::MysqlError::InvalidQuery {
-                        reason: "assistant roster changed before dispatch".into(),
-                    })?;
-                if current.status != "active"
-                    || current.user_id != entry.user_id
-                    || current.version != entry.version
-                {
-                    return Err(brz_mysql::MysqlError::InvalidQuery {
-                        reason: "assistant roster changed before dispatch".into(),
-                    });
-                }
+            let workspace = crate::background_jobs::project::authority::parent_on(
+                &mut &mut *tx,
+                &locked_project.id,
+            )
+            .await
+            .map_err(|_| unauthorized())?;
+            if Some(workspace) != access.workspace_id {
+                return Err(unauthorized());
             }
-            let mut sequence = issues::reserve_issue_numbers(
-                tx, &locked_project.id, &locked_project.name, &mut locked_project.project_key,
-                locked_project.next_item_number, selected.len() + 1,
-            ).await?;
-            let root_context = json!({
-                "dispatch_id": dispatch_id,
-                "intent_id": request.intent_id,
-                "assistant_dispatch": true,
-                "risk_ceiling": &request.risk_level,
-                "risk_level": &request.risk_level,
-            });
-            let mut root_metadata = issues::issue_metadata(
-                &locked_project,
-                i64::from(user.id),
-                &request.goal,
-                &request.description,
-                &["assistant-dispatch"],
-                &root_context,
-            );
-            root_metadata["assignment_history"] = json!([{
-                "by_user_id": user.id,
-                "to_type": "user",
-                "to_id": manager.to_string(),
-                "to_name": manager_name,
-                "action": "assign",
-                "at": Utc::now().to_rfc3339(),
-            }]);
-            root_metadata["assistant_dispatch_role"] = json!("manager");
-            root_metadata["assistant_owner_user_id"] = json!(manager);
-            root_metadata["publish_policy"] = json!("summary_only");
-            root_metadata["risk_level"] = json!(&request.risk_level);
-            if let Some(entry) = manager_roster_entry {
-                root_metadata["assistant_endpoint_ref"] = json!(entry.endpoint_ref);
-                root_metadata["assistant_autonomy_policy"] =
-                    effective_autonomy_policy(entry, &request.risk_level);
-                root_metadata["awaiting_public_summary"] = json!(true);
-                root_metadata["tags"] = json!(dispatch_tags(
-                    &["assistant-dispatch"],
-                    entry.capability_tags.as_slice()
-                ));
-            } else {
-                root_metadata["assistant_autonomy_policy"] = default_autonomy_policy();
-                root_metadata["awaiting_public_summary"] = json!(false);
+            let members = members::dispatch_members_on(
+                &mut &mut *tx,
+                project_number,
+                access.workspace_id,
+                locked_project.metadata.0["membership_mode"]
+                    .as_str()
+                    .unwrap_or("inherit"),
+                &selected,
+            )
+            .await?;
+            if members.len() != selected.len() {
+                return Err(unauthorized());
             }
-            let root = issues::insert_issue_on(
+            let own = match private_setting {
+                Some(id) => Some(own_selection(tx, &access.project.id, &user, id).await?),
+                None => None,
+            };
+            let first = issues::reserve_issue_numbers(
                 tx,
-                &locked_project,
-                i64::from(user.id),
-                &request.goal,
-                &request.description,
-                &root_context,
-                sequence,
-                root_metadata,
+                &locked_project.id,
+                &locked_project.name,
+                &mut locked_project.project_key,
+                locked_project.next_item_number,
+                request.assignments.len() + 1,
             )
             .await?;
-            let root_due = due_at.clone().unwrap_or_default();
-            tx.execute(
-                "UPDATE loop_items SET assignee_user_id=?,due_at=CASE WHEN ?='' THEN due_at ELSE ? END,updated_at=UTC_TIMESTAMP(6) WHERE id=?",
-                (manager, root_due.as_str(), root_due.as_str(), root.id.as_str()),
-            )
-            .await?;
-            let assigned_root = store::locked(tx, "task", &root.id)
-                .await?
-                .ok_or(brz_mysql::MysqlError::RowNotFound)?;
-            let mut pending = Vec::new();
-            let mut queued = Vec::new();
-            if let Some(manager_entry) = manager_roster_entry.filter(|entry| {
-                entry.endpoint_kind == "wegent_agent" && automatic_for(entry, &request.risk_level)
-            })
-            {
-                if let Some(notification) = enqueue_wegent_agent(
-                    tx,
-                    state,
-                    &mut queued,
-                    WegentEnqueue {
-                        project: &locked_project,
-                        issue: &assigned_root,
-                        entry: manager_entry,
-                        dispatch_id: &dispatch_id,
-                        brief: if request.description.trim().is_empty() {
-                            &request.goal
-                        } else {
-                            &request.description
-                        },
-                        context: root_context.clone(),
-                        assigner: i64::from(user.id),
-                        dispatch_role: "manager",
-                    },
-                )
-                .await?
-                {
-                    pending.push(notification);
+            let mut dispatch = Dispatch {
+                batch: Batch::default(),
+                schema: crate::issue_write_schema::LoopNodeSchema::load(tx).await?,
+                state,
+                project: &locked_project,
+                request: &request,
+                actor: user.id,
+                dispatch_id: &dispatch_id,
+                due_at: due_at.as_deref().unwrap_or_default(),
+                own_setting: own.as_ref(),
+                members,
+                pending: Vec::new(),
+                queued: Vec::new(),
+            };
+            let root = dispatch.issue(first, None, manager, &request.description)?;
+            let mut children = Vec::with_capacity(request.assignments.len());
+            // Bound each write and readback without restricting the number of assignees.
+            for (number, row) in (first + 1..).zip(&request.assignments) {
+                if dispatch.batch.tasks.len() >= 64 {
+                    dispatch.flush(tx).await?;
                 }
-            } else {
-                let (root_assignment_id, _) =
-                    crate::background_jobs::project::assignments::record(
-                        tx,
-                        &assigned_root,
-                        "human",
-                        &manager.to_string(),
-                        &manager_name,
-                        i64::from(user.id),
-                        true,
-                        "manual",
-                        &Value::Null,
-                    )
-                    .await?;
-                if let Some(notification) =
-                    crate::background_jobs::project::notifications::direct_human_on(
-                        tx,
-                        &state.mysql,
-                        &locked_project,
-                        &assigned_root,
-                        manager,
-                        i64::from(user.id),
-                        &manager_name,
-                        &root_assignment_id,
-                    )
-                    .await?
-                {
-                    pending.push(notification);
-                }
+                let id = i32::try_from(row.user_id).map_err(|_| unauthorized())?;
+                children.push(dispatch.issue(number, Some(&root.issue_id), id, &row.brief)?);
             }
-            sequence += 1;
-            let mut children = Vec::new();
-            for (assignment, entry) in &selected {
-                let child_context = json!({
-                    "dispatch_id": dispatch_id,
-                    "intent_id": request.intent_id,
-                    "parent_issue_id": root.id,
-                    "assistant_roster_entry_id": entry.id,
-                    "owner_user_id": assignment.user_id,
-                    "publish_policy": "summary_only",
-                    "risk_level": &request.risk_level,
-                });
-                let mut metadata = issues::issue_metadata(
-                    &locked_project,
-                    i64::from(user.id),
-                    &request.goal,
-                    &assignment.brief,
-                    &["assistant-dispatch", "scoped-assignment"],
-                    &child_context,
-                );
-                metadata["assistant_brief"] = json!(assignment.brief);
-                metadata["assistant_owner_user_id"] = json!(assignment.user_id);
-                metadata["assistant_endpoint_ref"] = json!(entry.endpoint_ref);
-                metadata["assistant_autonomy_policy"] =
-                    effective_autonomy_policy(entry, &request.risk_level);
-                metadata["publish_policy"] = json!("summary_only");
-                metadata["assistant_dispatch_role"] = json!("member");
-                metadata["awaiting_public_summary"] = json!(true);
-                metadata["risk_level"] = json!(&request.risk_level);
-                metadata["tags"] = json!(dispatch_tags(
-                    &["assistant-dispatch", "scoped-assignment"],
-                    entry.capability_tags.as_slice()
-                ));
-                metadata["assignment_history"] = json!([{
-                    "by_user_id": user.id,
-                    "to_type": "user",
-                    "to_id": assignment.user_id.to_string(),
-                    "to_name": entry.user_name,
-                    "action": "assign",
-                    "at": Utc::now().to_rfc3339(),
-                }]);
-                if entry.availability == "offline" {
-                    metadata["queued_reason"] = json!("waiting_device");
-                } else if !automatic_for(entry, &request.risk_level) {
-                    metadata["queued_reason"] = json!("waiting_confirmation");
-                }
-                let child = issues::insert_issue_on(
-                    tx,
-                    &locked_project,
-                    i64::from(user.id),
-                    &format!("{} · {}", request.goal, entry.user_name),
-                    &assignment.brief,
-                    &child_context,
-                    sequence,
-                    metadata,
-                )
-                .await?;
-                sequence += 1;
-                tx.execute(
-                    "UPDATE loop_items SET parent_id=?,assignee_user_id=?,status=?,due_at=CASE WHEN ?='' THEN due_at ELSE ? END,updated_at=UTC_TIMESTAMP(6) WHERE id=?",
-                    (
-                        root.id.as_str(),
-                        assignment.user_id,
-                        if dispatch_status_for(entry, &request.risk_level) == "queued" {
-                            "queued"
-                        } else {
-                            "pending"
-                        },
-                        due_at.clone().unwrap_or_default(),
-                        due_at.clone().unwrap_or_default(),
-                        child.id.as_str(),
-                    ),
-                )
-                .await?;
-                let assigned = store::locked(tx, "task", &child.id)
-                    .await?
-                    .ok_or(brz_mysql::MysqlError::RowNotFound)?;
-                if entry.endpoint_kind == "wegent_agent"
-                    && automatic_for(entry, &request.risk_level)
-                {
-                    if let Some(notification) = enqueue_wegent_agent(
-                        tx,
-                        state,
-                        &mut queued,
-                        WegentEnqueue {
-                            project: &locked_project,
-                            issue: &assigned,
-                            entry,
-                            dispatch_id: &dispatch_id,
-                            brief: &assignment.brief,
-                            context: child_context.clone(),
-                            assigner: i64::from(user.id),
-                            dispatch_role: "member",
-                        },
-                    )
-                    .await?
-                    {
-                        pending.push(notification);
-                    }
-                } else {
-                    let (assignment_id, _) =
-                        crate::background_jobs::project::assignments::record(
-                            tx,
-                            &assigned,
-                            "human",
-                            &assignment.user_id.to_string(),
-                            &entry.user_name,
-                            i64::from(user.id),
-                            true,
-                            "manual",
-                            &Value::Null,
-                        )
-                        .await?;
-                    if let Some(notification) =
-                        crate::background_jobs::project::notifications::direct_human_on(
-                            tx,
-                            &state.mysql,
-                            &locked_project,
-                            &assigned,
-                            assignment.user_id,
-                            i64::from(user.id),
-                            &entry.user_name,
-                            &assignment_id,
-                        )
-                        .await?
-                    {
-                        pending.push(notification);
-                    }
-                }
-                children.push(DispatchChild {
-                    issue_id: child.id,
-                    user_id: assignment.user_id,
-                    roster_entry_id: entry.id.clone(),
-                    status: dispatch_status_for(entry, &request.risk_level).into(),
-                });
-            }
+            dispatch.flush(tx).await?;
             let metadata = json!({
                 "intent_id": request.intent_id,
-                "root_issue_id": root.id,
+                "root_issue_id": root.issue_id,
                 "manager_user_id": manager,
                 "children": children,
                 "creator_user_id": user.id,
                 "request_fingerprint": request_fingerprint,
             });
-            crate::background_jobs::project::store::insert(
-                tx,
-                "assistant_dispatch",
-                json!({
-                    "id": dispatch_id,
-                    "cloud_project_id": access.project.id,
-                    "user_id": user.id,
-                    "title": request.goal,
-                    "status": "dispatched",
-                    "metadata": metadata,
-                }),
-            )
-            .await?;
+            dispatch
+                .schema
+                .insert(
+                    tx,
+                    BTreeMap::from([
+                        ("id", literal(&dispatch_id)),
+                        ("resource_type", "'assistant_dispatch'".to_owned()),
+                        ("cloud_project_id", literal(&access.project.id)),
+                        ("user_id", user.id.to_string()),
+                        (
+                            "title",
+                            literal(&request.goal.chars().take(255).collect::<String>()),
+                        ),
+                        ("status", "'dispatched'".into()),
+                        ("metadata", json_literal(&metadata)),
+                    ]),
+                )
+                .await?;
             Ok((
                 AssistantDispatchResult {
                     dispatch_id: dispatch_id.clone(),
                     intent_id: request.intent_id.clone(),
-                    root_issue_id: root.id,
-                    manager_user_id: manager,
+                    root_issue_id: root.issue_id,
+                    manager_user_id: i64::from(manager),
                     children,
                     replayed: false,
                 },
-                pending,
-                queued,
+                dispatch.pending,
+                dispatch.queued,
             ))
         })
         .await
@@ -605,24 +547,15 @@ async fn create_assistant_dispatch(
     for execution_id in queued {
         crate::background_jobs::robot::wake_after_enqueue(state, execution_id).await;
     }
-    for notification in pending {
-        crate::background_jobs::project::notifications::deliver(state, notification).await;
+    if !pending.is_empty() {
+        let state = state.clone();
+        tokio::spawn(async move {
+            for notification in pending {
+                crate::background_jobs::project::notifications::deliver(&state, notification).await;
+            }
+        });
     }
     Ok(result)
-}
-
-fn dispatch_tags(base: &[&str], capabilities: &[String]) -> Vec<String> {
-    let mut tags = base
-        .iter()
-        .map(|tag| (*tag).to_string())
-        .collect::<Vec<_>>();
-    for capability in capabilities {
-        let capability = capability.trim();
-        if !capability.is_empty() && !tags.iter().any(|tag| tag == capability) {
-            tags.push(capability.to_string());
-        }
-    }
-    tags
 }
 
 struct WegentEnqueue<'a> {
@@ -670,8 +603,6 @@ async fn enqueue_wegent_agent(
         reason: error.to_string(),
     })?;
     context["dispatch_id"] = json!(dispatch_id);
-    context["assistant_roster_entry_id"] = json!(entry.id);
-    context["assistant_endpoint_ref"] = json!(entry.endpoint_ref);
     context["dispatch_role"] = json!(dispatch_role);
     context["runtime_subject_user_id"] = json!(owner);
     context["runtime_source"] = json!("agent_default");
@@ -698,7 +629,7 @@ async fn enqueue_wegent_agent(
         issue,
         "agent",
         &agent.id,
-        &entry.display_name,
+        &entry.user_name,
         assigner,
         true,
         "manual",
@@ -738,12 +669,22 @@ pub(super) fn dispatch_from_metadata(
     metadata: Value,
     replayed: bool,
 ) -> AssistantDispatchResult {
+    let mut children: Vec<DispatchChild> =
+        serde_json::from_value(metadata["children"].clone()).unwrap_or_default();
+    // Existing receipts may predate user-only addressing. Never disclose a
+    // private role, device availability or autonomy policy on replay.
+    for child in &mut children {
+        if metadata["creator_user_id"].as_i64() != Some(child.user_id) {
+            child.roster_entry_id = None;
+            child.status = "pending".into();
+        }
+    }
     AssistantDispatchResult {
         dispatch_id: dispatch_id.into(),
         intent_id: intent_id.into(),
         root_issue_id: text(&metadata, "root_issue_id"),
         manager_user_id: metadata["manager_user_id"].as_i64().unwrap_or_default(),
-        children: serde_json::from_value(metadata["children"].clone()).unwrap_or_default(),
+        children,
         replayed,
     }
 }
@@ -752,85 +693,50 @@ pub(super) fn dispatch_from_metadata(
 mod tests {
     use super::*;
 
+    fn request() -> AssistantDispatchRequest {
+        serde_json::from_value(json!({
+            "intentId":"intent","goal":"review","confirmationState":"confirmed",
+            "assignments":[{"userId":7,"brief":"review"}]
+        }))
+        .unwrap()
+    }
+
     #[test]
-    fn coordinator_uses_the_explicitly_selected_role_for_a_multi_role_member() {
-        let entry = |id: &str| ProjectAssistantRosterEntry {
-            id: id.into(),
-            project_id: "project".into(),
-            user_id: 7,
-            user_name: "Owner".into(),
-            role_id: id.into(),
-            endpoint_ref: format!("local_wework:7:{id}"),
-            endpoint_kind: "local_wework".into(),
-            display_name: id.into(),
-            enabled: true,
-            capability_tags: vec![],
-            autonomy_policy: json!({"automatic":true}),
-            availability: "online".into(),
-            version: 1,
-        };
-        let roster = [entry("primary"), entry("specialist")];
-        let assignment = DispatchAssignment {
-            roster_entry_id: Some("specialist".into()),
-            user_id: 7,
-            brief: "Review".into(),
-        };
-        assert_eq!(
-            coordinator_entry(7, &[(&assignment, &roster[1])], &roster)
+    fn member_dispatch_never_selects_private_roles_or_a_manager_by_capability() {
+        let mut input = request();
+        assert!(
+            serde_json::to_value(&input)
                 .unwrap()
-                .id,
-            "specialist"
+                .get("recipientType")
+                .is_none()
         );
-        assert_eq!(coordinator_entry(7, &[], &roster).unwrap().id, "primary");
-        assert!(coordinator_entry(8, &[], &roster).is_none());
+        input.recipient_type = Some("user".into());
+        let (manager, ids, private) = recipients(&input, 8, false).unwrap();
+        assert_eq!(manager, 8);
+        assert_eq!(ids, HashSet::from([7, 8]));
+        assert!(private.is_none());
+        input.assignments[0].roster_entry_id = Some("private".into());
+        assert!(recipients(&input, 8, true).is_err());
+        assert!(recipients(&input, 7, true).is_err());
+        input.recipient_type = None;
+        assert!(recipients(&input, 8, true).is_err());
+        assert_eq!(recipients(&input, 7, false).unwrap().2, Some("private"));
     }
 
     #[test]
-    fn dispatch_tags_carry_role_filters_without_duplicates() {
-        assert_eq!(
-            dispatch_tags(
-                &["assistant-dispatch", "scoped-assignment"],
-                &["review".into(), "review".into(), "security".into()]
-            ),
-            vec![
-                "assistant-dispatch",
-                "scoped-assignment",
-                "review",
-                "security"
-            ]
+    fn legacy_receipt_preserves_issue_identity_without_private_routing() {
+        let result = dispatch_from_metadata(
+            "dispatch",
+            "intent",
+            json!({
+                "creator_user_id":8, "root_issue_id":"ISSUE-1","manager_user_id":7,
+                "children":[{"issueId":"ISSUE-2","userId":7,"rosterEntryId":"private","status":"waiting_device"}]
+            }),
+            true,
         );
-    }
-
-    #[test]
-    fn selected_manager_endpoint_wins_over_another_role_for_the_same_member() {
-        let entry = |id: &str, role: &str| ProjectAssistantRosterEntry {
-            id: id.into(),
-            project_id: "project".into(),
-            user_id: 7,
-            user_name: "jiangyang7".into(),
-            role_id: role.into(),
-            endpoint_ref: format!("local_wework:7:{role}"),
-            endpoint_kind: "local_wework".into(),
-            display_name: role.into(),
-            enabled: true,
-            capability_tags: Vec::new(),
-            autonomy_policy: json!({"automatic":true}),
-            availability: "online".into(),
-            version: 1,
-        };
-        let first = entry("a-first", "review");
-        let selected = entry("z-selected", "implement");
-        let assignment = DispatchAssignment {
-            roster_entry_id: Some(selected.id.clone()),
-            user_id: 7,
-            brief: "Implement".into(),
-        };
-        let fetched = vec![first.clone(), selected.clone()];
-
         assert_eq!(
-            coordinator_entry(7, &[(&assignment, &selected)], &fetched)
-                .map(|value| value.id.as_str()),
-            Some("z-selected")
+            serde_json::to_value(result).unwrap()["children"],
+            json!([{"issueId":"ISSUE-2","userId":7,"status":"pending"}])
         );
     }
 }

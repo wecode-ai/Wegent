@@ -1,6 +1,11 @@
 import type { AITableApi } from '@/api/aitable'
 import type { ProjectChatClient } from '@/api/backend/projectChatSocket'
-import type { CloudLoopItem, CloudProject, LoopItemTaskBinding } from '@/api/deliveries'
+import {
+  DEFAULT_WORK_ITEM_PROJECT_ID,
+  type CloudLoopItem,
+  type CloudProject,
+  type LoopItemTaskBinding,
+} from '@/api/deliveries'
 import type { createProjectChatAgentApi } from '@/api/projectChatAgents'
 import {
   AttachmentPreviewContext,
@@ -54,6 +59,7 @@ import { ProjectWebActions } from './ProjectWebActions'
 import { canEditProjectSpaceIssue } from './projectSpaceSelection'
 import { StatusHistoryPopover } from './StatusHistoryPopover'
 import type { StartHumanTaskFromReplyInput } from './TaskActivityView'
+import { usePeerIssueActivity } from './peerIssueActivity'
 import { TaskActivityView } from './TaskActivityView'
 import { normalizeTaskDescription } from './taskDescription'
 import { TaskDescriptionEditor } from './TaskDescriptionEditor'
@@ -302,7 +308,18 @@ export function TodoEditor(props: TodoEditorProps) {
     []
   )
 
+  const peerIssueActivity = usePeerIssueActivity()
+  const observer =
+    props.mode === 'edit' &&
+    props.project?.project_store === 'backend' &&
+    String(props.project.id) !== DEFAULT_WORK_ITEM_PROJECT_ID
+      ? peerIssueActivity(
+          Number(props.currentUserId ?? props.project.current_user_id),
+          props.item.created_by_user_id
+        )
+      : undefined
   const extensions: SharedIssueDetailExtensions = {
+    onIssueViewed: observer?.onIssueViewed,
     onDeliveryDetailViewed: reportDeliveryDetailViewed,
     onDeliveryContentCopied: (correlationId, kind) =>
       trackBusinessEvent('delivery_content_copied', {
@@ -329,6 +346,7 @@ export function TodoEditor(props: TodoEditorProps) {
     renderActivity: context =>
       props.projectChatClient && context.project ? (
         <TaskActivityView
+          onCommentPersisted={observer?.onCommentPersisted}
           approvalTarget={executionApprovalTarget}
           assignmentReceipts={assignmentReceipts}
           commentAssignment={context.commentAssignment}

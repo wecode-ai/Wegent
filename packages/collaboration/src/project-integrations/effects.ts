@@ -4,6 +4,7 @@ import {
   IssueConflict,
   IntegrationError,
   type RunReport,
+  type PostResult,
   type ReceiptStatus,
   type Binding,
   type Change,
@@ -34,7 +35,7 @@ export interface Run {
   report: RunReport
   modelCalls?: number
   unconfirmed?: Set<string>
-  receiptReads?: Map<string, ReceiptStatus | 'none'>
+  receiptReads?: Map<string, PostResult>
   modelCache?: Map<string, string>
   model?: Model
   review?: IssueConflict
@@ -161,13 +162,15 @@ const methods = new Set([
   'model.generate',
   'issues.get',
   'actions.status',
+  'actions.result',
   'data.get',
   'data.claim',
 ])
 
 function stepName(run: Run, method: string, params: State) {
   const id = typeof params.id === 'string' ? params.id : ''
-  if (method === 'actions.status') return run.grants.actions.has(id) ? method + '.' + id : method
+  if (method === 'actions.status' || method === 'actions.result')
+    return run.grants.actions.has(id) ? method + '.' + id : method
   if (method === 'sources.read' || method.startsWith('browser.')) {
     const source = run.grants.sources.get(id)
     if (!source) return 'source'
@@ -259,21 +262,35 @@ async function dispatch(run: Run, method: string, params: State): Promise<unknow
   }
   if (method === 'model.generate') return generate(run, params)
   keyText(params.key)
-  if (method === 'actions.status') {
+  if (method === 'actions.status' || method === 'actions.result') {
     const { id } = params
     requireValue(typeof id === 'string', 'permission')
-    const url = grants.actions.get(id)
-    requireValue(url, 'permission')
-    if (!run.binding.revision) return 'none'
-    const identity = eventId(target.device.scope, run.binding, url, id, params.key)
-    // Reads share one snapshot during evaluation. Applying any action rechecks its digest on disk.
+    const destination = grants.actions.get(id)
+    const details = method === 'actions.result'
+    requireValue(destination && (!details || destination.post), 'permission')
+    if (!run.binding.revision) return details ? { status: 'none' } : 'none'
+    const identity = eventId(
+      target.device.scope,
+      run.binding,
+      destination.post?.kind ?? destination.url,
+      id,
+      params.key
+    )
+    // Both reads share the same durable snapshot for this evaluation.
     const reads = (run.receiptReads ??= new Map())
-    const cached = reads.get(identity)
-    if (cached) return cached
-    const status = await target.device.receipt(run.binding, id, params.key, signal)
-    reads.set(identity, status)
-    if (status === 'pending') markPending(run, identity)
-    return status
+    let result = reads.get(identity)
+    if (!result) {
+      if (destination.post) {
+        requireValue(target.device.postResult, 'deviceCapability')
+        result = await target.device.postResult(run.binding, id, params.key, signal)
+      } else
+        result = {
+          status: await target.device.receipt(run.binding, id, params.key, signal),
+        }
+      reads.set(identity, result)
+      if (result.status === 'pending') markPending(run, identity)
+    }
+    return details ? result : result.status
   }
   if (method === 'issues.get') return lookup(run, params.key)
   if (method === 'data.claim') {
@@ -292,13 +309,37 @@ async function dispatch(run: Run, method: string, params: State): Promise<unknow
   requireValue(false, 'permission')
 }
 
-function matches(issue: CollaborationIssue, row: Change) {
+// Creation can return after task.created dispatched the Issue. A stable request ID
+// can also return an older Issue, so an assignee or a status difference alone is insufficient.
+function dispatchedOnCreate(project: JobTarget['project'], issue: CollaborationIssue, row: Change) {
+  const history = issue.status_history
+  if (issue.status !== 'in_progress' || history?.length !== 2) return false
+  const [created, moved] = history
+  if (
+    created.trigger !== 'create' ||
+    created.to_status !== row.status ||
+    moved.from_status !== row.status ||
+    moved.to_status !== issue.status
+  )
+    return false
+  if (project.project_store === 'backend')
+    return moved.trigger === 'assignment' && !!moved.automation?.run_id
+  // Local status events come from SQLite. Manual assignments also record assignment history.
   return (
-    issue.status === row.status &&
-    issue.description.trim() === row.description &&
-    issue.title.trim() === row.title
+    project.project_store === 'local' &&
+    moved.trigger === 'local_status_change' &&
+    moved.by_user_id === null &&
+    !!(issue.assignee_agent_id || issue.assignee_group_id) &&
+    issue.assignment_history?.length === 0
   )
 }
+
+function matches(issue: CollaborationIssue, row: Change, creationProject?: JobTarget['project']) {
+  if (issue.title.trim() !== row.title || issue.description.trim() !== row.description) return false
+  if (issue.status === row.status) return true
+  return !!creationProject && dispatchedOnCreate(creationProject, issue, row)
+}
+
 function content(
   key: string,
   current: Pick<CollaborationIssue, 'title' | 'description' | 'status'>
@@ -322,12 +363,17 @@ async function writeIssue(run: Run, row: Change, old: Link | undefined, key: str
     // The collaboration API can resolve a stable request ID to an earlier device's issue.
     const saved = await api.issues.create(
       project.id,
-      { ...edit, requestId: key, notifyAssignee: false },
+      {
+        ...edit,
+        requestId: key,
+        notifyAssignee: false,
+        ...(row.createTags && { tags: row.createTags }),
+      },
       signal
     )
     signal.throwIfAborted()
     checkIssue(target, saved, saved.id)
-    if (matches(saved, row)) return saved
+    if (matches(saved, row, project)) return saved
     id = saved.id
   }
   const current = observed.get(key) ?? (await api.issues.get(id, signal, String(project.id)))
@@ -345,7 +391,11 @@ async function writeIssue(run: Run, row: Change, old: Link | undefined, key: str
     )
       throw new IssueConflict(current, row)
   } else if (old?.digest !== existing) throw new IssueConflict(current, row)
-  return api.issues.update(current.id, { ...edit, version: current.version }, signal)
+  const saved = await api.issues.update(current.id, { ...edit, version: current.version }, signal)
+  signal.throwIfAborted()
+  checkIssue(target, saved, current.id)
+  requireValue(matches(saved, row), 'conflict')
+  return saved
 }
 
 async function reconcile(run: Run, rows: Change[]): Promise<Item[]> {
@@ -373,22 +423,22 @@ async function reconcile(run: Run, rows: Change[]): Promise<Item[]> {
     for (const [index, row] of rows.entries()) {
       const key = keys[index]
       const old = links[key]
-      const signature = digest(row)
+      const signature = row.createTags ? digest(content(row.key, row)) : digest(row)
       const seen = run.observed.get(key)
-      if (old?.digest === signature && (!seen || matches(seen, row))) {
+      if (old?.digest === signature && (!seen || matches(seen, row, target.project))) {
         results.push({ ...row, issueId: old.id, result: 'unchanged' })
         continue
       }
       const issue = await writeIssue(run, row, old, key)
       signal.throwIfAborted()
-      checkIssue(target, issue, old?.id ?? issue.id)
-      requireValue(matches(issue, row), 'conflict')
+      // Link the source snapshot, even when the Issue has already advanced.
       updates[key] = { id: issue.id, digest: signature }
       changes.push(issue)
       run.report.issues++
       if (changes.length - committed === 32) await flush()
       results.push({
         ...row,
+        status: issue.status,
         issueId: issue.id,
         result: old || run.review?.proposed.key === row.key ? 'updated' : 'created',
       })
@@ -411,10 +461,14 @@ export async function outgoing(run: Run, plan: Plan, preview: boolean): Promise<
     grants,
     signal,
   } = run
-  const events = plan.actions.map(action =>
-    delivery(device.scope, binding, action, grants.actions.get(action.id)!)
-  )
-  const checks = events.map(({ eventId, body }) => ({ eventId, digest: digest(body) }))
+  const events = plan.actions.map(action => {
+    const destination = grants.actions.get(action.id)!
+    return delivery(device.scope, binding, action, destination.post?.kind ?? destination.url)
+  })
+  const checks = events.map(({ eventId, body }, i) => ({
+    eventId,
+    digest: plan.actions[i].bodyDigest ?? digest(body),
+  }))
   const receipts = preview || !events.length ? {} : await device.receipts(binding, checks, signal)
   return events.map((event, i) => ({
     event,
@@ -433,14 +487,15 @@ function markPending(run: Run, id: string) {
 export async function sendAction(
   run: Run,
   action: Outgoing,
-  reviewed?: 'pending' | 'ready' | 'decline'
+  reviewed?: 'pending' | 'ready' | 'decline',
+  keepPage?: boolean
 ) {
   const { target, binding, signal, report } = run
   const id = action.event.eventId
   report.eventId = id
   run.progress(reviewed === 'decline' ? 'saving' : 'sending')
   try {
-    await target.device.deliver(binding, action.event, signal, reviewed)
+    await target.device.deliver(binding, action.event, signal, reviewed, keepPage)
   } catch (error) {
     if (
       reviewed !== 'decline' &&
@@ -478,8 +533,10 @@ export async function applyPlan(
     batch && plan.issues.length
       ? await batch(signal, () => reconcile(run, plan.issues))
       : await reconcile(run, plan.issues)
-  await saveDocuments(run.data, plan, report)
+  await saveDocuments(run.data, plan, report, items)
   let awaitingReceipt = false
+  // Look ahead to the next actual send, ignoring already delivered and manual proposals.
+  let queuedPost: Outgoing | undefined
   for (const action of actions) {
     if (action.status === 'pending') {
       awaitingReceipt = true
@@ -491,8 +548,14 @@ export async function applyPlan(
       report.waiting++
       continue
     }
-    await sendAction(run, action)
+    if (queuedPost) {
+      await sendAction(run, queuedPost, undefined, queuedPost.event.id === action.event.id)
+      queuedPost = undefined
+    }
+    if (grants.actions.get(action.event.id)?.post) queuedPost = action
+    else await sendAction(run, action)
   }
+  if (queuedPost) await sendAction(run, queuedPost)
   // A program can observe a lost HTTP reply yet reconcile the business outcome from a ledger.
   const blocked = !!(
     report.waiting ||

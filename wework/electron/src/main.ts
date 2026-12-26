@@ -1,3 +1,8 @@
+import {
+  PREVIEW_SCHEME,
+  registerWorkspacePreview,
+  serveWorkspacePreview,
+} from './host/workspace-preview.js'
 import { installDevicePermissions } from './host/browser-device-permissions.js'
 import { ModelConfigurationStore } from './host/model-configuration-store.js'
 import { ModelRuntimeRequest } from './host/model-runtime-request.js'
@@ -275,6 +280,16 @@ import { createPortableHistoryReader } from './host/portable-history.js'
 import { fixedWorkspaceWindowDescriptors } from './host/fixed-workspace-window-restore.js'
 
 protocol.registerSchemesAsPrivileged([
+  {
+    scheme: PREVIEW_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
   {
     scheme: MCP_APP_SCHEME,
     privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
@@ -2470,6 +2485,19 @@ function installIpc(): void {
     }
     return portableHistory
   }
+  protocol.handle(PREVIEW_SCHEME, serveWorkspacePreview)
+  ipcMain.on('workspace:preview', (event, input) => {
+    const [port] = event.ports
+    if (!port) return
+    if (
+      !desktopRuntime ||
+      !dshWindowLabels.has(event.sender.id) ||
+      event.senderFrame !== event.sender.mainFrame ||
+      new URL(event.senderFrame.url).origin !== new URL(desktopRuntime.coreDshUrl()).origin
+    )
+      return port.close()
+    void registerWorkspacePreview(port, new URL(event.senderFrame.url).origin, input)
+  })
   ipcMain.handle('portable-history:list', (event, input: unknown) =>
     requirePortableHistory(event).list(input)
   )
@@ -2972,13 +3000,14 @@ async function configureDesktopRuntime(): Promise<void> {
     if (config.mode === 'direct') return async () => null
     return (url: string) => resolveSystemProxy(session.defaultSession, url)
   }
+  const requestLocalRuntime = (method: string, params: Record<string, unknown>) => {
+    if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+    return desktopRuntime.requestExecutor(method, params)
+  }
   const modelRuntimeRequest = new ModelRuntimeRequest(
     modelConfiguration,
     {
-      request: (method, params) => {
-        if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
-        return desktopRuntime.requestExecutor(method, params)
-      },
+      request: requestLocalRuntime,
       dispose: () => {},
     },
     input => cloudModelRuntime!.transport(input),
@@ -3406,6 +3435,7 @@ async function configureDesktopRuntime(): Promise<void> {
           executorPid: () => desktopRuntime?.diagnostics().executorPid ?? null,
           modelConfiguration,
           requestModelRuntime: input => modelRuntimeRequest.request(input),
+          submitTaskInput: requestLocalRuntime,
           syncLocalModels: () => desktopRuntime!.syncLocalModels(),
           secureStorage,
           takePendingWorkspaceOpenRequests,

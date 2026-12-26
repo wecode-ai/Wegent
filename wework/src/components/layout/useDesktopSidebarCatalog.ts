@@ -16,6 +16,11 @@ import { getRuntimeTaskThreadId } from '@/features/workbench/workbenchRuntimeHel
 import { runtimeProjectToProject, runtimeProjectUiId } from '@/lib/runtime-project'
 import { getLocalRuntimeStateDeviceId } from '@/lib/runtime-project-state'
 
+import {
+  getSidebarDeviceIndex,
+  groupSidebarProjects,
+  type SidebarProject,
+} from './sidebarProjectGroups'
 import { useCollapsedReadConversations } from './useCollapsedReadConversations'
 
 import {
@@ -163,10 +168,12 @@ export function useDesktopSidebarCatalog({
     showOfflineDeviceItems,
     devices,
   ])
+  const runtimeProjects = useMemo(
+    () => sidebarRuntimeProjects.map(runtimeProjectToProject),
+    [sidebarRuntimeProjects]
+  )
   const sidebarProjects = useMemo(() => {
-    if (runtimeWork || standaloneProjectWork) {
-      return sidebarRuntimeProjects.map(runtimeProjectToProject)
-    }
+    if (runtimeWork || standaloneProjectWork) return runtimeProjects
     if (showOfflineDeviceItems && !filter) return projects
     return projects.filter(
       project =>
@@ -180,7 +187,7 @@ export function useDesktopSidebarCatalog({
     projects,
     runtimeWork,
     showOfflineDeviceItems,
-    sidebarRuntimeProjects,
+    runtimeProjects,
     standaloneProjectWork,
   ])
   const visibleExpandedProjectIds = useMemo(
@@ -190,13 +197,13 @@ export function useDesktopSidebarCatalog({
   const runtimeWorkByProjectId = useMemo(() => {
     return new Map(sidebarRuntimeProjects.map(item => [runtimeProjectUiId(item.project), item]))
   }, [sidebarRuntimeProjects])
-  const sortableProjects = useMemo(
+  const sortableProjects = useMemo<SidebarProject[]>(
     () =>
-      sidebarProjects.map(project => ({
+      sidebarProjects.map((project, index) => ({
         project,
-        runtimeProjectWork: runtimeWorkByProjectId.get(project.id),
+        runtimeProjectWork: sidebarRuntimeProjects[index],
       })),
-    [runtimeWorkByProjectId, sidebarProjects]
+    [sidebarRuntimeProjects, sidebarProjects]
   )
   const pinnedProjects = useMemo(
     () =>
@@ -212,6 +219,11 @@ export function useDesktopSidebarCatalog({
   const regularSortableProjects = useMemo(
     () => sortableProjects.filter(({ runtimeProjectWork }) => !runtimeProjectWork?.project.pinned),
     [sortableProjects]
+  )
+  const deviceIndex = getSidebarDeviceIndex(devices)
+  const projectGroups = useMemo(
+    () => groupSidebarProjects(regularSortableProjects, deviceIndex),
+    [regularSortableProjects, deviceIndex]
   )
   const sidebarProjectIds = useMemo(
     () => new Set(sidebarProjects.map(project => project.id)),
@@ -339,6 +351,7 @@ export function useDesktopSidebarCatalog({
     runtimeWorkByProjectId,
     pinnedProjects,
     regularSortableProjects,
+    projectGroups,
     standaloneLocalHarnessSessions,
     localHarnessSessionsByProjectId,
     chatTaskItems,

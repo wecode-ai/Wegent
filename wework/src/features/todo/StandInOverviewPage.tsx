@@ -8,7 +8,6 @@ import {
   type StandInTeam,
 } from '@/api/personalStandIn'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
-import { Tooltip } from '@/components/ui/tooltip'
 import {
   standInIndependentIssueOrigin,
   standInOrigin,
@@ -40,6 +39,7 @@ import {
 import { createPortal } from 'react-dom'
 import { StandInReport } from './StandInReport'
 import { StandInHandoffSession } from './StandInHandoff'
+import type { ExternalProjectDirectory } from './standInExternalApproval'
 import { StandInConversation } from './StandInConversation'
 import { StandInDeviceSelect } from './StandInDeviceSelect'
 import { StandInSettingsError, StandInSettingsHeader } from './StandInSettingsLayout'
@@ -57,6 +57,7 @@ import { StandInOnboarding } from './StandInOnboarding'
 import { StandInWelcome, type StandInStarterRequest } from './StandInWelcome'
 import { createStandInOverviewSource, standInOverviewSourceKey } from './standInOverviewSource'
 import { StandInPrimaryProfile } from './StandInPrimaryProfile'
+import { StandInGroupVisibilitySetting } from './StandInGroupVisibilitySetting'
 import { feedbackAttentionForRole, standInProcessingFailure } from './standInProcessingFailure'
 import { StandInProcessingNotice } from './StandInProcessingNotice'
 import { StandInProposalCard } from './StandInProposalCard'
@@ -66,6 +67,7 @@ import type { StandInSettingsShortcut } from './StandInSettingsLayout'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
 import { StandInSettingsPage } from './StandInSettingsPage'
 import { StandInTeamAndShareControls } from './StandInTeamAndShareControls'
+import { StandInToolbarAction } from './StandInToolbarAction'
 import { collectStandInOverview, standInWorkRole } from './standInWork'
 import { StandInWorkList } from './StandInWorkList'
 import { usePersonalStandIn } from './usePersonalStandIn'
@@ -86,7 +88,6 @@ export function StandInOverviewPage({
   starterHome = false,
   pendingStarter,
   onStarterRequestChange,
-  onOpenDashboard,
   reportOpen,
   onReportChange,
   initialWorkView = 'work',
@@ -99,6 +100,7 @@ export function StandInOverviewPage({
   headerActions,
   rightWorkspaceAction,
   primarySettingsActions,
+  groupVisibility,
   roleLifecycleActions,
   directoryErrorForDevice,
   isKnownAssistantDevice,
@@ -113,12 +115,12 @@ export function StandInOverviewPage({
   onSelectAssistantDevice,
   ...props
 }: Omit<SettingsProps, 'ref'> & {
+  projectDirectory?: Omit<ExternalProjectDirectory, 'projects'>
   onOpenTask?(address: RuntimeTaskAddress): Promise<void> | void
   initialPrimaryProfile?: boolean
   starterHome?: boolean
   pendingStarter?: StandInStarterRequest
   onStarterRequestChange?(request?: StandInStarterRequest): void
-  onOpenDashboard?(): void
   reportOpen?: boolean
   onReportChange?(open: boolean): void
   initialWorkView?: 'work' | 'scheduled' | 'create'
@@ -132,6 +134,7 @@ export function StandInOverviewPage({
   rightWorkspaceAction?: ReactNode
   stoppedContent?: ReactNode
   primarySettingsActions?: ReactNode
+  groupVisibility?: ComponentProps<typeof StandInPrimaryProfile>['groupVisibility']
   roleLifecycleActions?(definition: PersonalAssistantDefinition): ReactNode
   directoryErrorForDevice?: (deviceId: string) => string | undefined
   isKnownAssistantDevice?: (id: string) => boolean
@@ -995,20 +998,10 @@ export function StandInOverviewPage({
       ref={overviewRef}
     >
       <main className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="flex flex-wrap items-start gap-2 border-b border-border px-5 py-2">
-          {onOpenDashboard && (
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              data-testid="stand-in-dashboard-open"
-              className="min-h-11 rounded-md px-2 hover:bg-muted md:min-h-8"
-              onClick={() => leavePanel(onOpenDashboard)}
-            >
-              {t('standIn.welcome.dashboard')}
-            </ControlButton>
-          )}
+        <header className="flex flex-wrap items-center justify-end gap-2 border-b border-border px-5 py-2">
           <StandInNavigation
             conversationName={shared ? `${shared.name} · ${shared.owner_name}` : team?.name}
+            primaryHelp={showingReport ? '' : t('standIn.workspace.role_help')}
             roles={roles}
             unreadCount={role => {
               const item = findConversation(
@@ -1025,57 +1018,49 @@ export function StandInOverviewPage({
             chooseRole={chooseRole}
             onCreate={trigger => leavePanel(() => openCreate(trigger))}
           />
-          {canReport && (
-            <ControlButton
-              type="button"
-              variant="outline"
-              size="sm"
-              className="shrink-0 bg-muted"
-              data-testid="stand-in-report-toggle"
-              aria-pressed={showingReport}
-              onClick={() =>
-                leavePanel(() => {
-                  setDetailsAnchor(null)
-                  setDelegationTarget(null)
-                  setReport(!showingReport)
-                })
-              }
-            >
-              {showingReport ? <ArrowLeft /> : <ChartNoAxesColumn />}
-              {t(showingReport ? 'standIn.report.back' : 'standIn.report.title')}
-            </ControlButton>
-          )}
-          {!deviceStopped && !linkedRole && api && saved && (
-            <StandInTeamAndShareControls
-              key={teamOwner}
-              active={active}
-              api={api}
-              settings={saved}
-              roles={roles}
-              selected={team}
-              beforeOpen={openAssistantDialog}
-              onOpenTeam={openTeam}
-              onOpenShare={entry => {
-                clearStarter()
-                setChooser(undefined)
-                setCreateViaChat(false)
-                setSelectedTeam(null)
-                setSelectedShare({ owner: teamOwner, entry })
-              }}
-            />
-          )}
-          {delegationAvailable && (
-            <Tooltip
-              label={t('standIn.delegation.panel')}
-              side="bottom"
-              align="end"
-              onlyWhenTruncated
-            >
-              <ControlButton
-                variant="unstyled"
-                type="button"
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-1 md:gap-2">
+            {canReport && (
+              <StandInToolbarAction
+                icon={showingReport ? ArrowLeft : ChartNoAxesColumn}
+                label={t(showingReport ? 'standIn.report.back' : 'standIn.report.title')}
+                showLabel
+                data-testid="stand-in-report-toggle"
+                aria-pressed={showingReport}
+                onClick={() =>
+                  leavePanel(() => {
+                    setDetailsAnchor(null)
+                    setDelegationTarget(null)
+                    setReport(!showingReport)
+                  })
+                }
+              />
+            )}
+            {!deviceStopped && !linkedRole && api && saved && (
+              <StandInTeamAndShareControls
+                key={teamOwner}
+                active={active}
+                api={api}
+                settings={saved}
+                roles={roles}
+                selected={team}
+                beforeOpen={openAssistantDialog}
+                onOpenTeam={openTeam}
+                onOpenShare={entry => {
+                  clearStarter()
+                  setChooser(undefined)
+                  setCreateViaChat(false)
+                  setSelectedTeam(null)
+                  setSelectedShare({ owner: teamOwner, entry })
+                }}
+              />
+            )}
+            {delegationAvailable && (
+              <StandInToolbarAction
+                icon={rightWorkspaceAction ? Workflow : PanelRight}
+                label={t('standIn.delegation.title')}
+                tooltip={t('standIn.delegation.panel')}
+                showLabel={!!team}
                 data-testid="stand-in-delegation-panel-toggle"
-                aria-label={t('standIn.delegation.title')}
                 aria-haspopup="dialog"
                 aria-expanded={Boolean(delegationAnchor)}
                 aria-controls={delegationAnchor ? 'stand-in-delegation-panel' : undefined}
@@ -1085,30 +1070,16 @@ export function StandInOverviewPage({
                     delegationAnchor ? null : { scope: detailsScope, anchor: event.currentTarget }
                   )
                 }}
-                className={`flex h-11 shrink-0 items-center justify-center gap-1 rounded-md hover:bg-muted md:h-8 ${team ? 'px-2' : 'w-11 md:w-8'} ${delegationAnchor ? 'bg-muted' : ''}`}
-              >
-                {rightWorkspaceAction ? (
-                  <Workflow aria-hidden="true" className="size-4" />
-                ) : (
-                  <PanelRight aria-hidden="true" className="size-4" />
-                )}
-                {team && t('standIn.delegation.title')}
-              </ControlButton>
-            </Tooltip>
-          )}
-          {rightWorkspaceAction}
-          {!team && !shared && (
-            <Tooltip label={t('standIn.workspace.details_title')} side="bottom" align="end">
-              <ControlButton
-                variant="unstyled"
-                type="button"
+              />
+            )}
+            {rightWorkspaceAction}
+            {!team && !shared && (
+              <StandInToolbarAction
+                icon={SlidersHorizontal}
+                label={t('standIn.workspace.details_title')}
+                status={feedbackSummary}
                 data-testid="stand-in-details-open"
                 ref={detailsTrigger}
-                aria-label={
-                  feedbackSummary
-                    ? `${t('standIn.workspace.details_title')} (${feedbackSummary})`
-                    : t('standIn.workspace.details_title')
-                }
                 aria-haspopup="dialog"
                 aria-expanded={!!detailsAnchor}
                 disabled={(!state.saved && state.loading) || state.saving}
@@ -1117,20 +1088,9 @@ export function StandInOverviewPage({
                   setDelegationTarget(null)
                   setDetailsTarget(detailsAnchor ? null : { anchor, scope: detailsScope })
                 }}
-                className={`flex h-11 shrink-0 items-center justify-center gap-1 rounded-md hover:bg-muted md:h-8 ${feedbackSummary ? 'px-2' : 'w-11 md:w-8'}`}
-              >
-                <SlidersHorizontal aria-hidden="true" className="h-4 w-4" />
-                {feedbackSummary && (
-                  <span className="text-sm text-text-secondary">{feedbackSummary}</span>
-                )}
-              </ControlButton>
-            </Tooltip>
-          )}
-          {!team && !shared && !showingReport && (
-            <p data-testid="stand-in-role-help" className="w-full text-sm text-text-secondary">
-              {t('standIn.workspace.role_help')}
-            </p>
-          )}
+              />
+            )}
+          </div>
         </header>
         {showDirectoryError && (
           <p role="alert" className="px-5 py-2 text-sm text-error">
@@ -1185,6 +1145,9 @@ export function StandInOverviewPage({
             linkedConversationAvailable &&
             (team || shared || roleId || !resumeSetup) ? (
               <StandInConversation
+                externalProjects={
+                  props.projectDirectory && { ...props.projectDirectory, projects: props.projects }
+                }
                 findWork={team || shared ? undefined : findWork}
                 readOnly={stoppedConversation}
                 delegationPopover={
@@ -1554,6 +1517,9 @@ export function StandInOverviewPage({
                     <p className="text-sm text-text-secondary">
                       {t('standIn.workspace.execution_device_help')}
                     </p>
+                    {definition.roleId === '@primary' && !state.loading && groupVisibility && (
+                      <StandInGroupVisibilitySetting source={groupVisibility} />
+                    )}
                     {roleLifecycleActions?.(definition)}
                     <StandInSettingsError error={bindingError || null} />
                   </section>
@@ -1580,6 +1546,8 @@ export function StandInOverviewPage({
                   />
                 ) : profile === 'primary' && state.draft ? (
                   <StandInPrimaryProfile
+                    groupVisibility={groupVisibility}
+                    onVisibilitySaved={state.acceptVisibilityRevision}
                     planning={processing.status?.planning}
                     inDrawer
                     ref={panelRef}

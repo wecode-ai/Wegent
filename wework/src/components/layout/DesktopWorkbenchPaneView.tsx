@@ -1,3 +1,5 @@
+import { useStableEvent } from '@/features/workbench/useStableEvent'
+import { SubagentOverviewProvider } from '@wegent/collaboration/conversation'
 import { createDesktopWorkbenchPaneChrome } from './desktopWorkbenchPaneChrome'
 import { DesktopWorkbenchConversationView } from './DesktopWorkbenchConversationView'
 import { AttachmentPreviewContext } from '@/components/chat/AttachmentPreviewContext'
@@ -7,7 +9,7 @@ import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { requestWindowClose } from '@/desktop/runtimeTaskCloseGuard'
 import { WEWORK_CLOSE_WORKSPACE_EVENT } from '@/lib/keybindings'
 import { getDesktopWindowLabel } from '@/lib/runtime-environment'
-import { memo, useCallback, useRef, type CSSProperties, type Ref } from 'react'
+import { memo, useCallback, useState, useRef, type CSSProperties, type Ref } from 'react'
 import { RIGHT_PANEL_VAR_TRANSITION_CLASS } from './desktopWorkbenchMainHelpers'
 import {
   SubagentConversationPanel,
@@ -219,7 +221,7 @@ export function DesktopWorkbenchPaneView({
     reviewState,
     browserStates,
     setRightPanelExpanded,
-    setSelectedSubagentConversationId,
+    setSelectedSubagentActivityId,
     setTemporaryChatAddresses,
     setFileWorkspaceDirty,
     subagentConversations,
@@ -280,6 +282,7 @@ export function DesktopWorkbenchPaneView({
     hasMainBackground,
     backgroundTerminals,
     openSubagentConversation,
+    openSubagentOverview,
     rightWorkspaceExtensionScope,
     updateBrowserState,
     reloadSmartAppDevelopmentPreview,
@@ -315,6 +318,12 @@ export function DesktopWorkbenchPaneView({
     desktopMainHeaderContent,
     paneHeaderActions,
   } = model
+  const subagentsVisible = rightPanelOpen && effectiveRightPanelView === 'subagents'
+  const [subagentFocus, setSubagentFocus] = useState<{ activityId: string }>()
+  const openOverviewAt = useStableEvent((activityId: string) => {
+    setSubagentFocus({ activityId })
+    openSubagentOverview()
+  })
   const referencedIssue = model.referencedCloudIssue
   const bottomPanelRef = useRef<BottomWorkspacePanelHandle>(null)
 
@@ -433,7 +442,9 @@ export function DesktopWorkbenchPaneView({
             )
           ) : (
             <CloudIssueLinkContext.Provider value={model.openCloudIssue}>
-              <DesktopWorkbenchConversationView model={model} />
+              <SubagentOverviewProvider visible={subagentsVisible} open={openOverviewAt}>
+                <DesktopWorkbenchConversationView model={model} />
+              </SubagentOverviewProvider>
             </CloudIssueLinkContext.Provider>
           )}
         </div>
@@ -566,7 +577,7 @@ export function DesktopWorkbenchPaneView({
                   selectedSubagentBlock ? (
                     <SubagentConversationPanel
                       block={selectedSubagentBlock}
-                      onBack={() => setSelectedSubagentConversationId(null)}
+                      onBack={() => setSelectedSubagentActivityId(null)}
                       onOpenSubagent={openSubagentConversation}
                       onOpenWorkspaceFile={openWorkspaceFileFromMessage}
                       transcriptMessages={selectedSubagentTranscript?.messages}
@@ -576,6 +587,7 @@ export function DesktopWorkbenchPaneView({
                   ) : (
                     <SubagentOverviewPanel
                       blocks={subagentConversations}
+                      focusRequest={subagentFocus}
                       onSelect={openSubagentConversation}
                     />
                   )

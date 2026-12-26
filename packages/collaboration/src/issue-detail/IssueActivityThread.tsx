@@ -7,6 +7,7 @@ import { useState, type HTMLAttributes, type ReactNode } from "react";
 import type { ProjectChatMessage } from "@wegent/chat-core";
 import { formatIssueTimestamp } from "./issueTimestamp";
 import { IssueActivityAvatar, IssueActivityCard } from "./IssueActivityPresentation";
+import { issueActivitySender } from "./activityMessageUtils";
 import { publicExecutionReplyText } from "./activityDisplayBody";
 
 export interface IssueActivityThreadModel<T> {
@@ -19,7 +20,7 @@ export interface IssueActivityThreadModel<T> {
 export function groupIssueTimelineThreads(
   messages: ProjectChatMessage[],
 ): IssueActivityThreadModel<ProjectChatMessage>[] {
-  const publishedResults = new Map<string, Set<string>>();
+  const publishedResults = new Set<string>();
   const startsByActivity = new Map<string, ProjectChatMessage>();
   const byId = new Map(messages.map((message) => [message.messageId, message]));
   for (const message of messages) {
@@ -42,11 +43,16 @@ export function groupIssueTimelineThreads(
           address.taskId !== activity.runtimeAddress?.taskId))
     )
       continue;
-    if (message.metadata.collaboration_turn_start === true)
+    if (message.metadata.collaboration_turn_start === true) {
       startsByActivity.set(activityId, message);
-    const results = publishedResults.get(activityId) ?? new Set<string>();
-    results.add(message.content);
-    publishedResults.set(activityId, results);
+      continue;
+    }
+    if (
+      message.metadata.collaboration_turn_output === true ||
+      message.content === (publicExecutionReplyText(activity) ?? activity.content)
+    ) {
+      publishedResults.add(activityId);
+    }
   }
   const movedActivities = new Map<string, string>();
   const startExecutions = new Map<string, ProjectChatMessage>();
@@ -79,6 +85,9 @@ export function groupIssueTimelineThreads(
             : (sourceTraceState ?? message.traceState);
         return {
           ...message,
+          // Preserve the discussion anchor and its reply target. Only the
+          // linked execution can supply a run state or a task navigation ID.
+          content: "",
           traceRef: execution.traceRef,
           traceState,
           runtimeAddress:
@@ -88,6 +97,8 @@ export function groupIssueTimelineThreads(
           status: execution.status,
           metadata: {
             ...message.metadata,
+            execution_id: execution.metadata.execution_id,
+            dispatch_role: execution.metadata.dispatch_role,
             activity_type: execution.metadata.activity_type,
             run_status: execution.metadata.run_status,
             workflow_task_title: execution.metadata.workflow_task_title,
@@ -96,12 +107,20 @@ export function groupIssueTimelineThreads(
       }
       const root = movedActivities.get(message.rootMessageId ?? "");
       const parent = movedActivities.get(message.replyToMessageId ?? "");
+      // A successful comment write says nothing about the corresponding task.
+      // The execution and the anchor can arrive on different pages or sockets.
+      if (message.sender.type === 'agent' && message.metadata.collaboration_turn_start === true) {
+        return {
+          ...message,
+          content: '',
+          status: 'pending' as const,
+          metadata: { ...message.metadata, run_status: 'unknown' },
+          rootMessageId: root ?? message.rootMessageId,
+          replyToMessageId: parent ?? message.replyToMessageId,
+        }
+      }
       const publicReply = publicExecutionReplyText(message);
-      const mirrored =
-        startsByActivity.has(message.messageId) ||
-        publishedResults
-          .get(message.messageId)
-          ?.has(publicReply ?? message.content);
+      const mirrored = publishedResults.has(message.messageId);
       if (!root && !parent && !mirrored) return message;
       return {
         ...message,
@@ -268,16 +287,16 @@ export function IssueActivityThread({
               <span className="desktop-issue-reply-avatars" aria-hidden="true">
                 {[
                   ...new Map(
-                    replies.slice(-4).map(({ sender }) => [
-                      sender.type + ":" + sender.id,
-                      sender,
-                    ]),
+                    replies.slice(-4).map((reply) => {
+                      const author = issueActivitySender(reply, "");
+                      return [author.key, { ...author, agent: reply.sender.type === "agent" }] as const;
+                    }),
                   ).values(),
                 ].map((sender) => (
                   <IssueActivityAvatar
-                    key={sender.type + ":" + sender.id}
-                    author={sender.name}
-                    agent={sender.type === "agent"}
+                    key={sender.key}
+                    author={sender.label}
+                    agent={sender.agent}
                   />
                 ))}
               </span>

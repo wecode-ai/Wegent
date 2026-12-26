@@ -368,9 +368,7 @@ impl LocalTaskStore {
         }
         let state = self.stand_in_processing_state(user)?;
         if state["batchId"] != batch {
-            return Err(TaskRuntimeError::Invalid(
-                "Coordinator batch is no longer current".into(),
-            ));
+            return Err(TaskRuntimeError::StandInCoordinatorUnavailable);
         }
         if !matches!(
             kind,
@@ -416,9 +414,7 @@ impl LocalTaskStore {
             || get_item_from(&connection, &format!("stand-in-processing:{user}"), STATE)?
                 .is_none_or(|row| row.metadata["batchId"] != batch)
         {
-            return Err(TaskRuntimeError::Invalid(
-                "Coordinator configuration changed".into(),
-            ));
+            return Err(TaskRuntimeError::StandInCoordinatorUnavailable);
         }
         if let Some(existing) = get_item_from(&connection, &id, ACTION)? {
             return Ok(existing.metadata);
@@ -583,15 +579,16 @@ mod tests {
         let mut settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
         assert!(store.stand_in_processing_state(7).unwrap()["batchId"].is_null());
         assert_eq!(store.stand_in_actions(7).unwrap()[0]["status"], "cancelled");
-        assert!(store
-            .queue_stand_in_action(
+        assert!(matches!(
+            store.queue_stand_in_action(
                 7,
                 "mac",
                 "old",
                 "ignore_events",
                 json!({"eventIds":["event"]})
-            )
-            .is_err());
+            ),
+            Err(TaskRuntimeError::StandInCoordinatorUnavailable)
+        ));
         settings["roles"][0]["collaboration"]["policy"]["immediate"] = json!(0);
         assert!(store.save_personal_stand_in(7, "mac", settings).is_err());
     }

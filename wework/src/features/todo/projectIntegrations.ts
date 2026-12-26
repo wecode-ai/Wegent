@@ -23,6 +23,7 @@ import { ApiError } from '@/api/http'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import type { CloudConnectionContextValue } from '@/features/cloud-connection/CloudConnectionContext'
 import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
+import { requestEmbeddedBrowserOpen } from '@/lib/embedded-browser'
 import { navigateTo } from '@/lib/navigation'
 import { requestWorkbenchNewChat } from '@/lib/workbenchComposerFocus'
 import type { WeworkSharedProjectProps } from './weworkCollaborationTypes'
@@ -253,6 +254,7 @@ export function projectIntegrationDevice({
         label: target.label,
         scope: digest([scope, id]),
         models: () => models(true),
+        openBrowserSource: undefined,
         openPage: undefined,
         watching: undefined,
         watch: undefined,
@@ -282,6 +284,7 @@ export function projectIntegrationDevice({
     },
     models: developmentModels,
     developmentModels,
+    openBrowserSource: url => !account.aborted && requestEmbeddedBrowserOpen(url),
     openPage,
     headers: (url, index, signal) => readTable<string[]>(url, index, true, signal),
     async read(source, args, signal, binding) {

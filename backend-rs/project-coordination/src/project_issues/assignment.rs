@@ -71,7 +71,7 @@ async fn reserve_group(
         .with_transaction(async |tx| {
             let current: Option<(String,)> = tx
                 .fetch_optional(
-                    "SELECT COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.provider_group_intent')),'') \
+                    "SELECT CAST(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.provider_group_intent')),'') AS CHAR CHARACTER SET utf8mb4) \
                      FROM loop_items WHERE id=? AND resource_type='automation_run' AND task_id=? \
                      AND status='pending' AND version=? FOR UPDATE",
                     (run_id, issue_id, version),

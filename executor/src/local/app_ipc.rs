@@ -206,13 +206,8 @@ const APP_IPC_RENDERER_METHODS: &[&str] = &[
 ];
 const APP_IPC_WRITE_BUFFER_CAPACITY: usize = 8192;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LocalEndpointRole {
-    Client,
-    Owner,
-}
 pub use wegent_execution_contracts::ipc::{
-    AppIpcError, BackendConnectionHandler, RuntimeWorkHandler,
+    AppIpcError, BackendConnectionHandler, LocalEndpointRole, RuntimeWorkHandler,
 };
 
 #[derive(Clone)]
@@ -1195,7 +1190,7 @@ impl AppIpcServer {
                 ));
             };
             return handler
-                .handle_app_runtime_rpc(json!({"method": method, "payload": params}))
+                .handle_app_runtime_rpc(json!({"method": method, "payload": params}), role)
                 .await;
         }
 
@@ -1561,7 +1556,7 @@ impl AppIpcServer {
         let (priority_write_tx, mut priority_write_rx) =
             mpsc::channel::<Result<Vec<u8>, serde_json::Error>>(APP_IPC_WRITE_BUFFER_CAPACITY);
         let (event_write_tx, mut event_write_rx) =
-            mpsc::channel::<Value>(bulk_write_buffer_capacity);
+            mpsc::channel::<Arc<Value>>(bulk_write_buffer_capacity);
         // The socket owns the live confirmation capability. Neither the shared
         // event hub nor another endpoint can answer on its behalf.
         let calendar_owner = if role == LocalEndpointRole::Owner
@@ -1578,7 +1573,7 @@ impl AppIpcServer {
                 let message = tokio::select! {
                     biased;
                     Some(message) = priority_write_rx.recv() => message,
-                    Some(message) = event_write_rx.recv() => serde_json::to_vec(&message),
+                    Some(message) = event_write_rx.recv() => serde_json::to_vec(message.as_ref()),
                     else => break,
                 };
                 write_encoded_message(&mut writer, message)
@@ -1594,7 +1589,8 @@ impl AppIpcServer {
             .map_err(|error| format!("failed to queue app IPC ready event: {error}"))?;
 
         let mut reader = BufReader::new(reader);
-        let mut events = self.event_hub.subscribe_live();
+        // An unread receiver pins every shared event until the broadcast ring wraps.
+        let mut events = receive_events.then(|| self.event_hub.subscribe_live());
         let mut frame = Vec::new();
         let mut bulk_backpressure_reported = false;
         let read_requests = ConnectionReadRequests::new(
@@ -1896,7 +1892,7 @@ impl AppIpcServer {
                         }
                     });
                 }
-                event = events.recv(), if receive_events => {
+                Some(event) = async { Some(events.as_mut()?.recv().await) } => {
                     match event {
                         Ok(message) => {
                             if is_bulk_app_ipc_event(&message) {
@@ -1919,7 +1915,7 @@ impl AppIpcServer {
                                                     "reason": "ipc_backpressure",
                                                 }),
                                             );
-                                            event_write_tx.send(lagged)
+                                            event_write_tx.send(Arc::new(lagged))
                                                 .await
                                                 .map_err(|error| format!(
                                                     "failed to queue app IPC backpressure event: {error}"
@@ -1955,7 +1951,7 @@ impl AppIpcServer {
                                     "reason": "app_ipc_backpressure",
                                 }),
                             );
-                            event_write_tx.send(message)
+                            event_write_tx.send(Arc::new(message))
                                 .await
                                 .map_err(|error| format!("failed to queue app IPC lag event: {error}"))?;
                         }
@@ -2897,12 +2893,29 @@ async fn handle_task_runtime_request(
             .map_err(task_runtime_error),
         "todos.list" => {
             let project_id = required_task_string(&params, "project_id")?;
-            serialize_task_value(
-                runtime
-                    .list_tasks(project_id)
-                    .await
-                    .map_err(task_runtime_error)?,
-            )
+            if params["hierarchy"] == true {
+                return runtime
+                    .stand_in_store()
+                    .hierarchy_candidates(project_id)
+                    .map_err(task_runtime_error);
+            }
+            let tasks = runtime
+                .list_tasks(project_id)
+                .await
+                .map_err(task_runtime_error)?;
+            tasks
+                .iter()
+                .map(serialize_todo)
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::Array)
+        }
+        "todos.get" if params["project_only"] == true && params.get("project_id").is_none() => {
+            let task_id = required_task_string(&params, "task_id")?;
+            let project_id = runtime
+                .stand_in_store()
+                .task_project_id(task_id)
+                .map_err(task_runtime_error)?;
+            Ok(json!({ "cloud_project_id": project_id }))
         }
         "todos.get" => {
             let project_id = required_task_string(&params, "project_id")?;
@@ -2911,7 +2924,13 @@ async fn handle_task_runtime_request(
                 .get_task(project_id, task_id)
                 .await
                 .map_err(task_runtime_error)?;
-            let mut value = serialize_task_value(&task)?;
+            let mut value = serialize_todo(&task)?;
+            if params["include_related_issues"] == true {
+                value["related_issues"] = runtime
+                    .stand_in_store()
+                    .related_issues(project_id, task_id)
+                    .map_err(task_runtime_error)?;
+            }
             if let Some(agent) = params.get("comment_agent_id").and_then(Value::as_str) {
                 value["comment_model"] = runtime
                     .comment_model(&task, agent)
@@ -3764,6 +3783,24 @@ fn required_task_i64(params: &Value, key: &str) -> Result<i64, AppIpcError> {
         .get(key)
         .and_then(Value::as_i64)
         .ok_or_else(|| AppIpcError::new("bad_request", format!("{key} is required")))
+}
+
+// Local storage keeps tags in metadata. The Issue API also exposes them
+// on the record so list and detail consumers see the same labels.
+fn serialize_todo(task: &crate::task_runtime::LoopItem) -> Result<Value, AppIpcError> {
+    #[derive(serde::Serialize)]
+    struct Todo<'a> {
+        #[serde(flatten)]
+        task: &'a crate::task_runtime::LoopItem,
+        tags: &'a [Value],
+    }
+    serialize_task_value(Todo {
+        task,
+        tags: task.metadata["tags"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default(),
+    })
 }
 
 fn serialize_task_value(value: impl serde::Serialize) -> Result<Value, AppIpcError> {

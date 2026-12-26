@@ -915,6 +915,23 @@ describe('createLocalAppServices', () => {
       services.composerCatalogApi!.readCatalog({ deviceId: 'remote', taskId: 'side-task' })
     ).rejects.toThrow('executor-not-local:remote')
     expect(request).not.toHaveBeenCalled()
+
+    request.mockResolvedValueOnce({ mimeType: 'image/png', bytesBase64: 'AA==' })
+    await expect(
+      services.composerCatalogApi!.readPluginImage!('local-one', '/plugins/search/icon.png')
+    ).resolves.toEqual({ mimeType: 'image/png', bytesBase64: 'AA==' })
+    expect(request).toHaveBeenCalledWith('runtime.composer.plugin_image.read', {
+      path: '/plugins/search/icon.png',
+    })
+    request.mockResolvedValueOnce({ mimeType: 'image/svg+xml', bytesBase64: 'PHN2Zy8+' })
+    await expect(
+      services.composerCatalogApi!.readPluginImage!('local-device', '/plugins/search/icon.svg')
+    ).resolves.toEqual({ mimeType: 'image/svg+xml', bytesBase64: 'PHN2Zy8+' })
+    request.mockClear()
+    await expect(
+      services.composerCatalogApi!.readPluginImage!('remote', '/plugins/search/icon.png')
+    ).rejects.toThrow('executor-not-local:remote')
+    expect(request).not.toHaveBeenCalled()
   })
 
   test('rejects cloud runtime construction without authenticated user identity', () => {

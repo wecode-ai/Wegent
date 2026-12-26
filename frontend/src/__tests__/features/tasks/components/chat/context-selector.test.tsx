@@ -3,9 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import '@testing-library/jest-dom'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { useState, type ComponentProps } from 'react'
 import ContextSelectorBase from '@/features/tasks/components/chat/ContextSelector'
+import { useDingTalkTree } from '@/features/tasks/components/chat/useDingTalkTree'
 import type { ContextItem } from '@/types/context'
 
 type ContextSelectorProps = ComponentProps<typeof ContextSelectorBase>
@@ -32,6 +33,7 @@ const mockGetFolderTree = jest.fn()
 const mockListDocuments = jest.fn()
 const mockGetBoundKnowledgeBases = jest.fn()
 const mockGetDingTalkDocs = jest.fn()
+const mockSyncDingTalkDocs = jest.fn()
 const mockGetDingTalkSyncStatus = jest.fn()
 const mockGetDingTalkWikispaceNodes = jest.fn()
 const mockGetDingTalkWikispaceSyncStatus = jest.fn()
@@ -76,12 +78,16 @@ jest.mock('@/apis/task-knowledge-base', () => ({
 
 jest.mock('@/apis/dingtalk-doc', () => ({
   dingtalkDocApi: {
-    getDocs: (...args: unknown[]) => mockGetDingTalkDocs(...args),
-    getSyncStatus: (...args: unknown[]) => mockGetDingTalkSyncStatus(...args),
-    getWikispaceNodes: (...args: unknown[]) => mockGetDingTalkWikispaceNodes(...args),
-    getWikispaceSyncStatus: (...args: unknown[]) => mockGetDingTalkWikispaceSyncStatus(...args),
-    syncDocs: jest.fn().mockResolvedValue({ added: 0, updated: 0, deleted: 0, total: 0 }),
-    syncWikispaceNodes: jest.fn().mockResolvedValue({ added: 0, updated: 0, deleted: 0, total: 0 }),
+    docs: {
+      getTree: (...args: unknown[]) => mockGetDingTalkDocs(...args),
+      getSyncStatus: (...args: unknown[]) => mockGetDingTalkSyncStatus(...args),
+      sync: () => mockSyncDingTalkDocs(),
+    },
+    wikispace: {
+      getTree: (...args: unknown[]) => mockGetDingTalkWikispaceNodes(...args),
+      getSyncStatus: (...args: unknown[]) => mockGetDingTalkWikispaceSyncStatus(...args),
+      sync: jest.fn().mockResolvedValue({ added: 0, updated: 0, deleted: 0, total: 0 }),
+    },
   },
 }))
 
@@ -356,7 +362,10 @@ describe('ContextSelector organization grouping', () => {
       'knowledge:picker.selectedCount:1'
     )
 
-    fireEvent.click(await screen.findByTestId('knowledge-picker-dingtalk-parent'))
+    const dingTalk = await screen.findByTestId('knowledge-picker-dingtalk-parent')
+    await act(async () => {
+      fireEvent.click(dingTalk)
+    })
     expect(
       screen.getByTestId('knowledge-picker-responsive-dingtalk-wikispace').querySelector('svg')
     ).toHaveClass('lucide-book-open')
@@ -1355,6 +1364,50 @@ describe('ContextSelector organization grouping', () => {
 
     expect(scrollContainer).toHaveClass('min-h-0', 'flex-1', 'overflow-y-auto')
     expect(documentColumn).toHaveClass('flex', 'h-full', 'min-h-0', 'flex-col')
+  })
+
+  it('keeps the reopened directory when a previous DingTalk request fails late', async () => {
+    let rejectPrevious!: (error: Error) => void
+    mockGetDingTalkDocs.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        rejectPrevious = reject
+      })
+    )
+    const { result, rerender } = renderHook(
+      (enabled: boolean) => useDingTalkTree('docs', enabled),
+      { initialProps: true }
+    )
+    rerender(false)
+    rerender(true)
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    await act(async () => rejectPrevious(new Error('stale error')))
+    expect(result.current.error).toBeNull()
+    expect(result.current.configured).toBe(true)
+  })
+
+  it('keeps a pending sync active across navigation and shows the refreshed directory', async () => {
+    let finishSync!: () => void
+    mockSyncDingTalkDocs.mockReturnValueOnce(
+      new Promise<void>(resolve => {
+        finishSync = resolve
+      })
+    )
+    const { result, rerender } = renderHook(
+      (enabled: boolean) => useDingTalkTree('docs', enabled),
+      { initialProps: true }
+    )
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    act(() => {
+      void result.current.onSync()
+    })
+    rerender(false)
+    rerender(true)
+    expect(result.current.syncing).toBe(true)
+
+    mockGetDingTalkDocs.mockResolvedValue({ nodes: [], total_count: 2 })
+    await act(async () => finishSync())
+    expect(result.current.syncing).toBe(false)
+    expect(result.current.totalCount).toBe(2)
   })
 
   it('renders DingTalk docs inside the knowledge source picker with a virtual all-docs container', async () => {

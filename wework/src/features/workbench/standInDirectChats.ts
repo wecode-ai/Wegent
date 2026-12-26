@@ -14,6 +14,8 @@ export function createStandInDirectChats<
   const byDevice = new Map<string, Map<string, T>>()
   return {
     canonical,
+    isKnownDevice: (device: string) => aliases.has(device),
+    byDevice,
     add(item: T) {
       const origin = item.task.runtimeHandle?.origin as Record<string, unknown> | undefined
       if (

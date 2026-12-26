@@ -249,6 +249,48 @@ pub async fn insert_once(
         .await
 }
 
+/// A terminal report belongs to one attempt. Keep it out of both the bounded
+/// queue envelope and the public timeline. A late delivery can refine it only
+/// under the original project and Issue, in the execution's transaction.
+pub async fn save_member_result(
+    tx: &mut impl MysqlTransaction,
+    project: &str,
+    issue: &str,
+    execution_id: i64,
+    result: &str,
+) -> MysqlResult<()> {
+    save_execution_data(
+        tx,
+        project,
+        issue,
+        &format!("execution-result-{execution_id}"),
+        "execution_result",
+        &json!({"result":result}),
+    )
+    .await
+}
+
+/// Private JSON resources are addressed by their own domain and the owning
+/// Issue. Keep immutable inputs separate from the frequently updated round.
+pub async fn save_execution_data(
+    tx: &mut impl MysqlTransaction,
+    project: &str,
+    issue: &str,
+    id: &str,
+    kind: &str,
+    data: &Value,
+) -> MysqlResult<()> {
+    tx.execute(
+        "INSERT INTO loop_items (id,resource_type,project_space,cloud_project_id,loop_item_id,description,
+           next_item_number,sort_order,assignee_agent_id,metadata,version,created_at,updated_at)
+         VALUES (?,?,'default',?,?,'',1,0,'',?,1,NOW(6),NOW(6))
+         ON DUPLICATE KEY UPDATE metadata=IF(resource_type='execution_result' AND resource_type=VALUES(resource_type)
+           AND cloud_project_id=VALUES(cloud_project_id) AND loop_item_id=VALUES(loop_item_id),VALUES(metadata),metadata)",
+        (id,kind,project,issue,Json(data))
+    ).await?;
+    Ok(())
+}
+
 async fn insert_with_conflict_clause(
     tx: &mut impl MysqlTransaction,
     columns: &[Column],

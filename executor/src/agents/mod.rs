@@ -256,36 +256,62 @@ async fn prepare_standard_codex_request(
     Ok(request)
 }
 
-async fn prepare_claude_process(
+// The command's managed tools stay active until the process future finishes or is cancelled.
+struct PreparedCommand {
+    spec: CommandSpec,
+    control: Option<crate::task_runtime::mcp_http::ControlMcpExecution>,
+}
+
+async fn prepare_process(
+    planner: &AgentCommandPlanner,
+    kind: &AgentKind,
     request: &ExecutionRequest,
-    mut spec: CommandSpec,
     roles: Option<runtime_capabilities::ClaudeCoordinate>,
     mut home: Option<&mut instance_home::ExecutionHome>,
     fields: &[(&str, String)],
-) -> Result<CommandSpec, String> {
+) -> Result<PreparedCommand, String> {
+    let mut spec = planner.command_for(request).inspect_err(|message| {
+        let mut failed_fields = fields.to_vec();
+        failed_fields.push(("error_len", message.len().to_string()));
+        log_executor_event("command planning failed", &failed_fields);
+    })?;
+    let mut command_fields = fields.to_vec();
+    command_fields.push(("program", spec.program().to_owned()));
+    command_fields.push(("arg_count", spec.args().len().to_string()));
+    if let Some(cwd) = spec.current_dir() {
+        command_fields.push(("cwd", cwd.display().to_string()));
+    }
+    log_executor_event("command planned", &command_fields);
+    if *kind != AgentKind::ClaudeCode {
+        return Ok(PreparedCommand {
+            spec,
+            control: None,
+        });
+    }
     if let Some(home) = home.as_mut() {
         spec = home.configure(spec)?;
     }
-    spec = runtime_capabilities::prepare_claude_runtime(request, spec, roles)
+    let mut command = runtime_capabilities::prepare_claude_runtime(request, spec, roles)
         .await
         .inspect_err(|message| {
             let mut fields = fields.to_vec();
             fields.push(("error_len", message.len().to_string()));
             log_executor_event("claude runtime capability preparation failed", &fields);
         })?;
-    restore_claude_plugin_cache(request, &spec);
-    configure_claude_default_settings(request, &spec);
-    configure_claude_file_edit_hooks(request, &spec);
-    spec = git_auth::apply_task_git_authentication(request, spec).inspect_err(|_| {
-        let mut fields = fields.to_vec();
-        fields.push(("reason", "git_auth_failed".to_owned()));
-        log_executor_event("Claude task Git authentication failed", &fields);
-    })?;
-    run_pre_execute_hook(request, &spec).await;
+    restore_claude_plugin_cache(request, &command.spec);
+    configure_claude_default_settings(request, &command.spec);
+    configure_claude_file_edit_hooks(request, &command.spec);
+    command.spec =
+        git_auth::apply_task_git_authentication(request, command.spec).inspect_err(|_| {
+            let mut fields = fields.to_vec();
+            fields.push(("reason", "git_auth_failed".to_owned()));
+            log_executor_event("Claude task Git authentication failed", &fields);
+        })?;
+    run_pre_execute_hook(request, &command.spec).await;
     if let Some(home) = home {
         home.activate()?;
     }
-    Ok(spec)
+    Ok(command)
 }
 
 impl AgentEngine for AgentProcessEngine {
@@ -396,45 +422,26 @@ impl AgentEngine for AgentProcessEngine {
                     {
                         return ExecutionOutcome::Failed { message };
                     }
-                    match planner.command_for(&request) {
-                        Ok(mut spec) => {
-                            let mut command_fields = fields.clone();
-                            command_fields.push(("program", spec.program().to_owned()));
-                            command_fields.push(("arg_count", spec.args().len().to_string()));
-                            if let Some(cwd) = spec.current_dir() {
-                                command_fields.push(("cwd", cwd.display().to_string()));
-                            }
-                            log_executor_event("command planned", &command_fields);
-                            if agent_kind == AgentKind::ClaudeCode {
-                                spec = match prepare_claude_process(
-                                    &request,
-                                    spec,
-                                    roles,
-                                    execution_home.as_mut(),
-                                    &fields,
-                                )
-                                .await
-                                {
-                                    Ok(spec) => spec,
-                                    Err(message) => return ExecutionOutcome::Failed { message },
-                                };
-                            }
-                            drop(capability_lease);
-                            match request_process_engine(&request, &agent_kind, spec) {
-                                Ok(engine) => coordinate_dispatch::summarize(
-                                    engine.run(request).await,
-                                    warnings,
-                                ),
-                                Err(message) => ExecutionOutcome::Failed { message },
-                            }
-                        }
-                        Err(message) => {
-                            let mut failed_fields = fields;
-                            failed_fields.push(("error_len", message.len().to_string()));
-                            log_executor_event("command planning failed", &failed_fields);
-                            ExecutionOutcome::Failed { message }
-                        }
-                    }
+                    let command = match prepare_process(
+                        &planner,
+                        &agent_kind,
+                        &request,
+                        roles,
+                        execution_home.as_mut(),
+                        &fields,
+                    )
+                    .await
+                    {
+                        Ok(command) => command,
+                        Err(message) => return ExecutionOutcome::Failed { message },
+                    };
+                    drop(capability_lease);
+                    let engine = match request_process_engine(&request, &agent_kind, command.spec) {
+                        Ok(engine) => engine,
+                        Err(message) => return ExecutionOutcome::Failed { message },
+                    };
+                    let _control = command.control;
+                    coordinate_dispatch::summarize(engine.run(request).await, warnings)
                 }
             }
         })
@@ -545,51 +552,38 @@ impl AgentEngine for AgentProcessEngine {
                     {
                         return ExecutionOutcome::Failed { message };
                     }
-                    match planner.command_for(&request) {
-                        Ok(mut spec) => {
-                            let mut command_fields = fields.clone();
-                            command_fields.push(("program", spec.program().to_owned()));
-                            command_fields.push(("arg_count", spec.args().len().to_string()));
-                            if let Some(cwd) = spec.current_dir() {
-                                command_fields.push(("cwd", cwd.display().to_string()));
-                            }
-                            log_executor_event("command planned", &command_fields);
-                            if agent_kind == AgentKind::ClaudeCode {
-                                spec = match prepare_claude_process(
-                                    &request,
-                                    spec,
-                                    roles,
-                                    execution_home.as_mut(),
-                                    &fields,
-                                )
+                    let command = match prepare_process(
+                        &planner,
+                        &agent_kind,
+                        &request,
+                        roles,
+                        execution_home.as_mut(),
+                        &fields,
+                    )
+                    .await
+                    {
+                        Ok(command) => command,
+                        Err(message) => return ExecutionOutcome::Failed { message },
+                    };
+                    drop(capability_lease);
+                    let workspace = command.spec.current_dir().map(PathBuf::from);
+                    let engine = match request_process_engine(&request, &agent_kind, command.spec) {
+                        Ok(engine) => engine,
+                        Err(message) => return ExecutionOutcome::Failed { message },
+                    };
+                    let outcome = completed_file_changes::capture_completed_file_changes(
+                        &request,
+                        workspace,
+                        &builder,
+                        || async {
+                            let _control = command.control;
+                            engine
+                                .run_with_events(request.clone(), sink, builder.clone())
                                 .await
-                                {
-                                    Ok(spec) => spec,
-                                    Err(message) => return ExecutionOutcome::Failed { message },
-                                };
-                            }
-                            drop(capability_lease);
-                            let workspace = spec.current_dir().map(PathBuf::from);
-                            let engine = match request_process_engine(&request, &agent_kind, spec) {
-                                Ok(engine) => engine,
-                                Err(message) => return ExecutionOutcome::Failed { message },
-                            };
-                            let outcome = completed_file_changes::capture_completed_file_changes(
-                                &request,
-                                workspace,
-                                &builder,
-                                || engine.run_with_events(request.clone(), sink, builder.clone()),
-                            )
-                            .await;
-                            coordinate_dispatch::summarize(outcome, warnings)
-                        }
-                        Err(message) => {
-                            let mut failed_fields = fields;
-                            failed_fields.push(("error_len", message.len().to_string()));
-                            log_executor_event("command planning failed", &failed_fields);
-                            ExecutionOutcome::Failed { message }
-                        }
-                    }
+                        },
+                    )
+                    .await;
+                    coordinate_dispatch::summarize(outcome, warnings)
                 }
             }
         })

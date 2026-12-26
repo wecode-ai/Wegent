@@ -6,9 +6,13 @@ use sha2::{Digest, Sha256};
 
 use crate::http_compat::FastApiError;
 
+pub fn decode_share_token(token: &str) -> std::borrow::Cow<'_, str> {
+    percent_encoding::percent_decode_str(token).decode_utf8_lossy()
+}
+
 pub fn token_hash(token: &str) -> String {
     // Historical AES links quote '+' and '='; do not interpret raw '+' as space.
-    let normalized = token.replace("%2B", "+").replace("%3D", "=");
+    let normalized = decode_share_token(token);
     let digest = Sha256::digest(normalized.as_bytes());
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -43,6 +47,8 @@ mod tests {
     #[test]
     fn historical_url_quoting_preserves_plus() {
         assert_eq!(token_hash("aes%2B%3D"), token_hash("aes+="));
+        assert_eq!(token_hash("%61es%2b%3d"), token_hash("aes+="));
+        assert_ne!(token_hash("aes%252B"), token_hash("aes+"));
         assert_ne!(token_hash("aes+="), token_hash("aes ="));
     }
 }

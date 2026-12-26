@@ -285,6 +285,23 @@ impl AgentEngine for CompletionEngine {
     }
 }
 
+#[derive(Clone)]
+struct ManagedWireSink {
+    inner: LocalBackendEventSink<SocketIoTransport>,
+    terminal_ready: mpsc::Sender<String>,
+}
+
+impl EventSink for ManagedWireSink {
+    type SendFuture = <LocalBackendEventSink<SocketIoTransport> as EventSink>::SendFuture;
+
+    fn send(&self, event: EventEnvelope) -> Self::SendFuture {
+        if event.event_type == "response.completed" {
+            self.terminal_ready.try_send(event.task_id.clone()).unwrap();
+        }
+        self.inner.send(event)
+    }
+}
+
 async fn send_managed_completions(cases: Vec<ScriptedCompletion>, root: &Path) -> Vec<String> {
     let count = cases.len();
     let mut device = WireDevice::connect(root).await;
@@ -298,9 +315,13 @@ async fn send_managed_completions(cases: Vec<ScriptedCompletion>, root: &Path) -
         )),
         release: Arc::new(tokio::sync::Notify::new()),
     };
+    let (terminal_ready, mut terminals_ready) = mpsc::channel(1);
     let runner = PlatformTaskAdapter::new(
         engine.clone(),
-        LocalBackendEventSink::new(device.client.clone()),
+        ManagedWireSink {
+            inner: LocalBackendEventSink::new(device.client.clone()),
+            terminal_ready,
+        },
         Arc::new(crate::runtime_work::RuntimeWorkRpcHandler::new(
             "test", "unused",
         )),
@@ -323,13 +344,19 @@ async fn send_managed_completions(cases: Vec<ScriptedCompletion>, root: &Path) -
             })
             .await;
         assert_eq!(accepted.status, TaskStatus::Running);
-        assert_eq!(runner.running_task_ids(), [task_id]);
+        assert_eq!(runner.running_task_ids(), std::slice::from_ref(&task_id));
         let created = device.next_frame().await;
         let created: Value =
             serde_json::from_str(created.strip_prefix("42/local-executor,").unwrap()).unwrap();
         assert_eq!(created[0], "response.created");
         assert_eq!(created[1]["data"]["shell_type"], "claudecode");
         engine.release.notify_one();
+        // The runner journals the full completion before handing it to the socket.
+        // Bound that step separately from receiving the size-limited wire frame.
+        let ready = timeout(Duration::from_secs(5), terminals_ready.recv())
+            .await
+            .unwrap_or_else(|_| panic!("task {task_id} did not reach terminal delivery"));
+        assert_eq!(ready.as_ref(), Some(&task_id));
         terminals.push(device.next_frame().await);
         assert!(runner.running_task_ids().is_empty());
     }

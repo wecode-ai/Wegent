@@ -10,10 +10,6 @@ jest.mock('@/apis/knowledge', () => ({
   listDocuments: jest.fn(),
 }))
 
-jest.mock('@/features/tasks/components/chat/DingTalkDocContextSelector', () => ({
-  useDingTalkDocTrees: () => ({ loading: false, error: null, roots: [] }),
-}))
-
 jest.mock('@/features/tasks/components/chat/DingTalkKnowledgePicker', () => ({
   countDingTalkNodes: jest.fn(() => 0),
   DingTalkDocsRootRow: () => null,

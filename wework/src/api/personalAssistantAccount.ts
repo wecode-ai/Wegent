@@ -1,3 +1,4 @@
+import { createAccountObserver } from './assistantChatDirectory'
 import { runnerModelIdentity, type RunnerModelIdentity } from '@wegent/collaboration'
 import type { HttpClient } from './http'
 import type {
@@ -78,8 +79,11 @@ export interface PersonalAssistantDefinitionInput {
   settings?: PersonalAssistantDefinitionSettings
 }
 
+export type AssistantGroupVisibility = 'owners' | 'private'
+
 export type PersonalAssistantAccount = {
   revision: string
+  groupVisibility?: AssistantGroupVisibility
   retiredRoleIds: string[]
   definitions: PersonalAssistantDefinition[]
   stopIntents?: PersonalAssistantStopIntent[]
@@ -108,6 +112,9 @@ function readAssistantAccount(response: AccountResponse): PersonalAssistantAccou
     !reference?.name ||
     !reference.namespace ||
     typeof account.revision !== 'string' ||
+    (account.groupVisibility !== undefined &&
+      account.groupVisibility !== 'owners' &&
+      account.groupVisibility !== 'private') ||
     !Array.isArray(account.retiredRoleIds) ||
     !Array.isArray(account.definitions) ||
     account.definitions.some(
@@ -240,6 +247,9 @@ export function assistantDefinitionInputs(
 }
 
 export function createPersonalAssistantAccountApi(client: HttpClient) {
+  const accounts = createAccountObserver()
+  let nextReadId = 0
+  let lastReadId = 0
   let nextMutationId = 0
   let lastPublishedMutationId = 0
   let lastPublishedStopId = 0
@@ -263,13 +273,22 @@ export function createPersonalAssistantAccountApi(client: HttpClient) {
       lastPublishedMutationId = mutationId
     }
     lastPublishedRevision = assistant.revision
+    accounts.receive(assistant)
     publishPersonalAssistantAccount(assistant, api)
   }
   const api = {
+    subscribeAccounts: accounts.subscribe,
     async get(signal?: AbortSignal) {
-      return readAssistantAccount(
+      const readId = ++nextReadId
+      const mutation = lastPublishedMutationId
+      const account = readAssistantAccount(
         await client.get<AccountResponse>('/v1/personal-assistant', { signal })
       )
+      if (!signal?.aborted && mutation === lastPublishedMutationId && readId > lastReadId) {
+        lastReadId = readId
+        accounts.receive(account)
+      }
+      return account
     },
     async initialize(name: string, settings?: PersonalStandInSettings, defaultDevice?: string) {
       const mutationId = ++nextMutationId
@@ -280,6 +299,15 @@ export function createPersonalAssistantAccountApi(client: HttpClient) {
       )
       if (!assistant) throw new Error('Personal assistant initialization returned no definition')
       publishIfLatest(mutationId, assistant)
+      return assistant
+    },
+    async updateGroupVisibility(revision: string, groupVisibility: AssistantGroupVisibility) {
+      const assistant = readAssistantAccount(
+        await client.patch<AccountResponse>('/v1/personal-assistant', { revision, groupVisibility })
+      )
+      if (!assistant || (assistant.groupVisibility ?? 'owners') !== groupVisibility)
+        throw new Error('Personal assistant group visibility was not confirmed')
+      // The account editor accepts this revision. No project roster or device changed.
       return assistant
     },
     async updateDefinitions(

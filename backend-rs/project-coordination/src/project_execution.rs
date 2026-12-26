@@ -4,6 +4,8 @@ use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};
 use chrono::NaiveDateTime;
 use serde_json::{Value, json};
 
+pub mod dispatch;
+pub mod manager_reply;
 pub mod progress;
 
 pub const STALL_NOTE: &str = "AI 执行超过 20 分钟未产生任何输出，已自动停止（疑似卡死）";

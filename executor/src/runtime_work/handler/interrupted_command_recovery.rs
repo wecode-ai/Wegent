@@ -9,6 +9,35 @@ pub(in crate::runtime_work::handler) const INTERRUPTED_TURN: &str = "wegent_inte
 pub(in crate::runtime_work::handler) const CONTINUATION_BINDING: &str =
     "interruptedContinuationBinding";
 
+fn supports_native_recovery(turn: &SpawnTurnRequest) -> bool {
+    is_codex_runtime(&turn.runtime)
+        && turn.platform_command.is_none()
+        && !turn.request.ephemeral
+        && !turn.request.extra.contains_key(quota_recovery::MARKER)
+}
+
+/// Give ordinary native turns the same durable ownership as RPC commands.
+/// The identity is internal and never substitutes for a caller's replay key.
+pub(in crate::runtime_work::handler) fn bind_recovery_command(turn: &mut SpawnTurnRequest) {
+    if !supports_native_recovery(turn)
+        || turn.request.extra.contains_key("runtime_command_id")
+        || !turn
+            .request
+            .extra
+            .get("user_id")
+            .and_then(Value::as_i64)
+            .is_some_and(|id| id >= 0)
+    {
+        return;
+    }
+    let request = &mut turn.request;
+    let id = uuid::Uuid::new_v4().to_string();
+    request.extra.insert("runtime_command_id".into(), json!(id));
+    request
+        .extra
+        .insert("runtime_command_input".into(), json!({"recoveryId":id}));
+}
+
 /// Resume owned native work ahead of follow-up messages in the same session.
 pub(in crate::runtime_work::handler) fn restore_interrupted_turns(
     store: &RuntimeWorkStore,
@@ -21,18 +50,11 @@ pub(in crate::runtime_work::handler) fn restore_interrupted_turns(
     // Recovery and replay evidence must read the same loaded task projections.
     store.refresh_index_from_disk_if_changed();
     let mut legacy_replays = submitted_model::RestoredLegacyOwnerReplays::default();
-    for command in state.commands.values_mut() {
+    state.commands.retain(|_, command| {
         let task = &command.turn.local_task_id;
         let recoverable = command.state == CommandState::RecoveryRequired
             && !command.is_owner_abandoned()
-            && is_codex_runtime(&command.turn.runtime)
-            && command.turn.platform_command.is_none()
-            && !command.turn.request.ephemeral
-            && !command
-                .turn
-                .request
-                .extra
-                .contains_key(quota_recovery::MARKER)
+            && supports_native_recovery(&command.turn)
             && !state.active_goal_turns.contains_key(task);
         if recoverable {
             let task = task.clone();
@@ -44,9 +66,15 @@ pub(in crate::runtime_work::handler) fn restore_interrupted_turns(
                 state.queued_turns.push_front(turn);
             }
         }
+        // The restored queue owns the continuation until dispatch. Internal
+        // requests have no external receipt to retain or reconcile on demand.
+        if is_recovery_only(&command.turn) {
+            return false;
+        }
         // Recovery may have supplied the native binding required by the projection.
         legacy_replays.record(store, command, device);
-    }
+        true
+    });
     legacy_replays.into_index()
 }
 

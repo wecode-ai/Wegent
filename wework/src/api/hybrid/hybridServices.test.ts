@@ -232,6 +232,67 @@ test('rejects a side chat before the remote App HTTP transport can discard the s
   expect(fetch).toHaveBeenCalledTimes(2)
 })
 
+test('routes peer App composer catalog and plugin image reads to canonical execution_target_id', async () => {
+  status.mockResolvedValue({ running: true, ready: true, deviceId: 'desktop' })
+  const app = {
+    id: 2,
+    device_id: 'remote',
+    app_device_id: 'remote-alias',
+    device_type: 'app',
+    name: 'Remote',
+    status: 'online',
+    execution_target_id: 'remote-runtime',
+    runtime_features: { remoteTaskAccess: { version: 1, enabled: true } },
+  }
+  const fetch = vi.fn(async (url: string) =>
+    url.includes('/plugins/installed')
+      ? Response.json({ items: [] })
+      : Response.json({ items: [app] })
+  )
+  vi.stubGlobal('fetch', fetch)
+  remoteRequest.mockImplementation(async (method: string) => {
+    if (method === 'runtime.composer.catalog.read') {
+      return {
+        taskId: 'peer-task',
+        workspacePath: '/peer-workspace',
+        projectPluginIds: [],
+        apps: [],
+        skills: [],
+        marketplaces: [],
+        store: { storePath: '/store', plugins: [] },
+      }
+    }
+    if (method === 'runtime.composer.plugin_image.read') {
+      return { mimeType: 'image/png', bytesBase64: 'AA==' }
+    }
+    return {}
+  })
+  const { composerCatalogApi, cloudBackgroundApi } = createServices()
+  await cloudBackgroundApi!.listDevices!()
+
+  await expect(
+    composerCatalogApi!.readCatalog({ deviceId: 'remote-alias', taskId: 'peer-task' }, true)
+  ).resolves.toMatchObject({
+    taskId: 'peer-task',
+    workspacePath: '/peer-workspace',
+    cloudInventoryDeviceId: 'remote-runtime',
+  })
+  expect(remoteRequest).toHaveBeenCalledWith(
+    'runtime.composer.catalog.read',
+    { taskId: 'peer-task', forceRefresh: true },
+    'remote-runtime'
+  )
+
+  await expect(
+    composerCatalogApi!.readPluginImage!('remote-alias', '/plugins/pdf/icon.png')
+  ).resolves.toEqual({ mimeType: 'image/png', bytesBase64: 'AA==' })
+  expect(remoteRequest).toHaveBeenCalledWith(
+    'runtime.composer.plugin_image.read',
+    { path: '/plugins/pdf/icon.png' },
+    'remote-runtime'
+  )
+})
+
 test('refreshes an offline relay on demand and reuses the recovered route', async () => {
   status.mockResolvedValue({ running: false, deviceId: 'desktop' })
   const remote = { id: 2, device_id: 'remote', device_type: 'remote', name: 'Remote' }
@@ -260,6 +321,52 @@ test('refreshes an offline relay on demand and reuses the recovered route', asyn
   expect(
     remoteRequest.mock.calls.filter(([method]) => method === 'runtime.tasks.send')
   ).toHaveLength(2)
+})
+
+test('binds plugin changes to the selected marketplace and observed device lifetime', async () => {
+  status.mockResolvedValue({ running: false, deviceId: 'desktop' })
+  const remote = {
+    id: 2,
+    device_id: 'remote',
+    device_type: 'remote',
+    name: 'Remote',
+    status: 'online',
+    runtime_instance_id: 'first',
+  }
+  vi.stubGlobal('fetch', async () => Response.json({ items: [remote] }))
+  const enabled = new Map([
+    ['alpha', true],
+    ['beta', true],
+    ['wegent', true],
+  ])
+  remoteRequest.mockImplementation(async (_, { method, params }, deviceId) => {
+    if (deviceId !== 'remote') throw new Error('Wrong device')
+    if (method === 'plugin/installed')
+      return {
+        marketplaces: Array.from(enabled, ([name, active]) => ({
+          name,
+          plugins: [{ name: 'search', enabled: active }],
+        })),
+      }
+    if (method !== 'config/value/write') throw new Error('Unexpected marketplace discovery')
+    const market = /^plugins\."search@([^"]+)"\.enabled$/.exec(params.keyPath)?.[1]
+    if (!market) throw new Error('Missing marketplace')
+    enabled.set(market, params.value)
+    return {}
+  })
+  const { cloudBackgroundApi, projectDevicePluginApi } = createServices()
+  await cloudBackgroundApi!.listDevices!()
+  const api = projectDevicePluginApi!('remote')
+  const [, beta, managed] = await api.readInstalledPlugins()
+  await expect(api.setPluginEnabled(managed!, false)).rejects.toThrow()
+  await api.setPluginEnabled(beta!, false)
+  const refreshed = await api.readInstalledPlugins()
+  expect(refreshed.map(plugin => plugin.spec.enabled)).toEqual([true, false, true])
+  remote.runtime_instance_id = 'replacement'
+  await cloudBackgroundApi!.listDevices!()
+  await expect(api.setPluginEnabled(refreshed[0]!, false)).rejects.toThrow()
+  expect(enabled.get('alpha')).toBe(true)
+  expect(request).not.toHaveBeenCalled()
 })
 
 test('reports cloud catalog failures, shares a retry, and removes revoked models from the mixed catalog', async () => {

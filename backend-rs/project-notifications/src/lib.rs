@@ -155,6 +155,9 @@ pub async fn create_with_preferences_on(
     let pending = prepare(user, kind, title, body, payload, preferences);
     if pending.stored {
         let id = pending.id();
+        let title = pending.notification["title"]
+            .as_str()
+            .expect("notification title");
         let url = pending.notification["url"].as_str().unwrap_or_default();
         let now = Utc::now().naive_utc();
         tx.execute("INSERT INTO wework_notifications (id,user_id,actor_user_id,kind,title,body,url,payload,created_at,is_read,read_status_changed_at) VALUES (?,?,?,?,?,?,?,?,?,false,?)",(id,user,actor,kind,title,body,url,Json(pending.notification["payload"].clone()),now,now)).await?;
@@ -235,6 +238,12 @@ pub fn prepare_with_id(
         url.push_str("/comments/");
         url.push_str(&encode(comment));
     }
+    // The Issue title can already span 255 characters before adding an
+    // assignment prefix. Truncate the preview only, preserving the payload.
+    let title = title
+        .char_indices()
+        .nth(256)
+        .map_or(title, |(end, _)| &title[..end]);
     Pending {
         notification: json!({"id":id,"user_id":user,"kind":kind,"title":title,"body":body,"url":url,"payload":payload}),
         channels,
@@ -264,10 +273,7 @@ pub async fn stand_in_start_failure_on(
             "助理未能启动。请检查助理的运行环境后重试。",
         ),
     };
-    let notification_title = format!("助理启动失败：{title}")
-        .chars()
-        .take(256)
-        .collect::<String>();
+    let notification_title = format!("助理启动失败：{title}");
     create_on(
         tx,
         user,
@@ -298,6 +304,14 @@ pub async fn target(
             .fetch_optional("SELECT user_name FROM users WHERE id=?", (assignee,))
             .await?
     };
+    Ok(target_with_name(
+        project,
+        issue,
+        name.as_ref().map(|user| user.user_name.as_str()),
+    ))
+}
+
+fn target_with_name(project: &Node, issue: &Node, name: Option<&str>) -> Value {
     let key = if !issue.name.trim().is_empty() {
         Some(issue.name.trim())
     } else if regex::Regex::new(r"^[A-Za-z0-9]+-\d+$")
@@ -309,12 +323,12 @@ pub async fn target(
         None
     };
     let status = status_name(project, &issue.status);
-    let mut payload = json!({"projectId":project.id,"projectName":project.name,"itemId":issue.id,"itemKey":key,"itemTitle":issue.title,"itemStatus":if status.is_empty(){issue.status.as_str()}else{status.as_str()},"itemPriority":issue.priority,"itemDueAt":issue.due_at.filter(|value|value.and_utc().timestamp()>86400).map(|value|value.format("%Y-%m-%dT%H:%M:%S%.f").to_string()),"assigneeName":name.map(|user|user.user_name)});
+    let mut payload = json!({"projectId":project.id,"projectName":project.name,"itemId":issue.id,"itemKey":key,"itemTitle":issue.title,"itemStatus":if status.is_empty(){issue.status.as_str()}else{status.as_str()},"itemPriority":issue.priority,"itemDueAt":issue.due_at.filter(|value|value.and_utc().timestamp()>86400).map(|value|value.format("%Y-%m-%dT%H:%M:%S%.f").to_string()),"assigneeName":name});
     payload
         .as_object_mut()
         .unwrap()
         .retain(|_, value| !value.is_null() && value.as_str() != Some(""));
-    Ok(payload)
+    payload
 }
 
 fn detail_preview(text: &str) -> String {
@@ -382,6 +396,57 @@ pub async fn direct_human_on(
     if let Some(actor) = actor_name {
         payload["actorName"] = json!(actor.user_name);
     }
+    enrich_assignment(&mut payload, issue, assignee, assignment, &human_id);
+    Ok(Some(
+        create_on(
+            tx,
+            user,
+            actor,
+            "issue_dispatch_assignment",
+            &format!("新任务：{}", issue.title.trim()),
+            &detail_preview(issue.description.trim()),
+            payload,
+        )
+        .await?,
+    ))
+}
+
+/// The Issue and first assignment were created under the same intent lock.
+/// Use the resolved members instead of querying notification history and
+/// both accounts again for every child.
+pub fn initial_assignment(
+    project: &Node,
+    issue: &Node,
+    actor: &wegent_project_coordination::cloud_projects::members::DispatchMember,
+    assignee: &wegent_project_coordination::cloud_projects::members::DispatchMember,
+    assignment: &str,
+) -> Pending {
+    let mut payload = target_with_name(project, issue, Some(&assignee.user_name));
+    payload["actorName"] = json!(actor.user_name);
+    enrich_assignment(
+        &mut payload,
+        issue,
+        &assignee.user_name,
+        assignment,
+        &direct_human_id(&issue.id, assignment),
+    );
+    prepare(
+        i64::from(assignee.id),
+        "issue_dispatch_assignment",
+        &format!("新任务：{}", issue.title.trim()),
+        &detail_preview(issue.description.trim()),
+        payload,
+        assignee.preferences.as_deref(),
+    )
+}
+
+fn enrich_assignment(
+    payload: &mut Value,
+    issue: &Node,
+    assignee: &str,
+    assignment: &str,
+    human_id: &str,
+) {
     let title = issue.title.trim();
     let instructions = if issue.description.trim().is_empty() {
         title
@@ -407,18 +472,6 @@ pub async fn direct_human_on(
     ] {
         payload[key] = value;
     }
-    Ok(Some(
-        create_on(
-            tx,
-            user,
-            actor,
-            "issue_dispatch_assignment",
-            &format!("新任务：{title}"),
-            &detail_preview(issue.description.trim()),
-            payload,
-        )
-        .await?,
-    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -465,7 +518,10 @@ pub async fn execution_on(
         &issue.title
     };
     let tail = execution_tail(status);
-    let body = if detail.trim().is_empty() {
+    // Execution results stay on the task. All notification channels share
+    // the same bounded preview, even for reports larger than a MySQL TEXT.
+    let detail = detail.trim();
+    let body = if detail.is_empty() {
         match status {
             "pending_approval" => "机器人任务已进入队列，需要你确认后才会开始执行。".into(),
             "waiting_runtime" => "任务已就绪，选择设备和模型后即可开始执行。".into(),
@@ -475,7 +531,7 @@ pub async fn execution_on(
             _ => "任务已取消。".into(),
         }
     } else {
-        detail.trim().into()
+        detail_preview(detail)
     };
     Ok(Some(
         create_on(
@@ -771,6 +827,24 @@ mod tests {
         assert!(selected.system);
         assert!(!selected.im);
     }
+    #[test]
+    fn a_full_issue_title_still_fits_the_prefixed_inbox_notice() {
+        let title = "审".repeat(255);
+        let notice = prepare(
+            7,
+            "issue_dispatch_assignment",
+            &format!("新任务：{title}"),
+            "",
+            json!({"taskTitle": title}),
+            None,
+        );
+        assert_eq!(
+            notice.fields()["title"],
+            format!("新任务：{}", "审".repeat(252))
+        );
+        assert_eq!(notice.fields()["payload"]["taskTitle"], title);
+    }
+
     #[test]
     fn notification_ids_are_uuid4() {
         let id = uuid();

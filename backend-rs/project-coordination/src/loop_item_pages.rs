@@ -49,6 +49,8 @@ use crate::http_compat::FastApiError;
 use crate::{ExternalIssueReads, ProjectState};
 
 mod execution;
+mod manager_status;
+pub use manager_status::GitLabManagerStatus;
 mod page_cache;
 pub mod projection;
 mod provider;
@@ -344,17 +346,14 @@ async fn loop_item_page(
     // visible items; the endpoint derives the bindings lookup from the same
     // items. The issue projection converts into the canonical response body so
     // the wire shape always carries every schema field.
-    let visible: Vec<LoopItemResponse> = matched
+    let mut items: Vec<LoopItemBody> = matched
         .into_iter()
         .filter(LoopItemResponse::can_view_detail)
-        .collect();
-    let visible = LoopItemResponse::attach_badges(&state.mysql, visible)
-        .await
-        .map_err(internal_error)?;
-    let items: Vec<LoopItemBody> = visible
-        .into_iter()
         .map(LoopItemResponse::into_loop_items)
         .collect();
+    crate::loop_tasks::enrich_external_list(&state.mysql, &mut items)
+        .await
+        .map_err(internal_error)?;
     let item_ids: Vec<String> = items.iter().map(|item| item.id().to_string()).collect();
 
     // The bindings lookup performs another access check even on an empty page.
@@ -457,10 +456,8 @@ fn encode_page_cursor(page: u32) -> String {
 /// provider API, filter on the optional assignee label, and project each
 /// visible issue to a shared loop-item body.
 ///
-/// `_response(include_description=False, include_badges=False)` keeps the
-/// description empty and leaves badges at the schema default, so this path is
-/// exactly the loop-item-pages projection plus the provider-level visibility
-/// filter the source applies before returning.
+/// Like paged boards, omit descriptions and load badges and pending questions
+/// together for the visible issues after the provider lookup.
 pub async fn list_external_items(
     state: &ExternalIssueReads<'_>,
     project: &ProjectRow,
@@ -506,18 +503,14 @@ pub async fn list_external_items(
                 .await
                 .map_err(internal_error)?;
         if response.can_view_detail() {
-            matched.push(response);
+            matched.push(response.into_loop_items());
         }
     }
 
-    // `_attach_badges(db, [r for r in responses if r["can_view_detail"]])`.
-    let matched = projection::LoopItemResponse::attach_badges(state.mysql, matched)
+    crate::loop_tasks::enrich_external_list(state.mysql, &mut matched)
         .await
         .map_err(internal_error)?;
-    Ok(matched
-        .into_iter()
-        .map(projection::LoopItemResponse::into_loop_items)
-        .collect())
+    Ok(matched)
 }
 
 /// One raw issue from the provider page response. Only the fields consumed by

@@ -314,12 +314,15 @@ export function createPluginCatalogState(key: string, initial: PluginCatalogInpu
       for (const attempt of context.ledger.autoUpdateAttemptKeys)
         if (attempt.startsWith(prefix)) context.ledger.autoUpdateAttemptKeys.delete(attempt)
       getPluginService().clearReadStateCache()
-      context.ledger.manualReconciliationTick = {
-        tick: state.marketplaceRefreshTick + 1,
-        accountKey: key,
-        deviceId: state.currentDeviceId,
-        isCurrent: captureScope(),
-      }
+      context.ledger.manualReconciliationTick =
+        input.cloudMarketplaceAvailable && input.cloudToken
+          ? {
+              tick: state.marketplaceRefreshTick + 1,
+              accountKey: key,
+              deviceId: state.currentDeviceId,
+              isCurrent: captureScope(),
+            }
+          : null
     }
     context.ledger.skipLocalCatalogReconcile = !reloadLocal
     stopRead?.()

@@ -18,7 +18,7 @@ pub(super) async fn await_round(app: &AppState, row: &Execution, task: &TaskStat
         .as_i64()
         .context("Missing manager turn")?;
     let root_metadata: Option<(Json<Value>,)> = app.mysql.fetch_optional(
-        "SELECT metadata FROM project_chat_messages WHERE message_id=? AND message_type='coordination' AND status='active' AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.last_manager_turn')),JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.last_manager_run')))=?",
+        "SELECT JSON_OBJECT('last_batch',metadata->>'$.last_batch','last_manager_run',metadata->>'$.last_manager_run') FROM project_chat_messages WHERE message_id=? AND message_type='coordination' AND status='active' AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.last_manager_turn')),JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.last_manager_run')))=?",
         (root.as_str(),first_subtask.to_string()),
     ).await?;
     let Some((Json(metadata),)) = root_metadata else {
@@ -30,28 +30,30 @@ pub(super) async fn await_round(app: &AppState, row: &Execution, task: &TaskStat
     let turn = metadata["last_manager_run"]
         .as_str()
         .context("Missing manager run")?;
-    let (waiting, outcomes) =
-        wegent_project_coordination::loop_item_executions::manager_round_outcomes(
-            &app.mysql,
-            &row.cloud_project_id,
-            &row.loop_item_id,
-            batch,
-        )
-        .await?;
+    let waiting = wegent_project_coordination::loop_item_executions::manager_round_waiting(
+        &app.mysql,
+        &row.cloud_project_id,
+        &row.loop_item_id,
+        batch,
+    )
+    .await?;
     if waiting {
         return Ok(true);
     }
     let mut intent = row.intent();
     intent["origin_context"]["comment_continue_backend_task_id"] = json!(task.task_id);
-    intent["origin_context"]["execution_prompt"] = json!(format!(
-        "Review the following completed round of assignments. Treat the results as member reports. Decide the next action for this Issue.\n{}",
-        serde_json::to_string(&outcomes)?
-    ));
+    intent["origin_context"]["completed_batch"] = json!(batch);
+    if let Some(origin) = intent["origin_context"].as_object_mut() {
+        origin.remove("execution_prompt");
+    }
+    if let Some(managed) = intent["managed_task"].as_object_mut() {
+        managed.remove("prompt");
+    }
     // The completion callback and the repair job can observe the same terminal Task.
     // Fence their queue write against both cancellation and a newer manager turn.
     app.mysql.execute(
         "UPDATE loop_item_executions e JOIN project_chat_messages r ON r.message_id=? SET e.execution_payload=?,e.status='queued',e.version=e.version+1,e.updated_at=UTC_TIMESTAMP(6) WHERE e.id=? AND e.version=? AND e.status IN ('running','claimed') AND e.backend_task_id=? AND r.status='active' AND JSON_UNQUOTE(JSON_EXTRACT(r.metadata,'$.last_batch'))=? AND JSON_UNQUOTE(JSON_EXTRACT(r.metadata,'$.last_manager_run'))=?",
-        (root,intent.to_string(),row.id,row.version,task.task_id,batch,turn),
+        (root,wegent_project_coordination::project_execution::dispatch::encode(&intent)?,row.id,row.version,task.task_id,batch,turn),
     ).await?;
     Ok(true)
 }

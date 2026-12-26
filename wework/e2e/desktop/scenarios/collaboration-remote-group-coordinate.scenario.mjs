@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createRemoteManagerCancellation } from '../modules/remote-manager-cancellation.mjs'
+import { blockingQuestion } from '../modules/collaboration-blocking-question.mjs'
 
 import {
   assistantMessage,
@@ -84,7 +85,9 @@ const MEMBER_PROGRESS = '准备好了待复核的执行证据。'
 const INITIAL_MANAGER_OUTPUT = '第一轮两个任务已交给 Executor 并发执行，等待全部结果。'
 const MANAGER_ROOT_COMMENT = '负责人已收到两份交付，正在核对一致性。'
 const MANAGER_REQUEST_CONTEXT = 'You are the manager for one project Issue.'
-const GROUP_RULES = `${MARKER} 协作规则：每轮任务必须独立可验收，全部返回后由负责人评估并显式提交待确认。`
+// Repeating these UTF-8 rules in the queued origin, request origin and
+// generated prompt used to overflow TEXT. The manager must see the last line.
+const GROUP_RULES = `${MARKER} ${'核对流程。'.repeat(1600)}协作规则：每轮任务必须独立可验收，全部返回后由负责人评估并显式提交待确认。`
 const MANAGER_DECISION = '确认保持存量用户现状，限定本仓并新增隐私项。'
 const CALLS = {
   rootComment: `${MARKER}-root-comment`,
@@ -397,6 +400,7 @@ export async function createDesktopScenario({
   let managerRuns = 0
   let managerReplyRequests = 0
   let managerRootCommentPosted = false
+  let pendingQuestion
   const deliveryEvidencePath = join(workspacePath, `delivery-evidence-${process.pid}.txt`)
   const deliveryEvidenceText = `${MARKER} delivery evidence`
   const cancellation = createRemoteManagerCancellation()
@@ -471,6 +475,10 @@ export async function createDesktopScenario({
 
       const requestRole = collaborationRequestRole(body)
       assert.ok(requestRole, '协作调度请求没有携带明确的 manager/member 请求上下文')
+      if (pendingQuestion) {
+        writeEvents(response, responseId, await pendingQuestion.events(body, requestRole))
+        return true
+      }
       if (requestRole === 'manager' && requestText.includes(cancellation.title)) {
         cancellation.hold(request, response)
         return true
@@ -1196,6 +1204,11 @@ export async function createDesktopScenario({
       })
       const memberLink = scoped(`[data-testid="cloud-task-activity-open-task-${memberMessageId}"]`)
       await control.command('scrollIntoView', scoped(`[data-testid="${memberCard}"]`))
+      assert.doesNotMatch(
+        await control.command('getText', scoped(`[data-testid="${memberCard}"]`)),
+        /开始处理/,
+        '成员任务卡应保留回复和任务入口，不重复显示启动文案'
+      )
       await control.command('clickWhenEnabled', memberLink, { timeoutMs: uiTimeoutMs })
       const memberPanel = scoped('[data-testid="work-item-task-chat-panel"]')
       await control.command('waitFor', `${memberPanel} [data-testid="message-assistant"]`, {
@@ -1263,6 +1276,30 @@ export async function createDesktopScenario({
       )
       await captureScreenshot(control, 'remote-group-coordinate-06-member-reply.png', 'body')
 
+      await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
+      await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
+      const questionIssue = await createIssue(
+        control,
+        request,
+        project.id,
+        uiTimeoutMs,
+        '执行成员向用户提问后继续原派工'
+      )
+      pendingQuestion = blockingQuestion({
+        request,
+        projectId: project.id,
+        issueId: questionIssue.id,
+        memberId: collectorAgentId,
+        user: await request('/api/users/me'),
+      })
+      await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
+      await pendingQuestion.verify(async (card, answer) => {
+        await control.command('waitFor', scoped(`[data-testid="${card}"]`), {
+          timeoutMs: uiTimeoutMs,
+        })
+        await replyToActivity(control, card, answer)
+      }, modelResponseTimeoutMs)
+      pendingQuestion = undefined
       await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
       await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
       const stopIssue = await createIssue(

@@ -1,9 +1,6 @@
-import { parseCollaborationExpDeepLink } from '../../../dsh/ui-collaboration-exp/routing'
-
 export { weworkIssueScheme } from '@wegent/collaboration/weworkLinks'
 
 export type WeworkDestination =
-  | { kind: 'collaboration-exp'; contentRoute: string }
   | { kind: 'boards' }
   | { kind: 'assistant'; userId: number; deviceId: string; roleId: string }
   | { kind: 'personal-issue'; issueId: string }
@@ -66,10 +63,6 @@ function segment(value: string, limit = 128): string | null {
 }
 
 export function parseWeworkScheme(input: string): WeworkDestination | null {
-  if (input.startsWith('wework://collaboration-exp')) {
-    const contentRoute = parseCollaborationExpDeepLink(input)
-    return contentRoute ? { kind: 'collaboration-exp', contentRoute } : null
-  }
   try {
     if (
       !input.startsWith('wework://') ||
@@ -154,7 +147,6 @@ export function weworkDestinationRoute(
   destination: WeworkDestination,
   focusRequest?: string
 ): string {
-  if (destination.kind === 'collaboration-exp') return destination.contentRoute
   if (destination.kind === 'assistant') {
     return (
       '/stand-in?' +

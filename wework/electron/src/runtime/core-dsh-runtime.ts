@@ -41,7 +41,6 @@ export const CORE_PLUGIN_PACKAGES = [
   ['@wegent/dsh-ui-core-settings', 'wework-ui-core-settings'],
   ['@wegent/dsh-ui-plugin-center', 'wework-ui-plugin-center'],
   ['@wegent/dsh-ui-applications', 'wework-ui-applications'],
-  ['@wegent/dsh-ui-collaboration-exp', 'wework-ui-collaboration-exp'],
   ['@wegent/dsh-ui-automations', 'wework-ui-automations'],
   ['@wegent/dsh-ui-reply-predictions', 'wework-ui-reply-predictions'],
   ['@wegent/dsh-ui-process-explorer', 'wework-ui-process-explorer'],

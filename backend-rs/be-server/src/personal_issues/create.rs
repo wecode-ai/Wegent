@@ -23,22 +23,19 @@ async fn create(
         && body.project_status.is_none()
     {
         let project_id = crate::cloud_projects::parse_project_id(project_id)?;
-        let mut headers = std::collections::HashMap::new();
-        if let Some(token) = authorization {
-            headers.insert("authorization".to_owned(), token.to_owned());
-        }
-        if let Some(key) = api_key {
-            headers.insert("x-api-key".to_owned(), key.to_owned());
-        }
-        let user =
-            wegent_identity::flexible_auth::get_current_user(&state.auth, &state.mysql, &headers)
-                .await
-                .map_err(|e| FastApiError::detail(e.status(), e.detail().to_string()))?;
+        let principal = wegent_identity::flexible_auth::DeferredFlexibleUser::from_headers(
+            &state.auth,
+            &state.mysql,
+            authorization,
+            api_key,
+        )
+        .await
+        .map_err(|e| FastApiError::detail(e.status(), e.detail().to_string()))?;
         return crate::cloud_projects::issue_creation::create_board(
             state,
             &http,
             project_id,
-            crate::cloud_projects::issue_creation::Creator::User(Arc::new(user)),
+            crate::cloud_projects::issue_creation::Creator::Deferred(principal),
             Value::Object(body.issue),
         )
         .await;

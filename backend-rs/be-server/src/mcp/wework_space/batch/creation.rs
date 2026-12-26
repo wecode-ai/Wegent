@@ -15,7 +15,7 @@ pub(super) enum Deferred {
 pub(super) struct CreateEntry {
     pub request_id: String,
     pub space: BoardSpace,
-    item: serde_json::Map<String, Value>,
+    pub(super) item: serde_json::Map<String, Value>,
 }
 
 pub(super) fn blocking_key(entry: &Value) -> String {
@@ -36,7 +36,7 @@ impl CreateEntry {
             .and_then(Value::as_str)
             .is_some_and(|s| !s.is_empty())
             && self.item.iter().all(|(key, value)| match key.as_str() {
-                "title" | "description" => value.is_string(),
+                "title" | "description" | "assignee_type" | "assignee_id" => value.is_string(),
                 "status" => value.as_str().is_some_and(|s| !s.is_empty()),
                 "priority" => matches!(
                     value.as_str(),
@@ -104,6 +104,15 @@ mod tests {
         assert!(Arguments::parse(CREATE_NAME, &raw).is_err());
         raw["items"] = json!([item, second]);
         assert!(Arguments::parse(CREATE_NAME, &raw).is_ok());
+        raw["items"][0]["item"] =
+            json!({"title":"Assigned","assignee_type":"user","assignee_id":"7"});
+        assert!(Arguments::parse(CREATE_NAME, &raw).is_ok());
+        raw["items"][0]["item"]["assignee_user_id"] = json!(8);
+        assert!(Arguments::parse(CREATE_NAME, &raw).is_err());
+        raw["items"][0]["item"]
+            .as_object_mut()
+            .unwrap()
+            .remove("assignee_user_id");
         raw["items"][0]["item"]["version"] = json!(3);
         assert!(Arguments::parse(CREATE_NAME, &raw).is_err());
     }

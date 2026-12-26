@@ -522,7 +522,15 @@ impl RuntimeWorkRpcHandler {
             let mut interval = tokio::time::interval(issue_poll_interval);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                interval.tick().await;
+                tokio::select! {
+                    _ = interval.tick() => {},
+                    _ = handler.dispatch_waits.wake.notified() => {
+                        if let Err(error) = handler.resume_issue_dispatches().await {
+                            log_executor_event("Stand-in dispatch wake failed", &[("code",error.code)]);
+                        }
+                        continue;
+                    }
+                }
                 // Cloud outages must not delay local assignment polling or receipts.
                 if let Err(error) = handler.collect_remote_stand_in_issue_events().await {
                     log_executor_event(
@@ -710,6 +718,16 @@ impl RuntimeWorkRpcHandler {
             self.start_cloud_assignment_attempt(configs, issue, !intents.is_empty())
                 .await
         };
+        // The durable role intent now owns the retry. Retire the notification envelope.
+        if !intents.is_empty()
+            && configs[0]["manual"] != true
+            && issue["human_task_binding"]["dispatchRoundId"] == "direct"
+            && result
+                .as_ref()
+                .is_err_and(|error| error.code == "stand_in_busy")
+        {
+            return Ok(());
+        }
         self.settle_stand_in_dispatches(&intents, result.as_ref().err());
         result
     }
@@ -887,6 +905,10 @@ impl RuntimeWorkRpcHandler {
                 .dispatch_cloud_stand_in_role(config, issue, binding, existing)
                 .await;
             if let Err(error) = result {
+                if error.code == "stand_in_busy" {
+                    failure.get_or_insert(error);
+                    continue;
+                }
                 log_executor_event(
                     "stand-in assignment failed",
                     &[
@@ -919,6 +941,20 @@ impl RuntimeWorkRpcHandler {
         // Same-device reservations are not proof that a local task was accepted.
         let result = self.execute_stand_in_task(config, issue, binding).await;
         self.settle_stand_in_dispatches(&intents, result.as_ref().err());
+        if binding["dispatchRoundId"] == "direct"
+            && config["manual"] != true
+            && result
+                .as_ref()
+                .is_err_and(|error| error.code == "stand_in_busy")
+        {
+            if let Some(id) = intents.first() {
+                self.wait_for_issue_turn(
+                    &self.stand_in_task_id(config, issue),
+                    id,
+                    issue["version"].as_u64().unwrap_or_default(),
+                );
+            }
+        }
         result
     }
 

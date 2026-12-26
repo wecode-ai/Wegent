@@ -38,7 +38,6 @@ import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { closeEmbeddedBrowser, closeEmbeddedBrowsers } from '@/lib/embedded-browser'
 import { type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
 import type { RuntimeTaskAddress } from '@/types/api'
-import type { SubagentBlock } from '@/types/workbench'
 import { stopHarnessAppDevelopmentRuntime } from '@/features/harness-apps/harnessAppDevelopmentRuntime'
 import { harnessAppsApi } from '@/api/local/harnessApps'
 import {
@@ -83,7 +82,7 @@ interface Input {
   setRightPanelView: DesktopPaneWorkspaceState['setRightPanelView']
   setRightPanelTabs: DesktopPaneWorkspaceState['setRightPanelTabs']
   setSelectedAssistantPlan: DesktopPaneWorkspaceState['setSelectedAssistantPlan']
-  setSelectedSubagentConversationId: DesktopPaneWorkspaceState['setSelectedSubagentConversationId']
+  setSelectedSubagentActivityId: DesktopPaneWorkspaceState['setSelectedSubagentActivityId']
   setRightPanelExtensionTabs: DesktopPaneWorkspaceState['setRightPanelExtensionTabs']
   setTemporaryChatAddresses: DesktopPaneWorkspaceState['setTemporaryChatAddresses']
   setFileTabs: DesktopPaneWorkspaceState['setFileTabs']
@@ -167,7 +166,7 @@ export function useDesktopPanePanelActions({
   setRightPanelView,
   setRightPanelTabs,
   setSelectedAssistantPlan,
-  setSelectedSubagentConversationId,
+  setSelectedSubagentActivityId,
   setRightPanelExtensionTabs,
   setTemporaryChatAddresses,
   setFileTabs,
@@ -233,12 +232,12 @@ export function useDesktopPanePanelActions({
         }
       : undefined
   const openSubagentConversation = useCallback(
-    (block: SubagentBlock) => {
+    (activityId: string | null) => {
       if (environmentInfoOpen) {
         restoreEnvironmentInfoAfterSubagentsRef.current = true
         setEnvironmentInfoOpen(false)
       }
-      setSelectedSubagentConversationId(block.agentThreadId ?? block.agentId ?? block.id)
+      setSelectedSubagentActivityId(activityId)
       openRightPanelTab('subagents')
     },
     [
@@ -246,21 +245,13 @@ export function useDesktopPanePanelActions({
       openRightPanelTab,
       restoreEnvironmentInfoAfterSubagentsRef,
       setEnvironmentInfoOpen,
-      setSelectedSubagentConversationId,
+      setSelectedSubagentActivityId,
     ]
   )
-  const openSubagentOverview = useCallback(() => {
-    restoreEnvironmentInfoAfterSubagentsRef.current = true
-    if (environmentInfoOpen) setEnvironmentInfoOpen(false)
-    setSelectedSubagentConversationId(null)
-    openRightPanelTab('subagents')
-  }, [
-    environmentInfoOpen,
-    openRightPanelTab,
-    restoreEnvironmentInfoAfterSubagentsRef,
-    setEnvironmentInfoOpen,
-    setSelectedSubagentConversationId,
-  ])
+  const openSubagentOverview = useCallback(
+    () => openSubagentConversation(null),
+    [openSubagentConversation]
+  )
   const rightWorkspaceExtensionSessionId = currentRuntimeConversationSource
     ? `${currentRuntimeConversationSource.deviceId}:${currentRuntimeConversationSource.taskId}`
     : paneKey

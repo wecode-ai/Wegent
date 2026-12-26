@@ -26,8 +26,21 @@ mod task_continuation;
 
 #[tokio::test]
 #[ignore = "requires disposable loopback MySQL; uses an isolated schema"]
+async fn watchdog_distinguishes_private_work_from_empty_retries() -> Result<()> {
+    isolated(async |mysql| {
+        seed_collaboration(mysql).await?;
+        crate::background_jobs::robot::verify_stall_guard(mysql).await
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; uses an isolated schema"]
 async fn human_round_tracks_the_latest_delivery_across_active_bindings() -> Result<()> {
-    use wegent_project_coordination::loop_item_executions::manager_round_outcomes;
+    use serde_json::json;
+    use wegent_project_coordination::loop_item_executions::{
+        manager_round_finished, manager_round_outcomes,
+    };
 
     isolated(async |mysql| {
         seed_collaboration(mysql).await?;
@@ -58,6 +71,18 @@ async fn human_round_tracks_the_latest_delivery_across_active_bindings() -> Resu
         assert_eq!(items[0]["status"], "completed");
         assert_eq!(items[0]["deliveryId"], "new");
         assert_eq!(items[1]["status"], "queued");
+
+        let server = json!({"dispatch_protocol_version": 2});
+        let finished = async |entries| {
+            let batch = json!({"dispatch_assignments": entries});
+            manager_round_finished(mysql, "1001", "root", &batch, &server).await
+        };
+        let delivered = json!({"human_assignment_id": "human-A"});
+        let pending = json!({"human_assignment_id": "human-a", "status":"completed"});
+        assert!(!finished(json!([])).await?);
+        assert!(finished(json!([delivered])).await?);
+        assert!(!finished(json!([delivered, pending])).await?);
+        assert!(!finished(json!([{"assignee_type":"agent","status":"completed"}])).await?);
         Ok(())
     }).await
 }
@@ -769,3 +794,6 @@ async fn fresh_schema_can_roll_back_past_team_assignee_sentinels() -> Result<()>
     })
     .await
 }
+
+#[path = "delegated_oauth.rs"]
+mod delegated_oauth;

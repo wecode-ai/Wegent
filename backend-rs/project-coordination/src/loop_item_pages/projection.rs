@@ -121,6 +121,22 @@ pub struct LoopItemResponse {
     completed_at: Option<String>,
 }
 
+/// The provider label owns the assignment. A visible Issue can reuse the
+/// locally recorded display name only while that same group still owns it.
+pub(crate) fn fill_group_name(name: &mut Option<String>, id: &str, shadow: &serde_json::Value) {
+    let group = &shadow["collaboration_group"];
+    if name.as_deref().is_some_and(|name| !name.trim().is_empty())
+        || id.is_empty()
+        || id != crate::project_group_access::member_id(group)
+    {
+        return;
+    }
+    *name = group["name"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_owned);
+}
+
 impl LoopItemResponse {
     /// The item id (`{project_key}-{number}`), used to look up the active
     /// execution run during the execution-state overlay.
@@ -168,18 +184,17 @@ impl LoopItemResponse {
             crate::loop_tasks::loop_repository::item_metadata_for_ids_on(mysql, &ids).await?;
         Ok(responses
             .into_iter()
-            .map(|response| {
-                let badges = if response.can_view_detail {
-                    crate::loop_tasks::item_response::issue_badges_value(
-                        metadata
-                            .get(&response.id)
-                            .and_then(Option::as_ref)
-                            .and_then(|metadata| metadata.get("badges")),
-                    )
-                } else {
-                    Vec::new()
-                };
-                response.with_badges(badges)
+            .map(|mut response| {
+                if !response.can_view_detail {
+                    return response.with_badges(Vec::new());
+                }
+                let shadow = metadata.get(&response.id).and_then(Option::as_ref);
+                if let (Some(id), Some(shadow)) = (&response.assignee_group_id, shadow) {
+                    fill_group_name(&mut response.assignee_group_name, id, shadow);
+                }
+                response.with_badges(crate::loop_tasks::item_response::issue_badges_value(
+                    shadow.and_then(|meta| meta.get("badges")),
+                ))
             })
             .collect())
     }
@@ -386,7 +401,7 @@ pub async fn issue_response_with_on(
 }
 
 #[derive(PartialEq)]
-enum ReadScope {
+pub(super) enum ReadScope {
     Project,
     Related,
     Invited,
@@ -432,6 +447,44 @@ struct IssueProjection<'a> {
     read_scope: ReadScope,
 }
 
+pub(super) struct IssueAudience<'a> {
+    creator_id: i64,
+    assignee: Option<AssigneeLabel<'a>>,
+    security_level: String,
+    pub(super) can_view: bool,
+}
+
+/// Check provider access without constructing the full board response or
+/// resolving assignee profiles for operations that only need visibility.
+pub(super) async fn issue_audience<'a>(
+    mysql: &mut impl MysqlExecutor,
+    project: &ProjectRow,
+    labels: &'a [String],
+    item_id: &str,
+    role: &str,
+    user_id: i32,
+    scope: ReadScope,
+) -> Result<IssueAudience<'a>, brz_mysql::MysqlError> {
+    let creator_id = creator_id_from_labels(labels);
+    let assignee = assignee_label(labels);
+    let security_level = security_level_from_labels(labels, project);
+    let can_view = scope == ReadScope::Invited
+        || has_permission(role, "Maintainer")
+        || security_level == "open"
+        || (security_level == "related"
+            && (creator_id == i64::from(user_id)
+                || assignee
+                    .is_some_and(|label| label.kind == "user" && label.id == user_id.to_string())
+                || (matches!(scope, ReadScope::Related | ReadScope::Participant)
+                    && is_related_item_on(mysql, item_id, user_id).await?)));
+    Ok(IssueAudience {
+        creator_id,
+        assignee,
+        security_level,
+        can_view,
+    })
+}
+
 async fn project_issue(
     mysql: &mut impl MysqlExecutor,
     project: &ProjectRow,
@@ -441,7 +494,6 @@ async fn project_issue(
     options: IssueProjection<'_>,
 ) -> Result<LoopItemResponse, brz_mysql::MysqlError> {
     let labels = issue.labels();
-    let creator_id = creator_id_from_labels(&labels);
     let creator_name = creator_name_from_labels(&labels);
     let number = issue.number();
     let parent_id = parent_id_from_issue(project, issue).and_then(Option::from);
@@ -471,23 +523,23 @@ async fn project_issue(
     let updated_at = datetime_reformat(updated_at_raw);
     let key = project.project_key.as_deref().unwrap_or_default();
     let item_id = format!("{key}-{number}");
-    let assignee = assignee_label(&labels);
-    let security_level = security_level_from_labels(&labels, project);
-    // Related visibility is evaluated before resolving the assignee's name.
-    let invited = options.read_scope == ReadScope::Invited;
-    let participant =
-        options.read_scope == ReadScope::Participant || (invited && !options.include_description);
-    let related = !invited
-        && security_level == "related"
-        && (creator_id == i64::from(user_id)
-            || assignee
-                .is_some_and(|label| label.kind == "user" && label.id == user_id.to_string())
-            || (matches!(
-                options.read_scope,
-                ReadScope::Related | ReadScope::Participant
-            ) && is_related_item_on(mysql, &item_id, user_id).await?));
-    let can_view =
-        invited || has_permission(role, "Maintainer") || security_level == "open" || related;
+    let participant = options.read_scope == ReadScope::Participant
+        || (options.read_scope == ReadScope::Invited && !options.include_description);
+    let IssueAudience {
+        creator_id,
+        assignee,
+        security_level,
+        can_view,
+    } = issue_audience(
+        mysql,
+        project,
+        &labels,
+        &item_id,
+        role,
+        user_id,
+        options.read_scope,
+    )
+    .await?;
     let can_edit = can_view && has_permission(role, "Developer");
     let (assignee_user_id, assignee_name, assignee_agent_id, assignee_agent_name) = if participant {
         (None, None, None, None)

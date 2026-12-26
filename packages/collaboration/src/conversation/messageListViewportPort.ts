@@ -5,6 +5,7 @@ import type { MarkdownWindowingScope } from '../markdown/MarkdownWindowingScope'
 import {
   cacheConversationVirtualMeasurements,
   getConversationVirtualMeasurements,
+  measurementSignature,
   type VirtualMeasurementLayout,
 } from './conversationViewportCache'
 import type { ConversationVirtualizer } from './useConversationVirtualizer'
@@ -91,7 +92,7 @@ export function createMessageListViewportPort() {
           !uncacheable.has(id) &&
           recorded?.layoutKey === layout.key &&
           recorded.width === width &&
-          recorded.signature === layout.messages.get(id) &&
+          recorded.signature === measurementSignature(layout, id) &&
           recorded.size === item.size
         )
       }),
@@ -103,7 +104,7 @@ export function createMessageListViewportPort() {
     const restored = getConversationVirtualMeasurements(next.measurementKey, next.measurementLayout)
     restored?.forEach(item => {
       const id = String(item.key)
-      const signature = next.measurementLayout.messages.get(id)
+      const signature = measurementSignature(next.measurementLayout, id)
       measuredItems.set(id, item)
       if (signature === undefined || recordedRows.has(id)) return
       recordedRows.set(id, {
@@ -188,7 +189,7 @@ export function createMessageListViewportPort() {
         return
       const id = row.querySelector<HTMLElement>('[data-message-id]')?.dataset.messageId
       if (!id) return
-      const signature = layout.messages.get(id)
+      const signature = measurementSignature(layout, id)
       if (signature === undefined) return
       if (isTransientRow(row, id, layoutWidth, input?.searchMessageId)) {
         uncacheable.add(id)

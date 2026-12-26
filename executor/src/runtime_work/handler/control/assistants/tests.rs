@@ -108,15 +108,16 @@ async fn creation_requires_native_confirmation_and_replays_preserve_the_review_s
     assert!(store.stand_in_proposal(7, None).unwrap().is_null());
 }
 
+fn role(id: &str, device: &str) -> Value {
+    json!({"id":id,"name":id,"enabled":true,
+        "executionDeviceId":device,"prompt":"Private notes",
+        "collaboration":{"enabled":false,"allProjects":false,"projects":[],"excludedProjects":[],"tags":[]}})
+}
+
 #[tokio::test]
 async fn discovery_and_edits_isolate_the_selected_local_identity_and_its_private_chat() {
     let root = tempfile::tempdir().unwrap();
     let (handler, caller, store) = fixture(root.path());
-    let role = |id: &str, device: &str| {
-        json!({"id":id,"name":id,"enabled":true,
-        "executionDeviceId":device,"prompt":"Private notes",
-        "collaboration":{"enabled":false,"allProjects":false,"projects":[],"excludedProjects":[],"tags":[]}})
-    };
     let mut settings = store.configured_personal_stand_in(7, DEVICE).unwrap();
     settings["roles"] = json!([role("local", DEVICE), role("remote", "elsewhere")]);
     settings["roles"][0]["taskPermissions"] = json!({"permissionMode":"full-access"});
@@ -181,6 +182,100 @@ async fn discovery_and_edits_isolate_the_selected_local_identity_and_its_private
     let mut expected = saved;
     expected["roles"][0]["prompt"] = json!("Updated instructions");
     assert_eq!(proposal["settings"], expected);
+}
+
+#[tokio::test]
+async fn direct_code_workspace_turn_reads_profiles_without_inheriting_configuration() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, mut caller, store) = fixture(root.path());
+    let mut connection = handler.backend_connection_snapshot().unwrap().unwrap();
+    connection.auth_token = "desktop-session".into();
+    *handler.verified_connection_owner.lock().unwrap() =
+        Some((connection_owner_key(&connection), Some(7)));
+    *handler.backend_connection.lock().unwrap() = Some(connection);
+    let mut settings = store.configured_personal_stand_in(7, DEVICE).unwrap();
+    settings["roles"] = json!([role("local", DEVICE)]);
+    store.save_personal_stand_in(7, DEVICE, settings).unwrap();
+    caller.task_authority = None;
+    caller.request.runtime_project_key = Some("code".into());
+    let mut task = seed(&handler, "caller");
+    task.runtime_project_key = caller.request.runtime_project_key.clone();
+    task.runtime_handle["executionRequest"]["user_id"] = json!(7);
+    handler.store.upsert_task(task.clone());
+
+    let read = async |context: &ControlContext, args| {
+        handler
+            .control_operation(context, "list_assistants", args)
+            .await
+    };
+    assert_eq!(
+        read(&caller, json!({})).await.unwrap_err().code,
+        "permission_denied"
+    );
+    use crate::runtime_work::handler::runtime_rpc::bind_continuation;
+    let edit = json!({"retrySourceTurnId": "previous"});
+    for (desktop, project) in [(false, None), (true, Some("different"))] {
+        let mut other = caller.clone();
+        other.request.runtime_project_key = project.map(str::to_owned);
+        bind_continuation(&mut other.request, &edit, &task, desktop);
+        assert_eq!(
+            read(&other, json!({})).await.unwrap_err().code,
+            "permission_denied"
+        );
+    }
+    caller.request.runtime_project_key = None;
+    bind_continuation(&mut caller.request, &edit, &task, true);
+    assert_eq!(caller.request.runtime_project_key, task.runtime_project_key);
+    let profile = read(&caller, json!({})).await.unwrap();
+    assert_eq!(
+        profile["items"],
+        json!([{"role_id":"local","name":"local","enabled":true}])
+    );
+    let detail = read(&caller, json!({"role_id":"local"})).await.unwrap();
+    assert_eq!(detail["items"][0]["prompt"], "Private notes");
+    for (name, args) in [
+        (
+            "propose_assistant",
+            json!({"version":profile["version"],"role_id":"local","name":"Edited"}),
+        ),
+        ("list_assistant_schedules", json!({"role_id":"local"})),
+    ] {
+        assert_eq!(
+            handler
+                .control_operation(&caller, name, args)
+                .await
+                .unwrap_err()
+                .code,
+            "permission_denied"
+        );
+    }
+    assert!(store.stand_in_proposal(7, None).unwrap().is_null());
+    for (field, value) in [
+        ("resource_event_keys", json!(["event"])),
+        ("source", json!({"source":"wework_control"})),
+        ("origin", json!({"type":"issue_dispatch"})),
+        ("user_id", json!(8)),
+    ] {
+        let mut other = caller.clone();
+        other.request.extra.insert(field.into(), value);
+        assert_eq!(
+            read(&other, json!({})).await.unwrap_err().code,
+            "permission_denied"
+        );
+    }
+    task.runtime_handle["executionRequest"]["user_id"] = json!(8);
+    handler.store.upsert_task(task);
+    assert_eq!(
+        read(&caller, json!({})).await.unwrap_err().code,
+        "permission_denied"
+    );
+    // Matching task and turn IDs still cannot authorize a different logged-in user.
+    caller.request.extra.insert("user_id".into(), json!(8));
+    caller.request.direct_owner_id = Some(8);
+    assert_eq!(
+        read(&caller, json!({})).await.unwrap_err().code,
+        "permission_denied"
+    );
 }
 
 #[tokio::test]

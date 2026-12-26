@@ -1,3 +1,4 @@
+import { IssueStatusProjects } from '../issue-detail/ChildIssueStatus'
 import { ProjectLinkActions } from '../WebLinkActions'
 import { AgreementCenter } from './AgreementCenter'
 import { Button as ControlButton } from '../markdown/Button'
@@ -630,11 +631,12 @@ function CollaborationPlatformAppContent({
           ownerOptions={host.workspaceOwnerOptions}
           messages={messages}
           onAddToWorkspace={bindRootResource}
+          agentInstances={host.agentInstances}
           onDelegateAgent={
             host.delegateIssue
-              ? agent => {
+              ? (agent, instanceId) => {
                   if (agent.team_id && agent.location !== 'local')
-                    host.delegateIssue?.({ kind: 'agent', id: agent.team_id })
+                    host.delegateIssue?.({ kind: 'agent', id: agent.team_id, ...(instanceId && { instanceId }) })
                 }
               : undefined
           }
@@ -808,6 +810,7 @@ function CollaborationPlatformAppContent({
     })
   }
 
+  content = <IssueStatusProjects projects={state.navigationProjects}>{content}</IssueStatusProjects>
   const sidebar = (
     <CollaborationPlatformNavigation
       locale={locale}

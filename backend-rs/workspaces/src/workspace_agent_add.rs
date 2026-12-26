@@ -35,7 +35,9 @@
 use brz_http_server::{Response, StatusCode};
 use brz_mysql::{FromMysqlRow, Mysql, MysqlTransaction};
 use chrono::NaiveDateTime;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use wegent_resource_readiness::{OwnedKindRow, ReadinessContext, ResourceReadinessState};
 
 use crate::TeamAccess;
@@ -46,7 +48,6 @@ use crate::workspace_agents::{Agent, Grant, agent_item, environment_ids, owner_i
 use crate::workspace_members::{
     KIND_COLUMNS, RESOURCE_MEMBER_COLUMNS, internal_error, require_workspace_role,
 };
-use crate::workspace_request_body::{integer, require_object};
 
 /// `RESOURCE_USE_ROLES` (`app.services.collaboration_permissions`): grant
 /// roles that already make the Agent available to the Workspace.
@@ -75,46 +76,7 @@ const REFRESHED_GRANT_COLUMNS: &str = "resource_members.id, resource_members.res
 /// `WorkspaceAgentCreate.team_id: int = Field(ge=1)`, rendered as the
 /// application's request-validation envelope.
 fn parse(body: &Value) -> Result<i64, FastApiError> {
-    let object = require_object(body)?;
-    let Some(input) = object.get("team_id") else {
-        return Err(FastApiError::request_validation(json!([{
-            "type": "missing",
-            "loc": ["body", "team_id"],
-            "msg": "Field required",
-            "input": body,
-        }])));
-    };
-    match integer(input) {
-        Some(value) if value >= 1 => Ok(value),
-        Some(_) => Err(FastApiError::request_validation(json!([{
-            "type": "greater_than_equal",
-            "loc": ["body", "team_id"],
-            "msg": "Input should be greater than or equal to 1",
-            "input": input,
-            "ctx": {"ge": 1},
-        }]))),
-        None => {
-            let (kind, message) = if input.is_string() {
-                (
-                    "int_parsing",
-                    "Input should be a valid integer, unable to parse string as an integer",
-                )
-            } else if input.is_number() {
-                (
-                    "int_from_float",
-                    "Input should be a valid integer, got a number with a fractional part",
-                )
-            } else {
-                ("int_type", "Input should be a valid integer")
-            };
-            Err(FastApiError::request_validation(json!([{
-                "type": kind,
-                "loc": ["body", "team_id"],
-                "msg": message,
-                "input": input,
-            }])))
-        }
-    }
+    crate::workspace_request_body::resource_id(body, "team_id")
 }
 
 /// `get_resource`'s active Team read.
@@ -128,14 +90,6 @@ fn active_team_sql(team_id: i64) -> String {
 fn existing_grant_sql(workspace_id: i64, team_id: i64) -> String {
     format!(
         "SELECT {RESOURCE_MEMBER_COLUMNS} \nFROM resource_members \nWHERE resource_members.resource_type = 'Team' AND resource_members.resource_id = {team_id} AND resource_members.entity_type = 'workspace' AND resource_members.entity_id = '{workspace_id}' AND resource_members.status = 'approved' \n LIMIT 1"
-    )
-}
-
-/// `ensure_resource_grant`'s `mysql_insert(...).on_duplicate_key_update(...)`
-/// statement, byte-for-byte as SQLAlchemy renders it.
-fn insert_grant_sql(workspace_id: i64, team_id: i64, user_id: i64) -> String {
-    format!(
-        "INSERT INTO resource_members (resource_type, resource_id, entity_type, entity_id, entity_display_name, user_id, `role`, status, invited_by_user_id, share_link_id, reviewed_by_user_id, reviewed_at, copied_resource_id, requested_at, created_at, updated_at) VALUES ('Team', {team_id}, 'workspace', '{workspace_id}', '', 0, 'Developer', 'approved', {user_id}, 0, 0, '1970-01-01 00:00:00', 0, now(), now(), now()) AS new ON DUPLICATE KEY UPDATE `role` = 'Developer', status = 'approved', invited_by_user_id = {user_id}, updated_at = now()"
     )
 }
 
@@ -283,7 +237,16 @@ async fn write_grant<M: Mysql>(
     mysql
         .with_transaction(async |transaction: &mut M::Transaction| {
             transaction
-                .execute(insert_grant_sql(workspace_id, team_id, user_id), ())
+                .execute(
+                    crate::workspace_members::insert_grant_sql(
+                        "Team",
+                        workspace_id,
+                        team_id,
+                        user_id,
+                        "Developer",
+                    ),
+                    (),
+                )
                 .await?;
             let locked: LockedGrant = transaction
                 .fetch_one(lock_grant_sql(workspace_id, team_id), ())
@@ -551,7 +514,8 @@ mod tests {
 
     #[test]
     fn insert_matches_the_recorded_on_duplicate_statement() {
-        let sql = insert_grant_sql(2769032, 2783123, 2665);
+        let sql =
+            crate::workspace_members::insert_grant_sql("Team", 2769032, 2783123, 2665, "Developer");
         assert_eq!(
             sql,
             "INSERT INTO resource_members (resource_type, resource_id, entity_type, entity_id, entity_display_name, user_id, `role`, status, invited_by_user_id, share_link_id, reviewed_by_user_id, reviewed_at, copied_resource_id, requested_at, created_at, updated_at) VALUES ('Team', 2783123, 'workspace', '2769032', '', 0, 'Developer', 'approved', 2665, 0, 0, '1970-01-01 00:00:00', 0, now(), now(), now()) AS new ON DUPLICATE KEY UPDATE `role` = 'Developer', status = 'approved', invited_by_user_id = 2665, updated_at = now()"

@@ -13,6 +13,7 @@ use chrono::Utc;
 use serde_json::{Value, json};
 
 pub(crate) use profile::Admission;
+use wegent_project_coordination::project_execution::dispatch;
 
 pub(crate) struct Execution {
     pub runtime_task_id: String,
@@ -210,6 +211,7 @@ pub(crate) async fn enqueue_on(
         && input.environment != "wegent"
         && !input.device_id.is_empty()
         && input.runtime_selection["executor_kind"] != "collaboration_group_dispatch"
+        && input.context["dispatch_protocol_version"] != 2
     {
         let request = profile::build(&state.mysql, issue, execution.id, input)
             .await
@@ -222,14 +224,14 @@ pub(crate) async fn enqueue_on(
             }
         })?;
         let mut payload = execution_intent(&input.runtime_selection, &input.context);
-        payload["runtime_request"] = request;
-        tx.execute("UPDATE loop_item_executions SET execution_payload=?,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(payload.to_string(),execution.id)).await?;
+        dispatch::store_profile(&mut payload, &request);
+        tx.execute("UPDATE loop_item_executions SET execution_payload=?,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(dispatch::encode(&payload)?,execution.id)).await?;
     }
     tx.execute("UPDATE loop_items SET status=?,device_id=?,version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=? AND resource_type='automation_run'",(if input.waiting_runtime{"waiting_device"}else if input.requires_approval{"pending"}else{"queued"},input.device_id.as_str(),run.id.as_str())).await?;
     Ok(execution)
 }
 
-fn execution_intent(selection: &Value, context: &Value) -> Value {
+pub(crate) fn execution_intent(selection: &Value, context: &Value) -> Value {
     let mut intent = json!({
         "schema_version": 2,
         "runtime_selection": selection,
@@ -313,7 +315,7 @@ pub(crate) async fn enqueue_intent_on(
             }
             .into(),
         ),
-        crate::sql_support::StatementArg::Str(payload.to_string()),
+        crate::sql_support::StatementArg::Str(dispatch::encode(&payload)?),
     ];
     let inserted=tx.execute("INSERT INTO loop_item_executions (loop_item_id,cloud_project_id,executor_owner_user_id,agent_id,team_id,automation_run_id,execution_environment,execution_device_id,assigner_user_id,status,priority_weight,queued_at,attempt_no,previous_execution_id,execution_scope,execution_note,approval_status,execution_payload,error_message,max_retries,observed_state,sync_state) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',1,'unconfirmed','pending')",args).await?;
     let id = inserted.last_insert_id as i64;

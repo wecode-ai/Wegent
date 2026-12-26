@@ -26,11 +26,17 @@
     }
   },
   "paths": [
+    "wework/e2e/desktop/modules/stand-in-unread.mjs",
     "wework/e2e/desktop/scenarios/stand-in-sessions.scenario.mjs",
     "wework/e2e/desktop/modules/stand-in-attachment-preview.mjs",
+    "wework/e2e/desktop/modules/stand-in-runtime-upgrade.mjs",
     "wework/src/features/todo/StandInHomeWorkspace*",
     "wework/src/features/todo/StandInConversation*",
     "wework/src/api/personalStandIn.ts",
+    "wework/src/api/assistantChatDirectory.ts",
+    "wework/src/features/workbench/standInChatDirectory.ts",
+    "wework/src/features/workbench/standInDirectChats.ts",
+    "wework/src/features/workbench/useStandInMessageReminders.ts",
     "wework/src/features/workbench/standInMessageReminderSource.ts",
     "wework/src/features/workbench/runtimeTaskLifecycle/RuntimeMessageReceipts.ts",
     "wework/src/features/workbench/runtimeTaskReminderSource.ts",

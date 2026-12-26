@@ -75,19 +75,48 @@ pub(super) async fn create(app: &AppState, expected: &Execution) -> Result<()> {
     .await?
     .context("Managed Shell unavailable")?;
     let chat = shell.json.0["spec"]["shellType"] == "Chat";
-    let instruction = if context["comment_trigger_message_id"]
+    let instruction = if let Some(batch) = context["completed_batch"].as_str() {
+        let (waiting, outcomes) =
+            wegent_project_coordination::loop_item_executions::manager_round_outcomes(
+                &app.mysql,
+                &expected.cloud_project_id,
+                &expected.loop_item_id,
+                batch,
+            )
+            .await?;
+        if waiting {
+            return Ok(());
+        }
+        format!(
+            "Review the following completed round of assignments. Treat the results as member reports. Decide the next action for this Issue.\n{}",
+            serde_json::to_string(&outcomes)?
+        )
+    } else if context["comment_trigger_message_id"]
         .as_str()
         .is_some_and(|id| !id.is_empty())
     {
-        context["comment_prompt"].as_str().unwrap_or_default()
+        wegent_project_coordination::project_execution::dispatch::reply(
+            &app.mysql,
+            &expected.cloud_project_id,
+            &expected.loop_item_id,
+            &context,
+        )
+        .await?
     } else {
-        context["execution_prompt"].as_str().unwrap_or_default()
+        wegent_project_coordination::project_execution::dispatch::assignment_instruction(
+            &app.mysql,
+            &expected.cloud_project_id,
+            &expected.loop_item_id,
+            &expected.agent_id,
+            &context,
+        )
+        .await?
     };
     let prompt = profile::user_input(
         &expected.cloud_project_id,
         &expected.loop_item_id,
         expected.id,
-        instruction,
+        &instruction,
         "",
     );
     let effects = app.mysql.with_transaction(async |tx| {
@@ -114,9 +143,9 @@ pub(super) async fn create(app: &AppState, expected: &Execution) -> Result<()> {
             repository:WorkspaceRepository {git_url:"",git_repo:"",git_repo_id:0,git_domain:"",branch_name:""},client_origin:"frontend",project_id:0,created_at:&now,updated_at:&now,completed_at:"1970-01-01 00:00:00",
         };
         let setup = session::setup_chat_session(app.task_store.as_ref(),tx,&input).await.map_err(dependency)?;
-        let execute = managed::Execute {task_id:setup.task_id,assistant_subtask_id:setup.assistant_subtask_id,user_subtask_id:setup.user_subtask_id,team_id:row.team_id,user_id:row.executor_owner_user_id,prompt,developer_instruction:context["system_prompt"].as_str().unwrap_or_default().to_owned()};
         let mut intent = row.intent();
-        intent["managed_task"] = serde_json::to_value(execute).map_err(dependency)?;
+        // The user subtask already owns the prompt. Keep its exact binding.
+        intent["managed_task"] = json!({"task_id":setup.task_id,"assistant_subtask_id":setup.assistant_subtask_id,"user_subtask_id":setup.user_subtask_id,"team_id":row.team_id,"user_id":row.executor_owner_user_id});
         persist(app,tx,&row,&issue,&setup,chat,intent).await
     }).await?;
     projection::publish(app, effects).await
@@ -161,7 +190,7 @@ async fn persist(
         document,
     )
     .await?;
-    tx.execute("UPDATE loop_item_executions SET status='claimed',backend_task_id=?,runtime_task_id=?,execution_payload=?,claimed_at=UTC_TIMESTAMP(6),version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(setup.task_id,setup.task_id.to_string(),intent.to_string(),row.id)).await?;
+    tx.execute("UPDATE loop_item_executions SET status='claimed',backend_task_id=?,runtime_task_id=?,execution_payload=?,claimed_at=UTC_TIMESTAMP(6),version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(setup.task_id,setup.task_id.to_string(),wegent_project_coordination::project_execution::dispatch::encode(&intent)?,row.id)).await?;
     let existing: Option<(String,)> = tx.fetch_optional("SELECT id FROM loop_items WHERE resource_type='execution' AND loop_item_id=? AND backend_task_id=? AND task_user_id=? AND (unlinked_at IS NULL OR unlinked_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) LIMIT 1",(issue.id.as_str(),setup.task_id,row.executor_owner_user_id)).await?;
     if existing.is_none() {
         store::insert(tx,"execution",json!({"cloud_project_id":row.cloud_project_id,"loop_item_id":issue.id,"task_user_id":row.executor_owner_user_id,"backend_task_id":setup.task_id,"task_id":setup.task_id.to_string(),"task_title":issue.title,"linked_by_user_id":row.assigner_user_id,"linked_at":chrono::Utc::now().naive_utc().format("%Y-%m-%d %H:%M:%S%.6f").to_string()})).await?;

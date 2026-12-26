@@ -539,7 +539,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
                 <Streamdown
                   mode={streamdownMode}
                   BlockComponent={AssistantMarkdownBlock}
-                  parseIncompleteMarkdown={variant === 'default' || isStreaming}
+                  parseIncompleteMarkdown={partStreaming}
                   plugins={mathSyntax.test(part.content) ? markdownPlugins : undefined}
                   parseMarkdownIntoBlocksFn={
                     streamdownMode === 'static' || part.wholeSource || parseWindowInOnePass

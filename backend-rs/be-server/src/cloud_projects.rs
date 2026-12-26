@@ -16,11 +16,9 @@ pub(crate) use wegent_project_coordination::cloud_projects::{
     role_for_priority,
 };
 
-pub(crate) use wegent_project_coordination::cloud_projects::{
-    internal_error, parse_project_id, project_access,
-};
+pub(crate) use wegent_project_coordination::cloud_projects::{internal_error, parse_project_id};
 
-/// Project assistant roster and one-transaction Issue fan-out.
+/// Private assistant settings and atomic member dispatch.
 mod assistant_roster;
 #[cfg(test)]
 mod collaboration_metrics;

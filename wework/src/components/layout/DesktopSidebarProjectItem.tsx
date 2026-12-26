@@ -12,7 +12,7 @@ import {
   Pin,
   X,
 } from 'lucide-react'
-import { useCallback, useContext, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 import { ActionMenu, type ActionMenuItem } from '@/components/common/ActionMenu'
 import { SteppedDotSpinner } from '@/components/common/SteppedDotSpinner'
@@ -32,28 +32,14 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { fileManagerRevealLabel } from '@/lib/file-manager'
 import { openLocalWorkspace } from '@/lib/local-terminal'
 
-import { getRuntimeProjectSidebarStateKey } from '@/lib/runtime-project-state'
+import {
+  getRuntimeProjectSidebarIdentity,
+  getRuntimeProjectSidebarStateKey,
+} from '@/lib/runtime-project-state'
 import { cn } from '@/lib/utils'
 
-import type {
-  DeviceInfo,
-  ProjectWithTasks,
-  RuntimeIMNotificationSettingsResponse,
-  RuntimeProjectAppearanceRequest,
-  RuntimeProjectAppearance,
-  RuntimeProjectPinRequest,
-  RuntimeProjectReorderRequest,
-  RuntimeProjectTaskReorderRequest,
-  RuntimeProjectWork,
-  RuntimeTaskAddress,
-  RuntimeTaskPinRequest,
-} from '@/types/api'
-
-import type {
-  ArchiveRuntimeConversationsResult,
-  ArchiveRuntimeTaskOptions,
-  ArchiveRuntimeTaskResult,
-} from '@/features/workbench/workbenchContextTypes'
+import type { ProjectWithTasks, RuntimeProjectAppearance, RuntimeProjectWork } from '@/types/api'
+import type { createSidebarProjectArchives } from './sidebarProjectArchives'
 import { getWorkbenchPaneKey } from './workbenchPaneIdentity'
 
 import { SidebarHoverCard } from './SidebarHoverCard'
@@ -98,7 +84,7 @@ import {
   shouldShowProjectDeviceStatus,
 } from './desktopSidebarHelpers'
 import { RuntimeTaskRow } from './DesktopSidebarTaskRow'
-import type { ProjectCreateMenuPosition } from './desktopSidebarTypes'
+import type { DesktopSidebarProps, ProjectCreateMenuPosition } from './desktopSidebarTypes'
 import {
   ArchiveConversationsConfirmDialog,
   LocalHarnessSessionRow,
@@ -124,8 +110,8 @@ export function ProjectItem({
   splitGroupMemberships,
   unreadTaskKeys,
   collapsedReadTaskKeys,
-  imNotificationSettings,
   showDeviceMarker,
+  groupedByDevice,
   sidebarStateDeviceId,
   onStartNewProjectChat,
   onRemoveProject,
@@ -139,8 +125,8 @@ export function ProjectItem({
   onMarkRuntimeTaskRead,
   onRenameRuntimeTask,
   onArchiveRuntimeTask,
+  projectArchives,
   onArchiveProjectConversations,
-  onToggleRuntimeTaskNotification,
   onOpenLocalHarnessSession,
   onCloseLocalHarnessSession,
   delegationGroups: providedDelegationGroups,
@@ -148,53 +134,41 @@ export function ProjectItem({
   onToggleDelegationParent,
   onActivateDelegationParent,
   onActivateDelegationChild,
-}: {
+}: Pick<
+  DesktopSidebarProps,
+  | 'devices'
+  | 'currentRuntimeTask'
+  | 'onStartNewProjectChat'
+  | 'onRemoveProject'
+  | 'onCreatePermanentWorktree'
+  | 'onSetRuntimeProjectPinned'
+  | 'onSetRuntimeProjectAppearance'
+  | 'onReorderRuntimeProjectTasks'
+  | 'onSetRuntimeTaskPinned'
+  | 'onOpenRuntimeTask'
+  | 'onMarkRuntimeTaskRead'
+  | 'onRenameRuntimeTask'
+  | 'onArchiveRuntimeTask'
+  | 'onArchiveProjectConversations'
+  | 'onOpenLocalHarnessSession'
+  | 'onCloseLocalHarnessSession'
+> & {
+  projectArchives: ReturnType<typeof createSidebarProjectArchives>
   nowMs?: number
   project: ProjectWithTasks
   expanded: boolean
   localHarnessSessions: LocalHarnessWorkbenchSession[]
   activeLocalHarnessSessionId: string | null
   onToggleProject: (projectId: number) => void
-  devices: DeviceInfo[]
   runtimeProjectWork?: RuntimeProjectWork
   runtimeProjectStatus: RuntimeSidebarProjectStatus
-  currentRuntimeTask?: RuntimeTaskAddress | null
   splitGroupMemberships: Readonly<Record<string, WorkbenchSplitGroupMembership>>
   unreadTaskKeys: ReadonlySet<string>
   collapsedReadTaskKeys: ReadonlySet<string>
-  imNotificationSettings?: RuntimeIMNotificationSettingsResponse | null
   showDeviceMarker: boolean
+  groupedByDevice?: boolean
   sidebarStateDeviceId?: string | null
-  onStartNewProjectChat: (projectId: number) => void
-  onRemoveProject: (projectId: number) => Promise<void>
-  onCreatePermanentWorktree?: (data: {
-    deviceId: string
-    sourcePath: string
-    name: string
-  }) => Promise<void>
-  onReorderRuntimeProjects?: (data: RuntimeProjectReorderRequest) => Promise<void>
-  onSetRuntimeProjectPinned?: (data: RuntimeProjectPinRequest) => Promise<void>
-  onSetRuntimeProjectAppearance?: (data: RuntimeProjectAppearanceRequest) => Promise<void>
-  onReorderRuntimeProjectTasks?: (data: RuntimeProjectTaskReorderRequest) => Promise<void>
-  onSetRuntimeTaskPinned?: (data: RuntimeTaskPinRequest) => Promise<void>
   onRenameProject: (project: ProjectWithTasks, projectWork?: RuntimeProjectWork) => void
-  onOpenRuntimeTask?: (address: RuntimeTaskAddress) => Promise<void> | void
-  onMarkRuntimeTaskRead?: (address: RuntimeTaskAddress) => void
-  onRenameRuntimeTask?: (address: RuntimeTaskAddress, title: string) => Promise<void> | void
-  onArchiveRuntimeTask?: (
-    address: RuntimeTaskAddress,
-    options?: ArchiveRuntimeTaskOptions
-  ) => Promise<ArchiveRuntimeTaskResult | void> | ArchiveRuntimeTaskResult | void
-  onArchiveProjectConversations?: (
-    runtimeProjectKey: string,
-    options?: ArchiveRuntimeTaskOptions
-  ) => Promise<ArchiveRuntimeConversationsResult | void> | ArchiveRuntimeConversationsResult | void
-  onToggleRuntimeTaskNotification?: (
-    address: RuntimeTaskAddress,
-    subscribed: boolean
-  ) => Promise<void> | void
-  onOpenLocalHarnessSession?: (sessionId: string) => void
-  onCloseLocalHarnessSession?: (sessionId: string) => void | Promise<void>
   delegationGroups?: RuntimeSidebarDelegationGroup[]
   expandedDelegationKeys?: ReadonlySet<string>
   onToggleDelegationParent?: (groupKey: string) => void
@@ -227,9 +201,6 @@ export function ProjectItem({
   const [runtimeTaskVisibleLimit, setRuntimeTaskVisibleLimit] = useState(
     RUNTIME_PROJECT_TASK_PREVIEW_LIMIT
   )
-  const [projectArchiving, setProjectArchiving] = useState(false)
-  const [archiveConfirmOpen, setArchiveConfirmOpen] = useState(false)
-  const [forceArchiveConfirmOpen, setForceArchiveConfirmOpen] = useState(false)
   const [removeConfirmOpen, setRemoveConfirmOpen] = useState(false)
   const [createPermanentWorktreeOpen, setCreatePermanentWorktreeOpen] = useState(false)
   const [removingProject, setRemovingProject] = useState(false)
@@ -336,6 +307,15 @@ export function ProjectItem({
     isRuntimeRemoteProject(runtimeProjectWork)
   )
   const canStartProjectChat = isSidebarDeviceOnline(projectDeviceState)
+  const projectSidebarStateKey = runtimeProjectWork
+    ? getRuntimeProjectSidebarStateKey(runtimeProjectWork.project)
+    : null
+  const archiveKey = runtimeProjectWork
+    ? getRuntimeProjectSidebarIdentity(runtimeProjectWork)
+    : String(project.id)
+  const archive = useMemo(() => projectArchives(archiveKey), [projectArchives, archiveKey])
+  const archivePhase = useSyncExternalStore(archive.subscribe, archive.getSnapshot)
+  const projectArchiving = archivePhase === 'pending'
   const canArchiveProjectConversations =
     Boolean(runtimeProjectWork?.project.key) &&
     allRuntimeTaskItems.length > 0 &&
@@ -361,9 +341,6 @@ export function ProjectItem({
     runtimeProjectWork?.project.stateDeviceId ??
     runtimeWorkspaces?.[0]?.deviceId ??
     null
-  const projectSidebarStateKey = runtimeProjectWork
-    ? getRuntimeProjectSidebarStateKey(runtimeProjectWork.project)
-    : null
   const projectAppearance = runtimeProjectWork?.project.appearance
   const projectMarker = projectAppearance?.marker
   const projectAppearanceColorName = (
@@ -445,30 +422,11 @@ export function ProjectItem({
     setAppearancePickerContainer(anchor.closest('[data-testid^="project-row-"]'))
     setAppearancePickerOpen(true)
   }, [])
-  const closeArchiveConfirm = () => {
-    setArchiveConfirmOpen(false)
+  const confirmArchiveProjectConversations = () => {
+    const key = runtimeProjectWork?.project.key
+    if (key && onArchiveProjectConversations)
+      return archive.confirm(key, onArchiveProjectConversations)
   }
-  const runArchiveProjectConversations = async (options?: ArchiveRuntimeTaskOptions) => {
-    const runtimeProjectKey = runtimeProjectWork?.project.key
-    if (projectArchiving || !runtimeProjectKey || !onArchiveProjectConversations) return
-    setArchiveConfirmOpen(false)
-    setForceArchiveConfirmOpen(false)
-    setProjectArchiving(true)
-    try {
-      const result = await onArchiveProjectConversations(runtimeProjectKey, options)
-      if (result?.status === 'dirty_worktree') {
-        setForceArchiveConfirmOpen(true)
-      }
-    } finally {
-      setProjectArchiving(false)
-    }
-  }
-  const confirmArchiveProjectConversations = () => runArchiveProjectConversations()
-  const closeForceArchiveConfirm = () => {
-    setForceArchiveConfirmOpen(false)
-  }
-  const confirmForceArchiveProjectConversations = () =>
-    runArchiveProjectConversations({ force: true })
   const closeRemoveConfirm = () => {
     if (!removingProject) {
       setRemoveConfirmOpen(false)
@@ -543,7 +501,11 @@ export function ProjectItem({
             aria-expanded={expanded}
             className={cn(
               'flex min-w-0 flex-1 items-center gap-2.5 text-left',
-              showProjectDeviceStatus ? 'pr-[132px]' : 'pr-[58px]'
+              showProjectDeviceStatus && !groupedByDevice
+                ? 'pr-[132px]'
+                : showProjectDeviceStatus && projectDeviceState.status !== 'online'
+                  ? 'pr-[96px]'
+                  : 'pr-[58px]'
             )}
           >
             <span
@@ -617,6 +579,7 @@ export function ProjectItem({
           {showProjectDeviceStatus && (
             <ProjectDeviceInlineStatus
               deviceState={projectDeviceState}
+              compact={groupedByDevice}
               workspaceDeviceName={runtimeWorkspaces?.[0]?.deviceName}
               testId={`project-device-status-${project.id}`}
               className="pointer-events-auto absolute right-2 top-1/2 max-w-[124px] -translate-y-1/2 justify-end text-right transition-opacity group-hover/project:opacity-0 group-focus-within/project:opacity-0"
@@ -696,7 +659,7 @@ export function ProjectItem({
                         icon: Archive,
                         testId: `archive-project-conversations-${project.id}`,
                         disabled: !canArchiveProjectConversations,
-                        onSelect: () => setArchiveConfirmOpen(true),
+                        onSelect: archive.open,
                       },
                       {
                         label: t('workbench.remove_project', '移除'),
@@ -774,7 +737,6 @@ export function ProjectItem({
               marked={task.pinned}
               indentClassName="pl-9"
               statusInIndent
-              imNotificationSettings={imNotificationSettings}
               showDeviceMarker={showDeviceMarker}
               onOpenRuntimeTask={onOpenRuntimeTask}
               onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
@@ -782,7 +744,6 @@ export function ProjectItem({
               onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
               onRenameRuntimeTask={onRenameRuntimeTask}
               onArchiveRuntimeTask={onArchiveRuntimeTask}
-              onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
             />
           ))}
         </div>
@@ -867,7 +828,6 @@ export function ProjectItem({
                         currentRuntimeTask={currentRuntimeTask}
                         splitGroupMemberships={splitGroupMemberships}
                         unreadTaskKeys={unreadTaskKeys}
-                        imNotificationSettings={imNotificationSettings}
                         showDeviceMarker={showDeviceMarker}
                         stateDeviceId={runtimeProjectWork?.project.stateDeviceId}
                         parentIndentClassName="pl-2.5"
@@ -879,7 +839,6 @@ export function ProjectItem({
                         onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
                         onRenameRuntimeTask={onRenameRuntimeTask}
                         onArchiveRuntimeTask={onArchiveRuntimeTask}
-                        onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                       />
                     ) : (
                       <RuntimeTaskRow
@@ -911,7 +870,6 @@ export function ProjectItem({
                         marked={group.parent.task.pinned}
                         indentClassName="pl-9"
                         statusInIndent
-                        imNotificationSettings={imNotificationSettings}
                         showDeviceMarker={showDeviceMarker}
                         onOpenRuntimeTask={onOpenRuntimeTask}
                         onMarkRuntimeTaskRead={onMarkRuntimeTaskRead}
@@ -919,7 +877,6 @@ export function ProjectItem({
                         onSetRuntimeTaskPinned={onSetRuntimeTaskPinned}
                         onRenameRuntimeTask={onRenameRuntimeTask}
                         onArchiveRuntimeTask={onArchiveRuntimeTask}
-                        onToggleRuntimeTaskNotification={onToggleRuntimeTaskNotification}
                       />
                     )
                   }
@@ -976,7 +933,7 @@ export function ProjectItem({
           </div>
         </div>
       </div>
-      {archiveConfirmOpen && (
+      {archivePhase === 'confirm' && (
         <ArchiveConversationsConfirmDialog
           open
           title={t('workbench.archive_project_dialog_title', {
@@ -990,7 +947,7 @@ export function ProjectItem({
           confirmLabel={t('workbench.archive_project_dialog_confirm', '全部归档')}
           cancelLabel={t('workbench.cancel', '取消')}
           testId={`archive-project-conversations-dialog-${project.id}`}
-          onClose={closeArchiveConfirm}
+          onClose={archive.close}
           onConfirm={confirmArchiveProjectConversations}
         />
       )}
@@ -1012,7 +969,7 @@ export function ProjectItem({
           onConfirm={confirmRemoveProject}
         />
       )}
-      {forceArchiveConfirmOpen && (
+      {archivePhase === 'force' && (
         <ArchiveConversationsConfirmDialog
           open
           title={t('workbench.archive_runtime_task_dirty_worktree_title')}
@@ -1020,8 +977,8 @@ export function ProjectItem({
           confirmLabel={t('workbench.archive_runtime_task_force_confirm')}
           cancelLabel={t('workbench.cancel', '取消')}
           testId={`archive-project-force-dialog-${project.id}`}
-          onClose={closeForceArchiveConfirm}
-          onConfirm={confirmForceArchiveProjectConversations}
+          onClose={archive.close}
+          onConfirm={confirmArchiveProjectConversations}
         />
       )}
     </div>

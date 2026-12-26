@@ -6,8 +6,17 @@ use crate::sql_support::StatementArg;
 use serde_json::Value;
 
 pub fn output_probe(row: &Execution, args: &mut Vec<StatementArg>) -> Option<String> {
-    let intent = row.intent();
-    if has_public_output(&intent, row.id)
+    // Never guess the session of a truncated structured intent.
+    let intent = match serde_json::from_str::<Value>(&row.execution_payload) {
+        Ok(value) => value,
+        Err(_) if row.execution_payload.trim_start().starts_with('{') => return None,
+        Err(_) => Value::Null,
+    };
+    // A retry must earn its own evidence, even if it inherits the origin.
+    if has_output(&intent["origin_context"], row.id)
+        // An old, full TEXT envelope could not attest to its first event.
+        // Missing evidence on such a row cannot safely authorize a stop.
+        || !can_record_output(&intent, row.execution_payload.len())
         || (row.agent_id.is_empty()
             && (row.runtime_device_id.is_empty() || row.runtime_task_id.is_empty()))
     {
@@ -43,12 +52,38 @@ pub fn output_probe(row: &Execution, args: &mut Vec<StatementArg>) -> Option<Str
     } else {
         ""
     };
+    // Public questions intentionally have no runtime binding. Only the live
+    // dispatch's own question counts while waiting and during answer handoff.
+    let waiting = if let Some(dispatch) = manager_dispatch(&intent)
+        && intent["runtime_selection"]["executor_kind"] == "collaboration_group_dispatch"
+    {
+        args.push(StatementArg::Str(
+            crate::project_group_access::coordination_key(
+                "issue_coordination",
+                &[&row.cloud_project_id, &row.loop_item_id, dispatch],
+            ),
+        ));
+        format!(
+            " OR EXISTS (SELECT 1 FROM project_chat_messages WHERE message_id=? \
+            AND message_type='coordination' AND status='active' \
+            AND (metadata->'$.pending_reply.execution_id'=CAST({0} AS SIGNED) OR \
+                 (metadata->'$.manager_answer.question.execution_id'=CAST({0} AS SIGNED) \
+                  AND EXISTS (SELECT 1 FROM loop_item_executions a \
+                    WHERE a.id=CAST(project_chat_messages.metadata->>'$.manager_answer.execution_id' AS SIGNED) \
+                    AND a.status IN ('queued','claimed','running','waiting_runtime','pending_approval')))))",
+            row.id
+        )
+    } else {
+        String::new()
+    };
     Some(format!(
         "SELECT {} AS execution_id WHERE EXISTS (SELECT 1 FROM project_chat_messages WHERE {extra}{identity} \
          AND project_chat_messages.sender_type='agent' AND (project_chat_messages.deleted_at IS NULL \
          OR project_chat_messages.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
-         AND (length(trim(project_chat_messages.content)) > 0{assignment}))",
-        row.id
+         AND ((length(trim(project_chat_messages.content)) > 0 \
+         AND COALESCE(metadata->>'$.collaboration_turn_start','false') <> 'true' \
+         AND (metadata->>'$.execution_id' IS NULL OR metadata->>'$.execution_id'='{}')){assignment})){waiting}",
+        row.id, row.id
     ))
 }
 
@@ -59,9 +94,29 @@ fn manager_dispatch(intent: &serde_json::Value) -> Option<&str> {
         .filter(|id| !id.is_empty() && origin["dispatch_role"] == "manager")
 }
 
-fn has_public_output(intent: &serde_json::Value, id: i64) -> bool {
-    intent["origin_context"]["dispatch_role"] == "member"
-        && intent["origin_context"]["public_output_execution_id"].as_i64() == Some(id)
+pub fn has_output(origin: &Value, id: i64) -> bool {
+    origin["runtime_output_execution_id"].as_i64() == Some(id) || has_public_output(origin, id)
+}
+
+/// Continuations reuse the conversation but never its proof of work.
+pub fn reset_output(origin: &mut serde_json::Map<String, Value>) {
+    origin.remove("runtime_output_execution_id");
+    origin.remove("public_output_execution_id");
+}
+
+// A public reply and runtime progress are alternative proofs. One slot is
+// sufficient, including the largest positive BIGINT and JSON punctuation.
+pub fn can_record_output(intent: &Value, bytes: usize) -> bool {
+    const SLOT: usize = r#","runtime_output_execution_id":9223372036854775807"#.len();
+    bytes <= u16::MAX as usize - SLOT
+        || !matches!(
+            intent["origin_context"]["dispatch_role"].as_str(),
+            Some("member" | "manager")
+        )
+}
+
+fn has_public_output(origin: &Value, id: i64) -> bool {
+    origin["dispatch_role"] == "member" && origin["public_output_execution_id"].as_i64() == Some(id)
 }
 
 pub fn member_output(meta: &Value, body: &str) -> Option<i64> {
@@ -80,12 +135,12 @@ mod tests {
     #[test]
     fn retries_do_not_inherit_progress_from_a_previous_execution() {
         let mut intent = json!({"origin_context":{"dispatch_role":"member"}});
-        assert!(!has_public_output(&intent, 665));
+        assert!(!has_output(&intent["origin_context"], 665));
         intent["origin_context"]["public_output_execution_id"] = json!(665);
-        assert!(has_public_output(&intent, 665));
-        assert!(!has_public_output(&intent, 666));
+        assert!(has_output(&intent["origin_context"], 665));
+        assert!(!has_output(&intent["origin_context"], 666));
         intent["origin_context"]["dispatch_role"] = json!("manager");
-        assert!(!has_public_output(&intent, 665));
+        assert!(!has_output(&intent["origin_context"], 665));
         assert_eq!(manager_dispatch(&intent), None);
         intent["origin_context"]["dispatch_id"] = json!("this-dispatch");
         assert_eq!(manager_dispatch(&intent), Some("this-dispatch"));

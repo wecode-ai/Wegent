@@ -75,32 +75,33 @@ class ResponsesDeviceCancel(unittest.TestCase):
         self.device_id = os.getenv(
             "E2E_COMPACTION_DEVICE_ID", "e2e-claudecode-compaction-device"
         )
-        self.api = httpx.Client(
-            base_url=os.environ["E2E_API_URL"], timeout=30, trust_env=False
-        )
+        self.api = self.login("admin", os.environ["E2E_BOOTSTRAP_ADMIN_PASSWORD"])
         self.model = httpx.Client(
             base_url=f'{os.environ["E2E_MODEL_URL"]}/e2e/{self.marker}',
             timeout=10,
             trust_env=False,
         )
         self.redis = Redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
-        for client in (self.api, self.model, self.redis):
+        for client in (self.model, self.redis):
             self.addCleanup(client.close)
-        login = self.checked(
-            self.api.post(
-                "/api/auth/login",
-                json={
-                    "user_name": "admin",
-                    "password": os.environ["E2E_BOOTSTRAP_ADMIN_PASSWORD"],
-                },
-            )
-        )
-        self.api.headers["Authorization"] = f'Bearer {login["access_token"]}'
         self.user_id = self.checked(self.api.get("/api/users/me"))["id"]
         devices = self.checked(self.api.get("/api/devices"))["items"]
         device = next(item for item in devices if item["device_id"] == self.device_id)
         self.assertEqual((device["device_type"], device["status"]), ("local", "online"))
         self.create_fixture()
+
+    def login(self, name: str, password: str) -> httpx.Client:
+        client = httpx.Client(
+            base_url=os.environ["E2E_API_URL"], timeout=30, trust_env=False
+        )
+        self.addCleanup(client.close)
+        login = self.checked(
+            client.post(
+                "/api/auth/login", json={"user_name": name, "password": password}
+            )
+        )
+        client.headers["Authorization"] = f'Bearer {login["access_token"]}'
+        return client
 
     def checked(self, response: httpx.Response) -> Any:
         self.assertIn(
@@ -108,8 +109,8 @@ class ResponsesDeviceCancel(unittest.TestCase):
         )
         return response.json()
 
-    def delete(self, path: str) -> None:
-        response = self.api.delete(path)
+    def delete(self, path: str, client: httpx.Client | None = None) -> None:
+        response = (client or self.api).delete(path)
         self.assertIn(response.status_code, (200, 204, 404), response.text)
 
     def create_fixture(self) -> None:
@@ -182,16 +183,22 @@ class ResponsesDeviceCancel(unittest.TestCase):
 
     @contextmanager
     def stream(
-        self, prompt: str, previous: str | None = None
+        self,
+        prompt: str,
+        previous: str | None = None,
+        *,
+        project_id: int | None = None,
     ) -> Iterator[Iterator[dict]]:
         body: dict[str, Any] = {
             "model": f"default#{self.marker}",
             "input": prompt,
             "stream": True,
         }
+        if project_id is not None:
+            body["project_id"] = project_id
         if previous:
             body["previous_response_id"] = previous
-        else:
+        if not previous or not previous.startswith("resp_"):
             body["execution"] = {"type": "wegent", "device_id": self.device_id}
         with self.api.stream("POST", RESPONSES, json=body) as response:
             self.assertEqual(
@@ -207,6 +214,14 @@ class ResponsesDeviceCancel(unittest.TestCase):
     def created(self, frames: Iterator[dict], previous: str | None = None) -> str:
         first = next(frames)
         self.assertEqual(first["type"], "response.created")
+        if previous is None:
+            self.project_id = first["response"]["project_id"]
+            self.assertGreater(self.project_id, 0)
+        else:
+            self.assertEqual(first["response"]["project_id"], self.project_id)
+        progress = next(frames)
+        self.assertEqual(progress["type"], "response.in_progress")
+        self.assertEqual(progress["response"]["project_id"], self.project_id)
         response_id = first["response"]["id"]
         self.assertRegex(response_id, r"^resp_\d+$")
         if previous:
@@ -221,6 +236,7 @@ class ResponsesDeviceCancel(unittest.TestCase):
 
     def cancel(self, response_id: str) -> None:
         result = self.checked(self.api.post(f"{RESPONSES}/{response_id}/cancel"))
+        self.assertEqual(result["project_id"], self.project_id)
         self.assertEqual(result["id"], response_id)
         self.assertIn(result["status"], {"in_progress", "cancelled"})
 
@@ -232,6 +248,7 @@ class ResponsesDeviceCancel(unittest.TestCase):
             [frame["type"] for frame in terminals], ["response.completed"], terminals
         )
         terminal = terminals[0]["response"]
+        self.assertEqual(terminal["project_id"], self.project_id)
         self.assertEqual(
             (terminal["id"], terminal["status"], output_text(terminal)),
             (response_id, "completed", reply),
@@ -251,15 +268,50 @@ class ResponsesDeviceCancel(unittest.TestCase):
 
     def assert_retrieved(self, response_id: str, status: str, reply: str) -> None:
         result = self.checked(self.api.get(f"{RESPONSES}/{response_id}"))
+        self.assertEqual(result["project_id"], self.project_id)
         self.assertEqual((result["status"], output_text(result)), (status, reply))
 
+    def assert_foreign_project_is_rejected(self) -> None:
+        password = uuid.uuid4().hex
+        user = self.checked(
+            self.api.post(
+                "/api/admin/users",
+                json={"user_name": self.marker, "password": password},
+            )
+        )
+        self.addCleanup(self.delete, f"/api/admin/users/{user['id']}")
+        other = self.login(self.marker, password)
+        project = self.checked(other.post("/api/projects", json={"name": self.marker}))
+        self.addCleanup(self.delete, f"/api/projects/{project['id']}", other)
+        self.assertEqual(project["user_id"], user["id"])
+        self.assertNotEqual(project["user_id"], self.user_id)
+        response = self.api.post(
+            RESPONSES,
+            json={
+                "model": f"default#{self.marker}",
+                "input": self.marker,
+                "project_id": project["id"],
+                "execution": {"type": "wegent", "device_id": self.device_id},
+            },
+        )
+        self.assertEqual(response.status_code, 404, response.text)
+        self.assertEqual(response.json()["detail"], "Project not found")
+
     def test_cancel_before_device_dispatch(self) -> None:
+        self.assert_foreign_project_is_rejected()
+        project = self.checked(
+            self.api.post("/api/projects", json={"name": self.marker})
+        )
+        project_id = project["id"]
+        self.addCleanup(self.delete, f"/api/projects/{project_id}")
         seed = f"Start a real device conversation for {self.marker}"
         saved_reply = f"First reply for {self.marker}"
         self.model_reply(seed, saved_reply)
-        with self.stream(seed) as frames:
+        # A non-Responses identifier starts a new task.
+        with self.stream(seed, "external", project_id=project_id) as frames:
             response_id = self.created(frames)
             task_id = int(response_id[5:])
+            self.assertEqual(self.project_id, project_id)
             self.assert_finish(frames, response_id, saved_reply)
 
         prompt = f"Must not reach the model for {self.marker}"
@@ -273,7 +325,7 @@ class ResponsesDeviceCancel(unittest.TestCase):
                 ),
                 self.user_id,
             )
-            with self.stream(prompt, response_id) as frames:
+            with self.stream(prompt, response_id, project_id=0) as frames:
                 self.created(frames, response_id)
                 turn = self.assistant(task_id)
                 self.assertEqual(turn["status"], "PENDING")

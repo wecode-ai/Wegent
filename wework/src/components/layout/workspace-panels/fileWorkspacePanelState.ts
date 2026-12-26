@@ -1,4 +1,4 @@
-import { collectWorkspaceFileBytes, MAX_WORKSPACE_FILE_BYTES } from '@/lib/workspace-file-bytes'
+import { workspacePreviewSource, type WorkspacePreviewSource } from './workspacePreviewSource'
 import { getErrorMessage } from '@/lib/error-message'
 import { formatOperationError } from '@/lib/operation-error'
 import { flushSync } from 'react-dom'
@@ -28,7 +28,6 @@ import {
   isHtmlFile,
   isLikelyTextContent,
   isPreviewableTextFile,
-  mimeTypeForFileName,
   workspaceFilePreviewKind,
 } from './workspaceFileTypes'
 import {
@@ -57,20 +56,6 @@ interface FileReadOptions extends WorkspaceFileOpenOptions {
   preserveView?: boolean
 }
 
-interface WorkspaceBinaryPreview {
-  path: string
-  name: string
-  size: number
-  modifiedAt?: string | null
-  file: File
-  traceId: string
-}
-
-interface FilePreviewLoadingProgress {
-  loadedBytes: number
-  totalBytes: number | null
-}
-
 function decodeBase64(value: string): Uint8Array {
   const decoded = atob(value)
   return Uint8Array.from(decoded, character => character.charCodeAt(0))
@@ -97,14 +82,13 @@ interface FileWorkspaceState {
   selectedFilePath: string | null
   selectedPathIsDirectory: boolean
   attachmentPreview: WorkspaceFileOpenRequest['attachment']
-  preview: (WorkspaceTextFileResponse & { htmlContent?: string }) | null
+  preview: (WorkspaceTextFileResponse & { source?: WorkspacePreviewSource }) | null
   editedContent: string
   loadVersion: number | undefined
-  binaryPreview: WorkspaceBinaryPreview | null
+  binaryPreview: WorkspacePreviewSource | null
   previewLineTarget: PreviewLineTarget | null
   previewLoading: boolean
   previewTransitionVisible: boolean
-  previewLoadingProgress: FilePreviewLoadingProgress | null
   previewError: string | null
   editing: boolean
   previewMode: 'preview' | 'source'
@@ -123,12 +107,7 @@ export function createFileWorkspacePanelState(
   stableTarget: WorkspaceTarget | null,
   api: WorkspaceFileApi
 ) {
-  const {
-    listWorkspaceEntries,
-    readWorkspaceTextFile,
-    readWorkspaceFileChunk,
-    writeWorkspaceTextFile,
-  } = api
+  const { listWorkspaceEntries, readWorkspaceTextFile, writeWorkspaceTextFile } = api
   const directories = createWorkspaceDirectoryState(
     stableTarget?.path ?? '',
     stableTarget
@@ -148,7 +127,6 @@ export function createFileWorkspacePanelState(
     previewLineTarget: null,
     previewLoading: false,
     previewTransitionVisible: false,
-    previewLoadingProgress: null,
     previewError: null,
     editing: false,
     previewMode: 'preview',
@@ -233,9 +211,6 @@ export function createFileWorkspacePanelState(
   const setPreviewTransitionVisible = (
     previewTransitionVisible: FileWorkspaceState['previewTransitionVisible']
   ) => publish({ previewTransitionVisible })
-  const setPreviewLoadingProgress = (
-    previewLoadingProgress: FileWorkspaceState['previewLoadingProgress']
-  ) => publish({ previewLoadingProgress })
   const setPreviewError = (previewError: FileWorkspaceState['previewError']) =>
     publish({ previewError })
   const setEditing = (editing: FileWorkspaceState['editing']) => publish({ editing })
@@ -280,10 +255,8 @@ export function createFileWorkspacePanelState(
       previous.name === file.name &&
       previous.size === file.size
     ) {
-      // The executor hashes only the text prefix. Refresh or invalidate the full
-      // HTML separately without rebinding the unchanged source editor.
-      if (previous.htmlContent !== undefined || file.htmlContent !== undefined)
-        publish({ preview: file })
+      // Only the prefix is hashed. Refresh the stream even for same-size edits.
+      if (file.truncated) publish({ preview: file })
       return
     }
 
@@ -357,7 +330,6 @@ export function createFileWorkspacePanelState(
       selectedPathIsDirectory: false,
       previewLineTarget: nextLineTarget,
       previewLoading: true,
-      previewLoadingProgress: null,
       previewError: null,
       saveError: null,
       saveConflict: false,
@@ -384,147 +356,46 @@ export function createFileWorkspacePanelState(
         })
         return
       }
+      const { deviceId, path: root } = stableTarget
+      const reader = api.resolvePreview
+        ? await api.resolvePreview(deviceId, entry.path, root)
+        : {
+            local: false,
+            readText: () => api.readWorkspaceTextFile(deviceId, entry.path, root),
+            readChunk: async (offset: number) => {
+              if (!api.readWorkspaceFileChunk)
+                throw new Error('File content detection is unavailable')
+              return api.readWorkspaceFileChunk(deviceId, entry.path, offset, root)
+            },
+          }
+      if (fileRequestSequence !== requestId || !listeners.size) return
       const previewKind = workspaceFilePreviewKind(entry.path)
-      let firstChunk: WorkspaceFileChunkResponse | null = null
-      let firstChunkBytes: Uint8Array | null = null
+      let firstChunk: WorkspaceFileChunkResponse | undefined
       let readAsText = previewKind === 'text'
       if (previewKind === 'unknown') {
-        if (!readWorkspaceFileChunk) {
-          throw new Error('File content detection is unavailable')
-        }
-        firstChunk = await readWorkspaceFileChunk(
-          stableTarget.deviceId,
-          entry.path,
-          0,
-          stableTarget.path
-        )
+        firstChunk = await reader.readChunk(0)
         if (fileRequestSequence !== requestId || !listeners.size) return
-        firstChunkBytes = decodeBase64(firstChunk.contentBase64)
-        readAsText = isLikelyTextContent(firstChunkBytes)
+        readAsText = isLikelyTextContent(decodeBase64(firstChunk.contentBase64))
       }
       if (readAsText) {
-        const file = await readWorkspaceTextFile(
-          stableTarget.deviceId,
-          entry.path,
-          stableTarget.path
-        )
+        const file = await reader.readText()
         if (fileRequestSequence !== requestId || !listeners.size) return
-        let htmlContent: string | undefined
-        if (
-          file.truncated &&
-          isHtmlFile(file.name) &&
-          readPreviewMode(file, options) === 'preview'
-        ) {
-          const failure = t(
-            'workbench.workspace_html_read_failed',
-            '无法完整读取 HTML，请刷新重试或在浏览器中打开。'
-          )
-          if (!readWorkspaceFileChunk || file.size > MAX_WORKSPACE_FILE_BYTES)
-            throw new Error(failure)
-          const bytes = await collectWorkspaceFileBytes(async offset => {
-            const chunk = await readWorkspaceFileChunk(
-              stableTarget.deviceId,
-              entry.path,
-              offset,
-              stableTarget.path
-            )
-            if (
-              fileRequestSequence !== requestId ||
-              !listeners.size ||
-              chunk.size !== file.size ||
-              chunk.modifiedAt !== file.modifiedAt
-            )
-              throw new Error(failure)
-            return chunk
-          }, 'html').catch(() => {
-            throw new Error(failure)
-          })
-          htmlContent = new TextDecoder().decode(bytes)
-        }
         await preserveElectronE2EFileTransition()
         if (fileRequestSequence !== requestId || !listeners.size) return
         if (deferIfEdited()) return
-        acceptRead(htmlContent === undefined ? file : { ...file, htmlContent }, requestId, options)
+        acceptRead(
+          file.truncated
+            ? { ...file, source: workspacePreviewSource(reader, entry, traceId, file) }
+            : file,
+          requestId,
+          options
+        )
         return
       }
-      if (!readWorkspaceFileChunk) {
-        throw new Error('Binary file preview is unavailable')
-      }
-      const chunks: Uint8Array[] = firstChunkBytes ? [firstChunkBytes] : []
-      let offset = firstChunkBytes?.byteLength ?? 0
-      let chunk = firstChunk
-      if (chunk) {
-        setPreviewLoadingProgress({
-          loadedBytes: Math.min(offset, chunk.size),
-          totalBytes: chunk.size > 0 ? chunk.size : null,
-        })
-      }
-      while (!chunk?.eof) {
-        const chunkStartedAt = performance.now()
-        logFilePreviewDiagnostic(traceId, 'file_chunk_start', {
-          requestId,
-          offset,
-        })
-        const nextChunk = await readWorkspaceFileChunk(
-          stableTarget.deviceId,
-          entry.path,
-          offset,
-          stableTarget.path
-        )
-        logFilePreviewDiagnostic(traceId, 'file_chunk_end', {
-          requestId,
-          offset,
-          durationMs: filePreviewElapsedMs(chunkStartedAt),
-          responseBytes: nextChunk.contentBase64.length,
-          fileSize: nextChunk.size,
-          eof: nextChunk.eof,
-        })
-        scheduleFilePreviewMainThreadProbe(traceId, 'file_chunk_end')
-        if (fileRequestSequence !== requestId || !listeners.size) return
-        chunk = nextChunk
-        const decodeStartedAt = performance.now()
-        chunks.push(decodeBase64(chunk.contentBase64))
-        logFilePreviewDiagnostic(traceId, 'base64_decode_end', {
-          requestId,
-          offset,
-          durationMs: filePreviewElapsedMs(decodeStartedAt),
-          decodedBytes: chunks[chunks.length - 1].byteLength,
-        })
-        offset += chunks[chunks.length - 1].byteLength
-        setPreviewLoadingProgress({
-          loadedBytes: Math.min(offset, chunk.size),
-          totalBytes: chunk.size > 0 ? chunk.size : null,
-        })
-      }
-      if (fileRequestSequence !== requestId || !listeners.size) return
-      if (!chunk) throw new Error('Failed to read workspace file')
-      const fileConstructionStartedAt = performance.now()
-      const binaryFile = new File(
-        chunks.map(part => {
-          const copy = new Uint8Array(part.byteLength)
-          copy.set(part)
-          return copy.buffer
-        }),
-        chunk.name,
-        { type: mimeTypeForFileName(chunk.name) }
-      )
-      logFilePreviewDiagnostic(traceId, 'file_constructed', {
-        requestId,
-        durationMs: filePreviewElapsedMs(fileConstructionStartedAt),
-        fileSize: chunk.size,
-        chunkCount: chunks.length,
-      })
       if (deferIfEdited()) return
       clearDocument()
       setEditing(false)
-      setBinaryPreview({
-        path: chunk.path,
-        name: chunk.name,
-        size: chunk.size,
-        modifiedAt: chunk.modifiedAt,
-        file: binaryFile,
-        traceId,
-      })
+      setBinaryPreview(workspacePreviewSource(reader, entry, traceId, undefined, firstChunk))
       logFilePreviewDiagnostic(traceId, 'binary_preview_state_queued', { requestId })
       scheduleFilePreviewMainThreadProbe(traceId, 'binary_preview_state_queued')
     } catch (error) {
@@ -548,7 +419,6 @@ export function createFileWorkspacePanelState(
         publish({
           previewLoading: false,
           previewTransitionVisible: false,
-          previewLoadingProgress: null,
         })
         logFilePreviewDiagnostic(traceId, 'preview_loading_clear_queued', { requestId })
         scheduleFilePreviewMainThreadProbe(traceId, 'preview_loading_clear_queued')
@@ -902,16 +772,6 @@ export function createFileWorkspacePanelState(
     },
     toggleTree: () => setDirectoryTreeVisible(!snapshot.directoryTreeVisible),
     setPreviewMode(mode: FileWorkspaceState['previewMode']) {
-      const { preview, previewLoading } = snapshot
-      if (
-        mode === 'preview' &&
-        preview?.truncated &&
-        isHtmlFile(preview.name) &&
-        preview.htmlContent === undefined
-      ) {
-        if (!previewLoading) openFilePath(preview.path, { isDirectory: false })
-        return
-      }
       publish({ previewMode: mode })
     },
     setEditing,

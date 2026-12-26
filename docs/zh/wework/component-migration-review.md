@@ -827,7 +827,6 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 - 云端连接的会话同步设置通过 `transcript-sync`，覆盖默认关闭、显式开启和云同步。[Core 5 日志](https://github.com/wecode-ai/Wegent/actions/runs/44685838973/job/136122269750)
 - 插件管理的创建入口与工作区调试侧栏通过 `plugin-development`。[Core 8 日志](https://github.com/wecode-ai/Wegent/actions/runs/44685838973/job/136122269414)
-- 协作分栏通过 `collaboration-exp`，覆盖键盘调整、真实拖拽和 Escape 恢复布局。[Core 4 日志](https://github.com/wecode-ai/Wegent/actions/runs/44685838973/job/136122269385)
 - 看板重新加载后保留顺序及跨列变更。通知进入看板的专项在关闭详情后开始拖拽时失败，已根据命中日志补上关闭完成的等待，待同场景复测。[Core 10 日志](https://github.com/wecode-ai/Wegent/actions/runs/44685838973/job/136122269383) [Core 5 日志](https://github.com/wecode-ai/Wegent/actions/runs/44685838973/job/136122269750)
 
 ## Linux 打包 Electron 复核（e20dfde2d8）
@@ -844,7 +843,7 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 - 第 32 页待你处理的项目事项预览直接截图及互动闭环见上节。第 34 页已验证日历放弃确认后返回设置和邮箱配置专项，其中包括窄屏暗色表单、配置失败保留表单和直接回复确认。删除确认与其他设置授权状态仍待逐项验收。[日历返回](https://github.com/wecode-ai/Wegent/actions/runs/44707080529/job/136191327052) · [邮箱与待你处理](https://github.com/wecode-ai/Wegent/actions/runs/44707080529/job/136191327554)
 - 第 35、37、38、41 页已有应用空态、已安排、云端工作未连接空态和插件市场远程加载失败时本地条目仍可见的 Electron 记录。第 39、40 页的创建入口和调试侧栏另有打包 E2E。应用、插件和云端能力在真实环境加载后的操作仍待验。[插件开发 E2E](https://github.com/wecode-ai/Wegent/actions/runs/44685838973/job/136122269414)
 - 第 45 页相关的协作模板专项已覆盖发现、预览、发布、导入、小组绑定和重新进入后的持久化。已查看 `collaboration-templates-07-published.png`，发布状态、角色布局及页脚关闭操作可见。同一任务的项目小组和自动化场景也已通过。[模板与项目自动化 E2E](https://github.com/wecode-ai/Wegent/actions/runs/44707080529/job/136191327554)
-- 工作台会话状态专项在 Linux 打包实例通过。该专项的截图覆盖默认分屏和恢复分屏。协作分栏的键盘、拖拽及取消证据见上一轮 `collaboration-exp`，同一场景在 e20 的后续失败发生于返回看板后等待发布正文。[工作台分屏与协作场景日志](https://github.com/wecode-ai/Wegent/actions/runs/44707080529/job/136191327037)
+- 工作台会话状态专项在 Linux 打包实例通过。该专项的截图覆盖默认分屏和恢复分屏。[工作台分屏日志](https://github.com/wecode-ai/Wegent/actions/runs/44707080529/job/136191327037)
 - macOS 打包 `system-drag-panel-only` 已验证系统拖放后的 Popout 会话输入与焦点隔离，主窗口未获得焦点，草稿进入 Popout，截图可见草稿及工具栏。已查看 `system-drag-popout-window.png`。这一路径的证据记录于 2026-11-20 02:12 UTC 启动的本地批次，覆盖拖放浮窗，完整独立工作台页面及 Aqua 前台激活仍待复核。
 
 ## Linux 打包 Electron 复核（c0727cde03）
@@ -854,7 +853,6 @@ macOS arm64 打包 `core-task-flow` 已完整通过。任务关联弹窗在加�
 
 ## 打包 Electron 复核（ddd8f40f9a）
 
-- Linux 协作体验专项完整通过，包含返回看板、滚动至原事项活动流并复核已发布正文，以及评论唯一性和私有草稿恢复。[协作体验日志](https://github.com/wecode-ai/Wegent/actions/runs/44716235148/job/136222802833)
 - Linux 后台队列通过三条跟进请求的顺序检查、恢复后去重和暂停后续跑；诊断产物记录到 `runtime-queue-resume-04`。后续独立的所属执行器并发场景在查询已完成的 Codex 线程时超时。[队列日志](https://github.com/wecode-ai/Wegent/actions/runs/44716235148/job/136222803068)
 - macOS 本地队列专项构建成功。Electron 启动时仍在解包 DSH 运行时，控制器连接超时，流程未进入队列交互。Aqua 前台激活依旧缺少证据。
 
