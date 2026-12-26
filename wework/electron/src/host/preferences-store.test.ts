@@ -1,16 +1,38 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { PreferencesStore } from './preferences-store.js'
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...fs, rename: vi.fn(fs.rename) }
+})
 
 const roots: string[] = []
 
 afterEach(async () => {
+  vi.unstubAllGlobals()
+  vi.mocked(rename).mockReset()
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
 })
 
 describe('PreferencesStore', () => {
+  test('commits after brief Windows contention and preserves the last snapshot on persistent denial', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-preferences-'))
+    roots.push(root)
+    vi.stubGlobal('process', { ...process, platform: 'win32' })
+    const store = new PreferencesStore(root)
+    await store.update({ theme: 'light' })
+    const denied = Object.assign(new Error('File in use'), { code: 'EPERM' })
+    vi.mocked(rename).mockRejectedValueOnce(denied)
+    await store.update({ theme: 'dark' })
+    vi.mocked(rename).mockRejectedValue(denied)
+    await expect(store.update({ theme: 'light' })).rejects.toBe(denied)
+    expect(await new PreferencesStore(root).read()).toEqual({ theme: 'dark' })
+    expect(await readdir(root)).toEqual(['app-preferences.json'])
+  })
+
   test('rejects a stale window opt-in after another window saves a refusal', async () => {
     const root = await mkdtemp(join(tmpdir(), 'wework-consent-order-'))
     roots.push(root)
