@@ -262,15 +262,17 @@ export function createAgentResourceApi(
       rebindModel = false
     ): Promise<CreatedAgentResource> {
       await client.put(`/bots/${target.botId}`, botCapabilityPayload(spec, rebindModel))
-      const saved = await client.put<CreatedAgentResource>(`/teams/${target.teamId}`, {
-        displayName: spec.displayName.trim(),
-        description: spec.description?.trim(),
-        collaboration_category: spec.category,
-      })
-      cache.invalidate('/v1/resources')
-      cache.invalidate('/v1/workspaces/')
-      cache.invalidate('/v1/cloud-projects/')
-      return saved
+      try {
+        return await client.put<CreatedAgentResource>(`/teams/${target.teamId}`, {
+          displayName: spec.displayName.trim(),
+          description: spec.description?.trim(),
+          collaboration_category: spec.category,
+        })
+      } finally {
+        cache.invalidate('/v1/resources')
+        cache.invalidate('/v1/workspaces/')
+        cache.invalidate('/v1/cloud-projects/')
+      }
     },
   }
 }
