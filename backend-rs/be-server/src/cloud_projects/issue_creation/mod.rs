@@ -85,7 +85,8 @@ async fn create_once(
     principal: Creator,
     input: &Input,
 ) -> Result<brz_mysql::MysqlResult<(Created, Option<String>)>, FastApiError> {
-    transaction_outcome::run(
+    // Keep transaction state out of every caller, including the deadlock replay path.
+    Box::pin(transaction_outcome::run(
         &state.mysql,
         async |tx| {
             let scoped = matches!(principal, Creator::Deferred(DeferredFlexibleUser::Task(_) | DeferredFlexibleUser::ApiKey { .. }));
@@ -137,7 +138,7 @@ async fn create_once(
                     .await
                     .map_err(HttpError::internal)??;
                 let (value, notices) =
-                    external::create(state, http, tx, project_id, &user, input).await?;
+                    Box::pin(external::create(state, http, tx, project_id, &user, input)).await?;
                 (Created::External(value, notices, user), selected)
             } else {
                 if provider != "local" {
@@ -158,7 +159,7 @@ async fn create_once(
                 if scoped {
                     crate::issue_assignment::hierarchy::require_scope(&mut &mut *tx, &project_id.to_string(), input.parent_id.as_deref()).await?;
                 }
-                let result = write_issue(
+                let result = Box::pin(write_issue(
                     state,
                     tx,
                     project_id,
@@ -166,7 +167,7 @@ async fn create_once(
                     input,
                     security,
                     None,
-                )
+                ))
                 .await;
                 // Only local writes are safe to replay. External creates stay outside this path.
                 let (saved, selected) = match result {
@@ -195,7 +196,7 @@ async fn create_once(
             Ok(Completion::Commit(Ok((created, event))))
         },
         FastApiError::internal,
-    )
+    ))
     .await
 }
 

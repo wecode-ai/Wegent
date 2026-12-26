@@ -595,8 +595,38 @@ class RealCloudEnvironment {
     throw new Error(`Cloud backend did not start after ${attempts} attempts`)
   }
 
+  spawnPythonService(args, env) {
+    const child = spawn('uv', [...backendUvRunArgs, 'python', '-u', ...args], {
+      cwd: join(repoDir, 'backend'),
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+    })
+    appendProcessOutput(child.stdout, this.backendLogPath, child)
+    appendProcessOutput(child.stderr, this.backendLogPath, child)
+    return child
+  }
+
   async startLegacyBackend() {
-    const port = await reservePort()
+    const root = process.env.WEWORK_E2E_LEGACY_ROOT
+    if (!root && process.platform !== 'linux') return
+    let port
+    do {
+      port = await reservePort()
+    } while (port === this.backendPort || port === this.pythonBackendPort)
+    this.backendEnv.LEGACY_BACKEND_URL = `http://127.0.0.1:${port}`
+    if (root) {
+      this.nativeLegacy = this.spawnPythonService([join(root, 'serve.py')], {
+        ...this.backendEnv,
+        PORT: String(port),
+        LEGACY_BACKEND_URL: '',
+        LEGACY_API_ONLY: 'true',
+        INIT_DATA_ENABLED: 'false',
+        SCHEDULED_TASKS_ENABLED: 'false',
+        EMBEDDED_CELERY_ENABLED: 'false',
+      })
+      return
+    }
     const name = `wegent-legacy-${process.pid}-${port}`
     await runChecked(
       'bash',
@@ -613,18 +643,12 @@ class RealCloudEnvironment {
     })
     appendProcessOutput(logs.stdout, this.backendLogPath, logs)
     appendProcessOutput(logs.stderr, this.backendLogPath, logs)
-    this.backendEnv.LEGACY_BACKEND_URL = `http://127.0.0.1:${port}`
   }
 
   async launchBackendAttempt(rustLogDirectory) {
-    // The pinned image and host networking require a Linux runner.
-    if (process.platform === 'linux') await this.startLegacyBackend()
-    this.pythonBackend = spawn(
-      'uv',
+    await this.startLegacyBackend()
+    this.pythonBackend = this.spawnPythonService(
       [
-        ...backendUvRunArgs,
-        'python',
-        '-u',
         '-m',
         'uvicorn',
         'app.main:app',
@@ -636,23 +660,22 @@ class RealCloudEnvironment {
         '--timeout-keep-alive',
         '2400',
       ],
-      {
-        cwd: join(repoDir, 'backend'),
-        env: this.backendEnv,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        detached: process.platform !== 'win32',
-      }
+      this.backendEnv
     )
-    await Promise.all([
-      appendProcessOutput(this.pythonBackend.stdout, this.backendLogPath, this.pythonBackend),
-      appendProcessOutput(this.pythonBackend.stderr, this.backendLogPath, this.pythonBackend),
-    ])
     await this.observePreparation('python-backend-ready', () =>
-      waitForProcessUrl(
-        `http://127.0.0.1:${this.pythonBackendPort}/api/docs`,
-        this.pythonBackend,
-        `Real cloud Python backend did not start; see ${this.backendLogPath}`
-      )
+      Promise.all([
+        waitForProcessUrl(
+          `http://127.0.0.1:${this.pythonBackendPort}/api/docs`,
+          this.pythonBackend,
+          `Real cloud Python backend did not start; see ${this.backendLogPath}`
+        ),
+        this.nativeLegacy &&
+          waitForProcessUrl(
+            `${this.backendEnv.LEGACY_BACKEND_URL}/api/health`,
+            this.nativeLegacy,
+            `Legacy service did not start; see ${this.backendLogPath}`
+          ),
+      ])
     )
 
     await this.startRustGateway(rustLogDirectory)
@@ -733,6 +756,8 @@ class RealCloudEnvironment {
     await this.stopRustGateway()
     await stopProcessGroup(this.pythonBackend)
     this.pythonBackend = null
+    await stopProcessGroup(this.nativeLegacy)
+    this.nativeLegacy = null
     if (this.legacyContainer) {
       await runChecked('docker', ['rm', '-f', this.legacyContainer], { cwd: repoDir })
       this.legacyContainer = null
@@ -866,6 +891,7 @@ class RealCloudEnvironment {
   }
 
   async legacyFixtureRoot() {
+    if (process.env.WEWORK_E2E_LEGACY_ROOT) return process.env.WEWORK_E2E_LEGACY_ROOT
     assert.ok(this.legacyContainer, 'Legacy fixtures require a running Linux Legacy container')
     // Keep white-box helpers and their ORM from the same pinned image. Run it on
     // the test host so package paths and local object storage remain usable.
