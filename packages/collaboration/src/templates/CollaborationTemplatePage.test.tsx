@@ -157,7 +157,12 @@ it('retains its own Back action when the inline picker has no host navigation', 
   expect(
     container.ownerDocument.querySelector('[data-testid="template-inline-detail"]')
   ).not.toBeNull()
+  const dialog = document.querySelector('[role="dialog"][data-open]')!
+  const actions = dialog.querySelector(':scope > footer')
+  expect(actions?.querySelector('[data-testid="template-use"]')).toBeTruthy()
+  expect(actions?.querySelector('[data-testid="template-detail-cancel"]')).toBeTruthy()
   await click('template-detail-cancel')
+  expect(dialog.querySelector(':scope > footer button')).toBeNull()
   expect(container.ownerDocument.querySelector('[data-testid="template-inline-detail"]')).toBeNull()
   expect(container.ownerDocument.querySelector('[data-testid="template-search"]')).not.toBeNull()
   expect(container.ownerDocument.querySelectorAll('[role="dialog"][data-open]')).toHaveLength(1)

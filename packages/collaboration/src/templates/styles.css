@@ -273,6 +273,10 @@
   flex: none;
   border-top: 1px solid rgb(var(--color-border));
 }
+.collaboration-template-dialog > footer:empty,
+.collaboration-template-detail > footer:empty {
+  display: none;
+}
 .collaboration-template-dialog .collaboration-template-page {
   padding: 0;
 }
@@ -508,9 +512,11 @@
 }
 .collaboration-template-agent-roster {
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
   gap: 12px;
   padding: 0;
   list-style: none;
+  overflow-wrap: anywhere;
 }
 .collaboration-template-agent-roster .collaboration-template-field {
   flex: 1;
@@ -518,9 +524,6 @@
   flex-flow: row wrap;
   align-items: center;
   margin: 0 0 4px;
-}
-.collaboration-template-agent-roster .collaboration-template-field > span {
-  overflow-wrap: anywhere;
 }
 .collaboration-template-agent-roster .collaboration-template-field input {
   width: min(100%, 18rem);
