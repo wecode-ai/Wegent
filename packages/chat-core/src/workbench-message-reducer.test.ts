@@ -77,7 +77,7 @@ test('nests streamed child blocks under their subagent', () => {
   })
 })
 
-test('projects persisted spawn and wait tools into a completed subagent activity', () => {
+test('only completes the targeted child while parallel assignments are starting or waiting', () => {
   const projected = projectWorkbenchSubagentActivity([
     {
       id: 'spawn-1',
@@ -91,6 +91,32 @@ test('projects persisted spawn and wait tools into a completed subagent activity
       toolOutput: JSON.stringify({ agent_id: 'agent-1' }),
       status: 'done',
       createdAt: 1
+    },
+    {
+      id: 'spawn-2',
+      subtaskId: 'turn-1',
+      type: 'tool',
+      toolName: 'spawnAgent',
+      toolOutput: { agentId: 'agent-2' },
+      status: 'done',
+      createdAt: 1
+    },
+    {
+      id: 'spawn-3',
+      subtaskId: 'turn-1',
+      type: 'tool',
+      toolName: 'spawnAgent',
+      status: 'streaming',
+      createdAt: 1
+    },
+    {
+      id: 'wait-timeout',
+      subtaskId: 'turn-1',
+      type: 'tool',
+      toolName: 'waitAgent',
+      toolOutput: JSON.stringify({ timed_out: true }),
+      status: 'done',
+      createdAt: 2
     },
     {
       id: 'wait-1',
@@ -113,7 +139,9 @@ test('projects persisted spawn and wait tools into a completed subagent activity
       description: 'Say hello',
       status: 'done',
       agentStatus: 'done'
-    })
+    }),
+    expect.objectContaining({ anchorBlockId: 'spawn-2', status: 'streaming' }),
+    expect.objectContaining({ anchorBlockId: 'spawn-3', status: 'streaming' })
   ])
 })
 

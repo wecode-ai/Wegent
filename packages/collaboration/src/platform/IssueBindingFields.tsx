@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { useCallback, useState } from 'react'
+import { memo, useCallback, useState } from 'react'
 import { Button } from '../markdown/Button'
 import { SelectField } from '../controls/SelectField'
 import type { CollaborationLocale } from '../i18n'
@@ -32,7 +32,7 @@ export function useIssueBindings(issueId: string | null) {
 
 export interface IssueBindingHost {
   models: ProjectAgentConfigurationHost
-  devices(): Promise<{ device_id: string; name: string }[]>
+  devices(): Promise<{ device_id: string; name: string; status?: string }[]>
   offers(team: number): Promise<IssueAgentOffers>
 }
 
@@ -81,20 +81,51 @@ export function IssueBindingFields({
       </Button>
     )
   if (!data) return <span role="status">{copy.loading}</span>
-  const {
-    devices,
-    offers: { offered_device: device, offered_model: model },
-  } = data
-  const draft =
-    value ??
-    (data.saved || {
-      executionDeviceId: '',
-      model: null,
-      personalDevice: !device,
-      personalModel: !model,
-    })
+  return (
+    <IssueBindingChoices
+      host={host}
+      locale={locale}
+      devices={data.devices}
+      offers={data.offers}
+      draft={value ?? data.saved ?? defaultIssueBinding(data.offers)}
+      busy={busy}
+      onChange={onChange}
+    />
+  )
+}
+
+export function defaultIssueBinding(offers: IssueAgentOffers): IssueAgentBinding {
+  return {
+    executionDeviceId: '',
+    model: null,
+    personalDevice: !offers.offered_device,
+    personalModel: !offers.offered_model,
+  }
+}
+
+export type IssueRunHost = Pick<IssueBindingHost, 'devices' | 'models'>
+
+export const IssueBindingChoices = memo(function IssueBindingChoices({
+  host,
+  locale,
+  devices,
+  offers,
+  draft,
+  busy,
+  onChange,
+}: {
+  host: IssueRunHost
+  locale: CollaborationLocale
+  devices: Awaited<ReturnType<IssueBindingHost['devices']>>
+  offers: IssueAgentOffers
+  draft: IssueAgentBinding
+  busy: boolean
+  onChange(value: IssueAgentBinding): void
+}) {
+  const copy = agentTeamMessages[locale]
+  const { offered_device: device, offered_model: model } = offers
   const choices = devices.map(item => ({ value: item.device_id, label: item.name }))
-  const selected = !draft.personalDevice && device ? 'shared' : draft.executionDeviceId || 'later'
+  const selected = draft.personalDevice ? draft.executionDeviceId || 'later' : 'shared'
   if (device) choices.unshift({ value: 'shared', label: device.name })
   choices.unshift({ value: 'later', label: copy.choose })
   if (!choices.some(entry => entry.value === selected))
@@ -128,4 +159,4 @@ export function IssueBindingFields({
       />
     </div>
   )
-}
+})

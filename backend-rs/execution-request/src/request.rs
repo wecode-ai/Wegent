@@ -42,8 +42,8 @@ use super::model_config::{
 };
 use super::preflight;
 use super::resolution::{
-    KindRow, ModelResolutionError, flat_model_config_error, request_model_name,
-    resolve_model_for_bot_with_override,
+    INVALID_MODEL_BINDING, KindRow, ModelResolutionError, flat_model_config_error,
+    request_model_name, resolve_model_for_bot_with_override,
 };
 use super::shell::{resolve_shell, shell_info};
 use super::skill_generation;
@@ -58,6 +58,8 @@ pub(super) mod coordinate;
 /// The inputs the create flow has after the session setup and team resolution.
 pub struct BuildExecutionRequestInput<'a> {
     pub user_id: i64,
+    /// Owner of the persisted Task and its workspace and project references.
+    pub task_owner_user_id: i64,
     pub user_name: &'a str,
     /// The request user's `users.git_info` (the reloaded ORM row the source
     /// hands to `_build_user_info`). The create path classifies it into the
@@ -165,7 +167,9 @@ async fn with_web_runtime_guidance(
     // `_extract_task_device_id(task) or project_workspace.get("device_id")`.
     let task_device_id = execution_device_id(input.task_json, workspace);
     let device_type = match task_device_id {
-        Some(device_id) => web_runtime_device_type(state, input.user_id, device_id).await,
+        Some(device_id) => {
+            web_runtime_device_type(state, input.task_owner_user_id, device_id).await
+        }
         None => None,
     };
     let workspace_source = project_workspace
@@ -380,9 +384,11 @@ pub(super) use wegent_execution_preparation::request_dependency as dependency;
 pub fn model_resolution_error(error: ModelResolutionError) -> FastApiError {
     match error {
         ModelResolutionError::Mysql(error) => dependency(error),
-        ModelResolutionError::Invalid(message) => {
-            FastApiError::detail(brz_http_server::StatusCode::BAD_REQUEST, message)
-        }
+        ModelResolutionError::Invalid(message) => FastApiError::detail_with_reason(
+            brz_http_server::StatusCode::BAD_REQUEST,
+            message,
+            Some(INVALID_MODEL_BINDING),
+        ),
     }
 }
 

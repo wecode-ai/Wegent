@@ -20,6 +20,7 @@ use super::repository::ProjectRow;
 
 /// `ISSUE_LIST_PAGE_SIZE` (`app.services.loop_items.external_provider`).
 const ISSUE_LIST_PAGE_SIZE: u32 = 100;
+const ISSUE_LIST_MAX_PAGES: u32 = 100;
 
 /// `Provider request failed: {e}` (the source's 502 detail template).
 pub const PROVIDER_REQUEST_FAILED_PREFIX: &str = "Provider request failed: ";
@@ -297,7 +298,7 @@ pub fn url_encode_path(value: &str) -> String {
 }
 
 /// `_open_state(project)`: `"open"` for github, `"opened"` for gitlab.
-fn open_state(task_provider: &str) -> &'static str {
+pub fn open_state(task_provider: &str) -> &'static str {
     if task_provider == "github" {
         "open"
     } else {
@@ -373,7 +374,16 @@ pub async fn list_issue_values(
     .await
 }
 
-pub(crate) async fn list_issue_values_by_state(
+fn more_issue_pages(page: u32, size: usize) -> Result<bool, String> {
+    if page > ISSUE_LIST_MAX_PAGES && size > 0 {
+        return Err(format!(
+            "Issue list exceeds the {ISSUE_LIST_MAX_PAGES}-page snapshot limit"
+        ));
+    }
+    Ok(size >= ISSUE_LIST_PAGE_SIZE as usize)
+}
+
+pub async fn list_issue_values_by_state(
     client: &RequestHttp<'_>,
     zinfo_key: &str,
     project: &ProjectRow,
@@ -384,7 +394,9 @@ pub(crate) async fn list_issue_values_by_state(
     let repository = provider_repository(&config)?;
 
     let mut results: Vec<serde_json::Value> = Vec::new();
-    for page in 1..=100u32 {
+    // A full final page needs one empty-page probe. A partial snapshot
+    // would make tracked Issues on later pages look deleted.
+    for page in 1..=ISSUE_LIST_MAX_PAGES + 1 {
         let url = issue_list_url(&task_provider, &config, &repository, state, page)?;
         let mut request = client
             .get(&url)
@@ -410,7 +422,7 @@ pub(crate) async fn list_issue_values_by_state(
         }
         let batch: Vec<serde_json::Value> =
             serde_json::from_slice(&body).map_err(|error| error.to_string())?;
-        let batch_size = batch.len();
+        let more = more_issue_pages(page, batch.len())?;
         for value in batch {
             let Ok(issue) = serde_json::from_value::<ProviderIssue>(value.clone()) else {
                 continue;
@@ -423,7 +435,7 @@ pub(crate) async fn list_issue_values_by_state(
             }
             results.push(value);
         }
-        if batch_size < ISSUE_LIST_PAGE_SIZE as usize {
+        if !more {
             break;
         }
     }
@@ -660,7 +672,7 @@ pub async fn set_issue_closed(
     project: &ProjectRow,
     number: i64,
     closed: bool,
-) -> Result<(), crate::http_compat::FastApiError> {
+) -> Result<serde_json::Value, crate::http_compat::FastApiError> {
     let conflict = |reason| {
         crate::http_compat::FastApiError::detail(brz_http_server::StatusCode::CONFLICT, reason)
     };
@@ -684,13 +696,20 @@ pub async fn set_issue_closed(
         .map_err(|e| RequestError::Failed(python_httpx_error_text(&e)).into_fastapi())?;
     send_json(authorize(request, &token, &provider).json(&payload))
         .await
-        .map_err(RequestError::into_fastapi)?;
-    Ok(())
+        .map_err(RequestError::into_fastapi)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_snapshot_distinguishes_a_full_last_page_from_overflow() {
+        assert!(!more_issue_pages(100, 99).unwrap());
+        assert!(more_issue_pages(100, 100).unwrap());
+        assert!(!more_issue_pages(101, 0).unwrap());
+        assert!(more_issue_pages(101, 1).is_err());
+    }
 
     #[test]
     fn creation_uses_the_provider_body_key_and_repository_encoding() {

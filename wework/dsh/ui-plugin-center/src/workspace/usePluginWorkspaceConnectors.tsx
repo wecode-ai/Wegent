@@ -559,7 +559,7 @@ export function usePluginWorkspaceConnectors({
           const connection = await refreshWegentConnector(cloudApiBaseUrl, cloudToken, app.slug)
           if (!detailIsCurrent()) return
           if (connection.status === 'connected') {
-            notifyConnectorAuthorizationChanged()
+            notifyConnectorAuthorizationChanged(app.slug)
             navigateTo('/settings/external-systems')
             return
           }

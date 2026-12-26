@@ -217,7 +217,7 @@ describe('Issue participation', () => {
     }
     expect(standInProcessingActor(handle, true)).toEqual({
       kind: 'stand_in',
-      name: '研发助理'
+      name: ''
     })
     expect(standInProcessingActor(handle, false)).toBeUndefined()
     expect(standInProcessingActor({ origin: { roleName: 'Not a stand-in' } }, true)).toBeUndefined()

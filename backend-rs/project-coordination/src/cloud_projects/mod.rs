@@ -17,7 +17,7 @@ pub mod environment_authorization;
 pub mod members;
 mod read;
 pub use read::{
-    ProjectAccessRow, all_user_grant_roles, cloud_project_not_found, internal_error,
+    ProjectAccessRow, all_user_grant_roles, cloud_project, cloud_project_not_found, internal_error,
     parent_contexts, parse_project_id, project_access, project_access_details,
 };
 pub mod response;
@@ -172,4 +172,5 @@ mod write_input;
 pub use runner_selection::{
     inherit_runner_policies, normalize_runner_selection, project_member_model,
 };
+pub use update::prepare_workspace_environment;
 pub use update::{create_for_user, metadata_board_statuses, update_project};

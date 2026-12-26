@@ -222,3 +222,210 @@ async fn packaged_worker_routes_due_memory_review_without_personal_intake() {
     assert_eq!(link.runtime_handle["origin"]["memoryReview"], true);
     assert_eq!(link.runtime_handle["origin"]["userId"], 7);
 }
+
+#[test]
+fn a_locally_enabled_role_provisions_review_when_the_primary_is_paused() {
+    for device in ["device", "registered-device"] {
+        let root = tempfile::tempdir().unwrap();
+        let handler = handler(root.path())
+            .with_backend_device_route(Arc::new(Mutex::new(Some("registered-device".into()))));
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        store.materialize_implicit_primary(7, "device").unwrap();
+        let mut settings = store.personal_stand_in(7, "device").unwrap();
+        settings["roles"] = json!([crate::test_env::stand_in_role("other")]);
+        settings["primary"]["enabled"] = json!(false);
+        settings["roles"][0]["enabled"] = json!(true);
+        settings["roles"][0]["selfLearningEnabled"] = json!(true);
+        let mut saved = store.save_personal_stand_in(7, "device", settings).unwrap();
+        handler.ensure_memory_review_arrangements().unwrap();
+        assert!(handler.automation_store.list().is_empty());
+
+        saved["roles"][0]["executionDeviceId"] = json!(device);
+        store.save_personal_stand_in(7, "device", saved).unwrap();
+        handler.ensure_memory_review_arrangements().unwrap();
+        assert_eq!(handler.automation_store.list().len(), 1, "{device}");
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // Isolate process-wide model discovery settings.
+async fn memory_review_due_skips_empty_history_and_routes_changed_history_independently() {
+    let _lock = crate::test_env::lock();
+    for changed_history in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (handler, _claude_home) = memory_review_handler(root.path());
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        store.materialize_implicit_primary(7, "device").unwrap();
+        handler.ensure_memory_review_arrangements().unwrap();
+        let mut settings = store.personal_stand_in(7, "device").unwrap();
+        settings["primary"]["enabled"] = json!(false);
+        store.save_personal_stand_in(7, "device", settings).unwrap();
+        let entries = handler.automation_store.list();
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert_eq!(
+            entry.task_request["standInCalendar"]["template"],
+            "memory_review"
+        );
+        assert!(matches!(
+            entry.conversation_mode,
+            ConversationMode::Independent
+        ));
+        if changed_history {
+            handler.upsert_local_task(RuntimeTaskLink {
+                local_task_id: "original-user-conversation".into(),
+                runtime_handle: json!({
+                    "origin":{"type":"stand_in_identity","userId":7,"deviceId":"device","standInId":"@primary"},
+                    "executionRequest":{"user_id":7}
+                }),
+                ..Default::default()
+            });
+        }
+        let run = handler
+            .automation_store
+            .due(entry.next_run_at.unwrap())
+            .unwrap()
+            .pop()
+            .unwrap()
+            .1;
+        let contexts = handler.arrangement_contexts(&store).unwrap();
+        let events = store.stand_in_events(7).unwrap();
+        let saved = handler
+            .automation_store
+            .list_runs(Some(&entry.id))
+            .pop()
+            .unwrap();
+        if !changed_history {
+            assert!(contexts.is_empty());
+            assert!(events.is_empty());
+            assert_eq!(saved.status, AutomationRunStatus::Succeeded);
+            assert!(saved.task_id.is_none());
+            assert!(handler.local_task_links(true).is_empty());
+            continue;
+        }
+        assert_eq!(saved.status, AutomationRunStatus::Pending);
+        assert!(events.is_empty());
+        assert_eq!(contexts.len(), 1);
+        let snapshot = handler
+            .coordination_rpc(
+                "runtime.coordination.snapshot",
+                json!({"contextId":contexts[0]["id"],"revision":contexts[0]["revision"]}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(snapshot["events"][0]["id"], run.id);
+        assert_eq!(snapshot["events"][0]["kind"], "schedule_due");
+        assert_eq!(snapshot["events"][0]["arrangement"], true);
+        let (prepared, _) = handler
+            .prepare_stand_in_schedule(entry, json!({"message":entry.prompt}))
+            .await
+            .unwrap();
+        assert_eq!(prepared["origin"]["memoryReview"], true);
+        assert_eq!(prepared["origin"]["type"], "stand_in_schedule");
+        assert_eq!(prepared["origin"]["automationId"], entry.id);
+        assert_eq!(handler.local_task_links(true).len(), 1);
+        assert_ne!(
+            run.coordination.unwrap().task_id,
+            "original-user-conversation"
+        );
+        handler.arrangement_contexts(&store).unwrap();
+        assert!(store.stand_in_events(7).unwrap().is_empty());
+        handler
+            .codex_app_server
+            .request("test/stop", json!({}))
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn personal_calendar_releases_only_the_next_day_after_the_original_command_settles() {
+    let root = tempfile::tempdir().unwrap();
+    let first = handler(root.path());
+    let store = LocalTaskStore::open(first.task_store_path.as_ref()).unwrap();
+    store.materialize_implicit_primary(7, "device").unwrap();
+    let mut entry = automation();
+    entry.task_request["standInCalendar"] = json!({});
+    entry.schedule =
+        serde_json::from_value(json!({"type":"cron","expression":"0 23 * * *"})).unwrap();
+    entry.timezone = "Asia/Shanghai".into();
+    first.automation_store.create(entry).unwrap();
+    let next = || {
+        let at = first
+            .automation_store
+            .get("once")
+            .unwrap()
+            .next_run_at
+            .unwrap();
+        first.automation_store.due(at).unwrap().pop().unwrap()
+    };
+    let (_, original) = next();
+    let (entry, tomorrow) = next();
+    let (_, last) = next();
+    first
+        .automation_store
+        .mark_running(
+            &original.id,
+            original.coordination.as_ref().unwrap().task_id.clone(),
+        )
+        .unwrap();
+    for run in [&last, &tomorrow] {
+        first.queue_calendar_run(&store, &entry, run).unwrap();
+    }
+    drop(first);
+
+    let restored = handler(root.path());
+    let discover = |user| {
+        *restored.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: "http://127.0.0.1:1".into(),
+            auth_token: "fixture-session".into(),
+            authenticated_user_id: Some(user),
+            ..Default::default()
+        });
+        restored.personal_coordination_rpc(user, "runtime.coordination.contexts", json!({}))
+    };
+    let snapshot = |context: &Value| {
+        restored.personal_coordination_rpc(
+            7,
+            "runtime.coordination.snapshot",
+            json!({"contextId":"personal:7","revision":context["contexts"][0]["revision"]}),
+        )
+    };
+    let mut later = original.clone();
+    later.id = "later-turn".into();
+    discover(7).await.unwrap();
+    assert!(restored.automation_store.calendar_running("once").unwrap());
+    insert_receipt(&restored, &original, CommandState::Started);
+    insert_receipt(&restored, &later, CommandState::Settled);
+    let live = discover(7).await.unwrap();
+    assert_eq!(snapshot(&live).await.unwrap()["events"], json!([]));
+    insert_receipt(&restored, &original, CommandState::Settled);
+    insert_receipt(&restored, &later, CommandState::Failed);
+    discover(8).await.unwrap();
+    assert!(restored.automation_store.calendar_running("once").unwrap());
+    let ready = discover(7).await.unwrap();
+    assert_eq!(
+        restored
+            .automation_store
+            .get_run(&original.id)
+            .unwrap()
+            .status,
+        AutomationRunStatus::Succeeded
+    );
+    let events = store.stand_in_events(7).unwrap();
+    let event_id =
+        |run: &AutomationRun| events.iter().find(|e| e["runId"] == run.id).unwrap()["id"].clone();
+    let routed = snapshot(&ready).await.unwrap();
+    assert_eq!(routed["events"].as_array().unwrap().len(), 1);
+    assert_eq!(routed["events"][0]["id"], event_id(&tomorrow));
+    insert_receipt(&restored, &tomorrow, CommandState::Queued);
+    restored.reconcile_arrangement(&tomorrow).await.unwrap();
+    assert_eq!(snapshot(&ready).await.unwrap()["events"], json!([]));
+    insert_receipt(&restored, &tomorrow, CommandState::Settled);
+    discover(7).await.unwrap();
+    discover(7).await.unwrap();
+    let routed = snapshot(&ready).await.unwrap();
+    assert_eq!(routed["events"].as_array().unwrap().len(), 1);
+    assert_eq!(routed["events"][0]["id"], event_id(&last));
+    assert_eq!(restored.command_journal.lock().unwrap().len(), 3);
+}

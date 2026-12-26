@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub async fn resolve_scan_model<R: Redis>(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     resolvers: &EntityResolvers<R>,
     redis: Option<&R>,
     user_id: i64,
@@ -91,7 +91,7 @@ async fn candidates(
 
 /// Select a native or shared Model after authorizing only matching namespaces.
 pub async fn group_model<R: Redis>(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     resolvers: &EntityResolvers<R>,
     redis: Option<&R>,
     user: i64,
@@ -123,7 +123,7 @@ pub async fn group_model<R: Redis>(
 }
 
 pub(super) async fn authorized_model_namespaces<R: Redis>(
-    mysql: &MysqlService,
+    mysql: &impl Mysql,
     resolvers: &EntityResolvers<R>,
     redis: Option<&R>,
     user: i64,

@@ -59,6 +59,29 @@ pub struct MessageRow {
 }
 
 impl MessageRow {
+    fn stand_in_owner(&self) -> Option<i64> {
+        if self.sender_type != "agent" {
+            return None;
+        }
+        let metadata = &self.metadata.as_ref()?.0;
+        metadata["stand_in"]["user_id"]
+            .as_i64()
+            .or_else(|| {
+                // Independent Issues originally stored just the display name and user id.
+                metadata["assistant_name"]
+                    .as_str()
+                    .and_then(|_| self.sender_id.parse().ok())
+            })
+            .filter(|id| *id > 0)
+    }
+
+    /// Only authenticated reads can restore a private role label.
+    pub fn restore_private_sender(&self, viewer: i64, view: &mut Value) {
+        if self.stand_in_owner() == Some(viewer) {
+            view["sender"]["name"] = json!(self.sender_name);
+        }
+    }
+
     pub fn metadata(&self) -> Value {
         self.metadata
             .as_ref()
@@ -169,6 +192,12 @@ pub const INSERT_MESSAGE_SQL: &str = "INSERT INTO project_chat_messages (message
                runtime_device_id, runtime_task_id, runtime_activity_key, status) \
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
+/// Activity identity for a message that does not own a Runtime session.
+pub fn message_activity_key(message_id: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    format!("{:x}", Sha256::digest(format!("message\0{message_id}")))
+}
+
 pub fn insert_message_args(message: &InsertMessage<'_>) -> Vec<StatementArg> {
     vec![
         StatementArg::Str(message.message_id.to_string()),
@@ -188,11 +217,7 @@ pub fn insert_message_args(message: &InsertMessage<'_>) -> Vec<StatementArg> {
         StatementArg::Str(message.runtime_device_id.to_string()),
         StatementArg::Str(message.runtime_task_id.to_string()),
         StatementArg::Str(if message.runtime_activity_key.is_empty() {
-            use sha2::{Digest as _, Sha256};
-            format!(
-                "{:x}",
-                Sha256::digest(format!("message\0{}", message.message_id))
-            )
+            message_activity_key(message.message_id)
         } else {
             message.runtime_activity_key.to_string()
         }),
@@ -266,9 +291,44 @@ pub fn automation_depth_source(sender_type: &str, metadata: &Value) -> &'static 
     }
 }
 
-/// `ProjectChatMessageView`.
+/// Reply continuation uses the persisted parent, never the public role name.
+/// Legacy rows also copied that name into the implicit mention.
+fn project_reply_recipient(metadata: &mut Map<String, Value>) {
+    let Some(reply) = metadata
+        .get("stand_in_reply_to")
+        .filter(|reply| reply.is_object())
+    else {
+        return;
+    };
+    let Some(owner) = reply["user_id"].as_i64().filter(|id| *id > 0) else {
+        metadata.remove("stand_in_reply_to");
+        return;
+    };
+    let id = owner.to_string();
+    metadata["stand_in_reply_to"] = json!({"user_id":owner});
+    if let Some(mentions) = metadata.get_mut("mentions").and_then(Value::as_array_mut) {
+        for mention in mentions {
+            if mention["type"] == "user" && mention["id"] == id {
+                mention["label"] = json!(id);
+            }
+        }
+    }
+}
+
+/// Shared project and independent Issue chat wire format.
 pub fn message_view(row: &MessageRow) -> Value {
-    let metadata = row.metadata();
+    let mut metadata = row.metadata();
+    if let Some(fields) = metadata.as_object_mut() {
+        project_reply_recipient(fields);
+    }
+    // Keep the AI provenance and the person, without publishing the private
+    // role name or its stable hash. Runtime access is projected per viewer.
+    let stand_in_owner = row.stand_in_owner();
+    let sender = if let Some(id) = stand_in_owner {
+        json!({"type":"agent","id":format!("stand-in:{id}"),"name":"AI"})
+    } else {
+        json!({"type":row.sender_type,"id":row.sender_id,"name":row.sender_name})
+    };
     let (device_id, task_id) = runtime_source(row);
     let trace_ref = (!device_id.is_empty() && !task_id.is_empty()).then(|| {
         let identity = format!(
@@ -295,7 +355,7 @@ pub fn message_view(row: &MessageRow) -> Value {
         .and_then(Value::as_str);
     let source = generation_source(&row.sender_type, &metadata);
     json!({
-        "actorUserId": if source == "human" { optional_text(&row.sender_id) } else { Value::Null },
+        "actorUserId": if source == "human" { optional_text(&row.sender_id) } else { json!(stand_in_owner.map(|id|id.to_string())) },
         "actorDisplayName": if source == "human" { optional_text(&row.sender_name) } else { Value::Null },
         "generationSource": source,
         "publicationSource": if published_by == Some("ai") {
@@ -321,14 +381,10 @@ pub fn message_view(row: &MessageRow) -> Value {
         "clientMessageId": optional_text(&row.client_message_id),
         "projectId": row.project_id,
         "taskId": optional_text(&row.task_id),
-        "sender": {
-            "type": row.sender_type,
-            "id": row.sender_id,
-            "name": row.sender_name,
-        },
+        "sender": sender,
         "type": row.message_type,
         "content": row.content,
-        "metadata": row.metadata(),
+        "metadata": metadata,
         "triggerMessageId": optional_text(&row.trigger_message_id),
         "replyToMessageId": optional_text(&row.reply_to_message_id),
         "rootMessageId": optional_text(&row.thread_root_message_id),
@@ -393,6 +449,31 @@ pub fn runtime_activity_key(
     )
 }
 
+/// Only the original manager execution owns the conversation key. Round
+/// summaries, planning turns and comment continuations have their own keys.
+pub async fn manager_activity_on(
+    tx: &mut impl MysqlTransaction,
+    project: &str,
+    issue: &str,
+    execution: i64,
+    device: &str,
+    conversation: &str,
+) -> brz_mysql::MysqlResult<Option<Message>> {
+    let Some(key) = runtime_activity_key(device, conversation, "") else {
+        return Ok(None);
+    };
+    tx.fetch_optional(
+        format!(
+            "SELECT {MESSAGE_COLUMNS} FROM project_chat_messages \
+                 WHERE runtime_activity_key=? AND project_id=? AND task_id=? \
+                 AND sender_type='agent' AND metadata->>'$.execution_id'=? AND {} FOR UPDATE",
+            store::LIVE
+        ),
+        (key, project, issue, execution.to_string()),
+    )
+    .await
+}
+
 pub async fn settle_human_reply(
     tx: &mut impl MysqlTransaction,
     mut issue: store::Node,
@@ -437,6 +518,13 @@ pub async fn settle_human_reply(
 
 pub fn shared_message_payload(view: &Value) -> Value {
     let mut shared = view.clone();
+    if view["sender"]["type"] == "agent"
+        && view["sender"]["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("stand-in:"))
+    {
+        shared["sender"]["name"] = json!("AI");
+    }
     if let Some(metadata) = view.get("metadata") {
         let mut room_metadata = shared_metadata(metadata, false);
         // A room member may have lost Issue access since subscribing. A fresh
@@ -482,6 +570,7 @@ pub fn shared_metadata(metadata: &Value, include_runtime: bool) -> serde_json::M
         "manager_display_name",
         "run_status",
         "externalInvocation",
+        "a2a",
         "externalProgress",
         "externalReplyRevision",
         "summary",
@@ -505,7 +594,7 @@ pub fn shared_metadata(metadata: &Value, include_runtime: bool) -> serde_json::M
         "runtime_turn_id",
         "workflow_task_title",
     ];
-    SHARED_KEYS
+    let mut shared: Map<String, Value> = SHARED_KEYS
         .iter()
         .chain(if include_runtime {
             RUNTIME_KEYS.iter()
@@ -517,5 +606,7 @@ pub fn shared_metadata(metadata: &Value, include_runtime: bool) -> serde_json::M
                 .get(*key)
                 .map(|value| ((*key).into(), value.clone()))
         })
-        .collect()
+        .collect();
+    project_reply_recipient(&mut shared);
+    shared
 }

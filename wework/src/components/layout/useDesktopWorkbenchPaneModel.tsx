@@ -91,11 +91,12 @@ import { titleModelForGeneration } from '@/features/workbench/useWorkbenchRuntim
 import {
   isConversationPasteShortcut,
   findSelectedAssistantPlanContent,
-  findSelectedSubagentConversation,
   collectSubagentConversations,
   createInitialBrowserWorkspaceState,
   isRightWorkspaceBrowserTab,
 } from './desktopWorkbenchMainHelpers'
+import { getSubagentConversationId } from '@/components/chat/blocks/subagentPresentation'
+
 export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const paneContext = useDesktopPaneContext(props)
   recordComponentRenderDiagnostic(
@@ -249,8 +250,23 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
           if (!paneContext.paneActive) props.onFocusPane?.(paneContext.paneId, props.pane)
           if (action === 'close') {
             panelActions.navigateRightWorkspace(() => void panelActions.closeRightPanelTab(tab))
-          } else {
+          } else if (action === 'toggle') {
             panelActions.toggleRightPanel()
+          } else if (action === 'new-tab') {
+            panelActions.navigateRightWorkspace(() => browserActions.selectBrowserView(tab))
+          } else if (action === 'reopen-tab') {
+            panelActions.navigateRightWorkspace(() => panelActions.reopenClosedBrowserTab())
+          } else if (action === 'select-tab-last') {
+            const target = paneLayout.effectiveRightPanelTabs.at(-1)
+            if (target) {
+              panelActions.navigateRightWorkspace(() => panelActions.selectRightPanelTab(target))
+            }
+          } else if (action.startsWith('select-tab-')) {
+            const index = Number.parseInt(action.slice('select-tab-'.length), 10) - 1
+            const target = index >= 0 ? paneLayout.effectiveRightPanelTabs[index] : undefined
+            if (target) {
+              panelActions.navigateRightWorkspace(() => panelActions.selectRightPanelTab(target))
+            }
           }
         },
         loadSmartPreview: browserActions.loadSmartAppDevelopmentPreview,
@@ -273,8 +289,8 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     onPaneResourceRetained: props.onPaneResourceRetained,
     questionPanels: questionPanels.snapshot,
     mcpAppPanels: mcpAppPanels,
-    get selectedSubagentStatus() {
-      return selectedSubagentBlock?.status
+    get selectedSubagent() {
+      return selectedSubagentBlock
     },
     get paneMessages() {
       return paneContext.paneSession.transcript.getSnapshot().messages
@@ -304,16 +320,15 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     panelObservation.getSnapshot
   )
 
-  const subagentConversations = useMemo(
+  const { conversations: subagentConversations, byActivity } = useMemo(
     () => collectSubagentConversations(paneContext.paneSession.messages),
     [paneContext.paneSession.messages]
   )
-  const selectedSubagentBlock = findSelectedSubagentConversation(
-    paneContext.paneSession.messages,
-    panelSnapshot.selectedSubagentConversationId
-  )
-  const selectedSubagentTranscript = panelSnapshot.selectedSubagentConversationId
-    ? panelSnapshot.subagentTranscripts[panelSnapshot.selectedSubagentConversationId]
+  const selectedSubagentBlock = panelSnapshot.selectedSubagentActivityId
+    ? byActivity.get(panelSnapshot.selectedSubagentActivityId)
+    : undefined
+  const selectedSubagentTranscript = selectedSubagentBlock
+    ? panelSnapshot.subagentTranscripts[getSubagentConversationId(selectedSubagentBlock)]
     : undefined
 
   const [bottomPanelOpenByKey, setBottomPanelOpenByKey] = useState<Record<string, boolean>>({})
@@ -1006,16 +1021,18 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       panelSession.resources.smartAppDevelopmentPreviewRequestsRef,
     temporaryChatInitialInputsRef: panelSession.resources.temporaryChatInitialInputsRef,
     removeRightPanelTab: panelSession.removeRightPanelTab,
+    removeBrowserTabs: panelSession.removeBrowserTabs,
     setRightPanelOpen: panelState.setRightPanelOpen,
     setRightPanelExpanded: panelState.setRightPanelExpanded,
     setRightPanelView: panelState.setRightPanelView,
     setRightPanelTabs: panelState.setRightPanelTabs,
     setSelectedAssistantPlan: panelState.setSelectedAssistantPlan,
-    setSelectedSubagentConversationId: panelState.setSelectedSubagentConversationId,
+    setSelectedSubagentActivityId: panelState.setSelectedSubagentActivityId,
     setRightPanelExtensionTabs: panelState.setRightPanelExtensionTabs,
     setTemporaryChatAddresses: panelState.setTemporaryChatAddresses,
     setFileTabs: panelState.setFileTabs,
-    setBrowserStates: panelState.setBrowserStates,
+    popClosedBrowserTab: panelState.popClosedBrowserTab,
+    toggleBrowserTabPinned: panelState.toggleBrowserTabPinned,
     draftStore: paneContext.paneSession.draftStore,
     draftScope: paneContext.paneSession.scopeKey,
     onDraftEdit: paneContext.paneSession.onDraftEdit,
@@ -1035,11 +1052,19 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     paneMessages: terminalMessages,
     updateBrowserState: browserActions.updateBrowserState,
     syncActiveEmbeddedBrowserLabel: browserActions.syncActiveEmbeddedBrowserLabel,
+    openBrowserTab: browserActions.openBrowserTab,
     closeSmartAppDevelopmentPreviewBrowser: browserActions.closeSmartAppDevelopmentPreviewBrowser,
     loadSmartAppDevelopmentPreview: browserActions.loadSmartAppDevelopmentPreview,
   })
 
   const { openRightPanelTab, closeRightPanelTab, navigateRightWorkspace } = panelActions
+  const closePanelTab = useCallback<typeof closeRightPanelTab>(
+    (tab, closedNativeLabel) => {
+      if (tab === 'work-item') setIssueSelection(null)
+      return closeRightPanelTab(tab, closedNativeLabel)
+    },
+    [closeRightPanelTab]
+  )
   const openCloudIssue = useCallback(
     (issue: CloudIssueAddress) => {
       navigateRightWorkspace(() => {
@@ -1119,6 +1144,8 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     onNavigate: panelActions.navigateRightWorkspace,
     onSelectReview: fileActions.selectReviewView,
     onSelectBrowser: browserActions.selectBrowserView,
+    onReopenBrowserTab:
+      panelSnapshot.closedBrowserTabs.length > 0 ? panelActions.reopenClosedBrowserTab : undefined,
     onToggleBrowserPanel: () => {
       const { rightPanelOpen, rightPanelView } = panelState.getSnapshot()
       if (rightPanelOpen) panelActions.toggleRightPanel()
@@ -1202,10 +1229,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       (draftEditorOverride ?? !hasPendingQuestion)
         ? panelActions.addSelectionToConversation
         : undefined,
-    closeRightPanelTab: (tab: Parameters<typeof closeRightPanelTab>[0]) => {
-      if (tab === 'work-item') setIssueSelection(null)
-      return closeRightPanelTab(tab)
-    },
+    closeRightPanelTab: closePanelTab,
     openCloudIssue,
     referencedCloudIssue,
     ...paneContext,
@@ -1280,7 +1304,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     supervisorFeatureAvailable,
     browserTransferSourceLabels,
     setRightPanelExpanded: panelState.setRightPanelExpanded,
-    setSelectedSubagentConversationId: panelState.setSelectedSubagentConversationId,
+    setSelectedSubagentActivityId: panelState.setSelectedSubagentActivityId,
     setTemporaryChatAddresses: panelState.setTemporaryChatAddresses,
     setFileWorkspaceDirty: panelState.setFileWorkspaceDirty,
     subagentConversations,

@@ -1,8 +1,21 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
+
+export async function buildCpuSampler() {
+  const dir = mkdtempSync(join(tmpdir(), 'wework-profile-'))
+  process.once('exit', () => rmSync(dir, { recursive: true, force: true }))
+  const sampler = join(dir, 'cpu')
+  const source = fileURLToPath(new URL('./profile-renderer-cpu.c', import.meta.url))
+  await run('xcrun', ['clang', source, '-o', sampler])
+  return sampler
+}
 
 export function parseCpuCounters(stdout, rendererPids, executorPid) {
   const remaining = new Set([...rendererPids, executorPid])
@@ -16,12 +29,11 @@ export function parseCpuCounters(stdout, rendererPids, executorPid) {
     const pid = Number(pidText)
     assert.ok(remaining.delete(pid), `Unexpected or repeated CPU sample PID: ${pidText}`)
     assert.ok(
-      counters.length === 3 && counters.every(value => /^\d+(?::\d+)+\.\d+$/.test(value)),
+      counters.length === 2 && counters.every(value => /^\d+$/.test(value)),
       `Invalid macOS CPU counters for PID ${pid}`
     )
-    const [seconds, userSeconds, systemSeconds] = counters.map(value =>
-      value.split(':').reduce((sum, part) => sum * 60 + Number(part), 0)
-    )
+    const [userSeconds, systemSeconds] = counters.map(value => Number(value) / 1e9)
+    const seconds = userSeconds + systemSeconds
     if (pid === executorPid) {
       executorSeconds = seconds
       executorUserSeconds = userSeconds
@@ -38,7 +50,7 @@ export function parseCpuCounters(stdout, rendererPids, executorPid) {
 
 export async function cpuSnapshot(rendererPids, executorPid) {
   const pids = [...rendererPids, executorPid]
-  const { stdout } = await run('ps', ['-p', pids.join(','), '-o', 'pid=,time=,utime=,stime='])
+  const { stdout } = await run(process.env.WEWORK_PROFILE_CPU_SAMPLER, pids.map(String))
   return {
     ...parseCpuCounters(stdout, rendererPids, executorPid),
     time: performance.now(),

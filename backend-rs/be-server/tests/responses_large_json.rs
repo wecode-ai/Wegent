@@ -10,6 +10,8 @@ mod http_e2e;
 mod llm_proxy_deadlines;
 #[path = "support/llm_proxy_timeouts.rs"]
 mod llm_proxy_timeouts;
+#[path = "support/responses_marketplace.rs"]
+mod marketplace;
 #[path = "support/pipeline_receipts.rs"]
 mod pipeline_receipts;
 #[path = "support/streaming_block_index_http.rs"]
@@ -23,6 +25,15 @@ use wegent_backend_rs::task_store::{
     DefaultTaskStore, TaskStore, TaskStoreCreate, assistant_subtasks_by_task_statement,
     order_assistant_subtasks, subtask_column_index,
 };
+use wegent_task_views::task_detail_api::repository::list_subtasks_after;
+
+#[tokio::test]
+#[ignore = "requires disposable MySQL 8 and Redis; CI runs the Responses HTTP suite"]
+async fn personal_key_executes_marketplace_agent_without_subscribing() {
+    let fixture = fixture::Fixture::new().await;
+    marketplace::verify(&fixture).await;
+    fixture.close().await;
+}
 
 #[tokio::test]
 #[ignore = "requires disposable MySQL 8 and Redis; CI runs the Responses HTTP E2E suite"]
@@ -111,6 +122,43 @@ async fn assistant_subtasks_preserve_large_results_and_nullable_message_order() 
         })
         .await
         .unwrap();
+    fixture
+        .mysql
+        .execute("UPDATE subtasks SET bot_ids = JSON_ARRAY()", ())
+        .await
+        .unwrap();
+    let route = wegent_backend_rs::request_sql::RouteKey::Task(42);
+    let cursor_rows = list_subtasks_after(&fixture.mysql, route, &store, 42, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        cursor_rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [80, 60, 20, 10]
+    );
+    assert!(cursor_rows.last().unwrap().result.is_some());
+    fixture
+        .mysql
+        .execute(
+            "ALTER TABLE subtasks ADD INDEX idx_task_message (task_id, message_id)",
+            (),
+        )
+        .await
+        .unwrap();
+    fixture
+        .mysql
+        .execute("SET SESSION sort_buffer_size = 16777216", ())
+        .await
+        .unwrap();
+    let indexed_cursor_rows = list_subtasks_after(&fixture.mysql, route, &store, 42, 1)
+        .await
+        .unwrap();
+    assert_eq!(
+        indexed_cursor_rows
+            .iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>(),
+        [10]
+    );
     fixture.close().await;
 }
 

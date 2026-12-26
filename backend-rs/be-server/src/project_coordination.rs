@@ -8,12 +8,18 @@ use crate::background_jobs::project::{groups, notifications, store};
 use crate::{auth::RuntimeAccount, http_compat::FastApiError, state::AppState};
 
 const FIELD: &str = "projectCoordination";
-const CONFLICT: &str = "project coordination conflict";
 
 #[path = "project_coordination_dispatch.rs"]
 mod dispatch;
 
+#[path = "project_coordination_source.rs"]
+mod source;
+
 pub(crate) fn binding_matches(binding: &Value, context: &Value, actor: i64) -> bool {
+    binding["initiative"]["mode"] != "suggest" && source_matches(binding, context, actor)
+}
+
+fn source_matches(binding: &Value, context: &Value, actor: i64) -> bool {
     binding["enabled"] == true
         && binding["userId"] == actor
         && context["userId"] == actor
@@ -124,30 +130,9 @@ fn transition(
     can_stop_others: bool,
     input: &Value,
 ) -> Result<Value, &'static str> {
-    let enabled = input["enabled"]
-        .as_bool()
-        .ok_or("An explicit enabled state is required")?;
-    if input.get("expectedGeneration") != Some(&previous["generation"]) {
-        return Err(CONFLICT);
-    }
-    if !enabled && previous["enabled"] == true && previous["userId"] != actor && !can_stop_others {
-        return Err("Only the enabling member or a project administrator can stop this binding");
-    }
-    if enabled && previous["enabled"] == true {
-        if previous["userId"] == actor && previous["deviceId"] == device {
-            return Ok(previous.clone());
-        }
-        if input["takeover"] != true {
-            return Err("Explicit takeover is required for another member or device");
-        }
-    }
-    if !enabled && (previous.is_null() || previous["enabled"] == false) {
-        return Ok(previous.clone());
-    }
-    let at = Utc::now().to_rfc3339();
-    Ok(
-        json!({"enabled":enabled,"userId":if enabled {json!(actor)} else {previous["userId"].clone()},"deviceId":if enabled {json!(device)} else {previous["deviceId"].clone()},"generation":notifications::uuid(),"sourceCutoff":if enabled && previous["enabled"]==true {previous["sourceCutoff"].clone()} else {json!(at)},"updatedBy":actor,"updatedAt":at}),
-    )
+    wegent_protocol::initiative::transition(previous, actor, device, can_stop_others, input, || {
+        (notifications::uuid(), Utc::now().to_rfc3339())
+    })
 }
 
 #[brz_http_server::get("/api/v1/cloud-projects/:project_id/coordinator-bindings/:group_id")]
@@ -281,7 +266,7 @@ async fn apply_binding(
         )));
     }
     let previous = project.metadata.0[FIELD][group_id].clone();
-    let binding = match transition(&previous, i64::from(actor), device, priority <= 1, input) {
+    let mut binding = match transition(&previous, i64::from(actor), device, priority <= 1, input) {
         Ok(binding) => binding,
         Err(message) => {
             return Ok(Err(if message.starts_with("Only ") {
@@ -292,6 +277,7 @@ async fn apply_binding(
         }
     };
     if binding != previous {
+        source::initialize(tx, &project.metadata.0, project_id, &previous, &mut binding).await?;
         if !project.metadata.0[FIELD].is_object() {
             project.metadata.0[FIELD] = json!({});
         }
@@ -353,6 +339,11 @@ mod tests {
         .flat_map(|entry| (entry.0.routes)())
         .collect();
         for (path, method, bit) in [
+            (
+                "/api/v1/cloud-projects/:project_id/coordinator-bindings/:group_id/source",
+                http::Method::POST,
+                32,
+            ),
             (
                 "/api/v1/cloud-projects/:project_id/coordinator-bindings/:group_id/commands/:command_id/authorization",
                 http::Method::GET,

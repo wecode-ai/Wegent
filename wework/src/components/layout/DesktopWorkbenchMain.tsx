@@ -1,6 +1,10 @@
 import type { RuntimeTaskAddress } from '@/types/api'
 import { WORKBENCH_MAIN_HEADER_PORTAL_ID } from '@/components/topnav/TitlebarActionsPortal'
 import {
+  usePortalTargetRef,
+  useWorkspaceTabPortalTargetId,
+} from '@/components/topnav/workspaceTabPortalOwnership'
+import {
   defaultAppearance,
   getWorkbenchBackground,
   useOptionalAppearance,
@@ -20,6 +24,7 @@ import {
   type DesktopWorkbenchMainProps,
   type EnvironmentInfoVisibilityState,
   getWorkbenchPaneBrowserLabel,
+  browserLabelForTask,
 } from './desktopWorkbenchMainHelpers'
 import { DesktopWorkbenchPane } from './DesktopWorkbenchPane'
 import { createDesktopWorkbenchWorkspaceSource } from './desktopWorkbenchWorkspaceSource'
@@ -55,6 +60,8 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
   const background = getWorkbenchBackground(appearance, appearanceContext?.resolvedMode ?? 'light')
   const hasMainBackground = Boolean(background.imagePath && background.inMain)
   const isDesktop = isDesktopRuntime()
+  const mainHeaderPortalId = useWorkspaceTabPortalTargetId(WORKBENCH_MAIN_HEADER_PORTAL_ID)
+  const mainHeaderPortalRef = usePortalTargetRef(mainHeaderPortalId)
   const splitGroups = props.splitGroups
   const assistantSurface = props.assistantSurface
   const assistantRetained = assistantSurface !== undefined
@@ -159,6 +166,20 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       state.runtimeWork,
     ]
   )
+  const paneForBrowserLabel = useMemo(() => {
+    let byLabel: Map<string, string> | undefined
+    return (label: string) => {
+      if (!byLabel) {
+        byLabel = new Map()
+        for (const [key, { task }] of runtimePanes) {
+          const browserLabel = browserLabelForTask(task.taskId)
+          if (!byLabel.has(browserLabel)) byLabel.set(browserLabel, key)
+        }
+      }
+      return byLabel.get(label) ?? null
+    }
+  }, [runtimePanes])
+  const activeTaskBrowserLabel = getWorkbenchPaneBrowserLabel(props.activePane, taskPaneKey)
   const resolveBrowserOpenRequestPaneKey = useCallback(
     (request: EmbeddedBrowserOpenRequest) => {
       const requestBaseLabel = request.baseLabel || request.label || DEFAULT_EMBEDDED_BROWSER_LABEL
@@ -168,24 +189,28 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       if (requestBaseLabel === DEFAULT_EMBEDDED_BROWSER_LABEL) {
         return props.visible === false ? null : activePaneKey
       }
-      return (
-        Array.from(new Set([taskPaneKey, ...runtimePaneKeys])).find(paneKey => {
-          const pane = resolvePane(paneKey)
-          return pane !== null && requestBaseLabel === getWorkbenchPaneBrowserLabel(pane, paneKey)
-        }) ?? null
-      )
+      if (requestBaseLabel === activeTaskBrowserLabel) return taskPaneKey
+      return paneForBrowserLabel(requestBaseLabel)
     },
-    [activePaneKey, assistantRetained, props.visible, resolvePane, runtimePaneKeys, taskPaneKey]
+    [
+      activePaneKey,
+      assistantRetained,
+      props.visible,
+      activeTaskBrowserLabel,
+      paneForBrowserLabel,
+      taskPaneKey,
+    ]
   )
   const refreshRuntimeWorkForBrowserOpen = useCallback(
     () => refreshWorkLists?.({ syncCloud: false, refreshDevices: false }) ?? Promise.resolve(),
     [refreshWorkLists]
   )
   const [workspaceSource] = useState(createDesktopWorkbenchWorkspaceSource)
-  const { setResourceOwnersByPane, setPendingBrowserOpenRequests } = workspaceSource
+  const runtimePaneKeysKey = useMemo(() => JSON.stringify(runtimePaneKeys), [runtimePaneKeys])
+  const { setResourceOwnersByPane, markBrowserOpenRequestHandled } = workspaceSource
   const workspaceObservation = workspaceSource.observe({
     activePaneKey,
-    runtimePaneKeysKey: JSON.stringify(runtimePaneKeys),
+    runtimePaneKeysKey,
     resolveBrowserOpenRequestPaneKey,
     refreshRuntimeWork: refreshRuntimeWorkForBrowserOpen,
   })
@@ -243,17 +268,6 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     []
   )
 
-  const markBrowserOpenRequestHandled = useCallback(
-    (paneKey: string, requestId: string) => {
-      setPendingBrowserOpenRequests(current => {
-        if (current[paneKey]?.id !== requestId) return current
-        const next = { ...current }
-        delete next[paneKey]
-        return next
-      })
-    },
-    [setPendingBrowserOpenRequests]
-  )
   const focusPane = useCallback(
     (pane: WorkbenchPaneIdentity) => {
       if (pane.currentRuntimeTask) void openRuntimeTask(pane.currentRuntimeTask)
@@ -408,7 +422,8 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     >
       {retainTaskPanes && !assistantVisible && !splitMode && props.presentation !== 'popout' ? (
         <header
-          id={WORKBENCH_MAIN_HEADER_PORTAL_ID}
+          ref={mainHeaderPortalRef}
+          id={mainHeaderPortalId}
           data-testid="workbench-main-header"
           className={cn(
             'relative z-chrome flex h-[38px] shrink-0 items-center overflow-hidden border-b border-border/40',

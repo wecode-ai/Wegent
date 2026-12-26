@@ -41,13 +41,7 @@ impl<P: CapabilityPackageProvider> CapabilitySyncHandler<P> {
         ordered.sort_by_key(|(index, _)| *index);
         results.extend(ordered.into_iter().map(|(_, result)| result));
         let (skill_results, change) = self
-            .finish_plugin_snapshot(
-                payload,
-                &request,
-                results
-                    .iter()
-                    .any(|result| result["status"] != "superseded"),
-            )
+            .finish_plugin_snapshot(payload, &request, &results)
             .await?;
         merge_changes(&mut changes, change);
         let success = results
@@ -104,6 +98,16 @@ impl<P: CapabilityPackageProvider> CapabilitySyncHandler<P> {
             .plugin_sync_binding
             .bind_manifest(&mut manifest, account_scope);
         let original = manifest.clone();
+        // A newer delta (including a failed one) fences an older complete receipt.
+        if request.generation
+            >= manifest["plugin_sync"]["latest_generation"]
+                .as_u64()
+                .unwrap_or(0)
+        {
+            let state = protocol_state(&mut manifest);
+            state.insert("latest_generation".into(), json!(request.generation));
+            state.remove("applied");
+        }
         if !request.plugins_only && request.generation > full_generation(&manifest) {
             protocol_state(&mut manifest)
                 .insert("full_generation".to_owned(), json!(request.generation));
@@ -348,7 +352,7 @@ impl<P: CapabilityPackageProvider> CapabilitySyncHandler<P> {
         &self,
         payload: &Value,
         request: &PluginSyncRequest,
-        applied: bool,
+        results: &[Value],
     ) -> Result<(Vec<Value>, activation_revision::Changes), CapabilitySyncError> {
         let _sync = self.sync_lock.lock().await;
         let _activation = crate::services::capability_activation::activate().await;
@@ -381,7 +385,9 @@ impl<P: CapabilityPackageProvider> CapabilitySyncHandler<P> {
             let _binding = self.plugin_sync_binding.lock_active()?;
             // Private-store GC must not delete a sibling stage or an older
             // runtime still used by another request's preparation worker.
-            let current = applied
+            let current = results
+                .iter()
+                .any(|result| result["status"] != "superseded")
                 || (request.complete && request.generation >= complete_generation(&manifest))
                 || (!request.plugins_only && request.generation >= full_generation(&manifest));
             if current
@@ -391,6 +397,19 @@ impl<P: CapabilityPackageProvider> CapabilitySyncHandler<P> {
                     .garbage_collect_unreferenced_managed_plugins(&manifest, |path| {
                         activation.observe_cleanup_path(path)
                     })?;
+            }
+            if request.complete
+                && complete_generation(&manifest) == request.generation
+                && manifest["plugin_sync"]["latest_generation"] == request.generation
+                && results.iter().all(|result| {
+                    matches!(
+                        result["status"].as_str(),
+                        Some("synced" | "removed" | "source_preserved")
+                    )
+                })
+                && skills.iter().all(|result| result["status"] != "failed")
+            {
+                record_applied_snapshot(&mut manifest, payload);
             }
             if manifest != original {
                 self.store.manifest.save_with_revision_bump(manifest)?;

@@ -1052,6 +1052,7 @@ impl RuntimeWorkRpcHandler {
 
         // Archived sessions are readable without resuming them. Named Homes
         // also stay read-only here: a resume would retain their writer lock.
+        let mut archived_thread = false;
         if refresh
             && !local_execution_running
             && !direct_thread_override
@@ -1061,17 +1062,33 @@ impl RuntimeWorkRpcHandler {
                 .as_ref()
                 .filter(|link| !link.ephemeral && link.status != "archived")
             {
-                thread_id = self
-                    .resume_codex_thread_for_action(link, &thread_id)
-                    .await
-                    .map_err(|error| AppIpcError::new("codex_error", error))?;
-                log_executor_event(
-                    "runtime work transcript resumed before refresh",
-                    &[
-                        ("local_task_id", local_task_id.clone()),
-                        ("thread_id", thread_id.clone()),
-                    ],
-                );
+                match self.resume_codex_thread_for_action(link, &thread_id).await {
+                    Ok(resumed_id) => {
+                        thread_id = resumed_id;
+                        log_executor_event(
+                            "runtime work transcript resumed before refresh",
+                            &[
+                                ("local_task_id", local_task_id.clone()),
+                                ("thread_id", thread_id.clone()),
+                            ],
+                        );
+                    }
+                    Err(error)
+                        if crate::runtime_work::codex_transcript_page::codex_error_is_archived_thread(
+                            &error, &thread_id,
+                        ) =>
+                    {
+                        archived_thread = true;
+                        log_executor_event(
+                            "runtime work transcript resume skipped archived thread",
+                            &[
+                                ("local_task_id", local_task_id.clone()),
+                                ("thread_id", thread_id.clone()),
+                            ],
+                        );
+                    }
+                    Err(error) => return Err(AppIpcError::new("codex_error", error)),
+                }
             }
         }
 
@@ -1091,7 +1108,8 @@ impl RuntimeWorkRpcHandler {
                 },
                 full_content: include_full_content,
                 bounded_items: payload["transcriptProtocolVersion"] == 2,
-                prefer_rollout_history: local_link.as_ref().is_some_and(uses_rollout_history),
+                prefer_rollout_history: archived_thread
+                    || local_link.as_ref().is_some_and(uses_rollout_history),
                 include_context_usage: payload["interactionHistoryOnly"] != true,
             },
         )

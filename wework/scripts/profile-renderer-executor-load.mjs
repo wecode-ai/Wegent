@@ -74,13 +74,14 @@ export async function measureDeferredPluginSync({ control, resultDir, executorPi
   )
   const origin = await control.command('getLocationOrigin', 'body')
   const requestIds = []
+  const runtimeBurst = Symbol()
   const sync = requestId =>
     requestExecutor(
       control,
       'runtime.codex.plugin.sync_bundled',
       { pluginName, marketplacePath },
       timeoutMs,
-      { origin, requestId }
+      { origin, runtimeBurst, requestId }
     )
   const checkDeferred = result => {
     assert.deepEqual(result, { status: 'deferred', updated: false })
@@ -114,8 +115,13 @@ export async function measureDeferredPluginSync({ control, resultDir, executorPi
 
 export async function measureLargeTaskLists({ control, resultDir, executorPid, timeoutMs }) {
   const origin = await control.command('getLocationOrigin', 'body')
+  const runtimeBurst = Symbol()
   const list = requestId =>
-    requestExecutor(control, 'runtime.tasks.list', {}, timeoutMs, { origin, requestId })
+    requestExecutor(control, 'runtime.tasks.list', {}, timeoutMs, {
+      origin,
+      runtimeBurst,
+      requestId,
+    })
   const initial = await list()
   assert.equal(initial.success, true, 'The seeded task inventory could not be loaded')
   const taskCount = result =>

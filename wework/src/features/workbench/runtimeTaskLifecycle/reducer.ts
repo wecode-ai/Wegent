@@ -4,6 +4,7 @@ import {
   isRuntimeGoalExecutionActive,
   isRuntimeTaskAuthoritativeCompletion,
   isRuntimeTaskConfirmedActive,
+  isStartupFailureFor,
   normalizeRuntimeTaskSummary,
   mergeRuntimeTaskSnapshotMetadata,
   isRuntimeTurnRunningStatus,
@@ -14,10 +15,22 @@ function reduceNativeSnapshot(
   state: RuntimeTaskLifecycleState,
   event: Extract<RuntimeTaskLifecycleEvent, { type: 'executor_snapshot_received' }>
 ): RuntimeTaskLifecycleState {
-  const execution = event.task.executionState
+  const incoming = event.task.executionState
   const previous = state.task?.executionState
-  if (!execution || (previous && BigInt(execution.revision) <= BigInt(previous.revision))) {
-    const task = state.task ? mergeRuntimeTaskSnapshotMetadata(state.task, event.task) : state.task
+  const advances = incoming && (!previous || BigInt(incoming.revision) > BigInt(previous.revision))
+  const task = !state.task
+    ? event.task
+    : advances
+      ? mergeRuntimeTaskSnapshotMetadata(event.task, state.task)
+      : mergeRuntimeTaskSnapshotMetadata(state.task, event.task)
+  const execution = task.executionState
+  // A rejection can advance persisted metadata without starting a native turn.
+  const startupRejected =
+    execution?.phase === 'idle' &&
+    state.activeTurnId === null &&
+    (state.expectedExecutorRunning === true || state.executionPhase === 'queued') &&
+    isStartupFailureFor(task, state.requestedMessageId)
+  if (!execution || (!advances && !startupRejected)) {
     return task === state.task ? state : { ...state, task }
   }
   // An idle revision for the previous turn cannot settle a new admission.
@@ -30,7 +43,9 @@ function reduceNativeSnapshot(
         previous.executionOutcome === execution.executionOutcome
       : state.latestTurnId === execution.latestTurnId)
   const pendingAdmission =
-    sameIdleTurn && (state.turnPhase === 'submitting' || state.turnPhase === 'awaiting')
+    sameIdleTurn &&
+    (state.turnPhase === 'submitting' || state.turnPhase === 'awaiting') &&
+    !startupRejected
   return {
     ...state,
     // Keep the first snapshot detached from its caller. Subsequent turn events
@@ -39,17 +54,17 @@ function reduceNativeSnapshot(
       previous && state.address === event.address
         ? state.address
         : mergeAddress(state.address, event.address),
-    task: state.task ? mergeRuntimeTaskSnapshotMetadata(event.task, state.task) : event.task,
+    task,
     executionPhase: pendingAdmission ? state.executionPhase : execution.phase,
     turnPhase: pendingAdmission ? state.turnPhase : runtimeSnapshotTurnPhase(execution),
     activeTurnId: execution.turnId,
     latestTurnId: execution.latestTurnId,
     turnOutcome: pendingAdmission ? state.turnOutcome : execution.outcome,
     sendCancelled: sameIdleTurn && state.sendCancelled,
-    goalStatus: event.task.goalStatus ?? null,
-    interactionStatus: event.task.interactionStatus ?? null,
+    goalStatus: task.goalStatus ?? null,
+    interactionStatus: task.interactionStatus ?? null,
     hasAuthoritativeGoalStatus: true,
-    continuable: event.task.continuable !== false,
+    continuable: task.continuable !== false,
     expectedExecutorRunning: pendingAdmission ? state.expectedExecutorRunning : null,
   }
 }
@@ -58,6 +73,14 @@ export function reduceRuntimeTaskLifecycle(
   state: RuntimeTaskLifecycleState,
   event: RuntimeTaskLifecycleEvent
 ): RuntimeTaskLifecycleState {
+  // A failure snapshot can arrive before the RPC or a silent retry's local admission.
+  if (
+    (event.type === 'send_requested' ||
+      event.type === 'send_accepted' ||
+      event.type === 'send_queued') &&
+    isStartupFailureFor(state.task, event.clientUserMessageId)
+  )
+    return state
   // RPC completion cannot settle native execution or the task's aggregate pending inputs.
   if (
     state.task?.executionState &&
@@ -125,10 +148,12 @@ export function reduceRuntimeTaskLifecycle(
         isRuntimeTaskAuthoritativeCompletion(state.task)
       const snapshotConfirmsSettlement =
         terminalStatus &&
-        // A terminal snapshot cannot settle an unresolved admission request.
-        !awaitingContinuationAdmission &&
-        (!hasIdentifiedActiveTurn || completionAdvanced) &&
-        (expectedRunning !== true || terminalSnapshotAdvanced)
+        ((expectedRunning === true &&
+          state.activeTurnId === null &&
+          isStartupFailureFor(task, state.requestedMessageId)) ||
+          (!awaitingContinuationAdmission &&
+            (!hasIdentifiedActiveTurn || completionAdvanced) &&
+            (expectedRunning !== true || terminalSnapshotAdvanced)))
       const transitionMismatch =
         snapshotRunning !== null && expectedRunning !== null && snapshotRunning !== expectedRunning
       const snapshotConfirmsAutonomousTurn = isRuntimeTaskConfirmedActive(event.task)
@@ -236,6 +261,7 @@ export function reduceRuntimeTaskLifecycle(
     case 'send_requested':
       return {
         ...state,
+        requestedMessageId: event.clientUserMessageId,
         ...(event.workspaceCreationKind
           ? { workspaceCreationKind: event.workspaceCreationKind }
           : {}),

@@ -16,7 +16,7 @@
 //! closure through a sentinel error that is recognised here and never reaches
 //! the response.
 
-use std::pin::Pin;
+use std::{any::type_name, pin::Pin, time::Instant};
 
 use brz_mysql::{
     Mysql, MysqlError, MysqlResult, MysqlService, MysqlTransactionOptions, MysqlTransactionService,
@@ -24,6 +24,9 @@ use brz_mysql::{
 };
 use bytes::Bytes;
 use tokio::sync::oneshot;
+
+/// The sanitized API log header, distinct from the internal request UUID.
+pub struct ApiRequestId(pub String);
 
 /// What a transaction decided once its writes are done.
 pub enum Completion<T> {
@@ -72,10 +75,37 @@ where
     E: Send,
     F: for<'a> AsyncFnOnce(&'a mut M::Transaction) -> Result<Completion<T>, E> + Send,
 {
+    run_named(mysql, options, operation, database_error, type_name::<F>()).await
+}
+
+// The driver deadline covers the entire transaction, so cancellation can
+// bypass the statement error logger, including while waiting for a response.
+async fn run_named<M, T, E, F>(
+    mysql: &M,
+    options: MysqlTransactionOptions,
+    operation: F,
+    database_error: fn() -> E,
+    name: &'static str,
+) -> Result<T, E>
+where
+    M: Mysql,
+    T: Send,
+    E: Send,
+    F: for<'a> AsyncFnOnce(&'a mut M::Transaction) -> Result<Completion<T>, E> + Send,
+{
+    let started = Instant::now();
+    let mut phase = "begin";
     let mut outcome: Option<Result<T, E>> = None;
     let result = mysql
         .with_transaction_options(options, async |transaction| {
-            match operation(transaction).await {
+            phase = "operation";
+            let result = operation(transaction).await;
+            phase = if matches!(result, Ok(Completion::Commit(_))) {
+                "commit"
+            } else {
+                "rollback"
+            };
+            match result {
                 Ok(Completion::Commit(value)) => Ok(value),
                 Ok(Completion::Rollback(value)) => {
                     outcome = Some(Ok(value));
@@ -97,7 +127,7 @@ where
             Err(database_error())
         }),
         Err(error) => {
-            tracing::error!(%error, "transaction failed");
+            log_failure(name, started, phase, &error, 1);
             Err(database_error())
         }
     }
@@ -196,7 +226,13 @@ where
             Ok(Completion::Rollback(None))
         };
         let result = context
-            .scope(run(&mysql.with_ctx(&context), execute, database_error))
+            .scope(run_named(
+                &mysql.with_ctx(&context),
+                MysqlTransactionOptions::default(),
+                execute,
+                database_error,
+                type_name::<F>(),
+            ))
             .await;
         if let Some(ready) = ready {
             let outcome = result.and_then(|value| value.ok_or_else(database_error));
@@ -230,27 +266,61 @@ where
     F: for<'a> AsyncFnOnce(&'a mut M::Transaction) -> MysqlResult<T> + Send + Copy,
 {
     const MAX_ATTEMPTS: usize = 3;
-    for attempt in 0..MAX_ATTEMPTS {
+    let name = type_name::<F>();
+    for attempt in 1..=MAX_ATTEMPTS {
+        let started = Instant::now();
         match mysql.with_transaction_options(options, operation).await {
             Ok(value) => return Ok(value),
-            Err(error) if error.database_code() == Some(1213) => {
-                if attempt + 1 == MAX_ATTEMPTS {
-                    tracing::error!(%error, "transaction failed after deadlock retries");
-                    return Err(error);
-                }
+            Err(error) if error.database_code() == Some(1213) && attempt < MAX_ATTEMPTS => {
                 tracing::warn!(
-                    %error,
-                    attempt = attempt + 1,
+                    database_code = error.database_code(),
+                    operation = name,
+                    attempt,
                     "restarting transaction after MySQL deadlock"
                 );
             }
             Err(error) => {
-                tracing::error!(%error, "transaction failed");
+                log_failure(name, started, "transaction", &error, attempt);
                 return Err(error);
             }
         }
     }
     unreachable!("deadlock retry loop always returns")
+}
+
+/// Driver messages can contain bound values (e.g. duplicate key errors).
+pub fn failure_reason(error: &MysqlError) -> &'static str {
+    match error {
+        MysqlError::QueryTimedOut => "MySQL query timed out",
+        MysqlError::PoolTimedOut => "MySQL connection acquisition timed out",
+        MysqlError::Database { .. } => "MySQL request failed",
+        MysqlError::TransactionRollback { .. } => "MySQL rollback failed",
+        MysqlError::RowNotFound => "MySQL row was not found",
+        _ => "MySQL client error",
+    }
+}
+
+fn log_failure(
+    operation: &'static str,
+    started: Instant,
+    phase: &str,
+    error: &MysqlError,
+    attempt: usize,
+) {
+    let context = brz_ctx::Context::current();
+    tracing::error!(
+        error = failure_reason(error),
+        operation,
+        phase,
+        attempt,
+        elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+        query_timeout_ms = crate::connection::QUERY_TIMEOUT.as_millis() as u64,
+        request_id = context.get::<ApiRequestId>().map(|id| id.0.as_str()),
+        context_request_id = context.request_id().map(tracing::field::display),
+        database_code = error.database_code(),
+        sql_state = error.database_sql_state(),
+        "transaction failed"
+    );
 }
 
 /// The error that ends the transaction without a commit. A failed rollback is

@@ -44,6 +44,7 @@ const PR = 'https://github.com/synthetic/control-e2e/pull/43'
 const SOURCE = 'WEWORK_CONTROL_SOURCE_E2E'
 const SOURCE_MESSAGE = `${SOURCE}: this conversation owns ${PR}`
 const CONTROLLER = 'WEWORK_CONTROL_CONTROLLER_E2E'
+const PROJECT_ASSISTANTS = 'WEWORK_CONTROL_PROJECT_ASSISTANTS_E2E'
 const CREATED = 'WEWORK_CONTROL_CREATED_E2E'
 const CLOUD_CREATED = 'WEWORK_CONTROL_CLOUD_CREATED_E2E'
 const CLOUD_FOLLOW_UP = 'WEWORK_CONTROL_CLOUD_FOLLOW_UP_E2E'
@@ -280,6 +281,35 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
   let assistantVersion
   let proposedRole
   let proposal
+  let projectReads = 0
+
+  function projectAssistantEvents(body) {
+    const callId = `project-assistant-${projectReads}`
+    if (requestContainsToolOutput(body, callId)) {
+      const role = findValue(callResult(body, callId), item => item.role_id === proposedRole)
+      const summary = { role_id: proposedRole, name: 'Development review', enabled: true }
+      if (projectReads === 0) {
+        assert.deepEqual(role, summary)
+      } else {
+        assert.equal(role?.prompt, 'Keep private notes on this device.')
+        assert.equal(role.task_permission_mode, 'read-only')
+      }
+      projectReads += 1
+      progress.emit('change')
+      return [assistantMessage(PROJECT_ASSISTANTS + '_DONE_' + projectReads)]
+    }
+    return mcpToolRequestEvents(body, {
+      toolName: 'invoke_capability',
+      directToolName: 'mcp__wework_control__invoke_capability',
+      argumentsValue: {
+        name: 'list_assistants',
+        arguments: projectReads === 0 ? {} : { role_id: proposedRole },
+      },
+      searchCallId: `project-assistant-search-${projectReads}`,
+      toolCallId: callId,
+    }).events
+  }
+
   const steps = [
     [
       'get_control_context',
@@ -403,6 +433,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         const result = findValue(value, item => Array.isArray(item.items))
         assert.ok(result?.items.length)
         assert.ok(result.items.every(item => item.status === 'online'))
+        assert.doesNotMatch(value, /capabilitySuggestion/, 'UI tips must stay out of model input')
         assert.equal(result.total, result.items.length)
       },
     ],
@@ -805,6 +836,8 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
                   }).events,
                   responseCompleted(id),
                 ]
+        } else if (serialized.includes(PROJECT_ASSISTANTS)) {
+          events = [...projectAssistantEvents(body), responseCompleted(id)]
         } else if (serialized.includes(TEAM_TURN)) {
           const input = modelRequestTexts(body, 'user')
           const turn = [
@@ -1087,6 +1120,42 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       const localIdentity = await localRpc('runtime.stand_in.device_identity', {})
       assert.equal(localIdentity.deviceId, sourceDeviceId)
       assert.ok(localIdentity.backendDeviceId, 'The local Executor must have a registered route')
+      await localRpc('runtime.stand_in.proposal.resolve', {
+        userId: (await request('/api/users/me')).id,
+        proposalId: proposal,
+        accept: true,
+      })
+      await selectE2EModel(control, undefined, undefined, WORKBENCH)
+      let projectTaskId
+      for (const step of [1, 2]) {
+        await control.command('fill', COMPOSER, { value: PROJECT_ASSISTANTS + '_' + step })
+        await control.command(
+          'clickWhenEnabled',
+          `${WORKBENCH} [data-testid="send-message-button"]`
+        )
+        await waitForScenarioProgress(
+          progress,
+          () => ({ step: projectReads, error: failure }),
+          step,
+          modelResponseTimeoutMs
+        )
+        await control.command('waitFor', `${WORKBENCH} [data-testid="message-assistant"]`, {
+          text: PROJECT_ASSISTANTS + '_DONE_' + step,
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        const { workbench } = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+        assert.equal(workbench.currentProject?.name, localProject.name)
+        assert.ok(workbench.activeTaskProjectKey && workbench.activeTaskProjectKey !== 'chats')
+        assert.equal(workbench.currentRuntimeTask?.deviceId, sourceDeviceId)
+        const taskId = workbench.currentRuntimeTask.taskId
+        assert.ok(taskId)
+        projectTaskId ??= taskId
+        assert.equal(
+          taskId,
+          projectTaskId,
+          'Read details in the original code project conversation'
+        )
+      }
       await verifyTeamFollowup(
         control,
         {

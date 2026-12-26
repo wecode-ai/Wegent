@@ -267,7 +267,7 @@ pub(crate) async fn create_missing_hook(
     }))
 }
 
-pub(super) fn public_id(hook: &str, issue: &str) -> String {
+pub(crate) fn public_id(hook: &str, issue: &str) -> String {
     hex_sha256(json!(["task.created", hook, issue]).to_string().as_bytes())[..36].to_string()
 }
 

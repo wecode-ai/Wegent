@@ -1,9 +1,10 @@
+import type { OpenSubagent } from './blocks/subagentPresentation'
 import type { UserMessageServices } from './UserMessage'
 import { recordComponentRenderDiagnostic } from './conversationDiagnostics'
 import type { RenderMessageVisualization } from './AssistantMessage'
 import { MessageListMessage } from './MessageListMessage'
 import { MainComposerActionContext } from './mainComposerAction'
-import { hideAnsweredQuestionSummaries } from './answeredQuestionPresentation'
+import { questionPresentationOverrides } from './answeredQuestionPresentation'
 import { isStandInActivityMessage, isCompletedStandInActivityTrace } from './standInActivity'
 import {
   isCancelledAssistantMessage,
@@ -34,7 +35,6 @@ import type { RequestUserInputResponse, TurnFileChangesSummary } from '@wegent/c
 import {
   isFailedClaudeEdit,
   type RuntimeConversationTurn,
-  type SubagentBlock,
   type WorkbenchMessage,
 } from '@wegent/chat-core/runtime-conversation'
 import type { MarkdownFileOpenOptions as WorkspaceFileOpenOptions } from '../markdown/MarkdownServices'
@@ -116,7 +116,7 @@ export interface MessageListProps {
   onRequestUserInputSubmit?: (response: RequestUserInputResponse) => void
   onRequestUserInputIgnore?: (payload: RequestUserInputPayload) => void
   onOpenAssistantPlan?: (request: AssistantPlanOpenRequest) => void
-  onOpenSubagent?: (block: SubagentBlock) => void
+  onOpenSubagent?: OpenSubagent
   onEditLastUserMessage?: (
     message: WorkbenchMessage,
     content: string
@@ -267,10 +267,11 @@ export const MessageList = memo(function MessageList({
     return byId
   }, [turns])
   const { visibleMessages, activityTurns } = useMemo(() => {
-    const displayMessages =
+    const overrides = questionPresentationOverrides(
+      messages,
+      resolvedMessages,
       showProcessingStatus === false
-        ? hideAnsweredQuestionSummaries(resolvedMessages)
-        : resolvedMessages
+    )
     const activityMessages = new Set<WorkbenchMessage>()
     const activityTurns = new Map<string, WorkbenchMessage>()
     const userTurns = new Set<string>()
@@ -283,9 +284,14 @@ export const MessageList = memo(function MessageList({
       }
     })
     for (const turnId of userTurns) activityTurns.delete(turnId)
-    const visibleMessages = displayMessages.filter((message, index) => {
-      const original = displayMessages === resolvedMessages ? message : resolvedMessages[index]
-      if (activityMessages.has(original)) return false
+    const visibleMessages: WorkbenchMessage[] = []
+    resolvedMessages.forEach((original, index) => {
+      if (activityMessages.has(original)) return
+      const message = overrides.get(index) ?? original
+      if (shouldInclude(message, original)) visibleMessages.push(message)
+    })
+
+    function shouldInclude(message: WorkbenchMessage, original: WorkbenchMessage) {
       const questionSummaryRemoved = message !== original
       if (questionSummaryRemoved && !shouldRenderMessage(message, false)) return false
       if (message.turnId && activityTurns.has(message.turnId) && message.role === 'assistant') {
@@ -302,9 +308,9 @@ export const MessageList = memo(function MessageList({
         if (isCompletedStandInActivityTrace(message)) return false
       }
       return questionSummaryRemoved || shouldRenderMessage(message)
-    })
+    }
     return { visibleMessages, activityTurns }
-  }, [resolvedMessages, runtimeTurnsById, showProcessingStatus])
+  }, [messages, resolvedMessages, runtimeTurnsById, showProcessingStatus])
   const itemTime = timelineItem && Date.parse(timelineItem.createdAt)
   const itemAnchor = useMemo(
     () =>

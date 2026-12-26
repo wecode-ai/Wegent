@@ -205,6 +205,21 @@ impl Caller<'_> {
         raw: &Value,
         schema: Option<&std::sync::Arc<crate::issue_write_schema::LoopNodeSchema>>,
     ) -> Result<(Value, Option<Deferred>), FastApiError> {
+        if !self.context.executor
+            && let Some(project) = self.context.project.as_deref()
+        {
+            let parent = match entry {
+                Entry::Create(_) => &raw["item"]["parent_id"],
+                Entry::Edit(_) => &raw["patch"]["parent_id"],
+                Entry::Comment(_) => &Value::Null,
+            };
+            crate::issue_assignment::hierarchy::require_scope(
+                &mut &mut *tx,
+                project,
+                parent.as_str(),
+            )
+            .await?;
+        }
         let entry = match entry {
             Entry::Comment(c) => return Box::pin(c.apply(self, tx, raw, key)).await,
             Entry::Edit(_) if self.context.executor => {

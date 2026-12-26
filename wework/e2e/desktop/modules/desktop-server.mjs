@@ -19,6 +19,7 @@ import {
 import { writeFileSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
 import {
+  assertMatrixSkillContinuity,
   assertProgressiveHi,
   captureMatrixRequest,
   countModelRequest,
@@ -569,7 +570,7 @@ class DesktopE2EServer {
     this.activeControlClientId = null
     this.controlClientsByWindow = new Map()
     this.controlWindowsByClient = new Map()
-    this.controlCommandAvailableAt = new Map()
+    this.controlCooldowns = new Map()
     this.readyWaiters = []
     this.commandQueue = []
     this.commandResults = new Map()
@@ -1412,8 +1413,10 @@ class DesktopE2EServer {
       expectClientReplacement = false,
       exitProcessId,
       preserveResultAcrossClientReplacement = false,
+      runtimeBurst,
       ...commandOptions
     } = options
+    assert.ok(!runtimeBurst || action === 'fetchLocalRuntime', 'Only Runtime requests can burst')
     assert.ok(
       !expectClientReplacement || action === 'click',
       'Only clicks may expect client replacement'
@@ -1423,11 +1426,13 @@ class DesktopE2EServer {
       assert.ok(Number.isSafeInteger(exitProcessId) && exitProcessId > 0)
       assert.ok(processIsAlive(exitProcessId), 'The host must be running before the quit command')
     }
-    const observesElectronState = ELECTRON_OBSERVATION_ACTIONS.has(action)
-    const availableAt = observesElectronState
-      ? 0
-      : (this.controlCommandAvailableAt.get(clientId) ?? 0)
-    const delayMs = Math.max(0, availableAt - Date.now())
+    const cooldown = this.controlCooldowns.get(clientId)
+    // A burst uses normal admission for its first RPC and normal input pacing after its last.
+    const continuesBurst = runtimeBurst && runtimeBurst === cooldown?.runtimeBurst
+    const delayMs =
+      cooldown && !continuesBurst && !ELECTRON_OBSERVATION_ACTIONS.has(action)
+        ? cooldown.availableAt - Date.now()
+        : 0
     if (delayMs > 0) {
       await new Promise(resolvePromise => setTimeout(resolvePromise, delayMs))
     }
@@ -1469,6 +1474,7 @@ class DesktopE2EServer {
         action,
         value: command.value,
         usesLegacyRuntimeAcknowledgement,
+        runtimeBurst,
         resolve: resolvePromise,
         reject,
         resolveDelivery,
@@ -2394,7 +2400,7 @@ class DesktopE2EServer {
           this.controlLongPolls.delete(previousClientId)
         }
         this.controlWindowsByClient.delete(previousClientId)
-        this.controlCommandAvailableAt.delete(previousClientId)
+        this.controlCooldowns.delete(previousClientId)
         const replacementError = new Error(
           `Desktop control client ${previousClientId} for ${ready.windowLabel} was replaced by ${ready.clientId}`
         )
@@ -2548,10 +2554,10 @@ class DesktopE2EServer {
       if (!ELECTRON_OBSERVATION_ACTIONS.has(pending.action)) {
         const cooldownClientId =
           this.controlClientsByWindow.get(pending.windowLabel) ?? result.clientId
-        this.controlCommandAvailableAt.set(
-          cooldownClientId,
-          Date.now() + DESKTOP_CONTROL_COMMAND_INTERVAL_MS
-        )
+        this.controlCooldowns.set(cooldownClientId, {
+          availableAt: Date.now() + DESKTOP_CONTROL_COMMAND_INTERVAL_MS,
+          runtimeBurst: pending.runtimeBurst,
+        })
       }
       if (result.ok) {
         pending.resolve(result.value ?? '')
@@ -5350,6 +5356,7 @@ class DesktopE2EServer {
     this.assertMatrixRequestEnvelope(model, body, headers)
     if (state.stage === 'hi') {
       const budget = countModelRequest(body)
+      const declarations = wireDeclarations(body, model.protocol)
       writeFileSync(`${evidenceDirectory}.hi-budget.json`, JSON.stringify(budget, null, 2))
       state.hi = {
         skills: matrixSkillNames(body),
@@ -5357,16 +5364,14 @@ class DesktopE2EServer {
         declarationForm: body.input?.some(item => item.type === 'additional_tools')
           ? 'additional_tools'
           : 'top-level-tools',
-        tools: wireDeclarations(body, model.protocol).map(tool => ({
+        tools: declarations.map(tool => ({
           name: tool.name ?? tool.type,
           namespace: tool.namespace ?? null,
         })),
       }
       try {
         this.matrixSkillBaselines ??= {}
-        const baseline = (this.matrixSkillBaselines[model.execution] ??= state.hi.skills)
-        const missing = baseline.filter(name => !state.hi.skills.includes(name))
-        assert.deepEqual(missing, [], 'Protocol switching lost enabled skill metadata')
+        assertMatrixSkillContinuity(this.matrixSkillBaselines, model, state.hi.skills, declarations)
         assertProgressiveHi(body, model, budget)
       } catch (error) {
         recordMatrixFailure(this, 'hi', error)

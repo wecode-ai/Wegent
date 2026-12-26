@@ -173,6 +173,7 @@ impl RuntimeWorkRpcHandler {
             },
             device_id: self.device_id.clone(),
             task_id: task.to_owned(),
+            scope: crate::workbench_control::ControlScope::Personal,
             use_runtime_backend: true,
             task_authority: None,
         }

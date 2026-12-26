@@ -12,6 +12,7 @@ use wegent_project_coordination::project_issues::IssueStore;
 use wegent_project_coordination::project_store::{self as store, Node};
 
 mod dispatch;
+pub use dispatch::run as dispatch_run;
 mod due;
 mod events;
 mod incoming;

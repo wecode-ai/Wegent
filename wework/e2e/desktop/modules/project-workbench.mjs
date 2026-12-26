@@ -751,11 +751,126 @@ async function verifyProjectAction(control, scoped, click) {
   }
 }
 
+// Reuse the demo's HttpOnly login from the crawler and the same CI checkpoint.
+async function verifyBrowserPost(control, scoped, click, demo) {
+  const definition = {
+    version: 1,
+    id: 'deviceLabel',
+    name: 'Device label',
+    sdk: true,
+    sources: [{ kind: 'browser', id: 'desk', access: 'site', url: demo.url + '/sample/desk' }],
+    actions: [
+      {
+        id: 'label',
+        kind: 'browserPost',
+        sourceId: 'desk',
+        path: '/sample/labels',
+        encoding: 'form',
+        review: 'required',
+        account: { selector: '#operator', fromBinding: 'operator' },
+        fields: { tags: { type: 'string', array: 'brackets', required: true } },
+        resultFields: ['receipt', 'tags.length'],
+      },
+    ],
+    program: `async ({actions,state}) => {
+      const result = await actions.result('label','EQ-14')
+      if (result.status === 'sent') state.set('receipt', result.fields)
+      else actions.propose('label','EQ-14',{tags:['A&B','C +']})
+    }`,
+  }
+  const wait = (id, text, visible = true) =>
+    control.command('waitFor', scoped(selector(id)), { visible, text, timeoutMs: 8000 })
+  await control.command('selectFile', scoped(selector('integration-file')), {
+    filename: 'label.json',
+    mimeType: 'application/json',
+    value: Buffer.from(JSON.stringify(definition)).toString('base64'),
+  })
+  await wait('integration-post-setting-operator')
+  await control.command('fill', scoped(selector('integration-post-setting-operator')), {
+    value: 'demo',
+  })
+  await click('integration-preview')
+  await wait('integration-action-0', 'EQ-14')
+  assert.equal(demo.labels.length, 0)
+  await click('integration-save')
+  await wait('integration-confirm-0')
+  assert.equal(demo.labels.length, 0)
+  await click('integration-confirm-0')
+  await wait('integration-confirm-0', undefined, false)
+  assert.deepEqual(demo.labels, ['tags%5B%5D=A%26B&tags%5B%5D=C+%2B'])
+  await click('integration-sync-deviceLabel')
+  await wait('integration-action-0', undefined, false)
+  const inspect = 'integration-inspect-deviceLabel'
+  if (
+    (await control.command('getAttribute', scoped(selector(inspect)), {
+      value: 'aria-expanded',
+    })) !== 'true'
+  )
+    await click(inspect)
+  await wait('integration-checkpoint-deviceLabel', 'label-1')
+  const checkpoint = await control.command(
+    'getText',
+    scoped(selector('integration-checkpoint-deviceLabel')),
+    { visible: true }
+  )
+  assert.doesNotMatch(checkpoint, /not requested/)
+  assert.match(checkpoint, /"tags\.length":\s*2\b/)
+  assert.doesNotMatch(checkpoint, /A&B|C \+/)
+  assert.equal(demo.labels.length, 1)
+  await click('integration-access-deviceLabel')
+  await click('integration-remove-deviceLabel')
+  await click('integration-remove-confirm-deviceLabel')
+  await wait('integration-program-deviceLabel', undefined, false)
+}
+
+async function verifyBrowserSignInEntry(control, scoped, click, demo) {
+  const definition = {
+    version: 1,
+    id: 'signIn',
+    name: 'Sign-in required',
+    sources: [{ id: 'desk', kind: 'browser', url: demo.url + '/sample/desk', access: 'site' }],
+    issues: true,
+    program: "async ({browser}) => { await browser('desk').text('body'); return {issues:[]} }",
+  }
+  await control.command('selectFile', scoped(selector('integration-file')), {
+    filename: 'sign-in.json',
+    mimeType: 'application/json',
+    value: Buffer.from(JSON.stringify(definition)).toString('base64'),
+  })
+  const steps = scoped(selector('integration-browser-steps'))
+  const panel = selector('collaboration-embedded-browser-panel')
+  await click('integration-preview')
+  await control.command('waitFor', steps, {
+    text: 'browserBlocked',
+    visible: true,
+    timeoutMs: 8000,
+  })
+  await control.command('waitFor', panel, { visible: false, timeoutMs: 3000 })
+  await click('integration-open-source-desk')
+  const address = panel + ' ' + selector('workspace-browser-url-input')
+  await control.command('waitFor', address, { visible: true, timeoutMs: 5000 })
+  await waitForValue(
+    () => control.command('getValue', address),
+    url => url === demo.url + '/sign-in',
+    'The declared source should reach the sign-in page in the collaboration browser',
+    5000
+  )
+  await click('collaboration-embedded-browser-close')
+  await control.command('waitFor', panel, { visible: false, timeoutMs: 3000 })
+  await control.command('waitFor', steps, {
+    text: 'browserBlocked',
+    visible: true,
+    timeoutMs: 3000,
+  })
+  await click('integration-cancel')
+}
+
 // Exercise a real login cookie, live JSON requests and dynamic non-table content.
 // Preview must leave the project empty for the existing board assertion.
 async function verifyBrowserCrawler(control, scoped, click) {
   const demo = await startBrowserDemo(0)
   try {
+    await verifyBrowserSignInEntry(control, scoped, click, demo)
     const program = {
       version: 1,
       id: 'catalog',
@@ -792,6 +907,7 @@ async function verifyBrowserCrawler(control, scoped, click) {
       timeoutMs: 8000,
     })
     await click('integration-cancel')
+    await verifyBrowserPost(control, scoped, click, demo)
   } finally {
     await demo.close()
   }

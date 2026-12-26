@@ -70,6 +70,7 @@ export async function configureTemplateProject(
       : groups.find(group => group.leader.kind === 'agent')?.leader
   const checkRouting = taskAssignment?.enabled && !(project && isLocalExternalBoard(project))
   const resolve = checkRouting ? await projectAgentResolver(api, projectId) : undefined
+  let routingEnabled: boolean | undefined
   if (taskAssignment) {
     const group = target
     if (!group || !api.automations) throw new Error('template_group_unavailable')
@@ -95,7 +96,7 @@ export async function configureTemplateProject(
       group.name
     const destination = project ?? (routingReady ? await api.projects.get(projectId) : undefined)
     const enabled = routingReady && !!destination && !isLocalExternalBoard(destination)
-    await api.automations.create(projectId, {
+    const rule = await api.automations.create(projectId, {
       name: locale === 'zh-CN' ? `新事项 → ${name}` : `New issues → ${name}`,
       prompt:
         group.instructions ||
@@ -119,8 +120,10 @@ export async function configureTemplateProject(
         ? { onUnavailableModel: 'save_disabled' }
         : {}),
     })
+    // A live runner check can save a requested automatic rule as disabled.
+    if (taskAssignment.enabled) routingEnabled = rule?.enabled
   }
-  if (!board && !leader) return
+  if (!board && !leader) return routingEnabled
   let latest = await api.projects.get(projectId)
   if (leader && !latest.leader_agent_id) {
     const leaderAgentId =
@@ -132,7 +135,7 @@ export async function configureTemplateProject(
       leaderAgentId,
     })
   }
-  if (!board) return
+  if (!board) return routingEnabled
   const id = crypto.randomUUID()
   await api.projects.update(projectId, {
     version: latest.version,
@@ -164,6 +167,11 @@ export async function configureTemplateProject(
       ],
     },
   })
+  return routingEnabled
+}
+
+export function templateSource({ spec }: CollaborationTemplate) {
+  return { name: spec.displayName, version: spec.version }
 }
 
 export async function applyProjectTemplate(
@@ -194,6 +202,7 @@ export async function applyProjectTemplate(
       raw =>
         api.projects.createCollaborationGroup!(projectId, {
           ...normalizeCollaborationGroupDraftForPersistence(raw),
+          templateSource: templateSource(document),
           coordinationMode: 'manager',
         }),
       partialMessage

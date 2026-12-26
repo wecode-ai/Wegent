@@ -1,7 +1,12 @@
 import { useMemo, useState } from 'react'
+import { weworkProjectAgentConfigurationHost } from '@/features/collaboration/WeworkProjectAgentConfigurationHost'
 import { IssueRunSettings } from './IssueRunSettings'
 import { createIssueRunSession, selectedIssueRun, type IssueRunDraft } from './issueRunDraft'
-import { createCollaborationTranslator } from '@wegent/collaboration'
+import {
+  cloudRunnerModels,
+  createCollaborationTranslator,
+  type ProjectAgentConfigurationHost,
+} from '@wegent/collaboration'
 import {
   IndependentIssueDialog as SharedIndependentIssueDialog,
   PersonalIssueTranslation,
@@ -18,12 +23,14 @@ import { useIndependentIssueTaskActions } from './useIndependentIssueTaskActions
 import { IssueProjectEnvironmentPicker } from './IssueProjectEnvironmentPicker'
 import { SharedIssueSourceButton } from './SharedIssueSourceButton'
 import { TaskDescriptionEditor } from './TaskDescriptionEditor'
+import { peerIssueActivity } from './peerIssueActivity'
 import { TaskIssueShareFiles } from './TaskIssueShareFiles'
 
 export function IndependentIssueDialog(
   props: Omit<
     IndependentIssueDialogProps,
     | 'api'
+    | 'issueObserver'
     | 'ShareFiles'
     | 'renderExecutionSettings'
     | 'renderDescriptionEditor'
@@ -41,6 +48,26 @@ export function IndependentIssueDialog(
   )
   const { api, collaborationApi } = props
   const workbench = useWorkbench()
+  const { agentResourceApi } = workbench.services
+  const devices = workbench.state.devices
+  const models = useMemo<ProjectAgentConfigurationHost | undefined>(
+    () =>
+      agentResourceApi
+        ? {
+            ...weworkProjectAgentConfigurationHost,
+            async listTemplateCloudAgentModels(runtime) {
+              return cloudRunnerModels(await agentResourceApi.listModels()).filter(
+                model => model.runtime === runtime
+              )
+            },
+          }
+        : undefined,
+    [agentResourceApi]
+  )
+  const runHost = useMemo(
+    () => (models ? { models, devices: async () => devices ?? [] } : undefined),
+    [models, devices]
+  )
   const { bindings, bind, clear } = useIssueBindings(props.issueId)
   const [choice, setChoice] = useState<{ issueId: string | null; draft: IssueRunDraft }>()
   const run = choice?.issueId === props.issueId ? choice?.draft : undefined
@@ -57,6 +84,8 @@ export function IndependentIssueDialog(
     <PersonalIssueTranslation.Provider value={(key, options) => t(key, options)}>
       <SharedIndependentIssueDialog
         {...props}
+        runHost={runHost}
+        issueObserver={peerIssueActivity}
         bindings={bindings}
         clearBindings={resetRun}
         onSaved={issue => {

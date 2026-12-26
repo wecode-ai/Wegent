@@ -1,7 +1,5 @@
-import {
-  COLLABORATION_EXP_TAB_ID,
-  isCollaborationExpPath,
-} from '../../../dsh/ui-collaboration-exp/routing'
+import { resolveDshRoute } from '@/features/dsh-runtime/dshRoutes'
+import { getDshApps } from '@/features/dsh-runtime/dshApps'
 
 export type WorkspaceTabKind = 'task' | 'board' | 'agent' | 'auxiliary'
 
@@ -58,7 +56,6 @@ export function defaultContentRoute(kind: WorkspaceTabKind): string {
 }
 
 export function resolveWorkspaceTabKind(pathname: string): WorkspaceTabKind | null {
-  if (isCollaborationExpPath(pathname)) return 'auxiliary'
   if (pathname === '/pending-interactions') return 'auxiliary'
   const route = resolveDshRoute(pathname)
   if (route?.workspaceTabKind) return route.workspaceTabKind
@@ -102,9 +99,7 @@ export function createWorkspaceTab(
 ): WorkspaceTab {
   const contentRoute = overrides.contentRoute ?? defaultContentRoute(kind)
   return {
-    id: isCollaborationExpPath(contentRoute)
-      ? COLLABORATION_EXP_TAB_ID
-      : (overrides.id ?? newTabId(kind)),
+    id: overrides.id ?? newTabId(kind),
     kind,
     title: overrides.title ?? workspaceTabTitle(kind, contentRoute, labels),
     contentRoute,
@@ -186,5 +181,3 @@ export const workspaceTabParams = {
   id: WORKSPACE_TAB_PARAM,
   title: WORKSPACE_TAB_TITLE_PARAM,
 }
-import { resolveDshRoute } from '@/features/dsh-runtime/dshRoutes'
-import { getDshApps } from '@/features/dsh-runtime/dshApps'

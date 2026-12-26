@@ -14,7 +14,7 @@ import { FeedbackButton } from '@/features/layout/FeedbackButton'
 import { ThemeToggle } from '@/features/theme/ThemeToggle'
 import { paths } from '@/config/paths'
 import { getRuntimeConfigSync } from '@/lib/runtime-config'
-import { UserRound } from 'lucide-react'
+import { CodeXml, UserRound } from 'lucide-react'
 import {
   Cog6ToothIcon,
   ArrowRightOnRectangleIcon,
@@ -166,6 +166,20 @@ export function UserFloatingMenu({ className = '' }: UserFloatingMenuProps) {
           >
             <Cog6ToothIcon className="w-4 h-4 text-text-muted" />
             {t('common:navigation.settings')}
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="developer-center-link"
+            onClick={() => {
+              router.push(paths.developer.getHref())
+              setIsExpanded(false)
+            }}
+            className="flex min-h-11 w-full items-center gap-3 px-3 py-2 text-sm text-text-primary hover:bg-muted"
+          >
+            <CodeXml className="h-4 w-4 text-text-muted" />
+            {t('common:navigation.developerCenter')}
           </button>
 
           {/* Group Manager */}

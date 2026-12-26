@@ -748,6 +748,8 @@ fn failures_back_off_and_login_invalidates_only_its_own_target() {
 
 #[tokio::test]
 async fn unchanged_or_removed_inventory_does_not_rediscover_credentials() {
+    // The manifest is local to this test, but its activation revision is process-wide.
+    let _inventory = crate::services::capability_activation::begin_execution().await;
     let home = tempfile::tempdir().unwrap();
     fs::create_dir(home.path().join("capabilities")).unwrap();
     let path = home.path().join("capabilities/manifest-v2.json");
@@ -809,6 +811,7 @@ impl LocalBackendTransport for RecordingTransport {
 
 #[tokio::test]
 async fn cloud_cold_start_requests_missing_grants_for_empty_inventory_while_local_stays_idle() {
+    let _inventory = crate::services::capability_activation::begin_execution().await;
     let home = tempfile::tempdir().unwrap();
     let cloud_calls = Arc::new(Mutex::new(Vec::new()));
     let mut cloud = Reconciler::new(Arc::default(), true);

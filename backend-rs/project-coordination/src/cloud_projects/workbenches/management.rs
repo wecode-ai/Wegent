@@ -203,12 +203,12 @@ async fn withdraw(
         check_owner(tx, user, app).await?;
     }
     let release = required(b, "releaseId")?;
-    let changed=tx.execute("UPDATE loop_items SET status='withdrawn',path=NULL WHERE resource_type='wb_release' AND id=? AND CAST(metadata->>'$.app' AS SIGNED)=? AND status='passed'",(release,app)).await?;
+    let changed=tx.execute("UPDATE loop_items SET status='withdrawn',path=DEFAULT WHERE resource_type='wb_release' AND id=? AND CAST(metadata->>'$.app' AS SIGNED)=? AND status='passed'",(release,app)).await?;
     if changed.rows_affected != 1 {
         return Err(stale());
     }
     tx.execute("UPDATE loop_items i JOIN loop_items p ON p.storage_prefix=CONCAT('wb:p:',i.parent_id)
-        SET p.name=NULL WHERE i.cloud_project_id IS NULL AND i.path=? AND i.resource_type='wb_install'
+        SET p.name=DEFAULT WHERE i.cloud_project_id <=> DEFAULT(i.cloud_project_id) AND i.path=? AND i.resource_type='wb_install'
         AND p.resource_type='wb_preference' AND p.name=i.id",(release,)).await?;
     Ok(release.to_owned())
 }
@@ -248,13 +248,13 @@ pub(super) async fn grant(
         "INSERT INTO loop_items
          (resource_type,description,created_at,updated_at,id,parent_id,name,status,storage_prefix,path)
          VALUES ('wb_grant','',NOW(),NOW(),UUID(),?,?,IF(?,'enabled','disabled'),CONCAT('wb:g:',parent_id,':',name),
-            IF(status='enabled',CONCAT('wb:g:',parent_id,':',LPAD(name,20,'0')),NULL))
+            IF(status='enabled',CONCAT('wb:g:',parent_id,':',LPAD(name,20,'0')),DEFAULT(path)))
           ON DUPLICATE KEY UPDATE status=VALUES(status),path=VALUES(path),version=version+1",
         (project,app,enabled),
     ).await?;
     if !enabled {
         tx.execute(
-            "UPDATE loop_items p JOIN loop_items i ON p.name=i.id SET p.name=NULL
+            "UPDATE loop_items p JOIN loop_items i ON p.name=i.id SET p.name=DEFAULT
           WHERE p.resource_type='wb_preference' AND p.storage_prefix=CONCAT('wb:p:',?)
           AND i.resource_type='wb_install' AND CAST(i.metadata->>'$.app' AS SIGNED)=?",
             (project, app),
@@ -457,7 +457,7 @@ pub(super) async fn preference(
                 .await?;
             found.ok_or_else(stale)?;
         }
-        tx.execute("INSERT INTO loop_items(resource_type,description,created_at,updated_at,id,parent_id,name,storage_prefix) VALUES ('wb_preference','',NOW(),NOW(),UUID(),?,?,CONCAT('wb:p:',parent_id)) ON DUPLICATE KEY UPDATE name=VALUES(name)",(project,id)).await?;
+        tx.execute("INSERT INTO loop_items(resource_type,description,created_at,updated_at,id,parent_id,name,storage_prefix) VALUES ('wb_preference','',NOW(),NOW(),UUID(),?,COALESCE(?,DEFAULT(name)),CONCAT('wb:p:',parent_id)) ON DUPLICATE KEY UPDATE name=VALUES(name)",(project,id)).await?;
         return Ok(id.unwrap_or_default().to_owned());
     }
     let id = required(b, "installationId")?;
@@ -634,7 +634,7 @@ pub(super) async fn install(
     };
     if matches!(action, "archive" | "disable") {
         tx.execute("UPDATE loop_items SET status='disabled',resource_type=IF(?,'wb_archive','wb_install'),version=version+1 WHERE resource_type='wb_install' AND id=?",(action=="archive",id.as_str())).await?;
-        tx.execute("UPDATE loop_items SET name=NULL WHERE resource_type='wb_preference' AND storage_prefix=CONCAT('wb:p:',?) AND name=?",(project,id.as_str())).await?;
+        tx.execute("UPDATE loop_items SET name=DEFAULT WHERE resource_type='wb_preference' AND storage_prefix=CONCAT('wb:p:',?) AND name=?",(project,id.as_str())).await?;
         return Ok(id);
     }
     let (release, input) = match (action, &previous) {

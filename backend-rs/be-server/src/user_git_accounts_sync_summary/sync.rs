@@ -330,15 +330,42 @@ async fn sync_device_git_accounts(
     body: Options,
     #[auth] user: SessionUser,
 ) -> Result<Summary, FastApiError> {
+    sync_owner(state, &user.0, device_id, body.allow_empty).await
+}
+
+pub(super) async fn sync_configured(
+    state: &AppState,
+    owner: i64,
+    device_id: &str,
+) -> Result<bool, FastApiError> {
+    let row: Option<UserRow> = state
+        .mysql
+        .fetch_optional(wegent_identity::user_reader::USER_BY_ID_QUERY, (owner,))
+        .await
+        .map_err(|_| FastApiError::internal())?;
+    let Some(user) = row else { return Ok(false) };
+    if git_accounts(&user.git_info.0).is_empty() {
+        return Ok(false);
+    }
+    sync_owner(state, &user, device_id.into(), false).await?;
+    Ok(true)
+}
+
+async fn sync_owner(
+    state: &AppState,
+    user: &UserRow,
+    device_id: String,
+    allow_empty: bool,
+) -> Result<Summary, FastApiError> {
     let services = DeviceCommandServices {
         mysql: &state.mysql,
         redis: state.redis.as_ref(),
         socketio_rpc: state.socketio_rpc.as_deref(),
     };
-    let owner = i64::from(user.0.id);
+    let owner = i64::from(user.id);
     require_git_target(&services, owner, &device_id).await?;
     let (payload, duplicates) =
-        effective(state.repository_tokens.as_ref(), &user.0, body.allow_empty).await?;
+        effective(state.repository_tokens.as_ref(), user, allow_empty).await?;
     let payload = serde_json::to_string(&payload).map_err(|_| FastApiError::internal())?;
     let locks = state.redis.as_ref().map(wegent_job_runtime::request_locks);
     let key = format!("wegent:lock:device-git-credentials:{owner}:{device_id}");

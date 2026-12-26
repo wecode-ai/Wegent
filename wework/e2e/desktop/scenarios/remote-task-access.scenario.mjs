@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve as resolvePath } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 
 import {
@@ -42,6 +43,42 @@ const decode = value =>
   value?.encoding === 'gzip+base64+json'
     ? JSON.parse(gunzipSync(Buffer.from(value.payload, 'base64')).toString('utf8'))
     : value
+const PNG_1X1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b8AAAAASUVORK5CYII=',
+  'base64'
+)
+
+// Both desktop installations run on the test host. Select a real registered
+// icon whose base64 response fits below the 512 KiB RPC compression threshold.
+function transportableLogo(root, logo) {
+  if (!root || !logo || /^(?:https?:|data:)/.test(logo)) return null
+  const path = resolvePath(root, logo)
+  const file = statSync(path, { throwIfNoEntry: false })
+  return file?.isFile() && file.size > 0 && file.size <= 256 * 1024 ? path : null
+}
+
+function registeredPluginLogoPath(catalog) {
+  for (const marketplace of catalog?.marketplaces ?? []) {
+    for (const plugin of marketplace?.plugins ?? []) {
+      const root = typeof plugin?.source?.path === 'string' ? plugin.source.path.trim() : ''
+      const logo =
+        typeof plugin?.interface?.logo === 'string'
+          ? plugin.interface.logo.trim()
+          : typeof plugin?.interface?.composerIcon === 'string'
+            ? plugin.interface.composerIcon.trim()
+            : ''
+      const path = transportableLogo(root, logo)
+      if (path) return path
+    }
+  }
+  for (const plugin of catalog?.store?.plugins ?? []) {
+    const root = typeof plugin?.pluginPath === 'string' ? plugin.pluginPath.trim() : ''
+    const logo = typeof plugin?.logo === 'string' ? plugin.logo.trim() : ''
+    const path = transportableLogo(root, logo)
+    if (path) return path
+  }
+  return null
+}
 
 function deferred() {
   let resolve
@@ -178,7 +215,19 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         })
       const cancelPrediction = () =>
         rpc('runtime.text.cancel', { deviceId: route, taskId: predictionId })
+      const readComposerCatalog = (device = route) =>
+        rpc(
+          'runtime.composer.catalog.read',
+          { taskId: address.taskId, forceRefresh: false },
+          device
+        )
+      const outsidePluginImagePath = join(workspacePath, 'outside-plugin-image.png')
+      await writeFile(outsidePluginImagePath, PNG_1X1)
+      const readComposerPluginImage = (imagePath = outsidePluginImagePath, device = route) =>
+        rpc('runtime.composer.plugin_image.read', { path: imagePath }, device)
       assert.equal((await predict()).error?.code, 'remote_control_disabled')
+      assert.equal((await readComposerCatalog()).error?.code, 'remote_control_disabled')
+      assert.equal((await readComposerPluginImage()).error?.code, 'remote_control_disabled')
       const catalogParams = { catalogSource: 'device', checkAccounts: false }
       const catalogDenied = await rpc('runtime.connections.catalog', catalogParams)
       assert.equal(catalogDenied.error?.code, 'remote_control_disabled')
@@ -217,6 +266,46 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       const cancellation = await cancelPrediction()
       assert.equal(cancellation.ok, true, JSON.stringify(cancellation.error))
       assert.equal(decode(cancellation.result).cancelled, false)
+      const decodedComposerCatalog = await until(
+        async () => {
+          const response = await readComposerCatalog()
+          assert.equal(response.ok, true, JSON.stringify(response.error))
+          return decode(response.result)
+        },
+        catalog => Boolean(registeredPluginLogoPath(catalog)),
+        'The authorized desktop did not expose a registered plugin icon within the RPC size budget in its composer catalog',
+        workbenchReadyTimeoutMs
+      )
+      assert.equal(decodedComposerCatalog.taskId, address.taskId)
+      assert.ok(Array.isArray(decodedComposerCatalog.marketplaces))
+      assert.ok(Array.isArray(decodedComposerCatalog.store?.plugins))
+      const registeredPluginImagePath = registeredPluginLogoPath(decodedComposerCatalog)
+      assert.ok(registeredPluginImagePath)
+      assert.equal(
+        (await readComposerCatalog(peer.execution_target_id)).error?.code,
+        'remote_control_disabled'
+      )
+      const registeredPluginImage = await readComposerPluginImage(registeredPluginImagePath)
+      assert.equal(registeredPluginImage.ok, true, JSON.stringify(registeredPluginImage.error))
+      const decodedPluginImage = decode(registeredPluginImage.result)
+      assert.match(decodedPluginImage.mimeType, /^image\//)
+      const imageBytes = Buffer.from(decodedPluginImage.bytesBase64, 'base64')
+      assert.ok(imageBytes.length > 0)
+      assert.equal(imageBytes.length, statSync(registeredPluginImagePath).size)
+      assert.equal(
+        (await readComposerPluginImage(registeredPluginImagePath, peer.execution_target_id)).error
+          ?.code,
+        'remote_control_disabled'
+      )
+      assert.equal(
+        (await readComposerPluginImage(outsidePluginImagePath)).error?.code,
+        'plugin_image_read_failed'
+      )
+      assert.equal(
+        (await readComposerPluginImage(outsidePluginImagePath, peer.execution_target_id)).error
+          ?.code,
+        'remote_control_disabled'
+      )
       const generate = await rpc('runtime.text.generate')
       assert.equal(generate.error?.code, 'remote_control_disabled')
       const catalog = await rpc('runtime.connections.catalog', catalogParams)
@@ -481,6 +570,11 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       )
       assert.equal((await predict()).error?.code, 'remote_control_disabled')
       assert.equal((await cancelPrediction()).error?.code, 'remote_control_disabled')
+      assert.equal((await readComposerCatalog()).error?.code, 'remote_control_disabled')
+      assert.equal(
+        (await readComposerPluginImage(registeredPluginImagePath)).error?.code,
+        'remote_control_disabled'
+      )
       const catalogRevoked = await rpc('runtime.connections.catalog', catalogParams)
       assert.equal(catalogRevoked.error?.code, 'remote_control_disabled')
       const emailRevoked = await rpc('runtime.connections.email.accounts', { action: 'list' })

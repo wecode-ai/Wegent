@@ -983,6 +983,8 @@ async fn personal_account_credentials_require_the_execution_owner() {
     });
     let mut caller = context("caller");
     caller.request.extra.insert("user_id".into(), json!(7));
+    let mut task = seed(&handler, "caller");
+    task.runtime_handle["executionRequest"]["user_id"] = json!(7);
     for (task_owner, delegated) in [(7, false), (11, false), (7, true)] {
         let claims = json!({
             "type": "task_token",
@@ -995,6 +997,11 @@ async fn personal_account_credentials_require_the_execution_owner() {
             "header.{}.signature",
             URL_SAFE_NO_PAD.encode(claims.to_string())
         ));
+        // An ordinary task credential must not acquire a new owner scope on continuation.
+        assert_eq!(
+            super::super::runtime_rpc::continuing_owner(&caller.request, &task),
+            None
+        );
         let caller = ControlContext::from_request(&caller.request).unwrap();
         let result = handler.control_account_connection(&caller).await;
         if task_owner == 7 && !delegated {

@@ -20,6 +20,10 @@ import {
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { verifyAcpCollaboration } from '../modules/local-issue-dispatch.mjs'
+import {
+  createAntigravityScopedEventFixture,
+  verifyAntigravityScopedEvents,
+} from '../modules/antigravity-scoped-events.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { testId, until } from '../modules/plugin-regression-fixture.mjs'
@@ -333,11 +337,12 @@ export function createDesktopScenario({
       verify: result => assert.ok(result),
     },
   ]
-  const modelFixture = createAntigravityModelFixture(workspacePath, [
-    devices,
-    ...desktopToolChecks,
-    ...externalFiles,
-  ])
+  const scopedEvents = createAntigravityScopedEventFixture(externalPath)
+  const modelFixture = createAntigravityModelFixture(
+    workspacePath,
+    [devices, ...desktopToolChecks, ...externalFiles],
+    scopedEvents
+  )
   let modelProxy
   let cloud
   return {
@@ -1080,6 +1085,27 @@ export function createDesktopScenario({
           'The selected Antigravity model did not reach the upstream for ' + marker
         )
       }
+
+      await verifyAntigravityScopedEvents({
+        control,
+        rpc,
+        deviceId,
+        userId,
+        providerId: PROVIDER,
+        modelId: model.model_id,
+        executorHome,
+        workspacePath,
+        externalPath,
+        agentIssueTaskId,
+        policyIssueTaskId: issueTaskBinding.task_id,
+        assistantTaskId: assistantTask.taskId,
+        nonce,
+        modelFixture,
+        scopedFixture: scopedEvents,
+        restartDesktopApp,
+        uiTimeoutMs,
+        modelResponseTimeoutMs,
+      })
 
       // Verify native sign-in expiration on a real Antigravity CLI turn, isolated login startup,
       // and full state recovery after reconnecting credentials.

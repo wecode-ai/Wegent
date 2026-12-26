@@ -716,6 +716,19 @@ impl<'a, M: Mysql> BoardSnapshotRepository<'a, M> {
         Self { mysql }
     }
 
+    /// Load the effective role and project without materializing grant provenance.
+    pub(crate) async fn project_with_role(
+        &self,
+        project: i64,
+        user: i32,
+    ) -> MysqlResult<Option<ProjectAccess>> {
+        let record: Option<ProjectAccessRecord> = self
+            .mysql
+            .fetch_optional(project_access_point_statement(user, project), ())
+            .await?;
+        record.map(|r| r.into_access()).transpose()
+    }
+
     /// `require_cloud_project_role(db, project_id, user_id, required_role)`
     /// (`app.services.cloud_projects.access`): resolve the caller's effective
     /// role for one active project through the set-based

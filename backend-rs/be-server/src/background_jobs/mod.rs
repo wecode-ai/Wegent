@@ -16,7 +16,6 @@ mod stale_executor;
 pub(crate) mod stalled_sweep;
 pub use stale_executor::cleanup_stale_task_executor;
 pub(crate) mod robot;
-pub use robot::register_managed_issues;
 pub(crate) mod subscription;
 
 pub(crate) mod plugins;
@@ -34,6 +33,7 @@ use std::sync::Arc;
 pub(crate) fn register_public_jobs(
     registry: &mut BackgroundJobRegistry,
     state: Arc<crate::AppState>,
+    runtime_observations: bool,
 ) -> anyhow::Result<()> {
     // The previous deployment enabled only robot_queue.refresh_ready in Rust.
     // Keep it and the migrated Python workers. Removing the old job filter must
@@ -69,7 +69,15 @@ pub(crate) fn register_public_jobs(
     robot::register(registry, state.clone())?;
     subscription::register(registry, state.clone())?;
     plugins::register(registry, state.clone())?;
-    video::register(registry, state)?;
+    video::register(registry, state.clone())?;
+    // Every gateway shares the observation routes. Only selected schedulers
+    // and workers opt into the paired collection and delivery jobs.
+    if runtime_observations {
+        wegent_runtime_observations::register_jobs(
+            registry,
+            Arc::new(crate::runtime_observations::job_state(state)),
+        )?;
+    }
     Ok(())
 }
 
@@ -82,25 +90,16 @@ fn register_native_jobs(
     cleanup::register_native(registry, state.clone())?;
     device::register_native(registry, state.clone())?;
     project::register_workbench(registry, state.clone())?;
-    crate::external_agents::register_jobs(registry, state.clone())?;
     Ok(())
 }
 
-/// Observation collection and delivery must be enabled together on the
-/// selected standalone schedulers and workers. Embedded deployments opt out.
+/// Only the standalone server runs managed Issues and external Agent delivery.
 pub fn register_standalone_jobs(
     registry: &mut BackgroundJobRegistry,
     state: Arc<crate::AppState>,
-    runtime_observations: bool,
 ) -> anyhow::Result<()> {
-    register_managed_issues(registry, state.clone())?;
-    if runtime_observations {
-        wegent_runtime_observations::register_jobs(
-            registry,
-            Arc::new(crate::runtime_observations::job_state(state)),
-        )?;
-    }
-    Ok(())
+    robot::register_managed_issues(registry, state.clone())?;
+    crate::external_agents::register_jobs(registry, state)
 }
 
 #[tokio::test]
@@ -108,7 +107,7 @@ async fn cutover_keeps_queue_refresh_and_migrated_jobs_only() -> anyhow::Result<
     let mysql = crate::migrations::connect("mysql://root@127.0.0.1:1/unused?ssl-mode=disabled")?;
     let mut registry = BackgroundJobRegistry::default();
     let state = crate::app_test_support::app(mysql);
-    register_public_jobs(&mut registry, state.clone())?;
+    register_public_jobs(&mut registry, state.clone(), false)?;
     let mut names = registry.registered_names().collect::<Vec<_>>();
     names.sort_unstable();
     let mut expected = vec![
@@ -137,10 +136,17 @@ async fn cutover_keeps_queue_refresh_and_migrated_jobs_only() -> anyhow::Result<
     let shared_count = names.len();
     for enabled in [false, true] {
         let mut registry = BackgroundJobRegistry::default();
-        register_public_jobs(&mut registry, state.clone())?;
-        register_standalone_jobs(&mut registry, state.clone(), enabled)?;
+        register_public_jobs(&mut registry, state.clone(), enabled)?;
+        let shared = registry.registered_names().collect::<Vec<_>>();
+        assert_eq!(shared.len(), shared_count + if enabled { 2 } else { 0 });
+        assert_eq!(shared.contains(&"runtime_observation_collectors"), enabled);
+        assert_eq!(shared.contains(&"runtime_observation_deliveries"), enabled);
+        register_standalone_jobs(&mut registry, state.clone())?;
         let standalone = registry.registered_names().collect::<Vec<_>>();
-        assert_eq!(standalone.len(), shared_count + if enabled { 4 } else { 2 });
+        assert_eq!(standalone.len(), shared_count + if enabled { 7 } else { 5 });
+        assert!(standalone.contains(&"external_agent_delivery"));
+        assert!(standalone.contains(&"external_agent_a2a"));
+        assert!(standalone.contains(&"external_agent_expiry"));
         assert!(standalone.contains(&"wegent.managed_issue.scan"));
         assert!(standalone.contains(&"wegent.managed_issue.execute"));
         assert_eq!(

@@ -112,7 +112,7 @@ pub(super) async fn build_request_with_runtime(
         state.task_store.as_ref(),
         input.task_json,
         input.task_project_id,
-        input.user_id,
+        input.task_owner_user_id,
         created_git_repository,
         device || generation_tool,
     )
@@ -618,9 +618,7 @@ pub(super) async fn build_request_with_runtime(
     };
     let session_input = crate::session_context::SessionContextInput {
         task_id: input.task_id,
-        // A Task the create flow may build for is owned by the request
-        // user (`get_owned_active_task` / the newly inserted row).
-        task_user_id: input.user_id,
+        task_user_id: input.task_owner_user_id,
         user_id: input.user_id,
         bot_configs: &bot_configs,
         task_json: input.task_json,

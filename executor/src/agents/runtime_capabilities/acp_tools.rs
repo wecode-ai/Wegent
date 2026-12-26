@@ -75,6 +75,7 @@ fn classify_antigravity_tool_call(call: &Value) -> ClassifiedToolCall<'_> {
 
 pub(crate) struct DesktopTools {
     classifier: ToolClassifier,
+    automatic_files: bool,
     automatic_commands: bool,
     automatic: BTreeSet<String>,
     handles: Vec<String>,
@@ -85,7 +86,19 @@ impl DesktopTools {
     fn full_access(classifier: ToolClassifier, automatic_commands: bool) -> Self {
         Self {
             classifier,
+            automatic_files: true,
             automatic_commands,
+            automatic: BTreeSet::new(),
+            handles: Vec::new(),
+            _control: None,
+        }
+    }
+
+    fn scoped_control(classifier: ToolClassifier) -> Self {
+        Self {
+            classifier,
+            automatic_files: false,
+            automatic_commands: false,
             automatic: BTreeSet::new(),
             handles: Vec::new(),
             _control: None,
@@ -98,7 +111,7 @@ impl DesktopTools {
 
     pub(crate) fn approves(&self, call: &Value) -> bool {
         match self.classifier.classify(call) {
-            ClassifiedToolCall::LocalFile => true,
+            ClassifiedToolCall::LocalFile => self.automatic_files,
             ClassifiedToolCall::ShellCommand => self.automatic_commands,
             ClassifiedToolCall::McpTool { server } => self.automatic.contains(server),
             ClassifiedToolCall::Other => false,
@@ -170,10 +183,7 @@ pub(crate) async fn bind(
         for (name, config) in super::managed_mcp_configs_for_shell(request, true)? {
             let context = config.headers.get("X-Wework-Mcp-Context");
             if name == workbench_control::SERVER_NAME {
-                let Some(handle) = context else {
-                    continue;
-                };
-                match mcp_http::retain_control_mcp_context(handle) {
+                match mcp_http::retain_control_mcp_context(&config) {
                     Ok(lease) => tools._control = lease,
                     Err(_) => {
                         super::mcp_environment::log_server_unavailable(request, name, "context");
@@ -195,6 +205,47 @@ pub(crate) async fn bind(
     Ok(tools)
 }
 
+pub(crate) async fn bind_scoped_control(
+    request: &ExecutionRequest,
+    launch: &mut Launch,
+) -> Result<Option<DesktopTools>, String> {
+    if mcp_http::ensure_space_mcp_http_endpoint().await.is_err() {
+        super::mcp_environment::log_server_unavailable(
+            request,
+            workbench_control::SERVER_NAME,
+            "endpoint",
+        );
+        return Ok(None);
+    }
+    let Some(config) = crate::task_runtime::mcp::scoped_control_mcp_client_config(request)? else {
+        return Ok(None);
+    };
+    let Some(handle) = config.headers.get("X-Wework-Mcp-Context") else {
+        return Ok(None);
+    };
+    let lease = match mcp_http::retain_control_mcp_context(&config) {
+        Ok(lease) => lease,
+        Err(_) => {
+            super::mcp_environment::log_server_unavailable(
+                request,
+                workbench_control::SERVER_NAME,
+                "context",
+            );
+            return Ok(None);
+        }
+    };
+    let mut tools = DesktopTools::scoped_control(ToolClassifier::for_launch(launch));
+    tools._control = lease;
+    tools.handles.push(handle.clone());
+    if config.auto_approve {
+        tools
+            .automatic
+            .insert(workbench_control::SERVER_NAME.into());
+    }
+    launch.add_http_mcp_server(workbench_control::SERVER_NAME, config.url, config.headers);
+    Ok(Some(tools))
+}
+
 fn authorization(token: String) -> BTreeMap<String, String> {
     BTreeMap::from([("Authorization".into(), format!("Bearer {token}"))])
 }
@@ -214,9 +265,13 @@ fn bind_interactive_tools(request: &ExecutionRequest, launch: &mut Launch) {
             headers,
         );
     }
-    if let Some((address, token)) = codex::mcp_config::diagnostics_mcp_endpoint() {
+    if let Some(endpoint) = codex::mcp_config::diagnostics_mcp_endpoint() {
         if workbench_control::ControlContext::authorized_address(request).is_some() {
-            launch.add_http_mcp_server("wework_diagnostics", address, authorization(token));
+            launch.add_http_mcp_server(
+                "wework_diagnostics",
+                endpoint.address,
+                authorization(endpoint.token),
+            );
         }
     }
 }
@@ -266,5 +321,29 @@ mod tests {
         let standard = DesktopTools::full_access(ToolClassifier::Standard, true);
         assert!(!standard.approves(&shell));
         assert!(!standard.approves(&call));
+    }
+
+    #[test]
+    fn scoped_control_auto_approves_only_wework_control_not_files_or_commands() {
+        let mut tools = DesktopTools::scoped_control(ToolClassifier::Antigravity);
+        tools
+            .automatic
+            .insert(workbench_control::SERVER_NAME.into());
+        assert!(tools.approves(&json!({
+            "kind":"execute", "name":"call_mcp_tool",
+            "rawInput":{"ServerName":"wework_control","ToolName":"subscribe_connection_events"}
+        })));
+        assert!(!tools.approves(&json!({
+            "kind":"execute", "name":"call_mcp_tool",
+            "rawInput":{"ServerName":"wework_browser","ToolName":"browser_open"}
+        })));
+        assert!(!tools.approves(&json!({
+            "kind":"edit", "name":"edit_file",
+            "rawInput":{"Path":"/workspace/main.rs"}
+        })));
+        assert!(!tools.approves(&json!({
+            "kind":"execute", "name":"run_command",
+            "rawInput":{"CommandLine":"git push"}
+        })));
     }
 }

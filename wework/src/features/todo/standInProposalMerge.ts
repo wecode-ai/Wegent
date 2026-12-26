@@ -53,6 +53,7 @@ const OWNER_SYSTEM_FIELDS = new Set<string>([
   'teamRef',
   'migrationSource',
   'previousExecutionDevices',
+  'initiative',
   'selfLearningEnabled',
   'selfLearningModel',
   'reviewModel',

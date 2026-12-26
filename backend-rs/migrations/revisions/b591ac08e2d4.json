@@ -1,0 +1,31 @@
+{
+  "revision": "b591ac08e2d4",
+  "parents": [
+    "a48dce2fe173"
+  ],
+  "source": "20261225_b591ac08e2d4_oauth_model_grants",
+  "upgrade": [
+    {
+      "sql": [
+        "CREATE TABLE oauth_reviews (\n\tid BIGINT NOT NULL AUTO_INCREMENT UNIQUE, \n\towner_id INT NOT NULL, \n\tclient_kind_id INT NOT NULL, \n\tclient_id VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin, \n\tfingerprint CHAR(64), \n\tdeveloper_version CHAR(43), \n\tversion CHAR(43) NOT NULL, \n\tstatus VARCHAR(12) COLLATE utf8mb4_unicode_ci NOT NULL, \n\tpurpose VARCHAR(500) COLLATE utf8mb4_unicode_ci NOT NULL, \n\treviewer_id INT, \n\tupdated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, \n\tPRIMARY KEY(owner_id,client_kind_id), \n\tUNIQUE KEY(client_id), \n\tUNIQUE KEY(version), \n\tKEY(owner_id,id)\n) ENGINE=InnoDB CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    },
+    {
+      "sql": [
+        "CREATE TABLE oauth_model_grants (\n\tid BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, \n\tuser_id INT NOT NULL, \n\treview_version CHAR(43) NOT NULL, \n\taccess_hash CHAR(64) NOT NULL UNIQUE, \n\trefresh_hash CHAR(64) NOT NULL UNIQUE, \n\texpires_at DATETIME NOT NULL, \n\trefresh_until DATETIME NOT NULL, \n\tKEY(user_id,id), \n\tKEY(refresh_until)\n) ENGINE=InnoDB CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
+      ]
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "DROP TABLE oauth_model_grants"
+      ]
+    },
+    {
+      "sql": [
+        "DROP TABLE oauth_reviews"
+      ]
+    }
+  ]
+}

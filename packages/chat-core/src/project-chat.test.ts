@@ -672,10 +672,18 @@ describe('createProjectChatClient', () => {
 
     const next = {
       ...room,
+      sender: { type: 'agent' as const, id: 'stand-in:1', name: 'AI' },
+      actorUserId: '1',
       metadata: { runtime_event_sequence: '43' },
       updatedAt: '2026-08-05T00:00:00Z',
     }
-    const verified = { ...next, metadata: { ...next.metadata, public_execution_reply: 'Verified live reply' } }
+    const verified = {
+      ...next,
+      actorDisplayName: 'Ada',
+      sender: { ...next.sender, name: 'Private reviewer' },
+      traceState: 'available' as const,
+      metadata: { ...next.metadata, public_execution_reply: 'Verified live reply' },
+    }
     socket.emit.mockImplementationOnce((_event, payload, ack) => {
       expect(payload.messageId).toBe(next.messageId)
       expect(payload.limit).toBe(1)

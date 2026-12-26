@@ -41,7 +41,7 @@ use crate::{
         host::HookService,
         model::HookUser,
     },
-    local::app_ipc::{AppIpcError, RuntimeWorkHandler},
+    local::app_ipc::{AppIpcError, LocalEndpointRole, RuntimeWorkHandler},
     logging::log_executor_event,
     protocol::ExecutionRequest,
     runner::ExecutionOutcome,
@@ -123,6 +123,7 @@ impl RestoreStartupGate {
     }
 }
 
+mod a2a;
 #[path = "handler/providers/acp/acp_providers.rs"]
 mod acp_providers;
 #[path = "handler/providers/acp/acp_sessions.rs"]
@@ -614,7 +615,7 @@ fn hook_rpc_error(error: String) -> AppIpcError {
 
 enum RpcControl {
     Unscoped,
-    DesktopCreate,
+    Desktop,
     Personal(Option<turns::ControlAccountScope>),
 }
 
@@ -643,6 +644,7 @@ pub struct RuntimeWorkRpcHandler {
     assistant_execution_placements: Arc<Mutex<stand_in_lifecycle::ExecutionPlacements>>,
     remote_role_result_hints:
         Arc<Mutex<std::collections::VecDeque<stand_in_role_results::RemoteRoleResultHint>>>,
+    dispatch_waits: Arc<stand_in_dispatches::DispatchWaits>,
     local_role_dispatch_wakeup: Arc<tokio::sync::Notify>,
     remote_role_result_wakeup: Arc<tokio::sync::Notify>,
     device_role_relay: Arc<Mutex<Option<super::reader::DeviceRoleConnection>>>,
@@ -1063,32 +1065,68 @@ impl RuntimeThreadEventRoute {
     }
 }
 
+struct RuntimeWorkResources {
+    device_id: String,
+    codex_app_server: CodexAppServerClient,
+    runtime_settings: RuntimeSettings,
+    store: RuntimeWorkStore,
+    worktrees: WorktreeManager,
+    turn_queue_path: PathBuf,
+    automation_store: AutomationStore,
+    task_store_path: PathBuf,
+    hook_service: HookService,
+}
+
+impl RuntimeWorkResources {
+    fn from_env(device_id: impl Into<String>, codex_binary: impl Into<String>) -> Self {
+        let device_id = normalize_device_id(device_id.into());
+        Self {
+            codex_app_server: CodexAppServerClient::new(codex_binary),
+            runtime_settings: system::read_runtime_settings(),
+            store: RuntimeWorkStore::from_env(),
+            worktrees: WorktreeManager::from_env(&device_id),
+            device_id,
+            turn_queue_path: turns::runtime_turn_queue_path(),
+            automation_store: AutomationStore::new(
+                super::store::runtime_work_dir().join("automations.json"),
+            ),
+            task_store_path: LocalTaskStore::default_path(),
+            hook_service: HookService::new(
+                crate::hooks::registry::HookRegistryStore::from_env(),
+                crate::agents::wework_codex_home(),
+            ),
+        }
+    }
+}
+
 impl RuntimeWorkRpcHandler {
     pub fn new(device_id: impl Into<String>, codex_binary: impl Into<String>) -> Self {
-        Self::with_optional_event_sender(
-            device_id,
-            codex_binary,
+        Self::from_resources(
+            RuntimeWorkResources::from_env(device_id, codex_binary),
             None,
             Arc::new(Mutex::new(None)),
             None,
         )
     }
 
-    fn with_optional_event_sender(
-        device_id: impl Into<String>,
-        codex_binary: impl Into<String>,
+    fn from_resources(
+        resources: RuntimeWorkResources,
         event_tx: Option<broadcast::Sender<Value>>,
         backend_connection: Arc<Mutex<Option<ConnectionConfig>>>,
         backend_device_route: Option<Arc<Mutex<Option<String>>>>,
     ) -> Self {
-        let codex_binary = codex_binary.into();
-        let device_id = normalize_device_id(device_id.into());
+        let RuntimeWorkResources {
+            device_id,
+            codex_app_server,
+            runtime_settings,
+            store,
+            worktrees,
+            turn_queue_path,
+            automation_store,
+            task_store_path,
+            hook_service,
+        } = resources;
         let (archived_delete_tx, archived_delete_rx) = mpsc::unbounded_channel();
-        let codex_app_server = CodexAppServerClient::new(codex_binary);
-        let runtime_settings = system::read_runtime_settings();
-        let store = RuntimeWorkStore::from_env();
-        let worktrees = WorktreeManager::from_env(&device_id);
-        let turn_queue_path = turns::runtime_turn_queue_path();
         let persisted_turns = turns::read_runtime_turn_state(&turn_queue_path);
         let turn_queue_read = persisted_turns.is_ok();
         let mut persisted_turns = persisted_turns.unwrap_or_else(|error| {
@@ -1187,9 +1225,7 @@ impl RuntimeWorkRpcHandler {
         for turn in persisted_turns.active_goal_turns.values_mut() {
             turn.initial_thread_goal = None;
             turn.request.prompt = Value::String(String::new());
-            // Goal continuation is not a resubmission of its original user command.
-            turn.request.extra.remove("runtime_command_id");
-            turn.request.extra.remove("runtime_command_input");
+            turns::clear_previous_input(&mut turn.request);
             turn.request
                 .extra
                 .insert(RESUME_GOAL_ONLY_MARKER.to_owned(), Value::Bool(true));
@@ -1262,8 +1298,6 @@ impl RuntimeWorkRpcHandler {
             None if queued_goals.contains(task) => Some("recovering"),
             None => None,
         });
-        let automation_store =
-            AutomationStore::new(super::store::runtime_work_dir().join("automations.json"));
         if turn_queue_read {
             automation_rpc::reconcile_interrupted_runs(
                 &automation_store,
@@ -1297,6 +1331,7 @@ impl RuntimeWorkRpcHandler {
             stand_in_lifecycle_gate: Arc::new(Mutex::new(())),
             assistant_execution_placements: Arc::default(),
             remote_role_result_hints: Arc::default(),
+            dispatch_waits: Arc::default(),
             local_role_dispatch_wakeup: Arc::default(),
             remote_role_result_wakeup: Arc::default(),
             device_role_relay: Arc::default(),
@@ -1352,7 +1387,7 @@ impl RuntimeWorkRpcHandler {
             local_binding_reconciliation_gate: Arc::new(AsyncMutex::new(())),
             archived_delete_tx,
             automation_store,
-            task_store_path: Arc::new(LocalTaskStore::default_path()),
+            task_store_path: Arc::new(task_store_path),
             task_list_encoder: Arc::default(),
             issue_store_pool: Arc::default(),
             store,
@@ -1362,10 +1397,7 @@ impl RuntimeWorkRpcHandler {
             )),
             worktree_cleanup_wake: Arc::new(Mutex::new(watch::channel(()).0)),
             opened_workspace_roots: Arc::new(Mutex::new(HashSet::new())),
-            hook_service: HookService::new(
-                crate::hooks::registry::HookRegistryStore::from_env(),
-                crate::agents::wework_codex_home(),
-            ),
+            hook_service,
             backend_connection,
             verified_connection_owner,
             connection_owner_initialization: Arc::new(AsyncMutex::new(())),
@@ -1443,10 +1475,10 @@ impl RuntimeWorkRpcHandler {
         backend_connection: Option<Arc<Mutex<Option<ConnectionConfig>>>>,
         backend_device_route: Option<Arc<Mutex<Option<String>>>>,
     ) -> Self {
+        super::connection_host::ensure_channel_resolver_registered();
         let has_backend = backend_connection.is_some();
-        let handler = Self::with_optional_event_sender(
-            device_id,
-            codex_binary,
+        let handler = Self::from_resources(
+            RuntimeWorkResources::from_env(device_id, codex_binary),
             Some(event_tx),
             backend_connection.unwrap_or_else(|| Arc::new(Mutex::new(None))),
             backend_device_route,
@@ -1742,7 +1774,7 @@ impl RuntimeWorkRpcHandler {
         let stand_in_operation = self.stand_in_operation(method, &payload);
         let receipt = self.conversation_receipt(method, &payload);
         let result = match (method, control) {
-            ("runtime.tasks.create", RpcControl::DesktopCreate) => dispatch::boxed_rpc(|| {
+            ("runtime.tasks.create", RpcControl::Desktop) => dispatch::boxed_rpc(|| {
                 self.create_task_with_initial_permissions(
                     payload,
                     tasks::TaskStartInput::DesktopCreate,
@@ -1763,8 +1795,26 @@ impl RuntimeWorkRpcHandler {
                 let owner = scope.map(tasks::OwnerMessage::AuthenticatedControl);
                 dispatch::boxed_rpc(|| self.send_owner_message(payload, owner, submitted_send))
             }
-            ("runtime.tasks.send", _) if submitted_send.is_some() => dispatch::boxed_rpc(|| {
-                self.send_owner_message(payload, Some(tasks::OwnerMessage::Direct), submitted_send)
+            ("runtime.tasks.send", route)
+                if matches!(route, RpcControl::Desktop) || submitted_send.is_some() =>
+            {
+                let owner = tasks::OwnerMessage::Direct {
+                    desktop: matches!(route, RpcControl::Desktop),
+                };
+                dispatch::boxed_rpc(|| {
+                    self.send_owner_message(payload, Some(owner), submitted_send)
+                })
+            }
+            ("runtime.tasks.interrupt_and_send", RpcControl::Desktop) => {
+                dispatch::boxed_rpc(|| {
+                    self.interrupt_and_send_from(
+                        payload,
+                        tasks::OwnerMessage::Interrupt { desktop: true },
+                    )
+                })
+            }
+            ("runtime.tasks.rollback", route) => dispatch::boxed_rpc(|| {
+                self.rollback_task(payload, matches!(route, RpcControl::Desktop))
             }),
             _ => self.dispatch_method(method, payload),
         }
@@ -1835,9 +1885,11 @@ fn should_resume_persisted_turns_before_rpc(method: &str) -> bool {
             | "runtime.python.has_demand"
             | "runtime.stand_in.assignment_tasks"
             | "runtime.tasks.inspect_live_diagnostics"
+            | "runtime.diagnostics.tail_logs"
             | "runtime.tasks.get"
             | "runtime.tasks.list"
             | "runtime.composer.catalog.read"
+            | "runtime.composer.plugin_image.read"
             | "runtime.worktrees.capabilities"
             | "runtime.worktrees.preflight"
             | "runtime.codex.runtime_config.update"
@@ -1853,6 +1905,7 @@ include!("handler/helpers.rs");
 
 mod collaboration;
 mod composer_catalog;
+mod diagnostics_logs;
 mod dispatch;
 mod live_diagnostics;
 mod plugin_catalog;
