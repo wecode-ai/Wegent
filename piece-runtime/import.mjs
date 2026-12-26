@@ -10,10 +10,13 @@ import {
   mkdirSync,
   opendirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
+import { hostname, tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES } from './load.mjs'
@@ -252,23 +255,61 @@ function publishFile(temp, path, bytes) {
   }
 }
 
+// Only compare PIDs in the same local namespace. If we cannot identify it,
+// other publishers must treat this reservation as occupied.
+function publisherScope() {
+  try {
+    if (process.platform === 'linux') {
+      const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8')
+      return sha256(boot + readlinkSync('/proc/self/ns/pid'))
+    }
+    const { dev, ino, birthtimeNs } = statSync(tmpdir(), { bigint: true })
+    return sha256(`${hostname()}:${dev}:${ino}:${birthtimeNs}`)
+  } catch {
+    return sha256(randomUUID())
+  }
+}
+
+function abandoned(reservation, scope) {
+  const [owner, pid] = reservation.split('-', 2)
+  if (owner !== scope || !/^[1-9]\d{0,9}$/.test(pid)) return false
+  try {
+    process.kill(Number(pid), 0)
+    return false
+  } catch (error) {
+    return error.code === 'ESRCH'
+  }
+}
+
+function removeStage(path) {
+  rmSync(path + '.data', { force: true })
+  rmSync(path, { force: true })
+}
+
 // Include staged manifests in the limit so concurrent operators cannot admit
 // different releases into the last slot. Duplicate digests share one slot.
-function checkCapacity(library) {
+function checkCapacity(library, scope) {
   const dir = opendirSync(library)
+  const stale = []
   try {
     let entries = 0
     const releases = new Set()
     for (let entry; (entry = dir.readSync()); ) {
-      const match = /^([0-9a-f]{64})\.(?:json|[0-9a-f-]+\.pending)$/.exec(entry.name)
-      if (match) releases.add(match[1])
-      assert.ok(
-        ++entries <= MAX_RELEASES * 4 - 2 && releases.size <= MAX_RELEASES,
-        'Release library full'
-      )
+      assert.ok(++entries <= MAX_RELEASES * 4 - 2, 'Release library full')
+      const match = /^([0-9a-f]{64})\.(?:json|([0-9a-f-]+)\.pending)$/.exec(entry.name)
+      if (!match) continue
+      const [, digest, reservation] = match
+      if (reservation && abandoned(reservation, scope)) {
+        stale.push(join(library, entry.name))
+        // The publisher may have committed just before exiting during this scan.
+        if (!lstatSync(join(library, digest + '.json'), { throwIfNoEntry: false })) continue
+      }
+      releases.add(digest)
+      assert.ok(releases.size <= MAX_RELEASES, 'Release library full')
     }
   } finally {
     dir.closeSync()
+    for (const path of stale) removeStage(path)
   }
 }
 
@@ -280,17 +321,17 @@ export function publish(directory, review, library) {
   const digest = sha256(manifest)
   mkdirSync(library, { recursive: true })
   const base = join(library, digest)
-  const staged = base + '.' + randomUUID() + '.pending'
+  const scope = publisherScope()
+  const staged = `${base}.${scope}-${process.pid}-${randomUUID()}.pending`
   try {
     writeFileSync(staged, manifest, { flag: 'wx', flush: true })
     writeFileSync(staged + '.data', bytes, { flag: 'wx', flush: true })
-    checkCapacity(library)
+    checkCapacity(library, scope)
     publishFile(staged + '.data', base + '.cjs', bytes)
     // Readers discover only manifests. A partial publish is never executable.
     publishFile(staged, base + '.json', manifest)
   } finally {
-    rmSync(staged + '.data', { force: true })
-    rmSync(staged, { force: true })
+    removeStage(staged)
   }
   return releaseSummary(digest, release.info)
 }

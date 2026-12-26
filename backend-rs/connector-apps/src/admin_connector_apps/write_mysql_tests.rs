@@ -16,6 +16,7 @@ async fn admin_mutations_preserve_ownership_and_grant_boundaries() {
     let result = tokio::spawn(async move {
         seed_connector_user(&db).await;
         check_mutations(&db, USER_ID).await;
+        crate::oauth::grant::tests::check_pending_authorization(&db, USER_ID).await;
     })
     .await;
     disconnect(admin, mysql, &name).await;

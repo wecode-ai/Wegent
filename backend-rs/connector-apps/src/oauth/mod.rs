@@ -110,13 +110,8 @@ async fn begin_session(
     if let Some(ticket) = ticket {
         session::authorize_ticket(&services.state.auth, ticket, &app, user_id)?;
     }
-    let (disconnect_id, preferred) = if ticket.is_some() || slug != "github" {
-        let (marker, preferred) =
-            grant::previous_grant(&services.mysql, &app_row, user_id, ticket.is_some()).await?;
-        (Some(marker), preferred)
-    } else {
-        (None, None)
-    };
+    let (disconnect_id, preferred) =
+        grant::previous_grant(&services.mysql, &app_row, user_id, ticket.is_some()).await?;
     let client = OAuthClient::for_authorization(&app).await?;
     let configured = client.as_deref();
     let registered = if slug == "github" {
@@ -154,6 +149,12 @@ async fn begin_session(
         .is_none_or(|client| client.pkce)
         .then(session::opaque_token::<64>)
         .transpose()?;
+    // Keep the configured client discriminator in the shared Redis format.
+    let (app_epoch, configured_epoch) = if configured.is_some() {
+        (None, Some(app.oauth_epoch))
+    } else {
+        (Some(app.oauth_epoch), None)
+    };
     let mut session = Session {
         status: State::Pending,
         app_id: app.id,
@@ -165,14 +166,15 @@ async fn begin_session(
         oauth: "github".to_owned(),
         wework_desktop: desktop,
         external: ticket.is_some(),
-        oauth_disconnect_id: disconnect_id,
-        resource: None,
+        oauth_disconnect_id: Some(disconnect_id),
+        resource: Some(app.mcp_url),
         authorization_endpoint: None,
         token_endpoint: None,
         redirect_uri: None,
         client_id: None,
         oauth_registration_id: None,
-        configured_epoch: configured.map(|_| app.oauth_epoch),
+        app_epoch,
+        configured_epoch,
         expires_at,
         error: None,
         completed_at: None,
@@ -521,12 +523,18 @@ async fn complete(
         return Ok(Outcome::Declined);
     }
 
-    let Ok(configured) = configured::for_callback(&services.mysql, &session).await else {
-        save_failure(services, id, session, "Connector app is unavailable").await?;
-        return Err(detail(
-            StatusCode::CONFLICT,
-            "Connector authorization must be restarted",
-        ));
+    let configured = match configured::for_callback(&services.mysql, &session).await {
+        Ok(client) => client,
+        Err(error) => {
+            save_failure(services, id, session, "Connector app is unavailable").await?;
+            if error.status() == StatusCode::NOT_FOUND {
+                return Err(error);
+            }
+            return Err(detail(
+                StatusCode::CONFLICT,
+                "Connector authorization must be restarted",
+            ));
+        }
     };
     let code = code.expect("a code is required without a provider error");
     let exchange = provider::exchange(&session, code, configured.as_deref()).await;

@@ -9,7 +9,7 @@ use brz_mysql::Mysql;
 
 use super::{
     ConnectorApp, FastApiError, Metadata, OAuthClient, Profile, Registration, Session, StatusCode,
-    db::KindRow, detail, grant, profiles, provider, service,
+    db::KindRow, detail, grant, profiles, provider,
 };
 
 fn changed() -> FastApiError {
@@ -124,22 +124,11 @@ pub(super) async fn for_callback(
     mysql: &impl Mysql,
     session: &Session,
 ) -> Result<Option<Box<OAuthClient>>, FastApiError> {
-    if session.is_dynamic() && session.oauth_registration_id.is_none() {
-        return Err(changed());
-    }
-    let Some(epoch) = session.configured_epoch.as_deref() else {
+    let app = grant::callback_application(mysql, session).await?;
+    if session.configured_epoch.is_none() {
         return Ok(None);
-    };
-    // Reject a disabled or replaced registration before sending a code. The
-    // transaction rechecks the binding after the provider replies.
-    let row = grant::application(mysql, session.app_id).await?;
-    let app = service::row_to_app(&row);
-    if !session.is_dynamic()
-        || app.auth_type != "oauth2"
-        || app.slug != session.slug
-        || app.oauth_epoch != epoch
-        || Some(app.mcp_url.as_str()) != session.resource.as_deref()
-    {
+    }
+    if !session.is_dynamic() {
         return Err(changed());
     }
     let config = profiles::oauth(&app).await?.ok_or_else(changed)?;

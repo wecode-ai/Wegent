@@ -2,13 +2,29 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { compileReview, inspect, publish } from '../import.mjs'
+import { loadBundle } from '../load.mjs'
+import { MAX_RELEASES } from '../release-policy.mjs'
 
 const piece = name => 'node_modules/@activepieces/piece-' + name
+
+test('a CommonJS bundle can export a piece through top-level this', () => {
+  const bytes = Buffer.from(`
+    'use strict'
+    this.piece = {
+      getContextInfo: () => ({ version: '2' }),
+      getAction() {},
+      metadata: () => ({ displayName: 'Example' }),
+    }
+  `)
+  assert.equal(loadBundle(bytes).metadata().displayName, 'Example')
+})
 
 test('only reviewed read-only actions, scalar inputs and declared auth choices can be released', () => {
   const catalog = inspect(piece('github'))
@@ -70,4 +86,43 @@ test('publishing binds reviewed bytes and policy, never replacing an existing ar
   assert.equal(readFileSync(base + '.cjs', 'utf8'), 'damaged')
   assert.deepEqual(readFileSync(base + '.json'), original)
   assert.equal(readdirSync(library).length, 4)
+})
+
+test('only an exited local publisher releases its reservation for the final slot', async t => {
+  const library = mkdtempSync(join(tmpdir(), 'piece-reservation-'))
+  t.after(() => rmSync(library, { recursive: true }))
+  for (let i = 0; i < MAX_RELEASES - 1; i++) {
+    writeFileSync(join(library, i.toString(16).padStart(64, '0') + '.json'), '{}')
+  }
+  const pkg = piece('math-helper')
+  const { review } = inspect(pkg)
+  // Suspend a real publisher between admission and the first immutable link.
+  const script = `
+    import fs from 'node:fs'
+    import { syncBuiltinESMExports } from 'node:module'
+    import { publish } from './import.mjs'
+    fs.linkSync = () => {
+      fs.writeSync(1, 'reserved')
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)
+    }
+    syncBuiltinESMExports()
+    const [pkg, review, library] = process.argv.slice(1)
+    publish(pkg, { ...JSON.parse(review), tools: ['addition_math'] }, library)
+  `
+  const child = spawn(
+    process.execPath,
+    ['--input-type=module', '-e', script, pkg, JSON.stringify(review), library],
+    { stdio: ['ignore', 'pipe', 'inherit'], timeout: 10000 }
+  )
+  t.after(() => child.kill())
+  const [ready] = await once(child.stdout, 'data', { signal: AbortSignal.timeout(5000) })
+  assert.equal(ready.toString(), 'reserved')
+  const release = () => publish(pkg, { ...review, tools: ['subtraction_math'] }, library)
+  assert.throws(release, /Release library full/)
+  const exit = once(child, 'exit', { signal: AbortSignal.timeout(3000) })
+  child.kill('SIGKILL')
+  await exit
+  const { digest } = release()
+  assert.ok(readdirSync(library).includes(digest + '.json'))
+  assert.equal(readdirSync(library).length, MAX_RELEASES + 1)
 })

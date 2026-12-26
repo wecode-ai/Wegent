@@ -46,7 +46,7 @@ export function loadBundle(bytes) {
     '__filename',
     '__dirname',
   ])
-  evaluate(module.exports, builtinOnly, module, '/piece/index.js', '/piece')
+  evaluate.call(module.exports, module.exports, builtinOnly, module, '/piece/index.js', '/piece')
   return findPiece(module.exports)
 }
 

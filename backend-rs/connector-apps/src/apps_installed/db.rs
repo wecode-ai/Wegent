@@ -95,6 +95,17 @@ pub(crate) async fn lock_catalog_creation(tx: &mut impl MysqlTransaction) -> Mys
 // invocation need the potentially large inline HTTP action schemas.
 pub(crate) const SUMMARY_COLUMNS: &str =
     kind_columns!("JSON_REMOVE(kinds.json, '$.spec.httpTools')");
+
+// Session setup needs the disconnect marker and preferred registration even
+// on inactive rows. Only external tickets need to establish grant usability.
+pub(crate) const GRANT_BINDING_COLUMNS: &str = kind_columns!(
+    "JSON_OBJECT('spec', JSON_OBJECT(\
+     'oauthDisconnectId', JSON_EXTRACT(kinds.json, '$.spec.oauthDisconnectId'), \
+     'oauthRegistrationId', JSON_EXTRACT(kinds.json, '$.spec.oauthRegistrationId')))"
+);
+pub(crate) const GRANT_STATUS_COLUMNS: &str =
+    kind_columns!("JSON_REMOVE(kinds.json, '$.spec.toolSummaries')");
+
 // Match row_to_app's exact lazy modes. Compact discovery still needs eager schemas.
 pub(crate) const COMPACT_COLUMNS: &str = kind_columns!(
     "IF(CAST(JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.toolLoadingMode')) AS BINARY) \
