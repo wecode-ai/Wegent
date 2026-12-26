@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Group chat membership, including the implicit owner.
+mod group;
+mod invite;
+mod mutations;
+
 use crate::{
     TaskViewsState, task_detail_api::assembly::iso_timestamp, task_share_api::handler::is_member,
 };
@@ -10,7 +14,7 @@ use chrono::NaiveDateTime;
 use serde::Serialize;
 use wegent_access::group_queries::MEMBER_COLUMNS;
 use wegent_http_compat::FastApiError;
-use wegent_identity::{auth::SessionUser, user_reader::users_projection};
+use wegent_identity::auth::SessionUser;
 
 #[derive(FromMysqlRow)]
 struct Membership {
@@ -68,23 +72,14 @@ fn internal(error: MysqlError) -> FastApiError {
     FastApiError::internal()
 }
 
+const ACTIVE_NAME: &str = "SELECT user_name FROM users WHERE id=? AND is_active=1";
+
 async fn active_name(state: &TaskViewsState, id: i64) -> Result<Option<String>, FastApiError> {
-    #[derive(FromMysqlRow)]
-    struct Name {
-        users_user_name: String,
-    }
-    let user: Option<Name> = state
+    state
         .mysql
-        .fetch_optional(
-            format!(
-                "SELECT {} FROM users WHERE users.id = ? AND users.is_active = true LIMIT 1",
-                users_projection()
-            ),
-            (id,),
-        )
+        .fetch_optional(ACTIVE_NAME, (id,))
         .await
-        .map_err(internal)?;
-    Ok(user.map(|row| row.users_user_name))
+        .map_err(internal)
 }
 
 fn owner(task_id: i64, user_id: i64, username: String, created_at: NaiveDateTime) -> Member {
@@ -179,6 +174,28 @@ async fn task_members(
 mod tests {
     use super::*;
     #[test]
+    fn task_member_routes_are_registered_once_per_method() {
+        let routes = crate::registered_routes();
+        for (path, mask) in [
+            ("/api/tasks/:task_id/members", 2 | 32),
+            ("/api/tasks/:task_id/members/:user_id", 1),
+            ("/api/tasks/:task_id/convert-to-group-chat", 32),
+            ("/api/tasks/invite/info", 2),
+            ("/api/tasks/invite/join", 32),
+        ] {
+            let registered =
+                routes
+                    .iter()
+                    .filter(|(p, _)| *p == path)
+                    .fold(0, |seen, (_, method)| {
+                        assert_eq!(seen & method, 0, "duplicate route for {path}");
+                        seen | method
+                    });
+            assert_eq!(registered, mask, "{path}");
+        }
+    }
+
+    #[test]
     fn inactive_users_are_omitted_and_missing_inviters_have_a_fallback() {
         let row = || Membership {
             resource_members_id: 12,
@@ -209,13 +226,6 @@ mod tests {
         assert_eq!(
             serde_json::to_value(list).unwrap(),
             serde_json::json!({"members":[{"id":0,"task_id":88,"user_id":7,"username":"alice","avatar":null,"invited_by":7,"inviter_name":"alice","status":"ACTIVE","joined_at":"2026-01-02T01:02:03","is_owner":true}],"total":1,"task_owner_id":7})
-        );
-        assert_eq!(
-            crate::registered_routes()
-                .iter()
-                .filter(|(path, mask)| *path == "/api/tasks/:task_id/members" && mask & 2 != 0)
-                .count(),
-            1
         );
     }
 }
