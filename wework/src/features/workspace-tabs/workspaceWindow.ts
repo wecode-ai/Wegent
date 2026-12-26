@@ -4,8 +4,12 @@ import { toBrowserPath } from '@/lib/navigation'
 import { getDesktopWindowLabel } from '@/lib/runtime-environment'
 import {
   persistWorkspaceTabs,
+  createWorkspaceRouteTab,
+  type WorkspaceTabKind,
   workspaceTabRoute,
   workspaceTabsStorageKey,
+  workspaceTabsStorage,
+  SESSION_WINDOW_PREFIX,
   type WorkspaceTab,
 } from './workspaceTabs'
 import { clearStagedWorkspaceTabTransfer, stageWorkspaceTabTransfer } from './workspaceTabTransfer'
@@ -57,7 +61,7 @@ export async function returnWorkspaceTabToMain(tab: WorkspaceTab): Promise<void>
 
 export async function closeEmptyWorkspaceWindow(): Promise<void> {
   const label = getDesktopWindowLabel()
-  localStorage.removeItem(workspaceTabsStorageKey(label))
+  workspaceTabsStorage(label).removeItem(workspaceTabsStorageKey(label))
   await invokeDesktopHost('window.closeWorkspace', { label })
 }
 
@@ -73,15 +77,26 @@ export async function openWorkspaceTabWindow(
   const route = toBrowserPath(workspaceTabRoute(tab))
   const label = options.label ?? `workspace-${tab.id}-${Date.now()}`
   endActiveEditingSession()
-  persistWorkspaceTabs(label, [tab], tab.id)
+  if (!label.startsWith(SESSION_WINDOW_PREFIX)) persistWorkspaceTabs(label, [tab], tab.id)
   if (options.transferState !== false) stageWorkspaceTabTransfer(tab.id)
   try {
     await flushDesktopLocalStoragePersistence()
     await invokeDesktopHost('window.openWorkspace', { label, route, title: tab.title })
     return true
   } catch (error) {
-    localStorage.removeItem(workspaceTabsStorageKey(label))
+    workspaceTabsStorage(label).removeItem(workspaceTabsStorageKey(label))
     if (options.transferState !== false) clearStagedWorkspaceTabTransfer(tab.id)
     throw error
   }
+}
+
+export function openWorkspaceRouteWindow(
+  kind: WorkspaceTabKind,
+  contentRoute: string,
+  title: string
+) {
+  return openWorkspaceTabWindow(createWorkspaceRouteTab(kind, contentRoute, title), {
+    label: SESSION_WINDOW_PREFIX + crypto.randomUUID(),
+    transferState: false,
+  })
 }

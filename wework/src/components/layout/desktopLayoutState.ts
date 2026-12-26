@@ -1,5 +1,5 @@
 import { getArchivedCleanupError } from '@/components/settings/archivedConversationsSettingsState'
-import type { ProjectWithTasks, RuntimeIMNotificationSettingsResponse } from '@/types/api'
+import type { ProjectWithTasks } from '@/types/api'
 import { isSettingsRoute } from '@/lib/navigation'
 import {
   type StandaloneRemoteDialogIntent,
@@ -26,7 +26,6 @@ export interface DesktopLayoutSnapshot {
   standalonePreferNativeLocalPicker: boolean
   projectWorkEditProject: ProjectWithTasks | null
   searchOpen: boolean
-  imNotificationSettings: RuntimeIMNotificationSettingsResponse | null
   notice: {
     message: string
     tone: 'success' | 'error'
@@ -53,7 +52,6 @@ export function createDesktopLayoutState(initialPath: string) {
     standalonePreferNativeLocalPicker: true,
     projectWorkEditProject: null,
     searchOpen: false,
-    imNotificationSettings: null,
     notice: null,
     projectCreateRequest: null,
   }
@@ -129,9 +127,6 @@ export function createDesktopLayoutState(initialPath: string) {
     ) => update('projectWorkEditProject', value),
     setSearchOpen: (value: SetStateAction<DesktopLayoutSnapshot['searchOpen']>) =>
       update('searchOpen', value),
-    setImNotificationSettings: (
-      value: SetStateAction<DesktopLayoutSnapshot['imNotificationSettings']>
-    ) => update('imNotificationSettings', value),
     setNotice: (value: SetStateAction<DesktopLayoutSnapshot['notice']>) => update('notice', value),
     setProjectCreateRequest: (value: ProjectCreateRequestOptions | null) =>
       update('projectCreateRequest', value),
