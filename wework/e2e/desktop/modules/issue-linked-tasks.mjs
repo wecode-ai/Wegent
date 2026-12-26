@@ -10,7 +10,11 @@ export async function openIssueLinkedTasks(control, scope = scoped) {
 export async function openIssueSection(control, toggle) {
   // Resolve the live trigger and expand it in the same renderer turn.
   await control.command('setExpanded', toggle, { value: 'true', timeoutMs: 10_000 })
-  await control.command('waitFor', `${toggle}[aria-expanded="true"]`, { timeoutMs: 10_000 })
+  // Expansion can replace the trigger. Center the rendered, expanded instance.
+  await control.command('scrollIntoView', `${toggle}[aria-expanded="true"]`, {
+    visible: true,
+    timeoutMs: 10_000,
+  })
 }
 
 /** The existing checkpoint supplies a real completed session and its delivery. */
