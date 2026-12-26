@@ -133,7 +133,11 @@ export function createHarnessAppManagementSource(initial: HarnessAppManagementIn
     }
     openHarnessAppTab(workspaceTabs, installation)
   }
-  const stop = async (installation: HarnessAppInstallation, refresh = true): Promise<boolean> => {
+  const stop = async (
+    installation: HarnessAppInstallation,
+    refresh = true,
+    operation?: () => Promise<void>
+  ): Promise<boolean> => {
     const owner = generation
     const request = input
     const { services, t } = request
@@ -145,7 +149,8 @@ export function createHarnessAppManagementSource(initial: HarnessAppManagementIn
     onError(null)
     try {
       await runHarnessAppRuntimeOperation(installation.id, async () => {
-        await harnessAppsApi.stop(installation.id)
+        if (operation) await operation()
+        else await harnessAppsApi.stop(installation.id)
         updateHarnessAppTabState(installation.id, { installation: null, launch: null })
         closeAppTabs(installation.id)
         await releaseHarnessAppRoutes(

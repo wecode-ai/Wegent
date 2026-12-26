@@ -202,16 +202,21 @@ export const harnessAppsApi = {
   upload(archivePath: string, uploadUrl: string) {
     return invokeDesktopHost<void>('smartApps.upload', { archivePath, uploadUrl })
   },
-  list() {
-    return invokeDesktopHost<HarnessAppInstallation[]>('smartApps.list')
+  list(installationId?: string) {
+    return invokeDesktopHost<HarnessAppInstallation[]>(
+      'smartApps.list',
+      installationId ? { installationId } : {}
+    )
   },
   install(
     preview: HarnessAppPreview,
     modelKey: string | null,
-    source: { smartAppId: number; releaseId: number } | null = null
+    source: { smartAppId: number; releaseId: number } | null = null,
+    createOnly = false
   ) {
     return invokeDesktopHost<HarnessAppInstallation>('smartApps.install', {
       archivePath: preview.archivePath,
+      ...(createOnly && { createOnly }),
       expectedSha256: preview.sha256,
       modelKey,
       smartAppId: source?.smartAppId ?? null,
@@ -262,9 +267,17 @@ export const harnessAppsApi = {
       result => result.state === 'installed' || result.state === 'running'
     )
   },
-  delete(installationId: string, deleteData = false) {
+  delete(installationId: string, deleteData = false, expected?: HarnessAppInstallation) {
     return observeOperation('smart_app.uninstall', () =>
-      invokeDesktopHost<void>('smartApps.delete', { installationId, deleteData })
+      invokeDesktopHost<void>('smartApps.delete', {
+        installationId,
+        deleteData,
+        ...(expected && {
+          expectedSha256: expected.sha256,
+          expectedPath: expected.packagePath,
+          expectedSource: expected.source,
+        }),
+      })
     )
   },
 }

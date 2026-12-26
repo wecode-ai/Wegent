@@ -448,7 +448,9 @@ describe('SmartAppManager', () => {
       },
     })
 
-    await manager.delete(created.id, true)
+    await expect(manager.delete(created.id, false, created)).rejects.toThrow('Installation changed')
+    expect(await manager.list(created.id)).toMatchObject([{ id: created.id }])
+    await manager.delete(created.id, true, updated)
     await expect(
       readFile(join(created.packagePath, 'plugin-manifest.json'), 'utf8')
     ).resolves.toContain('"created-app"')

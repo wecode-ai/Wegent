@@ -1885,7 +1885,9 @@ export function createElectronCapabilityRouter(
     await saveCustomWorkspaceOpener(app.getPath('userData'), executablePath)
     return executablePath
   })
-  router.register('smartApps.list', () => requiredSmartApps(smartApps).list())
+  router.register('smartApps.list', params =>
+    requiredSmartApps(smartApps).list(optionalStringParam(params, 'installationId'))
+  )
   router.register('smartApps.createDirectory', params =>
     requiredSmartApps(smartApps).createDirectory({
       parentPath: rawStringParam(params, 'parentPath'),
@@ -1929,6 +1931,7 @@ export function createElectronCapabilityRouter(
     try {
       return await requiredSmartApps(smartApps).install({
         archivePath: stringParam(params, 'archivePath'),
+        createOnly: booleanParam(params, 'createOnly'),
         expectedSha256: stringParam(params, 'expectedSha256'),
         modelKey: nullableStringParam(params, 'modelKey'),
         smartAppId: nullableIntegerParam(params, 'smartAppId'),
@@ -1961,7 +1964,14 @@ export function createElectronCapabilityRouter(
   router.register('smartApps.delete', params =>
     requiredSmartApps(smartApps).delete(
       stringParam(params, 'installationId'),
-      booleanParam(params, 'deleteData') ?? false
+      booleanParam(params, 'deleteData') ?? false,
+      params.expectedSha256 === undefined
+        ? undefined
+        : {
+            sha256: stringParam(params, 'expectedSha256'),
+            packagePath: stringParam(params, 'expectedPath'),
+            source: stringParam(params, 'expectedSource'),
+          }
     )
   )
   router.register('smartApps.export', params =>

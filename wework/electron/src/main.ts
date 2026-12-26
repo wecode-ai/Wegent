@@ -3270,7 +3270,12 @@ async function configureDesktopRuntime(): Promise<void> {
       (process as NodeJS.Process & { helperExecPath?: string }).helperExecPath || process.execPath,
     requireExecutor: releaseActivationPending,
     workbenchSettings: async (args, verify) => {
-      if (args.scope === 'notifications' || args.scope === 'quick_phrase') {
+      if (
+        args.scope === 'notifications' ||
+        args.scope === 'quick_phrase' ||
+        args.scope === 'app_market' ||
+        args.scope === 'app_lifecycle'
+      ) {
         const { settings, schema, edit } = await requestWorkbenchService(args, verify, id =>
           desktopHostEvents.publish('workbench.service', { id, scope: args.scope })
         )

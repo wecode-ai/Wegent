@@ -1025,6 +1025,16 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
       )
       sourceId = `conv_${Buffer.from(JSON.stringify([task.deviceId, task.taskId])).toString('base64url')}`
       await send(CONTROLLER)
+      // The task requests removal. Only the owner can decide in the confirmation dialog.
+      for (const [index, approve] of [false, true].entries()) {
+        await waitForScenarioProgress(
+          progress,
+          () => ({ step: stage, error: failure }),
+          settings.removalStage + index,
+          modelResponseTimeoutMs
+        )
+        await settings.respondToRemoval(approve)
+      }
       await waitForScenarioProgress(
         progress,
         () => ({ step: stage, error: failure }),

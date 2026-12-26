@@ -88,7 +88,10 @@ impl RuntimeWorkRpcHandler {
             }
             return self.request_desktop_settings(args).await;
         }
-        let targeted = matches!(scope, "smart_app" | "plugin" | "hook" | "quick_phrase");
+        let targeted = matches!(
+            scope,
+            "smart_app" | "plugin" | "hook" | "quick_phrase" | "app_lifecycle" | "app_market"
+        );
         if args.get("offset").is_some()
             && (!targeted || args.get("target").is_some() || patch.is_some())
             || args.get("target").is_some() && !targeted
