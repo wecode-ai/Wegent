@@ -20,5 +20,9 @@
     "@activepieces/piece-math-helper": "0.2.4",
     "@activepieces/piece-notion": "0.8.9",
     "@activepieces/piece-slack": "0.24.4"
+  },
+  "devDependencies": {
+    "@activepieces/piece-json": "0.2.3",
+    "piece-github-previous": "npm:@activepieces/piece-github@0.12.5"
   }
 }

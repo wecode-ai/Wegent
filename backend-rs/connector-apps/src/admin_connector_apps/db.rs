@@ -25,7 +25,14 @@ impl FromMysqlRow for CatalogRow {
 /// Keep the database's slug collation for the join. Group by the application
 /// identity so equivalent names do not merge separate catalog entries. Counting
 /// only matched grant IDs preserves zero for an app with no active connection.
-pub(super) async fn catalog(mysql: &impl Mysql) -> MysqlResult<Vec<CatalogRow>> {
+pub(super) async fn catalog(mysql: &impl Mysql, editable: bool) -> MysqlResult<Vec<CatalogRow>> {
+    // The editor already loads managed profiles from their dedicated API.
+    // Exclude them before counting grants or transferring tool definitions.
+    let filter = if editable {
+        "AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.oauthClientEpoch')), '') NOT LIKE BINARY 'piece-v1:%'"
+    } else {
+        ""
+    };
     mysql
         .fetch_all(
             format!(
@@ -33,7 +40,7 @@ pub(super) async fn catalog(mysql: &impl Mysql) -> MysqlResult<Vec<CatalogRow>> 
                  LEFT JOIN kinds AS c ON c.name = kinds.name \
                  AND c.kind = 'ConnectorConnection' AND c.namespace = 'system' AND c.is_active = 1 \
                  WHERE kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' \
-                 AND kinds.user_id = 0 AND kinds.is_active = 1 \
+                 AND kinds.user_id = 0 AND kinds.is_active = 1 {filter} \
                  GROUP BY kinds.name, kinds.id ORDER BY kinds.name, kinds.id"
             ),
             (),

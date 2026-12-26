@@ -21,7 +21,7 @@ Connector Apps 让管理员把 MCP 服务或 HTTP API 发布给 Wegent 智能体
 
 ## 私有部署 Activepieces 连接器
 
-每套 Wegent 可以共用一个独立的 `piece-runtime` 服务。它直接运行镜像里锁定版本的 Activepieces 包，无需部署 Activepieces 平台或连接其云服务。启用应用时，Wegent 读取动作目录，之后由后端管理授权并在调用时把必要凭据交给执行服务。需要访问第三方的动作仍会向对应平台发送请求。
+每套 Wegent 可以共用一个独立的 `piece-runtime` 服务。它直接运行内置或从已审核版本库导入的 Activepieces 包，无需部署 Activepieces 平台或连接其云服务。启用应用时，Wegent 读取动作目录，之后由后端管理授权并在调用时把必要凭据交给执行服务。需要访问第三方的动作仍会向对应平台发送请求。
 
 ### 启动并验证
 
@@ -36,13 +36,65 @@ Connector Apps 让管理员把 MCP 服务或 HTTP API 发布给 Wegent 智能体
 4. 在 **系统管理 → 应用连接 → 私有连接器** 启用 **Math**。在对话中明确指定工具 `ap-math__addition_math`，输入 `first_number=12` 和 `second_number=30`，检查工具记录中的结果是否为 `42`。这个动作无需外部账号。
 5. 按需启用其他应用。用户在 **设置 → 集成 → 应用连接** 选择 **添加凭据** 或 **OAuth 授权**。个人凭据只在调用时由平台验证。选择 **更换凭据** 时需要重新填写全部字段。
 
-示例只包含经过审核的只读动作。GitHub 和 GitLab 访问 GitHub.com 和 GitLab.com，可读取仓库或项目中的指定事项。Slack 支持查询频道详情，Notion 支持读取页面属性，Jira Cloud 支持查询工单，Google Sheets 支持读取电子表格元数据。当前不支持自建 GitLab 地址、任意 API 请求或写入动作。添加新能力需要审核包版本、目标主机、输入和输出字段，在 `piece-runtime/policies.mjs` 中声明动作并重新构建镜像。
+示例只包含经过审核的只读动作。GitHub 和 GitLab 访问 GitHub.com 和 GitLab.com，可读取仓库或项目中的指定事项。Slack 支持查询频道详情，Notion 支持读取页面属性，Jira Cloud 支持查询工单，Google Sheets 支持读取电子表格元数据。当前不支持自建 GitLab 地址、任意 API 请求或写入动作。
+
+### 在线导入、升级和回滚
+
+首次部署包含版本库的服务后，新增兼容的连接器无需修改 Wegent 代码、重建镜像或重启服务。部署方负责审核和发布可执行包。管理员选择开放哪些工具，用户只需连接自己的账号。
+
+**1. 部署方准备版本库。** Compose 默认把宿主机的 `piece-runtime/library` 只读挂载给执行服务。可用 `PIECE_LIBRARY_PATH` 指定其他绝对路径。非 Compose 部署在运行时设置 `PIECE_LIBRARY_DIR`。只允许受信任的发布者写入此目录，确保所有执行副本能读到同一份文件，文件系统支持硬链接。目录内保留各版本的清单和包，最多 128 个版本。
+
+**2. 审核包和动作。** 在隔离的发布环境使用 Node.js 22.15+ 和 jq。先核对包来源、完整性、许可和源码，检查动作的认证、出站地址、请求次数和返回字段。`inspect` 会执行包的初始化代码，子进程无法安全运行任意不可信 JavaScript。以下示例使用仓库锁定的开发依赖 JSON 0.2.3，生产镜像不含该包。
+
+```bash
+cd piece-runtime
+npm ci --include=dev --ignore-scripts --no-audit --no-fund
+work=$(mktemp -d)
+pkg="$PWD/node_modules/@activepieces/piece-json"
+node import.mjs inspect "$pkg" > "$work/inspection.json"
+jq '{name, version, auth, actions, review}' "$work/inspection.json"
+```
+
+**3. 发布已审核的动作。** 确认清单后，从 `review` 保留包名、版本和文件摘要，明确填写工具列表。以下示例使用默认挂载目录。若另设了 `PIECE_LIBRARY_PATH`，请替换最后一个参数。
+
+```bash
+jq '.review + {tools: ["convert_text_to_json"]}' "$work/inspection.json" > "$work/review.json"
+node import.mjs publish "$pkg" "$work/review.json" "$PWD/library"
+```
+
+命令返回版本摘要 `digest`。包或审核策略变化都会产生新摘要。发布不会改动已启用的应用。其他包只需把 `pkg` 换成已审核、解包后的目录，再按其检查结果选择工具。远程动作还需限定主机、方法和输出字段。例如为 GitHub 的检查结果补充以下字段，保留原有的 `piece`、`version`、`bundleSha256`。
+
+```json
+{
+  "tools": ["get_repository"],
+  "auth": { "type": "SECRET_TEXT" },
+  "host": "api.github.com",
+  "method": "GET",
+  "outputs": { "get_repository": ["id", "full_name"] }
+}
+```
+
+**4. 管理员启用。** 在 **系统管理 → 应用连接 → 导入 Activepieces 应用** 选择版本，核对摘要，填写名称和唯一的 `ap-` 标识，设置可见范围并勾选工具，点击 **导入并启用**。用户在 **设置 → 集成 → 应用连接** 查看应用或连接自己的账号。用 `ap-json` 导入示例后，可调用 `ap-json__convert_text_to_json`，输入 `{"text":"42"}`，预期返回 `42`。
+
+**5. 切换版本。** 在 **管理版本** 选择同一包的新版或旧版，核对工具和认证后确认。更改已发布配置、升级、回滚或停用均会作废旧授权，用户需重新连接。保留旧文件即可回滚。下架前先停用所有引用该版本的应用，再移除对应清单和包。运行时离线时仍可停用。
+
+**发布中断后如何恢复。** 在同一发布环境再次发布时，工具会回收能确认原进程已退出的本地暂存文件。无法确认归属的文件会保留。
+
+发布时，`.cjs` 包会先于同一摘要的 `.json` 清单出现。**无论版本库是否已满，手动检查或清理文件前，都要暂停所有写入该版本库的发布任务，确认各主机上均无发布进程运行。** 在整个清理过程中保持暂停。
+
+1. 清理遗留的 `*.pending` 和 `*.pending.data` 暂存文件。
+2. 逐个核对疑似孤立的 `.cjs` 包。只有确认同一摘要的 `.json` 清单不存在，且没有应用引用该版本时，才将包移出版本库。
+3. 清理完成后恢复发布。
+
+支持独立的 Activepieces v2 CommonJS 包，包大小上限 8 MiB，清单上限 128 KiB。每个版本最多开放 128 个面向 AI 的只读、幂等动作。参数支持文本、数字和复选框，默认仅使用必填参数。远程动作需限制在一次发往指定主机的 HTTPS 请求，文本参数限单个标识符。对象输出需选定字段。可选单令牌、基础认证、简单多字段凭据或 OAuth。需要写操作、多步换取安装令牌、私钥签名或动态参数的动作不能直接导入。
 
 ### 个人令牌和 OAuth
 
 示例使用用户提供的令牌或多字段凭据，例如 Jira Cloud 的站点地址、邮箱和 API 令牌。Wegent 按用户加密存储，执行服务不持久化凭据。请使用最小权限的令牌。手工填写的短期令牌过期后需要更换。
 
 若要自动续期，请在相应平台为本部署注册 OAuth 应用，让每位用户分别授权。回调地址必须与后端的 `CONNECTOR_OAUTH_REDIRECT_URI` 完全一致，例如 `https://wegent.example.com/api/connector-apps/oauth/callback`。该地址应路由到 Wegent 后端。请将回调地址及客户端密钥作为环境变量仅注入后端。Compose 可通过 `PIECE_OAUTH_ENV_FILE` 指向受保护的环境文件，默认读取可选的 `piece-runtime/.env`。
+
+在线导入的 `OAUTH2` 版本可在导入前配置客户端。将 `<digest>.json` 放到仅后端可读的 `PIECE_OAUTH_PATH` 目录，默认是 `piece-runtime/oauth-clients`。非 Compose 部署设置 `WEGENT_PIECE_OAUTH_DIR`。文件顶层使用 `client` 和 `client_secret`，其中 `client` 沿用下方示例的 `oauth` 字段内容并去掉 `client_secret_env`。公共客户端设置 `token_auth_method` 为 `none`、启用 PKCE，并省略密钥。限制文件权限并原子替换，勿将密钥放入版本库。轮换密钥无需重启。变更客户端 ID、端点或权限范围后，需重新发布应用配置。首次导入时没有该文件则使用个人访问令牌。
 
 例如，启用 Google Sheets API 后，将示例文件中 `ap-sheets` 的 `fields` 删除，在同一对象中加入以下 `oauth` 配置。将 `client_id` 换成已注册的 Web 应用 ID，使用后端环境变量 `PIECE_OAUTH_GOOGLE_SECRET` 提供密钥。能否续期取决于平台是否颁发刷新令牌。
 
@@ -63,13 +115,13 @@ Connector Apps 让管理员把 MCP 服务或 HTTP API 发布给 Wegent 智能体
 
 ### 负载均衡和升级
 
-- 非 Compose 部署需要在后端设置 `WEGENT_PIECE_PROFILES_FILE`、`PIECE_RUNTIME_URL` 和 `PIECE_RUNTIME_KEY`。服务地址指向内网入口，例如 Kubernetes Service 或反向代理。所有执行副本使用相同镜像和服务密钥，所有后端副本使用相同配置和加密密钥。跨主机传输使用 TLS，限制入口只允许后端访问，并限制执行服务的出站目标。
-- 执行服务无状态，无需粘性会话。每次调用启动一个短时子进程，结束后退出。每个副本的 `PIECE_RUNTIME_CONCURRENCY` 默认是 4，三个副本至多并发执行 12 个动作。用 `GET /healthz` 检查存活状态，按并发量和内存监控结果扩容。负载均衡器可优先分配给活动请求较少的实例。
+- 非 Compose 部署需要在后端设置 `PIECE_RUNTIME_URL` 和 `PIECE_RUNTIME_KEY`。服务地址指向内网入口，例如 Kubernetes Service 或反向代理。所有执行副本使用相同镜像和服务密钥，所有后端副本使用相同配置和加密密钥。跨主机传输使用 TLS，限制入口只允许后端访问，并限制执行服务的出站目标。使用静态预设时，另设 `WEGENT_PIECE_PROFILES_FILE`。
+- 执行服务无状态，无需粘性会话。每次调用启动一个短时子进程，结束后退出。每个副本的 `PIECE_RUNTIME_CONCURRENCY` 默认是 4，三个副本至多并发执行 12 个动作。用 `GET /healthz` 检查存活状态，按并发量和内存监控结果扩容。负载均衡器可优先分配给活动请求较少的实例。查询版本库的进程使用独立额度，每个副本最多额外启动 4 个。
 - 还要考虑后端的并发限制。每个后端进程允许每个用户同时调用 8 次，同一目标地址同时调用 32 次。启用 Redis 协调时，同一目标地址跨后端的上限为 128 次。Kubernetes Service 按连接分流，HTTP 长连接可能导致负载不均。需要按请求分流时，可在服务前配置七层代理，优先选择活跃请求少的实例。
 - 单个实例满载时返回 `429 busy`，该请求尚未执行，可稍后重试。子进程的执行时限为 20 秒。超时或连接中断时结果可能未知，请关闭代理对工具请求的自动重放。
 - 如果部署配置与已启用的版本不一致，Wegent 会暂停调用。管理员可以重新启用以发布新配置，或选择停用以作废旧授权。两种操作都会使旧授权失效，即使日后回滚配置也不会恢复。停用时无需连接执行服务。
-- 移除或替换配置前，先在管理页停用该应用以作废旧授权。仅从配置文件移除条目会隐藏应用，恢复原配置后旧授权可能重新生效。后端重启时重新加载配置。条目无效或名称重复时，后端禁用受影响的条目，并在日志中记录从 0 开始的条目序号。配置文件无法解析、服务地址或共享密钥无效时，所有私有连接器暂停使用。
-- 升级动作包时，先停用受影响的应用，等所有副本切换到新镜像后再启用。Wegent 在启用时校验动作和凭据字段，并固定动作版本。重新启用后，相关用户需要重新连接。
+- 移除或替换静态预设前，先在管理页停用该应用以作废旧授权。仅从配置文件移除条目会隐藏应用，恢复原配置后旧授权可能重新生效。后端重启时重新加载配置。条目无效或名称重复时，后端禁用受影响的条目，并在日志中记录从 0 开始的条目序号。配置文件无法解析、服务地址或共享密钥无效时，所有私有连接器暂停使用。
+- 升级镜像内置的动作包时，先停用受影响的应用，等所有副本切换到新镜像后再启用。Wegent 在启用时校验动作和凭据字段，并固定动作版本。重新启用后，相关用户需要重新连接。
 
 ## 用户可见性
 

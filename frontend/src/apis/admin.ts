@@ -1731,8 +1731,8 @@ export const adminApis = {
 
   ...connectorProfileApis,
 
-  async getConnectorApps(): Promise<AdminConnectorApp[]> {
-    return apiClient.get('/admin/connector-apps')
+  async getConnectorApps(editable = false): Promise<AdminConnectorApp[]> {
+    return apiClient.get(editable ? '/admin/connector-apps?editable=true' : '/admin/connector-apps')
   },
 
   async getUserConnectorApps(): Promise<UserConnectorApp[]> {

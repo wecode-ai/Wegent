@@ -103,7 +103,7 @@ function ConnectorAppCatalog({ scope }: { scope: unknown }) {
     if (!isCurrent()) return
     setLoading(true)
     try {
-      const adminApps = await adminApis.getConnectorApps()
+      const adminApps = await adminApis.getConnectorApps(true)
       if (!isCurrent()) return
       const editable = adminApps.filter(app => !app.managed)
       setApps(editable)

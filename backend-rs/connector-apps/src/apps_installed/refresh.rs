@@ -186,7 +186,7 @@ impl OAuthConfig {
 
 enum TokenRequest {
     Dynamic(StoredClient),
-    Configured(&'static OAuthClient),
+    Configured(Box<OAuthClient>),
     GitHub {
         client_id: String,
         client_key: String,
@@ -593,12 +593,12 @@ async fn bound_request<M: Mysql>(
     if client.client_id.is_empty() || client.resource.as_deref() != Some(app.mcp_url.as_str()) {
         return Err(RefreshError::Unavailable);
     }
-    let request = match profiles::oauth(&fresh.slug, &fresh.oauth_epoch)
+    let request = match profiles::oauth(&fresh)
+        .await
         .map_err(|_| RefreshError::Unavailable)?
     {
         Some(config)
-            if profiles::binding(&fresh).is_some()
-                && config.client_id == client.client_id
+            if config.client_id == client.client_id
                 && config.token_endpoint == client.token_endpoint =>
         {
             TokenRequest::Configured(config)

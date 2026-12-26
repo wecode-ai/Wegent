@@ -5,10 +5,13 @@
 //! the private runtime. User grants are additionally bound to an activation.
 mod admin;
 mod catalog;
+mod live_oauth;
+mod releases;
+pub(crate) use live_oauth::oauth;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
 };
 
 use brz_http_server::StatusCode;
@@ -29,7 +32,7 @@ pub(crate) struct CredentialField {
     pub secret: bool,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct OAuthClient {
     pub client_id: String,
@@ -44,6 +47,29 @@ pub(crate) struct OAuthClient {
     pub token_auth_method: String,
     #[serde(default)]
     pub authorization_params: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReleaseRef {
+    pub digest: String,
+    pub piece: String,
+    pub version: String,
+}
+
+impl ReleaseRef {
+    fn valid(&self) -> bool {
+        valid_digest(&self.digest)
+            && self.version.len() <= 32
+            && catalog::valid_version(&self.version)
+    }
+}
+
+fn valid_digest(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -62,13 +88,30 @@ pub(crate) struct Profile {
     #[serde(default)]
     pub fields: Vec<CredentialField>,
     oauth: Option<OAuthClient>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    release: Option<ReleaseRef>,
     #[serde(skip)]
     revision: String,
     #[serde(skip)]
     endpoint: String,
 }
 
+impl std::fmt::Debug for Profile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Profile")
+            .field("slug", &self.slug)
+            .field("release", &self.release)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Profile {
+    pub(crate) fn action_path(&self, action: &str) -> Option<String> {
+        self.release
+            .as_ref()
+            .map(|reference| format!("/{}/{action}", reference.version))
+    }
+
     fn auth_type(&self) -> &'static str {
         if self.oauth.is_some() {
             "oauth2"
@@ -101,9 +144,22 @@ impl Profile {
             }
         }
         if let Some(client) = &mut self.oauth {
-            client.validate()?;
+            if self.release.is_some() {
+                client.validate_metadata()?;
+                if client.client_secret_env.is_some() {
+                    return Err(());
+                }
+            } else {
+                client.validate()?;
+            }
         }
-        self.endpoint = format!("{base}/v1/pieces/{}", self.piece);
+        self.endpoint = match &self.release {
+            None => format!("{base}/v1/pieces/{}", self.piece),
+            Some(release) if release.piece == self.piece && release.valid() => {
+                format!("{base}/v1/releases/{}", release.digest)
+            }
+            Some(_) => return Err(()),
+        };
         let digest = Sha256::digest(serde_json::to_vec(&(&self.endpoint, &self)).map_err(|_| ())?);
         self.revision = format!("{digest:x}");
         Ok(())
@@ -132,7 +188,7 @@ fn valid_url(raw: &str, runtime: bool) -> bool {
 }
 
 impl OAuthClient {
-    fn validate(&mut self) -> Result<(), ()> {
+    fn validate_metadata(&self) -> Result<(), ()> {
         if !valid_url(&self.authorization_endpoint, false)
             || !valid_url(&self.token_endpoint, false)
             || self.client_id.trim().is_empty()
@@ -156,6 +212,15 @@ impl OAuthClient {
         }
         match self.token_auth_method.as_str() {
             "none" if self.pkce && self.client_secret_env.is_none() => Ok(()),
+            "client_secret_basic" | "client_secret_post" => Ok(()),
+            _ => Err(()),
+        }
+    }
+
+    fn validate(&mut self) -> Result<(), ()> {
+        self.validate_metadata()?;
+        match self.token_auth_method.as_str() {
+            "none" if self.pkce && self.client_secret_env.is_none() => Ok(()),
             "client_secret_basic" | "client_secret_post" => {
                 let key = self.client_secret_env.as_deref().ok_or(())?;
                 if !identifier(key) || !key.starts_with("PIECE_OAUTH_") {
@@ -173,18 +238,24 @@ impl OAuthClient {
 
 struct Deployment {
     profiles: BTreeMap<String, Profile>,
+    reserved: BTreeSet<String>,
+    base: String,
     key: String,
 }
 
 impl Deployment {
     fn load() -> Result<Self, ()> {
-        let Some(path) = config::env_or_dotenv("WEGENT_PIECE_PROFILES_FILE") else {
+        let path = config::env_or_dotenv("WEGENT_PIECE_PROFILES_FILE");
+        let base = config::env_or_dotenv("PIECE_RUNTIME_URL");
+        if path.is_none() && base.is_none() {
             return Ok(Self {
                 profiles: BTreeMap::new(),
+                reserved: BTreeSet::new(),
+                base: String::new(),
                 key: String::new(),
             });
-        };
-        let base = config::env_or_dotenv("PIECE_RUNTIME_URL").ok_or(())?;
+        }
+        let base = base.ok_or(())?;
         let key = config::env_or_dotenv("PIECE_RUNTIME_KEY").ok_or(())?;
         if !valid_url(&base, true)
             || !(32..=256).contains(&key.len())
@@ -192,9 +263,21 @@ impl Deployment {
         {
             return Err(());
         }
-        let file = std::fs::read(path).map_err(|_| ())?;
-        let profiles = Self::parse(&file, base.trim_end_matches('/'))?;
-        Ok(Self { profiles, key })
+        let base = base.trim_end_matches('/').to_owned();
+        let profiles = match path {
+            Some(path) => Self::parse(&std::fs::read(path).map_err(|_| ())?, &base)?,
+            None => BTreeMap::new(),
+        };
+        let reserved = profiles
+            .keys()
+            .map(|slug| slug.to_ascii_lowercase())
+            .collect();
+        Ok(Self {
+            profiles,
+            reserved,
+            base,
+            key,
+        })
     }
 
     fn parse(file: &[u8], base: &str) -> Result<BTreeMap<String, Profile>, ()> {
@@ -214,6 +297,7 @@ impl Deployment {
             }
             let valid = serde_json::from_value::<Profile>(entry)
                 .ok()
+                .filter(|p| p.release.is_none())
                 .and_then(|mut profile| {
                     profile.prepare(base).ok()?;
                     Some(profile)
@@ -244,14 +328,39 @@ pub(crate) fn managed(app: &ConnectorApp) -> bool {
     app.oauth_epoch.starts_with(PREFIX)
 }
 
+pub(crate) fn reserved(slug: &str) -> bool {
+    deployment().is_ok_and(|service| service.reserved.contains(&slug.to_ascii_lowercase()))
+}
+
 fn active_profile(slug: &str, epoch: &str) -> Option<&'static Profile> {
     let (revision, activation) = epoch.strip_prefix(PREFIX)?.split_once(':')?;
     let profile = deployment().ok()?.profiles.get(slug)?;
     (profile.revision == revision && !activation.is_empty()).then_some(profile)
 }
 
-pub(crate) fn binding(app: &ConnectorApp) -> Option<&'static Profile> {
-    let profile = active_profile(&app.slug, &app.oauth_epoch)?;
+/// Imported profiles travel with the application row. Never trust a persisted
+/// endpoint or resolve a deployment secret from a database field.
+pub(crate) fn snapshot(value: &brz_json::OpaqueJson) -> Option<Arc<Profile>> {
+    let service = deployment().ok()?;
+    let mut profile = value.project::<Profile>()?;
+    if service.base.is_empty() || profile.release.is_none() {
+        return None;
+    }
+    profile.prepare(&service.base).ok()?;
+    Some(Arc::new(profile))
+}
+
+pub(crate) fn binding(app: &ConnectorApp) -> Option<&Profile> {
+    let profile = match app.imported.as_deref() {
+        Some(profile) => {
+            let (revision, activation) = app.oauth_epoch.strip_prefix(PREFIX)?.split_once(':')?;
+            if profile.slug != app.slug || revision != profile.revision || activation.is_empty() {
+                return None;
+            }
+            profile
+        }
+        None => active_profile(&app.slug, &app.oauth_epoch)?,
+    };
     (app.enabled
         && app.transport == "http"
         && app.mcp_url == profile.endpoint
@@ -265,16 +374,6 @@ pub(crate) fn binding(app: &ConnectorApp) -> Option<&'static Profile> {
             }
         && app.tool_allowlist.iter().eq(profile.tools.iter()))
     .then_some(profile)
-}
-
-pub(crate) fn oauth(slug: &str, epoch: &str) -> Result<Option<&'static OAuthClient>, FastApiError> {
-    if !epoch.starts_with(PREFIX) {
-        return Ok(None);
-    }
-    active_profile(slug, epoch)
-        .and_then(|p| p.oauth.as_ref())
-        .map(Some)
-        .ok_or_else(|| FastApiError::detail(StatusCode::CONFLICT, "Connector profile changed"))
 }
 
 /// Share transport connections, never request headers or session state.

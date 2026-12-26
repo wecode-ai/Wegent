@@ -116,8 +116,17 @@ function ConnectionCatalog({ scope }: { scope: unknown }) {
     }
   }
 
-  const statusLabel = (status: UserConnectorApp['connection']['status']) =>
-    t(`common:integrations.connector_apps.status.${status}`)
+  const statusLabel = (app: UserConnectorApp, personal: boolean) => {
+    const { status } = app.connection
+    if (app.auth_type === 'none' && status === 'connected') {
+      return t('common:integrations.connector_apps.ready')
+    }
+    if (personal && status === 'connected')
+      return t('common:integrations.connector_apps.credentials.saved')
+    if (personal && status === 'disconnected')
+      return t('common:integrations.connector_apps.credentials.required')
+    return t(`common:integrations.connector_apps.status.${status}`)
+  }
 
   const visibleApps = apps.filter(app => matchesConnectorAppQuery(app, searchQuery))
 
@@ -175,7 +184,7 @@ function ConnectionCatalog({ scope }: { scope: unknown }) {
   }
 
   return (
-    <Card className="p-6" data-testid="connector-app-connections">
+    <Card className="p-4 md:p-6" data-testid="connector-app-connections">
       <div className="mb-4">
         <h3 className="text-base font-semibold text-text-primary">
           {t('common:integrations.connector_apps.title')}
@@ -255,7 +264,7 @@ function ConnectionCatalog({ scope }: { scope: unknown }) {
             return (
               <div
                 key={app.slug}
-                className="flex flex-col gap-3 rounded-md border border-border/70 bg-surface px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                className="flex flex-col gap-3 rounded-md border border-border/70 bg-surface px-3 py-2.5 md:flex-row md:items-center md:justify-between"
                 data-testid={`connector-app-connection-${app.slug}`}
               >
                 <div className="flex min-w-0 flex-1 items-start gap-3">
@@ -270,13 +279,11 @@ function ConnectionCatalog({ scope }: { scope: unknown }) {
                       <Tag variant={statusVariant}>
                         {needsRenewal
                           ? t('common:integrations.connector_apps.refresh_needed')
-                          : personal && connected
-                            ? t('common:integrations.connector_apps.credentials.saved')
-                            : statusLabel(status)}
+                          : statusLabel(app, personal)}
                       </Tag>
                     </div>
                     {app.description ? (
-                      <p className="mt-1 line-clamp-2 text-sm text-text-secondary">
+                      <p className="mt-1 line-clamp-3 break-words text-sm text-text-secondary md:line-clamp-2">
                         {app.description}
                       </p>
                     ) : null}
@@ -304,7 +311,7 @@ function ConnectionCatalog({ scope }: { scope: unknown }) {
                     variant="outline"
                     size="sm"
                     onClick={() => void authorize(app)}
-                    className="self-end max-md:h-11 sm:self-auto"
+                    className="self-end max-md:h-11 md:self-auto"
                     disabled={authorizingSlug === app.slug || refreshing || disconnecting}
                     data-testid={`authorize-connector-app-${app.slug}`}
                   >

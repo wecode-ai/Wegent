@@ -4,8 +4,8 @@
 
 'use client'
 
-import { memo, useEffect, useState } from 'react'
-import { Cable, Loader2 } from 'lucide-react'
+import { memo, useCallback, useMemo, useState } from 'react'
+import { Cable, CheckCircle2, Loader2, PackagePlus, Puzzle } from 'lucide-react'
 import { adminApis } from '@/apis/admin'
 import { ApiError } from '@/apis/client'
 import type { ConnectorProfile } from '@/apis/connectorProfiles'
@@ -14,6 +14,8 @@ import { Card } from '@/components/ui/card'
 import { Tag } from '@/components/ui/tag'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
+import { ConnectorImportDialog } from './ConnectorImportDialog'
+import { useConnectorResource } from './useConnectorResource'
 
 export const ConnectorProfiles = memo(function ConnectorProfiles({
   showEmpty,
@@ -24,37 +26,37 @@ export const ConnectorProfiles = memo(function ConnectorProfiles({
 }) {
   const { t } = useTranslation('admin')
   const { toast } = useToast()
-  const [{ profiles, generation }, setCatalog] = useState<{
-    profiles: ConnectorProfile[]
-    generation: number
-  }>({ profiles: [], generation: 0 })
-  const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
-
-  useEffect(() => {
-    if (status !== 'loading' || !isCurrent()) return
-    let active = true
-    void adminApis.getConnectorProfiles().then(
-      result => {
-        if (!active || !isCurrent()) return
-        setCatalog(previous => ({ profiles: result, generation: previous.generation + 1 }))
-        setStatus('ready')
-      },
-      () => {
-        if (active && isCurrent()) setStatus('failed')
-      }
+  const {
+    data: profiles = [],
+    status,
+    generation,
+    reload,
+    update,
+  } = useConnectorResource(adminApis.getConnectorProfiles, isCurrent)
+  const [target, setTarget] = useState<'new' | ConnectorProfile | null>(null)
+  const [savedName, setSavedName] = useState('')
+  const begin = useCallback((next: 'new' | ConnectorProfile | null) => {
+    setSavedName('')
+    setTarget(next)
+  }, [])
+  const usedSlugs = useMemo(
+    () =>
+      target === 'new' ? new Set(profiles.map(profile => profile.slug.toLowerCase())) : undefined,
+    [profiles, target]
+  )
+  const conflict = useCallback(() => {
+    toast({ variant: 'destructive', title: t('connector_apps.profiles.conflict') })
+    reload()
+  }, [reload, t, toast])
+  const imported = (saved: ConnectorProfile) => {
+    setTarget(null)
+    setSavedName(saved.name)
+    if (status !== 'ready') return reload()
+    update(items =>
+      target === 'new'
+        ? [saved, ...items]
+        : items.map(item => (item.slug === saved.slug ? saved : item))
     )
-    return () => {
-      active = false
-    }
-  }, [isCurrent, status])
-
-  if (status === 'ready' && profiles.length === 0) {
-    return showEmpty ? (
-      <div className="rounded-lg border border-dashed border-border py-16 text-center">
-        <Cable className="mx-auto mb-3 h-10 w-10 text-text-muted" />
-        <p className="text-sm text-text-muted">{t('connector_apps.empty')}</p>
-      </div>
-    ) : null
   }
 
   return (
@@ -63,12 +65,50 @@ export const ConnectorProfiles = memo(function ConnectorProfiles({
       data-testid="connector-profiles"
       aria-busy={status === 'loading'}
     >
-      <div>
-        <h3 className="text-base font-semibold text-text-primary">
-          {t('connector_apps.profiles.title')}
-        </h3>
-        <p className="mt-1 text-sm text-text-muted">{t('connector_apps.profiles.description')}</p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-64">
+          <h3 className="text-base font-semibold text-text-primary">
+            {t('connector_apps.profiles.title')}
+          </h3>
+          <p role="status" className="mt-1 text-sm text-text-secondary">
+            {savedName ? (
+              <span className="flex items-center gap-1.5 break-words">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-success" aria-hidden />
+                <span className="min-w-0">
+                  {t('connector_apps.import.saved', { name: savedName })}
+                </span>
+              </span>
+            ) : (
+              t('connector_apps.profiles.description')
+            )}
+          </p>
+        </div>
+        <Button
+          variant="outline"
+          className="max-md:h-11"
+          data-testid="open-connector-import"
+          onClick={() => begin('new')}
+        >
+          <PackagePlus className="h-4 w-4" aria-hidden />
+          {t('connector_apps.import.open')}
+        </Button>
       </div>
+      {target && (
+        <ConnectorImportDialog
+          profile={target === 'new' ? undefined : target}
+          usedSlugs={usedSlugs}
+          isCurrent={isCurrent}
+          onClose={() => setTarget(null)}
+          onConflict={conflict}
+          onSaved={imported}
+        />
+      )}
+      {status === 'ready' && !profiles.length && showEmpty && (
+        <div className="rounded-lg border border-dashed border-border py-16 text-center">
+          <Cable className="mx-auto mb-3 h-10 w-10 text-text-muted" aria-hidden />
+          <p className="text-sm text-text-muted">{t('connector_apps.empty')}</p>
+        </div>
+      )}
       {status === 'loading' && <Loader2 className="h-5 w-5 animate-spin text-text-muted" />}
       {status === 'failed' && (
         <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-error">
@@ -77,7 +117,7 @@ export const ConnectorProfiles = memo(function ConnectorProfiles({
             variant="outline"
             size="sm"
             className="max-md:h-11"
-            onClick={() => setStatus('loading')}
+            onClick={reload}
             data-testid="retry-connector-profiles"
           >
             {t('common:actions.retry')}
@@ -87,14 +127,12 @@ export const ConnectorProfiles = memo(function ConnectorProfiles({
       <div className="grid gap-3 lg:grid-cols-2">
         {profiles.map(profile => (
           <ProfileCard
-            key={`${profile.slug}:${generation}`}
+            key={`${profile.slug}:${generation}:${profile.revision}`}
             initial={profile}
             isCurrent={isCurrent}
             disabled={status !== 'ready'}
-            reload={() => {
-              toast({ variant: 'destructive', title: t('connector_apps.profiles.conflict') })
-              setStatus('loading')
-            }}
+            reload={conflict}
+            onAction={begin}
           />
         ))}
       </div>
@@ -104,16 +142,18 @@ export const ConnectorProfiles = memo(function ConnectorProfiles({
 
 type ProfileAction = 'enable' | 'disable'
 
-function ProfileCard({
+const ProfileCard = memo(function ProfileCard({
   initial,
   isCurrent,
   disabled,
   reload,
+  onAction,
 }: {
   initial: ConnectorProfile
   isCurrent: () => boolean
   disabled: boolean
   reload: () => void
+  onAction: (profile: ConnectorProfile | null) => void
 }) {
   const { t } = useTranslation('admin')
   const [profile, setProfile] = useState(initial)
@@ -124,6 +164,7 @@ function ProfileCard({
 
   const change = async (action: ProfileAction) => {
     if (saving || disabled || !isCurrent()) return
+    onAction(null)
     setSaving(action)
     setError(null)
     try {
@@ -157,23 +198,54 @@ function ProfileCard({
   )
 
   return (
-    <Card className="min-w-0 space-y-2 p-4" data-testid={`connector-profile-${slug}`}>
-      <div className="flex flex-wrap items-center gap-2">
-        <h4 className="break-all text-sm font-semibold text-text-primary">{name}</h4>
-        <Tag variant={changed ? 'warning' : enabled ? 'success' : 'default'}>
-          {t(
-            changed
-              ? 'connector_apps.profiles.changed'
-              : enabled
-                ? 'connector_apps.enabled'
-                : 'connector_apps.disabled'
+    <Card className="flex min-w-0 flex-col gap-2 p-4" data-testid={`connector-profile-${slug}`}>
+      <div className="flex flex-wrap items-center gap-2 max-md:contents">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {profile.release && (
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <Puzzle className="h-4 w-4" aria-hidden />
+            </span>
           )}
-        </Tag>
-        <div className="ml-auto flex flex-wrap gap-2">
+          <h4 className="min-w-0 break-words text-sm font-semibold text-text-primary">{name}</h4>
+          <Tag variant={changed ? 'warning' : enabled ? 'success' : 'default'}>
+            {t(
+              changed
+                ? 'connector_apps.profiles.changed'
+                : enabled
+                  ? 'connector_apps.enabled'
+                  : 'connector_apps.disabled'
+            )}
+          </Tag>
+        </div>
+        <div className="ml-auto flex flex-wrap gap-2 max-md:order-last max-md:mt-1">
+          {profile.release && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="max-md:h-11"
+              disabled={disabled || saving !== null}
+              onClick={() => onAction(profile)}
+              data-testid={`edit-connector-profile-${slug}`}
+            >
+              {t('connector_apps.import.manage')}
+            </Button>
+          )}
           {actionButton(enabled ? 'disable' : 'enable', `toggle-connector-profile-${slug}`)}
           {changed && actionButton('disable', `disable-connector-profile-${slug}`)}
         </div>
       </div>
+      {profile.release && (
+        <div
+          className="flex flex-wrap items-center gap-x-2 text-xs text-text-secondary"
+          data-testid={`connector-profile-release-${slug}`}
+        >
+          <span className="break-all">Activepieces · {profile.release.piece}</span>
+          <span className="font-medium">v{profile.release.version}</span>
+          <code className="text-text-muted" title={profile.release.digest}>
+            {profile.release.digest.slice(0, 12)}
+          </code>
+        </div>
+      )}
       {changed && (
         <p className="text-sm text-text-secondary">{t('connector_apps.profiles.changed_hint')}</p>
       )}
@@ -184,13 +256,13 @@ function ProfileCard({
       )}
       {description && <p className="break-words text-sm text-text-secondary">{description}</p>}
       <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
-        <code className="break-all">{slug}</code>
+        <code className="break-all max-md:w-full">{slug}</code>
         <Tag>
           {auth_type === 'bearer'
             ? t('connector_apps.profiles.personal_credentials')
             : t(`connector_apps.auth.${auth_type}`)}
         </Tag>
-        <Tag>
+        <Tag className="min-w-0 break-words">
           {allowed_roles.length ? allowed_roles.join(', ') : t('connector_apps.visibility.all')}
         </Tag>
       </div>
@@ -200,4 +272,4 @@ function ProfileCard({
       </dl>
     </Card>
   )
-}
+})

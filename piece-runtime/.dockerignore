@@ -4,8 +4,10 @@
 !NOTICE.txt
 !build.mjs
 !catalog.mjs
+!library.mjs
 !load.mjs
 !policies.mjs
+!release-policy.mjs
 !server.mjs
 !transport.mjs
 !worker.mjs

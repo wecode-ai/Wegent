@@ -36,6 +36,7 @@ pub struct ConnectorApp {
     /// An enabled deployment that policy has suspended still needs an
     /// explicit deactivation to invalidate its stored grants permanently.
     pub(crate) activation_suspended: bool,
+    pub(crate) imported: Option<std::sync::Arc<crate::profiles::Profile>>,
     pub(crate) visibility: String,
     pub(crate) allowed_roles: Vec<String>,
     pub(crate) auth_type: String,
@@ -64,6 +65,9 @@ pub struct ConnectorApp {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct AppSpec {
+    #[serde(rename = "pieceProfile")]
+    #[json(presence, lenient)]
+    piece_profile: OpaqueJson,
     #[serde(rename = "oauthClientEpoch")]
     oauth_epoch: serde_json::Value,
     #[serde(deserialize_with = "brz_json::adapters::null_as_default")]
@@ -186,6 +190,11 @@ pub fn row_to_app(row: &KindRow) -> ConnectorApp {
         // `bool(spec.get("enabled", True))`.
         enabled: spec.enabled.unwrap_or(true),
         activation_suspended: false,
+        imported: spec
+            .piece_profile
+            .into_value()
+            .as_ref()
+            .and_then(crate::profiles::snapshot),
         // `str(spec.get("visibility") or "all")`.
         visibility: if spec.visibility.is_empty() {
             "all".to_string()
@@ -546,8 +555,27 @@ pub(crate) async fn scoped_grants(
     if app.auth_type != "none" {
         let (grant, _) = verified_grant(mysql, app, user_id).await?;
         grants.insert(app.slug.clone(), grant);
+    } else {
+        verify_activation(mysql, app, user_id).await?;
     }
     Ok(grants)
+}
+
+// Unlike credentialed discovery and invocation, local actions do not load a
+// grant. Confirm the catalog replica still describes the writer's activation.
+async fn verify_activation(
+    mysql: &impl Mysql,
+    app: &ConnectorApp,
+    user_id: i64,
+) -> Result<(), SessionError> {
+    if crate::profiles::managed(app)
+        && !db::current_grant::visible_activation(mysql, app, user_id)
+            .await
+            .map_err(SessionError::Database)?
+    {
+        return Err(SessionError::AuthorizationRequired);
+    }
+    Ok(())
 }
 
 async fn verified_grant(
@@ -636,7 +664,9 @@ where
     let mut authenticated = None;
     let mut attempted_access = None;
     let mut headers = provider_headers(app)?;
-    if app.auth_type != "none" {
+    if app.auth_type == "none" {
+        verify_activation(mysql, app, user.user_id()).await?;
+    } else {
         let (grant, access_token) = verified_grant(mysql, app, user.user_id()).await?;
         // Pair the ciphertext with the exact bearer token placed in `headers`.
         // A lookup after the request could observe a newer grant instead.
@@ -724,9 +754,7 @@ async fn list_tools<M: Mysql, U: AppUser + Sync + ?Sized>(
             match super::http_tools::definitions(app) {
                 Ok(definitions) => {
                     for tool in definitions {
-                        if !app.tool_allowlist.is_empty()
-                            && !app.tool_allowlist.contains(&tool.name)
-                        {
+                        if !app.allows_tool(&tool.name) {
                             continue;
                         }
                         app_tools.push(ConnectorTool {
@@ -784,9 +812,8 @@ async fn list_tools<M: Mysql, U: AppUser + Sync + ?Sized>(
                 return None;
             }
         };
-        let allowlist = &app.tool_allowlist;
         for tool in upstream.iter() {
-            if !allowlist.is_empty() && !allowlist.contains(&tool.name) {
+            if !app.allows_tool(&tool.name) {
                 continue;
             }
             app_tools.push(ConnectorTool {
@@ -924,7 +951,7 @@ fn installed_app_projection(
         app_tools.retain(|tool| {
             tool.raw_tool_name
                 .as_ref()
-                .is_some_and(|name| app.tool_allowlist.contains(name))
+                .is_some_and(|name| app.allows_tool(name))
         });
     }
     let deferred = compact && app.tool_loading_mode == "lazy";

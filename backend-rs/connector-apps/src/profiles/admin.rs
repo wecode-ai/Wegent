@@ -5,15 +5,15 @@
 //! action definitions or headers enter the shared system catalog.
 
 use brz_http_server::StatusCode;
-use brz_mysql::{MysqlTransaction, RequestMysql};
+use brz_mysql::{Mysql, MysqlTransaction, RequestMysql};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use wegent_backend_persistence::transaction_outcome::{self, Completion};
 use wegent_identity::sql_support::quote_sql_literal;
 
-use super::{PREFIX, Profile, catalog, deployment, managed};
+use super::{PREFIX, Profile, ReleaseRef, catalog, deployment, managed, releases};
 use crate::{
     ConnectorApp,
     admin_connector_apps::handler::ensure_admin,
@@ -25,12 +25,14 @@ use crate::{
 
 #[derive(Serialize)]
 struct Summary {
-    slug: &'static str,
-    name: &'static str,
-    description: &'static str,
+    slug: String,
+    name: String,
+    description: String,
     auth_type: &'static str,
-    tools: &'static std::collections::BTreeSet<String>,
-    allowed_roles: &'static [String],
+    tools: BTreeSet<String>,
+    allowed_roles: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release: Option<ReleaseRef>,
     enabled: bool,
     needs_reactivation: bool,
     revision: String,
@@ -44,25 +46,26 @@ struct Activation {
 }
 
 impl Profile {
-    fn summary(&'static self, enabled: bool, needs_reactivation: bool, epoch: &str) -> Summary {
+    fn summary(&self, enabled: bool, needs_reactivation: bool, epoch: &str) -> Summary {
         let revision = Sha256::digest(format!(
             "{}:{epoch}:{enabled}:{needs_reactivation}",
             self.revision
         ));
         Summary {
-            slug: &self.slug,
-            name: &self.name,
-            description: &self.description,
+            slug: self.slug.clone(),
+            name: self.name.clone(),
+            description: self.description.clone(),
             auth_type: self.auth_type(),
-            tools: &self.tools,
-            allowed_roles: &self.allowed_roles,
+            tools: self.tools.clone(),
+            allowed_roles: self.allowed_roles.clone(),
+            release: self.release.clone(),
             enabled,
             needs_reactivation,
             revision: format!("{revision:x}"),
         }
     }
 
-    fn current(&'static self, app: Option<&ConnectorApp>) -> Summary {
+    fn current(&self, app: Option<&ConnectorApp>) -> Summary {
         app.map_or_else(
             || self.summary(false, false, ""),
             |app| {
@@ -76,23 +79,36 @@ impl Profile {
     }
 
     fn transition(
-        &'static self,
+        &self,
         app: Option<&ConnectorApp>,
         change: &Activation,
         tools: Vec<Value>,
     ) -> Result<(Summary, Option<Value>), FastApiError> {
-        let current = self.current(app);
+        // Compare the submitted revision with the installed release, not the
+        // one selected for upgrade. A different piece needs a separate slug.
+        let previous = app.and_then(|a| a.imported.as_deref());
+        if app.is_none() && self.release.is_some() && super::reserved(&self.slug) {
+            return Err(conflict());
+        }
+        if app.is_some()
+            && (self.release.is_some() != previous.is_some()
+                || previous.is_some_and(|p| p.piece != self.piece))
+        {
+            return Err(conflict());
+        }
+        let installed = previous.unwrap_or(self);
+        let current = installed.current(app);
         if current.revision != change.revision
             || app.is_some_and(|a| !managed(a) || a.slug != self.slug)
         {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
-                "Connector profile has changed or the name is in use",
-            ));
+            return Err(conflict());
         }
         // Both choices on a suspended activation must retire the old epoch.
         // Otherwise reverting the deployment can resurrect a disabled grant.
-        if !current.needs_reactivation && current.enabled == change.enabled {
+        if !current.needs_reactivation
+            && current.enabled == change.enabled
+            && installed.revision == self.revision
+        {
             return Ok((current, None));
         }
         let epoch = format!("{PREFIX}{}:{}", self.revision, grant::new_generation()?);
@@ -101,7 +117,7 @@ impl Profile {
     }
 
     fn document(&self, enabled: bool, epoch: &str, tools: Vec<Value>) -> Value {
-        json!({
+        let mut document = json!({
             "apiVersion":"agent.wecode.io/v1",
             "kind":"ConnectorApp",
             "metadata":{"name":self.slug,"namespace":"system"},
@@ -115,8 +131,26 @@ impl Profile {
                 "oauthScope":self.oauth.as_ref().map(|client|&client.scope),
                 "oauthClientRegistered":self.oauth.is_some(),
             }
-        })
+        });
+        if self.release.is_some() {
+            document["spec"]["pieceProfile"] = json!(self);
+        }
+        document
     }
+}
+
+fn conflict() -> FastApiError {
+    FastApiError::detail(
+        StatusCode::CONFLICT,
+        "Connector profile has changed or the name is in use",
+    )
+}
+
+fn invalid() -> FastApiError {
+    FastApiError::detail(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Invalid connector release selection",
+    )
 }
 
 #[brz_http_server::get("/api/admin/connector-profiles")]
@@ -125,21 +159,92 @@ async fn profiles(
     #[auth] admin: SessionUser,
 ) -> Result<Vec<Summary>, FastApiError> {
     ensure_admin(&admin)?;
-    let configured = &deployment()?.profiles;
-    if configured.is_empty() {
+    let service = deployment()?;
+    if service.base.is_empty() {
         return Ok(vec![]);
     }
-    let rows = db::named_apps(&mysql, configured.keys().map(String::as_str))
+    // Both sources share the same published rows. Do not contact the runtime
+    // or fetch the complete package directory to render the management page.
+    let rows: Vec<db::KindRow> = mysql
+        .fetch_all(
+            format!(
+                "SELECT {} FROM kinds WHERE kinds.namespace = 'system' AND kinds.user_id = 0 \
+         AND kinds.kind = 'ConnectorApp' AND kinds.is_active = 1 AND kinds.name LIKE 'ap-%'",
+                db::SUMMARY_COLUMNS
+            ),
+            (),
+        )
         .await
         .map_err(|_| FastApiError::internal())?;
-    let apps: BTreeMap<_, _> = rows
+    let mut summaries: BTreeMap<_, _> = service
+        .profiles
         .iter()
-        .map(|row| (&row.kinds_name, row_to_app(row)))
+        .map(|(slug, profile)| (slug.as_str(), profile.current(None)))
         .collect();
-    Ok(configured
-        .values()
-        .map(|p| p.current(apps.get(&p.slug)))
-        .collect())
+    for row in &rows {
+        let app = row_to_app(row);
+        if let Some(profile) =
+            installed_profile(&app.slug, app.imported.as_deref(), &service.profiles)
+        {
+            summaries.insert(&row.kinds_name, profile.current(Some(&app)));
+        }
+    }
+    Ok(summaries.into_values().collect())
+}
+
+// A later change to the static deployment file cannot take over a live
+// installation. Listing and changing its activation must agree on ownership.
+fn installed_profile<'a>(
+    slug: &str,
+    imported: Option<&'a Profile>,
+    configured: &'a BTreeMap<String, Profile>,
+) -> Option<&'a Profile> {
+    imported
+        .or_else(|| configured.get(slug))
+        .filter(|p| p.slug == slug)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    slug: String,
+    name: String,
+    auth_type: String,
+    tools: BTreeSet<String>,
+    allowed_roles: Vec<String>,
+    revision: Option<String>,
+}
+
+#[brz_http_server::post("/api/admin/connector-releases/:digest/import")]
+async fn import_release(
+    #[inject(mysql)] mysql: RequestMysql<'_>,
+    #[auth] admin: SessionUser,
+    digest: String,
+    body: &[u8],
+) -> Result<Summary, FastApiError> {
+    ensure_admin(&admin)?;
+    if body.len() > 32_768 {
+        return Err(invalid());
+    }
+    let selection: Selection = serde_json::from_slice(body).map_err(|_| invalid())?;
+    let release = releases::fetch(&digest).await?;
+    let profile = release.profile(
+        selection.slug,
+        selection.name,
+        selection.tools,
+        selection.allowed_roles,
+    )?;
+    if selection.auth_type != profile.auth_type() {
+        return Err(conflict());
+    }
+    let tools = release.definitions(&profile)?;
+    let change = Activation {
+        enabled: true,
+        revision: selection
+            .revision
+            .unwrap_or_else(|| profile.current(None).revision),
+    };
+    publish(&mysql, &profile, &change, tools).await
 }
 
 #[brz_http_server::put("/api/admin/connector-profiles/:slug")]
@@ -156,20 +261,33 @@ async fn activate(
             "Invalid connector profile change",
         )
     })?;
-    let profile = deployment()?.profiles.get(&slug).ok_or_else(|| {
-        FastApiError::detail(StatusCode::NOT_FOUND, "Connector profile not found")
-    })?;
-    // Never hold a database transaction during network I/O. Deactivation must
-    // remain possible even if the runtime is unavailable.
+    let service = deployment()?;
+    let imported = db::projected_app_by_slug(&mysql, &slug, db::SUMMARY_COLUMNS)
+        .await
+        .map_err(|_| FastApiError::internal())?
+        .and_then(|row| row_to_app(&row).imported);
+    let profile = installed_profile(&slug, imported.as_deref(), &service.profiles)
+        .ok_or_else(|| FastApiError::not_found("Connector profile not found"))?;
+    // Revalidate the immutable release before enabling. Deactivation must
+    // remain available even when the release or runtime is offline.
     let tools = if change.enabled {
         catalog::definitions(profile).await?
     } else {
         vec![]
     };
+    publish(&mysql, profile, &change, tools).await
+}
+
+async fn publish(
+    mysql: &impl Mysql,
+    profile: &Profile,
+    change: &Activation,
+    tools: Vec<Value>,
+) -> Result<Summary, FastApiError> {
     transaction_outcome::run(
-        &mysql,
+        mysql,
         async |tx| {
-            let result = save(tx, profile, &change, tools).await?;
+            let result = save(tx, profile, change, tools).await?;
             Ok(Completion::Commit(result))
         },
         FastApiError::internal,
@@ -179,16 +297,12 @@ async fn activate(
 
 async fn save(
     tx: &mut impl MysqlTransaction,
-    profile: &'static Profile,
+    profile: &Profile,
     change: &Activation,
     tools: Vec<Value>,
 ) -> Result<Summary, FastApiError> {
-    // Kinds have no unique natural key. Serialize initial publications on
-    // one existing row even with READ COMMITTED, before looking up the app.
-    // Later changes serialize on the app itself. Never lock during discovery.
     if change.enabled && change.revision == profile.current(None).revision {
-        let _: brz_mysql::MysqlRow = tx
-            .fetch_one("SELECT id FROM users ORDER BY id LIMIT 1 FOR UPDATE", ())
+        db::lock_catalog_creation(tx)
             .await
             .map_err(|_| FastApiError::internal())?;
     }
@@ -218,6 +332,29 @@ async fn save(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_later_static_preset_cannot_displace_an_installed_release() {
+        let preset: Profile = serde_json::from_value(json!({
+            "slug":"ap-chat", "name":"Preset", "piece":"chat", "tools":["read"]
+        }))
+        .unwrap();
+        let slug = preset.slug.clone();
+        let presets = BTreeMap::from([(slug.clone(), preset)]);
+        let installed: Profile = serde_json::from_value(json!({
+            "slug":slug, "name":"Existing", "piece":"chat", "tools":["read"],
+            "release":{"piece":"chat", "version":"1.0.0", "digest":"a".repeat(64)}
+        }))
+        .unwrap();
+        let target = installed_profile(&slug, Some(&installed), &presets).unwrap();
+        assert_eq!(target.release, installed.release);
+        assert!(
+            installed_profile(&slug, None, &presets)
+                .unwrap()
+                .release
+                .is_none()
+        );
+    }
 
     #[test]
     fn disabling_a_suspended_activation_retires_its_grants_even_on_config_rollback() {
@@ -284,6 +421,9 @@ mod tests {
         for (method, path) in [
             (1u16 << 1, "/api/admin/connector-profiles"),
             (1u16 << 6, "/api/admin/connector-profiles/:slug"),
+            (1u16 << 1, "/api/admin/connector-releases"),
+            (1u16 << 1, "/api/admin/connector-releases/:digest"),
+            (1u16 << 5, "/api/admin/connector-releases/:digest/import"),
         ] {
             assert!(
                 routes

@@ -68,7 +68,7 @@ pub(crate) fn managed(app: &ConnectorApp) -> bool {
     app.auth_type == "bearer" && profiles::managed(app)
 }
 
-pub(crate) fn profile(app: &ConnectorApp) -> Option<&'static profiles::Profile> {
+pub(crate) fn profile(app: &ConnectorApp) -> Option<&profiles::Profile> {
     profiles::binding(app).filter(|profile| app.auth_type == "bearer" && !profile.fields.is_empty())
 }
 

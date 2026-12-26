@@ -3,8 +3,12 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { pieceInfo, toolsFor } from '../catalog.mjs'
+import { inspect, publish } from '../import.mjs'
 
 const token = 'private-fixture-value'
 const auth = { token }
@@ -23,16 +27,18 @@ const channel = {
 }
 const slackUrl = 'https://slack.com/api/conversations.info'
 
-function run(payload, exchange = {}) {
+function run(payload, exchange = {}, library) {
   const simulated = { status: 200, authorization: 'Bearer ' + token, method: 'GET', ...exchange }
   const child = spawnSync(
     process.execPath,
     [
       '--permission',
       '--allow-fs-read=' + process.cwd(),
+      ...(library ? ['--allow-fs-read=' + library] : []),
       '--import',
       './test/provider-http.mjs',
       'worker.mjs',
+      ...(library ? [library] : []),
     ],
     {
       env: { PROVIDER_EXCHANGE: JSON.stringify(simulated) },
@@ -45,6 +51,46 @@ function run(payload, exchange = {}) {
   assert.ok(!child.stdout.includes(token) && !child.stderr.includes(token))
   return JSON.parse(child.stdout)
 }
+
+test('library credentials use the reviewed AP shape and reject nested secret echoes', async t => {
+  const library = await mkdtemp(join(tmpdir(), 'piece-secrets-'))
+  t.after(() => rm(library, { recursive: true }))
+  const pkg = 'node_modules/@activepieces/piece-slack'
+  const policy = {
+    ...inspect(pkg).review,
+    tools: [channel.name],
+    host: 'slack.com',
+    method: 'POST',
+    auth: { type: 'CUSTOM_AUTH' },
+    outputs: { [channel.name]: ['channel'] },
+  }
+  const publishSlack = review => publish(pkg, review, library)
+  const { digest, version } = publishSlack(policy)
+  const call = {
+    digest,
+    version,
+    name: channel.name,
+    arguments: channel.arguments,
+    auth: { botToken: token },
+  }
+  const exchange = {
+    url: slackUrl,
+    method: 'POST',
+    response: { ok: true, channel: { name: 'demo' } },
+  }
+  assert.deepEqual(run(call, exchange, library), {
+    ok: true,
+    result: { channel: { name: 'demo' } },
+  })
+  assert.deepEqual(run({ ...call, auth }, exchange, library), { ok: false, error: 'unauthorized' })
+  const echoed = { ...exchange, response: { ok: true, channel: { name: token } } }
+  assert.deepEqual(run(call, echoed, library), { ok: false, error: 'upstream_error' })
+  const other = publishSlack({ ...policy, host: 'another.invalid' })
+  assert.deepEqual(run({ ...call, digest: other.digest }, exchange, library), {
+    ok: false,
+    error: 'upstream_error',
+  })
+})
 
 test('discovery and execution require an approved action and reject malformed parameters', () => {
   assert.deepEqual(toolsFor('constructor'), [])

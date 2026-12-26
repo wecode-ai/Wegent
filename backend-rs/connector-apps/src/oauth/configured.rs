@@ -9,7 +9,7 @@ use brz_mysql::Mysql;
 
 use super::{
     ConnectorApp, FastApiError, Metadata, OAuthClient, Profile, Registration, Session, StatusCode,
-    db::KindRow, detail, grant, profiles, provider, service,
+    db::KindRow, detail, grant, profiles, provider,
 };
 
 fn changed() -> FastApiError {
@@ -123,25 +123,16 @@ pub(super) async fn bind(
 pub(super) async fn for_callback(
     mysql: &impl Mysql,
     session: &Session,
-) -> Result<Option<&'static OAuthClient>, FastApiError> {
-    if session.is_dynamic() && session.oauth_registration_id.is_none() {
+) -> Result<Option<Box<OAuthClient>>, FastApiError> {
+    let app = grant::callback_application(mysql, session).await?;
+    if session.configured_epoch.is_none() {
+        return Ok(None);
+    }
+    if !session.is_dynamic() {
         return Err(changed());
     }
-    let Some(epoch) = session.configured_epoch.as_deref() else {
-        return Ok(None);
-    };
-    let config = profiles::oauth(&session.slug, epoch)?.ok_or_else(changed)?;
-    // Reject a disabled or replaced registration before sending a code. The
-    // transaction rechecks the binding after the provider replies.
-    let row = grant::application(mysql, session.app_id).await?;
-    let app = service::row_to_app(&row);
-    if !session.is_dynamic()
-        || profiles::binding(&app).is_none()
-        || app.auth_type != "oauth2"
-        || app.slug != session.slug
-        || app.oauth_epoch != epoch
-        || Some(app.mcp_url.as_str()) != session.resource.as_deref()
-        || Some(config.client_id.as_str()) != session.client_id.as_deref()
+    let config = profiles::oauth(&app).await?.ok_or_else(changed)?;
+    if Some(config.client_id.as_str()) != session.client_id.as_deref()
         || Some(config.token_endpoint.as_str()) != session.token_endpoint.as_deref()
         || Some(config.authorization_endpoint.as_str()) != session.authorization_endpoint.as_deref()
     {

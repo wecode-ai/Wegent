@@ -87,8 +87,14 @@ async fn connector_tools(
         tracing::error!(%error, "connector app catalog read failed");
         FastApiError::internal()
     };
+    let compact = loading == Some("compact");
+    let columns = if compact {
+        db::COMPACT_COLUMNS
+    } else {
+        db::KIND_COLUMNS
+    };
     let (catalog, scoped) = if let Some(slug) = app_scope {
-        let app = db::find_connector_app_by_slug(&state.mysql, slug)
+        let app = db::projected_app_by_slug(&state.mysql, slug, columns)
             .await
             .map_err(catalog_error)?
             .as_ref()
@@ -103,7 +109,7 @@ async fn connector_tools(
             .map_err(|error| scoped_session_error(slug, error))?;
         (vec![app], Some(grants))
     } else {
-        let apps = db::user_catalog(&state.mysql, user.users_id)
+        let apps = db::projected_catalog(&state.mysql, user.users_id, columns)
             .await
             .map_err(catalog_error)?
             .iter()
@@ -111,7 +117,6 @@ async fn connector_tools(
             .collect();
         (apps, None)
     };
-    let compact = loading == Some("compact");
     let visible = apps::list_visible_apps(&catalog, &**user);
     let grants = match scoped {
         Some(grants) => grants,
