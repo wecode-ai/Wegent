@@ -76,16 +76,7 @@ export function groupSidebarProjects(items: SidebarProject[], resolve: DeviceInd
     if (!device && !group.local && work && getRuntimeProjectLocalOwnerIdentity(work, owner)) {
       group.local = true
     }
-    const workspace = work?.deviceWorkspaces[0]
-    const name = workspace?.deviceName?.trim()
-    if (
-      !group.cachedName &&
-      name &&
-      name !== workspace?.deviceId &&
-      name !== workspace?.remoteHostId
-    ) {
-      group.cachedName = name
-    }
+    group.cachedName ??= cachedOwnerName(work, deviceId, resolve)
     group.items.push(item)
     // Dropping after the last visible item should stop before the next device's project.
     group.after = items[index + 1] ?? null
@@ -97,6 +88,20 @@ export function groupSidebarProjects(items: SidebarProject[], resolve: DeviceInd
       Number(b.local) - Number(a.local) ||
       (a.deviceId < b.deviceId ? -1 : a.deviceId > b.deviceId ? 1 : 0)
   )
+}
+
+function cachedOwnerName(
+  work: RuntimeProjectWork | undefined,
+  owner: string,
+  resolve: DeviceIndex
+) {
+  const workspace = work?.deviceWorkspaces[0]
+  if (!workspace?.deviceName) return
+  const name = workspace.deviceName.trim()
+  const executor = workspace.deviceId.trim()
+  if (!name || !executor || name === executor || name === workspace.remoteHostId?.trim()) return
+  // A project's reference host can differ from the executor that supplied the name.
+  return (resolve(executor)?.deviceId ?? executor) === owner ? name : undefined
 }
 
 export function labelSidebarProjectGroups(
