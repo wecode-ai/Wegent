@@ -34,8 +34,7 @@ impl InitialEffects {
             });
         }
         if let Some(execution) = self.0.queued {
-            // Only queued assignments need to allocate the execution admission future.
-            Box::pin(robot::wake_after_enqueue(state, execution)).await;
+            robot::wake_after_enqueue(state, execution).await;
         }
         if let Some((user, agent)) = self.0.robot_creator {
             super::push::robot_creator(state, project, user, &agent).await;

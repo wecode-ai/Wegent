@@ -91,7 +91,7 @@ pub(crate) async fn prepare_queued_assignments(app: &AppState) -> Result<()> {
 /// Publish one execution after its durable enqueue transaction commits.
 pub(crate) async fn wake_after_enqueue(app: &AppState, execution_id: i64) {
     if app.redis.is_some()
-        && let Err(error) = wake::enqueue(app, execution_id).await
+        && let Err(error) = Box::pin(wake::enqueue(app, execution_id)).await
     {
         tracing::warn!(%error, "Could not publish queued executions after commit");
     }

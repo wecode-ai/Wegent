@@ -85,8 +85,7 @@ async fn create_once(
     principal: Creator,
     input: &Input,
 ) -> Result<brz_mysql::MysqlResult<(Created, Option<String>)>, FastApiError> {
-    // Keep transaction state out of every caller, including the deadlock replay path.
-    Box::pin(transaction_outcome::run(
+    transaction_outcome::run(
         &state.mysql,
         async |tx| {
             let scoped = matches!(principal, Creator::Deferred(DeferredFlexibleUser::Task(_) | DeferredFlexibleUser::ApiKey { .. }));
@@ -196,7 +195,7 @@ async fn create_once(
             Ok(Completion::Commit(Ok((created, event))))
         },
         FastApiError::internal,
-    ))
+    )
     .await
 }
 

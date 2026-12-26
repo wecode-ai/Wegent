@@ -55,7 +55,7 @@ pub(crate) async fn create_board_item(
                     .as_str()
                     .ok_or_else(FastApiError::internal)?
                     .to_owned();
-                value = Box::pin(transaction_outcome::run(
+                value = transaction_outcome::run(
                     &state.mysql,
                     async |tx| {
                         external::refresh(state, http, tx, &id, &user)
@@ -63,7 +63,7 @@ pub(crate) async fn create_board_item(
                             .map(Completion::Rollback)
                     },
                     FastApiError::internal,
-                ))
+                )
                 .await?;
             }
             return Ok(BoardItem::External(value));

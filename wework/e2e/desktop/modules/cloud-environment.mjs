@@ -701,6 +701,8 @@ class RealCloudEnvironment {
             }
           : {}),
         BREEZE_LOG_DIR: rustLogDirectory,
+        // Match the debug Rust integration worker stack budget used in test.yml.
+        RUST_MIN_STACK: this.backendEnv.RUST_MIN_STACK ?? String(8 * 1024 * 1024),
         RUST_LOG: `${this.backendEnv.RUST_LOG ?? 'info'},brz_http_gateway::proxy=debug,hyper::proto::h1::conn=debug,wegent_backend_rs::socketio::terminal_attach=info`,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
