@@ -2606,14 +2606,26 @@ assert info and info["runtime_features"]["projectTaskClose"] is True`
           }),
         ]),
       })
-      const bodies = (await loadCapturedModelRequests(request)).map(c => c.body)
-      const parent = bodies.filter(body => JSON.stringify(body).includes(prompt))
-      const member = bodies.filter(body => {
+      const parent: unknown[] = []
+      const member: unknown[] = []
+      let returnedChildResult = false
+      let leaderSkillLoaded = false
+      let workerSkillLoaded = false
+      for (const { body } of await loadCapturedModelRequests(request)) {
         const text = JSON.stringify(body)
-        return text.includes(assignment) && text.includes(worker.prompt) && !text.includes(prompt)
-      })
-      expect(JSON.stringify(parent)).toContain(child)
-      expect(JSON.stringify(member)).toContain(worker.marker)
+        if (text.includes(prompt)) {
+          parent.push(body)
+          returnedChildResult ||= text.includes(child)
+          leaderSkillLoaded ||= text.includes(leader.marker)
+        } else if (text.includes(assignment) && text.includes(worker.prompt)) {
+          member.push(body)
+          workerSkillLoaded ||= text.includes(worker.marker)
+          expect(text).not.toContain(leader.marker)
+        }
+      }
+      expect(returnedChildResult).toBe(true)
+      expect(leaderSkillLoaded).toBe(true)
+      expect(workerSkillLoaded).toBe(true)
       expect(
         parent.flatMap(modelToolDefinitions).some(tool => tool.name.includes(worker.serverId))
       ).toBe(false)
