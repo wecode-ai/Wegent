@@ -69,6 +69,15 @@ fn repeated_event_reuses_guidance_receipt_after_the_conversation_is_idle() {
 
 #[test]
 fn received_event_enters_the_message_queue_while_the_conversation_is_busy() {
+    verify_queued_event_cancellation(false);
+}
+
+#[test]
+fn cancelled_event_is_removed_from_a_bound_stand_in_issue_queue() {
+    verify_queued_event_cancellation(true);
+}
+
+fn verify_queued_event_cancellation(stand_in_issue: bool) {
     let _lock = crate::test_env::lock();
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
         let root = tempfile::tempdir().unwrap();
@@ -81,6 +90,18 @@ fn received_event_enters_the_message_queue_while_the_conversation_is_busy() {
         });
         let mut link = seed(&handler,"caller");
         link.runtime_handle["executionRequest"]["user_id"] = json!(7);
+        if stand_in_issue {
+            let origin = json!({
+                "type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,
+                "runtimeTaskId":"caller","userId":7,"deviceId":"control-test-device",
+                "standInId":"reviewer","projectStore":"cloud","cloudProjectId":"project",
+                "loopItemId":"issue","dispatchId":"direct-human:assignment","roundId":"direct",
+                "assignmentId":"assignment","humanAssignmentId":"human"
+            });
+            let identity = crate::runtime_work::handler::stand_in_task_permissions::issue_conversation_identity(&origin);
+            handler.store.bind_issue_conversation(&identity, "caller").unwrap();
+            link.runtime_handle["origin"] = origin;
+        }
         handler.store.upsert_task(link.clone());
         handler.preparing_turns.lock().unwrap().insert("caller".into(), PreparingTurn { client_user_message_id:None,owner_request:None,quota_recheck:None,reservation_owner:None,issue_grant_owner:None,cancellation_requested:false });
         handler.turn_scheduler.lock().unwrap().active_task_ids.insert("caller".into(), RuntimeTaskKind::Personal.into());
@@ -100,9 +121,13 @@ fn received_event_enters_the_message_queue_while_the_conversation_is_busy() {
         assert!(handler.is_busy_local_task("caller"));
         handler.collect_conversation_subscription(id,record).await.unwrap();
         let saved = event_store::transact(&handler.event_subscription_path(),|state|Ok(state["operations"][id].clone())).unwrap();
+        assert_eq!(saved["status"], "delivered", "{saved}");
+        if stand_in_issue {
+            cancel_queued_issue_event(&handler, &link, subscription_key, &operation).await;
+            return;
+        }
         let receipt = handler.control_get_operation(&context("caller"),&json!({"operation_id":operation})).await.unwrap();
         assert_eq!(receipt["operation"]["delivery_status"],"accepted", "{receipt}");
-        assert_eq!(saved["status"],"delivered");
         let queued = handler.turn_scheduler.lock().unwrap().queued_turns.snapshot();
         assert_eq!(queued.len(),1);
         assert_eq!(queued[0].request.extra["resource_event_keys"],json!([key]));
@@ -118,6 +143,15 @@ fn received_event_enters_the_message_queue_while_the_conversation_is_busy() {
         ).await.unwrap();
         assert_eq!(unrelated["operation"]["delivery_status"], "accepted");
         let unrelated_operation = unrelated["operation"]["operation_id"].as_str().unwrap();
+        // A rejected write must restore the original FIFO position and command.
+        let mut unavailable = handler.clone();
+        unavailable.queue_restore_failed = true;
+        let error = unavailable.remove_queued_event_turn("caller", &operation).await.unwrap_err();
+        assert_eq!(error.code, "runtime_queue_failed");
+        let restored = handler.turn_scheduler.lock().unwrap().queued_turns.snapshot();
+        assert_eq!(restored.len(), 2);
+        assert_eq!(restored[0].request.extra["runtime_command_id"], operation);
+        assert_eq!(restored[1].request.extra["client_user_message_id"], unrelated_operation);
         let cancelled = handler.control_operation(
             &context("caller"), "cancel_connection_event_subscription",
             json!({"subscription_key":subscription_key}),
@@ -135,6 +169,66 @@ fn received_event_enters_the_message_queue_while_the_conversation_is_busy() {
     });
 }
 
+async fn cancel_queued_issue_event(
+    handler: &RuntimeWorkRpcHandler,
+    link: &RuntimeTaskLink,
+    subscription_key: &str,
+    operation: &str,
+) {
+    let queued = handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .queued_turns
+        .snapshot();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].request.extra["client_user_message_id"], operation);
+    let app = axum::Router::new().route(
+        "/api/v1/runtime-tasks/cloud-context",
+        axum::routing::get(|| async {
+            axum::Json(json!({"task_id":"caller","loop_item_id":"issue","loop_item":{"can_view_detail":true}}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    handler
+        .backend_connection
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .backend_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut request = runtime_event_request_from_link(link);
+    crate::runtime_work::api_context::inject_current_session(
+        &mut request,
+        "control-test-device",
+        "caller",
+    );
+    let scoped = ControlContext::for_connection_events(&request).unwrap();
+    let result = handler
+        .control_operation(
+            &scoped,
+            "cancel_connection_event_subscription",
+            json!({"subscription_key":subscription_key}),
+        )
+        .await
+        .unwrap();
+    server.abort();
+    assert_eq!(result["subscription"]["status"], "cancelled");
+    let turns =
+        super::super::super::turns::read_runtime_turn_state(&handler.turn_queue_path).unwrap();
+    assert!(
+        turns.queued_turns.is_empty(),
+        "Cancelled event {operation} still queued as {}",
+        queued[0].request.extra["runtime_command_id"]
+    );
+    assert!(!handler.is_queued_local_task("caller"));
+    assert_eq!(
+        turns.commands[&command_journal::key("caller", operation)].state,
+        command_journal::CommandState::Cancelled
+    );
+}
+
 #[test]
 fn already_failed_pr_status_starts_one_turn_in_the_original_conversation() {
     let _lock = crate::test_env::lock();
@@ -142,7 +236,17 @@ fn already_failed_pr_status_starts_one_turn_in_the_original_conversation() {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(verify_preexisting_pr_failure_delivery(Value::Null));
+        .block_on(verify_preexisting_pr_failure_delivery(Value::Null, false));
+}
+
+#[test]
+fn cancelled_event_during_resume_releases_the_conversation_before_turn_start() {
+    let _lock = crate::test_env::lock();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(verify_preexisting_pr_failure_delivery(Value::Null, true));
 }
 
 #[test]
@@ -158,10 +262,10 @@ fn personal_issue_conversation_receives_pr_status_in_its_existing_session() {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(verify_preexisting_pr_failure_delivery(origin));
+        .block_on(verify_preexisting_pr_failure_delivery(origin, false));
 }
 
-async fn verify_preexisting_pr_failure_delivery(origin: Value) {
+async fn verify_preexisting_pr_failure_delivery(origin: Value, cancel_during_resume: bool) {
     use crate::runtime_work::handler::tests::install_native_history;
     use std::fs;
     let root = tempfile::tempdir().unwrap();
@@ -361,6 +465,10 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
         subscribed["subscription"]["observation_id"]
     );
 
+    let hold = root.path().join("thread_resume.hold");
+    if cancel_during_resume {
+        fs::write(&hold, "").unwrap();
+    }
     handler
         .poll_conversation_connection_events(true)
         .await
@@ -381,6 +489,16 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
     );
     assert_eq!(items[0]["status"], "delivered");
     let requests_path = root.path().join("requests.jsonl");
+    if cancel_during_resume {
+        cancel_resuming_event(&handler, &control, root.path(), &items[0]).await;
+        let link = handler.local_task_link("caller").unwrap();
+        assert_eq!(link.thread_id.as_deref(), Some(thread));
+        let next = handler.control_continue(&control, link, json!({
+            "conversation_id":workbench_control::conversation_id("control-test-device", "caller"),
+            "request_key":"after-cancel", "message":"Continue after cancellation", "queue_if_busy":false
+        })).await.unwrap();
+        assert_eq!(next["operation"]["delivery_status"], "accepted", "{next}");
+    }
     let starts = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let calls: Vec<Value> = fs::read_to_string(&requests_path)
@@ -399,18 +517,79 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value) {
         }
     })
     .await
-    .expect("The failure observation must start and finish a native turn");
+    .expect("The next accepted input must start and finish a native turn");
     assert_eq!(starts.len(), 1);
     assert_eq!(starts[0]["params"]["threadId"], thread);
     let input = starts[0]["params"]["input"].to_string();
-    assert!(input.contains("Inspect the CI failure"));
-    assert!(input.contains("fresh-status-sample"));
+    if cancel_during_resume {
+        assert!(input.contains("Continue after cancellation"));
+    } else {
+        assert!(input.contains("Inspect the CI failure"));
+        assert!(input.contains("fresh-status-sample"));
+    }
     handler
         .codex_app_server
         .request("test/stop", json!({}))
         .await
         .unwrap();
     server.abort();
+}
+
+async fn cancel_resuming_event(
+    handler: &RuntimeWorkRpcHandler,
+    control: &ControlContext,
+    root: &std::path::Path,
+    subscription: &Value,
+) {
+    use std::fs;
+    let requests_path = root.join("requests.jsonl");
+    // Dequeue has won the race. Cancel before the final native input check.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !fs::read_to_string(&requests_path)
+            .unwrap_or_default()
+            .contains("thread/resume")
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("The accepted event must reach thread/resume");
+    assert!(handler.is_active_local_task("caller"));
+    let cancelled = handler
+        .control_operation(
+            control,
+            "cancel_connection_event_subscription",
+            json!({"subscription_key":subscription["subscription_key"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cancelled["subscription"]["status"], "cancelled");
+    fs::remove_file(root.join("thread_resume.hold")).unwrap();
+    let key = command_journal::key("caller", subscription["operation_id"].as_str().unwrap());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while handler.command_journal.lock().unwrap()[&key].state
+            != command_journal::CommandState::Cancelled
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("The executor must acknowledge cancellation without an explicit stop");
+    assert!(!fs::read_to_string(&requests_path)
+        .unwrap()
+        .contains("turn/start"));
+    let link = handler.local_task_link("caller").unwrap();
+    assert!(
+        !handler.is_busy_local_task("caller"),
+        "Cancelled command still owns the conversation: {:?}",
+        link.execution_state
+    );
+    let state = link.execution_state.unwrap();
+    assert_eq!(
+        state.phase,
+        crate::runtime_work::lifecycle::NativeExecutionPhase::Idle
+    );
+    assert_eq!(state.execution_outcome.as_deref(), Some("cancelled"));
 }
 
 #[test]
@@ -557,7 +736,7 @@ fn restricted_issue_and_dispatch_conversations_watch_prs_without_personal_contro
             .build()
             .unwrap()
             .block_on(async {
-                verify_preexisting_pr_failure_delivery(origin.clone()).await;
+                verify_preexisting_pr_failure_delivery(origin.clone(), false).await;
 
                 // Confirm personal and configuration operations remain denied.
                 let root = tempfile::tempdir().unwrap();
