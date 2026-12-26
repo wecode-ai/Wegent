@@ -8,6 +8,7 @@ test('a settings read during a write cannot discard the acknowledgement or block
   const pending = new Promise<void>(resolve => {
     acknowledge = resolve
   })
+  let im = false
   const input = {
     api: {
       list: async () => null,
@@ -17,13 +18,18 @@ test('a settings read during a write cannot discard the acknowledgement or block
         return { ...initial, tasks: { ...initial.tasks, system: true } }
       },
     },
-    runtimeApi: { getImNotificationSettings: async () => ({ global: { enabled: true } }) },
+    runtimeApi: { getImNotificationSettings: async () => ({ global: { enabled: im } }) },
     paused: true,
   }
-  const stop = feed.subscribe(() => {}, input as unknown as Parameters<typeof feed.subscribe>[1])
+  let stop = feed.subscribe(() => {}, input as unknown as Parameters<typeof feed.subscribe>[1])
   try {
     await feed.refreshPreferences()
     const write = feed.updatePreference('tasks', 'system', true)
+    im = true
+    stop()
+    stop = feed.subscribe(() => {}, { ...input, api: { ...input.api } } as unknown as Parameters<
+      typeof feed.subscribe
+    >[1])
     await feed.refreshPreferences()
     expect(feed.getSnapshot()).toMatchObject({ busy: false, savingPreference: true })
     await expect(feed.updatePreference('tasks', 'system', false)).rejects.toThrow('busy')

@@ -5,6 +5,18 @@ import {
 } from '@wegent/chat-core/composer-quick-phrases'
 import { InvalidServiceInput, type ServiceRequest } from './workbenchService'
 
+// A reference belongs only to this immutable snapshot. Never expose a path
+// or use a position that can refer to another file after a concurrent edit.
+const references = new WeakMap<QuickPhraseStep, string>()
+function attachmentRef(step: QuickPhraseStep) {
+  let ref = references.get(step)
+  if (!ref) {
+    ref = crypto.randomUUID()
+    references.set(step, ref)
+  }
+  return ref
+}
+
 const schema = {
   title: { type: 'string' },
   content: { type: 'string' },
@@ -13,13 +25,13 @@ const schema = {
     type: 'array',
     minItems: 1,
     description:
-      'Ordered group steps with content and mode. Preserve each attached step via its original zero-based sourceIndex.',
+      'Ordered group steps with content and mode. Preserve each attached step via its returned attachmentRef. Read again after a change.',
     items: {
       type: 'object',
       properties: {
         content: { type: 'string' },
         mode: { enum: ['normal', 'goal', 'plan'] },
-        sourceIndex: { type: 'integer', minimum: 0 },
+        attachmentRef: { type: 'string' },
       },
     },
   },
@@ -30,10 +42,10 @@ function visible(phrase: QuickPhraseEntry) {
     return {
       id: phrase.id,
       title: phrase.title,
-      steps: phrase.steps.map(({ mode, content, attachmentPaths }, sourceIndex) => ({
-        mode,
-        content,
-        ...(attachmentPaths?.length && { sourceIndex }),
+      steps: phrase.steps.map(step => ({
+        mode: step.mode,
+        content: step.content,
+        ...(step.attachmentPaths?.length && { attachmentRef: attachmentRef(step) }),
       })),
     }
   const { id, title, content, mode } = phrase
@@ -50,8 +62,8 @@ function groupSteps(
 ): [QuickPhraseStep, ...QuickPhraseStep[]] {
   if (!Array.isArray(input) || !input.length) throw new InvalidServiceInput('Empty group')
   const attached = new Map(
-    previous.flatMap((step, i) =>
-      step.attachmentPaths?.length ? [[i, step.attachmentPaths] as const] : []
+    previous.flatMap(step =>
+      step.attachmentPaths?.length ? [[attachmentRef(step), step.attachmentPaths] as const] : []
     )
   )
   let remaining = 16384
@@ -59,11 +71,11 @@ function groupSteps(
     if (
       !item ||
       typeof item !== 'object' ||
-      Object.keys(item).some(key => !['content', 'mode', 'sourceIndex'].includes(key))
+      Object.keys(item).some(key => !['content', 'mode', 'attachmentRef'].includes(key))
     )
       throw new InvalidServiceInput('Invalid step fields')
-    const attachmentPaths = attached.get(item.sourceIndex)
-    if (Object.hasOwn(item, 'sourceIndex') && !attached.delete(item.sourceIndex))
+    const attachmentPaths = attached.get(item.attachmentRef)
+    if (Object.hasOwn(item, 'attachmentRef') && !attached.delete(item.attachmentRef))
       throw new InvalidServiceInput('Unknown attached step')
     const content = attachmentPaths && item.content === '' ? '' : text(item.content)
     remaining -= content.length

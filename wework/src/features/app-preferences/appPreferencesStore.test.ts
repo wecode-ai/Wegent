@@ -52,10 +52,21 @@ test('reordering steps preserves private attachments without permitting path inj
   const saved = [
     { id: target, title: 'Release', steps: [{ ...step, attachmentPaths: ['private'] }] },
   ] satisfies typeof defaultAppPreferences.quickPhrases
-  const apply = (steps: unknown[]) => quickPhraseService({ target, patch: { steps } }, saved)
-  const result = apply([step, { ...step, sourceIndex: 0 }])
+  const { settings } = quickPhraseService({ target }, saved)
+  if (!('steps' in settings) || !settings.steps) throw new Error('Expected a group')
+  const attachmentRef = settings.steps[0].attachmentRef
+  expect(attachmentRef).toBeTruthy()
+  const apply = (steps: unknown[], entries = saved) =>
+    quickPhraseService({ target, patch: { steps } }, entries)
+  expect(() =>
+    apply(
+      [{ ...step, attachmentRef }],
+      [{ ...saved[0], steps: [{ ...step, attachmentPaths: ['changed'] }] }]
+    )
+  ).toThrow()
+  const result = apply([step, { ...step, attachmentRef }])
   expect(JSON.stringify(result.settings)).not.toContain('private')
   expect(result.edit?.next?.steps?.[1]?.attachmentPaths).toEqual(['private'])
   expect(() => apply([step])).toThrow()
-  expect(() => apply([{ ...step, sourceIndex: 0, attachmentPaths: ['other'] }])).toThrow()
+  expect(() => apply([{ ...step, attachmentRef, attachmentPaths: ['other'] }])).toThrow()
 })

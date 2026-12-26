@@ -204,14 +204,21 @@ export function createNotificationCenterFeed(accountKey: string) {
   async function updatePreference(
     preferenceCategory: WeworkNotificationPreferenceCategory,
     channel: WeworkNotificationChannel,
-    enabled: boolean
+    enabled: boolean,
+    signal?: AbortSignal
   ) {
     if (snapshot.savingPreference) throw new Error('Notification settings busy')
     const revision = ++writeRevision
     preferenceRequestId.current += 1
     publish({ savingPreference: true })
     try {
-      await savePreference(preferenceCategory, channel, enabled, revision)
+      await savePreference(preferenceCategory, channel, enabled, revision, signal)
+    } catch (error) {
+      if (signal?.aborted && listeners.size && revision === writeRevision) {
+        void refreshPreferences()
+        if (channel === 'in_app') void reload()
+      }
+      throw error
     } finally {
       if (revision === writeRevision) publish({ savingPreference: false })
     }
@@ -220,14 +227,18 @@ export function createNotificationCenterFeed(accountKey: string) {
     preferenceCategory: WeworkNotificationPreferenceCategory,
     channel: WeworkNotificationChannel,
     enabled: boolean,
-    revision: number
+    revision: number,
+    signal?: AbortSignal
   ) {
-    const { preferences } = snapshot
     if (preferenceCategory === 'tasks' && channel === 'im') {
       if (!runtimeApi) throw new Error('Task IM requires a connected account')
-      const settings = await runtimeApi.updateGlobalImNotification({
-        enabled,
-      })
+      const settings = await runtimeApi.updateGlobalImNotification(
+        {
+          enabled,
+        },
+        signal
+      )
+      const { preferences } = snapshot
       const next = {
         ...preferences,
         tasks: { ...preferences.tasks, im: settings.global.enabled },
@@ -236,6 +247,7 @@ export function createNotificationCenterFeed(accountKey: string) {
       return
     }
     if ((preferenceCategory === 'tasks' || preferenceCategory === 'stand_in') && !api) {
+      const { preferences } = snapshot
       const next = {
         ...preferences,
         [preferenceCategory]: { ...preferences[preferenceCategory], [channel]: enabled },
@@ -244,11 +256,15 @@ export function createNotificationCenterFeed(accountKey: string) {
       return
     }
     if (!api) throw new Error('Account unavailable')
-    const updated = await api.updatePreferences({
-      category: preferenceCategory,
-      channel,
-      enabled,
-    })
+    const updated = await api.updatePreferences(
+      {
+        category: preferenceCategory,
+        channel,
+        enabled,
+      },
+      signal
+    )
+    const { preferences } = snapshot
     const next = {
       ...mergeNotificationPreferences({
         ...updated,
@@ -257,6 +273,10 @@ export function createNotificationCenterFeed(accountKey: string) {
       tasks: { ...updated.tasks, im: preferences.tasks.im },
     }
     commit(next, revision)
+    if (signal) {
+      void reload()
+      return
+    }
     if (
       channel === 'in_app' &&
       !enabled &&
@@ -293,7 +313,7 @@ export function createNotificationCenterFeed(accountKey: string) {
         throw new InvalidServiceInput('Invalid notification channel')
       await verify()
       if (snapshot.busy || !listeners.size) throw new Error('Notification settings unavailable')
-      await updatePreference(...entry, enabled)
+      await updatePreference(...entry, enabled, AbortSignal.timeout(7000))
     }
     const schema: Record<string, unknown> = {}
     const settings: Record<string, unknown> = {}
@@ -328,8 +348,9 @@ export function createNotificationCenterFeed(accountKey: string) {
       runtimeApi = next.runtimeApi
       paused = next.paused
       if (!started || apiChanged) {
-        writeRevision += 1
-        if (snapshot.savingPreference) publish({ savingPreference: false })
+        // Replacing a client within this account invalidates reads only.
+        // A pending write still owns its acknowledgement and inbox refresh.
+        if (!started && snapshot.savingPreference) publish({ savingPreference: false })
         preferenceRequestId.current += 1
         clearTimeout(preferenceTimer)
         if (!started) {
