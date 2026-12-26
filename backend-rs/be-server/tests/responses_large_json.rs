@@ -36,6 +36,14 @@ async fn personal_key_executes_marketplace_agent_without_subscribing() {
 }
 
 #[tokio::test]
+#[ignore = "requires disposable MySQL 8 and Redis; CI runs the Responses HTTP suite"]
+async fn responses_create_persists_executor_cleanup_policy() {
+    let fixture = fixture::Fixture::new().await;
+    http_e2e::assert_create_executor_cleanup_policy(&fixture.mysql).await;
+    fixture.close().await;
+}
+
+#[tokio::test]
 #[ignore = "requires disposable MySQL 8 and Redis; CI runs the Responses HTTP E2E suite"]
 async fn long_streaming_turn_preserves_indexed_blocks_through_http_completion() {
     let fixture = fixture::Fixture::new().await;
