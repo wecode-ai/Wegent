@@ -671,7 +671,7 @@ impl RuntimeWorkRpcHandler {
                     .await?;
                     if let Some(list) = catalog["items"].as_array_mut() {
                         list.retain(|item| matches!(item["id"].as_str(), Some(GITHUB | GITLAB)));
-                        items.extend(list.drain(..));
+                        items.append(list);
                     }
                 }
                 items.push(timer::provider());
