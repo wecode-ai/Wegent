@@ -637,6 +637,77 @@ describe('live user and assistant order', () => {
     }
   })
 
+  it.each(['before', 'after'])('keeps a queued receipt %s recovery of a split turn', timing => {
+    const live = stream([], {
+      name: 'response.output_text.delta',
+      payload: {
+        subtaskId: 'turn',
+        clientUserMessageId: 'client-user',
+        data: { item_id: 'text', delta: 'Draft', item_offset_chars: 0 },
+      },
+    })
+    const receipt: ChatAction = {
+      type: 'follow-up',
+      message: {
+        id: 'client-user',
+        role: 'user',
+        content: 'Question',
+        status: 'completed',
+        createdAt: 1,
+      },
+    }
+    const history = (opening?: typeof user & { suppressedUserMessage?: boolean }) =>
+      projectMobileRuntimeTranscript({
+        taskId: 'task',
+        workspacePath: '/work',
+        runtime: 'codex',
+        running: true,
+        messages: [],
+        beforeCursor: 'older-items',
+        hasMoreBefore: true,
+        turns: [
+          {
+            id: 'turn',
+            status: 'inProgress',
+            items: [
+              ...(opening
+                ? [{ id: 'prompt', type: 'user_message' as const, message: opening }]
+                : []),
+              { id: 'text', type: 'assistant_text', content: 'Reply', position: 501 },
+            ],
+          },
+        ],
+      })
+    const page = history()
+    const previous = timing === 'before' ? chatReducer(live, receipt) : live
+    const recovered = hydrateRuntimeTranscript(previous, page, [], true, { recovering: true })
+    const messages =
+      timing === 'after' ? chatReducer(recovered.messages, receipt) : recovered.messages
+    const refreshed = hydrateRuntimeTranscript(messages, page, [], true, { recovering: true })
+    for (const rows of [messages, refreshed.messages]) {
+      expect(rows).toMatchObject([
+        { id: 'client-user', role: 'user', content: 'Question', subtaskId: 'turn', turnId: 'turn' },
+        { role: 'assistant', content: 'Reply', subtaskId: 'turn' },
+      ])
+      expect(chatReducer(rows, receipt)).toBe(rows)
+    }
+    expect(live.map(row => row.content)).toEqual(['Draft'])
+    const revised = history({ ...user, content: 'Revised' })
+    const corrected = hydrateRuntimeTranscript(messages, revised, [], true).messages
+    expect(hydrateRuntimeTranscript(corrected, page, [], true).messages).toMatchObject([
+      { id: 'client-user', content: 'Revised' },
+      { role: 'assistant', content: 'Reply' },
+    ])
+    for (const authoritative of [
+      { ...page, beforeCursor: null, hasMoreBefore: false },
+      history({ ...user, suppressedUserMessage: true }),
+    ]) {
+      expect(hydrateRuntimeTranscript(corrected, authoritative, [], true).messages).toMatchObject([
+        { role: 'assistant', content: 'Reply' },
+      ])
+    }
+  })
+
   it('does not attach an unrelated queued user to an autonomous reply', () => {
     const transcript: RuntimeTranscriptResponse = {
       taskId: 'task',

@@ -4,6 +4,11 @@ import { chatReducer, type ChatAction } from '@/domain/chatReducer'
 import { userMessageIndices } from '@/domain/editableGuidance'
 import { resolveMobileUserInput } from '@/domain/requestUserInput'
 import {
+  latestTranscriptPage,
+  olderTranscriptPage,
+  type TranscriptEdges,
+} from '@/domain/runtimeTranscript'
+import {
   changedStreamIndex,
   createPreviewOverlay,
   type PreviewOverlay,
@@ -45,6 +50,7 @@ interface ConversationSnapshot {
   previewRead?: Promise<ChatMessage[]>
   previewOverlay?: PreviewOverlay
   messages: ChatMessage[]
+  edges?: TranscriptEdges
   beforeCursor: string | null
   title?: string | null
   threadId?: string | null
@@ -536,9 +542,10 @@ export function useMobileTranscript(
             entry.supersededTurnIds.clear()
           }
           for (const id of transcript.supersededTurnIds ?? []) entry.supersededTurnIds.add(id)
+          const latest = latestTranscriptPage(transcript, changedThread ? undefined : entry.edges)
           const hydrated = hydrateRuntimeTranscript(
             changedThread ? [] : (entry.hydrationMessages ?? entry.messages),
-            transcript,
+            latest.page,
             buffered,
             entry.loaded,
             { superseded: entry.supersededTurnIds, changedThread, recovering }
@@ -546,7 +553,10 @@ export function useMobileTranscript(
           entry.messages = hydrated.messages
           for (const settled of entry.settledInputs.values())
             entry.messages = chatReducer(entry.messages, settled)
-          if (!entry.loaded || changedThread || hydrated.resetPagination) {
+          entry.edges = latest.edges
+          const reachedStart = transcript.hasMoreBefore === false && !transcript.beforeCursor
+          if (!entry.loaded || changedThread || hydrated.resetPagination || reachedStart) {
+            entry.edges.oldest = latest.first
             entry.beforeCursor = transcript.beforeCursor ?? null
             entry.paginationGeneration += 1
             entry.older = undefined
@@ -618,9 +628,11 @@ export function useMobileTranscript(
           receive?.(transcript)
           for (const id of transcript.supersededTurnIds ?? []) entry.supersededTurnIds.add(id)
           const superseded = entry.supersededTurnIds
+          const page = olderTranscriptPage(transcript, entry.edges, superseded)
           const prepend = {
             type: 'prepend' as const,
-            messages: excludeSupersededMessages(transcript.messages, superseded),
+            messages: excludeSupersededMessages(page.messages, superseded),
+            boundary: page.boundary,
           }
           entry.messages = chatReducer(
             excludeSupersededMessages(entry.messages, superseded),
@@ -634,6 +646,7 @@ export function useMobileTranscript(
               prepend
             )
           }
+          entry.edges = page.edges
           entry.beforeCursor = transcript.beforeCursor ?? null
           entry.touchedAt = Date.now()
         })

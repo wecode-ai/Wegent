@@ -4,7 +4,8 @@ import { activeMessage, applyActivityDelta } from './messageActivity'
 import { UserMessageIndex, userMessageIndex, userMessageIndices } from './editableGuidance'
 import { retainPendingMobileUserInput } from './requestUserInput'
 import { indexMessages, ItemRows, replaceStreamRow } from './transcriptRows'
-import { sameDisplayOrder, withDisplayItems } from './mobileDisplayItems'
+import { displayItems, sameDisplayOrder, withDisplayItems } from './mobileDisplayItems'
+import type { JoinedReply } from './runtimeTranscript'
 import { recoverInterruptedText } from './mobileMessageFields'
 import {
   blockPosition,
@@ -164,17 +165,50 @@ export function bindStreamUser(
   return [...otherMessages.slice(0, target), user, ...otherMessages.slice(target)]
 }
 
-export function uniqueMessages(messages: ChatMessage[], newer?: ChatMessage[]): ChatMessage[] {
+function prependReplyItems(earlier: ChatMessage, live: ChatMessage, boundary: JoinedReply) {
+  // A stream can append, settle or discard its suffix while the older read is pending.
+  const suffix = displayItems(live)
+  const seen = new Set(suffix.map(item => item.id))
+  const prefix = displayItems(earlier).filter(
+    item => !boundary.previousItems.has(item.id) && !seen.has(item.id)
+  )
+  const ids = new Set(prefix.filter(item => item.type === 'block').map(item => item.id))
+  const blocks = earlier.blocks?.filter(block => ids.has(block.id))
+  return {
+    ...live,
+    id: earlier.id,
+    runtimeGuidanceContinuation: earlier.runtimeGuidanceContinuation,
+    runtimeClientUserMessageId:
+      earlier.runtimeClientUserMessageId ?? live.runtimeClientUserMessageId,
+    ...(prefix.length && withDisplayItems([...prefix, ...suffix])),
+    ...(blocks?.length && { blocks: [...blocks, ...(live.blocks ?? [])] }),
+  }
+}
+
+export function uniqueMessages(
+  messages: ChatMessage[],
+  newer?: ChatMessage[],
+  boundary?: JoinedReply
+): ChatMessage[] {
   const indexed = indexMessages(messages)
   // Only index the incoming page. The current list already has unique IDs.
   if (!newer || !indexed.size) return newer ?? [...indexed.values()]
   let tail = newer
   for (let i = 0; i < newer.length && indexed.size; i++) {
     const row = newer[i]
-    const previous = indexed.get(row.id)
+    const join = row.id === boundary?.sourceId ? boundary : undefined
+    const previous = indexed.get(join?.targetId ?? row.id)
     if (!previous) continue
-    indexed.delete(row.id)
-    if (!row.attachments && previous.attachments) {
+    indexed.delete(previous.id)
+    if (
+      join &&
+      row.role === 'assistant' &&
+      previous.role === 'assistant' &&
+      sameMessageTurn(row, previous)
+    ) {
+      if (tail === newer) tail = newer.slice()
+      tail[i] = prependReplyItems(previous, row, join)
+    } else if (!row.attachments && previous.attachments) {
       if (tail === newer) tail = newer.slice()
       tail[i] = { ...row, attachments: previous.attachments }
     }
@@ -301,23 +335,35 @@ export function withUploadPreviews(local: Pick<ChatMessage, 'attachments'>, user
   return attachments === user.attachments ? user : { ...user, attachments }
 }
 
+export function sameMessageTurn(a: ChatMessage, b: ChatMessage) {
+  return (
+    !!a.subtaskId &&
+    a.subtaskId === b.subtaskId &&
+    (a.turnId ?? a.subtaskId) === (b.turnId ?? b.subtaskId)
+  )
+}
+
 export function mergeLatestMessages(
   state: ChatMessage[],
   snapshot: ChatMessage[],
-  { running, recovery }: { running?: boolean; recovery?: ReadonlyMap<ChatMessage, InterruptedRow> }
+  {
+    running,
+    recovery,
+    splitReply,
+  }: {
+    running?: boolean
+    recovery?: ReadonlyMap<ChatMessage, InterruptedRow>
+    splitReply?: ChatMessage
+  }
 ): ChatMessage[] {
   const merged = indexMessages(state)
   const canonical = uniqueMessages(snapshot).map(next => {
     const live = merged.get(next.id)
     if (live?.role === 'user' && next.role === 'user') return withUploadPreviews(live, next)
-    if (
-      next.role !== 'assistant' ||
-      live?.role !== 'assistant' ||
-      !live.subtaskId ||
-      live.subtaskId !== next.subtaskId ||
-      (live.turnId ?? live.subtaskId) !== (next.turnId ?? next.subtaskId)
-    )
+    if (next.role !== 'assistant' || live?.role !== 'assistant' || !sameMessageTurn(live, next))
       return next
+    if (live === splitReply)
+      next = { ...next, runtimeClientUserMessageId: live.runtimeClientUserMessageId }
     next = recoverSubagents(live, next)
     if (running && (next.status === 'pending' || next.status === 'streaming')) {
       if (live.status === 'completed' || live.status === 'failed') return live

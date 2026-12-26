@@ -17,6 +17,7 @@ import {
 import {
   acceptsNativeBlockEvent,
   nativeSubagentTarget,
+  sameMessageTurn,
   type InterruptedRow,
 } from './mobileMessageOrdering'
 import type { ChatMessage, RuntimeTranscriptResponse } from '@/types/runtime'
@@ -48,12 +49,30 @@ export function hydrateRuntimeTranscript(
   }
   const idle = transcript.running === false
   const completeHistory = idle && !transcript.beforeCursor && !transcript.hasMoreBefore
-  // The latest page owns whole displayed turns. Discard obsolete local views
-  // inside that range while preserving prior pages and sends not yet delivered.
+  // A bounded page can start inside the opening reply. Its prompt may be
+  // on the preceding page, or its send receipt may still be in flight.
+  const first = snapshot[0]
+  const prior = previous[firstOverlap]
+  const splitReply =
+    !options.changedThread &&
+    (transcript.beforeCursor || transcript.hasMoreBefore) &&
+    first?.role === 'assistant' &&
+    !first.runtimeClientUserMessageId &&
+    prior?.role === 'assistant' &&
+    prior.id === first.id &&
+    sameMessageTurn(prior, first) &&
+    prior.runtimeClientUserMessageId
+      ? prior
+      : undefined
   const retained = previous.filter(
     (message, index) =>
       (message.role === 'user' && message.pendingDelivery !== undefined && !message.subtaskId) ||
       snapshotIds.has(message.id) ||
+      (splitReply &&
+        message.role === 'user' &&
+        !message.runtimeGuidance &&
+        message.id === splitReply.runtimeClientUserMessageId &&
+        sameMessageTurn(message, splitReply)) ||
       // A running page can publish the question before its already observed reply.
       (transcript.running === true &&
         message.role === 'assistant' &&
@@ -81,6 +100,7 @@ export function hydrateRuntimeTranscript(
       : chatReducer(retained, {
           type: 'merge-latest',
           messages: incoming,
+          splitReply,
           running: transcript.running,
           recovery,
         })

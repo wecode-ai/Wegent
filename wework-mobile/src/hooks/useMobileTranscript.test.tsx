@@ -1400,6 +1400,134 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     expect(state.messages.map(message => message.content)).toEqual(['middle page', 'newest page'])
   })
 
+  const splitPage = (
+    part: 'older' | 'tail' | 'oldest' | 'suppressed' | 'replacement',
+    running = false,
+    answer = 'Done',
+    threadId = 'root'
+  ) => {
+    const query = {
+      type: 'user_message',
+      position: 1,
+      id: 'q',
+      message: { id: 'q', role: 'user', content: 'Question', createdAt: 1 },
+    } as const
+    const child = {
+      type: 'block',
+      position: 2,
+      id: 'agent',
+      block: {
+        id: 'agent',
+        type: 'subagent',
+        agent_thread_id: 'worker',
+        status: 'done',
+        createdAt: 2,
+      },
+    } as const
+    const result = { id: 'text', type: 'assistant_text', position: 3, content: answer } as const
+    const items = {
+      oldest: [query],
+      older: [child],
+      tail: [result],
+      suppressed: [
+        { ...query, message: { ...query.message, suppressedUserMessage: true } },
+        result,
+      ],
+      replacement: [result],
+    }[part]
+    const beforeCursor =
+      part === 'tail' || part === 'suppressed' ? 'older' : part === 'older' ? 'oldest' : null
+    return projectMobileRuntimeTranscript({
+      ...page('', beforeCursor),
+      hasMoreBefore: !!beforeCursor,
+      threadId,
+      messages: [],
+      running,
+      turns: [{ id: 'turn', status: running ? 'inProgress' : 'completed', items }],
+    })
+  }
+
+  it('joins split native turns across two older pages and overlapping refreshes', async () => {
+    const tail = splitPage('tail')
+    getTranscript.mockResolvedValueOnce(tail)
+    await load()
+    const firstView = state.messages
+    const children = () => collectMobileSubagents(state.messages).map(agent => agent.agentThreadId)
+    for (const part of ['older', 'oldest'] as const) {
+      expect(state.beforeCursor).toBe(part)
+      getTranscript.mockResolvedValueOnce(splitPage(part))
+      await act(() => state.loadMoreMessagesBefore())
+      expect(children()).toEqual(['worker'])
+      const expected = part === 'older' ? ['Done'] : ['Question', 'Done']
+      expect(state.messages.map(row => row.content)).toEqual(expected)
+      getTranscript.mockResolvedValueOnce(tail)
+      await act(async () => {
+        await state.reloadTranscript(first, 'reconnect')
+      })
+      expect(state.messages.map(row => row.content)).toEqual(expected)
+      expect(children()).toEqual(['worker'])
+    }
+    expect(state.beforeCursor).toBeNull()
+    expect(collectMobileSubagents(firstView)).toEqual([])
+    getTranscript.mockResolvedValueOnce(splitPage('suppressed', false, 'Corrected'))
+    await act(async () => {
+      await state.reloadTranscript(first)
+    })
+    expect(state.messages.map(row => row.content)).toEqual(['Corrected'])
+    expect(children()).toEqual([])
+  })
+
+  it.each(['live', 'finish', 'discard', 'withdraw'])(
+    'preserves %s changes while a split turn loads',
+    async mode => {
+      getTranscript.mockResolvedValueOnce(splitPage('tail', true))
+      await load()
+      const pending = deferred<RuntimeTranscriptResponse>()
+      getTranscript.mockReturnValueOnce(pending.promise)
+      let read!: Promise<void>
+      await act(() => {
+        read = state.loadMoreMessagesBefore()
+      })
+      if (mode === 'withdraw') {
+        getTranscript.mockResolvedValueOnce(splitPage('replacement', false, 'Corrected'))
+        await act(async () => {
+          await state.reloadTranscript(first)
+        })
+      } else {
+        await act(() => {
+          dispatchTurnEvent('response.output_text.delta', {
+            item_id: 'text',
+            delta: '!',
+            item_offset_chars: 4,
+          })
+          if (mode === 'finish')
+            dispatchTurnEvent('response.completed', {
+              response: { status: 'completed', output_text: 'Done!' },
+            })
+          if (mode === 'discard')
+            dispatchTurnEvent('response.output_text.discarded', { item_ids: ['text'] })
+        })
+      }
+      const before = state.messages.at(-1)!
+      expect(before.content).toBe(
+        mode === 'withdraw' ? 'Corrected' : mode === 'discard' ? '' : 'Done!'
+      )
+      await act(async () => {
+        pending.resolve(splitPage('older', true))
+        await read
+      })
+      expect(state.messages).toMatchObject([{ content: before.content, status: before.status }])
+      expect(collectMobileSubagents(state.messages)).toHaveLength(mode === 'withdraw' ? 0 : 1)
+      expect(state.beforeCursor).toBe(mode === 'withdraw' ? null : 'oldest')
+      getTranscript.mockResolvedValueOnce(splitPage('tail', true, 'Fresh', 'next'))
+      await act(async () => {
+        await state.reloadTranscript(first, 'reconnect')
+      })
+      expect(collectMobileSubagents(state.messages)).toEqual([])
+      expect(state.messages.map(row => row.content)).toEqual(['Fresh'])
+    }
+  )
+
   it('recovers a disjoint running page without carrying the interrupted reply into its tail', async () => {
     const history = (ids: string, active?: string, beforeCursor?: string) =>
       projectMobileRuntimeTranscript({

@@ -1,4 +1,5 @@
 import { userMessageIndex, userMessageIndices } from './editableGuidance'
+import type { JoinedReply } from './runtimeTranscript'
 import {
   blockPosition,
   replaceBlockContents,
@@ -83,10 +84,11 @@ export interface RuntimeStreamEvent {
 export type ChatAction =
   | { type: 'follow-up'; message: ChatMessage; correction?: boolean }
   | { type: 'replace'; messages: RuntimeTranscriptMessage[] }
-  | { type: 'prepend'; messages: RuntimeTranscriptMessage[] }
+  | { type: 'prepend'; messages: RuntimeTranscriptMessage[]; boundary?: JoinedReply }
   | {
       type: 'merge-latest'
       messages: RuntimeTranscriptMessage[]
+      splitReply?: ChatMessage
       running?: boolean
       recovery?: ReadonlyMap<ChatMessage, InterruptedRow>
     }
@@ -199,7 +201,7 @@ function reduceChat(
     case 'replace':
       return uniqueMessages(transcriptMessages(action.messages))
     case 'prepend':
-      return uniqueMessages(transcriptMessages(action.messages), state)
+      return uniqueMessages(transcriptMessages(action.messages), state, action.boundary)
     case 'merge-latest':
       return mergeLatestMessages(state, transcriptMessages(action.messages), action)
     case 'user-delivered': {
@@ -273,6 +275,7 @@ function toChatMessage(message: RuntimeTranscriptMessage, index: number): ChatMe
       role === 'user' ? visibleRuntimeUserMessage(message.content ?? '') : (message.content ?? ''),
     ...(message.attachments && { attachments: message.attachments }),
     runtimeDisplayItems: message.runtimeItems,
+    runtimeClientUserMessageId: message.runtimeClientUserMessageId,
     runtimeStatus: message.runtimeStatus,
     stoppedNotice: message.stoppedNotice,
     questionReplies: message.questionReplies,

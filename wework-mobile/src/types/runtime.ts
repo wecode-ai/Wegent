@@ -140,6 +140,7 @@ export interface RuntimeWorkListResponse {
 type RuntimeAssistantMetadata = Pick<
   WorkbenchMessage,
   | 'questionReplies'
+  | 'runtimeClientUserMessageId'
   | 'runtimeStatus'
   | 'stoppedNotice'
   | 'runtimeGuidanceSplitBefore'
@@ -336,7 +337,6 @@ export interface ConversationItem {
 }
 
 export interface ChatMessage extends RuntimeAssistantMetadata {
-  runtimeClientUserMessageId?: WorkbenchMessage['runtimeClientUserMessageId']
   runtimeGuidance?: boolean | null
   pendingDelivery?: boolean
   id: string
