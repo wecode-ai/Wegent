@@ -202,14 +202,14 @@ where
 
 /// Each row is either the viewer's own approved grant or one eligible
 /// entity binding. A direct grant shadows all entity roles for that Team.
-#[derive(FromMysqlRow)]
+#[derive(FromMysqlRow, serde::Serialize)]
 pub(super) struct TeamGrant {
     pub team_id: i64,
     pub owner_id: i64,
-    pub direct_role: Option<String>,
-    pub entity_type: Option<String>,
-    pub entity_id: Option<String>,
-    pub entity_role: Option<String>,
+    pub member_id: i64,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub member_role: String,
 }
 
 pub(super) async fn shared_team_grants_on(
@@ -223,20 +223,21 @@ pub(super) async fn shared_team_grants_on(
         sql,
         RouteKey::None,
         "SELECT kinds.id AS team_id, kinds.user_id AS owner_id, \
-         viewer.`role` AS direct_role, binding.entity_type AS entity_type, \
-         binding.entity_id AS entity_id, binding.`role` AS entity_role \
+         COALESCE(viewer.id,binding.id) AS member_id, \
+         COALESCE(viewer.entity_type,binding.entity_type) AS entity_type, \
+         COALESCE(viewer.entity_id,binding.entity_id) AS entity_id, \
+         COALESCE(viewer.`role`,binding.`role`) AS member_role \
          FROM kinds LEFT JOIN resource_members AS viewer \
          ON viewer.resource_type='Team' AND viewer.resource_id=kinds.id \
          AND viewer.entity_type='user' AND viewer.entity_id=? \
          AND viewer.status IN ('approved','APPROVED') \
-         LEFT JOIN resource_members AS binding ON viewer.`role` IS NULL \
+         LEFT JOIN resource_members AS binding ON viewer.id IS NULL \
          AND binding.resource_type='Team' AND binding.resource_id=kinds.id \
          AND binding.entity_type NOT IN ('user','') AND binding.entity_id IS NOT NULL \
          AND binding.status IN ('approved','APPROVED') \
          WHERE (kinds.user_id NOT IN (0, ?)) AND kinds.kind = 'Team' \
          AND kinds.namespace='default' AND kinds.name=? AND kinds.is_active=true \
-         AND (viewer.`role` IS NOT NULL OR binding.id IS NOT NULL) \
-         ORDER BY kinds.updated_at DESC, kinds.id DESC, binding.id",
+         AND (viewer.id IS NOT NULL OR binding.id IS NOT NULL)",
         vec![
             StatementArg::Str(user_id.to_string()),
             StatementArg::Int(user_id),
@@ -246,25 +247,42 @@ pub(super) async fn shared_team_grants_on(
     .await
 }
 
+/// Only expose the document while the exact grant is still approved. A new
+/// direct grant shadows entity grants, including when its role is insufficient.
+/// Keep all eligible grants so a renamed Team or revoked share can be skipped.
 pub(super) async fn authorized_team_on(
     sql: &mut dyn RequestSql,
-    id: i64,
-    owner: i64,
+    authorized: &[TeamGrant],
+    user_id: i64,
     name: &str,
 ) -> MysqlResult<Option<KindRow>> {
+    if authorized.is_empty() {
+        return Ok(None);
+    }
+    let grants = serde_json::to_string(authorized).expect("Team grant fields serialize");
     fetch_optional_as(
         sql,
         RouteKey::None,
         &format!(
-            "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.id=? AND kinds.user_id=? \
-                 AND kinds.kind='Team' AND kinds.namespace='default' AND kinds.name=? \
-                 AND kinds.is_active=true LIMIT 1"
+            "SELECT {KIND_COLUMNS} FROM JSON_TABLE(?, '$[*]' COLUMNS(\
+             team_id BIGINT PATH '$.team_id', owner_id BIGINT PATH '$.owner_id', \
+             member_id BIGINT PATH '$.member_id', entity_type VARCHAR(20) PATH '$.entity_type', \
+             entity_id VARCHAR(100) PATH '$.entity_id', member_role VARCHAR(20) PATH '$.member_role')) permitted \
+             JOIN kinds ON kinds.id=permitted.team_id AND kinds.user_id=permitted.owner_id \
+             JOIN resource_members AS current_grant ON current_grant.id=permitted.member_id \
+             AND current_grant.resource_type='Team' AND current_grant.resource_id=kinds.id \
+             AND current_grant.status IN ('approved','APPROVED') \
+             AND CAST(current_grant.entity_type AS BINARY)=CAST(permitted.entity_type AS BINARY) \
+             AND CAST(current_grant.entity_id AS BINARY)=CAST(permitted.entity_id AS BINARY) \
+             AND CAST(current_grant.`role` AS BINARY)=CAST(permitted.member_role AS BINARY) \
+             LEFT JOIN resource_members AS viewer ON viewer.resource_type='Team' \
+             AND viewer.resource_id=kinds.id AND viewer.entity_type='user' AND viewer.entity_id=? \
+             AND viewer.status IN ('approved','APPROVED') \
+             WHERE kinds.kind='Team' AND kinds.namespace='default' AND kinds.name=? \
+             AND (viewer.id=current_grant.id OR (viewer.id IS NULL AND current_grant.entity_type!='user')) \
+             AND kinds.is_active=true ORDER BY kinds.updated_at DESC, kinds.id DESC LIMIT 1"
         ),
-        vec![
-            StatementArg::Int(id),
-            StatementArg::Int(owner),
-            StatementArg::Str(name.to_owned()),
-        ],
+        vec![StatementArg::Str(grants), StatementArg::Str(user_id.to_string()), StatementArg::Str(name.to_owned())],
     )
     .await
 }

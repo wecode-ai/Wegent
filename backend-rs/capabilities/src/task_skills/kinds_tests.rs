@@ -599,23 +599,24 @@ async fn background_member_uses_cache_then_escaped_text_for_missing_rows() {
 #[tokio::test]
 async fn named_team_resolution_batches_namespace_grants_and_loads_only_the_newest_match() {
     use crate::sql_test_support::mysql_rows::{MysqlRows, Value::*};
-    for candidates in [2_i64, 100] {
+    // The second case models Team 2 disappearing before the final read.
+    for (candidates, newest_live) in [(2_i64, 2), (2, 1), (100, 2)] {
         let fixture = MysqlRows::start_results(move |sql| {
-            if sql.contains("AS direct_role") {
+            if sql.contains("AS member_role") {
                 // The newest candidate's matched namespace has insufficient access.
                 // The next two matches must be ranked by Team order, not resolver order.
                 let grant = |id: i64, role: &str| {
                     vec![
                         ("team_id", I64(id)),
                         ("owner_id", I64(id + 1000)),
-                        ("direct_role", Null),
+                        ("member_id", I64(id + 100)),
                         ("entity_type", Text("namespace".into())),
                         // An older binding uses another spelling of namespace 2.
                         (
                             "entity_id",
                             Text(if id == 1 { "02".into() } else { id.to_string() }),
                         ),
-                        ("entity_role", Text(role.to_owned())),
+                        ("member_role", Text(role.to_owned())),
                     ]
                 };
                 let mut rows = vec![grant(candidates + 1, "Viewer")];
@@ -633,10 +634,10 @@ async fn named_team_resolution_batches_namespace_grants_and_loads_only_the_newes
                 let rows = vec![member(1), member(2), member(candidates + 1)];
                 return (rows[0].clone(), rows);
             }
-            if sql.contains("WHERE kinds.id=?") {
+            if sql.contains("FROM JSON_TABLE(") {
                 let team = vec![
-                    ("kinds_id", I64(2)),
-                    ("kinds_user_id", I64(1002)),
+                    ("kinds_id", I64(newest_live)),
+                    ("kinds_user_id", I64(newest_live + 1000)),
                     ("kinds_kind", Text("Team".into())),
                     ("kinds_name", Text("demo".into())),
                     ("kinds_namespace", Text("default".into())),
@@ -659,13 +660,14 @@ async fn named_team_resolution_batches_namespace_grants_and_loads_only_the_newes
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(team.kinds_id, 2);
+        assert_eq!(team.kinds_id, newest_live);
+        assert_eq!(team.kinds_user_id, newest_live + 1000);
         let reads: Vec<_> = fixture
             .requests()
             .into_iter()
             .filter(|query| query.sql.starts_with("SELECT "))
             .collect();
         assert_eq!(reads.len(), 5, "{reads:?}");
-        assert_eq!(reads.last().unwrap().first_integer, Some(2));
+        assert_eq!(reads.last().unwrap().args, 3);
     }
 }

@@ -8,25 +8,28 @@ use crate::permissions::ResolutionPurpose;
 use crate::request_sql::RequestSql;
 use brz_mysql::{Mysql, MysqlResult};
 use brz_redis::Redis;
+use repo::TeamGrant;
 use std::collections::HashMap;
-
-#[derive(Clone, Copy)]
-struct Candidate {
-    rank: usize,
-    id: i64,
-    owner: i64,
-}
 
 #[derive(Default)]
 struct Bindings {
     ids: Vec<String>,
-    // One matched entity grants the newest eligible Team bearing that ID.
-    newest: HashMap<String, Candidate>,
+    teams: HashMap<String, Vec<TeamGrant>>,
+}
+
+impl Bindings {
+    fn authorize(mut self, matched: Vec<String>, teams: &mut Vec<TeamGrant>) {
+        for id in matched {
+            if let Some(granted) = self.teams.remove(&id) {
+                teams.extend(granted);
+            }
+        }
+    }
 }
 
 #[derive(Default)]
 struct Grants {
-    winner: Option<Candidate>,
+    authorized: Vec<TeamGrant>,
     order: Vec<String>,
     entities: HashMap<String, Bindings>,
 }
@@ -34,45 +37,38 @@ struct Grants {
 impl Grants {
     fn collect(rows: Vec<repo::TeamGrant>) -> Self {
         let mut grants = Self::default();
-        for (rank, row) in rows.into_iter().enumerate() {
-            let team = Candidate {
-                rank,
-                id: row.team_id,
-                owner: row.owner_id,
-            };
-            if let Some(role) = row.direct_role {
-                if role.is_empty() || reporter_or_above(&role) {
-                    grants.winner = Some(team);
-                    // Later grants cannot beat this direct share.
-                    break;
+        for row in rows {
+            if row.entity_type == "user" {
+                if row.member_role.is_empty() || reporter_or_above(&row.member_role) {
+                    grants.authorized.push(row);
                 }
                 continue;
             }
-            let (Some(kind), Some(id), Some(role)) =
-                (row.entity_type, row.entity_id, row.entity_role)
-            else {
-                continue;
-            };
-            if kind.is_empty() || id.is_empty() || !reporter_or_above(&role) {
+            let kind = &row.entity_type;
+            if kind.is_empty() || row.entity_id.is_empty() || !reporter_or_above(&row.member_role) {
                 continue;
             }
             // The namespace resolver compares numeric IDs, including padded aliases.
             let id = if kind == "namespace" {
-                let Ok(value) = id.trim().parse::<i64>() else {
+                let Ok(value) = row.entity_id.trim().parse::<i64>() else {
                     continue;
                 };
                 value.to_string()
             } else {
-                id
+                row.entity_id.clone()
             };
             let group = grants.entities.entry(kind.clone()).or_insert_with(|| {
-                grants.order.push(kind);
+                grants.order.push(kind.clone());
                 Bindings::default()
             });
-            group.newest.entry(id.clone()).or_insert_with(|| {
-                group.ids.push(id);
-                team
-            });
+            group
+                .teams
+                .entry(id.clone())
+                .or_insert_with(|| {
+                    group.ids.push(id);
+                    Vec::new()
+                })
+                .push(row);
         }
         grants
     }
@@ -87,17 +83,13 @@ impl<M: Mysql, R: Redis> KindCacheStore<'_, M, R> {
     ) -> MysqlResult<Option<KindRow>> {
         let rows = repo::shared_team_grants_on(sql, user_id, name).await?;
         let Grants {
-            mut winner,
+            mut authorized,
             order,
-            entities,
+            mut entities,
         } = Grants::collect(rows);
         if let Some(resolvers) = self.resolvers {
             for kind in order {
-                let group = &entities[&kind];
-                let best = group.newest[&group.ids[0]];
-                if winner.is_some_and(|team| team.rank < best.rank) {
-                    break;
-                }
+                let group = entities.remove(&kind).expect("collected binding type");
                 let matched = resolvers
                     .match_bindings_on(
                         &mut &*self.mysql,
@@ -108,18 +100,65 @@ impl<M: Mysql, R: Redis> KindCacheStore<'_, M, R> {
                         ResolutionPurpose::ResourceAccess,
                     )
                     .await?;
-                for id in matched {
-                    if let Some(&team) = group.newest.get(&id)
-                        && winner.is_none_or(|current| team.rank < current.rank)
-                    {
-                        winner = Some(team);
-                    }
-                }
+                group.authorize(matched, &mut authorized);
             }
         }
-        let Some(team) = winner else {
-            return Ok(None);
+        repo::authorized_team_on(sql, &authorized, user_id, name).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recheck_keeps_all_direct_and_same_entity_candidates_with_their_owners() {
+        let grant = |id, direct: Option<&str>, entity: &str| repo::TeamGrant {
+            team_id: id,
+            owner_id: id + 1000,
+            member_id: id + 100,
+            entity_type: if direct.is_some() {
+                "user"
+            } else {
+                "namespace"
+            }
+            .into(),
+            entity_id: entity.into(),
+            member_role: direct.unwrap_or("Reporter").into(),
         };
-        repo::authorized_team_on(sql, team.id, team.owner, name).await
+        let mut grants = Grants::collect(vec![
+            grant(5, Some("Viewer"), "2"),
+            grant(4, Some("Reporter"), "2"),
+            grant(3, Some(""), "2"),
+            grant(2, None, "2"),
+            grant(1, None, "02"),
+            grant(6, None, "3"),
+        ]);
+        let group = grants.entities.remove("namespace").unwrap();
+        assert_eq!(group.ids, ["2", "3"]);
+        group.authorize(vec!["2".into()], &mut grants.authorized);
+        let proofs: Vec<_> = grants
+            .authorized
+            .iter()
+            .map(|row| {
+                (
+                    row.team_id,
+                    row.owner_id,
+                    row.member_id,
+                    row.entity_type.as_str(),
+                    row.entity_id.as_str(),
+                    row.member_role.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            proofs,
+            [
+                (4, 1004, 104, "user", "2", "Reporter"),
+                (3, 1003, 103, "user", "2", ""),
+                (2, 1002, 102, "namespace", "2", "Reporter"),
+                (1, 1001, 101, "namespace", "02", "Reporter"),
+            ]
+        );
     }
 }
