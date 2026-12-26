@@ -53,7 +53,7 @@ enum SessionUpdate {
     Touch,
     Forget,
     Remember(i64),
-    Recover { previous: i64, replacement: i64 },
+    Recover(i64),
 }
 
 pub(super) enum Candidate {
@@ -119,7 +119,7 @@ impl<'a> Conversation<'a> {
         };
         let key = self.conversation_key(conversation_id);
         let update = if let Some(recovery) = recovery {
-            let (previous_id, previous) = recovery
+            let previous = recovery
                 .previous
                 .as_ref()
                 .context("Missing DingTalk recovery mapping")?;
@@ -133,10 +133,7 @@ impl<'a> Conversation<'a> {
             if replaced == 0 {
                 return Ok(());
             }
-            SessionUpdate::Recover {
-                previous: *previous_id,
-                replacement: task_id,
-            }
+            SessionUpdate::Recover(task_id)
         } else {
             let options =
                 SetOptions::default().with_expiration(SetExpiration::Seconds(CONVERSATION_TTL));
@@ -193,7 +190,7 @@ impl<'a> Conversation<'a> {
             task_id(&serde_json::from_slice(raw.as_ref())?) == Some(previous_task_id),
             "DingTalk conversation changed during recovery"
         );
-        lease.previous = Some((previous_task_id, raw));
+        lease.previous = Some(raw);
         Ok(lease)
     }
 
@@ -283,12 +280,12 @@ impl<'a> Conversation<'a> {
                 .transpose()?
                 .unwrap_or(Value::Null);
             self.validate_session(&previous, session_key)?;
-            if let SessionUpdate::Recover {
-                previous: expected, ..
-            } = update
-                && task_id(&previous["chat_task_id"]) != Some(expected)
+            // Read the primary mapping after the mirror snapshot. A reset that
+            // follows this read still fences the mirror write through its CAS.
+            if let SessionUpdate::Recover(replacement) = update
+                && task_id(&cache_value(redis, &self.conversation_key(conversation_id)).await?)
+                    != Some(replacement)
             {
-                // A reset or a newer turn already changed the private session.
                 return Ok(());
             }
             if previous.is_null() {
@@ -323,9 +320,8 @@ impl<'a> Conversation<'a> {
                 }
             }
             match update {
-                SessionUpdate::Remember(id) => previous["chat_task_id"] = json!(id),
-                SessionUpdate::Recover { replacement, .. } => {
-                    previous["chat_task_id"] = json!(replacement);
+                SessionUpdate::Remember(id) | SessionUpdate::Recover(id) => {
+                    previous["chat_task_id"] = json!(id);
                 }
                 SessionUpdate::Forget => previous["chat_task_id"] = Value::Null,
                 SessionUpdate::Touch => {}
@@ -371,7 +367,7 @@ impl<'a> Conversation<'a> {
 pub(super) struct RecoveryLease {
     redis: RedisService,
     ownership: Option<(String, String)>,
-    previous: Option<(i64, RedisBytes)>,
+    previous: Option<RedisBytes>,
 }
 
 impl RecoveryLease {
