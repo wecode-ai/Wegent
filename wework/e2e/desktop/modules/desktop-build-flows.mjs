@@ -1,3 +1,4 @@
+import { verifyDeviceManagementScope } from './device-management.mjs'
 import {
   openProjectConversation,
   submitProjectConversation,
@@ -1276,35 +1277,6 @@ export async function verifyWeworkAppDeviceRegistrationFlow(control, cloudEnviro
   await control.command('navigate', 'body', { value: '/' })
 }
 
-async function verifyDeviceManagementScope(control, remoteDeviceId) {
-  const identity = '[data-testid="device-management-identity"]'
-  const inventory = '[data-testid="device-plugins-inventory"]'
-  const catalog = '[data-testid="device-auth-catalog"]'
-  await control.command('clickWhenEnabled', `[data-testid="cloud-work-select-${remoteDeviceId}"]`)
-  await control.command(
-    'clickWhenEnabled',
-    `[data-testid="device-management-open-${remoteDeviceId}"]`
-  )
-  await control.command('waitFor', identity, { text: remoteDeviceId, visible: true })
-  await control.command('waitFor', inventory, { visible: true })
-  await control.command('clickWhenEnabled', '[data-testid="device-management-tab-auth"]')
-  await control.command('waitFor', catalog, { visible: true })
-  await control.command('clickWhenEnabled', '[data-testid="device-management-select"]')
-  await control.command(
-    'clickWhenEnabled',
-    `[data-testid="device-management-select-option-${REMOTE_DOCKER_DEVICE_ID}"]`
-  )
-  await control.command('waitFor', identity, { text: REMOTE_DOCKER_DEVICE_ID, visible: true })
-  await control.command('waitFor', '[data-testid="device-management-offline"]', { visible: true })
-  assert.equal(
-    Number(await control.command('getElementCount', `${inventory}, ${catalog}`)),
-    0,
-    'Switching to an offline device retained the online device’s plugins or connections'
-  )
-  await control.command('clickWhenEnabled', '[data-testid="device-management-close"]')
-  await control.command('waitFor', '[data-testid="device-management-dialog"]', { visible: false })
-}
-
 export async function verifyCloudWorkDeviceRenames(control, cloudEnvironment, remoteDeviceId) {
   const appDevice = await cloudEnvironment.waitForConnectedAppDevice()
   const appCardId = appDevice.execution_target_id
@@ -1376,7 +1348,11 @@ export async function verifyCloudWorkDeviceRenames(control, cloudEnvironment, re
     await control.command('waitFor', `${card(id)} h3`, { text: name })
     assert.equal(await readName(id), name, `The registered name was not persisted for ${id}`)
   }
-  await verifyDeviceManagementScope(control, remoteDeviceId)
+  await verifyDeviceManagementScope(control, {
+    remote: remoteDeviceId,
+    local: appDevice.app_device_id,
+    offline: REMOTE_DOCKER_DEVICE_ID,
+  })
   await control.command('navigate', 'body', { value: '/' })
 }
 

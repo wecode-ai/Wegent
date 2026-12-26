@@ -27,6 +27,8 @@ Open **Left sidebar → Plugins → Manage plugins → Manage by device**. You c
 - **App sign-in** lists apps registered with the device runtime. For connections offered only by a plugin, manage authorization in its details. Expand an app to check its account, sign in, check dependencies or verify again. Native Git device-code sign-in applies to the target device. Managed authorization may need plugins on this computer. Account authorization and dependency changes can affect other devices using that account. For local-only actions, open **Plugins → plugin details → App authorization** on the computer named in the prompt. The mailbox list only confirms configuration.
 - **Skills** shows available skills, sources and paths. Refresh reloads only the current list.
 
+App sign-in requires a connection service on the selected device, even when that device is online and can list plugins. If the service stays unavailable, check that it is running. For self-hosted remote devices, install the complete Executor distribution with the connection runtime.
+
 Another computer must allow [remote access to local tasks](./devices.md). If a device goes offline or loses access, reconnect it and refresh, or select another device. Edit local MCP servers and plugin configuration on the computer that owns them.
 
 ### Local installation and synchronization to other devices
