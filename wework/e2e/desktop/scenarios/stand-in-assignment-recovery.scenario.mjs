@@ -15,6 +15,7 @@ import {
 } from '../modules/workspace-flows.mjs'
 import {
   assistantMessage,
+  codexRequestMetadata,
   createSse,
   latestModelInputText,
   readRequestBody,
@@ -48,7 +49,7 @@ export function createDesktopScenario({
       )
     }
     assert.ok(threadId)
-    const gate = { ...Promise.withResolvers(), threadId }
+    const gate = { ...Promise.withResolvers(), threadId, started: false }
     heldResponse = gate
     let assignmentId
     try {
@@ -57,7 +58,9 @@ export function createDesktopScenario({
         () => rpc('runtime.tasks.get', { taskId }),
         ({ task }) =>
           gate.started &&
-          task?.runtimeHandle.origin.assignmentId === first.human_task_binding.assignmentId,
+          task?.running === true &&
+          task.threadId === threadId &&
+          task.runtimeHandle.origin.assignmentId === first.human_task_binding.assignmentId,
         'The first redelivery did not reach the model on the existing task'
       )
       assignmentId = (await redeliver()).human_task_binding.assignmentId
@@ -299,7 +302,8 @@ export function createDesktopScenario({
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
-      if (heldResponse && body.client_metadata?.thread_id === heldResponse.threadId) {
+      // The same role's background chat can reach the model before the Issue turn.
+      if (heldResponse && codexRequestMetadata(body)?.thread_id === heldResponse.threadId) {
         heldResponse.started = true
         await heldResponse.promise
       }

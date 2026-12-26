@@ -23,7 +23,7 @@ import { useIndependentIssueTaskActions } from './useIndependentIssueTaskActions
 import { IssueProjectEnvironmentPicker } from './IssueProjectEnvironmentPicker'
 import { SharedIssueSourceButton } from './SharedIssueSourceButton'
 import { TaskDescriptionEditor } from './TaskDescriptionEditor'
-import { peerIssueActivity } from './peerIssueActivity'
+import { usePeerIssueActivity } from './peerIssueActivity'
 import { TaskIssueShareFiles } from './TaskIssueShareFiles'
 
 export function IndependentIssueDialog(
@@ -47,6 +47,7 @@ export function IndependentIssueDialog(
     i18n.language.startsWith('zh') ? 'zh-CN' : 'en'
   )
   const { api, collaborationApi } = props
+  const peerIssueActivity = usePeerIssueActivity()
   const workbench = useWorkbench()
   const { agentResourceApi } = workbench.services
   const devices = workbench.state.devices
