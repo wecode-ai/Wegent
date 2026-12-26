@@ -1,3 +1,4 @@
+import { recordComposerDiagnostic } from '@/components/chat/composer/composerDiagnostics'
 import type { ComposerExternalMentionCandidate } from '@/components/chat/composer/composerTextareaTypes'
 import type {
   RightWorkspaceBrowserState,
@@ -843,6 +844,15 @@ export function createBrowserMentionIndex(
     const previous = lastRefs.get(key)
     if (previous?.tab === tab && previous?.category === category) return
     const entry = buildMentionEntry(tab, category, previous?.address)
+    if (import.meta.env.VITE_WEWORK_E2E === 'true') {
+      recordComposerDiagnostic('browser-search', {
+        reason: entry ? 'indexed' : 'excluded',
+        dataKind: tab?.activity,
+        sourceValueLength: tab?.url?.length,
+        hasContent: Boolean(tab?.documentId && tab.nativeLabel),
+        disabled: tab?.isLoading,
+      })
+    }
     if (!entry || !tab) {
       index.remove(key)
       lastRefs.delete(key)
@@ -868,7 +878,17 @@ export function createBrowserMentionIndex(
     sync,
     pruneClosed: (states, limit) =>
       tracker.pruneClosed(states, limit, key => syncKey(key, undefined, '')),
-    search: query => (tracker.ready ? index.search(query, limit) : []),
+    search(query) {
+      const hits = tracker.ready ? index.search(query, limit) : []
+      if (import.meta.env.VITE_WEWORK_E2E === 'true') {
+        recordComposerDiagnostic('browser-search', {
+          reason: 'results',
+          valueLength: query.length,
+          eventCount: hits.length,
+        })
+      }
+      return hits
+    },
   }
 }
 

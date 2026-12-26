@@ -111,6 +111,12 @@ mod tests {
         let launch = CodexLaunchConfig::default();
         for (entry, bytes) in [
             (
+                "turn",
+                future_size(|| {
+                    client.run_turn_with_cancel(ExecutionRequest::default(), Default::default())
+                }),
+            ),
+            (
                 "request",
                 future_size(|| client.request_once("thread/read", json!({}))),
             ),

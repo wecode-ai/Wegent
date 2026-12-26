@@ -319,13 +319,11 @@ and CLI suites, while a `packages/chat-core/` change runs both Frontend and
 Wework checks. Changes to the test workflows or the classifier itself select
 every module so CI orchestration changes receive full validation.
 
-Apply the `ci:all` label to a PR to bypass path classification and force every
-module test, the platform E2E suite, Wework browser and desktop E2E, and the
-Wework macOS memory gate. This is useful when changed paths might not capture
-the full blast radius of a change. All three test workflows respond to label
-events; without `ci:all`, test selection still follows the changed paths.
-The Wework macOS memory gate runs only for non-draft PRs carrying `ci:all`;
-Regular PRs, scheduled runs, and manual runs do not trigger memory E2E.
+For full regression coverage, add the `ci:all` label to a non-draft PR. Adding
+the label triggers checks without another commit. Keep it on the PR so subsequent
+pushes also bypass path filtering and run lint, Plugin Auth SDK checks, all module
+tests, platform E2E, Wework browser and desktop E2E, and the Wework macOS memory
+gate. Scheduled and manual runs omit the memory gate.
 
 Platform E2E selects tests by changed paths on PRs and merge queue commits.
 Platform E2E and Rust tests cover source-only changes in the task execution

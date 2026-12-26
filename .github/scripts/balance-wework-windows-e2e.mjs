@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { coreRunnerSlots } from './core-runner-slots.mjs'
 
-import { expandDesktopCheckpoints } from '../../wework/e2e/desktop/checkpoints.mjs'
+import { CHECKPOINT_RESOURCE_BUDGETS, expandDesktopCheckpoints } from '../../wework/e2e/desktop/checkpoints.mjs'
 
 const measurements = JSON.parse(
   readFileSync(new URL('../ci/wework-windows-checkpoint-durations.json', import.meta.url))
@@ -191,4 +191,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     Number(process.env.CORE_RUNNER_SCALE ?? 1)
   )
   console.log(`matrix=${JSON.stringify(matrix)}`)
+  if (process.argv.includes('--cloud-shards')) {
+    const cloud = matrix.include.filter(shard =>
+      expandDesktopCheckpoints(shard.segments.split(',')).some(
+        checkpoint => CHECKPOINT_RESOURCE_BUDGETS.get(checkpoint) !== 'local'
+      )
+    )
+    console.log(`cloud=${JSON.stringify(cloud.map(shard => shard.id))}`)
+  }
 }
