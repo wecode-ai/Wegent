@@ -47,10 +47,15 @@ impl IndexedTasks {
     }
 
     pub(super) fn get_mut(&mut self, id: &str) -> Option<&mut RuntimeTaskLink> {
-        self.encoded.remove(id);
-        let task = self.links.get_mut(id)?;
+        let task = self.transcript_mut(id)?;
         task.task_list_connection_events = Default::default();
         Some(task)
+    }
+
+    // Only transcript edits leave the live subscription layout untouched.
+    pub(super) fn transcript_mut(&mut self, id: &str) -> Option<&mut RuntimeTaskLink> {
+        self.encoded.remove(id);
+        self.links.get_mut(id)
     }
 
     pub(super) fn update<T>(

@@ -266,16 +266,29 @@ fn released_task_reads_only_its_pending_local_ci_wakeups() {
     })
     .unwrap();
     let db = open(&path).unwrap();
-    let found = load(&db, Scope::PendingTask("task")).unwrap();
+    let found = load(&db, Scope::PendingTask("task", "")).unwrap();
     assert_eq!(found["operations"], json!({"eligible":waiting}));
     let mut query = db.prepare(PENDING_TASK_SQL).unwrap();
     let ids = query
-        .query_map(["task"], |row| row.get::<_, String>(1))
+        .query_map(["task", ""], |row| row.get::<_, String>(1))
         .unwrap()
         .collect::<rusqlite::Result<Vec<_>>>()
         .unwrap();
     assert_eq!(ids, ["eligible"]);
     assert!(query.get_status(StatementStatus::VmStep) < 100);
+    db.execute("UPDATE records SET value=json_set(value,'$.pending_wakeup',json('true'),'$.cloud_subscription',NULL) WHERE task='task' AND id LIKE 'other-%'", []).unwrap();
+    let mut next = db.prepare(PENDING_TASK_SQL).unwrap();
+    let id: String = next
+        .query_row(["task", "other-998"], |row| row.get(1))
+        .unwrap();
+    assert_eq!(id, "other-999");
+    assert!(next.get_status(StatementStatus::VmStep) < 100);
+    assert!(
+        load(&db, Scope::PendingTask("task", "other-999")).unwrap()["operations"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

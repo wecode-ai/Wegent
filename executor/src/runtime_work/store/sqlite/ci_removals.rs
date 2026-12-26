@@ -389,6 +389,41 @@ fn peers_apply_only_new_ci_removals_and_reload_after_other_writes() {
         1
     );
     check_owner(&lagging);
+    let owner_slots = || {
+        owner
+            .read_task("task", |task| {
+                task.task_list_connection_events
+                    .slots
+                    .get()
+                    .cloned()
+                    .flatten()
+            })
+            .unwrap()
+            .unwrap()
+    };
+    let slots = owner_slots();
+    owner
+        .record_shell_message(
+            "task",
+            "turn",
+            Some(serde_json::json!({
+                "role":"user","id":"message","content":"Continue"
+            })),
+            None,
+            |_| {},
+        )
+        .unwrap();
+    assert!(Arc::ptr_eq(&slots, &owner_slots()));
+    assert_eq!(
+        owner.read_task("task", |task| task
+            .projected_ci_subscription("keep")
+            .is_some()),
+        Some(true)
+    );
+    assert_eq!(
+        owner.read_task("task", |task| task.projected_ci_subscription("e").is_none()),
+        Some(true)
+    );
 }
 
 #[test]

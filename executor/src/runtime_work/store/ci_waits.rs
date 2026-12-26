@@ -43,7 +43,9 @@ impl RuntimeTaskLink {
     pub(in crate::runtime_work) fn projected_ci_subscription(&self, key: &str) -> Option<&Value> {
         let items = self.runtime_handle[CONNECTION_EVENT_SUBSCRIPTIONS].as_array()?;
         let slots = subscription_slots(self, items)?;
-        items.get(*slots.get(key)?)
+        items
+            .get(*slots.get(key)?)
+            .filter(|item| item["subscription_key"] == key)
     }
 }
 

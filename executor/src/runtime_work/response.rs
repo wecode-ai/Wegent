@@ -104,7 +104,7 @@ type SubscriptionSlots = Arc<std::collections::HashMap<String, usize>>;
 pub(crate) struct TaskListEventHistory {
     shared: OnceLock<Arc<Mutex<Weak<Value>>>>,
     projected: Option<Arc<Value>>,
-    // Only shared across point removals. Every ordinary task mutation resets this index.
+    // Point removals and transcript-only edits preserve subscription positions.
     pub(super) slots: OnceLock<Option<SubscriptionSlots>>,
 }
 

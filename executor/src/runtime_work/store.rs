@@ -2841,7 +2841,7 @@ impl RuntimeWorkStore {
             return None;
         }
         let mut index = self.index.lock().expect("runtime work index poisoned");
-        let task = index.tasks.get_mut(task_id)?;
+        let task = index.tasks.transcript_mut(task_id)?;
         if task.runtime != "codex" {
             return None;
         }
@@ -3247,7 +3247,7 @@ impl RuntimeWorkStore {
             .index
             .lock()
             .map_err(|_| io::Error::other("Runtime index lock is poisoned"))?;
-        let Some(task) = index.tasks.get_mut(task_id) else {
+        let Some(task) = index.tasks.transcript_mut(task_id) else {
             return Ok(None);
         };
         if !guard(task) {
@@ -3289,6 +3289,7 @@ impl RuntimeWorkStore {
             .and_then(Value::as_array)
             .map_or(0, Vec::len);
         let mut next = task.clone();
+        next.task_list_connection_events = Default::default();
         let before = MetadataSnapshot::capture(task);
         let lifecycle_before = task_lifecycle(task);
         let selected_prompt =
@@ -3421,7 +3422,22 @@ impl RuntimeWorkStore {
                 let observation = lifecycle_changed
                     .then(|| super::stand_in_telemetry::snapshot(&next))
                     .flatten();
+                // A message-only write keeps the subscription keys in place.
+                // Never carry the cached public response across a task replacement.
+                let slots = if metadata_changed {
+                    None
+                } else {
+                    task.task_list_connection_events
+                        .slots
+                        .get()
+                        .cloned()
+                        .flatten()
+                };
                 index.replace_task(next);
+                if let Some(slots) = slots {
+                    let task = index.tasks.transcript_mut(task_id).expect("replaced task");
+                    task.task_list_connection_events.slots = Some(slots).into();
+                }
                 self.enqueue_stand_in(observation);
                 if let Some(committed) = committed.take() {
                     committed();

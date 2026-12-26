@@ -48,11 +48,7 @@ impl RuntimeWorkRpcHandler {
                     },
                 };
                 let result = match task {
-                    Some(task) => {
-                        handler
-                            .dispatch_subscription_operations(false, false, Some(&task))
-                            .await
-                    }
+                    Some(task) => handler.dispatch_released_ci_waits(&task).await,
                     None => {
                         handler
                             .dispatch_conversation_connection_events(false, false)

@@ -819,10 +819,8 @@ impl RuntimeWorkRpcHandler {
                 .finish_cloud_connection_cancellation(&id, &mut record)
                 .await;
             self.stop_unbound_temporary_provider(&record).await?;
-            if ci_only
-                && (self.check_ci_identity(context, &link).is_err()
-                    || !ci::can_read_subscription(&record, &link))
-            {
+            // Former assignees can stop their wait, not read its observations.
+            if record["ci_binding"].is_string() {
                 return Ok(json!({"subscription":{"subscription_key":key,"status":"cancelled"}}));
             }
             return Ok(json!({"subscription":public_subscription(&record)}));
@@ -955,17 +953,63 @@ impl RuntimeWorkRpcHandler {
         // Run durable inquiry polling concurrently with ordinary subscription
         // dispatch so a slow DingTalk status check never delays regular events.
         let inquiries = self.poll_dingtalk_inquiries(maintenance);
-        let subscriptions = self.dispatch_subscription_operations(maintenance, collect, None);
+        let subscriptions = self.dispatch_subscription_operations(maintenance, collect);
         let (inquiry_result, subscription_result) = tokio::join!(inquiries, subscriptions);
         inquiry_result?;
         subscription_result
     }
 
-    pub(in crate::runtime_work::handler) async fn dispatch_subscription_operations(
+    // A single accepted event can occupy the conversation. Leave the remaining
+    // wakeups in the journal until its next release, without reading their payloads.
+    pub(in crate::runtime_work::handler) async fn dispatch_released_ci_waits(
+        &self,
+        task: &str,
+    ) -> Result<(), AppIpcError> {
+        let path = self.event_subscription_path();
+        let mut after = String::new();
+        while !self.is_busy_for_message_sequence(task) {
+            let next = event_store::read(
+                &path,
+                event_store::Scope::PendingTask(task, &after),
+                |state| {
+                    Ok(state["operations"]
+                        .as_object()
+                        .unwrap()
+                        .iter()
+                        .next()
+                        .map(|(id, record)| (id.clone(), record.clone())))
+                },
+            )?;
+            let Some((id, record)) = next else {
+                break;
+            };
+            if record["task_id"] != task
+                || record["status"] != "pending"
+                || !record["ci_binding"].is_string()
+                || record["pending_wakeup"] != true
+                || !record["cloud_subscription"].is_null()
+            {
+                return Err(invalid("Invalid local CI wakeup"));
+            }
+            let mut project = false;
+            if let Err(error) = Box::pin(self.poll_subscription(&id, record, &mut project)).await {
+                log_executor_event(
+                    "Conversation event processing deferred",
+                    &[("code", error.code)],
+                );
+            }
+            if project {
+                self.reconcile_task_projection(&event_store::lock_projection(task))?;
+            }
+            after = id;
+        }
+        Ok(())
+    }
+
+    async fn dispatch_subscription_operations(
         &self,
         maintenance: bool,
         collect: bool,
-        released_task: Option<&str>,
     ) -> Result<(), AppIpcError> {
         if maintenance
             && self
@@ -979,19 +1023,13 @@ impl RuntimeWorkRpcHandler {
         }
         let records = event_store::read(
             &self.event_subscription_path(),
-            released_task.map_or(
-                event_store::Scope::ActiveOperations,
-                event_store::Scope::PendingTask,
-            ),
+            event_store::Scope::ActiveOperations,
             |state| {
                 Ok(state["operations"]
                     .as_object()
                     .unwrap()
                     .iter()
                     .filter(|(_, record)| {
-                        if released_task.is_some() {
-                            return true; // PendingTask selects only the released task's local CI wakeups.
-                        }
                         if maintenance || local_timeout_due(record, now_ms()) {
                             return true;
                         }

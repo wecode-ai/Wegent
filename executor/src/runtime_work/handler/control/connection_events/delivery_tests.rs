@@ -1007,7 +1007,7 @@ url = git@git.example:other/repo.git
     }
     if delegated {
         // A pending event must start the next turn without a maintenance pass.
-        Box::pin(handler.dispatch_subscription_operations(false, false, Some("caller")))
+        Box::pin(handler.dispatch_released_ci_waits("caller"))
             .await
             .unwrap();
     } else {
@@ -1523,6 +1523,11 @@ async fn verify_point_cancellations(
                 .unwrap()
         };
         let before = slots();
+        handler
+            .store
+            .append_codex_platform_input("caller", json!({"role":"user","content":key}))
+            .unwrap();
+        assert!(std::sync::Arc::ptr_eq(&before, &slots()));
         Box::pin(handler.dispatch_conversation_connection_events(true, false))
             .await
             .unwrap();
@@ -1642,6 +1647,12 @@ async fn verify_reassigned_issue_listing(
             .await
             .unwrap();
         assert_eq!(result["subscription"]["status"], "cancelled");
+        if key == "active-checks" {
+            assert_eq!(
+                result["subscription"],
+                json!({"subscription_key":key,"status":"cancelled"})
+            );
+        }
     }
 }
 
