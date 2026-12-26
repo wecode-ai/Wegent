@@ -1299,6 +1299,53 @@ describe('creating a conversation on the only computer', () => {
     expect(state.connectionError).toBe('Socket unavailable')
   })
 
+  it.each(['older first', 'latest first', 'older failed'])(
+    'keeps the reconnect running state when loading older messages (%s)',
+    async order => {
+      mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+      await mount()
+      const item = state.conversations[0]!
+      const page = {
+        taskId: item.address.taskId,
+        running: true,
+        beforeCursor: 'previous',
+        messages: [{ id: 'latest', role: 'user', content: 'latest' }],
+      }
+      mocks.transcript.mockResolvedValueOnce(page)
+      await act(() => state.openConversation(item))
+      expect(state.running).toBe(true)
+
+      const latest = deferred<typeof page>()
+      const older = deferred<typeof page>()
+      mocks.transcript.mockReturnValueOnce(latest.promise).mockReturnValueOnce(older.promise)
+      await act(() => mocks.conversationSubscribe.mock.lastCall![2]())
+      let loading!: Promise<void>
+      await act(() => {
+        loading = state.loadMoreMessagesBefore()
+      })
+      const finishLatest = () => act(async () => latest.resolve({ ...page, running: false }))
+      if (order === 'latest first') await finishLatest()
+      await act(async () => {
+        if (order === 'older failed') older.reject(new Error('offline'))
+        else
+          older.resolve({
+            ...page,
+            beforeCursor: 'oldest',
+            messages: [{ id: 'older', role: 'user', content: 'older' }],
+          })
+        await loading
+      })
+      if (order !== 'latest first') await finishLatest()
+
+      expect(state.running).toBe(false)
+      expect(state.conversations[0]!.running).toBe(false)
+      expect(state.messages.map(row => row.content)).toEqual(
+        order === 'older failed' ? ['latest'] : ['older', 'latest']
+      )
+      expect(state.connectionError).toBe(order === 'older failed' ? 'offline' : null)
+    }
+  )
+
   it('retries from the latest page when access is revoked during an older-page retry', async () => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     await mount()

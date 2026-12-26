@@ -21,6 +21,7 @@ import { applyGuidanceEvent, projectMobileGuidance } from './mobileGuidance'
 import {
   appendTextDelta,
   textDeltaTarget,
+  transcriptEventIdentity,
   parseRecord,
   record,
   stringValue,
@@ -48,7 +49,7 @@ import {
 } from './requestUserInput'
 
 import { visibleRuntimeUserMessage } from './runtimeUserMessage'
-import { completedContent, eventBase } from '../../../packages/chat-core/src/response-api-decoder'
+import { completedContent } from '../../../packages/chat-core/src/response-api-decoder'
 import { resolveCompletedAssistantItemId } from '../../../packages/chat-core/src/runtime-turn-updates'
 import {
   acceptsChildCreation,
@@ -185,10 +186,9 @@ export function chatReducer(state: ChatMessage[], action: ChatAction): ChatMessa
     return retainMessageOrder(bound, resolveMobileUserInput(reconcileMobileSnapshot(state, next)))
   }
   const reduced = reduceChat(state, action)
+  if (reduced === state) return state
   const removed =
     action.type === 'prepend' || action.type === 'merge-latest' ? action.superseded : undefined
-  // An empty older page may still withdraw a nested child in a retained row.
-  if (reduced === state && !removed?.size) return state
   const reconciled = reconcileMobileSnapshot(
     state,
     reduced,
@@ -848,38 +848,6 @@ function updateAssistantById(
     ]
   }
   return state.map((message, messageIndex) => (messageIndex === index ? update(message) : message))
-}
-
-function eventThread(source: Record<string, unknown>) {
-  const camel = idValue(source.threadId)
-  const snake = idValue(source.thread_id)
-  if (camel && snake && camel !== snake) return null
-  return camel ?? snake
-}
-
-// Codex sends the admitted task on start and settlement. A colliding turn
-// ID is not proof that a receipt belongs to the conversation being read.
-export function transcriptEventIdentity(
-  payload: Record<string, unknown>,
-  data = eventData(payload)
-) {
-  const base = eventBase(payload, data)
-  if (data.taskId != null && idValue(data.taskId) !== base.taskId) return
-  const thread = eventThread(payload)
-  const inner = eventThread(data)
-  if (thread === null || inner === null || (thread && inner && thread !== inner)) return
-  let threadId = thread ?? inner
-  if (data.task != null) {
-    const task = record(data.task)
-    const owner = idValue(task.taskId) ?? idValue(task.task_id)
-    const nested = eventThread(task)
-    if (nested === null || (owner && owner !== base.taskId)) return
-    if (nested) {
-      if (!owner || (threadId && threadId !== nested)) return
-      threadId = nested
-    }
-  }
-  return { ...base, threadId }
 }
 
 function streamIdentity(state: ChatMessage[], { payload, name }: RuntimeStreamEvent) {

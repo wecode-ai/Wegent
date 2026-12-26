@@ -6,14 +6,17 @@ import {
   stringField,
 } from '../../../packages/chat-core/src/response-api-decoder'
 import { normalizeBlockStatus, isTerminalBlockStatus } from './mobileProcessingBlocks'
-import { chatReducer, transcriptEventIdentity, type ChatAction } from './chatReducer'
+import { chatReducer, type ChatAction } from './chatReducer'
 import { latestPageChildren, latestTranscriptPage, type TranscriptEdges } from './runtimeTranscript'
-import { parentUpdates, refreshRetainedParent } from './transcriptChildren'
+import { parentUpdates, pruneRetainedParent, refreshRetainedParent } from './transcriptChildren'
+import { UserMessageIndex, userMessageIndices } from './editableGuidance'
+import { activeMessage, recordMessageActivity } from './messageActivity'
 import {
   appendTextDelta,
   hasTextGap,
   streamTextLength,
   textDeltaTarget,
+  transcriptEventIdentity,
 } from './mobileMessageFields'
 import {
   acceptsNativeBlockEvent,
@@ -214,6 +217,31 @@ export function excludeSupersededMessages<
   return messages.filter(
     message => !superseded.has(String(message.turnId ?? message.subtaskId ?? ''))
   )
+}
+
+// Even an empty older page can withdraw an earlier row or one of its
+// nested children. Preserve the guidance index in the same filtering pass.
+export function withdrawHistory(rows: ChatMessage[], removed: ReadonlySet<string>) {
+  const retained: ChatMessage[] = []
+  const users = new UserMessageIndex()
+  let active = 0
+  let changed = false
+  for (const row of rows) {
+    const turn = row.turnId ?? row.subtaskId
+    if (turn && removed.has(turn)) {
+      changed = true
+      continue
+    }
+    const next = pruneRetainedParent(row, removed)
+    if (next !== row) changed = true
+    users.add(next, retained.length)
+    active += activeMessage(next)
+    retained.push(next)
+  }
+  if (!changed) return rows
+  userMessageIndices.set(retained, users)
+  recordMessageActivity(retained, active)
+  return retained
 }
 
 function isTextDelta(name: string): boolean {

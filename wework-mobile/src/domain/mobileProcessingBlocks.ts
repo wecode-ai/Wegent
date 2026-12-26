@@ -104,16 +104,27 @@ export function isTerminalBlockStatus(status: ChatBlockStatus): boolean {
   return status === 'done' || status === 'error'
 }
 
+// History may be withdrawn before a row is displayed. Do not build its
+// layout just to discover that it cannot own nested output.
+const flatHistory = new WeakSet<ChatProcessingBlock[]>()
+
+export function isFlatHistory(blocks: ChatProcessingBlock[]) {
+  return flatHistory.has(blocks)
+}
+
 export function normalizeBlocks(
   subtaskId: string,
   rawBlocks: unknown,
   fallbackTimestamp: number
 ): ChatProcessingBlock[] | undefined {
   if (!Array.isArray(rawBlocks)) return undefined
+  let nested = false
   const blocks = rawBlocks.flatMap((block, index) => {
     const normalized = normalizeBlock(subtaskId, block, fallbackTimestamp + index)
+    if (normalized?.type === 'subagent' && normalized.children?.length) nested = true
     return normalized ? [normalized] : []
   })
+  if (blocks.length && !nested) flatHistory.add(blocks)
   return blocks.length ? blocks : undefined
 }
 

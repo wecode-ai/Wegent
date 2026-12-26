@@ -1,9 +1,10 @@
 import { useEffect, useReducer, type RefObject } from 'react'
+import { asRecord, eventResult } from '../../../packages/chat-core/src/response-api-decoder'
 import {
-  asRecord,
-  eventBase,
-  eventResult,
-} from '../../../packages/chat-core/src/response-api-decoder'
+  transcriptEventIdentity,
+  transcriptEventRoute,
+  type TranscriptEventScope,
+} from '@/domain/mobileMessageFields'
 import { modelSelectionFromRuntimeHandle } from '../../../packages/chat-core/src/runtime-model-selection'
 import {
   isRunningRuntimeEvent,
@@ -28,6 +29,7 @@ const readFailureRecorded = () => {}
 
 interface RuntimeLifecycleEventsOptions {
   onIdle?: (address: RuntimeTaskAddress) => void
+  readEventScope?: (address: RuntimeTaskAddress) => TranscriptEventScope | undefined
   stream: RuntimeStream
   lifecycle: RuntimeTaskLifecycleProjection
   currentAddressRef: RefObject<RuntimeTaskAddress | null>
@@ -40,6 +42,7 @@ interface RuntimeLifecycleEventsOptions {
 
 export function useRuntimeLifecycleEvents({
   onIdle,
+  readEventScope,
   stream,
   lifecycle,
   currentAddressRef,
@@ -56,8 +59,18 @@ export function useRuntimeLifecycleEvents({
     () =>
       stream.subscribeLifecycle((address, event) => {
         const terminal = isTerminalRuntimeEvent(event.name)
-        if (terminal && lifecycle.isOtherTurn(address, eventBase(event.payload).subtaskId?.trim()))
-          return
+        const running = isRunningRuntimeEvent(event.name)
+        const current = currentAddressRef.current
+        let turnId: string | undefined
+        if (running || terminal) {
+          // Lifecycle receives routing IDs before the visible transcript. Use
+          // the same grant and thread before marking idle or draining a queue.
+          const target = current && sameRuntimeAddress(current, address) ? current : address
+          const identity = transcriptEventIdentity(event.payload)
+          if (transcriptEventRoute(identity, target, readEventScope?.(target)) !== 'current') return
+          turnId = identity?.subtaskId?.trim() || undefined
+          if (terminal && lifecycle.isOtherTurn(address, turnId)) return
+        }
         if (event.name === 'runtime.work.changed') {
           const data = event.payload.data as Record<string, unknown> | undefined
           const cleanup = data?.archiveCleanup as
@@ -71,7 +84,6 @@ export function useRuntimeLifecycleEvents({
               showErrorAlert(new Error(errors.join('; ')), { title: '已归档会话的文件清理失败' })
           }
         }
-        const current = currentAddressRef.current
         const selection =
           modelSelectionFromRuntimeHandle(event.payload) ??
           modelSelectionFromRuntimeHandle(event.payload.task as Record<string, unknown> | undefined)
@@ -90,7 +102,7 @@ export function useRuntimeLifecycleEvents({
           currentAddressRef.current = next
           setCurrentAddress(next)
         }
-        if (isRunningRuntimeEvent(event.name)) {
+        if (running) {
           const key = runtimeTaskKey(address)
           const previous = lifecycle.activeTurn(key)
           let turn = null
@@ -99,7 +111,7 @@ export function useRuntimeLifecycleEvents({
             const data = eventResult(event.payload)
             const executing = modelSelectionFromRuntimeHandle(asRecord(data.task)) ?? selection
             turn = {
-              id: eventBase(event.payload, data).subtaskId?.trim() || undefined,
+              id: turnId,
               persistent: executing ? executing.options.reasoning === 'persistent' : undefined,
             }
           }
@@ -127,6 +139,7 @@ export function useRuntimeLifecycleEvents({
       }, noListRefresh),
     [
       onIdle,
+      readEventScope,
       commitDeviceWork,
       currentAddressRef,
       lifecycle,

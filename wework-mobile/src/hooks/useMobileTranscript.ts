@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 
-import { chatReducer, transcriptEventIdentity, type ChatAction } from '@/domain/chatReducer'
+import { chatReducer, type ChatAction } from '@/domain/chatReducer'
+import {
+  transcriptEventIdentity,
+  transcriptEventRoute,
+  type TranscriptEventScope,
+} from '@/domain/mobileMessageFields'
 import { userMessageIndices } from '@/domain/editableGuidance'
 import { resolveMobileUserInput } from '@/domain/requestUserInput'
 import { olderTranscriptPage, type TranscriptEdges } from '@/domain/runtimeTranscript'
@@ -12,6 +17,7 @@ import {
 import {
   excludeSupersededMessages,
   hydrateRuntimeTranscript,
+  withdrawHistory,
 } from '@/domain/runtimeTranscriptHydration'
 import { requestUserInputResponseKey } from '../../../packages/chat-core/src/runtime-user-input'
 import { MobileTransportError } from '@/services/mobileAbort'
@@ -354,19 +360,22 @@ export function useMobileTranscript(
     })
   }, [])
 
+  const readEventScope = useCallback(
+    (address: RuntimeTaskAddress): TranscriptEventScope | undefined =>
+      entries.current.get(runtimeTaskKey(address)),
+    []
+  )
+
   const dispatchToAddress = useCallback(
     (address: RuntimeTaskAddress, action: ChatAction) => {
       const entry = entryFor(address)
       if (action.type === 'stream') {
         const identity = transcriptEventIdentity(action.event.payload)
-        if (!identity || (identity.taskId && identity.taskId !== address.taskId)) return
-        const { subtaskId, threadId } = identity
-        const currentThread = entry.threadId ?? address.threadId
-        if (threadId && currentThread && threadId !== currentThread) {
-          if (entry.hydrationMessages) entry.buffered.push(action)
+        const route = transcriptEventRoute(identity, address, entry)
+        if (route !== 'current') {
+          if (route === 'other-thread' && entry.hydrationMessages) entry.buffered.push(action)
           return
         }
-        if (subtaskId && entry.supersededTurnIds.has(subtaskId)) return
       }
       const key =
         action.type === 'user-input-response'
@@ -625,8 +634,9 @@ export function useMobileTranscript(
           if (entry.threadId && transcript.threadId && entry.threadId !== transcript.threadId)
             return
           receive?.(transcript)
-          for (const id of transcript.supersededTurnIds ?? []) entry.supersededTurnIds.add(id)
           const superseded = entry.supersededTurnIds
+          const previousSize = superseded.size
+          for (const id of transcript.supersededTurnIds ?? []) superseded.add(id)
           const page = olderTranscriptPage(
             transcript,
             entry.edges,
@@ -642,7 +652,10 @@ export function useMobileTranscript(
               superseded,
             }
             const prependHistory = (rows: ChatMessage[]) =>
-              chatReducer(excludeSupersededMessages(rows, superseded), prepend)
+              chatReducer(
+                superseded.size === previousSize ? rows : withdrawHistory(rows, superseded),
+                prepend
+              )
             entry.messages = prependHistory(entry.messages)
             for (const settled of entry.settledInputs.values())
               entry.messages = chatReducer(entry.messages, settled)
@@ -727,6 +740,7 @@ export function useMobileTranscript(
     rename,
     dispatchMessages,
     dispatchToAddress,
+    readEventScope,
     captureReceipt,
     readMessages,
     reloadTranscript,

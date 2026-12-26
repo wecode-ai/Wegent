@@ -16,6 +16,7 @@ import { RuntimeSessionCache } from '@/services/runtimeSessionCache'
 import { RuntimeStream } from '@/services/runtimeStream'
 import type { LocalRuntime } from '@/services/localRuntime'
 import { RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
+import { FollowUpQueue, FollowUpRegistry, pendingMessage } from '@/domain/followUpQueue'
 import { useRuntimeLifecycleEvents } from './useRuntimeLifecycleEvents'
 import type { ChatMessage, RuntimeTaskAddress, RuntimeTranscriptResponse } from '@/types/runtime'
 import { useMobileTranscript } from './useMobileTranscript'
@@ -2915,6 +2916,100 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     expect(state.historyLoaded).toBe(false)
   })
 
+  function localSession(cache?: RuntimeSessionCache) {
+    const lifecycle = new RuntimeTaskLifecycleProjection()
+    const registry = new FollowUpRegistry()
+    let emit!: (event: Record<string, unknown>) => void
+    const runtime = new RuntimeStream(null, () => [], {
+      onEvent: (listener: typeof emit) => {
+        emit = listener
+        return vi.fn()
+      },
+      onRecovery: () => vi.fn(),
+      ownsDevice: (id: string) => id === first.deviceId,
+    } as unknown as LocalRuntime)
+    function Session() {
+      state = useMobileTranscript(stream, address, onError, undefined, cache)
+      useRuntimeLifecycleEvents({
+        stream: runtime,
+        lifecycle,
+        currentAddressRef: address,
+        workByDeviceRef: { current: {} },
+        setCurrentAddress: vi.fn(),
+        commitDeviceWork: vi.fn(),
+        publishTaskLifecycle: vi.fn(),
+        reloadTranscript: state.reloadTranscript,
+        readEventScope: state.readEventScope,
+        onIdle: target => registry.onIdle(target, lifecycle),
+      })
+      return null
+    }
+    return { runtime, lifecycle, emit, Session, registry }
+  }
+
+  it('drains a queued follow-up only for the thread confirmed by history', async () => {
+    const { runtime, lifecycle, emit, Session, registry } = localSession()
+    const selected = { ...first, threadId: 'previous' }
+    const sendMessage = vi.fn().mockResolvedValue({ accepted: true })
+    const publish = (event: string, threadId: string, subtaskId = 'shared') =>
+      act(() =>
+        emit({
+          event,
+          payload: { ...first, subtaskId, data: { task: { taskId: first.taskId, threadId } } },
+        })
+      )
+    try {
+      await act(() => renderer.update(<Session />))
+      const history = {
+        ...page(''),
+        messages: [],
+        threadId: 'active',
+        supersededTurnIds: ['removed'],
+      }
+      getTranscript.mockResolvedValueOnce({ ...history, running: true })
+      await open(selected)
+      await act(async () => {
+        await state.reloadTranscript(selected)
+      })
+      await runtime.subscribe(
+        selected,
+        event => state.dispatchMessages({ type: 'stream', event }),
+        vi.fn()
+      )
+      await publish('response.created', 'active')
+      const queue = new FollowUpQueue(
+        {
+          api: { sendMessage, guideTask: vi.fn() },
+          lifecycle,
+          publish: vi.fn(),
+          captureReceipt: state.captureReceipt,
+        },
+        registry,
+        selected
+      )
+      queue.observe(true, undefined, true)
+      await queue.submit(
+        'queue',
+        pendingMessage('follow', 'Follow up', [], { modelName: 'model', options: {} })
+      )
+      await publish('response.completed', 'previous')
+      await publish('response.created', 'previous', 'stale')
+      await publish('response.created', 'active', 'removed')
+      expect(state.messages).toMatchObject([{ status: 'streaming', subtaskId: 'shared' }])
+      expect(lifecycle.activeSubtaskId(selected)).toBe('shared')
+      expect(getTranscript).toHaveBeenCalledTimes(1)
+      expect(queue.getSnapshot()).toHaveLength(1)
+      expect(sendMessage).not.toHaveBeenCalled()
+      getTranscript.mockResolvedValueOnce({ ...history, running: false })
+      await publish('response.completed', 'active')
+      expect(sendMessage).toHaveBeenCalledOnce()
+      expect(queue.getSnapshot()).toEqual([])
+      expect(getTranscript).toHaveBeenCalledTimes(2)
+    } finally {
+      runtime.dispose()
+    }
+  })
+
   it.each(['receipt', 'history'] as const)(
     'keeps a completion before creation acknowledgement when %s arrives first',
     async firstResult => {
@@ -2924,32 +3019,9 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       const draft = { ...first, runtime: 'codex' }
       const accepted = { ...draft, workspacePath: '/work' }
       const confirmed = { ...accepted, threadId: 'confirmed' }
-      const lifecycle = new RuntimeTaskLifecycleProjection()
+      const { runtime, emit, Session } = localSession(cache)
       const pending = deferred<RuntimeTranscriptResponse>()
       getTranscript.mockReturnValueOnce(pending.promise)
-      let emit!: (event: Record<string, unknown>) => void
-      const runtime = new RuntimeStream(null, () => [], {
-        onEvent: (listener: typeof emit) => {
-          emit = listener
-          return vi.fn()
-        },
-        onRecovery: () => vi.fn(),
-        ownsDevice: (id: string) => id === draft.deviceId,
-      } as unknown as LocalRuntime)
-      function Session() {
-        state = useMobileTranscript(stream, address, onError, undefined, cache)
-        useRuntimeLifecycleEvents({
-          stream: runtime,
-          lifecycle,
-          currentAddressRef: address,
-          workByDeviceRef: { current: {} },
-          setCurrentAddress: vi.fn(),
-          commitDeviceWork: vi.fn(),
-          publishTaskLifecycle: vi.fn(),
-          reloadTranscript: state.reloadTranscript,
-        })
-        return null
-      }
       try {
         await act(() => renderer.update(<Session />))
         await act(() => {

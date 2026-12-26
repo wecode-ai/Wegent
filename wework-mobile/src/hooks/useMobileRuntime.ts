@@ -254,11 +254,11 @@ export function useMobileRuntime(
 
   const observeTranscript = useCallback(
     (address: RuntimeTaskAddress, page?: 'older') => {
-      const observation = lifecycle.transcriptRequested(address)
       const key = runtimeTranscriptKey(address)
+      if (page === 'older') return () => clearFailure(`transcript-older:${key}`)
+      const observation = lifecycle.transcriptRequested(address)
       return (transcript: RuntimeTranscriptResponse) => {
-        clearFailure(`transcript${page ? '-older' : ''}:${key}`)
-        if (page) return
+        clearFailure(`transcript:${key}`)
         const projectionChanged =
           typeof transcript.running === 'boolean' &&
           lifecycle.transcriptReceived(observation, transcript.running)
@@ -291,6 +291,7 @@ export function useMobileRuntime(
     rename: renameTranscript,
     dispatchMessages,
     dispatchToAddress,
+    readEventScope,
     captureReceipt,
     readMessages,
     reloadTranscript,
@@ -633,6 +634,7 @@ export function useMobileRuntime(
 
   useRuntimeLifecycleEvents({
     onIdle,
+    readEventScope,
     stream,
     lifecycle,
     currentAddressRef,

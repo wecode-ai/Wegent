@@ -1,4 +1,5 @@
 import { EmptyBTree, type default as BTree } from 'sorted-btree'
+import { eventBase, eventResult } from '../../../packages/chat-core/src/response-api-decoder'
 
 export function parseRecord(value: unknown): Record<string, unknown> | undefined {
   if (value && typeof value === 'object' && !Array.isArray(value))
@@ -28,6 +29,55 @@ export function idValue(value: unknown): string | undefined {
   if (typeof value === 'string' && value.trim()) return value
   if (typeof value === 'number' && Number.isFinite(value)) return String(value)
   return undefined
+}
+
+function eventThread(source: Record<string, unknown>) {
+  const camel = idValue(source.threadId)
+  const snake = idValue(source.thread_id)
+  if (camel && snake && camel !== snake) return null
+  return camel ?? snake
+}
+
+// Codex sends the admitted task on start and settlement. A colliding turn
+// ID is not proof that a receipt belongs to the conversation being read.
+export function transcriptEventIdentity(
+  payload: Record<string, unknown>,
+  data = eventResult(payload)
+) {
+  const base = eventBase(payload, data)
+  if (data.taskId != null && idValue(data.taskId) !== base.taskId) return
+  const thread = eventThread(payload)
+  const inner = eventThread(data)
+  if (thread === null || inner === null || (thread && inner && thread !== inner)) return
+  let threadId = thread ?? inner
+  if (data.task != null) {
+    const task = record(data.task)
+    const owner = idValue(task.taskId) ?? idValue(task.task_id)
+    const nested = eventThread(task)
+    if (nested === null || (owner && owner !== base.taskId)) return
+    if (nested) {
+      if (!owner || (threadId && threadId !== nested)) return
+      threadId = nested
+    }
+  }
+  return { ...base, threadId }
+}
+
+export interface TranscriptEventScope {
+  threadId?: string | null
+  supersededTurnIds: ReadonlySet<string>
+}
+
+export function transcriptEventRoute(
+  identity: ReturnType<typeof transcriptEventIdentity>,
+  address: { taskId: string; threadId?: string | null },
+  scope?: TranscriptEventScope
+) {
+  if (!identity || (identity.taskId && identity.taskId !== address.taskId)) return 'discard'
+  const current = scope?.threadId ?? address.threadId
+  if (identity.threadId && current && identity.threadId !== current) return 'other-thread'
+  if (identity.subtaskId && scope?.supersededTurnIds.has(identity.subtaskId)) return 'discard'
+  return 'current'
 }
 
 export function finiteNumber(value: unknown): number | undefined {

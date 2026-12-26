@@ -5,6 +5,7 @@ import type {
 } from '../../../packages/chat-core/src/runtime-conversation'
 import { nestWorkbenchProcessingBlocks } from '../../../packages/chat-core/src/workbench-message-reducer'
 import type { ChatMessage, ChatProcessingBlock, ChatSubagentBlock } from '@/types/runtime'
+import { isFlatHistory } from './mobileProcessingBlocks'
 import { crossTurnParents, replaceBlockContents } from './mobileSubagents'
 import type { TranscriptEdges } from './runtimeTranscript'
 
@@ -165,6 +166,21 @@ export function withoutSupersededChildren(
   if (!turns || !intersects(turns, removed)) return block
   const children = retainedChildren(block.children, removed)
   return children === block.children ? block : { ...block, children }
+}
+
+export function pruneRetainedParent(row: ChatMessage, removed: ReadonlySet<string>) {
+  const source = row.blocks
+  if (!source?.length || isFlatHistory(source)) return row
+  const parents = crossTurnParents(source)
+  if (!parents) return row
+  let blocks = source
+  for (const index of parents.keys()) {
+    const block = source[index]!
+    if (block.type !== 'subagent') continue
+    const kept = withoutSupersededChildren(block, index, source, removed)
+    if (kept !== block) blocks = replaceBlockContents(blocks, index, kept)
+  }
+  return blocks === source ? row : { ...row, blocks }
 }
 
 function intersects(a: ReadonlySet<string>, b: ReadonlySet<string>) {
