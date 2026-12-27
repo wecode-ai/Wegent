@@ -490,18 +490,13 @@ async fn lifecycle(
                     .map_err(credentials::failure);
                 }
             }
-            if !connections.is_empty() {
-                let disconnected = connections
-                    .iter()
-                    .any(|row| row.json["spec"]["status"] == "disconnected");
-                return Ok(
-                    crate::plugin_account_auth::lifecycle_state::no_device_grant(
-                        disconnected,
-                        connections.len() > 1,
-                    ),
-                );
-            }
-            Ok(json!({"status":Value::Null}))
+            Ok(
+                crate::plugin_account_auth::lifecycle_state::no_device_grant(
+                    &connections,
+                    |row| &row.json["spec"],
+                    now() as f64,
+                ),
+            )
         }
         "login" => {
             if input

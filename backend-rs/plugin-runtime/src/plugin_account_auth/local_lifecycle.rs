@@ -522,15 +522,13 @@ pub(super) async fn exchange_on<T: MysqlTransaction>(
             return Ok(result);
         }
     }
-    if !rows.is_empty() {
-        let disconnected = rows
-            .iter()
-            .any(|row| row.json["spec"]["status"] == "disconnected");
-        let mut result = super::lifecycle_state::no_device_grant(disconnected, rows.len() > 1);
-        result["success"] = json!(true);
-        return Ok(result);
-    }
-    Ok(json!({"success": true, "status": Value::Null}))
+    let mut result = super::lifecycle_state::no_device_grant(
+        &rows,
+        |row| &row.json["spec"],
+        super::revocations::unix_seconds(),
+    );
+    result["success"] = json!(true);
+    Ok(result)
 }
 
 pub async fn set_policy<T: MysqlTransaction>(

@@ -275,6 +275,19 @@ pub(super) async fn verify_refresh_relogin(
             .find(|r| r["connection_id"] == connection["id"])
             .expect("durable failure ticket")
             .clone();
+        let other = native(OWNER, USER, "another-recovery-source");
+        let recovering = api
+            .call(
+                &other,
+                "plugin.auth.local_lifecycle",
+                json!({"installed_plugin_id":id,"connector_slug":slug,"action":"status"}),
+                200,
+            )
+            .await;
+        assert_eq!(recovering["managedState"], "recovering");
+        assert_eq!(recovering["probeOutcome"], "confirmed");
+        assert!(recovering.get("account_id").is_none());
+        assert!(recovering.get("connection_id").is_none());
         // A source can remain offline beyond the short work window without
         // losing its logical request; its later claim renews only that ticket.
         mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.authRecovery.expires_at',1) WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?",(OWNER,connection["id"].as_str().unwrap())).await?;
@@ -287,7 +300,6 @@ pub(super) async fn verify_refresh_relogin(
         let joined = api.call(token,"plugin.auth.recovery",json!({"action":"request","installed_plugin_id":id,"connector_slug":slug,"account_id":"account","connection_id":connection["id"],"credential_generation":ticket["credential_generation"]}),200).await;
         assert_eq!(joined["request_id"], ticket["request_id"]);
         assert_eq!(installed_write_revision(mysql, id).await?, revision);
-        let other = native(OWNER, USER, "another-recovery-source");
         let foreign = api
             .call(
                 &other,
