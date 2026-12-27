@@ -78,7 +78,7 @@ Codex 安装成功但 `plugin/installed` 尚未确认时，安装回执保留原
 
 Executor 通过当前聊天进程的 Broker 凭据定位会话，从安装和命令记录取得目标，在本轮的 `response.completed` 或 `response.failed` 中附加 `data.connectorAuth`，包含 `code`、`marketplaceId`、`pluginKey` 和 `connectorSlug`。SDK 主动上报时可附带由 Executor 生成的 `sdkRejection`，用于校验当前用户、安装、连接器、账号连接和凭据版本。插件不能指定其他授权目标。每轮最多处理一个目标，后台调用和取消的轮次不会触发通知。
 
-标记只请求一次最新状态检查。允许重新授权时，状态为 `need_login`、`managedState: "needs_auth"`、`probeOutcome: "reauth_required"` 和 `actionScope: "managed"`。即使平台显示已连接，Executor 也可以在确认仍是 SDK 刚拒绝的同一份凭据时为本次聊天请求登录。换账号或换凭据后旧标记失效。客户端不匹配 `reasonCode`。主动断开、关闭同步、等待恢复、账号不明确、网络故障、业务权限不足和远程 MCP 原生授权均不触发本地登录。绕过 Broker 的脚本仍需保留 `connector_auth_required`、准确的 `pluginKey` 和 `connectorSlug`。
+收到标记后先检查最新状态。如果当前连接器刚好在同步本机登录，Executor 等待该目标的同步结果，结束后再确认一次状态。等待上限为 45 秒，超时提示无法确认状态，不重复拉起登录。允许重新授权时，状态为 `need_login`、`managedState: "needs_auth"`、`probeOutcome: "reauth_required"` 和 `actionScope: "managed"`。即使平台显示已连接，Executor 也可以在确认仍是 SDK 刚拒绝的同一份凭据时为本次聊天请求登录。换账号或换凭据后旧标记失效。客户端不匹配 `reasonCode`。主动断开、关闭同步、等待恢复、账号不明确、网络故障、业务权限不足和远程 MCP 原生授权均不触发本地登录。绕过 Broker 的脚本仍需保留 `connector_auth_required`、准确的 `pluginKey` 和 `connectorSlug`。
 
 运行中恢复直接将插件和连接器身份传给 Executor，由设备侧解析本地 manifest，并绕过历史成功缓存检查登录状态；缺少完整身份时不猜测插件，也不枚举所有安装项。单次本地健康命令保留 45 秒超时上限，登录交互保留独立超时；健康检查不再阻塞消息发送。登录成功后发送一条从授权阻塞处继续的指令，不重发原始用户请求或重试整个失败轮次。
 

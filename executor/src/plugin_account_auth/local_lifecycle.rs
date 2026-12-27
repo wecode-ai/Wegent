@@ -232,6 +232,50 @@ pub async fn exchange_target(
     action: &str,
     target: &Value,
 ) -> Result<Option<Value>, AuthError> {
+    let lookup = || exchange_once(root, slug, action, target);
+    let Some((connector, status)) = lookup().await? else {
+        return Ok(None);
+    };
+    if action != "status"
+        || target["chatRecovery"] != true
+        || target["purpose"] != "managed_recovery"
+        || status["probeOutcome"] != "reauth_required"
+        || (status["localSyncPending"] != true && !login_pending(root, slug))
+    {
+        return Ok(Some(status));
+    }
+    let Some((logins, revision)) = &connector.scope.epoch else {
+        return Ok(Some(status));
+    };
+    // A local login may have committed while the provider was rejecting the
+    // previous credential. Wait outside the broker queue, then check once.
+    tokio::time::timeout(
+        Duration::from_secs(45),
+        logins.wait_for_chat_sync(*revision, connector.id, root, slug, || async {
+            Ok(outbox::device_login(connector.id, slug)
+                .await?
+                .login_pending)
+        }),
+    )
+    .await
+    .map_err(|_| AuthError("plugin_auth_source_busy"))??;
+    connector.scope.ensure_current()?;
+    let Some((current, confirmed)) = lookup().await? else {
+        return Err(AuthError("plugin_auth_package_sync_required"));
+    };
+    connector.scope.ensure_current()?;
+    if current.id != connector.id {
+        return Err(AuthError("plugin_auth_package_sync_required"));
+    }
+    Ok(Some(confirmed))
+}
+
+async fn exchange_once<'a>(
+    root: &'a Path,
+    slug: &'a str,
+    action: &str,
+    target: &Value,
+) -> Result<Option<(ResolvedConnector<'a>, Value)>, AuthError> {
     bounded(async {
         let Some(connector) = resolve(root, slug, action == "logout", true).await? else {
             return Ok(None);
@@ -266,7 +310,7 @@ pub async fn exchange_target(
                 );
             }
         }
-        Ok(Some(status))
+        Ok(Some((connector, status)))
     })
     .await
 }

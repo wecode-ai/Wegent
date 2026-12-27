@@ -140,7 +140,11 @@ impl Intent {
                 .map_err(|_| STORAGE)?;
             Ok(())
         })
-        .await
+        .await?;
+        if let Some((logins, epoch)) = &scope.epoch {
+            logins.delivery_finished(*epoch, self.id, &self.slug);
+        }
+        Ok(())
     }
 
     pub async fn current(&self, scope: &AuthorizationScope) -> Result<bool, AuthError> {
