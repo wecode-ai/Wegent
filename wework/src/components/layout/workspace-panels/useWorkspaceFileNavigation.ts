@@ -1,4 +1,3 @@
-import type { WorkspaceFileOpenOptions } from '@/types/workspace-files'
 import type { MarkdownFileOpenOptions } from '@wegent/collaboration/markdown'
 import { resolveMarkdownFilePath } from './workspaceFilePaths'
 import { useCallback, useState } from 'react'
@@ -20,12 +19,14 @@ export function useWorkspaceMarkdownFileNavigation({
       if (!documentPath) return
       setErrorDocumentPath(null)
       try {
-        const resolvedPath = resolveMarkdownFilePath(documentPath, path)
-        if (onOpenFileTab && options?.lineStart === undefined && !options?.isDirectory) {
+        const resolvedPath = path ? resolveMarkdownFilePath(documentPath, path) : documentPath
+        const targeted =
+          options?.lineStart !== undefined || options?.fragment || options?.isDirectory
+        if (onOpenFileTab && !targeted) {
           navigateWithDirtyGuard(() => onOpenFileTab(resolvedPath))
         } else {
           const open = () => onOpenFile(resolvedPath, options)
-          if (options?.lineStart !== undefined || options?.isDirectory) navigateWithDirtyGuard(open)
+          if (targeted) navigateWithDirtyGuard(open)
           else open()
         }
       } catch {
@@ -35,22 +36,4 @@ export function useWorkspaceMarkdownFileNavigation({
     [documentPath, onOpenFile, onOpenFileTab, navigateWithDirtyGuard]
   )
   return { openFile, navigationError: Boolean(documentPath && errorDocumentPath === documentPath) }
-}
-
-export interface PreviewLineTarget {
-  filePath: string
-  lineStart: number
-  lineEnd?: number
-}
-
-export function createPreviewLineTarget(
-  filePath: string,
-  options?: WorkspaceFileOpenOptions
-): PreviewLineTarget | null {
-  if (typeof options?.lineStart !== 'number') return null
-  return {
-    filePath,
-    lineStart: options.lineStart,
-    lineEnd: options.lineEnd,
-  }
 }

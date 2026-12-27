@@ -49,7 +49,7 @@ import { splitCodexInlineVisualizations } from './codex-directives'
 import { protectComposerReferenceLinks } from './composerReferenceMarkdown'
 import { diagramKind } from './diagramLayout'
 import { getRecognizedLink } from './link-preview'
-import { createTableMarkdownRehypePlugins } from './markdownTableSource'
+import { createMarkdownRehypePlugins } from './markdownTableSource'
 import { preprocessCjkEmphasis } from './preprocessCjkEmphasis'
 import { normalizeMathDelimiters, remarkMathDelimiters } from './remarkMathDelimiters'
 import { isPlainMarkdownProse, remarkPlainProse } from './remarkPlainProse'
@@ -63,12 +63,12 @@ const ASSISTANT_MARKDOWN_LINK_CLASS = [
   '[&_code]:!rounded-none [&_code]:!bg-transparent [&_code]:!px-0 [&_code]:!py-0 [&_code]:!font-[inherit] [&_code]:!text-inherit',
 ].join(' ')
 const CODEX_PLAN_TAG_PATTERN = /<\/?\s*proposed_plan\s*>/gi
-const tableMarkdownRehypePlugins = [
-  ...createTableMarkdownRehypePlugins()!,
-  rehypeAssistantAnnotations,
-]
-// Only source containing an opening angle bracket can produce raw HTML nodes.
-const htmlMarkdownRehypePlugins = [defaultRehypePlugins.raw, ...tableMarkdownRehypePlugins]
+function markdownPluginsForSource(headings: boolean) {
+  const plain = [...createMarkdownRehypePlugins(headings)!, rehypeAssistantAnnotations]
+  return { plain, html: [defaultRehypePlugins.raw, ...plain] }
+}
+const prosePlugins = markdownPluginsForSource(false)
+const documentPlugins = markdownPluginsForSource(true)
 const STREAMING_DIAGRAM_LANGUAGES = new Map([
   ['weworkstreamingmermaid', 'mermaid'],
   ['weworkstreamingmmd', 'mmd'],
@@ -134,8 +134,6 @@ const AssistantMarkdownBlock = memo(function AssistantMarkdownBlock(props: Block
 // Math nodes can originate in delimiters, raw HTML or a language-math fence.
 const mathSyntax = /[$<\\]|```|~~~/
 
-type MarkdownPositionedNode = { position?: { start?: { line?: number } } }
-
 type ListItemProps = { children?: ReactNode } & ExtraProps
 
 // A loose Markdown list wraps text in a paragraph between two line breaks.
@@ -158,13 +156,10 @@ function sameListText(previous: ListItemProps, next: ListItemProps) {
   return text !== undefined && text === listParagraphText(next.node)
 }
 
-function sourceLineData(
-  node: MarkdownPositionedNode | undefined,
-  enabled: boolean
-): { 'data-source-line'?: number } {
+function sourceLineData(node: Element | undefined, enabled: boolean) {
   if (!enabled) return {}
   const line = node?.position?.start?.line
-  return typeof line === 'number' ? { 'data-source-line': line } : {}
+  return { 'data-source-line': line, 'data-heading-slug': node?.data?.headingSlug }
 }
 
 export interface AssistantMarkdownProps {
@@ -173,6 +168,7 @@ export interface AssistantMarkdownProps {
   textBatched?: boolean
   preserveLineBreaks?: boolean
   variant?: 'default' | 'document' | 'process' | 'user'
+  headingRef?: React.RefCallback<HTMLHeadingElement>
   sourceLineAnchors?: boolean
   renderLink?: (href: string, text: string, children?: ReactNode) => ReactNode
   extraRemarkPlugins?: NonNullable<StreamdownProps['remarkPlugins']>
@@ -247,6 +243,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
   isStreaming = false,
   preserveLineBreaks = false,
   variant = 'default',
+  headingRef,
   sourceLineAnchors = false,
   onOpenFile,
   renderVisualization: renderVisualizationOverride,
@@ -319,63 +316,34 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
     () => (isStreaming ? createStreamingBlockParser() : undefined),
     [isStreaming]
   )
+  const rehype = sourceLineAnchors ? documentPlugins : prosePlugins
   const headingClasses = MARKDOWN_HEADING_CLASSES[variant === 'user' ? 'default' : variant]
+  const headings = useMemo(() => {
+    const heading = (Tag: keyof typeof headingClasses) =>
+      function MarkdownHeading({ children, node }: { children?: ReactNode } & ExtraProps) {
+        return (
+          <Tag
+            ref={headingRef}
+            data-scroll-anchor
+            {...sourceLineData(node, sourceLineAnchors)}
+            className={headingClasses[Tag]}
+          >
+            {children}
+          </Tag>
+        )
+      }
+    return {
+      h1: heading('h1'),
+      h2: heading('h2'),
+      h3: heading('h3'),
+      h4: heading('h4'),
+      h5: heading('h5'),
+      h6: heading('h6'),
+    }
+  }, [headingClasses, headingRef, sourceLineAnchors])
   const components = useMemo(
     () => ({
-      h1: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <h1
-          data-scroll-anchor
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={headingClasses.h1}
-        >
-          {children}
-        </h1>
-      ),
-      h2: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <h2
-          data-scroll-anchor
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={headingClasses.h2}
-        >
-          {children}
-        </h2>
-      ),
-      h3: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <h3
-          data-scroll-anchor
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={headingClasses.h3}
-        >
-          {children}
-        </h3>
-      ),
-      h4: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <h4
-          data-scroll-anchor
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={headingClasses.h4}
-        >
-          {children}
-        </h4>
-      ),
-      h5: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <h5
-          data-scroll-anchor
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={headingClasses.h5}
-        >
-          {children}
-        </h5>
-      ),
-      h6: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
-        <h6
-          data-scroll-anchor
-          {...sourceLineData(node, sourceLineAnchors)}
-          className={headingClasses.h6}
-        >
-          {children}
-        </h6>
-      ),
+      ...headings,
       p: ({ children, node }: { children?: ReactNode } & ExtraProps) => (
         <p
           data-scroll-anchor
@@ -512,7 +480,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
         />
       ),
     }),
-    [headingClasses, variant, sourceLineAnchors]
+    [headings, variant, sourceLineAnchors]
   )
   // Streamdown's memo comparator skips the plugin and component props. Refresh
   // its context when those inputs change, and retain it across text deltas.
@@ -554,11 +522,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent({
                   lineNumbers={false}
                   urlTransform={transformMarkdownUrl}
                   components={components}
-                  rehypePlugins={
-                    part.content.includes('<')
-                      ? htmlMarkdownRehypePlugins
-                      : tableMarkdownRehypePlugins
-                  }
+                  rehypePlugins={part.content.includes('<') ? rehype.html : rehype.plain}
                   remarkPlugins={remarkPlugins}
                 >
                   {variant === 'user'
@@ -682,6 +646,7 @@ function areAssistantMarkdownPropsEqual(
     previous.isStreaming === next.isStreaming &&
     previous.textBatched === next.textBatched &&
     previous.preserveLineBreaks === next.preserveLineBreaks &&
+    previous.headingRef === next.headingRef &&
     previous.sourceLineAnchors === next.sourceLineAnchors &&
     previous.renderVisualization === next.renderVisualization &&
     previous.variant === next.variant &&
@@ -757,6 +722,7 @@ function formatMarkdownLineLabel(target: Extract<MarkdownLinkTarget, { kind: 'fi
 function getMarkdownFileOpenOptions(
   target: Extract<MarkdownLinkTarget, { kind: 'file' }>
 ): MarkdownFileOpenOptions | undefined {
+  if (target.fragment) return { fragment: target.fragment }
   if (typeof target.lineStart !== 'number' && !target.isDirectory) return undefined
   return {
     lineStart: target.lineStart,
@@ -789,7 +755,9 @@ function AssistantMarkdownLink({
   const linkContent = (
     <MarkdownLinkScope.Provider value={true}>{children}</MarkdownLinkScope.Provider>
   )
-  const target: MarkdownLinkTarget = citation ?? classifyMarkdownLink(href, 'open')
+  const inDocument = useContext(MarkdownSourceLinesContext)
+  const target: MarkdownLinkTarget =
+    citation ?? classifyMarkdownLink(href, inDocument ? 'document' : 'open')
   const icon =
     target.kind === 'file' ? (
       target.isDirectory ? (
@@ -827,7 +795,7 @@ function AssistantMarkdownLink({
           : artifact?.kind === 'workbook'
             ? `${artifact.sheet}${artifact.range ? `!${artifact.range}` : `, ${citation?.label || artifact.objectId}`}`
             : formatMarkdownLineLabel(target)
-    const tooltip = lineLabel ? `${target.path} (${lineLabel})` : target.path
+    const tooltip = lineLabel ? `${target.path} (${lineLabel})` : target.path || href || ''
     const openOptions = getMarkdownFileOpenOptions(target)
     return (
       <Tooltip

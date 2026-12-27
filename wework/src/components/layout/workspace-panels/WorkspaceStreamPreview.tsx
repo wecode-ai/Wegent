@@ -33,7 +33,7 @@ export function WorkspaceStreamPreview({
   const document = text && isHtmlFile(text.name) && props.previewMode !== 'source'
   const media = /^(video|audio)\//.test(source.type)
   const prefix = source.prefix
-  const target = Math.max(props.targetLineStart ?? 0, props.targetLineEnd ?? 0)
+  const target = Math.max(props.target?.lineStart ?? 0, props.target?.lineEnd ?? 0)
   const outside = useMemo(
     () => page === 0 && target > 0 && prefix != null && !containsLine(prefix, target),
     [page, target, prefix]
@@ -134,8 +134,7 @@ export function WorkspaceStreamPreview({
                 truncated: false,
               },
               editedContent: pageText,
-              targetLineStart: page || outside ? undefined : props.targetLineStart,
-              targetLineEnd: page || outside ? undefined : props.targetLineEnd,
+              target: page || outside ? undefined : props.target,
               onAddCodeComment: page ? undefined : props.onAddCodeComment,
             })}
       </div>

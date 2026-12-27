@@ -141,8 +141,7 @@ export interface WorkspaceFilePreviewProps {
   error?: string | null
   onOpenFile?: (path: string, options?: MarkdownFileOpenOptions) => void
   onRetry: () => void
-  targetLineStart?: number
-  targetLineEnd?: number
+  target?: MarkdownFileOpenOptions
   onAddCodeComment?: (context: CodeCommentContext) => void
   editing?: boolean
   editedContent?: string
@@ -444,28 +443,35 @@ function WorkspaceHtmlPreview({ file, url }: { file: WorkspaceTextFileResponse; 
 function WorkspaceMarkdownPreview({
   file,
   onOpenFile,
-  targetLineStart,
+  target: location,
 }: {
   file: WorkspaceTextFileResponse
   onOpenFile?: WorkspaceFilePreviewProps['onOpenFile']
-  targetLineStart?: number
+  target?: MarkdownFileOpenOptions
 }) {
-  const containerRef = useRef<HTMLElement>(null)
-
-  const sourceLineRequest = useMemo(
-    () => ({ path: file.path, revision: file.revision, line: targetLineStart }),
-    [file.path, file.revision, targetLineStart]
-  )
+  const scrollTarget = useRef<HTMLElement>(null)
+  const headings = useRef(new Map<string, HTMLHeadingElement>())
+  const headingRef = useCallback((node: HTMLHeadingElement | null) => {
+    const slug = node?.dataset.headingSlug
+    if (!node || !slug) return
+    headings.current.set(slug, node)
+    return () => {
+      headings.current.delete(slug)
+    }
+  }, [])
+  const targetLineStart = location?.lineStart
+  const fragment = location?.fragment
   const bindMarkdownPreview = useCallback(
     (container: HTMLElement | null) => {
-      containerRef.current = container
-      const targetLineStart = sourceLineRequest.line
-      if (!Number.isInteger(targetLineStart) || Number(targetLineStart) < 1) return
-      if (!container) return
-      const target = Array.from(container.querySelectorAll<HTMLElement>('[data-source-line]'))
-        .filter(anchor => Number(anchor.dataset.sourceLine) <= Number(targetLineStart))
-        .at(-1)
+      scrollTarget.current = null
+      if (!container || !location) return
+      const target = fragment
+        ? headings.current.get(fragment)
+        : Array.from(container.querySelectorAll<HTMLElement>('[data-source-line]'))
+            .filter(anchor => Number(anchor.dataset.sourceLine) <= Number(targetLineStart))
+            .at(-1)
       if (!target) return
+      scrollTarget.current = target
       target.dataset.sourceLineTarget = 'true'
       const timeoutId = window.setTimeout(() => {
         target.removeAttribute('data-source-line-target')
@@ -475,10 +481,11 @@ function WorkspaceMarkdownPreview({
         target.removeAttribute('data-source-line-target')
       }
     },
-    [sourceLineRequest]
+    [location, fragment, targetLineStart]
   )
-  useScrollRequest(containerRef, '[data-source-line-target="true"]', sourceLineRequest, {
-    enabled: Number.isInteger(targetLineStart) && Number(targetLineStart) >= 1,
+  useScrollRequest(scrollTarget, null, location, {
+    enabled:
+      Boolean(fragment) || (Number.isInteger(targetLineStart) && Number(targetLineStart) >= 1),
     block: 'center',
     behavior: 'smooth',
   })
@@ -493,6 +500,7 @@ function WorkspaceMarkdownPreview({
         <AssistantMarkdown
           content={file.content}
           variant="document"
+          headingRef={headingRef}
           sourceLineAnchors
           onOpenFile={onOpenFile}
         />
@@ -869,12 +877,7 @@ export function WorkspaceFilePreview({ source, ...props }: WorkspaceFilePreviewP
       <WorkspaceStreamPreview
         key={
           props.file
-            ? JSON.stringify([
-                source.path,
-                props.file.size,
-                props.file.revision,
-                props.targetLineStart == null ? null : props.loadVersion,
-              ])
+            ? JSON.stringify([source.path, props.file.size, props.file.revision, props.loadVersion])
             : source.traceId
         }
         {...props}
@@ -894,8 +897,7 @@ function PreviewContent({
   error,
   onRetry,
   onOpenFile,
-  targetLineStart,
-  targetLineEnd,
+  target,
   onAddCodeComment,
   editing = false,
   editedContent,
@@ -980,13 +982,7 @@ function PreviewContent({
   }
 
   if (!editing && isMarkdownFile(file.name) && previewMode === 'preview') {
-    return (
-      <WorkspaceMarkdownPreview
-        file={file}
-        targetLineStart={targetLineStart}
-        onOpenFile={onOpenFile}
-      />
-    )
+    return <WorkspaceMarkdownPreview file={file} target={target} onOpenFile={onOpenFile} />
   }
 
   return (
@@ -999,8 +995,8 @@ function PreviewContent({
       file={file}
       themeType={themeType}
       codeFontSize={codeFontSize}
-      targetLineStart={targetLineStart}
-      targetLineEnd={targetLineEnd}
+      targetLineStart={target?.lineStart}
+      targetLineEnd={target?.lineEnd}
       onAddCodeComment={onAddCodeComment}
     />
   )

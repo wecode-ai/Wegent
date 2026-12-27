@@ -394,7 +394,7 @@ export function useFocusRequest(
 /** Scroll a native descendant only for an explicit navigation request. */
 export function useScrollRequest(
   target: RefObject<HTMLElement | null>,
-  selector: string,
+  selector: string | null,
   request: unknown,
   {
     enabled = true,
@@ -418,9 +418,11 @@ export function useScrollRequest(
   }, [onScroll]);
   useEffect(() => {
     const scroll = () => {
-      const node = enabled
-        ? (target.current?.querySelector<HTMLElement>(selector) ?? null)
-        : null;
+      const node = !enabled
+        ? null
+        : selector === null
+          ? target.current
+          : (target.current?.querySelector<HTMLElement>(selector) ?? null);
       observer.current?.("before", node);
       if (!enabled) return;
       node?.scrollIntoView?.({
