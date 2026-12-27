@@ -183,13 +183,7 @@ async fn add(
     let (task, member) = transaction_outcome::run(
         &state.mysql,
         async |tx| {
-            let denied = || FastApiError::forbidden("You are not a member of this group chat");
-            let task = Group::load(tx, &table, task_id, true)
-                .await?
-                .ok_or_else(denied)?;
-            if !task.is_member(tx, inviter).await? {
-                return Err(denied());
-            }
+            let task = Group::for_member(tx, &table, task_id, inviter).await?;
             let username: Option<String> = tx
                 .fetch_optional(super::ACTIVE_NAME, (target,))
                 .await
@@ -251,6 +245,13 @@ mod tests {
         transaction_outcome::run(
             &database.mysql,
             async |tx| {
+                let denied = crate::members::self_service::leave_member(tx, "tasks", 9, 1)
+                    .await
+                    .unwrap_err();
+                assert_eq!(
+                    denied.body_json(),
+                    json!({"detail":"Task owner cannot leave the group chat"})
+                );
                 let group = Group::load(tx, "tasks", 9, true).await?.unwrap();
                 group.require_group()?;
                 assert!(approve(tx, &group, 1, 1, true).await?.is_none());

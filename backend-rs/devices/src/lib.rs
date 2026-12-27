@@ -15,6 +15,7 @@ use wegent_python_compat::json_compat;
 use wegent_resource_store::crd;
 use wegent_task_store::task_store;
 
+mod alias;
 mod capacity;
 pub mod cloud_device_deletion;
 mod cloud_upgrade_threshold;
