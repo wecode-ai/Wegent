@@ -88,6 +88,7 @@ interface BlockLayout {
   reserved?: Set<string>
 }
 const layouts = new WeakMap<ChatProcessingBlock[], BlockLayout>()
+const unrenderedBlocks = new WeakMap<ChatProcessingBlock[], Map<string, ChatProcessingBlock>>()
 
 // Several stream events can arrive before React renders. Keep just the latest
 // edit per block and the last projected key, never a chain of older frames.
@@ -201,6 +202,7 @@ function layout(blocks: ChatProcessingBlock[]) {
     collapseBlockers,
   }
   layouts.set(blocks, result)
+  unrenderedBlocks.delete(blocks)
   return result
 }
 
@@ -216,6 +218,23 @@ export function processingSummary(blocks?: ChatProcessingBlock[]) {
 
 export function blockPosition(blocks: ChatProcessingBlock[], id: string) {
   return layout(blocks).positions.get(id)
+}
+
+// Recovery only matches top-level items. Before the first render, avoid
+// building a full layout (including every agent's children) for one lookup.
+export function topLevelBlock(blocks: ChatProcessingBlock[], id: string) {
+  const ready = layouts.get(blocks)
+  if (ready) {
+    const at = ready.positions.get(id)
+    return at && !at.parent ? blocks[at.index] : undefined
+  }
+  let byId = unrenderedBlocks.get(blocks)
+  if (!byId) {
+    byId = new Map()
+    for (const block of blocks) byId.set(block.id, block)
+    unrenderedBlocks.set(blocks, byId)
+  }
+  return byId.get(id)
 }
 
 // The parent hides reasoning. Neither timeline renders raw command output.

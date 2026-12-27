@@ -24,6 +24,7 @@ import {
   childBlockIds,
   mobileSubagentSummary,
   retainSubagentRows,
+  topLevelBlock,
 } from './mobileSubagents'
 import { mobileAssistantViewId } from './mobileGuidance'
 import { stripCodexUiDirectives } from '../../../packages/chat-core/src/codex-directives'
@@ -275,7 +276,7 @@ export function uniqueMessages(
   newer?: ChatMessage[],
   boundary?: JoinedReply
 ): ChatMessage[] {
-  const indexed = indexMessages(messages, blockPosition)
+  const indexed = indexMessages(messages, topLevelBlock)
   // Only index the incoming page. The current list already has unique IDs.
   if (!newer || !indexed.size) return newer ?? [...indexed.values()]
   const reply = boundary && indexed.get(boundary.targetId)
@@ -317,7 +318,7 @@ export function uniqueMessages(
     ) {
       merged = recoverProcessingBlocks(
         previous,
-        retainGeneratedImages(previous, row, blockPosition),
+        retainGeneratedImages(previous, row, topLevelBlock),
         'retained'
       )
       if (join) merged = prependReplyItems(previous, merged, join)
@@ -444,10 +445,7 @@ function recoverProcessingBlocks(
     if (block.type === 'tool' && !block.parentToolUseId && isActiveStatus(block.status)) {
       const source = commands && commands.get(block.id)
       let exited = source && sameMessageTurn(source.message, next) ? source.block : undefined
-      if (!exits && live?.blocks) {
-        const at = blockPosition(live.blocks, block.id)
-        if (at && !at.parent) exited = live.blocks[at.index]
-      }
+      if (!exits && live?.blocks) exited = topLevelBlock(live.blocks, block.id)
       if (
         exited?.type !== 'tool' ||
         !isTerminalBlockStatus(exited.status) ||
@@ -534,7 +532,7 @@ export function mergeLatestMessages(
     beforeLive?: boolean
   }
 ): ChatMessage[] {
-  const merged = beforeLive ? new Map<string, ChatMessage>() : indexMessages(state, blockPosition)
+  const merged = beforeLive ? new Map<string, ChatMessage>() : indexMessages(state, topLevelBlock)
   const page = uniqueMessages(snapshot).map(next => {
     const prior = merged.get(next.id)
     if (prior?.role === 'user' && next.role === 'user') return withUploadPreviews(prior, next)
@@ -576,7 +574,7 @@ export function mergeLatestMessages(
       !message.sessionOffset &&
       !canonicalIds.has(id)
     ) {
-      if (beforeLive && !merged.size) indexMessages(state, blockPosition, merged)
+      if (beforeLive && !merged.size) indexMessages(state, topLevelBlock, merged)
       const user = merged.get(id)
       if (
         user?.role === 'user' &&
@@ -601,7 +599,7 @@ export function mergeLatestMessages(
     return canonical.concat(moved ? state.filter(row => !canonicalIds.has(row.id)) : state)
   }
   const ordered = insertSnapshotEntries(state, canonical, canonicalIds, merged)
-  indexMessages(canonical, blockPosition, merged)
+  indexMessages(canonical, topLevelBlock, merged)
   let canonicalIndex = 0
   // Keep cached neighbors in place, then correct the snapshot-owned slots to native order.
   return ordered.map(message => {

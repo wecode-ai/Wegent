@@ -5,7 +5,7 @@ import {
   preserveCompletedImageArtifact,
 } from '../../../packages/chat-core/src/runtime-turn-merge'
 import type { ChatMessage } from '@/types/runtime'
-import type { blockPosition } from './mobileSubagents'
+import type { topLevelBlock } from './mobileSubagents'
 
 interface TranscriptRows {
   order: ChatMessage[]
@@ -438,7 +438,7 @@ export function sameMessageTurn(a: ChatMessage, b: ChatMessage) {
 export function retainGeneratedImages(
   previous: ChatMessage,
   next: ChatMessage,
-  lookup: typeof blockPosition
+  lookup: typeof topLevelBlock
 ) {
   if (
     !previous.blocks?.length ||
@@ -456,9 +456,7 @@ export function retainGeneratedImages(
       !isThinImagePayload(block.renderPayload)
     )
       continue
-    const at = lookup(previous.blocks, block.id)
-    if (!at || at.parent) continue
-    const old = previous.blocks[at.index]
+    const old = lookup(previous.blocks, block.id)
     if (
       old?.type !== 'tool' ||
       old.subtaskId !== block.subtaskId ||
@@ -478,7 +476,7 @@ export function retainGeneratedImages(
 
 export function indexMessages(
   messages: ChatMessage[],
-  lookup: typeof blockPosition | undefined,
+  lookup: typeof topLevelBlock | undefined,
   unique = new Map<string, ChatMessage>()
 ) {
   for (const message of messages) {
