@@ -6,6 +6,8 @@ import {
 } from '../../../packages/chat-core/src/runtime-turn-merge'
 import type { RuntimeConversationTurn as Turn } from '../../../packages/chat-core/src/runtime-conversation'
 import type { RuntimeTranscriptResponse as CoreTranscript } from '../../../packages/chat-core/src/runtime'
+import type { RuntimeStreamEvent } from './chatReducer'
+import { record, type transcriptEventIdentity } from './mobileMessageFields'
 import type {
   ChatMessage,
   RuntimeTranscriptMessage,
@@ -25,6 +27,7 @@ import {
 export interface TranscriptEdges {
   oldest?: Turn
   latest: ReadonlyMap<string | null, Turn>
+  splitOpening?: { turn: string; client: string }
   latestChildren?: PendingChildren
   olderChildren?: PendingChildren
   // Omitted turns are not page anchors. Keep only the evidence needed
@@ -37,6 +40,53 @@ const pageTurns = new WeakMap<
   { first: Turn; turns: Turn[]; byId: TranscriptEdges['latest'] }
 >()
 
+// The shared projection also uses the provider's item ID when a prompt
+// lacks a client ID. Only an explicit client binding can contradict a stream.
+const confirmedOpenings = new WeakSet<Turn>()
+
+function openingClient(edges: TranscriptEdges | undefined, id: string) {
+  const turn = edges?.latest.get(id)
+  if (turn && confirmedOpenings.has(turn)) return turn.clientUserMessageId
+  if (edges?.splitOpening?.turn === id) return edges.splitOpening.client
+}
+
+function explicitOpening(source: CoreTranscript['turns'][number]) {
+  if (!Array.isArray(source.items)) return
+  for (const item of source.items) {
+    if (item?.type !== 'user_message' || typeof item.id !== 'string' || !item.id.trim()) continue
+    const message = item.message
+    if (message.role.toLowerCase() !== 'user') continue
+    if (
+      (message.runtimeGuidance ?? message.runtime_guidance) &&
+      !(message.suppressedUserMessage ?? message.suppressed_user_message)
+    )
+      continue
+    return message.clientUserMessageId ?? message.client_user_message_id
+  }
+}
+
+// Codex text events carry the opening request's client, including when
+// completed output becomes a process block. A steer has its own guidance ID.
+export function conflictsWithOpening(
+  { name, payload }: RuntimeStreamEvent,
+  identity: NonNullable<ReturnType<typeof transcriptEventIdentity>>,
+  edges?: TranscriptEdges,
+  opening?: { turn?: string; client?: string }
+) {
+  const { threadId, subtaskId, clientUserMessageId } = identity
+  if (
+    threadId ||
+    !subtaskId ||
+    !clientUserMessageId ||
+    (!name.startsWith('response.output_text.') &&
+      !(name === 'response.block.created' && record(payload.data).replacesItemId != null))
+  )
+    return false
+  const client =
+    openingClient(edges, subtaskId) ?? (opening?.turn === subtaskId ? opening.client : undefined)
+  return !!client && client !== clientUserMessageId
+}
+
 /** Use the PC cloud-device projection before adapting native presentation. */
 export function projectMobileRuntimeTranscript(
   response: CoreTranscript & { taskId: string }
@@ -48,6 +98,22 @@ export function projectMobileRuntimeTranscript(
   const superseded = new Set(page.supersededTurnIds)
   const turns = page.turns.filter(turn => turn.id === null || !superseded.has(turn.id))
   const messages = mobileRows(response, turns, page.turns.length ? undefined : page.messages)
+  const active = pageTurns.get(messages)?.byId
+  if (active && response.runtime === 'codex') {
+    for (const batch of [response.turns, response.runtimeTurns ?? []]) {
+      for (const source of batch) {
+        const turn = active.get(source.id)
+        if (
+          turn?.clientUserMessageId &&
+          !turn.sessionOffset &&
+          !source.sessionOffset &&
+          !confirmedOpenings.has(turn) &&
+          explicitOpening(source) === turn.clientUserMessageId
+        )
+          confirmedOpenings.add(turn)
+      }
+    }
+  }
   return { ...response, messages }
 }
 
@@ -220,9 +286,15 @@ export function latestTranscriptPage(
   let preserved: ReadonlySet<string> | undefined =
     native && !page.beforeCursor && !page.hasMoreBefore ? new Set<string>() : undefined
   let verifiedOverlap = false
+  let splitOpening: TranscriptEdges['splitOpening']
   let gap: 'new-turn' | 'missing-items' | undefined
   if (native && first?.id && previous && (page.beforeCursor || page.hasMoreBefore)) {
     const known = previous.latest.get(first.id)
+    // The cursor can advance past the prompt without retaining any of its items.
+    if (!first.clientUserMessageId && sameTurn(first, known)) {
+      const client = openingClient(previous, first.id)
+      if (client) splitOpening = { turn: first.id, client }
+    }
     const prefixChildren: Turn['items'] = []
     const joined = restorePrefix(first, known, visible, prefixChildren)
     if (!joined) gap = known ? 'missing-items' : 'new-turn'
@@ -245,6 +317,7 @@ export function latestTranscriptPage(
   const oldest = previous?.oldest
   const edges: TranscriptEdges = {
     latest,
+    splitOpening,
     oldest: sameTurn(oldest, first) ? first : oldest,
     latestChildren,
     olderChildren,
@@ -353,6 +426,8 @@ export function olderTranscriptPage(
       ? prependPositionedBlocks(last, current, messages, live)
       : undefined
   const joined = directly?.joined ?? mergeRuntimeConversationTurn(current, last)
+  if (confirmedOpenings.has(last.clientUserMessageId ? last : current))
+    confirmedOpenings.add(joined)
   if (edges.oldest === last) edges.oldest = joined
   if (inLatest) edges.latest = new Map(edges.latest).set(last.id, joined)
   if (directly) return { edges, next: directly.next }

@@ -55,6 +55,7 @@ import {
   acceptsNativeBlockEvent,
   bindStreamUser,
   discardStreamOutput,
+  streamOutputChunk,
   insertStreamUser,
   withUploadPreviews,
   mergeLatestMessages,
@@ -160,7 +161,10 @@ export function chatReducer(
   }
   if (action.type === 'stream') {
     if (action.event.name === 'response.output_text.discarded') {
-      return discardStreamOutput(state, action.event.payload)
+      const chunk = streamOutputChunk(action.event.name, action.event.payload)
+      return chunk?.subtaskId && chunk.discardedItemIds?.length
+        ? discardStreamOutput(state, chunk.subtaskId, new Set(chunk.discardedItemIds))
+        : state
     }
     const identity = streamIdentity(state, action.event)
     if (!identity) return state

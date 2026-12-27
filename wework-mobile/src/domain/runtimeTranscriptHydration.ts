@@ -1,5 +1,6 @@
 import { commandExecutionPayload } from '../../../packages/chat-core/src/command-execution'
 import {
+  completedContent,
   eventResult,
   idField,
   recordField,
@@ -9,6 +10,7 @@ import { normalizeBlockStatus, isTerminalBlockStatus } from './mobileProcessingB
 import { chatReducer, type ChatAction } from './chatReducer'
 import { resolveMobileUserInput, type MobileInputSettlement } from './requestUserInput'
 import {
+  conflictsWithOpening,
   latestPageSource,
   latestTranscriptPage,
   reconcileNativeTail,
@@ -28,6 +30,7 @@ import {
   acceptsNativeBlockEvent,
   bindStreamUser,
   discardStreamOutput,
+  streamOutputChunk,
   nativeSubagentStatus,
   nativeSubagentTarget,
   sameMessageTurn,
@@ -51,6 +54,7 @@ export function hydrateRuntimeTranscript(
     superseded?: ReadonlySet<string>
     changedThread?: boolean
     previousThreadId?: string | null
+    openingReceipt?: { turn?: string; client?: string }
     recovering?: boolean
     settledInputs?: ReadonlyMap<string, MobileInputSettlement>
     edges?: TranscriptEdges
@@ -221,6 +225,7 @@ export function hydrateRuntimeTranscript(
     }
   }
   const currentThread = transcript.threadId ?? options.previousThreadId
+  const pendingDiscards = new Map<string, Set<string>>()
   let openingClient: string | undefined
   for (const action of buffered) {
     // Only stream events carry a thread or turn we can match to the new history.
@@ -234,6 +239,7 @@ export function hydrateRuntimeTranscript(
       if (
         (subtaskId && (superseded.has(subtaskId) || replaced?.has(subtaskId))) ||
         (threadId && currentThread && threadId !== currentThread) ||
+        conflictsWithOpening(action.event, identity, latest.edges, options.openingReceipt) ||
         (options.changedThread &&
           !threadId &&
           (!subtaskId ||
@@ -247,17 +253,24 @@ export function hydrateRuntimeTranscript(
         openingClient ??= identity.clientUserMessageId
       const turnStatus = subtaskId ? statusByTurn.get(subtaskId) : undefined
       const settled = turnStatus === 'completed' || turnStatus === 'failed'
-      // A read started before a retry can still include the withdrawn draft,
-      // even when the turn has since stopped. Removal never reopens a turn.
       if (name === 'response.output_text.discarded') {
-        messages = discardStreamOutput(messages, payload, (turn, ids) => {
-          // A retry can reuse an item ID without emitting a new offset.
-          for (const id of ids) {
-            const key = textKey(turn, id)
-            observedText.delete(key)
-            snapshotText.delete(key)
-          }
-        })
+        const ids = streamOutputChunk(name, payload)?.discardedItemIds
+        if (!subtaskId || !ids?.length) continue
+        // A completed page can contain either the withdrawn draft or its
+        // replacement under the same ID. Resolve withdrawals in event order.
+        if (settled) {
+          const pending = pendingDiscards.get(subtaskId) ?? new Set<string>()
+          for (const id of ids) pending.add(id)
+          pendingDiscards.set(subtaskId, pending)
+          continue
+        }
+        // A live retry can reuse an item ID without emitting a new offset.
+        for (const id of ids) {
+          const key = textKey(subtaskId, id)
+          observedText.delete(key)
+          snapshotText.delete(key)
+        }
+        messages = discardStreamOutput(messages, subtaskId, new Set(ids))
         continue
       }
       if (
@@ -270,8 +283,11 @@ export function hydrateRuntimeTranscript(
           subtaskId,
           turnStatus === 'completed' && (!options.changedThread || threadId) ? messages : undefined
         )
-      )
+      ) {
+        const pending = pendingDiscards.get(subtaskId)
+        if (pending?.size) confirmReplacementText(action, subtaskId, pending, snapshotText)
         continue
+      }
       if (subtaskId && isTextDelta(name)) {
         const replay = positionBufferedTextDelta(action, subtaskId, observedText, snapshotText)
         if (replay) messages = chatReducer(messages, replay, settledInputs)
@@ -279,6 +295,9 @@ export function hydrateRuntimeTranscript(
       }
     }
     messages = chatReducer(messages, action, settledInputs)
+  }
+  for (const [turn, ids] of pendingDiscards) {
+    if (ids.size) messages = discardStreamOutput(messages, turn, ids)
   }
   if (openingClient && first) messages = restoreSplitPrompt(messages, first, openingClient)
   return { messages, resetPagination, edges: latest.edges, firstTurn: latest.first, replaced }
@@ -348,6 +367,43 @@ export function withdrawHistory(rows: ChatMessage[], removed: ReadonlySet<string
 
 function isTextDelta(name: string): boolean {
   return name === 'response.output_text.delta' || name === 'response.refusal.delta'
+}
+
+// Never reopen a settled turn. Retain its complete text (including a suffix
+// that has not streamed yet) only when the retry confirms the same item.
+function confirmReplacementText(
+  action: Extract<ChatAction, { type: 'stream' }>,
+  turn: string,
+  pending: Set<string>,
+  snapshot: ReadonlyMap<string, { content: string }>
+) {
+  const { name, payload } = action.event
+  const data = eventResult(payload)
+  const id = idField(data, 'itemId') ?? idField(data, 'item_id')
+  if (!id || !pending.has(id)) return
+  const item = snapshot.get(textKey(turn, id))
+  if (!item?.content) return
+  if (name === 'response.completed') {
+    if (data.valueOrigin === 'final' && completedContent(data) === item.content) pending.delete(id)
+    return
+  }
+  if (
+    !isTextDelta(name) &&
+    name !== 'response.output_text.done' &&
+    name !== 'response.refusal.done'
+  )
+    return
+  const chunk = streamOutputChunk(name, payload)
+  if (!chunk?.content) return
+  if (chunk.contentMode === 'snapshot') {
+    if (item.content === chunk.content) pending.delete(id)
+    return
+  }
+  const { offset, mode } = textDeltaTarget(payload, data, turn)
+  const matches = offset
+    ? appendTextDelta(item, chunk.content, offset, mode) === item
+    : item.content.startsWith(chunk.content)
+  if (matches) pending.delete(id)
 }
 
 function positionBufferedTextDelta(

@@ -877,6 +877,37 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     expect(state.messages.map(m => m.content)).toEqual(['earlier', 'Question', 'Final'])
   })
 
+  it.each(['delta', 'done', 'completed'] as const)(
+    'preserves a completed retry when a discarded item ID receives new text via %s',
+    async kind => {
+      getTranscript.mockResolvedValueOnce(splitPage('replacement', true, 'Old draft'))
+      await load()
+      const pending = deferred<RuntimeTranscriptResponse>()
+      getTranscript.mockReturnValueOnce(pending.promise)
+      let read!: Promise<unknown>
+      await act(() => {
+        read = state.reloadTranscript(first, 'reconnect')
+        dispatchTurnEvent('response.output_text.discarded', { item_ids: ['text'] })
+        dispatchTurnEvent('response.output_text.delta', { item_id: 'text', delta: 'Retry' })
+        dispatchTurnEvent('response.output_text.discarded', { item_ids: ['text'] })
+        if (kind === 'delta')
+          dispatchTurnEvent('response.output_text.delta', { item_id: 'text', delta: 'Final' })
+        if (kind === 'done')
+          dispatchTurnEvent('response.output_text.done', { item_id: 'text', text: 'Final reply' })
+        dispatchTurnEvent(
+          'response.completed',
+          kind === 'completed' ? { itemId: 'text', value: 'Final reply', valueOrigin: 'final' } : {}
+        )
+      })
+      expect(state.messages.at(-1)?.content).toBe(kind === 'delta' ? 'Final' : 'Final reply')
+      await act(async () => {
+        pending.resolve(splitPage('replacement', false, 'Final reply'))
+        await read
+      })
+      expect(state.messages).toMatchObject([{ content: 'Final reply', status: 'completed' }])
+    }
+  )
+
   it('replays unpositioned replacement text after a retry reuses a discarded item ID', async () => {
     const current = (content: string) =>
       projectMobileRuntimeTranscript({
@@ -4174,6 +4205,138 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       }
     }
   )
+
+  it('keeps threadless output with its opening client when native turns and items repeat', async () => {
+    const { runtime, emit, Session } = localSession()
+    const history = (threadId: string, explicit = true) =>
+      projectMobileRuntimeTranscript({
+        ...page(''),
+        threadId,
+        running: true,
+        messages: [],
+        turns: [
+          {
+            id: 'turn',
+            status: 'inProgress',
+            items: [
+              {
+                type: 'user_message',
+                id: 'native-user',
+                message: {
+                  role: 'user',
+                  id: 'native-user',
+                  clientUserMessageId: explicit ? 'prompt-' + threadId : undefined,
+                  content: 'Question',
+                },
+              },
+              { type: 'assistant_text', id: 'text', content: 'Live' },
+            ],
+          },
+        ],
+      })
+    const send = (client: string, event: string, data: Record<string, unknown>) =>
+      emit({
+        event,
+        payload: {
+          ...first,
+          runtime: 'codex',
+          subtaskId: 'turn',
+          clientUserMessageId: 'prompt-' + client,
+          data,
+        },
+      })
+    try {
+      await act(() => renderer.update(<Session />))
+      getTranscript.mockResolvedValueOnce(history('A'))
+      await load()
+      await runtime.subscribe(
+        first,
+        event => state.dispatchMessages({ type: 'stream', event }),
+        vi.fn()
+      )
+      for (const [previous, current] of [
+        ['A', 'B'],
+        ['B', 'C'],
+      ] as const) {
+        const pending = deferred<RuntimeTranscriptResponse>()
+        getTranscript.mockReturnValueOnce(pending.promise)
+        await act(async () => {
+          const read = state.reloadTranscript(first, 'reconnect')
+          send(previous, 'response.output_text.discarded', { item_ids: ['text'] })
+          send(current, 'response.output_text.delta', {
+            item_id: 'text',
+            item_offset_chars: 4,
+            delta: '!',
+          })
+          pending.resolve(history(current))
+          await read
+        })
+        expect(state.messages.map(row => row.content)).toEqual(['Question', 'Live!'])
+        await act(() => {
+          send(previous, 'response.output_text.done', { item_id: 'text', text: 'Old' })
+          send(previous, 'response.output_text.delta', { item_id: 'text', delta: 'Stale' })
+          send(previous, 'response.block.created', {
+            replacesItemId: 'text',
+            block: { id: 'text', type: 'text', content: 'Process', status: 'done' },
+          })
+        })
+        expect(state.messages.at(-1)?.content).toBe('Live!')
+        await act(() => send(previous, 'response.output_text.discarded', { item_ids: ['text'] }))
+        expect(state.messages.at(-1)?.content).toBe('Live!')
+        await act(() => send(current, 'response.output_text.discarded', { item_ids: ['text'] }))
+        expect(state.messages.at(-1)?.content).toBe('')
+      }
+      getTranscript.mockResolvedValueOnce(
+        projectMobileRuntimeTranscript({
+          ...page('', 'older'),
+          threadId: 'C',
+          running: true,
+          messages: [],
+          turns: [
+            {
+              id: 'turn',
+              status: 'inProgress',
+              items: [{ id: 'tail', type: 'assistant_text', content: 'Tail' }],
+            },
+          ],
+        })
+      )
+      await act(async () => {
+        const read = state.reloadTranscript(first, 'reconnect')
+        send('B', 'response.output_text.discarded', { item_ids: ['tail'] })
+        await read
+      })
+      expect(state.messages.at(-1)?.content).toBe('Tail')
+      await act(() => send('B', 'response.output_text.discarded', { item_ids: ['tail'] }))
+      expect(state.messages.at(-1)?.content).toBe('Tail')
+      await act(() => {
+        send('D', 'response.created', {
+          task: {
+            taskId: first.taskId,
+            threadId: 'D',
+            runtimeHandle: { threadId: 'D', conversationSessions: [{ threadId: 'C' }] },
+          },
+        })
+        send('D', 'response.output_text.delta', { item_id: 'text', delta: 'New' })
+        send('D', 'response.guidance.applied', { clientGuidanceId: 'guide', message: 'Steer' })
+        send('D', 'response.output_text.delta', { item_id: 'after', delta: 'Continued' })
+        send('C', 'response.output_text.discarded', { item_ids: ['text', 'after'] })
+      })
+      expect(liveMessages(state.messages).map(row => row.content)).toEqual([
+        'New',
+        'Steer',
+        'Continued',
+      ])
+      getTranscript.mockResolvedValueOnce(history('E', false))
+      await act(async () => {
+        await state.reloadTranscript(first, 'reconnect')
+        send('E', 'response.output_text.delta', { item_id: 'text', delta: '?' })
+      })
+      expect(state.messages.at(-1)?.content).toBe('Live?')
+    } finally {
+      runtime.dispose()
+    }
+  })
 
   it.each(['receipt', 'history'] as const)(
     'keeps a completion before creation acknowledgement when %s arrives first',

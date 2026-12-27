@@ -20,6 +20,7 @@ import {
   createResponseApiStreamState,
   emitResponseApiEvent,
 } from '../../../packages/chat-core/src/response-api-stream'
+import type { ChatChunkPayload } from '../../../packages/chat-core/src/runtime-stream-types'
 import type { ProcessingBlock } from '../../../packages/chat-core/src/runtime-conversation'
 import type { ChatBlockStatus, ChatMessage, ChatProcessingBlock } from '@/types/runtime'
 import {
@@ -812,44 +813,47 @@ function withoutDiscardedItems(row: ChatMessage, ids: ReadonlySet<string>) {
   return { ...row, content, runtimeDisplayItems: items, blocks }
 }
 
+export function streamOutputChunk(name: string, payload: Record<string, unknown>) {
+  let chunk: ChatChunkPayload | undefined
+  emitResponseApiEvent(
+    {
+      onChatChunk(value) {
+        chunk = value
+      },
+    },
+    name,
+    payload,
+    createResponseApiStreamState()
+  )
+  return chunk
+}
+
 // A retry withdraws unfinished text, including text reclassified as a process
 // block. Never create an assistant or bind a new user for a removal.
 export function discardStreamOutput(
   state: ChatMessage[],
-  payload: Record<string, unknown>,
-  onDiscard?: (turn: string, itemIds: string[]) => void
+  subtaskId: string,
+  ids: ReadonlySet<string>
 ) {
+  const turn = streamPositions(state).turns.get(subtaskId)
+  if (!turn?.assistants.length) return state
+  const last = turn.assistants.at(-1)!
+  const current = last > (turn.lastUser ?? -1) ? last : -1
+  const affected = new Set<number>()
+  if (current >= 0) affected.add(current)
+  if (turn.assistants[0] !== current) {
+    const owners = earlierItems(state, turn, current)
+    for (const id of ids) for (const index of owners.indices(id)) affected.add(index)
+  }
   let next = state
-  emitResponseApiEvent(
-    {
-      onChatChunk({ subtaskId, discardedItemIds }) {
-        if (!subtaskId || !discardedItemIds?.length) return
-        onDiscard?.(subtaskId, discardedItemIds)
-        const turn = streamPositions(state).turns.get(subtaskId)
-        if (!turn?.assistants.length) return
-        const last = turn.assistants.at(-1)!
-        const current = last > (turn.lastUser ?? -1) ? last : -1
-        const ids = new Set(discardedItemIds)
-        const affected = new Set<number>()
-        if (current >= 0) affected.add(current)
-        if (turn.assistants[0] !== current) {
-          const owners = earlierItems(state, turn, current)
-          for (const id of ids) for (const index of owners.indices(id)) affected.add(index)
-        }
-        const removed = new Set<number>()
-        for (const index of affected) {
-          const row = next[index]!
-          const updated = withoutDiscardedItems(row, ids)
-          if (!updated) removed.add(index)
-          else if (updated !== row) next = replaceAssistant(next, index, updated, index !== current)
-        }
-        if (removed.size) next = removeCompletedRows(next, removed)
-      },
-    },
-    'response.output_text.discarded',
-    payload,
-    createResponseApiStreamState()
-  )
+  const removed = new Set<number>()
+  for (const index of affected) {
+    const row = next[index]!
+    const updated = withoutDiscardedItems(row, ids)
+    if (!updated) removed.add(index)
+    else if (updated !== row) next = replaceAssistant(next, index, updated, index !== current)
+  }
+  if (removed.size) next = removeCompletedRows(next, removed)
   if (next !== state) retainPendingMobileUserInput(state, next)
   return next
 }

@@ -15,6 +15,7 @@ import {
   resolveMobileUserInput,
 } from '@/domain/requestUserInput'
 import {
+  conflictsWithOpening,
   olderTranscriptPage,
   withoutSegmentReplacements,
   type TranscriptEdges,
@@ -490,8 +491,14 @@ export function useMobileTranscript(
       if (action.type === 'stream') {
         const identity = transcriptEventIdentity(action.event.payload)
         const route = transcriptEventRoute(identity, address, entry)
-        if (route !== 'current') {
-          if (route === 'other-thread' && entry.hydrationMessages) entry.buffered.push(action)
+        if (route === 'discard') return
+        if (
+          route === 'other-thread' ||
+          (identity &&
+            conflictsWithOpening(action.event, identity, entry.edges, entry.openingReceipt))
+        ) {
+          // The pending page may already belong to the next native session.
+          if (entry.hydrationMessages) entry.buffered.push(action)
           return
         }
         if (
@@ -705,6 +712,7 @@ export function useMobileTranscript(
               superseded: entry.supersededTurnIds,
               changedThread,
               previousThreadId: previousThread,
+              openingReceipt: entry.openingReceipt,
               settledInputs: entry.settledInputs,
               recovering,
               edges: entry.edges,
