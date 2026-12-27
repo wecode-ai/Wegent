@@ -210,6 +210,16 @@ describe('inline visualization layout', () => {
     expect(heights.at(-1)).toBe(841)
     update(841, 1600)
     expect(heights.at(-1)).toBe(1201)
+    // The host applies 1200 for overflow. A height breakpoint must not
+    // shrink it back to 841 and trigger the same overflow indefinitely.
+    const beforeResize = heights.length
+    update(1200, 841)
+    update(1200, 841)
+    expect(heights).toHaveLength(beforeResize)
+    update(1200, 1200)
+    update(1200, 1600)
+    update(1200, 360)
+    expect(heights.slice(-3)).toEqual([1200, 1201, 360])
   })
 
   it('relays only the latest valid height from the active sandbox without adding history', () => {

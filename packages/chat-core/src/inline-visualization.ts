@@ -18,12 +18,14 @@ export function visualizationFrameHeight(height: number) {
 export function visualizationResizeObserver(token: string) {
   return `(()=>{
     const body=document.body;
-    let width=innerWidth, viewport=innerHeight, previous;
+    let width=innerWidth, viewport=innerHeight, previous=0;
     const report=()=>{
       const measured=Math.ceil(Math.max(body.getBoundingClientRect().height,body.scrollHeight));
       const height=Math.min(${MAX_VISUALIZATION_HEIGHT + 1},Math.max(${MIN_VISUALIZATION_HEIGHT},measured));
       const sameWidth=width===innerWidth;
-      const feedback=sameWidth && viewport!==innerHeight && previous===innerHeight &&
+      // The extra pixel signals overflow. Neither host applies it to the viewport.
+      const appliedHeight=Math.min(previous,${MAX_VISUALIZATION_HEIGHT});
+      const feedback=sameWidth && viewport!==innerHeight && appliedHeight===innerHeight &&
         (height-innerHeight===innerHeight-viewport || (height===viewport && height<innerHeight));
       width=innerWidth;
       viewport=innerHeight;
