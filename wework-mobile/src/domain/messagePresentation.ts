@@ -323,6 +323,8 @@ function timelineBlocks(message: ChatMessage, thinking: boolean) {
             updated.duplicate = text
             continue
           }
+        } else if (block.type === 'thinking') {
+          if (!thinking || !block.content.trim()) continue
         } else if (block.type !== 'tool') throw new Error('Unexpected timeline append')
         updated.positions = updated.positions.append(block.id, updated.blocks.length)
         updated.blocks = editProcessingBlock(
@@ -346,6 +348,13 @@ function timelineBlocks(message: ChatMessage, thinking: boolean) {
   const texts = new BTree<string, number>()
   const positions = new Map<string, number>()
   const blocks: ChatProcessingBlock[] = []
+  const items = message.runtimeDisplayItems
+  const order = items && displayOrder(items)
+  const prose = order?.prose
+  // Validate the simple commands-then-reply order during the initial pass.
+  // A later child or command can then reuse this exact prefix, even when it
+  // is the first raw block to arrive after the reply.
+  let last = prose?.ordered && prose.first === prose.last ? -1 : undefined
   for (const block of source) {
     if (block.type === 'thinking' && (!thinking || !block.content.trim())) continue
     if (block.type === 'text') {
@@ -353,6 +362,10 @@ function timelineBlocks(message: ChatMessage, thinking: boolean) {
       if (!text) continue
       texts.set(text, (texts.get(text) ?? 0) + 1)
       if (text === content) continue
+    }
+    if (last !== undefined) {
+      const slot = order?.positions.get(block.id)
+      last = slot?.block && !slot.repeated && slot.first > last ? slot.first : undefined
     }
     if (
       block.type === 'text' ||
@@ -362,6 +375,23 @@ function timelineBlocks(message: ChatMessage, thinking: boolean) {
     )
       positions.set(block.id, blocks.length)
     blocks.push(visibleBlock(block))
+  }
+  if (last !== undefined && blocks.length && order && items && prose && last < prose.first) {
+    const { first, ordered } = prose
+    order.timelines.set(blocks, {
+      segments: [
+        { kind: 'processing', id: blocks[0]!.id, blocks },
+        { kind: 'content', id: items[first]!.id, content: ordered, sources: [] },
+      ],
+      spans: new Map([[first, { first, last: first, segment: 1 }]]),
+      locations: {
+        get(id) {
+          const index = positions.get(id)
+          if (index !== undefined) return [{ segment: 0, index }]
+        },
+      },
+      processingAfterText: false,
+    })
   }
   visibleTimelines.set(key, {
     cancelled,

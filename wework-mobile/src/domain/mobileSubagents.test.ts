@@ -98,7 +98,7 @@ describe('Mobile subagent PC projection parity', () => {
     expect(reads).toBe(0)
   })
 
-  it.each([8, 128, 512])('keeps child and reasoning deltas independent of %i main tools', count => {
+  it.each([8, 128, 512])('keeps new child steps and deltas independent of %i main tools', count => {
     const preview = createPreviewOverlay(
       chatReducer([], {
         type: 'replace',
@@ -131,12 +131,11 @@ describe('Mobile subagent PC projection parity', () => {
     dispatch('response.block.updated', { block_id: 'reply', updates: { content_delta: ' more' } })
     expect(state[0]!.streamingThinkingContent).toBe('Main thought')
     dispatch('response.output_text.delta', { item_id: 'answer', delta: 'Reply' })
-    dispatch('response.block.created', { block: reason })
     expect(state[0]!.streamingThinkingContent).toBeUndefined()
     const timeline = () => projectAssistantTimeline(preview.rows(state).at(-1)!)
     const main = timeline().blocks
     expect(main).toHaveLength(count)
-    const initial = collectMobileSubagents(state)
+    const previous = collectMobileSubagents(state)
     const images = generatedImagesFromBlocks(state[0]!.blocks)
     let reads = 0
     for (const block of main) {
@@ -147,6 +146,18 @@ describe('Mobile subagent PC projection parity', () => {
           return type
         },
       })
+    }
+    dispatch('response.block.created', { block: reason })
+    const initial = collectMobileSubagents(state)
+    expect(previous[0]?.children).toHaveLength(1)
+    for (const block of [
+      { ...child, id: 'nested-command', type: 'tool', tool_name: 'bash' },
+      { ...child, id: 'nested-reply', type: 'text' },
+    ]) {
+      dispatch('response.block.created', { block })
+      expect(collectMobileSubagents(state)[0]?.children?.at(-1)?.id).toBe(block.id)
+      expect(timeline().blocks).toBe(main)
+      expect(reads).toBe(0)
     }
     for (const content_delta of [' files', ' now']) {
       dispatch('response.block.updated', {
@@ -164,6 +175,13 @@ describe('Mobile subagent PC projection parity', () => {
       'Read files now'
     )
     const snapshot = state
+    dispatch('response.block.created', {
+      block: { id: 'next', type: 'thinking', status: 'streaming', content: 'Next' },
+    })
+    expect(state[0]!.streamingThinkingContent).toBe('Next')
+    expect(timeline().blocks).toBe(main)
+    expect(reads).toBe(0)
+    state = snapshot
     for (const [block_id, updates, expected] of [
       ['earlier', { content_delta: ' step' }, 'Main thought'],
       ['root', { content: '  ' }, 'First step'],

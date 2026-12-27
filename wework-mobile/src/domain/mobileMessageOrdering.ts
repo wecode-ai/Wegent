@@ -4,7 +4,12 @@ import { activeMessage, applyActivityDelta } from './messageActivity'
 import { UserMessageIndex, userMessageIndex, userMessageIndices } from './editableGuidance'
 import { retainPendingMobileUserInput } from './requestUserInput'
 import { indexMessages, ItemRows, replaceStreamRow } from './transcriptRows'
-import { displayItems, sameDisplayOrder, withDisplayItems } from './mobileDisplayItems'
+import {
+  appendedDisplayId,
+  displayItems,
+  sameDisplayOrder,
+  withDisplayItems,
+} from './mobileDisplayItems'
 import type { JoinedReply } from './runtimeTranscript'
 import { hasTextGap, recoverInterruptedText } from './mobileMessageFields'
 import { fileChangesFromBlocks } from './mobileFileChanges'
@@ -144,6 +149,12 @@ function updateOwners(
   before: ChatMessage,
   after: ChatMessage
 ) {
+  const added = appendedDisplayId(before.runtimeDisplayItems, after.runtimeDisplayItems)
+  if (added) {
+    const updated = owners.clone()
+    updated.set(added, index, true)
+    return updated
+  }
   const previous = itemIds(before)
   const next = itemIds(after)
   let updated: ItemRows<true> | undefined

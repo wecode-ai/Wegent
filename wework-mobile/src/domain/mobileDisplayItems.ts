@@ -22,6 +22,7 @@ interface Position {
 }
 interface Order extends RuntimeDisplayOrder<ChatProcessingBlock> {
   positions: AppendablePositions<Position>
+  appendedTo?: AppendablePositions<Position>
   prose?: Prose
   previous?: { prose: Prose; timelines: Order['timelines'] }
 }
@@ -221,10 +222,10 @@ export function retainProcessingEdits(
       segments = editSegment(segments, segment, { ...previous, blocks })
     }
   }
-  // New root process notes and ordinary tools extend the same processing run.
+  // New root notes, reasoning and ordinary tools extend the same processing run.
   for (let i = before.length; i < after.length; i++) {
     const block = after[i]!
-    if (block.type !== 'tool' && block.type !== 'text') return
+    if (block.type !== 'tool' && block.type !== 'text' && block.type !== 'thinking') return
     const last = segments.at(-1)
     const index = last?.kind === 'processing' ? last.blocks.length : 0
     if (last?.kind === 'processing') {
@@ -296,13 +297,19 @@ export function appendDisplayBlock(items: Items, id: string) {
   const next = edit(items, first, { id, type: 'block' })
   orders.set(next, {
     positions: order.positions.append(id, { first, block: true }),
+    appendedTo: order.positions,
     textIndices: order.textIndices,
     prose: order.prose,
-    previous: order.previous ?? (order.prose && { prose: order.prose, timelines: order.timelines }),
+    previous: order.previous,
     lastBlockIndex: first,
-    timelines: new WeakMap(),
+    timelines: order.timelines,
   })
   return next
+}
+
+export function appendedDisplayId(before?: Items, after?: Items) {
+  const positions = before && orders.get(before)?.positions
+  if (positions && after && orders.get(after)?.appendedTo === positions) return after.at(-1)?.id
 }
 
 export function sameDisplayOrder(before?: Items, after?: Items) {

@@ -626,7 +626,10 @@ function getOrderedRuntimeDisplaySegments<
       segments.push({ id: item.id, kind: 'processing', blocks: group })
       if (span) processingAfterText = true
     }
-    if (locations && (block.type === 'text' || block.type === 'plan' || block.type === 'tool')) {
+    if (
+      locations &&
+      (block.type === 'text' || block.type === 'thinking' || block.type === 'plan' || block.type === 'tool')
+    ) {
       const entries = locations.get(block.id) ?? []
       entries.push({ segment: segments.length - 1, index: group.length })
       locations.set(block.id, entries)
