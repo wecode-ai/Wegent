@@ -26,6 +26,7 @@ describe("native connector authorization", () => {
         marketplaceId: "wegent",
         pluginKey: "gitlab-intra",
         connectorSlug: "gitlab-intra",
+        ...(event === "response.failed" ? { sdkRejection: "a".repeat(43) } : {}),
       };
       emitResponseApiEvent(
         handlers,

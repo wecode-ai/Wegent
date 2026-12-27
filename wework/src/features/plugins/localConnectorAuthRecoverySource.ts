@@ -65,6 +65,7 @@ export function createLocalConnectorAuthRecoverySource() {
       messageId,
       status,
       hint?.marketplaceId,
+      hint?.sdkRejection,
       hint?.pluginKey,
       hint?.connectorSlug,
       hint?.instance,
@@ -138,6 +139,7 @@ export function createLocalConnectorAuthRecoverySource() {
         const health = await localConnectorAuthHealth(target, {
           bypassCache: true,
           chatRecovery: true,
+          sdkRejection: hint.sdkRejection,
           prepareRuntime: true,
         })
         if (!isCurrent()) return

@@ -128,6 +128,10 @@ async fn execute_inner<T: super::PluginAuthTransport>(
         .await;
     let output = match result {
         Ok(output) => output,
+        Err(error @ AuthError(super::broker::chat::AUTH_REQUIRED)) => {
+            super::broker::chat::request_login(generation);
+            return Err(error);
+        }
         Err(error) => {
             if generation.is_some() {
                 super::recovery::request_after_failure(

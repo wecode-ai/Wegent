@@ -1,7 +1,11 @@
 //! Route a managed command's authorization hint to its own live chat turn.
 //! Plugin stdout, error strings and the currently focused pane are not routing identities.
 use super::{endpoint, Endpoint};
-use crate::local::capabilities::ManagedCapabilityManifest;
+use crate::{
+    local::capabilities::ManagedCapabilityManifest,
+    plugin_account_auth::gateway::ExecutionGeneration,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ring::hmac;
 use serde_json::{json, Value};
 use std::{
@@ -13,12 +17,75 @@ use std::{
 
 pub(in crate::plugin_account_auth) const AUTH_REQUIRED: &str = "connector_auth_required";
 
+enum Check {
+    Status,
+    Rejected(ExecutionGeneration),
+}
+
 tokio::task_local! {
-    static CHECK: Cell<bool>;
+    static CHECK: Cell<Option<Check>>;
 }
 
 pub(in crate::plugin_account_auth) fn request_check() {
-    let _ = CHECK.try_with(|check| check.set(true));
+    let _ = CHECK.try_with(|check| check.set(Some(Check::Status)));
+}
+
+pub(in crate::plugin_account_auth) fn request_login(generation: Option<ExecutionGeneration>) {
+    let _ =
+        CHECK.try_with(|check| check.set(Some(generation.map_or(Check::Status, Check::Rejected))));
+}
+
+// The renderer carries only an opaque reference. A new login, account switch
+// or credential rotation makes an earlier provider rejection inapplicable.
+pub(super) fn rejection_ref(
+    id: u64,
+    slug: &str,
+    connection: &str,
+    generation: i64,
+) -> Option<String> {
+    let active = endpoint().lock().ok()?;
+    let endpoint = active.as_ref()?;
+    let mut context = hmac::Context::with_key(&endpoint.chat_key);
+    context.update(b"sdk-login\0");
+    context.update(&endpoint.pending_logins.revision().to_be_bytes());
+    context.update(&id.to_be_bytes());
+    context.update(&generation.to_be_bytes());
+    context.update(slug.as_bytes());
+    context.update(&[0]);
+    context.update(connection.as_bytes());
+    Some(URL_SAFE_NO_PAD.encode(context.sign().as_ref()))
+}
+
+pub(in crate::plugin_account_auth) fn apply_sdk_rejection(
+    id: u64,
+    slug: &str,
+    target: &Value,
+    response: &mut Value,
+) {
+    let Some(reference) = target["sdkRejection"].as_str() else {
+        return;
+    };
+    if target["chatRecovery"] != true
+        || target["purpose"] != "managed_recovery"
+        || response["status"] != "ok"
+        || response["managedState"] != "ready"
+        || response["probeOutcome"] != "confirmed"
+        || response["actionScope"] != "managed"
+    {
+        return;
+    }
+    let (Some(connection), Some(generation)) = (
+        response["connection_id"].as_str(),
+        response["credential_generation"].as_i64(),
+    ) else {
+        return;
+    };
+    if rejection_ref(id, slug, connection, generation).as_deref() == Some(reference) {
+        response["status"] = json!("need_login");
+        response["managedState"] = json!("needs_auth");
+        response["probeOutcome"] = json!("reauth_required");
+        response["reasonCode"] = json!(AUTH_REQUIRED);
+    }
 }
 
 type Sessions = Mutex<HashMap<String, Arc<Session>>>;
@@ -59,6 +126,7 @@ impl Drop for Lease {
 fn token(endpoint: &Endpoint, task: &str, revision: u64) -> String {
     use std::fmt::Write;
     let mut context = hmac::Context::with_key(&endpoint.chat_key);
+    context.update(b"chat-task\0");
     context.update(&revision.to_be_bytes());
     context.update(task.as_bytes());
     let mut result = String::with_capacity(64);
@@ -205,12 +273,13 @@ impl Session {
             .id
             .clone();
         let (result, check) = CHECK
-            .scope(Cell::new(false), async {
+            .scope(Cell::new(None), async {
                 let result = run.await;
-                (result, CHECK.with(Cell::get))
+                (result, CHECK.with(Cell::take))
             })
             .await;
-        if turn.is_empty() || !check || result.is_ok() {
+        let Some(check) = check else { return result };
+        if turn.is_empty() || result.is_ok() {
             return result;
         }
         // Coalesce concurrent refusals before touching the manifest. The caller
@@ -223,7 +292,7 @@ impl Session {
             }
         }
         let home = home.to_owned();
-        let hint = tokio::task::spawn_blocking(move || installed_hint(&home, id, &slug))
+        let hint = tokio::task::spawn_blocking(move || installed_hint(&home, id, &slug, check))
             .await
             .ok()
             .flatten();
@@ -235,7 +304,7 @@ impl Session {
     }
 }
 
-fn installed_hint(home: &std::path::Path, id: u64, slug: &str) -> Option<Value> {
+fn installed_hint(home: &std::path::Path, id: u64, slug: &str, check: Check) -> Option<Value> {
     let path = super::super::migration::manifest_path_for_home(home);
     let manifest = ManagedCapabilityManifest::new(path)
         .load_installed_snapshot()
@@ -247,10 +316,19 @@ fn installed_hint(home: &std::path::Path, id: u64, slug: &str) -> Option<Value> 
     {
         return None;
     }
-    Some(json!({
+    let mut hint = json!({
         "code": AUTH_REQUIRED,
         "pluginKey": entry["name"].as_str()?,
         "connectorSlug": slug,
         "marketplaceId": entry["marketplace"].as_str()?,
-    }))
+    });
+    if let Check::Rejected(version) = check {
+        hint["sdkRejection"] = json!(rejection_ref(
+            id,
+            slug,
+            &version.connection_id,
+            version.credential_generation
+        )?);
+    }
+    Some(hint)
 }

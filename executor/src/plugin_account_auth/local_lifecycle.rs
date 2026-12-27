@@ -426,7 +426,10 @@ impl ResolvedConnector<'_> {
         proof: Option<&AuthorizedAttempt>,
     ) -> Result<Value, AuthError> {
         let payload = self.payload(action, target, proof).await?;
-        let response = self.send(payload, None).await?;
+        let mut response = self.send(payload, None).await?;
+        if action == "status" && target.get("sdkRejection").is_some() {
+            super::broker::chat::apply_sdk_rejection(self.id, self.slug, target, &mut response);
+        }
         project_managed_response(&response, action)
     }
 

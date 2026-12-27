@@ -70,17 +70,23 @@ function connectorAuthRequest(
   value: unknown,
 ): import("./api-types").ConnectorAuthRequest | undefined {
   if (!value || typeof value !== "object") return;
-  const { code, pluginKey, connectorSlug, marketplaceId } = value as Record<
-    string,
-    unknown
-  >;
+  const { code, pluginKey, connectorSlug, marketplaceId, sdkRejection } =
+    value as Record<string, unknown>;
   if (
     code === "connector_auth_required" &&
     typeof pluginKey === "string" &&
     typeof connectorSlug === "string" &&
     typeof marketplaceId === "string"
   ) {
-    return { code, pluginKey, connectorSlug, marketplaceId };
+    return {
+      code,
+      pluginKey,
+      connectorSlug,
+      marketplaceId,
+      ...(typeof sdkRejection === "string" && /^[\w-]{43}$/.test(sdkRejection)
+        ? { sdkRejection }
+        : {}),
+    };
   }
 }
 

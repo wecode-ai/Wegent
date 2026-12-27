@@ -15,6 +15,12 @@ const CONTINUATIONS = [
 export function createConversationAuthModelFixture({ slug, qrPrompt, ghResumePrompt }) {
   const cases = new Map()
   let githubRequests = 0
+  let pendingCommand
+  const runCommand = (body, state) => {
+    state.callId = `${state.name}-${state.continuations.length}`
+    pendingCommand = state
+    return shellCommandResponse(body, state.callId, state.command)
+  }
   return {
     cases,
     getGithubRequests: () => githubRequests,
@@ -38,12 +44,17 @@ export function createConversationAuthModelFixture({ slug, qrPrompt, ghResumePro
       return state
     },
     async respond(body) {
-      const managed = cases.get('managed-command')
-      if (managed?.callId && !managed.result) {
+      const managed = pendingCommand
+      if (managed) {
         const result = accountCommandResult(body.input, managed.callId)
         if (result?.sessionId)
           return shellCommandPollResponse(body, result.pollId, result.sessionId)
         if (result) {
+          pendingCommand = undefined
+          if (managed.continuations.length) {
+            managed.retryResult = result.output
+            return [assistantMessage(`${managed.prompt} completed`)]
+          }
           managed.result = result.output
           return [assistantMessage('The managed command could not run.')]
         }
@@ -76,14 +87,12 @@ export function createConversationAuthModelFixture({ slug, qrPrompt, ghResumePro
       }
       if (continuation) {
         state.continuations.push(continuation)
+        if (state.command) return runCommand(body, state)
         return [assistantMessage(`${state.prompt} completed`)]
       }
       state.requests += 1
       await state.responseReady
-      if (state.command) {
-        state.callId = 'managed-chat-read'
-        return shellCommandResponse(body, state.callId, state.command)
-      }
+      if (state.command) return runCommand(body, state)
       if (state.name === 'authorization-code-discussion') {
         return [
           assistantMessage(
@@ -97,6 +106,66 @@ export function createConversationAuthModelFixture({ slug, qrPrompt, ghResumePro
         ),
       ]
     },
+  }
+}
+
+function managedReadCommand(installedId, command) {
+  const request = JSON.stringify({
+    installed_plugin_id: Number(installedId),
+    connector_slug: 'scoped-qr',
+    args: [command],
+  })
+  return `node -e 'const env = process.env; fetch(env.WEGENT_PLUGIN_AUTH_BROKER, {
+    method:"POST", headers:{"content-type":"application/json",authorization:"Bearer "+env.WEGENT_PLUGIN_AUTH_BROKER_TOKEN},
+    body:JSON.stringify(${request})
+  }).then(response=>response.json()).then(result=>console.log(result.error ?? result.stdout))'`
+}
+
+export async function verifySdkReauthorization({
+  control,
+  authModel,
+  homePath,
+  installedId,
+  captureScreenshot,
+}) {
+  const approved = join(homePath, 'scoped-qr-approved')
+  const state = authModel.begin('sdk-command', 'scoped-qr')
+  state.command = managedReadCommand(installedId, 'renew-read')
+  const snapshot = async () => JSON.parse(await control.command('snapshot', 'body'))
+  const taskId = page => new URL(page.location).searchParams.get('taskId')
+  try {
+    await writeFile(approved + '.pending', 'pending')
+    await writeFile(approved + '.renew', 'renew')
+    await control.command('click', testId('new-chat-button'))
+    await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR)
+    await selectE2EModel(control)
+    await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: state.prompt })
+    state.release()
+    await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+    await control.command('waitFor', testId('connector-auth-card'), { timeoutMs: 15000 })
+    assert.match(state.result, /connector_auth_required/)
+    assert.doesNotMatch(state.result, /synthetic_session_expired|private-provider-detail/)
+    assert.equal(state.requests, 1)
+    assert.equal(state.continuations.length, 0)
+    const original = taskId(await snapshot())
+    assert.ok(original, 'Expected the blocked command to belong to an active task')
+    await captureScreenshot(control, 'plugin-auth-sdk-required.png', 'body')
+    await rm(approved + '.pending')
+    await control.command('waitFor', 'body', {
+      text: `${state.prompt} completed`,
+      timeoutMs: 20000,
+    })
+    assert.match(state.retryResult, /cloud-account-updated/)
+    assert.equal(state.requests, 1)
+    assert.equal(state.continuations.length, 1)
+    const resumed = await snapshot()
+    assert.equal(taskId(resumed), original)
+    assert.ok(!resumed.testIds.includes('connector-auth-card'))
+    state.completed = true
+  } finally {
+    for (const suffix of ['.pending', '.renew', '.rotated']) {
+      await rm(approved + suffix, { force: true })
+    }
   }
 }
 
@@ -269,15 +338,7 @@ export async function verifyConversationQrAuthorization({
     await writeFile(pending, 'pending')
     try {
       const managed = await beginOnUse('managed-command', 'scoped-qr')
-      const request = JSON.stringify({
-        installed_plugin_id: Number(installedId),
-        connector_slug: 'scoped-qr',
-        args: ['read'],
-      })
-      managed.command = `node -e 'const env = process.env; fetch(env.WEGENT_PLUGIN_AUTH_BROKER, {
-        method:"POST", headers:{"content-type":"application/json",authorization:"Bearer "+env.WEGENT_PLUGIN_AUTH_BROKER_TOKEN},
-        body:JSON.stringify(${request})
-      }).then(response=>response.json()).then(result=>console.log(result.error))'`
+      managed.command = managedReadCommand(installedId, 'read')
       managed.release()
       await control.command('waitFor', testId('connector-auth-card'), { timeoutMs: 15000 })
       assert.match(managed.result, /plugin_auth_device_not_granted/)

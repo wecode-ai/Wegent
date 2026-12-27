@@ -153,6 +153,7 @@ export function deviceAuthTarget(target: LocalConnectorAuthTarget): LocalConnect
 
 interface LocalConnectorAuthHealthOptions {
   chatRecovery?: boolean
+  sdkRejection?: string
   bypassCache?: boolean
   prepareRuntime?: boolean
 }
@@ -218,6 +219,7 @@ async function callLocalConnectorAuth(
       sessionId: sessionId ?? undefined,
       ...(options.prepareRuntime ? { prepareRuntime: true } : {}),
       ...(options.chatRecovery ? { chatRecovery: true } : {}),
+      ...(options.sdkRejection ? { sdkRejection: options.sdkRejection } : {}),
       ...(target.preferLocalLogin ? { preferLocalLogin: true } : {}),
       ...(target.instance ? { instance: target.instance } : {}),
       ...(target.purpose ? { purpose: target.purpose } : {}),
@@ -255,6 +257,7 @@ export function localConnectorAuthHealth(
     key,
     healthOptions.prepareRuntime === true,
     healthOptions.chatRecovery === true,
+    healthOptions.sdkRejection ?? null,
   ])
   const pending = pendingHealth.get(requestKey)
   if (pending) return pending

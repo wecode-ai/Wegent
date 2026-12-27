@@ -799,6 +799,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sdk_login_is_bound_to_the_rejected_credential_and_current_owner() {
+        let _guard = test_lock().lock().await;
+        let home = tempfile::tempdir().unwrap();
+        let _running = start(
+            BarrierTransport {
+                barrier: Arc::new(Barrier::new(1)),
+            },
+            home.path().to_owned(),
+            Arc::new(AtomicBool::new(true)),
+            false,
+        )
+        .await
+        .unwrap();
+        let target = json!({
+            "purpose":"managed_recovery", "chatRecovery":true,
+            "sdkRejection":chat::rejection_ref(42, "gitlab", "account", 3).unwrap()
+        });
+        let ready = json!({
+            "status":"ok", "probeOutcome":"confirmed", "managedState":"ready",
+            "actionScope":"managed", "connection_id":"account", "credential_generation":3
+        });
+        let check = |id, slug: &str, mut status: Value| {
+            chat::apply_sdk_rejection(id, slug, &target, &mut status);
+            status
+        };
+        assert_eq!(check(42, "gitlab", ready.clone())["status"], "need_login");
+        assert_eq!(check(43, "gitlab", ready.clone()), ready);
+        assert_eq!(check(42, "other", ready.clone()), ready);
+        for (field, value) in [
+            ("credential_generation", json!(4)),
+            ("connection_id", json!("other")),
+            ("managedState", json!("recovering")),
+            ("probeOutcome", json!("retryable_failure")),
+        ] {
+            let mut changed = ready.clone();
+            changed[field] = value;
+            assert_eq!(check(42, "gitlab", changed.clone()), changed);
+        }
+        authorization_epoch().unwrap().0.clear_owner();
+        assert_eq!(check(42, "gitlab", ready.clone()), ready);
+    }
+
+    #[tokio::test]
     async fn local_execute_runs_concurrently_for_cloud_and_local_modes() {
         let _guard = test_lock().lock().await;
         let home = tempfile::tempdir().unwrap();

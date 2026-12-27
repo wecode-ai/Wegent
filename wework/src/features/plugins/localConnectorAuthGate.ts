@@ -13,6 +13,7 @@ export interface ConnectorAuthHint {
   connectorSlug: string
   displayName: string
   marketplaceId?: string
+  sdkRejection?: string
   instance?: string
 }
 
@@ -187,6 +188,7 @@ export function latestConnectorAuthMessage(
       undefined,
       native.marketplaceId
     )
+    if (hint && native.sdkRejection) hint.sdkRejection = native.sdkRejection
     return hint ? { message, hint } : null
   }
 

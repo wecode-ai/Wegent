@@ -18,6 +18,8 @@ export interface ConnectorAuthRequest {
   pluginKey: string
   connectorSlug: string
   marketplaceId: string
+  /** Opaque reference to the exact credential version rejected by a managed adapter. */
+  sdkRejection?: string
 }
 
 export interface ChatErrorInfo {
