@@ -94,7 +94,7 @@ export function StandInActivityResult({
   )
 }
 
-const hit = 'min-h-11 md:min-h-8'
+const hit = 'max-md:min-w-11'
 
 export function StandInHandoff({
   item,
