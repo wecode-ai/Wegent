@@ -131,7 +131,7 @@ export function mergeRuntimeTaskAddresses(
   }
 }
 
-function workspaceTaskAddresses(workspaces: RuntimeDeviceWorkspace[]): RuntimeTaskAddress[] {
+export function workspaceTaskAddresses(workspaces: RuntimeDeviceWorkspace[]): RuntimeTaskAddress[] {
   return workspaces.flatMap(workspace =>
     workspace.tasks.map(task => runtimeTaskAddressFromWorkspace(workspace, task))
   )

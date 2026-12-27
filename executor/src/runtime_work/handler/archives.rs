@@ -160,6 +160,9 @@ impl RuntimeWorkRpcHandler {
             ],
         );
         let mut link = self.task_link_from_payload(&payload, false).await?;
+        if let Some(expected) = payload.get("confirmedArchive") {
+            self.check_project_archive(&link.local_task_id, expected)?;
+        }
         // Cancel any in-flight project/worktree preparation before waiting for it to settle so
         // archival interrupts long-running setup commands instead of timing out.
         let stopped_preparation = self
@@ -190,6 +193,9 @@ impl RuntimeWorkRpcHandler {
         } else {
             send_gate.lock().await
         };
+        if let Some(expected) = payload.get("confirmedArchive") {
+            self.check_project_archive(&link.local_task_id, expected)?;
+        }
         let _archive_fence = self.begin_archive_fence(&link.local_task_id);
         let stop_result = self
             .cancel_task_under_send_gate(
@@ -224,6 +230,9 @@ impl RuntimeWorkRpcHandler {
                 .release_session_and_bound(&link.local_task_id);
         }
         link = self.task_link_from_payload(&payload, false).await?;
+        if let Some(expected) = payload.get("confirmedArchive") {
+            self.check_project_archive(&link.local_task_id, expected)?;
+        }
         let archive_thread_id = is_codex_runtime(&link.runtime)
             .then(|| runtime_session_id_from_link(&link))
             .flatten();

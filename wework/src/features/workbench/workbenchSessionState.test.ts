@@ -427,3 +427,13 @@ test('creation discovery can use the local device while project inventory is una
   await edit
   expect(ready).toBe(true)
 })
+
+test('project archive approval belongs to one owner session and expires with the original request', () => {
+  const source = createProjectSource('owner')
+  const ticket = source.approveArchive(Date.now() + 59000)
+  expect(() => createProjectSource('owner').consumeArchive(ticket)).toThrow()
+  source.consumeArchive(ticket)
+  expect(() => source.consumeArchive(ticket)).toThrow()
+  const expired = source.approveArchive(Date.now() - 1)
+  expect(() => source.consumeArchive(expired)).toThrow()
+})

@@ -16,7 +16,7 @@ import {
   projectSettingEqual,
   projectRoots,
 } from '@/lib/project-editing-save'
-import { findWorkbenchDevice } from '@/lib/workbench-device'
+import { findWorkbenchDevice, workbenchDeviceMatchesId } from '@/lib/workbench-device'
 import { projectDeviceId, type ProjectControlInput } from './projectSource'
 import { findRuntimeWorkProject } from '@/lib/workspace-target'
 
@@ -62,6 +62,13 @@ function directories(value: unknown) {
     invalid()
   return roots
 }
+export type ProjectConfirmationDetails = {
+  name: string
+  roots: string[]
+  editing?: boolean
+  worktree?: string
+  count?: number
+}
 type Read = () => ProjectControlInput
 function resolve(read: Read, target: string) {
   const { devices, runtimeWork } = read().state
@@ -78,6 +85,18 @@ function resolve(read: Read, target: string) {
   const capabilities = projectEditingCapabilities(device)
   const schema = {
     ...edit,
+    ...(read().services.runtimeWorkApi && {
+      permanentWorktree: {
+        ...nameRule,
+        description:
+          'Name of a permanent Git worktree created from the first project directory. Requires local confirmation.',
+      },
+    }),
+    archiveConversations: {
+      enum: [true],
+      description:
+        'Archive all conversations in this project after local confirmation. Check status for partial failures.',
+    },
     ...(capabilities.multiRoots && { roots: create.roots }),
     ...(capabilities.defaultProjectSpace &&
       read().experimental && { defaultProjectSpace: spaceRule }),
@@ -89,7 +108,7 @@ function resolve(read: Read, target: string) {
     roots: project.roots ? projectRoots(project) : work.deviceWorkspaces.map(w => w.workspacePath),
     defaultProjectSpace: project.defaultProjectSpace ?? null,
   }
-  return { project, device, schema, settings }
+  return { work, project, device, schema, settings }
 }
 async function checkedSpace(value: unknown, read: Read) {
   if (value === null) return null
@@ -123,10 +142,12 @@ async function checkedSpace(value: unknown, read: Read) {
   return projectSpaceRef(project)
 }
 export async function manageProject(
-  { target, patch }: ServiceRequest,
+  { target, patch, approvedArchive }: ServiceRequest,
   read: Read,
   verify: () => Promise<void>,
-  confirm: (input: { name: string; roots: string[]; editing?: boolean }) => Promise<boolean>
+  confirm: (input: ProjectConfirmationDetails) => Promise<boolean>,
+  approveArchive: () => string,
+  consumeArchive: (ticket: string) => number
 ) {
   if (target === undefined) {
     const deviceId = projectDeviceId(read().state.devices)
@@ -146,9 +167,88 @@ export async function manageProject(
     }
   }
   if (patch) await verify()
-  const { project, device, schema, settings } = resolve(read, target)
+  const { work, project, device, schema, settings } = resolve(read, target)
   if (!patch) return { schema, settings }
   if (Object.keys(patch).length !== 1 || !Object.hasOwn(schema, Object.keys(patch)[0])) invalid()
+  if ('permanentWorktree' in patch) {
+    const name = nameOf(patch.permanentWorktree)
+    const sourcePath = directories(settings.roots)[0]
+    const services = read().services
+    const check = async () => {
+      await verify()
+      const latest = resolve(read, target)
+      if (
+        read().services.runtimeWorkApi !== services.runtimeWorkApi ||
+        projectEditingDeviceRevision(latest.device) !== projectEditingDeviceRevision(device) ||
+        !projectSettingEqual(latest.settings, settings)
+      )
+        invalid()
+    }
+    if (!(await confirm({ name: settings.name, roots: [sourcePath], worktree: name })))
+      return { schema, settings: { cancelled: true } }
+    await check()
+    await read().createWorktree({
+      deviceId: device.device_id,
+      sourcePath,
+      name,
+      beforeRegister: check,
+    })
+    const refreshed = await read()
+      .refreshWorkLists({ syncCloud: false, refreshDevices: false })
+      .then(
+        () => true,
+        () => false
+      )
+    return { schema, settings: { project_id: target, permanentWorktree: name, refreshed } }
+  }
+  if ('archiveConversations' in patch) {
+    if (patch.archiveConversations !== true) invalid()
+    const tasks = new Map<string, string | null>()
+    for (const workspace of work.deviceWorkspaces) {
+      if (workspace.remoteHostId || !workbenchDeviceMatchesId(device, workspace.deviceId)) invalid()
+      for (const task of workspace.tasks) {
+        if (!task.taskId || task.optimistic) invalid()
+        tasks.set(task.taskId, task.threadId ?? null)
+      }
+    }
+    if (approvedArchive) {
+      if (
+        approvedArchive.name !== settings.name ||
+        approvedArchive.deviceId !== device.device_id ||
+        approvedArchive.tasks.length !== tasks.size ||
+        approvedArchive.tasks.some(([id, thread]) => tasks.get(id) !== thread)
+      )
+        invalid()
+      const expiresAt = consumeArchive(approvedArchive.ticket)
+      const verifyOwner = () => {
+        if (Date.now() >= expiresAt || projectDeviceId(read().state.devices) !== device.device_id)
+          invalid()
+      }
+      const result = await read().archiveProjectConversations(project.key, {
+        confirmedProject: { work, verifyOwner, cloudTasks: new Set(approvedArchive.cloudTasks) },
+      })
+      return {
+        schema,
+        settings: { project_id: target, status: result.status, requested: tasks.size },
+      }
+    }
+    if (!tasks.size)
+      return { schema, settings: { project_id: target, status: 'archived', requested: 0 } }
+    if (!(await confirm({ name: settings.name, roots: settings.roots, count: tasks.size })))
+      return { schema, settings: { cancelled: true } }
+    await verify()
+    return {
+      schema,
+      settings: {
+        archiveSelection: {
+          ticket: approveArchive(),
+          name: settings.name,
+          deviceId: device.device_id,
+          tasks: [...tasks],
+        },
+      },
+    }
+  }
   if ('roots' in patch || 'defaultProjectSpace' in patch) {
     const change =
       'roots' in patch
@@ -201,6 +301,7 @@ export async function manageProject(
     await read().removeProject(id)
     return { schema, settings: { project_id: target, removed: true } }
   }
+  if (!('name' in patch)) invalid()
   const name = nameOf(patch.name)
   await read().updateProjectName(id, name)
   return { schema, settings: { ...settings, name } }

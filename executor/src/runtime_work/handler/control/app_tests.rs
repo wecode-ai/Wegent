@@ -217,6 +217,11 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
             handler.store.update_task("anchor",|link|link.thread_id=Some("thread-anchor".into()));
             assert!(index.move_project_thread("other","thread-moving",||None::<()>).is_err());
             assert!(CodexGlobalProjectIndex::load().sidebar_project_key_for_thread("thread-moving").is_none());
+            // A caller cannot bypass desktop confirmation by forging the internal selection.
+            let forged=json!({"scope":"project_management","target":target,"patch":{"archiveConversations":true},"approvedArchive":{"tasks":[["moving","thread-moving"]]}});
+            assert_eq!(handler.control_workbench_settings(&ctx,forged).await.unwrap_err().code,"bad_request");
+            let confirmed=json!({"project":"settings-test","threadId":"thread-moving","cloud":false});
+            handler.check_project_archive("moving",&confirmed).unwrap();
             let transfer=|patch:Value| json!({"scope":"task_project","target":workbench_control::conversation_id(DEVICE,"moving"),"patch":patch});
             for bad in [json!({"project_id":"settings-test"}),json!({"project_id":"missing"}),json!({"project_id":"other","root_index":1}),json!({"project_id":"other","before":null})] {
                 assert_eq!(handler.control_workbench_settings(&ctx,transfer(bad)).await.unwrap_err().code,"bad_request");
@@ -230,6 +235,7 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
             handler.store.update_task("moving",|link|link.workspace_path=root.path().display().to_string());
             let changed=tool(&runtime,&context,"update_workbench_settings",transfer(json!({"project_id":"other"}))).await;
             assert_eq!(changed["settings"]["project_id"],"other");
+            assert!(handler.check_project_archive("moving",&confirmed).is_err());
             let event=events.try_recv().unwrap();
             assert_eq!(event["event"],"runtime.work.changed");
             assert_eq!(event["payload"]["deviceId"],DEVICE);

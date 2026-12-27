@@ -1,3 +1,4 @@
+mod project_archive;
 mod sidebar;
 use super::*;
 
@@ -89,6 +90,13 @@ impl RuntimeWorkRpcHandler {
         if scope == "project_management" {
             if args.get("offset").is_some() {
                 return Err(invalid());
+            }
+            // Only the authenticated desktop can supply the confirmed selection.
+            if args.get("approvedArchive").is_some() {
+                return Err(invalid());
+            }
+            if args.pointer("/patch/archiveConversations").is_some() {
+                return self.archive_project_settings(context, args).await;
             }
             let mut args = args;
             if let Some(roots) = args

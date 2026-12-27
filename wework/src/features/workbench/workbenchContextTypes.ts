@@ -43,6 +43,7 @@ import type {
   RuntimeSendResponse,
   RuntimeSupervisorCreateInput,
   RuntimeTaskAddress,
+  RuntimeProjectWork,
   RuntimeTaskSummary,
   RuntimeTranscriptSearchResponse,
   RuntimeTaskQueueReorderRequest,
@@ -88,6 +89,12 @@ export interface WorkbenchSelectionOptions {
 
 export type ArchiveRuntimeTaskOptions = {
   force?: boolean
+}
+
+export type ConfirmedProjectArchive = {
+  verifyOwner(): void
+  work: RuntimeProjectWork
+  cloudTasks: ReadonlySet<string>
 }
 
 export type ArchiveRuntimeTaskResult = {
@@ -425,7 +432,7 @@ export interface WorkbenchContextValue {
   ) => Promise<ArchiveRuntimeTaskResult>
   archiveProjectConversations: (
     runtimeProjectKey: string,
-    options?: ArchiveRuntimeTaskOptions
+    options?: ArchiveRuntimeTaskOptions & { confirmedProject?: ConfirmedProjectArchive }
   ) => Promise<ArchiveRuntimeConversationsResult>
   archiveProjectsConversations: (
     runtimeProjectKeys: string[],

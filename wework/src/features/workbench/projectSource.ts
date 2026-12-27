@@ -8,7 +8,12 @@ export type ProjectControlInput = Pick<
   | 'updateProjectName'
   | 'updateLocalRuntimeProject'
   | 'removeProject'
+  | 'archiveProjectConversations'
+  | 'refreshWorkLists'
 > & {
+  createWorktree: ReturnType<
+    typeof import('@/components/layout/useCreatePermanentWorktree').useCreatePermanentWorktree
+  >
   experimental: boolean
   state: Pick<WorkbenchPaneContextValue['state'], 'devices' | 'user' | 'runtimeWork'>
 }
@@ -25,6 +30,7 @@ export function projectDeviceId(devices: ProjectControlInput['state']['devices']
 // One account owns the request. Only the active surface supplies committed actions.
 export function createProjectSource(ownershipKey: string) {
   let requested = false
+  let archive: { ticket: string; expiresAt: number } | undefined
   let input: ProjectControlInput | undefined
   let wake: (() => void) | undefined
   const listeners = new Set<() => void>()
@@ -43,6 +49,18 @@ export function createProjectSource(ownershipKey: string) {
   return {
     ownershipKey,
     current,
+    // The executor returns this single-use ticket after authorizing the confirmed tasks.
+    approveArchive(expiresAt: number) {
+      archive = { ticket: crypto.randomUUID(), expiresAt }
+      return archive.ticket
+    },
+    consumeArchive(ticket: string) {
+      if (!archive || archive.ticket !== ticket || Date.now() >= archive.expiresAt)
+        throw new Error('Archive confirmation expired')
+      const { expiresAt } = archive
+      archive = undefined
+      return expiresAt
+    },
     async run<T>(operation: () => Promise<T>) {
       if (requested) throw new Error('Project service busy')
       requested = true

@@ -1037,6 +1037,8 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
       for (const [checkpoint, action] of [
         [settings.createStage, 'create'],
         [settings.editStage, 'edit'],
+        [settings.worktreeStage, 'worktree'],
+        [settings.archiveStage, 'archive'],
       ]) {
         await waitForScenarioProgress(
           progress,

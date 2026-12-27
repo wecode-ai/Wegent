@@ -3,6 +3,13 @@ import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environm
 
 type Data = Record<string, unknown>
 export interface ServiceRequest {
+  approvedArchive?: {
+    ticket: string
+    cloudTasks: string[]
+    name: string
+    deviceId: string
+    tasks: [string, string | null][]
+  }
   tabPreferences?: Data
   target?: string
   offset?: number
