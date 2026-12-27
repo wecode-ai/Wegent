@@ -43,6 +43,7 @@ import type {
   RuntimeSendResponse,
   RuntimeSupervisorCreateInput,
   RuntimeTaskAddress,
+  RuntimeProjectWork,
   RuntimeTaskSummary,
   RuntimeTranscriptSearchResponse,
   RuntimeTaskQueueReorderRequest,
@@ -90,11 +91,18 @@ export type ArchiveRuntimeTaskOptions = {
   force?: boolean
 }
 
+export type ConfirmedProjectArchive = {
+  verifyOwner(): void
+  work: RuntimeProjectWork
+  cloudTasks: ReadonlySet<string>
+}
+
 export type ArchiveRuntimeTaskResult = {
   status: 'archived' | 'dirty_worktree' | 'failed'
 }
 
 export type RefreshWorkLists = (options?: {
+  onRuntimeWorkRefreshed?: () => void
   syncCloud?: boolean
   refreshDevices?: boolean
   unarchivedTasks?: RuntimeTaskAddress[]
@@ -425,7 +433,7 @@ export interface WorkbenchContextValue {
   ) => Promise<ArchiveRuntimeTaskResult>
   archiveProjectConversations: (
     runtimeProjectKey: string,
-    options?: ArchiveRuntimeTaskOptions
+    options?: ArchiveRuntimeTaskOptions & { confirmedProject?: ConfirmedProjectArchive }
   ) => Promise<ArchiveRuntimeConversationsResult>
   archiveProjectsConversations: (
     runtimeProjectKeys: string[],

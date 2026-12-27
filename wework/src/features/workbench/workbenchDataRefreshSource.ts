@@ -923,7 +923,8 @@ export function createWorkbenchDataRefreshSource(
 
   const loadLocalRuntimeWork = async function loadLocalRuntimeWork(
     preferCached: boolean,
-    isCurrent: () => boolean
+    isCurrent: () => boolean,
+    onPublished?: () => void
   ): Promise<RuntimeWorkListResponse | undefined> {
     const executorClient = transport.executorClient
     const revision = ++workListRefreshRevision
@@ -957,7 +958,8 @@ export function createWorkbenchDataRefreshSource(
         localRuntimeWork.hasInventory() ||
         lastProjectMutationRevision > revision)
     ) {
-      if (generation === runtimeLoadGeneration) return loadLocalRuntimeWork(false, isCurrent)
+      if (generation === runtimeLoadGeneration)
+        return loadLocalRuntimeWork(false, isCurrent, onPublished)
       return
     }
     if (result.status === 'rejected') {
@@ -979,6 +981,7 @@ export function createWorkbenchDataRefreshSource(
     if (latest) dispatch({ type: 'runtime_work_load_succeeded' })
     else if (readState().runtimeWorkLoad.phase === 'loading')
       dispatch({ type: 'runtime_work_load_started' })
+    onPublished?.()
     return runtimeWork
   }
 
@@ -1109,7 +1112,7 @@ export function createWorkbenchDataRefreshSource(
             if (reportsDeviceInventory) settleDeviceInventory({ status: 'rejected', reason: error })
             throw error
           })
-    const runtimeRequest = loadLocalRuntimeWork(false, isCurrent)
+    const runtimeRequest = loadLocalRuntimeWork(false, isCurrent, options?.onRuntimeWorkRefreshed)
     const refreshRevision = workListRefreshRevision
     const results = await Promise.allSettled([devicesRequest, runtimeRequest])
     if (!isCurrent() || refreshRevision !== workListRefreshRevision) return

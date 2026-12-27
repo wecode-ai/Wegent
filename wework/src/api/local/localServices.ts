@@ -2391,15 +2391,22 @@ export function createRuntimeWorkApiFromIpc(
     taskId,
     workspacePath,
     cleanupWorktree = false,
+    confirmedArchive,
   }: RuntimeTaskArchiveRequest): Promise<RuntimeTaskArchiveResponse> => {
     // The executor uses its stored task link. A runtime handle may contain transcript history.
     const owner = await resolveDeviceId({ deviceId })
-    const key = JSON.stringify([owner, taskId, cleanupWorktree])
+    const key = JSON.stringify([owner, taskId, cleanupWorktree, confirmedArchive])
     const pending = archivesInFlight.get(key)
     if (pending) return pending
     const archive = requestWithLocalDevice<RuntimeTaskArchiveResponse, RuntimeTaskArchiveRequest>(
       'runtime.tasks.archive',
-      { deviceId: owner, taskId, workspacePath, cleanupWorktree }
+      {
+        deviceId: owner,
+        taskId,
+        workspacePath,
+        cleanupWorktree,
+        ...(confirmedArchive && { confirmedArchive }),
+      }
     ).finally(() => archivesInFlight.delete(key))
     archivesInFlight.set(key, archive)
     return archive

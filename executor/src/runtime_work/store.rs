@@ -2221,6 +2221,14 @@ impl RuntimeWorkStore {
         read: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
         self.refresh_index_from_disk_if_changed();
+        self.read_loaded_retained_task(local_task_id, read)
+    }
+
+    pub(super) fn read_loaded_retained_task<T>(
+        &self,
+        local_task_id: &str,
+        read: impl FnOnce(&RuntimeTaskLink) -> T,
+    ) -> Option<T> {
         let index = self.index.lock().ok()?;
         let task = index.tasks.get(local_task_id)?;
         let now_ms = current_time_ms();

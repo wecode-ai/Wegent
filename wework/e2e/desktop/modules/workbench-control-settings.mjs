@@ -1,5 +1,5 @@
 import { createHarnessPackage } from './harness-app-fixture.mjs'
-import { CLOUD_PUBLIC_MODEL_NAME } from './shared.mjs'
+import { CLOUD_PUBLIC_MODEL_NAME, runChecked, commandOutput } from './shared.mjs'
 import assert from 'node:assert/strict'
 import { mkdtemp, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
@@ -48,6 +48,8 @@ export function createWorkbenchControlSettings({
   let app
   let project
   const orderedTasks = []
+  const archiveIds = []
+  const worktreeName = 'Control permanent checkout'
   let projectPosition
   async function prepare(control, resultDir) {
     localControl = control
@@ -55,6 +57,21 @@ export function createWorkbenchControlSettings({
     originalExperimental = initialTabs.experimentalFeaturesEnabled
     extraRoot = await mkdtemp(join(resultDir, 'control-extra-root-'))
     managedRoot = await mkdtemp(join(resultDir, 'control-local-project-'))
+    await runChecked('git', ['init', '-b', 'main'], { cwd: managedRoot })
+    await runChecked(
+      'git',
+      [
+        '-c',
+        'user.name=E2E',
+        '-c',
+        'user.email=e2e@example.org',
+        'commit',
+        '--allow-empty',
+        '-m',
+        'test: seed worktree source',
+      ],
+      { cwd: managedRoot }
+    )
     archivePath = await createHarnessPackage(resultDir, lifecycle.target, '0.2.0-rc.2')
     if (!originalExperimental) await experimental(true)
     const root = await mkdtemp(join(resultDir, 'control-settings-'))
@@ -465,6 +482,7 @@ export function createWorkbenchControlSettings({
         assert.ok(task)
         await waitForTask(localControl, task.taskId)
         orderedTasks.push(task.conversation_id)
+        archiveIds.push(task.taskId)
       },
     ]),
     [
@@ -530,6 +548,64 @@ export function createWorkbenchControlSettings({
           ),
       ]),
     ]),
+    ...[0, 1].map(index => [
+      'update_workbench_settings',
+      () => ({
+        scope: 'task_project',
+        target: orderedTasks[index],
+        patch: { project_id: managedId },
+      }),
+      value => assert.ok(findValue(value, item => item.settings?.project_id === managedId)),
+    ])
+  )
+  const worktreeStage = steps.length
+  steps.push(
+    [
+      'update_workbench_settings',
+      () => ({ ...projects, target: managedId, patch: { permanentWorktree: worktreeName } }),
+      value => {
+        assert.ok(
+          findValue(
+            value,
+            item =>
+              item.settings?.permanentWorktree === worktreeName && item.settings.refreshed === true
+          )
+        )
+        const list = commandOutput('git', ['worktree', 'list', '--porcelain'], { cwd: managedRoot })
+        assert.equal(list.match(/^worktree /gm)?.length, 2, 'Expected one additional Git checkout')
+      },
+    ],
+    [
+      'search_projects',
+      () => ({ device_id: deviceId, query: worktreeName, match_by: 'name' }),
+      value => assert.ok(findValue(value, item => item.name === worktreeName && item.project_id)),
+    ]
+  )
+  const archiveStage = steps.length
+  steps.push(
+    [
+      'update_workbench_settings',
+      () => ({ ...projects, target: managedId, patch: { archiveConversations: true } }),
+      async value => {
+        assert.ok(
+          findValue(
+            value,
+            item => item.settings?.status === 'archived' && item.settings.requested === 2
+          )
+        )
+        const archived = await requestExecutor(
+          localControl,
+          'runtime.archived_conversations.list',
+          {},
+          uiTimeoutMs
+        )
+        for (const id of archiveIds)
+          assert.ok(
+            findValue(archived, item => item.taskId === id),
+            'Missing archived conversation ' + id
+          )
+      },
+    ],
     [
       'update_workbench_settings',
       () => ({ ...projects, target: managedId, patch: { remove: true } }),
@@ -618,5 +694,14 @@ export function createWorkbenchControlSettings({
     await localControl.command('waitFor', selector, { enabled: true, timeoutMs: uiTimeoutMs })
     await localControl.command('click', selector)
   }
-  return { prepare, steps, removalStage, createStage, editStage, respondToRemoval }
+  return {
+    prepare,
+    steps,
+    worktreeStage,
+    archiveStage,
+    removalStage,
+    createStage,
+    editStage,
+    respondToRemoval,
+  }
 }

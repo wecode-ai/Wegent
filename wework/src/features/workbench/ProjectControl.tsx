@@ -1,3 +1,5 @@
+import { useCreatePermanentWorktree } from '@/components/layout/useCreatePermanentWorktree'
+import type { ProjectConfirmationDetails } from './manageProject'
 import { useMemo, useContext, useCallback, useState, useSyncExternalStore } from 'react'
 import { useExperimentalFeaturesEnabled } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
@@ -14,29 +16,49 @@ export function ProjectBridge() {
     updateLocalRuntimeProject,
     updateProjectName,
     removeProject,
+    archiveProjectConversations,
+    refreshWorkLists,
     state: { user, devices, runtimeWork },
   } = useWorkbenchPaneContext()
   const experimental = useExperimentalFeaturesEnabled()
 
+  const register = useCallback(
+    async (deviceId: string, workspacePath: string, label?: string) => {
+      const result = await services.runtimeWorkApi?.openRuntimeWorkspace({
+        deviceId,
+        workspacePath,
+        label,
+      })
+      if (!result?.accepted) throw new Error('Workspace registration failed')
+    },
+    [services.runtimeWorkApi]
+  )
+  const createWorktree = useCreatePermanentWorktree(services.runtimeWorkApi, register)
   const subscribe = useCallback(
     () =>
       source?.attach({
         experimental,
+        createWorktree,
         services,
         createLocalRuntimeProject,
         updateLocalRuntimeProject,
         updateProjectName,
         removeProject,
+        archiveProjectConversations,
+        refreshWorkLists,
         state: { user, devices, runtimeWork },
       }) ?? (() => {}),
     [
       source,
+      createWorktree,
       experimental,
       services,
       createLocalRuntimeProject,
       updateLocalRuntimeProject,
       updateProjectName,
       removeProject,
+      archiveProjectConversations,
+      refreshWorkLists,
       user,
       devices,
       runtimeWork,
@@ -63,11 +85,7 @@ export function ProjectControl({
 function ProjectConfirmation({ source }: { source: ReturnType<typeof createProjectSource> }) {
   const { t } = useTranslation('common')
   const [store] = useState(() =>
-    createWorkbenchControlOwner<
-      typeof source,
-      { name: string; roots: string[]; editing?: boolean },
-      'project_management'
-    >(
+    createWorkbenchControlOwner<typeof source, ProjectConfirmationDetails, 'project_management'>(
       ['project_management'],
       async (_, args, current, verify, confirm, expiresAt) => {
         const { manageProject } = await import('./manageProject')
@@ -82,7 +100,9 @@ function ProjectConfirmation({ source }: { source: ReturnType<typeof createProje
               await current().prepare(expiresAt, needsInventory)
               await verify()
             },
-            confirm
+            confirm,
+            () => current().approveArchive(expiresAt),
+            ticket => current().consumeArchive(ticket)
           )
         })
       },
@@ -95,16 +115,32 @@ function ProjectConfirmation({ source }: { source: ReturnType<typeof createProje
   )
   const pending = useSyncExternalStore(subscribe, store.snapshot)
   if (!pending) return null
-  const label = pending.editing
-    ? t('workbench.edit_project', '编辑项目')
-    : t('workbench.create_project', '创建项目')
+  const archive = pending.count !== undefined
+  const label = archive
+    ? t('workbench.archive_project_dialog_confirm', '全部归档')
+    : pending.worktree
+      ? t('workbench.create_permanent_worktree')
+      : pending.editing
+        ? t('workbench.edit_project', '编辑项目')
+        : t('workbench.create_project', '创建项目')
   return (
     <ConfirmDialog
       open
-      title={label}
+      title={
+        archive ? t('workbench.archive_project_dialog_title', { count: pending.count }) : label
+      }
       description={
         <>
-          <bdi>{pending.name}</bdi>
+          <bdi>
+            {archive
+              ? t('workbench.archive_project_dialog_desc', { projectName: pending.name })
+              : pending.name}
+          </bdi>
+          {pending.worktree && (
+            <div>
+              <bdi>{pending.worktree}</bdi>
+            </div>
+          )}
           {pending.roots.map(root => (
             <div key={root}>
               <bdi>{root}</bdi>
@@ -115,7 +151,13 @@ function ProjectConfirmation({ source }: { source: ReturnType<typeof createProje
       cancelLabel={t('common.cancel', '取消')}
       confirmLabel={label}
       confirmTestId={
-        pending.editing ? 'workbench-project-edit-confirm' : 'workbench-project-create-confirm'
+        archive
+          ? 'workbench-project-archive-confirm'
+          : pending.worktree
+            ? 'workbench-project-worktree-confirm'
+            : pending.editing
+              ? 'workbench-project-edit-confirm'
+              : 'workbench-project-create-confirm'
       }
       focusCancel
       onClose={() => pending.settle(false)}
