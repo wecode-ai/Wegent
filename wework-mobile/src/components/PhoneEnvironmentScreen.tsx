@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { AppState, FlatList, Platform, Pressable, Switch, View } from 'react-native'
 import { Text } from 'react-native-paper'
 import {
+  EnvironmentRefreshRequired,
   environmentStore,
   parseVariables,
   shareVariables,
@@ -10,6 +11,7 @@ import {
 } from '@/services/phoneEnvironment'
 import { pickSettingsFile } from '@/services/localSettingsFiles'
 import { confirmNativeAction } from '@/services/errorAlerts'
+import { ErrorNotice } from './errors/ErrorNotice'
 import {
   Action,
   Divider,
@@ -31,6 +33,7 @@ const blank: Variable = { name: '', value: '', note: '', shell: false }
 export function PhoneEnvironmentScreen({ runtime, onBack }: LocalProps) {
   const store = useMemo(() => environmentStore(runtime), [runtime])
   const state = useLoad(store.read)
+  const [invalid, invalidate] = useState<EnvironmentRefreshRequired>()
   const c = useLocalColors()
   const { act, busy } = useAction()
   const [query, filter] = useState('')
@@ -50,7 +53,13 @@ export function PhoneEnvironmentScreen({ runtime, onBack }: LocalProps) {
   const list = state.value?.entries ?? []
   const commit = async (next: Variable[]) => {
     if (!state.value) return
-    state.set(await store.save(state.value, next))
+    try {
+      state.set(await store.save(state.value, next))
+    } catch (error) {
+      if (!(error instanceof EnvironmentRefreshRequired)) throw error
+      state.set(undefined)
+      invalidate(error)
+    }
     edit(undefined)
     preview(undefined)
     reveal('')
@@ -93,6 +102,26 @@ export function PhoneEnvironmentScreen({ runtime, onBack }: LocalProps) {
   )
   const count = useMemo(() => list.filter(v => v.shell).length, [list])
   const names = useMemo(() => new Set(list.map(v => v.name)), [list])
+  if (!state.value) {
+    const error = invalid ?? state.error
+    return (
+      <Page title="环境变量" onBack={onBack}>
+        {error instanceof EnvironmentRefreshRequired ? (
+          <ErrorNotice
+            testID="variable-refresh-required"
+            title={error.cause ? error.message : '请先核对本机 Shell 配置'}
+            error={error.cause ?? error}
+            onRetry={() => {
+              invalidate(undefined)
+              state.retry()
+            }}
+          />
+        ) : (
+          <LoadState {...state} />
+        )}
+      </Page>
+    )
+  }
   return (
     <Page
       title="环境变量"
@@ -106,14 +135,14 @@ export function PhoneEnvironmentScreen({ runtime, onBack }: LocalProps) {
             id="variable-add"
             label="添加变量"
             onPress={() => edit(blank)}
-            disabled={busy || !state.value}
+            disabled={busy}
           />
           <Action
             icon="download-outline"
             id="variable-import"
             label="导入变量"
             onPress={loadFile}
-            disabled={busy || !state.value}
+            disabled={busy}
           />
           <Action
             icon="share-outline"
@@ -134,7 +163,6 @@ export function PhoneEnvironmentScreen({ runtime, onBack }: LocalProps) {
         contentContainerStyle={[styles.content, { gap: 0 }]}
         ListHeaderComponent={
           <View style={{ gap: 10, paddingBottom: 24 }}>
-            <LoadState {...state} />
             <View style={{ gap: 10 }}>
               <Group>
                 <View style={styles.row}>
@@ -212,11 +240,9 @@ export function PhoneEnvironmentScreen({ runtime, onBack }: LocalProps) {
           </View>
         )}
         ListEmptyComponent={
-          state.value ? (
-            <Empty icon="key-outline" title={q ? '未找到变量' : '暂无环境变量'}>
-              {q ? '换个名称试试。' : '点加号添加，或导入 .env 和 JSON 文件。'}
-            </Empty>
-          ) : null
+          <Empty icon="key-outline" title={q ? '未找到变量' : '暂无环境变量'}>
+            {q ? '换个名称试试。' : '点加号添加，或导入 .env 和 JSON 文件。'}
+          </Empty>
         }
       />
       {incoming && (
