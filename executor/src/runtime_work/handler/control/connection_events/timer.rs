@@ -110,9 +110,31 @@ impl RuntimeWorkRpcHandler {
             return Ok(false);
         };
         // A legacy timer without a turn identity can only settle its own receipt.
-        if record["timer_turn"].is_array() && !self.is_busy_for_message_sequence(task) {
-            self.with_reservation_owner(task, None, || {
-                self.store.try_settle_task_when(
+        if record["timer_turn"].is_array()
+            && acp_generation(link).as_ref() == record.get("timer_turn")
+            && link.status == "done"
+            && !link.running
+            && link.interaction_status.is_none()
+        {
+            // Collection already holds the event gate. Never wait for a send
+            // here or hold the global scheduler across a SQLite transaction.
+            // A busy task leaves the receipt pending for the next dispatch.
+            let Ok(_send) = self.task_send_gate(task).try_lock_owned() else {
+                return Ok(true);
+            };
+            if self.is_busy_for_message_sequence(task)
+                || self
+                    .turn_scheduler
+                    .lock()
+                    .expect("turn scheduler poisoned")
+                    .reservation_owner(task)
+                    .is_some()
+            {
+                return Ok(true);
+            }
+            let settled = self
+                .store
+                .try_settle_task_when(
                     task,
                     |current| {
                         current.status == "done"
@@ -127,9 +149,10 @@ impl RuntimeWorkRpcHandler {
                     },
                     || (),
                 )
-            })
-            .transpose()
-            .map_err(|error| AppIpcError::new("runtime_task_save_failed", error.to_string()))?;
+                .map_err(|error| AppIpcError::new("runtime_task_save_failed", error.to_string()))?;
+            if settled.is_none() {
+                return Ok(true);
+            }
         }
         record["status"] = json!("needs_attention");
         record["error_code"] = json!(policy.code);
@@ -246,6 +269,15 @@ async fn delegated_acp_timer_rejection_finishes_without_admitting_a_turn() {
                     .code,
                 "permission_denied"
             );
+        }
+        if case == "full" {
+            let handler = open();
+            let busy = handler.task_send_gate("caller").try_lock_owned().unwrap();
+            Box::pin(handler.dispatch_conversation_connection_events(true, false))
+                .await
+                .unwrap();
+            assert_eq!(handler.store.get_task("caller").unwrap().status, "done");
+            drop(busy);
         }
         let mut failure = None;
         for _ in 0..2 {

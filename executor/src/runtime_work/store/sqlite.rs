@@ -470,7 +470,7 @@ impl TaskDatabase {
                 .execute_batch(TURN_CHANGES_SCHEMA)
                 .map_err(io::Error::other)?;
         }
-        ci_removals::migrate(&mut database.connection)?;
+        ci_removals::repair_partial_schema(&mut database.connection)?;
         if !table_exists(&database.connection, PORTABLE_TURNS_TABLE)? {
             database
                 .connection
@@ -537,13 +537,16 @@ impl TaskDatabase {
         after: &str,
         limit: usize,
     ) -> io::Result<Vec<(String, Option<PersistedRuntimeTask>)>> {
-        let mut statement = self
+        let tx = self
             .connection
+            .unchecked_transaction()
+            .map_err(io::Error::other)?;
+        let mut statement = tx
             .prepare_cached(&format!(
                 "SELECT task_id, metadata, {} FROM runtime_work_tasks INDEXED BY {ASSIGNMENT_STATE_INDEX}
                  WHERE {ASSIGNMENT_STATE_PREDICATE} AND {ASSIGNMENT_BACKEND}=?1
                    AND {ASSIGNMENT_OWNER}=?2 AND task_id>?3 ORDER BY task_id LIMIT ?4",
-                ci_removals::FOR_TASK
+                ci_removals::for_task(&tx)?
             ))
             .map_err(io::Error::other)?;
         let mut rows = statement
@@ -557,6 +560,9 @@ impl TaskDatabase {
                 ci_removals::decode_task(row)?,
             ));
         }
+        drop(rows);
+        drop(statement);
+        tx.commit().map_err(io::Error::other)?;
         Ok(tasks)
     }
 
@@ -970,7 +976,13 @@ impl TaskDatabase {
     }
 
     pub(super) fn binding_task(&self, id: &str) -> io::Result<Option<PersistedRuntimeTask>> {
-        Ok(read_task_metadata(&self.connection, id)?.map(|(task, _)| task))
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(io::Error::other)?;
+        let task = read_task_metadata(&tx, id)?.map(|(task, _)| task);
+        tx.commit().map_err(io::Error::other)?;
+        Ok(task)
     }
 
     #[cfg(test)]
@@ -1344,7 +1356,7 @@ fn read_task_metadata(
     let mut statement = db
         .prepare_cached(&format!(
             "SELECT has_messages, metadata, {} FROM runtime_work_tasks WHERE task_id = ?1",
-            ci_removals::FOR_TASK
+            ci_removals::for_task(db)?
         ))
         .map_err(io::Error::other)?;
     let mut rows = statement.query([id]).map_err(io::Error::other)?;

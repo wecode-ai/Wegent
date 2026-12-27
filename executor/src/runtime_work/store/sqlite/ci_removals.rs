@@ -31,17 +31,21 @@ pub(super) const SCHEMA: &str = "
     END;
 ";
 
-pub(super) fn migrate(db: &mut Connection) -> io::Result<()> {
-    let installed: bool = db
+const TABLE: &str = "runtime_work_ci_wait_removals";
+
+// Opening a complete legacy database must remain read-only even while a peer
+// holds the write lock. Install both objects atomically on the first removal.
+pub(super) fn repair_partial_schema(db: &mut Connection) -> io::Result<()> {
+    let installed: i64 = db
         .query_row(
-            "SELECT count(*) = 2 FROM sqlite_schema WHERE
+            "SELECT count(*) FROM sqlite_schema WHERE
              (type = 'table' AND name = 'runtime_work_ci_wait_removals') OR
              (type = 'trigger' AND name = 'runtime_work_ci_waits_replaced')",
             [],
             |row| row.get(0),
         )
         .map_err(io::Error::other)?;
-    if !installed {
+    if installed == 1 {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(io::Error::other)?;
@@ -53,9 +57,14 @@ pub(super) fn migrate(db: &mut Connection) -> io::Result<()> {
 
 // Fetch a task and its deltas in one snapshot, including for binding-only readers.
 // The bulk loader below instead walks the sparse removal table just once.
-pub(super) const FOR_TASK: &str = "(SELECT CAST(json_group_array(json_array(
+pub(super) fn for_task(db: &Connection) -> io::Result<&'static str> {
+    if !table_exists(db, TABLE)? {
+        return Ok("CAST('[]' AS BLOB)");
+    }
+    Ok("(SELECT CAST(json_group_array(json_array(
         binding, wait_id, subscription_key, revision, generation)) AS BLOB)
-    FROM runtime_work_ci_wait_removals WHERE task_id = runtime_work_tasks.task_id)";
+    FROM runtime_work_ci_wait_removals WHERE task_id = runtime_work_tasks.task_id)")
+}
 
 impl TaskDatabase {
     // The previous desktop release reads the base metadata directly. Materialize
@@ -67,6 +76,9 @@ impl TaskDatabase {
         deadline: Instant,
     ) -> io::Result<()> {
         self.checkpointing = true;
+        if !table_exists(&self.connection, TABLE)? {
+            return Ok(());
+        }
         let mut after = String::new();
         let mut failure = None;
         while let Some(task_id) = self
@@ -132,6 +144,9 @@ impl TaskDatabase {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(io::Error::other)?;
         let generation = advance_generation(&tx, *expected_generation)?;
+        if !table_exists(&tx, TABLE)? {
+            tx.execute_batch(SCHEMA).map_err(io::Error::other)?;
+        }
         let inserted = tx
             .execute(
                 "INSERT INTO runtime_work_ci_wait_removals
@@ -166,6 +181,9 @@ pub(super) fn read_changes(
     let Some(first) = generations.first() else {
         return Ok(None);
     };
+    if !table_exists(db, TABLE)? {
+        return Ok(None);
+    }
     let mut query = db
         .prepare_cached(
             "SELECT binding, wait_id, subscription_key, revision, generation
@@ -274,6 +292,9 @@ pub(super) fn restore(
     index: &mut PersistedRuntimeWorkIndex,
     live: bool,
 ) -> io::Result<()> {
+    if !table_exists(db, TABLE)? {
+        return Ok(());
+    }
     let mut query = db
         .prepare(
             "SELECT task_id, CAST(json_group_array(json_array(
@@ -318,6 +339,27 @@ fn peers_apply_only_new_ci_removals_and_reload_after_other_writes() {
     }
     task.runtime_handle[CONNECTION_EVENT_SUBSCRIPTIONS] = Value::Array(items);
     owner.try_upsert_task(task).unwrap();
+    drop(owner);
+    // Model a pre-upgrade database before it has ever received a removal.
+    let mut db = Connection::open(&path).unwrap();
+    db.execute_batch(
+        "DROP TRIGGER runtime_work_ci_waits_replaced;
+                      DROP TABLE runtime_work_ci_wait_removals;",
+    )
+    .unwrap();
+    let writer = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    let owner = RuntimeWorkStore::open_device(legacy.clone(), &path, false);
+    assert!(owner.get_task_summary("task").is_some());
+    let reader = TaskDatabase::open_migrated(&path).unwrap().unwrap();
+    assert!(reader.binding_task("task").unwrap().is_some());
+    assert!(reader
+        .pending_assignment_state_tasks("example", 1, "", 1)
+        .unwrap()
+        .is_empty());
+    assert!(!table_exists(&writer, TABLE).unwrap());
+    drop(writer);
     let peer = RuntimeWorkStore::open_device(legacy.clone(), &path, false);
     let lagging = RuntimeWorkStore::open_device(legacy, &path, false);
     let remove = |key: &str| {
@@ -347,6 +389,11 @@ fn peers_apply_only_new_ci_removals_and_reload_after_other_writes() {
     };
     let original = projection().0;
     remove("a");
+    assert!(
+        reader.binding_task("task").unwrap().unwrap().runtime_handle["delegatedCiWait"]["scope"]
+            .get("wait-a")
+            .is_none()
+    );
     let first = projection().1.unwrap();
     remove("b");
     remove("c");
