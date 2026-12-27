@@ -34,6 +34,7 @@ import {
   REMOTE_DOCKER_DEVICE_ID,
   CLOUD_PUBLIC_MODEL_LABEL,
   CLOUD_PUBLIC_MODEL_NAME,
+  SUPERVISOR_MODEL_KEY,
   CLOUD_PUBLIC_MODEL_OPTIONS,
   createSingleRootLocalProject,
   selectE2EModel,
@@ -103,6 +104,28 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
   let attachment
   let operationId
   let automationId
+  let lastSupervisorCheck = 0
+  async function verifySupervisorEvaluation(value) {
+    const accepted = findValue(value, item => item.accepted && item.taskId === createdTaskId)
+    assert.equal(accepted?.supervisor?.mode, 'suggest')
+    assert.equal(accepted.supervisor.modelSelection.modelName, CLOUD_PUBLIC_MODEL_NAME)
+    const { supervisor } = await waitForValue(
+      () =>
+        requestExecutor(
+          localControl,
+          'runtime.tasks.supervisor.get',
+          { taskId: createdTaskId },
+          uiTimeoutMs
+        ),
+      result =>
+        result.supervisor?.lastEvaluatedAt > lastSupervisorCheck &&
+        result.supervisor.status !== 'checking',
+      'Supervisor must finish a new evaluation for the configured conversation',
+      modelResponseTimeoutMs
+    )
+    assert.equal(supervisor.status, 'active', supervisor.lastError)
+    lastSupervisorCheck = supervisor.lastEvaluatedAt
+  }
   let createdId
   let createdTaskId
   let cloudCreatedId
@@ -490,11 +513,36 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
     [
       'get_conversation',
       () => ({ conversation_id: createdId }),
-      value => {
+      async value => {
+        await waitForCompletedRuntimeTaskThread(localControl, createdTaskId, modelResponseTimeoutMs)
         const conversation = findValue(value, item => item.conversation_id === createdId)
         assert.equal(conversation?.model_selection.options.reasoning, 'high')
         assert.equal(conversation?.model_selection.options.permissionMode, 'read-only')
         assert.equal(conversation?.model_selection.options.collaborationMode, 'plan')
+      },
+    ],
+    [
+      'set_conversation_supervisor',
+      () => ({
+        conversation_id: createdId,
+        mode: 'suggest',
+        instructions: 'Check the completed reply.',
+        interval_seconds: 300,
+        model: SUPERVISOR_MODEL_KEY,
+      }),
+      verifySupervisorEvaluation,
+    ],
+    [
+      'run_conversation_supervisor_now',
+      () => ({ conversation_id: createdId }),
+      verifySupervisorEvaluation,
+    ],
+    [
+      'clear_conversation_supervisor',
+      () => ({ conversation_id: createdId }),
+      value => {
+        const cleared = findValue(value, item => item.accepted && item.taskId === createdTaskId)
+        assert.equal(cleared?.supervisor, null)
       },
     ],
     [
@@ -824,6 +872,21 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         const serialized = JSON.stringify(body)
         const id = `wework-control-${Date.now()}`
         let events
+        if (body.metadata?.source === 'wework-supervisor') {
+          assert.ok(serialized.includes('WEWORK_CONTROL_CREATED_READY'))
+          assert.ok(serialized.includes('Check the completed reply.'))
+          assert.equal(body.stream, false)
+          response.writeHead(200, { 'Content-Type': 'application/json' })
+          response.end(
+            JSON.stringify({
+              output_text: JSON.stringify({
+                correction: null,
+                rationale: 'Reply meets the requested constraints.',
+              }),
+            })
+          )
+          return true
+        }
         if (serialized.includes(CONTROLLER)) {
           const callId = `control-step-${stage}`
           if (stage < steps.length && requestContainsToolOutput(body, callId)) {

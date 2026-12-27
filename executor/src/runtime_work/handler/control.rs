@@ -19,6 +19,7 @@ mod query;
 mod remote_continuation;
 mod schedules;
 mod settings;
+mod supervisor_control;
 use authority::ControlOperationAuthority;
 use remote_continuation::validate_continuation_target;
 #[cfg(test)]
@@ -102,7 +103,10 @@ impl RuntimeWorkRpcHandler {
         } else if calendar
             || matches!(
                 operation,
-                "get_workbench_settings" | "update_workbench_settings"
+                "get_workbench_settings"
+                    | "update_workbench_settings"
+                    | "set_conversation_supervisor"
+                    | "run_conversation_supervisor_now"
             )
         {
             ControlOperationAuthority::DirectConfiguration
@@ -892,6 +896,10 @@ impl RuntimeWorkRpcHandler {
             "guide_conversation" => self.send_guidance(payload).await,
             "get_conversation_goal" => self.get_task_goal(payload).await,
             "clear_conversation_goal" => self.clear_task_goal(payload).await,
+            "set_conversation_supervisor" | "run_conversation_supervisor_now" => {
+                self.control_supervisor(context, &link, operation, &args)
+                    .await
+            }
             "get_conversation_supervisor" => self.get_task_supervisor(payload).await,
             "clear_conversation_supervisor" => self.clear_task_supervisor(payload).await,
             _ => Err(AppIpcError::new("not_found", "Unknown Wework operation")),

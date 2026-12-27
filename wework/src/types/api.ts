@@ -468,7 +468,17 @@ export interface RuntimeSupervisorGetRequest {
   address: RuntimeTaskAddress
 }
 
+interface SupervisorTargetBinding {
+  sessionId: string | null
+  taskId: string
+  runtime: string
+  threadId: string | null
+  workspacePath: string
+  expiresAt: number
+}
+
 export interface RuntimeSupervisorSetRequest {
+  expectedSupervisorTarget?: SupervisorTargetBinding
   address: RuntimeTaskAddress
   mode: RuntimeSupervisorMode
   instructions?: string
@@ -484,6 +494,7 @@ export interface RuntimeSupervisorClearRequest {
 }
 
 export interface RuntimeSupervisorRunNowRequest {
+  expectedSupervisorTarget?: SupervisorTargetBinding
   address: RuntimeTaskAddress
 }
 

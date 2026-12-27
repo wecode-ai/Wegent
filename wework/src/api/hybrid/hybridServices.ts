@@ -2099,6 +2099,10 @@ export function createHybridWorkbenchServices(
             deviceCatalogError: remoteState.error,
           }
         }
+        if (listOptions?.waitForCatalogs) {
+          await Promise.all([localModels.loadIfNeeded(), cloudModels.loadIfNeeded()])
+          return { data: getLocalMergedModels(localModels.getModels(), cloudModels.getModels()) }
+        }
         // Each source publishes independently; native startup cannot hold a
         // ready cloud catalog, and cloud connectivity cannot hold local models.
         await Promise.race([localModels.loadIfNeeded(), cloudModels.loadIfNeeded()])

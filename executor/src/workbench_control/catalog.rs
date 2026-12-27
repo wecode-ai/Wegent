@@ -108,7 +108,12 @@ fn build_capabilities() -> Vec<Value> {
         operation("get_runtime_capacity", "Read Runtime execution capacity and queues.", json!({}), &[], true),
         operation("list_models", "Read the owning device's safe model catalog.", json!({}), &[], true),
     ];
+    ops.push(operation("set_conversation_supervisor", "Configure supervision for a writable local conversation. Use a unique selectable model name or the desktop model key. Auto mode can send guidance; use only when explicitly requested.", json!({
+        "conversation_id":text(),"model":text(),"mode":{"type":"string","enum":["suggest","auto"]},
+        "instructions":{"type":"string"},"interval_seconds":{"type":"integer","enum":[10,30,60,300]}
+    }), &["conversation_id","model","mode","interval_seconds"],false));
     for (name, description) in [
+        ("run_conversation_supervisor_now","Request an immediate check on a ready, supervised local conversation that is not already checking."),
         ("get_conversation_goal", "Read the conversation's goal."),
         ("clear_conversation_goal", "Clear the conversation's goal."),
         (
