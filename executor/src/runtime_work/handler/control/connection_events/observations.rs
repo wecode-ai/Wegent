@@ -3,6 +3,53 @@ use super::*;
 use futures_util::{stream, StreamExt};
 use wegent_protocol::connection_events::{canonical_json, event_identity, observation_identity};
 
+pub(super) fn has_captured_status(record: &Value) -> bool {
+    // A pending timeout has no observation. A retry keeps its access error
+    // until reauthorization. For event waits require the captured sequence.
+    if record["wake_reason"] == "timeout" || record["pending_wakeup"] != true {
+        return true;
+    }
+    let (Some(start), Some(after), Some(observed)) = (
+        record["initial_sequence"].as_u64(),
+        record["after_sequence"].as_u64(),
+        record["observed_events"].as_u64(),
+    ) else {
+        return false;
+    };
+    after > start && observed >= after - start
+}
+
+// Keep the public status and the captured wakeup in the same journal write.
+// A busy turn can defer delivery without reopening the shared observation.
+pub(super) fn project_observation(record: &mut Value, observation: &Value, retained: &[Value]) {
+    record["last_collected_at"] = observation["last_collected_at"].clone();
+    record["resource_states"] = observation["resource_states"].clone();
+    record["observed_events"] = json!(observation["sequence"]
+        .as_u64()
+        .unwrap_or_default()
+        .saturating_sub(record["initial_sequence"].as_u64().unwrap_or_default()));
+    if record["error_code"] != "observation_history_gap" {
+        record["error_code"] = observation["error_code"].clone();
+        record["retry_pending"] = observation["retry_pending"].clone();
+    }
+    if !record["error_code"].is_null() && record["status"] == "armed" {
+        return;
+    }
+    let events: Vec<_> = retained.iter().rev()
+        .filter(|entry| resource_delivery::active_observed_event(record, entry))
+        .take(64)
+        .map(|entry| {
+            let event = &entry["event"];
+            let external = &event["external"];
+            json!({"key":entry["key"],"topicId":event["topicId"],"external":{
+                "headSha":external["headSha"],"objectKind":external["objectKind"],
+                "conclusion":external["payload"]["conclusion"],"status":external["payload"]["status"]
+            }})
+        })
+        .collect();
+    record["resource_events"] = Value::Array(events);
+}
+
 pub(super) fn capture_consumers(state: &mut Value, id: &str, observation: &Value) -> bool {
     let mut wakeup = false;
     let retained = observation["events"].as_array().unwrap();
@@ -51,6 +98,9 @@ pub(super) fn capture_consumers(state: &mut Value, id: &str, observation: &Value
             record["resource_event_keys"] = json!(keys);
             record["status"] = json!("pending");
             record["pending_wakeup"] = json!(true);
+            if local_ci_pending(record) {
+                project_observation(record, observation, retained);
+            }
             wakeup = true;
         }
     }

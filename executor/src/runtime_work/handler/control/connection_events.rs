@@ -1116,7 +1116,27 @@ impl RuntimeWorkRpcHandler {
         let mut workers = stream::iter(batch.by_task)
             .map(|(task, records)| async move {
                 let mut project_observations = false;
+                let blocked = std::cell::OnceCell::new();
                 for (id, snapshot) in records {
+                    // Keep the wakeup claimable. Only defer an intact, captured
+                    // wait. The normal path handles stale or revoked sessions.
+                    if local_ci_pending(&snapshot)
+                        && snapshot["operation_id"].is_null()
+                        && snapshot["ci_settlement_pending"] != true
+                        && observations::has_captured_status(&snapshot)
+                        && blocked
+                            .get_or_init(|| self.ci_question_snapshot(&task))
+                            .as_ref()
+                            .is_some_and(|link| session::validate(&snapshot, link).is_ok())
+                    {
+                        self.mark_ci_projection_if_stale(
+                            &task,
+                            &id,
+                            &snapshot,
+                            &mut project_observations,
+                        );
+                        continue;
+                    }
                     if let Err(error) =
                         Box::pin(self.poll_subscription(&id, snapshot, &mut project_observations))
                             .await
@@ -1158,6 +1178,33 @@ impl RuntimeWorkRpcHandler {
             self.reconcile_task_projection(&event_store::lock_projection(&task))?;
         }
         Ok(())
+    }
+
+    fn subscription_context(
+        &self,
+        task: &str,
+        link: &RuntimeTaskLink,
+    ) -> Result<ControlContext, AppIpcError> {
+        let mut request = runtime_event_request_from_link(link);
+        crate::runtime_work::api_context::inject_current_session(
+            &mut request,
+            &self.device_id,
+            task,
+        );
+        self.event_context(&request, link)
+    }
+
+    fn ci_question_snapshot(&self, task: &str) -> Option<RuntimeTaskLink> {
+        let link = self.store.read_task(task, |link| {
+            (link.interaction_status.is_some() && link.status != "archived")
+                .then(|| link.event_identity_snapshot())
+        })??;
+        // Failure must go through collection so it can cancel the invalid wait.
+        (!self.archived_link_is_deleted(&link)
+            && self
+                .subscription_context(task, &link)
+                .is_ok_and(|context| context.ci_only()))
+        .then_some(link)
     }
 
     fn defer_busy_ci_wakeup(
@@ -1436,13 +1483,7 @@ impl RuntimeWorkRpcHandler {
             }
             return Ok(());
         }
-        let mut request = runtime_event_request_from_link(&link);
-        crate::runtime_work::api_context::inject_current_session(
-            &mut request,
-            &self.device_id,
-            &task,
-        );
-        let context = self.event_context(&request, &link)?;
+        let context = self.subscription_context(&task, &link)?;
         if record["status"] == "preparing" {
             if record["ci_binding"].is_string() {
                 Box::pin(self.authorize_ci_task(&context, &link)).await?;
@@ -1520,24 +1561,15 @@ impl RuntimeWorkRpcHandler {
             let deferred =
                 local_batch.filter(|_| (observing_ci && record["status"] == "armed") || blocked_ci);
             let previous = deferred.as_ref().map(|_| record.clone());
-            record["last_collected_at"] = observation["last_collected_at"].clone();
-            record["resource_states"] = observation["resource_states"].clone();
-            record["observed_events"] = json!(observation["sequence"]
-                .as_u64()
-                .unwrap_or_default()
-                .saturating_sub(record["initial_sequence"].as_u64().unwrap_or_default()));
-            if record["error_code"] != "observation_history_gap" {
-                record["error_code"] = observation["error_code"].clone();
-                record["retry_pending"] = observation["retry_pending"].clone();
-            }
-            if record["error_code"].is_null() || record["status"] != "armed" {
-                let retained = observation["events"]
-                    .as_array()
-                    .ok_or_else(|| invalid("Missing observation events"))?;
-                record["resource_events"] = json!(retained.iter().rev().filter(|entry| resource_delivery::active_observed_event(&record, entry)).take(64).map(|entry| { let event=&entry["event"]; json!({"key":entry["key"],"topicId":event["topicId"],"external":{"headSha":event["external"]["headSha"],"objectKind":event["external"]["objectKind"],"conclusion":event["external"]["payload"]["conclusion"],"status":event["external"]["payload"]["status"]}}) }).collect::<Vec<_>>());
-                if !blocked_ci && record["pending_wakeup"] == true {
-                    record["pending_wakeup"] = json!(false);
-                }
+            let retained = observation["events"]
+                .as_array()
+                .ok_or_else(|| invalid("Missing observation events"))?;
+            observations::project_observation(&mut record, &observation, retained);
+            if !blocked_ci
+                && record["pending_wakeup"] == true
+                && (record["error_code"].is_null() || record["status"] != "armed")
+            {
+                record["pending_wakeup"] = json!(false);
             }
             if let (Some(project), Some(previous)) = (deferred, previous) {
                 return self.stage_ci_observation(id, previous, record, project);

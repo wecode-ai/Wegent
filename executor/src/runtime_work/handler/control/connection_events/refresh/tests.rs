@@ -350,6 +350,10 @@ async fn verify_ci_refresh(case: RefreshCase) {
                 armed["subscription"]["observation_id"]
             );
         }
+        let (cancel, _cancelled) = tokio::sync::oneshot::channel();
+        let (_stop, stopped) = tokio::sync::oneshot::channel();
+        let turn =
+            interacting.then(|| handler.start_local_task_execution("task".into(), cancel, stopped));
         if interacting {
             // Age only the activation. Collection must ignore the late event
             // for this consumer and dispatch must generate its timeout.
@@ -367,7 +371,7 @@ async fn verify_ci_refresh(case: RefreshCase) {
             )
             .unwrap();
             handler.set_interaction_status("task", Some("waitingForUserInput"));
-            assert!(!handler.is_busy_for_message_sequence("task"));
+            assert!(handler.is_busy_for_message_sequence("task"));
         }
         refresh().await.unwrap();
         assert_eq!(saved()["status"], "pending");
@@ -381,10 +385,23 @@ async fn verify_ci_refresh(case: RefreshCase) {
         }
         if interacting {
             let checks = counts.lock().unwrap().0;
-            for _ in 0..2 {
-                Box::pin(handler.dispatch_conversation_connection_events(true, false))
-                    .await
-                    .unwrap();
+            let gate = handler.task_send_gate("connection-events:task");
+            for pass in 0..3 {
+                // The question can outlive the turn. A repeat heartbeat must
+                // not wait behind a concurrent change to the subscription.
+                let guard = if pass == 2 {
+                    Some(gate.lock().await)
+                } else {
+                    None
+                };
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    Box::pin(handler.dispatch_conversation_connection_events(true, false)),
+                )
+                .await
+                .expect("Already captured waits must not queue behind the task gate")
+                .unwrap();
+                drop(guard);
                 let task = handler.store.get_task("task").unwrap();
                 let waits = task.runtime_handle["connectionEventSubscriptions"]
                     .as_array()
@@ -398,11 +415,19 @@ async fn verify_ci_refresh(case: RefreshCase) {
                     );
                     if item["wake_reason"] != "timeout" {
                         assert!(item["observed_events"].as_u64().is_some_and(|n| n > 0));
+                        assert_eq!(
+                            item["resource_events"][0]["external"]["conclusion"],
+                            "failure"
+                        );
                     }
                     assert!(item["operation_id"].is_null());
                 }
                 assert_eq!(counts.lock().unwrap().0, checks);
                 assert!(handler.command_journal.lock().unwrap().is_empty());
+                if pass == 0 {
+                    assert!(handler.finish_local_task_execution("task", turn.unwrap()));
+                    assert!(!handler.is_busy_for_message_sequence("task"));
+                }
                 assert_eq!(
                     db.query_row("SELECT count(*) FROM health_writes", [], |row| row
                         .get::<_, i64>(0))
