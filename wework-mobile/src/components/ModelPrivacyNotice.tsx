@@ -1,6 +1,6 @@
-import { StyleSheet, View } from 'react-native'
-import { Button, Text, useTheme } from 'react-native-paper'
-import { MODEL_DATA_SHARING_NOTICE } from '@/services/privacyPolicy'
+import { Pressable, StyleSheet, View } from 'react-native'
+import { Text } from 'react-native-paper'
+import { useLocalColors } from './LocalSettingsUI'
 
 export function ModelPrivacyNotice({
   testID,
@@ -9,26 +9,27 @@ export function ModelPrivacyNotice({
   testID: string
   onReadPolicy: () => void
 }) {
-  const theme = useTheme()
+  const c = useLocalColors()
   return (
     <View testID={testID} style={styles.notice}>
-      <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
-        {MODEL_DATA_SHARING_NOTICE}
+      <Text variant="bodySmall" style={{ color: c.muted, lineHeight: 19 }}>
+        发送任务时，所选模型服务会处理消息、附件、相关文件和工具输出。
       </Text>
-      <Button
-        testID={`${testID}-read`}
+      <Pressable
+        testID={testID + '-read'}
+        accessibilityRole="link"
         onPress={onReadPolicy}
         style={styles.link}
-        contentStyle={styles.linkContent}
       >
-        阅读隐私政策
-      </Button>
+        <Text variant="bodyMedium" style={{ color: c.link }}>
+          阅读隐私政策
+        </Text>
+      </Pressable>
     </View>
   )
 }
 
 const styles = StyleSheet.create({
-  notice: { gap: 4 },
-  link: { alignSelf: 'flex-start' },
-  linkContent: { minHeight: 48 },
+  notice: { paddingHorizontal: 12 },
+  link: { alignSelf: 'flex-start', justifyContent: 'center', minHeight: 48 },
 })
