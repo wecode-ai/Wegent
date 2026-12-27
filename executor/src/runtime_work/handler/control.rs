@@ -105,6 +105,7 @@ impl RuntimeWorkRpcHandler {
                 operation,
                 "get_workbench_settings"
                     | "update_workbench_settings"
+                    | "set_conversation_goal"
                     | "set_conversation_supervisor"
                     | "run_conversation_supervisor_now"
             )
@@ -894,6 +895,26 @@ impl RuntimeWorkRpcHandler {
             "unarchive_conversation" => self.unarchive_task(payload).await,
             "cancel_conversation" => self.cancel_task(payload).await,
             "guide_conversation" => self.send_guidance(payload).await,
+            "set_conversation_goal" => {
+                self.require_desktop_owner(context).await?;
+                let objective = string_field(&args, "objective")
+                    .ok_or_else(|| AppIpcError::new("bad_request", "Goal objective is required"))?;
+                let binding = Self::local_control_binding(&link);
+                self.validate_local_control_target(&link, &binding)?;
+                if !is_codex_runtime(&link.runtime) && !is_claude_runtime(&link.runtime) {
+                    return Err(AppIpcError::new(
+                        "bad_request",
+                        "Runtime does not support goals",
+                    ));
+                }
+                let mut request = json!({"taskId":link.local_task_id,"objective":objective,
+                    "status":args["status"].as_str().unwrap_or("active")});
+                if let Some(budget) = args.get("token_budget") {
+                    request["tokenBudget"] = budget.clone();
+                }
+                self.set_task_goal_checked(request, Some(GoalControl { context, binding }))
+                    .await
+            }
             "get_conversation_goal" => self.get_task_goal(payload).await,
             "clear_conversation_goal" => self.clear_task_goal(payload).await,
             "set_conversation_supervisor" | "run_conversation_supervisor_now" => {
@@ -903,6 +924,32 @@ impl RuntimeWorkRpcHandler {
             "get_conversation_supervisor" => self.get_task_supervisor(payload).await,
             "clear_conversation_supervisor" => self.clear_task_supervisor(payload).await,
             _ => Err(AppIpcError::new("not_found", "Unknown Wework operation")),
+        }
+    }
+}
+
+pub(super) struct GoalControl<'a> {
+    context: &'a ControlContext,
+    binding: Value,
+}
+
+impl GoalControl<'_> {
+    pub(super) fn verify(
+        &self,
+        handler: &RuntimeWorkRpcHandler,
+        task_id: &str,
+        loaded: Option<&RuntimeTaskLink>,
+    ) -> Result<(), AppIpcError> {
+        // Origin validation reads the same task index. Finish it before borrowing the target.
+        handler.validate_control_origin(self.context, true)?;
+        let validate =
+            |link: &RuntimeTaskLink| handler.validate_local_control_target(link, &self.binding);
+        match loaded {
+            Some(link) => validate(link),
+            None => handler
+                .store
+                .read_task(task_id, validate)
+                .ok_or_else(|| AppIpcError::new("not_found", "Conversation no longer exists"))?,
         }
     }
 }

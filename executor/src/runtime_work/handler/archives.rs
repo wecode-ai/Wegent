@@ -566,6 +566,14 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn set_task_goal(&self, payload: Value) -> Result<Value, AppIpcError> {
+        self.set_task_goal_checked(payload, None).await
+    }
+
+    pub(super) async fn set_task_goal_checked(
+        &self,
+        payload: Value,
+        control: Option<super::control::GoalControl<'_>>,
+    ) -> Result<Value, AppIpcError> {
         let link = self.task_link_from_payload(&payload, false).await?;
         let gate = self.task_send_gate(&format!("goal-status:{}", link.local_task_id));
         let _guard = gate.lock().await;
@@ -576,6 +584,9 @@ impl RuntimeWorkRpcHandler {
             .store
             .get_task(&link.local_task_id)
             .ok_or_else(|| AppIpcError::new("not_found", "Conversation no longer exists"))?;
+        if let Some(check) = &control {
+            check.verify(self, &link.local_task_id, Some(&link))?;
+        }
         if let Some(expected) = payload.get("eventGoalExpected") {
             let current = self
                 .get_task_goal(json!({"taskId":link.local_task_id}))
@@ -629,6 +640,11 @@ impl RuntimeWorkRpcHandler {
                 self.prepare_goal_model_route(&link, &thread_id, &payload)
                     .await
                     .map_err(|error| error.message)?;
+                if let Some(check) = &control {
+                    check
+                        .verify(self, &link.local_task_id, None)
+                        .map_err(|error| error.message)?;
+                }
                 self.invalidate_portable_codex_provenance(&link.local_task_id, None)
                     .map_err(|error| error.message)?;
                 self.call_codex_thread_method("thread/goal/set", Value::Object(params))

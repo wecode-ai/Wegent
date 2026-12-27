@@ -302,6 +302,9 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
                 changed_origin(json!({"type":"issue_dispatch","projectStore":"local","loopItemId":"issue","humanAssignmentId":"human","cloudProjectId":"project"})),
             ]{
                 handler.store.upsert_task(changed);
+                let goal_control=GoalControl { context:&ctx,binding:binding.clone() };
+                let request=json!({"taskId":"candidate","objective":"Do not apply","status":"paused"});
+                assert_eq!(handler.set_task_goal_checked(request,Some(goal_control)).await.unwrap_err().code,"permission_denied");
                 let stale=json!({"taskId":"candidate","expectedSupervisorTarget":binding});
                 assert_eq!(handler.set_task_supervisor(stale.clone()).await.unwrap_err().code,"permission_denied");
                 assert_eq!(handler.run_task_supervisor_now(stale).await.unwrap_err().code,"permission_denied");
@@ -316,10 +319,23 @@ fn every_interaction_capability_shares_discovery_and_business_contracts() {
             )
             .await;
             let mut target = handler.store.get_task("candidate").unwrap();
+            target.runtime = "acp".into();
+            handler.store.upsert_task(target.clone());
+            let mut set_goal = address.clone();
+            set_goal["objective"] = json!("Review the patch");
+            set_goal["status"] = json!("paused");
+            set_goal["token_budget"] = json!(500);
+            assert_eq!(handler.control_operation(&ctx,"set_conversation_goal",set_goal.clone()).await.unwrap_err().code,"bad_request");
             target.runtime = "claude_code".into();
             handler.store.upsert_task(target);
             let goal = tool(&runtime, &context, "get_conversation_goal", address.clone()).await;
             assert!(goal["goal"].is_null());
+            let saved=tool(&runtime,&context,"set_conversation_goal",set_goal).await;
+            assert_eq!(saved["accepted"],true);
+            let read=tool(&runtime,&context,"get_conversation_goal",address.clone()).await;
+            assert_eq!(read["goal"]["objective"],"Review the patch");
+            assert_eq!(read["goal"]["status"],"paused");
+            assert_eq!(read["goal"]["tokenBudget"],500);
             tool(&runtime, &context, "clear_conversation_goal", address).await;
             let reloaded = RuntimeWorkRpcHandler::new(DEVICE, "/bin/false");
             assert_eq!(
