@@ -4434,11 +4434,13 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         explicit = true,
         ids = ['turn'],
         beforeCursor,
+        fragment,
         active = ids.at(-1),
       }: {
         explicit?: boolean
         ids?: string[]
         beforeCursor?: string
+        fragment?: 'prompt' | 'reply'
         active?: string | null
       } = {}
     ) =>
@@ -4455,17 +4457,17 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
             status: id === active ? 'inProgress' : 'completed',
             items: [
               {
-                type: 'user_message',
+                type: 'user_message' as const,
                 id: 'native-user' + suffix,
                 message: {
-                  role: 'user',
+                  role: 'user' as const,
                   id: 'native-user' + suffix,
                   clientUserMessageId: explicit ? 'prompt-' + threadId + suffix : undefined,
                   content: 'Question' + suffix,
                 },
               },
-              { type: 'assistant_text', id: 'text', content: 'Live' + suffix },
-            ],
+              { type: 'assistant_text' as const, id: 'text', content: 'Live' + suffix },
+            ].slice(fragment === 'reply' ? 1 : 0, fragment === 'prompt' ? 1 : 2),
           }
         }),
       })
@@ -4694,6 +4696,37 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         send('H-zero', 'response.output_text.discarded', { item_ids: ['text'] }, 'zero')
       )
       expect(state.messages.some(row => row.content === 'Live-zero')).toBe(false)
+      // A new thread's first page can start in the middle of its first reply.
+      for (const [previous, current] of [
+        ['H', 'I'],
+        ['I', 'J'],
+      ] as const) {
+        getTranscript.mockResolvedValueOnce(
+          history(current, { fragment: 'reply', beforeCursor: 'prompt' })
+        )
+        await act(async () => {
+          const read = state.reloadTranscript(first, 'reconnect')
+          send(previous, 'response.output_text.discarded', { item_ids: ['text'] })
+          await read
+        })
+        expect(state.messages.map(row => row.content)).toEqual(['Live'])
+        await act(() => {
+          send('H', 'response.output_text.done', { item_id: 'text', text: 'Earlier' })
+          send(previous, 'response.guidance.applied', {
+            clientGuidanceId: 'closed-' + previous,
+            message: 'Earlier session',
+          })
+          send(current, 'response.output_text.delta', {
+            item_id: 'text',
+            item_offset_chars: 4,
+            delta: '!',
+          })
+        })
+        expect(state.messages.map(row => row.content)).toEqual(['Live!'])
+        getTranscript.mockResolvedValueOnce(history(current, { fragment: 'prompt' }))
+        await act(() => state.loadMoreMessagesBefore())
+        expect(state.messages.map(row => row.content)).toEqual(['Question', 'Live!'])
+      }
     } finally {
       runtime.dispose()
     }

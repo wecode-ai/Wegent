@@ -22,6 +22,7 @@ import {
   olderTranscriptPage,
   recordLiveOpening,
   recordPageOpenings,
+  TurnClients,
   type TranscriptEdges,
 } from '@/domain/runtimeTranscript'
 import { createPreviewOverlay, previewRows, type PreviewOverlay } from '@/domain/transcriptRows'
@@ -64,7 +65,7 @@ function accessDenied(cause: unknown) {
 interface ConversationSnapshot {
   deviceId: string
   receiptOwner: number
-  turnClients: Map<string, string>
+  turnClients: TurnClients
   openingReceipt?: {
     owner: number
     previousThreadId?: string
@@ -122,7 +123,7 @@ function changeReceiptOwner(
       }
     : undefined
   entry.receiptOwner = ++nextReceiptOwner
-  entry.turnClients.clear()
+  entry.turnClients.nextSegment()
   entry.settledInputs.clear()
 }
 
@@ -269,7 +270,7 @@ export function useMobileTranscript(
       entry = {
         deviceId: address.deviceId,
         receiptOwner: ++nextReceiptOwner,
-        turnClients: new Map(),
+        turnClients: new TurnClients(),
         messages: [],
         beforeCursor: null,
         loaded: false,
@@ -794,7 +795,7 @@ export function useMobileTranscript(
           for (const id of hydrated.replaced ?? []) {
             entry.segmentReplacements ??= new Set()
             entry.segmentReplacements.add(id)
-            entry.turnClients.delete(id)
+            entry.turnClients.retire(id)
           }
           entry.messages = hydrated.messages
           entry.edges = hydrated.edges

@@ -16,6 +16,7 @@ import {
   recordLiveOpening,
   recordPageOpenings,
   reconcileNativeTail,
+  TurnClients,
   type TranscriptEdges,
 } from './runtimeTranscript'
 import { parentUpdates, pruneRetainedParent, refreshRetainedParent } from './transcriptChildren'
@@ -60,7 +61,7 @@ export function hydrateRuntimeTranscript(
     changedThread?: boolean
     previousThreadId?: string | null
     openingReceipt?: { turn?: string; client?: string }
-    turnClients?: Map<string, string>
+    turnClients?: TurnClients
     recovering?: boolean
     settledInputs?: ReadonlyMap<string, MobileInputSettlement>
     edges?: TranscriptEdges
@@ -231,7 +232,7 @@ export function hydrateRuntimeTranscript(
     recovering,
   }
   const currentThread = transcript.threadId ?? options.previousThreadId
-  const turnClients = options.turnClients ?? new Map<string, string>()
+  const turnClients = options.turnClients ?? new TurnClients()
   recordPageOpenings(turnClients, transcript, superseded, 'latest')
   const pendingDiscards = new Map<string, RetryItems>()
   let openingClient: string | undefined

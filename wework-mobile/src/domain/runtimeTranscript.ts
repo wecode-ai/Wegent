@@ -55,10 +55,52 @@ export function firstActivePrompt(page: RuntimeTranscriptResponse) {
   }
 }
 
+// Turn IDs can repeat after a segment change. A closed segment can only
+// disprove ownership while the new prompt is still outside the read window.
+export class TurnClients {
+  private segment = 0
+  private readonly turns = new Map<
+    string,
+    { segment: number; client: string; earlier?: Set<string> }
+  >()
+
+  nextSegment() {
+    this.segment++
+  }
+
+  retire(turn: string) {
+    const known = this.turns.get(turn)
+    if (known) known.segment = -1
+  }
+
+  record(turn: string, client: string, source: 'latest' | 'older' | 'start') {
+    const known = this.turns.get(turn)
+    if (!known) {
+      this.turns.set(turn, { segment: this.segment, client })
+      return
+    }
+    if (known.segment === this.segment && source !== 'latest') return
+    if (known.client !== client) {
+      known.earlier ??= new Set()
+      known.earlier.add(known.client)
+      known.client = client
+    }
+    known.segment = this.segment
+  }
+
+  match(turn: string, client: string, opening?: string) {
+    const known = this.turns.get(turn)
+    const active = known?.segment === this.segment ? known.client : opening
+    if (active) return active === client ? 'match' : 'mismatch'
+    if (known?.client === client || known?.earlier?.has(client)) return 'mismatch'
+    return 'unknown'
+  }
+}
+
 // A retained answer can outlive both edges of the latest page. Index only
 // the incoming native prompts, before replaying events against this segment.
 export function recordPageOpenings(
-  clients: Map<string, string>,
+  clients: TurnClients,
   page: RuntimeTranscriptResponse,
   superseded: ReadonlySet<string>,
   source: 'latest' | 'older'
@@ -68,10 +110,9 @@ export function recordPageOpenings(
       turn.id &&
       turn.clientUserMessageId &&
       confirmedOpenings.has(turn) &&
-      !superseded.has(turn.id) &&
-      (source === 'latest' || !clients.has(turn.id))
+      !superseded.has(turn.id)
     )
-      clients.set(turn.id, turn.clientUserMessageId)
+      clients.record(turn.id, turn.clientUserMessageId, source)
   }
 }
 
@@ -96,7 +137,7 @@ type EventIdentity = NonNullable<ReturnType<typeof transcriptEventIdentity>>
 // Keep only starts explicitly admitted to this segment, never infer ownership
 // from the first threadless token to arrive.
 export function recordLiveOpening(
-  clients: Map<string, string>,
+  clients: TurnClients,
   { name }: RuntimeStreamEvent,
   { threadId, subtaskId, clientUserMessageId }: EventIdentity,
   currentThread?: string | null
@@ -106,10 +147,9 @@ export function recordLiveOpening(
     threadId &&
     threadId === currentThread &&
     subtaskId &&
-    clientUserMessageId &&
-    !clients.has(subtaskId)
+    clientUserMessageId
   )
-    clients.set(subtaskId, clientUserMessageId)
+    clients.record(subtaskId, clientUserMessageId, 'start')
 }
 
 // The envelope identifies the opening request even for guidance. Its separate
@@ -117,7 +157,7 @@ export function recordLiveOpening(
 export function matchTurnOpening(
   { name }: RuntimeStreamEvent,
   identity: EventIdentity,
-  turnClients: ReadonlyMap<string, string>,
+  turnClients: TurnClients,
   opening?: { turn?: string; client?: string }
 ) {
   const { threadId, subtaskId, clientUserMessageId } = identity
@@ -131,10 +171,11 @@ export function matchTurnOpening(
       name !== 'response.block.updated')
   )
     return 'unknown'
-  const client =
-    turnClients.get(subtaskId) ?? (opening?.turn === subtaskId ? opening.client : undefined)
-  if (!client) return 'unknown'
-  return client === clientUserMessageId ? 'match' : 'mismatch'
+  return turnClients.match(
+    subtaskId,
+    clientUserMessageId,
+    opening?.turn === subtaskId ? opening.client : undefined
+  )
 }
 
 /** Use the PC cloud-device projection before adapting native presentation. */
@@ -240,13 +281,13 @@ export function admitTranscriptPage(
   page: RuntimeTranscriptResponse,
   segment: {
     supersededTurnIds: Set<string>
-    turnClients: Map<string, string>
+    turnClients: TurnClients
     segmentReplacements?: ReadonlySet<string>
   }
 ) {
   for (const id of page.supersededTurnIds ?? []) {
     segment.supersededTurnIds.add(id)
-    segment.turnClients.delete(id)
+    segment.turnClients.retire(id)
   }
   const replaced = segment.segmentReplacements
   if (!replaced?.size) return page
