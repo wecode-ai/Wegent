@@ -143,6 +143,13 @@ impl RuntimeWorkRpcHandler {
         prepared: Option<PreparedGoalRoute>,
     ) {
         let Some(prepared) = prepared else { return };
+        // A cold resume can deliver a native activation before the RPC returns.
+        // Read the task before locking routing, as in notification dispatch.
+        let keep_inference = prepared.previous.is_none()
+            && self.store.read_loaded_task(task_id, |link| {
+                link.goal_status.as_deref() == Some("active")
+                    && codex_thread_id_from_link(link).as_deref() == Some(thread_id)
+            }) == Some(true);
         let mut routing = self
             .thread_event_routing
             .lock()
@@ -155,7 +162,15 @@ impl RuntimeWorkRpcHandler {
             && route.generation == prepared.generation
             && route.goal_route_revision == prepared.revision
         {
-            let rejected = std::mem::replace(&mut route.goal_model_route, prepared.previous);
+            let restored = if keep_inference {
+                route
+                    .goal_model_route
+                    .as_ref()
+                    .and_then(ModelActionRegistration::inference_only)
+            } else {
+                prepared.previous
+            };
+            let rejected = std::mem::replace(&mut route.goal_model_route, restored);
             drop(routing);
             drop(rejected);
         }

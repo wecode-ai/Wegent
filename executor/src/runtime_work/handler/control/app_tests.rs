@@ -652,10 +652,13 @@ fn late_goal_denial_releases_prepared_route_without_native_mutation() {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(check_late_goal_denial());
+        .block_on(async {
+            check_late_goal_denial(false).await;
+            check_late_goal_denial(true).await;
+        });
 }
 
-async fn check_late_goal_denial() {
+async fn check_late_goal_denial(native_activation: bool) {
     use crate::runtime_work::handler::tests::{
         install_native_history, isolated_runtime_work_handler,
     };
@@ -707,9 +710,26 @@ async fn check_late_goal_denial() {
             .is_some()
     };
     assert!(retained());
-    handler
-        .store
-        .update_task("task-1", |link| link.thread_id = Some("replacement".into()));
+    if native_activation {
+        handler.route_codex_notification(json!({"method":"thread/goal/updated",
+            "params":{"threadId":thread,"goal":{"status":"active"}}}));
+        assert_eq!(
+            handler
+                .store
+                .get_task("task-1")
+                .unwrap()
+                .goal_status
+                .as_deref(),
+            Some("active")
+        );
+        handler
+            .store
+            .update_task("task-1", |link| link.workspace_path = "/other".into());
+    } else {
+        handler
+            .store
+            .update_task("task-1", |link| link.thread_id = Some("replacement".into()));
+    }
     fs::write(root.join("test_fence.json"), "{}").unwrap();
     fs::write(
         root.join("test_fence.notifications.jsonl"),
@@ -731,7 +751,16 @@ async fn check_late_goal_denial() {
             .code,
         "permission_denied"
     );
-    assert!(!retained());
+    assert_eq!(retained(), native_activation);
+    if native_activation {
+        assert!(handler.thread_event_routing.lock().unwrap().routes[thread]
+            .goal_model_route
+            .as_ref()
+            .unwrap()
+            .is_inference_only());
+        handler.sync_runtime_task_goal_status("task-1", Some("paused".into()), None);
+        assert!(!retained());
+    }
     assert!(!fs::read_to_string(root.join("requests.jsonl"))
         .unwrap()
         .contains("thread/goal/set"));

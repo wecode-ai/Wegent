@@ -10,6 +10,21 @@ pub(crate) struct ModelActionRegistration {
     _control_context: Option<Arc<crate::task_runtime::mcp_http::ControlMcpExecution>>,
 }
 
+impl ModelActionRegistration {
+    /// A recovered native Goal needs inference, not the rejected action's MCP authority.
+    pub(crate) fn inference_only(&self) -> Option<Self> {
+        Some(Self {
+            _model_route: Some(self._model_route.clone()?),
+            _control_context: None,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_inference_only(&self) -> bool {
+        self._model_route.is_some() && self._control_context.is_none()
+    }
+}
+
 struct ThreadActionActivity {
     client: CodexAppServerClient,
     thread_id: Option<String>,
