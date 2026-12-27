@@ -180,7 +180,8 @@ export function ModelSelector({
     popover.getSnapshot,
     popover.getSnapshot,
   )
-  const { open, mobileQuery, desktopView: desktopMenuView } = popoverState
+  const open = !disabled && popoverState.open
+  const { mobileQuery, desktopView: desktopMenuView } = popoverState
   const setMobileQuery = popover.setMobileQuery
   const setDesktopMenuView = popover.setDesktopView
   const [desktopMenuWidth, setDesktopMenuWidth] = useState(MAIN_MENU_WIDTH)

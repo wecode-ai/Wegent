@@ -62,6 +62,36 @@ function officialModel(modelId: string, isDefault = false): CodexOfficialModel {
 }
 
 describe('model controls without a desktop host', () => {
+  it.each([false, true])('dismisses an open picker when disabled (mobile: %s)', isMobile => {
+    const onSelectModel = vi.fn()
+    const onOpenChange = vi.fn()
+    const render = (disabled: boolean) =>
+      act(() =>
+        root.render(
+          <ModelSelector
+            translate={translate}
+            isMobile={isMobile}
+            models={[cloudDeepseekModel]}
+            selectedModel={null}
+            selectedModelOptions={{}}
+            field={{ value: '', getValue: model => model.name }}
+            disabled={disabled}
+            onOpenChange={onOpenChange}
+            onSelectModel={onSelectModel}
+          />
+        )
+      )
+    render(false)
+    act(() => element('model-selector-button').click())
+    expect(element('model-selector-menu')).toBeTruthy()
+    render(true)
+    expect(document.querySelector('[data-testid="model-selector-menu"]')).toBeNull()
+    expect(onOpenChange).toHaveBeenLastCalledWith(false, 'dismiss')
+    render(false)
+    expect(element('model-selector-button').getAttribute('aria-expanded')).toBe('false')
+    expect(onSelectModel).not.toHaveBeenCalled()
+  })
+
   it('keeps an open model list when reasoning arrives with the catalog', () => {
     const models = codexRuntimeModels([officialModel('gpt-6.1-sol', true)], null, true)
     const render = (ready: boolean) =>
