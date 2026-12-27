@@ -247,7 +247,7 @@ bash install.sh --standalone --executor-mode container
 
 [贡献指南](CONTRIBUTING.md) · [问题反馈](https://github.com/wecode-ai/Wegent/issues) · [安全策略](SECURITY.md) · [Apache 2.0 许可证](LICENSE)
 
-[Discord](https://discord.gg/MVzJzyqEUp) · [LINUX DO](https://linux.do) · 钉钉「wework社区交流」群号 `190890002451`
+[Discord](https://discord.gg/MVzJzyqEUp) · 钉钉「wework社区交流」群号 `190890002451`
 
 ## 贡献者
 

@@ -247,7 +247,7 @@ For desktop development, use Node.js 24, the [pnpm version listed in the workspa
 
 [Contributing guide](CONTRIBUTING.md) · [Report an issue](https://github.com/wecode-ai/Wegent/issues) · [Security policy](SECURITY.md) · [Apache 2.0 license](LICENSE)
 
-[Discord](https://discord.gg/MVzJzyqEUp) · [LINUX DO](https://linux.do) · DingTalk group “wework社区交流” (`190890002451`)
+[Discord](https://discord.gg/MVzJzyqEUp) · DingTalk group “wework社区交流” (`190890002451`)
 
 ## Contributors
 
