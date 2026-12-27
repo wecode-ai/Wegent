@@ -606,6 +606,55 @@ fn task_projection_releases_delivered_snapshots_without_deleting_receipts() {
 }
 
 #[test]
+fn damaged_active_cleanup_blocks_only_its_own_task_after_restart() {
+    use crate::runtime_work::handler::control::tests::EnvGuard;
+    let _lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::home(root.path().to_str().unwrap());
+    let new_handler = || RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    let path = new_handler().event_subscription_path();
+    transact(&path, |state| {
+        for (task, id) in [("held", "bad"), ("held", "sibling"), ("healthy", "other")] {
+            state["operations"][id] = json!({
+                "task_id":task, "status":"cancelled", "ci_binding":"scope",
+                "operation_id":id, "subscription_key":id
+            });
+        }
+        Ok(())
+    })
+    .unwrap();
+    let db = open(&path).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE records SET value='{' WHERE section='operations' AND id='bad'
+         AND active=1 AND expires IS NULL",
+            []
+        )
+        .unwrap(),
+        1
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for _ in 0..2 {
+        let handler = new_handler();
+        let error = runtime
+            .block_on(handler.dispatch_conversation_connection_events(true, false))
+            .unwrap_err();
+        assert_eq!(error.code, "control_storage_failed");
+        let record = |id| {
+            read(&path, Scope::Row("operations", id), |s| {
+                Ok(s["operations"][id].clone())
+            })
+        };
+        assert_eq!(record("bad").unwrap_err().code, "control_storage_failed");
+        assert!(ci::queue_cleanup_pending(&record("sibling").unwrap()));
+        assert_eq!(record("other").unwrap()["ci_queue_cleaned"], "other");
+    }
+}
+
+#[test]
 fn queue_recovery_isolates_malformed_legacy_cancellations_before_and_after_indexing() {
     let _lock = crate::test_env::lock();
     for limit in [1, 2] {

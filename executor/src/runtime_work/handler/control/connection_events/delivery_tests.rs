@@ -1547,7 +1547,7 @@ async fn verify_queued_ci_delivery(handler: &RuntimeWorkRpcHandler) {
         if expected == "cancelled" {
             // A question can arrive between durable admission and native
             // launch, including after redispatch of the same CI command.
-            for _ in 0..2 {
+            for prepared in [false, true] {
                 let guard = handler.turn_queue_operation.lock().await;
                 let (previous, turn, queued) = {
                     let mut scheduler = handler.turn_scheduler.lock().unwrap();
@@ -1571,15 +1571,40 @@ async fn verify_queued_ci_delivery(handler: &RuntimeWorkRpcHandler) {
                     admitted.runtime_handle["standInResult"]["generation"]["commandId"],
                     operation
                 );
-                handler.set_interaction_status("caller", Some("waitingForApproval"));
-                assert!(!Box::pin(handler.launch_turn_with_restore_permit(turn, None)).await);
+                if prepared {
+                    let (cancel, _cancelled) = tokio::sync::oneshot::channel();
+                    let (_stop, stopped) = tokio::sync::oneshot::channel();
+                    let execution =
+                        handler.start_local_task_execution("caller".into(), cancel, stopped);
+                    handler.set_interaction_status("caller", Some("waitingForApproval"));
+                    let admit = handler
+                        .automatic_input_admission("caller", &turn.request)
+                        .unwrap();
+                    assert_eq!(
+                        admit().unwrap_err(),
+                        crate::agents::AUTOMATIC_INPUT_WAITING_FOR_HUMAN
+                    );
+                    assert!(Box::pin(handler.defer_automatic_input(
+                        "caller",
+                        &turn.request,
+                        execution
+                    ))
+                    .await
+                    .unwrap());
+                    let parked = handler.store.get_task("caller").unwrap();
+                    assert_eq!(parked.status, "queued");
+                    assert_eq!(parked.runtime_handle["queuePosition"], 1);
+                } else {
+                    handler.set_interaction_status("caller", Some("waitingForApproval"));
+                    assert!(!Box::pin(handler.launch_turn_with_restore_permit(turn, None)).await);
+                    handler.set_interaction_status("caller", None);
+                }
                 let parked = read_runtime_turn_state(&handler.turn_queue_path).unwrap();
                 assert_eq!(
                     parked.commands[&command].state,
                     command_journal::CommandState::Queued
                 );
                 assert!(parked.commands[&command].native.is_none());
-                handler.set_interaction_status("caller", None);
             }
         }
         for key in &keys {
@@ -1613,6 +1638,28 @@ async fn verify_queued_ci_delivery(handler: &RuntimeWorkRpcHandler) {
             command_journal::CommandState::Cancelled
         );
         assert!(turns.commands[&command].resource_event_keys.is_empty());
+        if expected == "cancelled" {
+            let waiting = handler.store.get_task("caller").unwrap();
+            assert_eq!(
+                waiting.interaction_status.as_deref(),
+                Some("waitingForApproval")
+            );
+            assert!(!waiting.running);
+            assert_eq!(waiting.status, "done");
+            assert!(waiting.runtime_handle.get("queuePosition").is_none());
+            assert!(handler.stand_in_result_delivery(&waiting).is_none());
+            handler.set_interaction_status("caller", None);
+            Box::pin(handler.dispatch_subscription_operations(true, false))
+                .await
+                .unwrap();
+            let settled = handler.store.get_task("caller").unwrap();
+            assert_eq!(
+                crate::runtime_work::handler::stand_in_role_delegation::role_assignment_status(
+                    &settled
+                ),
+                "cancelled"
+            );
+        }
         assert_eq!(
             handler.store.get_task("caller").unwrap().runtime_handle["standInResult"]["status"],
             expected

@@ -1113,49 +1113,9 @@ impl RuntimeWorkRpcHandler {
                 .await
                 .map_err(|error| AppIpcError::new("control_storage_failed", error.to_string()))?;
         }
-        let records = event_store::read(
-            &self.event_subscription_path(),
-            event_store::Scope::ActiveOperations,
-            |state| {
-                Ok(state["operations"]
-                    .as_object()
-                    .unwrap()
-                    .iter()
-                    .filter(|(_, record)| {
-                        if maintenance || local_timeout_due(record, now_ms()) {
-                            return true;
-                        }
-                        if record["status"] == "pending"
-                            && record["pending_wakeup"] == true
-                            && record["cloud_subscription"].is_null()
-                        {
-                            return true;
-                        }
-                        if !collect
-                            || record["status"] != "armed"
-                            || record["cloud_subscription"].is_object()
-                        {
-                            return false;
-                        }
-                        let source = record["observation_id"]
-                            .as_str()
-                            .and_then(|id| state["observations"].get(id));
-                        source.is_some_and(|source| {
-                            source["last_collected_at"] != record["last_collected_at"]
-                                || source["error_code"] != record["error_code"]
-                                || source["retry_pending"] != record["retry_pending"]
-                        })
-                    })
-                    .map(|(id, record)| (id.clone(), record.clone()))
-                    .collect::<serde_json::Map<String, Value>>())
-            },
-        )?;
-        let mut by_task = std::collections::BTreeMap::<String, Vec<_>>::new();
-        for (id, snapshot) in records {
-            let task = snapshot["task_id"].as_str().unwrap_or_default().to_owned();
-            by_task.entry(task).or_default().push((id, snapshot));
-        }
-        let mut workers = stream::iter(by_task)
+        let batch =
+            event_store::dispatch_batch(&self.event_subscription_path(), maintenance, collect)?;
+        let mut workers = stream::iter(batch.by_task)
             .map(|(task, records)| async move {
                 let mut project_observations = false;
                 for (id, snapshot) in records {
@@ -1182,7 +1142,8 @@ impl RuntimeWorkRpcHandler {
             })
             .buffer_unordered(4);
         while workers.next().await.is_some() {}
-        Ok(())
+        // Report the quarantined receipt only after healthy tasks have progressed.
+        batch.failure.map_or(Ok(()), Err)
     }
 
     #[cfg(test)]

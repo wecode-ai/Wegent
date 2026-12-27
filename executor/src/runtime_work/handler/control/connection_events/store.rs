@@ -4,6 +4,9 @@ use rusqlite::{params, Connection, Transaction};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
+mod dispatch;
+pub(super) use dispatch::dispatch_batch;
+
 // An executor owns one event database. Queue its writes before acquiring a SQLite lock.
 static WRITER: Mutex<()> = Mutex::new(());
 
@@ -119,6 +122,7 @@ pub(super) enum Scope<'a> {
     SourceConsumers(&'a str),
     Activation(&'a str, &'a str),
     Cloud(&'a str),
+    #[cfg(test)]
     ActiveOperations,
     InquiryPolling(bool),
     Observers,
@@ -408,13 +412,8 @@ fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError>
         Scope::SourceConsumers(id) => ("SELECT section,id,value FROM records WHERE section='operations' AND source=?1 AND status='armed'", vec![id]),
         Scope::Activation(source, id) => ("SELECT section,id,value FROM records WHERE section='observations' AND id=?1 UNION ALL SELECT section,id,value FROM records WHERE section='operations' AND source=?1 AND status='armed' UNION ALL SELECT section,id,value FROM records WHERE section='operations' AND id=?2 AND status IS NOT 'armed'", vec![source,id]),
         Scope::Cloud(id) => ("SELECT section,id,value FROM records WHERE section='operations' AND cloud=?1", vec![id]),
-        Scope::ActiveOperations => (
-            "SELECT section,id,value FROM records WHERE section='operations' AND active=1 AND expires IS NULL
-             UNION ALL SELECT section,id,value FROM records WHERE section='operations' AND active=1 AND expires<=?1
-             UNION ALL SELECT section,id,metadata FROM records WHERE section='observations' AND id IN
-                (SELECT source FROM records WHERE section='operations' AND active=1 AND expires IS NULL)",
-            vec![&now],
-        ),
+        #[cfg(test)]
+        Scope::ActiveOperations => (dispatch::ACTIVE_OPERATIONS, vec![&now]),
         Scope::InquiryPolling(true) => ("SELECT section,id,value FROM records INDEXED BY records_status WHERE section='inquiries' AND active=1 AND status IN ('submitting','receipting','waiting','archived','recovered') AND expires>?1 UNION ALL SELECT section,id,value FROM records WHERE section='inquiries' AND active=1 AND expires<=?1 UNION ALL SELECT section,id,value FROM records WHERE section='inquiries' AND active=1 AND expires IS NULL", vec![&now]),
         Scope::InquiryPolling(false) => ("SELECT section,id,value FROM records INDEXED BY records_status WHERE section='inquiries' AND active=1 AND status IN ('waiting','recovered')", vec![]),
         Scope::Observers => ("SELECT section,id,value FROM records WHERE section='observers' AND active=1 AND expires<=?1 ORDER BY expires LIMIT 100", vec![&now]),

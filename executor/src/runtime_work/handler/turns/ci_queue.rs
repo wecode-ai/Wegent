@@ -102,19 +102,36 @@ impl RuntimeWorkRpcHandler {
                         }
                         let native = native_execution_state(link);
                         restored = discarded && ci::restore_parked_wait(link, operation);
-                        if restored
-                            && native.as_ref().is_some_and(|state| {
-                                state.phase == NativeExecutionPhase::Starting
-                                    && state.process_generation.is_none()
-                                    && state.request_turn_id.is_none()
-                            })
-                        {
-                            // Parking before native launch can leave Starting in memory.
-                            // The displaced turn had already completed successfully.
-                            settle_native_execution(link, "succeeded");
+                        if queued {
                             return;
                         }
-                        if queued || link.running || link.interaction_status.is_some() {
+                        if restored {
+                            // A late question can park the input either before or
+                            // after local execution starts. Retire only its admission.
+                            if native.as_ref().is_some_and(|state| {
+                                state.awaits_admission()
+                                    || (state.phase == NativeExecutionPhase::Starting
+                                        && state.process_generation.is_none()
+                                        && state.request_turn_id.is_none())
+                            }) {
+                                settle_native_execution(link, "succeeded");
+                                return;
+                            }
+                            if native.is_none()
+                                && (is_claude_runtime(&link.runtime) || link.runtime == "acp")
+                                && matches!(link.status.as_str(), "active" | "queued")
+                            {
+                                // Shell runtimes have no native admission state.
+                                link.updated_at = link.updated_at.max(now_ms());
+                                link.completed_at = Some(link.updated_at);
+                                apply_local_execution_state(link, false, None);
+                                if let Some(handle) = link.runtime_handle.as_object_mut() {
+                                    handle.remove("queuePosition");
+                                }
+                                return;
+                            }
+                        }
+                        if link.running || link.interaction_status.is_some() {
                             return;
                         }
                         let result = &link.runtime_handle["standInResult"];
