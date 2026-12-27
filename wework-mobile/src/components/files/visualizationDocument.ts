@@ -17,12 +17,17 @@ const OVERFLOW_HEIGHT = MAX_VISUALIZATION_HEIGHT + 1
 // in the same tap. By the time a focus event arrives the keyboard is opening.
 // Keep the write, and skip only that synchronous request to edit the field.
 const touchFocus = `<script>(()=>{
-  let press;
+  let press, releasedButton;
   const capture = event => {
-    if (event.pointerType === 'mouse' || (event.type === 'click' && !event.pointerType && !event.detail)) return;
-    if (event.target.closest?.('button,[role="button"],input[type="button"]')) {
-      press = { event: new WeakRef(event) };
-    }
+    const button = event.target.closest?.('button,[role="button"],input[type="button"]');
+    // WebKit bug 282988: a touch pointerup can produce a mouse-typed click.
+    // Carry the release only into the next activation of that same button.
+    const tap = event.type === 'click' && event.detail > 0 && releasedButton?.deref() === button;
+    releasedButton = undefined;
+    if (!button || (event.pointerType === 'mouse' && !tap)) return;
+    if (event.type === 'click' && !event.pointerType && !event.detail) return;
+    if (event.type === 'pointerup' || event.type === 'touchend') releasedButton = new WeakRef(button);
+    press = { event: new WeakRef(event) };
   };
   for (const type of ['pointerdown','pointerup','touchstart','touchend','click']) {
     addEventListener(type, capture, { capture: true, passive: true });
