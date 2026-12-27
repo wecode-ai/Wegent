@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { delimiter, join } from 'node:path'
 import { commandOutputAsync, fetchJson, repoDir } from './shared.mjs'
+import { waitForValue } from './wait.mjs'
 
 const endpoint = '/api/v1/feedback'
 const selector = id => `[data-testid="task-feedback-${id}"]`
@@ -34,6 +35,29 @@ async function reviewFeedback(control, projectId) {
   await control.command('clickWhenEnabled', selector('group-standard-checkbox'))
   await control.command('clickWhenEnabled', selector('export-button'))
   await control.command('waitFor', selector('preview-list'), { visible: true })
+}
+
+async function assertFeedbackAutomation(cloud, projectId, expected) {
+  const read = () =>
+    cloud.queryDatabase(
+      `SELECT resource_type, task_id, status FROM loop_items
+      WHERE cloud_project_id = %s AND (resource_type = 'automation_run'
+        OR (resource_type = 'incoming_event' AND title = 'task.created'))`,
+      [projectId]
+    )
+  const rows = expected
+    ? await waitForValue(
+        read,
+        values =>
+          values.some(row => row.resource_type === 'automation_run' && row.status === 'succeeded'),
+        'Feedback retry did not dispatch the original Issue',
+        5000
+      )
+    : await read()
+  const runs = rows.filter(row => row.resource_type === 'automation_run')
+  assert.equal(rows.length - runs.length, expected, 'Unexpected feedback creation event count')
+  assert.equal(runs.length, expected, 'Unexpected feedback dispatch count')
+  if (expected) assert.equal(runs[0].task_id, 'FEEDBACK-1')
 }
 
 async function assertPersistedFeedback(cloud, control, projectId) {
@@ -87,6 +111,7 @@ export async function verifyFeedbackRecovery(control, cloud, api, storage) {
     await advance('unknown')
     assert.ok(writes[0]?.committedResponseDropped && uploads[0]?.fault === 'disconnect')
     await advance('partial')
+    await assertFeedbackAutomation(cloud, projectId, 0)
     assert.equal(writes.length, 1)
     assert.equal(lookups.length, 1)
     await advance('unknown')
@@ -97,6 +122,7 @@ export async function verifyFeedbackRecovery(control, cloud, api, storage) {
     assert.equal(lookups.length, 2)
     assert.equal(uploads.filter(entry => entry.status === 200).length, 1)
     await assertPersistedFeedback(cloud, control, projectId)
+    await assertFeedbackAutomation(cloud, projectId, 1)
     await control.command('clickWhenEnabled', selector('close-button'))
     await control.command('waitFor', selector('dialog-overlay'), { visible: false })
   } finally {

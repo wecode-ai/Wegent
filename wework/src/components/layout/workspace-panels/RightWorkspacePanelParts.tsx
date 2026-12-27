@@ -60,6 +60,7 @@ export const RightWorkspaceBrowserPanelSlot = memo(function RightWorkspaceBrowse
   tab,
   active,
   closeBrowserTab,
+  onBrowserPanelRequest,
   onSelectTabIndex,
   suggestTabs,
   expanded,
@@ -77,6 +78,10 @@ export const RightWorkspaceBrowserPanelSlot = memo(function RightWorkspaceBrowse
   const handleClose = useCallback(
     (closedNativeLabel: string) => closeBrowserTab(tab, closedNativeLabel),
     [closeBrowserTab, tab]
+  )
+  const handlePanelRequest = useCallback(
+    (visible: boolean, nativeLabel: string) => onBrowserPanelRequest?.(tab, visible, nativeLabel),
+    [onBrowserPanelRequest, tab]
   )
   const handleMediaChange = useCallback(
     (media: RightWorkspaceBrowserPanelSlotProps['state']['media']) =>
@@ -127,6 +132,7 @@ export const RightWorkspaceBrowserPanelSlot = memo(function RightWorkspaceBrowse
       tabTitle={state.customTitle || state.title}
       suggestTabs={suggestTabs}
       onCloseBrowserTab={handleClose}
+      onPanelRequest={handlePanelRequest}
       onSelectTabIndex={onSelectTabIndex}
       onMediaChange={handleMediaChange}
       onDocumentChange={handleDocumentChange}

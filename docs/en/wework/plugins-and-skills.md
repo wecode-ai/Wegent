@@ -156,9 +156,11 @@ Cloud installation records define the expected state. Reconciliation restores mi
 
 This feature requires matching backend, desktop, and local executor support. When offline, using an unsupported runtime, or unable to read complete plugin data, Wework reports that the check could not complete. A failed read is never treated as an empty installation list for cleanup.
 
+<a id="plugin-management"></a>
+
 ## Manage Codex plugins and Wework plugins
 
-In the Wework desktop app, open **Plugins → Manage plugins** to switch between management tabs.
+Open **Left sidebar → Plugins → Manage plugins** and select a category. Only categories available for your account and device appear. If a category lists a source address, check the address, plugin ID, and version before enabling a plugin. Its code runs locally and your choice applies only to this account and device. If a tab shows a sync error, open it and click **Retry**.
 
 - **Codex plugins** provide Skills, MCP servers, applications, and commands to AI. They are installed through Codex or Wegent plugin marketplaces and are used in tasks and conversations.
 - **Wework plugins** are DSH bundles that directly extend the local Wework desktop runtime. A Wework plugin is the outer delivery unit and may carry an official-format Codex plugin; only those nested Codex capabilities appear in conversations and the task plugin picker.

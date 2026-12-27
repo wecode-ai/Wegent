@@ -132,6 +132,12 @@ test('partitions saved project order by owner across route, status and discovery
       return { project: runtimeProjectToProject(runtimeProjectWork), runtimeProjectWork }
     }
   )
+  Object.assign(projects[0].runtimeProjectWork.deviceWorkspaces[0], {
+    deviceId: 'other-executor',
+    remoteHostId: 'host-b-mobile',
+    deviceName: 'Other laptop',
+  })
+  projects[1].runtimeProjectWork.deviceWorkspaces[0].deviceName = 'Cached studio'
   const devices = [second, local, first]
   const groups = groupSidebarProjects(projects, getSidebarDeviceIndex(devices))
   expect(
@@ -143,8 +149,11 @@ test('partitions saved project order by owner across route, status and discovery
   )
   expect(interleaved[1].after).toBe(projects[0])
   expect(interleaved[2].after).toBeNull()
-  const labels = labelSidebarProjectGroups(groups, devices, 'Local', 'Other')
+  const kinds = { local: 'Local', other: 'Other', unknown: 'Unknown' }
+  const labels = labelSidebarProjectGroups(groups, devices, undefined, kinds)
   expect(labels[1].suffix).not.toBe(labels[2].suffix)
+  const unresolved = labelSidebarProjectGroups(groups, [], undefined, kinds)
+  expect(unresolved.map(label => label.name)).toEqual(['Local', 'Cached studio', 'Unknown'])
   const localWork = projects[2].runtimeProjectWork
   const address = 'z-host'
   const localWithAddress = {

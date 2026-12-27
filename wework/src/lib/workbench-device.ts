@@ -5,6 +5,7 @@ import {
   mergeDeviceLists,
   type WorkbenchDeviceResolver as SharedWorkbenchDeviceResolver,
 } from '@wegent/chat-core/runtime-device-identity'
+import type { RegisteredDeviceNames } from '@/types/devices'
 import { getLocalRuntimeSourceIdentity } from './local-runtime-sidebar-identity'
 import { isRemoteTaskDevice } from './device-capabilities'
 import type {
@@ -31,7 +32,8 @@ interface CachedDeviceLookup {
 const deviceAliasIndexes = new WeakMap<DeviceInfo[], DeviceIndex>()
 const registrationIndexes = new WeakMap<DeviceInfo[], DeviceIndex>()
 const deletedDeviceIdsByList = new WeakMap<readonly DeviceInfo[], readonly string[]>()
-const registeredDeviceIdsByList = new WeakMap<readonly DeviceInfo[], readonly string[]>()
+const registeredNamesByList = new WeakMap<readonly DeviceInfo[], RegisteredDeviceNames>()
+const noRegisteredNames: RegisteredDeviceNames = new Map()
 const deviceLookups = new WeakMap<DeviceInfo[], CachedDeviceLookup>()
 
 function getCachedDeviceLookup(devices: DeviceInfo[]): CachedDeviceLookup {
@@ -72,35 +74,30 @@ export function getRegisteredWorkbenchDevice(devices: DeviceInfo[], id: string) 
   return position == null ? undefined : devices[position]
 }
 
-export function attachRegisteredDeviceIds<T extends DeviceInfo[]>(
-  devices: T,
-  registeredDeviceIds: readonly string[] | undefined,
-  excludedDevices?: readonly DeviceInfo[]
-): T {
-  if (!registeredDeviceIds || registeredDeviceIds.length === 0) return devices
-  const excluded = new Set<string>()
-  if (excludedDevices) {
-    for (const device of excludedDevices) {
-      for (const id of getWorkbenchDeviceIds(device)) excluded.add(id)
-    }
+/** Keep registration metadata independent of which devices can accept tasks. */
+export function indexRegisteredDeviceNames(
+  registrations: DeviceInfo[],
+  localAliases: ReadonlySet<string>,
+  previous: RegisteredDeviceNames
+): RegisteredDeviceNames {
+  const names = new Map<string, string | null>()
+  let unchanged = true
+  for (const [id, position] of getWorkbenchDeviceAliasIndex(registrations)) {
+    // A peer can share a local alias but still have its own registered route.
+    if (localAliases.has(id)) continue
+    const name = position == null ? null : registrations[position].name?.trim() || null
+    names.set(id, name)
+    if (previous.get(id) !== name) unchanged = false
   }
-  const normalized = new Set<string>()
-  for (const rawId of registeredDeviceIds) {
-    const trimmed = rawId?.trim()
-    if (trimmed && !excluded.has(trimmed)) normalized.add(trimmed)
-  }
-  if (normalized.size === 0) return devices
-  const sorted = [...normalized].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
-  registeredDeviceIdsByList.set(devices, sorted)
-  return devices
+  return unchanged && previous.size === names.size ? previous : names
 }
 
-export function readRegisteredDeviceIds(devices: readonly DeviceInfo[]): readonly string[] {
-  const fromMap = registeredDeviceIdsByList.get(devices)
-  if (fromMap) return fromMap
-  const inline = (devices as { registeredDeviceIds?: readonly string[] }).registeredDeviceIds
-  if (!Array.isArray(inline) || inline.length === 0) return []
-  return inline
+export function attachRegisteredDeviceNames(devices: DeviceInfo[], names: RegisteredDeviceNames) {
+  if (names.size) registeredNamesByList.set(devices, names)
+}
+
+export function readRegisteredDeviceNames(devices: readonly DeviceInfo[]): RegisteredDeviceNames {
+  return registeredNamesByList.get(devices) ?? noRegisteredNames
 }
 
 export function attachDeletedDeviceIds<T extends DeviceInfo[]>(
@@ -163,8 +160,8 @@ export function mapWorkbenchDeviceMetadata(
   if (registrations) registrationIndexes.set(next, registrations)
   const deleted = deletedDeviceIdsByList.get(devices)
   if (deleted) deletedDeviceIdsByList.set(next, deleted)
-  const registered = registeredDeviceIdsByList.get(devices)
-  if (registered) registeredDeviceIdsByList.set(next, registered)
+  const registered = registeredNamesByList.get(devices)
+  if (registered) registeredNamesByList.set(next, registered)
   return next
 }
 

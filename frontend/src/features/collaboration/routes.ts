@@ -6,6 +6,7 @@ import { projectWebPath } from '@wegent/collaboration/weworkLinks'
 import type {
   CollaborationPlatformLocation,
   CollaborationPlatformRootView,
+  CollaborationProject,
   CollaborationWorkspaceView,
 } from '@wegent/collaboration'
 
@@ -32,6 +33,13 @@ export function collaborationRootViewForPath(
       view => ROOT_PATHS[view] === pathname
     ) ?? null
   )
+}
+
+// Web boards and settings need a workspace. Direct issue links can stand alone.
+export function canOpenProject(
+  project: CollaborationProject
+): project is CollaborationProject & { workspace_id: string } {
+  return Boolean(project.workspace_id)
 }
 
 export function collaborationLocationPath(location: CollaborationPlatformLocation): string {

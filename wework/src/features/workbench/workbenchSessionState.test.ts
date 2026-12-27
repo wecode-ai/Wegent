@@ -1,3 +1,4 @@
+import { createProjectSource, type ProjectControlInput } from './projectSource'
 import { expect, test, vi } from 'vitest'
 import { performance as diagnosticsPerformance } from 'node:perf_hooks'
 import { LOCAL_USER } from '@/api/local/localSession'
@@ -401,4 +402,28 @@ test('inactive or unhydrated workbench tabs preserve shared change-request obser
     primaryObservations.suspend()
     secondaryObservations.suspend()
   }
+})
+
+test('creation discovery can use the local device while project inventory is unavailable', async () => {
+  const source = createProjectSource('local')
+  const expiresAt = Date.now() + 59000
+  const state = {
+    devices: [{ device_id: 'local', device_type: 'local', status: 'online' }],
+    runtimeWork: null,
+  }
+  const input = { state } as unknown as ProjectControlInput
+  source.attach(input)
+  await source.prepare(expiresAt, false)
+  let ready = false
+  const edit = source.prepare(expiresAt, true).then(() => {
+    ready = true
+  })
+  await Promise.resolve()
+  expect(ready).toBe(false)
+  source.attach({
+    ...input,
+    state: { ...input.state, runtimeWork: { projects: [] } as RuntimeWorkListResponse },
+  })
+  await edit
+  expect(ready).toBe(true)
 })

@@ -100,12 +100,16 @@ async function readOpenerMenu(control, timeoutMs) {
   await control.command('clickWhenEnabled', '[data-testid="open-local-workspace-picker-button"]', {
     timeoutMs,
   })
-  await control.command('waitFor', '[data-testid="open-local-workspace-picker-menu"]', {
-    timeoutMs,
-  })
-  const testIds = JSON.parse(
-    await control.command('getTestIdOrder', '[data-testid="open-local-workspace-picker-menu"]')
+  const menu = '[data-testid="open-local-workspace-picker-menu"]'
+  await control.command('waitFor', menu, { timeoutMs })
+  // The menu can open while the first catalog is still loading. A settled
+  // catalog may legitimately be empty after the user hides the last opener.
+  await control.command(
+    'waitFor',
+    '[data-testid="open-local-workspace-picker-button"]:not([aria-busy="true"])',
+    { timeoutMs }
   )
+  const testIds = JSON.parse(await control.command('getTestIdOrder', menu))
   return testIds
     .filter(testId => testId.startsWith('open-local-workspace-option-'))
     .map(testId => testId.slice('open-local-workspace-option-'.length))

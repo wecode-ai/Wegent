@@ -22,15 +22,23 @@ which is the same trust model as pasting private code into any other knowledge b
 import logging
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
+from urllib.parse import urlparse
 
-from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.services.git_skill.utils import get_user_git_info, parse_repo_url
+from app.repository.credentials import get_user_git_info
+from app.repository.gitea_provider import GiteaProvider
+from app.repository.github_provider import GitHubProvider
+from app.repository.gitlab_provider import GitLabProvider
+from app.repository.interfaces.repository_provider import RepositoryProvider
 
 logger = logging.getLogger(__name__)
 
-SUPPORTED_SOURCE_TYPES = ("github", "gitlab", "gitea")
+_PROVIDERS: dict[str, type[RepositoryProvider]] = {
+    provider.type: provider
+    for provider in (GitHubProvider, GitLabProvider, GiteaProvider)
+}
+SUPPORTED_SOURCE_TYPES = _PROVIDERS.keys()
 
 
 class SourceAccessDenied(Exception):
@@ -70,30 +78,46 @@ class SourceRepository:
                 f"Supported types: {', '.join(SUPPORTED_SOURCE_TYPES)}"
             )
 
+        url = source_url
+        if not url.startswith(("http://", "https://")):
+            url = f"https://{url}"
         try:
-            parsed = parse_repo_url(source_url)
-        except HTTPException as exc:
+            parsed = urlparse(url)
+            # Accessing port validates it, even though bindings persist only the host.
+            _ = parsed.port
+            host = (parsed.hostname or "").lower()
+        except ValueError as exc:
             raise SourceAccessDenied(
-                f"Could not read a repository from '{source_url}': {exc.detail}"
-            ) from exc
-        except Exception as exc:
-            raise SourceAccessDenied(
-                f"Could not read a repository from '{source_url}'"
+                f"Could not read a repository from '{source_url}': "
+                f"Failed to parse repository URL: {exc}"
             ) from exc
 
-        if not parsed.domain or not parsed.owner or not parsed.repo:
+        path = parsed.path.rstrip("/").removesuffix(".git")
+        parts = [part for part in path.split("/") if part]
+        if len(parts) < 2:
+            raise SourceAccessDenied(
+                f"Could not read a repository from '{source_url}': "
+                "Invalid repository URL format. Expected: https://host/owner/repo"
+            )
+        if not host:
             raise SourceAccessDenied(
                 f"Could not read a host and project from '{source_url}'"
             )
 
-        _assert_host_is_addressable(parsed.domain)
-
-        repo = parsed.repo[:-4] if parsed.repo.endswith(".git") else parsed.repo
+        _assert_host_is_addressable(host)
+        # Preserve existing wiki bindings for clone URLs ending in ".git.git".
+        project_name = "/".join(parts).removesuffix(".git")
         return cls(
             source_type=source_type,
-            source_url=f"https://{parsed.domain}/{parsed.owner}/{repo}.git",
-            project_name=f"{parsed.owner}/{repo}",
-            source_domain=parsed.domain,
+            source_url=f"https://{host}/{project_name}.git",
+            project_name=project_name,
+            source_domain=host,
+        )
+
+    def check_access(self, provider: RepositoryProvider, token: str) -> dict[str, Any]:
+        """Use the same URL-derived path for access checks and diagnostics."""
+        return provider.check_user_project_access(
+            token, self.source_domain, self.project_name
         )
 
     def to_spec(self) -> Dict[str, Any]:
@@ -158,46 +182,15 @@ def _assert_host_is_addressable(host: str) -> None:
         raise SourceAccessDenied(f"'{host}' is not a reachable repository host")
 
 
-def provider_for(source_type: str):
-    if source_type == "github":
-        from app.repository.github_provider import GitHubProvider
-
-        return GitHubProvider()
-    if source_type == "gitlab":
-        from app.repository.gitlab_provider import GitLabProvider
-
-        return GitLabProvider()
-    if source_type == "gitea":
-        from app.repository.gitea_provider import GiteaProvider
-
-        return GiteaProvider()
-    return None
+def provider_for(source_type: str) -> RepositoryProvider | None:
+    provider = _PROVIDERS.get(source_type)
+    return provider() if provider else None
 
 
 # Where "may write" starts, on the scale both providers are mapped onto: GitLab's
 # Developer is 30, and GitHub's "push" is mapped to the same number. Anything below
 # it can read the repository but not change it.
 WRITE_ACCESS_LEVEL = 30
-
-
-def _check_access(provider, source_type: str, token: str, source: SourceRepository):
-    """Ask the provider whether the token can read the repository.
-
-    GitLab names its parameter ``project_id`` but accepts a full project path, which
-    is what is used here: a caller-supplied numeric id could point at a different
-    project than the URL, which is the mismatch this module exists to rule out.
-    """
-    if source_type == "gitlab":
-        return provider.check_user_project_access(
-            token=token,
-            git_domain=source.source_domain,
-            project_id=source.project_name,
-        )
-    return provider.check_user_project_access(
-        token=token,
-        git_domain=source.source_domain,
-        repo_name=source.project_name,
-    )
 
 
 def _anonymous_read_access(source: SourceRepository) -> Dict[str, Any]:
@@ -294,7 +287,7 @@ def assert_user_can_read_source(
         raise SourceAccessDenied(f"Unsupported repository type '{source.source_type}'")
 
     try:
-        result = _check_access(provider, source.source_type, git_info["token"], source)
+        result = source.check_access(provider, git_info["token"])
     except Exception as exc:
         logger.warning(
             "[code_wiki] repository access check failed for %s: %s",

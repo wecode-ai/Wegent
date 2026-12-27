@@ -693,6 +693,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                           projects={regularSortableProjects}
                           groups={projectGroups}
                           devices={devices}
+                          registeredDeviceNames={props.registeredDeviceNames}
                           groupByDevice={groupProjectsByDevice}
                           sidebarStateDeviceId={sidebarStateDeviceId}
                           onReorder={onReorderRuntimeProjects}

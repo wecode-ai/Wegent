@@ -1,5 +1,6 @@
-//! One native decision per frozen calendar write. Only the desktop Owner stream
-//! can retrieve or decide a prompt. Never publish its contents on the event hub.
+//! Private desktop Owner channel. Neither calendar decisions nor configuration
+//! requests may pass through the public event hub or replay log.
+mod settings;
 use super::super::runtime_owner::connection_owner_key;
 use super::*;
 use uuid::Uuid;
@@ -13,6 +14,7 @@ pub(crate) struct AssistantApprovalOwner {
     runtime: broadcast::Sender<Value>,
     writer: mpsc::Sender<Arc<Value>>,
     pending: Mutex<Option<Pending>>,
+    settings: settings::Requests,
 }
 
 struct Pending {
@@ -125,6 +127,7 @@ impl AssistantApprovalOwner {
     }
 
     pub(crate) fn invalidate(&self) {
+        self.settings.invalidate();
         if let Ok(mut slot) = self.pending.lock() {
             slot.take();
         }
@@ -180,6 +183,7 @@ impl RuntimeWorkRpcHandler {
             runtime: runtime.clone(),
             writer: writer.clone(),
             pending: Mutex::new(None),
+            settings: Default::default(),
         });
         owners.push(Arc::downgrade(&owner));
         Some(owner)

@@ -119,6 +119,8 @@ import {
 import { EmbeddedBrowserBridge } from './host/embedded-browser-bridge.js'
 import { LiveProcessDiagnostics } from './host/live-process-diagnostics.js'
 import { LiveRendererDiagnostics } from './host/live-renderer-diagnostics.js'
+import { requestWorkbenchService } from './host/workbench-service-request.js'
+import { publishPreferences, workbenchSettings } from './host/workbench-settings.js'
 import { WeworkDesktopControlBridge } from './host/wework-desktop-control-bridge.js'
 import { completeE2ERuntimeControl } from './host/e2e-runtime-request.js'
 import {
@@ -1744,7 +1746,8 @@ async function waitWithBudget(task: Promise<void>, budgetMs: number): Promise<vo
 
 async function updateDesktopPreferences(
   patch: Record<string, unknown>,
-  expectedTelemetryConsentRevision?: number
+  expectedTelemetryConsentRevision?: number,
+  verify?: () => Promise<void>
 ): Promise<Record<string, unknown>> {
   if (!desktopPreferences) throw new Error('Desktop preferences are unavailable')
   if (Object.hasOwn(patch, 'appearanceThemeSnapshot') && patch.appearanceThemeSnapshot !== null) {
@@ -1752,7 +1755,7 @@ async function updateDesktopPreferences(
     if (!snapshot) throw new Error('appearanceThemeSnapshot is invalid')
     patch = { ...patch, appearanceThemeSnapshot: snapshot }
   }
-  const updated = await desktopPreferences.update(patch, expectedTelemetryConsentRevision)
+  const updated = await desktopPreferences.update(patch, expectedTelemetryConsentRevision, verify)
   if (Object.hasOwn(patch, 'appearanceMode') || Object.hasOwn(patch, 'appearanceThemeSnapshot')) {
     desktopAppearance.update(updated)
   }
@@ -3266,6 +3269,69 @@ async function configureDesktopRuntime(): Promise<void> {
     managedMcpNode:
       (process as NodeJS.Process & { helperExecPath?: string }).helperExecPath || process.execPath,
     requireExecutor: releaseActivationPending,
+    workbenchSettings: async (args, verify) => {
+      if (
+        args.scope === 'workspace_tabs' ||
+        args.scope === 'project_management' ||
+        args.scope === 'notifications' ||
+        args.scope === 'quick_phrase' ||
+        args.scope === 'app_market' ||
+        args.scope === 'app_lifecycle'
+      ) {
+        const previous =
+          args.scope === 'workspace_tabs' ? await requiredPreferences().readSnapshot() : undefined
+        if (previous && !previous.readable) throw new Error('Unreadable workspace tabs')
+        const request = previous
+          ? {
+              ...args,
+              tabPreferences: {
+                fixedWorkspaceTabs: previous.preferences.fixedWorkspaceTabs,
+                startupWorkspaceTabId: previous.preferences.startupWorkspaceTabId,
+                defaultWorkspaceTab: previous.preferences.defaultWorkspaceTab,
+              },
+            }
+          : args
+        const { settings, schema, edit } = await requestWorkbenchService(request, verify, id =>
+          desktopHostEvents.publish('workbench.service', { id, scope: args.scope })
+        )
+        if (previous && args.patch) {
+          if (!edit || typeof edit !== 'object') throw new Error('Invalid tab edit')
+          const updated = await requiredPreferences().editWorkspaceTabs(
+            previous.preferences,
+            edit as Record<string, unknown>,
+            verify
+          )
+          desktopHostEvents.publish('preferences.changed', updated)
+        }
+        if (args.scope === 'quick_phrase' && args.patch) {
+          if (!edit || typeof edit !== 'object' || typeof args.target !== 'string')
+            throw new Error('Invalid phrase update')
+          const updated = await requiredPreferences().editQuickPhrase(
+            args.target,
+            edit as Record<string, unknown>,
+            verify
+          )
+          desktopHostEvents.publish('preferences.changed', updated)
+        }
+        return { settings, schema }
+      }
+      return workbenchSettings(
+        args,
+        () => requiredPreferences().readSnapshot(),
+        patch =>
+          publishPreferences(
+            updateDesktopPreferences(patch, undefined, verify),
+            enabled => systemSleep.setEnabled(enabled),
+            (type, payload) => desktopHostEvents.publish(type, payload)
+          ),
+        {
+          apps: smartApps,
+          plugins: desktopRuntime,
+          verify,
+          notifyKeybindings: () => desktopHostEvents.publish('keybindings.changed', {}),
+        }
+      )
+    },
     confirmPluginInstall: request =>
       confirmCoreDshPluginInstall(request, mainWindow, nativeDialogLanguage),
     modelConfiguration,

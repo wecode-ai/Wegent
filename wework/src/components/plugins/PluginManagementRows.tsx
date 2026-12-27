@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { useOptionalAppearance } from '@/features/appearance'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -32,6 +33,56 @@ const distributionPillClass: Record<PluginDistribution, string> = {
   personal: 'plugin-management-pill-personal',
   public: 'plugin-management-pill-public',
   external: 'plugin-management-pill-external',
+}
+
+export function PluginManagementList({
+  testId,
+  children,
+}: {
+  testId: string
+  children: ReactNode
+}) {
+  return (
+    <div data-testid={testId} className="rounded-xl border border-border/30 bg-background">
+      {children}
+    </div>
+  )
+}
+
+export function PluginManagementRow({
+  testId,
+  detail,
+  children,
+  content,
+}: {
+  testId: string
+  detail?: { label: string; onOpen(): void }
+  children: ReactNode
+  content: ReactNode
+}) {
+  return (
+    <article
+      data-testid={testId}
+      className="plugin-management-row grid min-h-[76px] grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-border/25 px-4 first:rounded-t-xl last:rounded-b-xl last:border-b-0"
+    >
+      {detail ? (
+        <ControlButton
+          variant="unstyled"
+          type="button"
+          aria-label={detail.label}
+          className="grid min-h-[75px] grid-cols-[42px_minmax(0,1fr)] items-center gap-3 py-2 text-left focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus/30"
+          onClick={detail.onOpen}
+        >
+          {content}
+        </ControlButton>
+      ) : (
+        <div className="grid min-h-[75px] grid-cols-[42px_minmax(0,1fr)] items-center gap-3 py-2">
+          {content}
+        </div>
+      )}
+      {children}
+    </article>
+  )
 }
 
 export function InstalledPluginRow({
@@ -163,25 +214,20 @@ export function InstalledPluginRow({
   )
 
   return (
-    <article
-      data-testid={`installed-plugin-row-${plugin.id}`}
-      className="plugin-management-row grid min-h-[76px] grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4"
+    <PluginManagementRow
+      testId={`installed-plugin-row-${plugin.id}`}
+      detail={
+        onOpen
+          ? {
+              onOpen,
+              label: t('workbench.plugins_view_plugin_detail', '查看 {{name}} 详情', {
+                name: plugin.name,
+              }),
+            }
+          : undefined
+      }
+      content={mainContent}
     >
-      {onOpen ? (
-        <ControlButton
-          variant="unstyled"
-          type="button"
-          aria-label={`${t('workbench.plugins_view_plugin_detail', '查看 {{name}} 详情', { name: plugin.name })}`}
-          className="grid min-h-[75px] grid-cols-[42px_minmax(0,1fr)] items-center gap-3 py-2 text-left focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus/30"
-          onClick={onOpen}
-        >
-          {mainContent}
-        </ControlButton>
-      ) : (
-        <div className="grid min-h-[75px] grid-cols-[42px_minmax(0,1fr)] items-center gap-3 py-2">
-          {mainContent}
-        </div>
-      )}
       <div className="relative flex items-center gap-[7px]">
         {onUpdate && !isUninstalling && (
           <ControlButton
@@ -278,6 +324,6 @@ export function InstalledPluginRow({
           />
         )}
       </div>
-    </article>
+    </PluginManagementRow>
   )
 }

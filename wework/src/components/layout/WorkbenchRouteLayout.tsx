@@ -113,6 +113,7 @@ export function WorkbenchRouteLayout({
           user={state.user}
           projects={state.projects}
           devices={state.devices}
+          registeredDeviceNames={state.registeredDeviceNames}
           runtimeWork={state.runtimeWork}
           currentRuntimeTask={state.currentRuntimeTask}
           cloudWorkStatus={cloudWorkStatus}

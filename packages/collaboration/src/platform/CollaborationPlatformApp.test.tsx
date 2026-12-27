@@ -32,6 +32,7 @@ import {
 } from './CollaborationPlatformApp'
 import type { CollaborationPlatformHostAdapter, CollaborationPlatformLocation } from './types'
 import { useCollaborationPlatformController } from './useCollaborationPlatformController'
+import type { IssueHomeTaskComposerProps } from './IssueHomeComposer'
 import { CollaborationTemplateStore } from '../templates/store'
 import { builtinCollaborationTemplates } from '../templates/builtins'
 import type { CollaborationTemplateRemote } from '../templates/types'
@@ -7205,6 +7206,58 @@ describe('Issue permission separation in the real shared editor', () => {
     expect(onCreateTask).toHaveBeenCalledOnce()
     titleScrollHeight.mockRestore()
   })
+  it('retains pending files while the last writable project is read-only', async () => {
+    const { api, projects } = createApi()
+    let composer!: IssueHomeTaskComposerProps
+    const home = (refreshKey: string, accountScope = 'first') => (
+      <PlatformHarness
+        api={api}
+        accountScope={accountScope}
+        refreshKey={refreshKey}
+        capabilities={{ automation: false, dingtalkAitable: false, projectNavigation: 'projects' }}
+        createIndependentIssue={vi.fn()}
+        renderPersonalHome={({ createIssue }) => createIssue}
+        renderIssueComposer={props => {
+          composer = props
+          return null
+        }}
+      />
+    )
+    projects[0] = { ...project, access_role: 'Developer' }
+    await render(home('start'))
+    const file = new File(['notes'], 'notes.txt')
+    await act(async () => composer.onFileSelect(file))
+    expect(composer.pendingFiles).toEqual([file])
+
+    projects[0] = { ...project, access_role: 'Viewer' }
+    const access = deferred<CollaborationProject[]>()
+    const spaces = deferred<CollaborationWorkspace[]>()
+    vi.mocked(api.projects.list).mockReturnValueOnce(access.promise)
+    vi.mocked(api.workspaces!.list).mockReturnValueOnce(spaces.promise)
+    await render(home('revoked'))
+    expect(composer.selectedProject).toBeUndefined()
+    expect(composer.pendingFiles).toEqual([file])
+    await act(async () => access.resolve([...projects]))
+    expect(composer.selectedProject).toBeUndefined()
+    await act(async () => spaces.resolve([workspace]))
+    expect(composer.projects).toEqual([])
+    expect(composer.selectedProject).toBeUndefined()
+    expect(composer.pendingFiles).toEqual([file])
+    projects.push({ ...project, id: 'another' })
+    await render(home('another-project'))
+    expect(composer.projects.map(item => item.id)).toEqual(['another'])
+    expect(composer.selectedProject).toBeUndefined()
+    expect(await composer.onSubmit('Work')).toBe(false)
+    expect(api.issues.create).not.toHaveBeenCalled()
+
+    projects[0] = { ...project, access_role: 'Developer' }
+    await render(home('restored'))
+    expect(composer.projectId).toBe(project.id)
+    expect(composer.pendingFiles).toEqual([file])
+    await render(home('restored', 'second'))
+    expect(composer.pendingFiles).toEqual([])
+  })
+
   it('preserves a newer host draft when a submission finishes after remount', async () => {
     const { api } = createApi({ initialProjects: [project] })
     const pending = deferred<CollaborationIssue>()

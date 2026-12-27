@@ -18,6 +18,7 @@ mod new_conversation;
 mod query;
 mod remote_continuation;
 mod schedules;
+mod settings;
 use authority::ControlOperationAuthority;
 use remote_continuation::validate_continuation_target;
 #[cfg(test)]
@@ -98,7 +99,12 @@ impl RuntimeWorkRpcHandler {
             required
         } else if workbench_control::is_scoped_connection_event_operation(operation) {
             ControlOperationAuthority::ScopedConnectionEvents
-        } else if calendar {
+        } else if calendar
+            || matches!(
+                operation,
+                "get_workbench_settings" | "update_workbench_settings"
+            )
+        {
             ControlOperationAuthority::DirectConfiguration
         } else {
             ControlOperationAuthority::Personal
@@ -223,6 +229,9 @@ impl RuntimeWorkRpcHandler {
             "find_conversations_by_change_request" => {
                 boxed_rpc(move || async move { self.control_find_pr(&args) })
             }
+            "get_workbench_settings" | "update_workbench_settings" => boxed_rpc(
+                move || async move { self.control_workbench_settings(context, args).await },
+            ),
             "get_runtime_settings" => {
                 boxed_rpc(move || async move { self.get_runtime_settings().await })
             }
@@ -355,11 +364,11 @@ impl RuntimeWorkRpcHandler {
         self.read_control_target(args, Clone::clone)
     }
 
-    fn read_control_target(
+    fn read_control_target<T>(
         &self,
         args: &Value,
-        read: impl FnOnce(&RuntimeTaskLink) -> RuntimeTaskLink,
-    ) -> Result<RuntimeTaskLink, AppIpcError> {
+        read: impl FnOnce(&RuntimeTaskLink) -> T,
+    ) -> Result<T, AppIpcError> {
         let (device, task) = workbench_control::conversation_address(
             args["conversation_id"].as_str().unwrap_or_default(),
         )?;
@@ -382,11 +391,20 @@ impl RuntimeWorkRpcHandler {
         if !cloud_bound(link) {
             return Ok(());
         }
+        self.authorize_bound_control_task(context, &link.local_task_id)
+            .await
+    }
+
+    async fn authorize_bound_control_task(
+        &self,
+        context: &ControlContext,
+        task: &str,
+    ) -> Result<(), AppIpcError> {
         // The desktop resolves current owner/binding/project permissions through
         // cloud-context before reading locally. A transcript RPC to this device
         // would incorrectly require enabling remote control for local data.
         match self
-            .cloud_task_access(context, &self.cloud_device_id()?, &link.local_task_id)
+            .cloud_task_access(context, &self.cloud_device_id()?, task)
             .await
         {
             Ok(()) => Ok(()),

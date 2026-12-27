@@ -206,7 +206,9 @@ Wework 会把当前模型类别写入本地运行时请求。Codex 官方模型�
 
 ### 原生工具与插件的选择
 
-Executor 在 `turn/start` 前通过 `PluginSelection` 合并当前路由的原生能力、项目绑定和输入中的插件或技能引用。每项可替代的插件通过 `prefer_native` 注册完整插件 ID 和能力是否可用。运行时保留线程中其他插件的禁用状态，通过 `disabledPluginIds` 更新本轮工具和技能，无需改写全局配置。空输入恢复中断任务时沿用原选择。
+普通消息和新目标共用同一套回合设置。`PluginSelection` 根据当前路由和模型的原生能力、项目绑定以及消息或目标正文中的插件和技能引用，生成 `disabledPluginIds`。每项可替代的插件通过 `prefer_native` 注册完整插件 ID 和原生能力。运行时保留其他插件的禁用状态及全局配置。
+
+普通消息由 `turn/start` 携带设置。设置新目标时，`thread/goal/set` 会直接启动推理，因此 Executor 先用一次 `thread/settings/update` 同时提交插件选择和协作模式。设置未变化且无需更新协作模式时可省略这次请求。目标自动继续、引导当前回合或空输入恢复中断任务时沿用原选择。
 
 联网搜索优先使用任务的 `web_search` 设置。任务未指定时，运行时复用当前 Codex Home 的配置。项目配置可能生效时，由 Codex 的 `config/read` 按工作目录和信任设置解析。线程重载和插件选择使用同一搜索模式。原生搜索已关闭或能力不明确时保留插件。
 
@@ -223,6 +225,8 @@ pnpm --filter wework e2e:desktop --segment builtin-web-search
 [场景实现](../../../../wework/e2e/desktop/scenarios/builtin-web-search.scenario.mjs)先检查未指定插件时模型可见的原生搜索工具，并验证插件技能和工具均未暴露。此步骤不发起搜索请求。随后在同一线程显式选择插件，覆盖配置检查、未配置服务的失败、成功搜索和继续对话。[搜索 API fixture](../../../../wework/e2e/desktop/modules/search-api-fixture.mjs)复用现有 `DesktopE2EServer` 的 loopback HTTP 路由，返回符合 SearXNG JSON 协议的测试响应。这个用例模拟搜索 API 和模型服务；Electron、Codex、生产 MCP 工具、HTTP 传输、搜索结果规范化、模型上下文传递及桌面 UI 均执行真实流程。
 
 模型 fixture 在 MCP 调用前确认上下文不含测试响应中的唯一摘要和来源 URL；收到后续模型请求时，读取实际 MCP output，校验查询词、provider、检索时间与预期结果，再从返回的标题、摘要和 URL 生成助手回答。场景等待这些内容和来源链接在助手正文中显示，并检查成功搜索及后续消息继续使用原任务和 Codex thread。
+
+最后移除隔离环境的搜索配置，在新会话中直接创建目标。首轮模型请求必须能使用原生搜索，且看不到搜索插件的技能和工具。目标完成后，搜索 API 的请求总数仍应为一次。
 
 测试沿用既有 checkpoint、HTTP server 和 CI 分片，不新增搜索服务进程、搜索引擎或镜像下载，也不需要外部服务地址或凭据。测试配置写入本次隔离 HOME 的默认配置路径，结束后只清理本次创建的配置。实际通过情况以本次执行和 CI 证据为准。
 

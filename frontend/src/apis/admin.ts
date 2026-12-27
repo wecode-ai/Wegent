@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { apiClient } from './client'
+import { connectorProfileApis, type ConnectorCredentialField } from './connectorProfiles'
 import {
   getQuickLaunchFunctionsConfig,
   updateQuickLaunchFunctionsConfig,
@@ -207,6 +208,8 @@ export interface ConnectorConnection {
 }
 
 export interface UserConnectorApp {
+  credential_fields?: ConnectorCredentialField[]
+  credential_revision?: string
   id: number
   slug: string
   name: string
@@ -234,6 +237,7 @@ export interface ConnectorOAuthPollResult {
 }
 
 export interface AdminConnectorApp {
+  managed?: boolean
   id: number
   slug: string
   name: string
@@ -1725,12 +1729,14 @@ export const adminApis = {
 
   // ==================== Connector App Management ====================
 
-  async getConnectorApps(): Promise<AdminConnectorApp[]> {
-    return apiClient.get('/admin/connector-apps')
+  ...connectorProfileApis,
+
+  async getConnectorApps(editable = false): Promise<AdminConnectorApp[]> {
+    return apiClient.get(editable ? '/admin/connector-apps?editable=true' : '/admin/connector-apps')
   },
 
   async getUserConnectorApps(): Promise<UserConnectorApp[]> {
-    return apiClient.get('/connector-apps')
+    return apiClient.get('/connector-apps', { cache: 'no-store' })
   },
 
   async createConnectorApp(data: AdminConnectorAppCreate): Promise<AdminConnectorApp> {
