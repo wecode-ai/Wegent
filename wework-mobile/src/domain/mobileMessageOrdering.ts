@@ -19,24 +19,20 @@ import {
   withDisplayItems,
 } from './mobileDisplayItems'
 import type { JoinedReply } from './runtimeTranscript'
-import { hasTextGap, recoverInterruptedText } from './mobileMessageFields'
+import { recoverInterruptedText } from './mobileMessageFields'
+import { reconcileRetryRow, type RetryItems } from './mobileRetryOutput'
 import { fileChangesFromBlocks } from './mobileFileChanges'
 import {
   blockPosition,
   childBlockIds,
+  hasChildBlock,
   mobileSubagentSummary,
   nativeAgentForRow,
   retainSubagentRows,
   topLevelBlock,
 } from './mobileSubagents'
 import { mobileAssistantViewId } from './mobileGuidance'
-import { stripCodexUiDirectives } from '../../../packages/chat-core/src/codex-directives'
 import { idField, recordField } from '../../../packages/chat-core/src/response-api-decoder'
-import {
-  createResponseApiStreamState,
-  emitResponseApiEvent,
-} from '../../../packages/chat-core/src/response-api-stream'
-import type { ChatChunkPayload } from '../../../packages/chat-core/src/runtime-stream-types'
 import type { ProcessingBlock } from '../../../packages/chat-core/src/runtime-conversation'
 import type { ChatBlockStatus, ChatMessage, ChatProcessingBlock } from '@/types/runtime'
 import {
@@ -159,8 +155,24 @@ function updateOwners(
   owners: ItemRows<true>,
   index: number,
   before: ChatMessage,
-  after: ChatMessage
+  after: ChatMessage,
+  retry?: RetryItems
 ) {
+  if (retry) {
+    // Withdrawing prose or a root note leaves every other owner intact.
+    const updated = owners.clone()
+    let structural = false
+    for (const [id, replacement] of retry) {
+      if (replacement) continue
+      const block = before.blocks && topLevelBlock(before.blocks, id)
+      if (block && (block.type !== 'text' || block.parentToolUseId)) {
+        structural = true
+        break
+      }
+      if (!hasChildBlock(after.blocks, id)) updated.set(id, index, undefined)
+    }
+    if (!structural) return updated
+  }
   const added = appendedDisplayId(before.runtimeDisplayItems, after.runtimeDisplayItems)
   if (added) {
     const updated = owners.clone()
@@ -857,7 +869,8 @@ function replaceAssistant(
   state: ChatMessage[],
   index: number,
   message: ChatMessage,
-  earlier: boolean
+  earlier: boolean,
+  retry?: RetryItems
 ) {
   const previous = state[index]!
   const positionsForState = streamPositions(state)
@@ -868,7 +881,7 @@ function replaceAssistant(
     turn?.earlierItems &&
     (!sameDisplayOrder(previous.runtimeDisplayItems, message.runtimeDisplayItems) ||
       previous.blocks?.length !== message.blocks?.length)
-      ? updateOwners(turn.earlierItems, index, previous, message)
+      ? updateOwners(turn.earlierItems, index, previous, message, retry)
       : undefined
   positions.set(
     next,
@@ -885,92 +898,6 @@ function replaceAssistant(
   )
   retainSubagentRows(state, next, index)
   return applyActivityDelta(state, next, activeMessage(message) - activeMessage(previous))
-}
-
-// A null value marks a withdrawal. Only later evidence for this exact item
-// can restore it. A snapshot can be ahead of the last observed partial text.
-export type RetryItems = Map<string, { content: string; complete?: boolean } | null>
-
-export function withdrawOutput(ids: string[], pending: RetryItems = new Map()) {
-  for (const id of ids) pending.set(id, null)
-  return pending
-}
-
-function reconcileRetryRow(row: ChatMessage, pending: RetryItems) {
-  let changed = false
-  let proseChanged = false
-  function reconcile<T extends { id: string; type: string }>(source?: T[]) {
-    if (!source) return
-    const result: T[] = []
-    for (const item of source) {
-      const replacement = pending.get(item.id)
-      if (replacement === null) {
-        changed = true
-        if (item.type === 'assistant_text') proseChanged = true
-        continue
-      }
-      if (
-        !replacement ||
-        (item.type !== 'assistant_text' && item.type !== 'text') ||
-        !('content' in item) ||
-        typeof item.content !== 'string'
-      ) {
-        result.push(item)
-        continue
-      }
-      // Match the history projection once per assembled reply, after offsets and fences settle.
-      const content =
-        item.type === 'assistant_text'
-          ? stripCodexUiDirectives(replacement.content)
-          : replacement.content
-      if (
-        item.content === content ||
-        (!replacement.complete && (hasTextGap(replacement) || item.content.startsWith(content)))
-      ) {
-        result.push(item)
-        continue
-      }
-      changed = true
-      if (item.type === 'assistant_text') proseChanged = true
-      result.push({ ...item, content, contentOriginalChars: undefined })
-    }
-    return result
-  }
-  const items = reconcile(row.runtimeDisplayItems)
-  const blocks = reconcile(row.blocks)
-  if (!changed) return row
-  const content = items && proseChanged ? withDisplayItems(items).content : row.content
-  // Match the shared projection: a completed, empty segment before guidance
-  // has no row. Keep the live placeholder and any independently visible result.
-  if (
-    row.status === 'completed' &&
-    row.runtimeStatus !== 'cancelled' &&
-    !content &&
-    !items?.length &&
-    !blocks?.length &&
-    !row.stoppedNotice &&
-    !row.fileChanges &&
-    !row.error &&
-    !row.attachments?.length &&
-    !row.streamingThinkingContent
-  )
-    return null
-  return { ...row, content, runtimeDisplayItems: items, blocks }
-}
-
-export function streamOutputChunk(name: string, payload: Record<string, unknown>) {
-  let chunk: ChatChunkPayload | undefined
-  emitResponseApiEvent(
-    {
-      onChatChunk(value) {
-        chunk = value
-      },
-    },
-    name,
-    payload,
-    createResponseApiStreamState()
-  )
-  return chunk
 }
 
 // A retry withdraws unfinished text, including text reclassified as a process
@@ -992,7 +919,8 @@ export function reconcileRetryOutput(state: ChatMessage[], subtaskId: string, pe
     const row = next[index]!
     const updated = reconcileRetryRow(row, pending)
     if (!updated) removed.add(index)
-    else if (updated !== row) next = replaceAssistant(next, index, updated, index !== current)
+    else if (updated !== row)
+      next = replaceAssistant(next, index, updated, index !== current, pending)
   }
   if (removed.size) next = removeCompletedRows(next, removed)
   if (next !== state) retainPendingMobileUserInput(state, next)

@@ -89,6 +89,9 @@ interface BlockLayout {
   reserved?: Set<string>
 }
 const layouts = new WeakMap<ChatProcessingBlock[], BlockLayout>()
+// A retry can withdraw the open note after any number of text deltas.
+// Remember its prefix layout, not a chain of earlier block arrays.
+const beforeNote = new WeakMap<ChatProcessingBlock[], BlockLayout>()
 const unrenderedBlocks = new WeakMap<ChatProcessingBlock[], Map<string, ChatProcessingBlock>>()
 
 // Several stream events can arrive before React renders. Keep just the latest
@@ -221,6 +224,28 @@ export function blockPosition(blocks: ChatProcessingBlock[], id: string) {
   return layout(blocks).positions.get(id)
 }
 
+// A missing ID is distinct from a repeated or not-yet-indexed root (-1).
+export function indexedRootPosition(blocks: ChatProcessingBlock[], id: string) {
+  const ready = layouts.get(blocks)
+  if (!ready) return topLevelBlock(blocks, id) ? -1 : undefined
+  const slot = ready.positions.get(id)
+  if (!slot || slot.parent) return
+  return ready.reserved?.has(id) ? -1 : slot.index
+}
+
+export function dropLastProcessBlock(blocks: ChatProcessingBlock[]) {
+  const next = editBlock.dropLast(blocks)
+  const prefix = beforeNote.get(blocks)
+  if (!prefix) return next
+  layouts.set(next, prefix)
+  const projection = projections.get(blocks)
+  if (projection) projections.set(next, projection)
+  const visible = roots.get(blocks)
+  if (visible === blocks) roots.set(next, next)
+  else if (visible && prefix.visible) roots.set(next, editBlock.dropLast(visible))
+  return next
+}
+
 // Recovery only matches top-level items. Before the first render, avoid
 // building a full layout (including every agent's children) for one lookup.
 export function topLevelBlock(blocks: ChatProcessingBlock[], id: string) {
@@ -304,6 +329,7 @@ export function appendStreamBlock(
     return next
   }
   const visible = roots.get(source)
+  if (block.type === 'text') beforeNote.set(next, index)
   layouts.set(next, {
     ...appended,
     visible: visible && index.visible?.append(block.id, visible.length),
@@ -503,6 +529,10 @@ export function childBlockIds(blocks: ChatProcessingBlock[] | undefined) {
   return projectAgents(blocks).children.keys()
 }
 
+export function hasChildBlock(blocks: ChatProcessingBlock[] | undefined, id: string) {
+  return projectAgents(blocks).children.has(id)
+}
+
 // The parent timeline and the agent timeline use the same ownership rules.
 // Keep an index only if the parent actually excludes any blocks.
 const roots = new WeakMap<ChatProcessingBlock[], ChatProcessingBlock[]>()
@@ -581,6 +611,8 @@ function retainLayout(
   const index = layout(previous)
   const block = next[changed]!
   const prior = previous[changed]!
+  const prefix = beforeNote.get(previous)
+  if (prefix && changed === next.length - 1 && block.type === 'text') beforeNote.set(next, prefix)
   const delta = Number(keepsTimelineOpen(block)) - Number(keepsTimelineOpen(prior))
   const visible = roots.get(previous)
   const position = index.visible?.get(block.id)

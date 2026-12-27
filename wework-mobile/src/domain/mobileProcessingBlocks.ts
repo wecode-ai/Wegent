@@ -68,6 +68,27 @@ export function mergeToolSnapshot(
   ).block as typeof block
 }
 
+export function mergeBlock(
+  blocks: ChatProcessingBlock[],
+  incoming: ChatProcessingBlock,
+  index: number
+): ChatProcessingBlock[] {
+  if (index < 0) return [...blocks, incoming]
+  const prior = blocks[index]
+  if (incoming.type === 'subagent' && prior?.type === 'subagent') {
+    if (sameNativeSubagent(prior, incoming)) {
+      if (!incoming.children?.length && prior.children?.length)
+        incoming = { ...incoming, children: prior.children }
+    } else if (prior.agentThreadId || incoming.agentThreadId) {
+      // Flat children still refer to this block ID, even if its owner changed.
+      return blocks.flatMap((block, i) =>
+        i === index ? incoming : block.parentToolUseId === incoming.id ? [] : block
+      )
+    }
+  }
+  return blocks.map((block, blockIndex) => (blockIndex === index ? incoming : block))
+}
+
 export function finalizeBlocks(
   blocks: ChatProcessingBlock[] | undefined,
   status: 'done' | 'error',

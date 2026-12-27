@@ -1,5 +1,5 @@
 import BTree, { EmptyBTree } from 'sorted-btree'
-import { appendHistory } from '../../../packages/chat-core/src/runtime-history-pages'
+import { appendHistory, historyPrefix } from '../../../packages/chat-core/src/runtime-history-pages'
 import {
   isThinImagePayload,
   preserveCompletedImageArtifact,
@@ -25,15 +25,22 @@ export interface InFlightRows {
 export class AppendablePositions<T, K extends string | number = string> {
   constructor(
     private readonly initial: Pick<ReadonlyMap<K, T>, 'get'>,
-    private readonly tail: BTree<K, T> = EmptyBTree
+    private readonly tail: BTree<K, T> = EmptyBTree,
+    private readonly hidden: BTree<K, boolean> = EmptyBTree
   ) {}
 
   get(id: K) {
-    return this.initial.get(id) ?? this.tail.get(id)
+    return (this.hidden.has(id) ? undefined : this.initial.get(id)) ?? this.tail.get(id)
   }
 
   append(id: K, position: T) {
-    return new AppendablePositions(this.initial, this.tail.with(id, position))
+    return new AppendablePositions(this.initial, this.tail.with(id, position), this.hidden)
+  }
+
+  without(id: K) {
+    // Only the immutable page needs a tombstone. A discarded live ID can be forgotten.
+    const hidden = this.initial.get(id) === undefined ? this.hidden : this.hidden.with(id, true)
+    return new AppendablePositions(this.initial, this.tail.without(id, true), hidden)
   }
 }
 
@@ -351,7 +358,17 @@ export function editToolRows<T extends { id: string }>(
 
 export function createIndexedEditor<T extends { id: string }>({ stablePositions = false } = {}) {
   const versions = new WeakMap<T[], { base: T[]; edits: BTree<number, T> }>()
-  return (items: T[], index: number, value: T) => {
+  function dropLast(items: T[]) {
+    const prior = versions.get(items)
+    const length = items.length - 1
+    const base = historyPrefix(prior?.base ?? items, length)
+    const edits = prior?.edits.without(length, true)
+    if (!edits?.size || !length) return base
+    const view = indexedView(base, i => edits.get(i) ?? base[i]!)
+    versions.set(view, { base, edits })
+    return view
+  }
+  function edit(items: T[], index: number, value: T) {
     const previous = versions.get(items)
     const append = index === items.length
     // Append below the edit overlay so alternating edits and appends never
@@ -390,6 +407,7 @@ export function createIndexedEditor<T extends { id: string }>({ stablePositions 
     if (custom) customRanges.set(view, updateRange(custom, index, { item: value }))
     return view
   }
+  return Object.assign(edit, { dropLast })
 }
 
 const editRow = createIndexedEditor<ChatMessage>()

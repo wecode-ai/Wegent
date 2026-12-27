@@ -10,7 +10,11 @@ import {
   type RuntimeDisplayOrder,
   type RuntimeDisplayTimeline,
 } from '../../../packages/chat-core/src/runtime-turn-projection'
-import { replaceHistoryRow } from '../../../packages/chat-core/src/runtime-history-pages'
+import {
+  appendHistory,
+  historyPrefix,
+  replaceHistoryRow,
+} from '../../../packages/chat-core/src/runtime-history-pages'
 import { AppendablePositions, createIndexedEditor, indexedView } from './transcriptRows'
 
 type Items = NonNullable<ChatMessage['runtimeDisplayItems']>
@@ -26,9 +30,16 @@ interface Order extends RuntimeDisplayOrder<ChatProcessingBlock> {
   appended?: { to: AppendablePositions<Position>; id: string }
   shiftedReply?: boolean
   prose?: Prose
-  previous?: { prose: Prose; timelines: Order['timelines'] }
+  previous?: {
+    prose: Prose
+    timelines: Order['timelines']
+    trimmed?: Prose
+    draft?: { id: string; prefix: Prose }
+  }
 }
-type Timeline = RuntimeDisplayTimeline<ChatProcessingBlock>
+type BaseTimeline = RuntimeDisplayTimeline<ChatProcessingBlock>
+type Span = NonNullable<ReturnType<BaseTimeline['spans']['get']>>
+type Timeline = BaseTimeline & { editedSpans?: AppendablePositions<Span, number> }
 type MarkerEdge = string | { depth: number; quoted: boolean; escaped: boolean } | null
 interface ProseTail {
   completed: string
@@ -136,9 +147,12 @@ function indexProse(
   changed = -1,
   appended?: string
 ): Prose {
-  if (previous && (changed < previous.first || changed > previous.last)) return previous
   const first = indices[start]
   const last = indices[end - 1]
+  if (previous && (changed < previous.first || changed > previous.last)) {
+    if (previous.first === first && previous.last === last) return previous
+    if (previous.first === first && previous.left?.last === last) return previous.left
+  }
   if (first === last) {
     const item = items[first]
     if (item.type !== 'assistant_text') throw new Error('Invalid assistant text position')
@@ -149,9 +163,28 @@ function indexProse(
     }
     return { first, last, ...paragraph }
   }
-  const mid = Math.floor((start + end) / 2)
-  const left = indexProse(items, indices, start, mid, previous?.left, changed, appended)
-  const right = indexProse(items, indices, mid, end, previous?.right, changed, appended)
+  // Split at powers of two so adding or withdrawing a final draft only
+  // changes the right edge. Crossing a power of two reuses the old root.
+  const mid = start + 2 ** Math.floor(Math.log2(end - start - 1))
+  const grow = previous?.last === indices[mid - 1]
+  const left = indexProse(
+    items,
+    indices,
+    start,
+    mid,
+    grow ? previous : previous?.left,
+    changed,
+    appended
+  )
+  const right = indexProse(
+    items,
+    indices,
+    mid,
+    end,
+    grow ? undefined : previous?.right,
+    changed,
+    appended
+  )
   return {
     first,
     last,
@@ -186,7 +219,7 @@ function updateTimeline(
   if (before.display === after.display) return timeline
   // Appearing or disappearing prose can split or merge processing groups.
   if (Boolean(before.display) !== Boolean(after.display)) return
-  const span = timeline.spans.get(after.first)
+  const span = (timeline.editedSpans ?? timeline.spans).get(after.first)
   if (!span) return timeline
   const previous = timeline.segments[span.segment]
   if (previous.kind !== 'content') throw new Error('Invalid assistant text segment')
@@ -194,6 +227,55 @@ function updateTimeline(
     span.first === span.last ? after.display : regionContent(root, span.first, span.last)
   const segments = editSegment(timeline.segments, span.segment, { ...previous, content })
   return { ...timeline, segments }
+}
+
+// A retry can withdraw a paragraph, append its replacement and deliver more
+// deltas before the next render. Preserve the already projected tool groups.
+function reviseTimeline(
+  timeline: Timeline,
+  previous: NonNullable<Order['previous']>,
+  prose: Prose
+) {
+  const { trimmed, draft } = previous
+  if (trimmed) {
+    const index = previous.prose.last
+    const positions = timeline.editedSpans ?? new AppendablePositions(timeline.spans)
+    const span = positions.get(index)
+    if (!span || span.first !== span.last || span.segment !== timeline.segments.length - 1) return
+    timeline = {
+      ...timeline,
+      segments: editSegment.dropLast(timeline.segments),
+      editedSpans: positions.without(index),
+    }
+  }
+  return updateTimeline(timeline, trimmed ?? previous.prose, draft?.prefix ?? prose)
+}
+
+function appendDraftSegment(updated: Timeline, id: string, prose: Prose) {
+  if (updated.segments.at(-1)?.kind !== 'processing') return
+  let last = prose
+  while (last.right) last = last.right
+  if (!last.display) return updated
+  const segment = updated.segments.length
+  const positions = updated.editedSpans ?? new AppendablePositions(updated.spans)
+  return {
+    ...updated,
+    segments: editSegment(updated.segments, segment, {
+      id,
+      kind: 'content',
+      content: last.display,
+      sources: [],
+    }),
+    editedSpans: positions.append(last.first, { first: last.first, last: last.first, segment }),
+  }
+}
+
+function priorTimeline(order: Order, blocks: ChatProcessingBlock[]) {
+  const previous = order.previous
+  if (!previous) return order.timelines.get(blocks)
+  order.previous = undefined
+  const timeline = previous.timelines.get(blocks)
+  return timeline && reviseTimeline(timeline, previous, order.prose!)
 }
 
 export function retainProcessingEdits(
@@ -208,9 +290,13 @@ export function retainProcessingEdits(
   items: Items | undefined
 ) {
   if (!items) return
-  const order = displayOrder(items, before)
-  const timeline = order.timelines.get(before)
+  const order = displayOrder(items)
+  let draft = order.previous?.draft
+  let timeline = priorTimeline(order, before)
   if (!timeline) return
+  // A reclassified note can itself be discarded. Keep the shorter layout
+  // available under the immutable block prefix used before the append.
+  if (!draft) order.timelines.set(before, timeline)
   let { segments } = timeline
   let locations =
     timeline.locations instanceof AppendablePositions
@@ -224,9 +310,16 @@ export function retainProcessingEdits(
       segments = editSegment(segments, segment, { ...previous, blocks })
     }
   }
-  // New root notes, reasoning and ordinary tools extend the same processing run.
-  for (let i = before.length; i < after.length; i++) {
-    const block = after[i]!
+  // A single render can cover new commands on both sides of a draft.
+  for (let i = before.length; i <= after.length; i++) {
+    const block = after[i]
+    if (draft && (!block || (order.positions.get(block.id)?.first ?? -1) > order.prose!.last)) {
+      timeline = appendDraftSegment({ ...timeline, segments }, draft.id, order.prose!)
+      if (!timeline) return
+      segments = timeline.segments
+      draft = undefined
+    }
+    if (!block) break
     if (block.type !== 'tool' && block.type !== 'text' && block.type !== 'thinking') return
     const last = segments.at(-1)
     const index = last?.kind === 'processing' ? last.blocks.length : 0
@@ -257,10 +350,10 @@ export function displayOrder(items: Items, blocks?: ChatProcessingBlock[]) {
   const known = orders.get(items)
   if (known) {
     if (blocks && known.previous) {
-      const { timelines, prose } = known.previous
-      known.previous = undefined
-      const timeline = timelines.get(blocks)
-      const updated = timeline && updateTimeline(timeline, prose, known.prose!)
+      const draft = known.previous.draft
+      const timeline = priorTimeline(known, blocks)
+      const updated =
+        timeline && draft ? appendDraftSegment(timeline, draft.id, known.prose!) : timeline
       if (updated) known.timelines.set(blocks, updated)
     }
     return known
@@ -399,6 +492,82 @@ export function withDisplayItems(items: Items) {
   }
 }
 
+function appendReply(items: Items, item: DisplayItem, order: Order) {
+  const index = items.length
+  const next = edit(items, index, item)
+  const textIndices = appendHistory(order.textIndices, [index])
+  orders.set(next, {
+    positions: order.positions.append(item.id, { first: index, text: index }),
+    appended: { to: order.positions, id: item.id },
+    textIndices,
+    prose: indexProse(next, textIndices, 0, textIndices.length, order.prose),
+    previous:
+      order.prose && !order.shiftedReply && !order.previous?.draft
+        ? {
+            ...(order.previous ?? { prose: order.prose, timelines: order.timelines }),
+            draft: { id: item.id, prefix: order.prose },
+          }
+        : undefined,
+    lastBlockIndex: order.lastBlockIndex,
+    timelines: new WeakMap(),
+  })
+  return next
+}
+
+// Text indices minus their ordinal count preceding blocks. Locate the
+// last remaining block even when several adjacent paragraphs follow it.
+function lastBlockBefore(end: number, text: number[]) {
+  const count = end - text.length
+  let low = 0
+  let high = text.length
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    if (text[mid]! - mid < count) low = mid + 1
+    else high = mid
+  }
+  return count + low - 1
+}
+
+export function dropLastDisplayItem(items: Items) {
+  const order = displayOrder(items)
+  const item = items[items.length - 1]!
+  const next = edit.dropLast(items)
+  if (orders.has(next)) return next
+  const text = item.type === 'assistant_text'
+  const textIndices = text
+    ? historyPrefix(order.textIndices, order.textIndices.length - 1)
+    : order.textIndices
+  const prose = text
+    ? textIndices.length
+      ? indexProse(next, textIndices, 0, textIndices.length, order.prose)
+      : undefined
+    : order.prose
+  let previous = order.previous
+  if (text) {
+    if (!prose || order.shiftedReply) previous = undefined
+    else if (previous?.draft) previous = { ...previous, draft: undefined }
+    else if (previous?.trimmed) previous = undefined
+    else
+      previous = {
+        ...(previous ?? { prose: order.prose!, timelines: order.timelines }),
+        // Earlier paragraphs may have changed since the last render.
+        // Compare the retained prefix of that render with the live prefix.
+        trimmed: previous
+          ? indexProse(next, textIndices, 0, textIndices.length, previous.prose)
+          : prose,
+      }
+  }
+  orders.set(next, {
+    positions: order.positions.without(item.id),
+    textIndices,
+    previous,
+    prose,
+    lastBlockIndex: text ? order.lastBlockIndex : lastBlockBefore(next.length, textIndices),
+    timelines: text ? new WeakMap() : order.timelines,
+  })
+  return next
+}
+
 export function upsertDisplayItem(
   items: Items,
   item: DisplayItem,
@@ -407,8 +576,19 @@ export function upsertDisplayItem(
 ) {
   const order = displayOrder(items)
   const slot = order.positions.get(replacesItemId) ?? order.positions.get(item.id)
-  if (!slot) return [...items, item]
+  if (!slot)
+    return item.type === 'assistant_text'
+      ? appendReply(items, item, order)
+      : appendDisplayBlock(items, item.id)
   const index = slot.first
+  if (!slot.repeated && item.type === 'block' && items[index]!.id === item.id) {
+    if (slot.block) return items
+    if (index === items.length - 1) {
+      const next = appendDisplayBlock(dropLastDisplayItem(items), item.id)
+      orders.get(next)!.appended = { to: order.positions, id: item.id }
+      return next
+    }
+  }
   if (
     items[index]!.id === item.id &&
     !slot.repeated &&
@@ -430,9 +610,10 @@ export function upsertDisplayItem(
     // Retain only the last rendered text tree, never a chain of event snapshots.
     // A corrected final reply may have moved past late agent steps. Its
     // visible timeline is reusable only while the text itself is unchanged.
-    const previous = order.shiftedReply
-      ? undefined
-      : (order.previous ?? { prose: before, timelines: order.timelines })
+    const previous =
+      order.shiftedReply || (order.previous?.draft && index !== before.last)
+        ? undefined
+        : (order.previous ?? { prose: before, timelines: order.timelines })
     orders.set(next, { ...order, prose, shiftedReply: false, previous, timelines: new WeakMap() })
     return next
   }

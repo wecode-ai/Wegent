@@ -40,15 +40,13 @@ import {
   acceptsNativeBlockEvent,
   bindStreamUser,
   reconcileRetryOutput,
-  withdrawOutput,
-  type RetryItems,
-  streamOutputChunk,
   nativeSubagentStatus,
   nativeSubagentTarget,
   sameMessageTurn,
   type CommandExits,
   type InterruptedRow,
 } from './mobileMessageOrdering'
+import { streamOutputChunk, withdrawOutput, type RetryItems } from './mobileRetryOutput'
 import type { ChatMessage, RuntimeTranscriptResponse } from '@/types/runtime'
 
 // Latest-page events are scoped to the active native segment. A historical
@@ -152,10 +150,28 @@ export function hydrateRuntimeTranscript(
   const openingTurn = splitOpening ? first.subtaskId : undefined
   const missingInputs = new Map<string, string>()
   let liveReply: ChatMessage | undefined
+  const inFlight = options.inFlightMessages && {
+    messages: options.inFlightMessages,
+    positions: new Map<string, number>(),
+  }
   const keep = (message: ChatMessage, index: number, turn: string | undefined) => {
     if (turn && replaced?.has(turn)) return false
-    if (unboundLocalPrompt(message) || snapshotIds.has(message.id) || message === liveReply)
+    if (unboundLocalPrompt(message)) return true
+    const id = message.id
+    if (snapshotIds.has(id)) {
+      // Appends can invalidate the stream index without moving the owning row.
+      // Reuse this overlap check so only moved rows need another lookup.
+      if (
+        inFlight &&
+        turn &&
+        message.role === 'assistant' &&
+        message.blocks?.length &&
+        inFlight.messages[index]?.id === id
+      )
+        inFlight.positions.set(id, index)
       return true
+    }
+    if (message === liveReply) return true
     // A receipt can bind the turn before history includes either the prompt or its reply.
     if (turn && message.role === 'user' && !message.runtimeGuidance && !questions.has(turn)) {
       const local = message.pendingDelivery !== undefined
@@ -195,10 +211,6 @@ export function hydrateRuntimeTranscript(
     )
   }
   const retained: ChatMessage[] = []
-  const inFlight = options.inFlightMessages && {
-    messages: options.inFlightMessages,
-    positions: new Map<string, number>(),
-  }
   let historyPrefix = 0
   previous.forEach((message, index) => {
     const turn = activeTurn(message)
@@ -218,16 +230,6 @@ export function hydrateRuntimeTranscript(
         prompts.set(message.id, message)
     }
     if (!keep(message, index, turn)) return
-    // Appends can invalidate the stream index without moving the owning row.
-    // Record its verified slot during retention so only moved rows need a lookup.
-    if (
-      inFlight &&
-      turn &&
-      message.role === 'assistant' &&
-      snapshotIds.has(message.id) &&
-      inFlight.messages[index]?.id === message.id
-    )
-      inFlight.positions.set(message.id, index)
     if (updates)
       message = refreshRetainedParent(message, updates, latest.edges, latest.preserved, superseded)
     if (historyPrefix === retained.length && message.sessionOffset) historyPrefix++

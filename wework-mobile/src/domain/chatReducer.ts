@@ -4,6 +4,7 @@ import { withoutSupersededChildren } from './transcriptChildren'
 import {
   appendStreamBlock,
   blockPosition,
+  indexedRootPosition,
   replaceBlockContents,
   rootProcessingBlocks,
   sameBlockLayout,
@@ -61,8 +62,6 @@ import {
   bindStreamUser,
   completeReceiptAttachments,
   reconcileRetryOutput,
-  withdrawOutput,
-  streamOutputChunk,
   insertStreamUser,
   mergeLatestMessages,
   nativeSubagentBlock,
@@ -74,6 +73,7 @@ import {
   type SplitReply,
   type StreamIdentity,
 } from './mobileMessageOrdering'
+import { streamOutputChunk, withdrawOutput } from './mobileRetryOutput'
 import {
   applyMobileBlockUpdate,
   type BlockUpdates,
@@ -85,7 +85,7 @@ import {
   normalizeBlocks,
   normalizeBlockStatus,
   normalizeFileChanges,
-  sameNativeSubagent,
+  mergeBlock,
   validChildToolSnapshot,
 } from './mobileProcessingBlocks'
 
@@ -592,17 +592,28 @@ function createBlock(
   const order = displayOrder(items)
   const slot = order.positions.get(incoming.id)
   const source = message.blocks ?? []
+  const convertsDraft =
+    incoming.type === 'text' &&
+    replacesItemId === incoming.id &&
+    !incoming.parentToolUseId &&
+    !slot?.repeated &&
+    slot?.text === items.length - 1
   const appended =
     (incoming.type === 'tool' || incoming.type === 'text' || incoming.type === 'thinking') &&
-    !slot &&
-    !replacesItemId &&
+    ((!slot && !replacesItemId) || convertsDraft) &&
     message.runtimeStatus !== 'cancelled' &&
     (message.status === 'pending' ||
       message.status === 'streaming' ||
       (message.status === 'completed' && incoming.parentToolUseId))
       ? appendStreamBlock(source, incoming)
       : undefined
-  const index = appended ? -1 : source.findIndex(block => block.id === incoming.id)
+  const position =
+    !appended && incoming.type === 'text' ? indexedRootPosition(source, incoming.id) : -1
+  const index = appended
+    ? -1
+    : position === -1
+      ? source.findIndex(block => block.id === incoming.id)
+      : (position ?? -1)
   const existing = source[index]
   if (
     !replacesItemId &&
@@ -627,16 +638,25 @@ function createBlock(
         existing.contentOriginalChars > codePointLength(incoming.content)))
   )
     return message
-  const blocks = appended ?? mergeBlock(source, mergeToolSnapshot(existing, incoming), index)
+  const blocks =
+    appended ??
+    (position !== -1 &&
+    incoming.type === 'text' &&
+    existing?.type === 'text' &&
+    !incoming.parentToolUseId &&
+    !existing.parentToolUseId
+      ? replaceBlockContents(source, index, incoming)
+      : mergeBlock(source, mergeToolSnapshot(existing, incoming), index))
   const item = { id: incoming.id, type: 'block' as const }
   const lastTextIndex = order.textIndices.at(-1)
   const insertBeforeReply =
     !slot && !replacesItemId && message.status === 'completed' && lastTextIndex !== undefined
-  const ordered = appended
-    ? appendDisplayBlock(items, incoming.id, insertBeforeReply ? lastTextIndex : undefined)
-    : insertBeforeReply
-      ? [...items.slice(0, lastTextIndex), item, ...items.slice(lastTextIndex)]
-      : upsertDisplayItem(items, item, replacesItemId)
+  const ordered =
+    appended && !convertsDraft
+      ? appendDisplayBlock(items, incoming.id, insertBeforeReply ? lastTextIndex : undefined)
+      : insertBeforeReply
+        ? [...items.slice(0, lastTextIndex), item, ...items.slice(lastTextIndex)]
+        : upsertDisplayItem(items, item, replacesItemId)
   return {
     ...clearError(message),
     ...withDisplayItems(ordered),
@@ -955,27 +975,6 @@ function callIdFromItem(item: Record<string, unknown>): string | undefined {
 
 function callIdFromData(data: Record<string, unknown>): string | undefined {
   return idValue(data.call_id) ?? idValue(data.callId) ?? idValue(data.item_id)
-}
-
-function mergeBlock(
-  blocks: ChatProcessingBlock[],
-  incoming: ChatProcessingBlock,
-  index: number
-): ChatProcessingBlock[] {
-  if (index < 0) return [...blocks, incoming]
-  const prior = blocks[index]
-  if (incoming.type === 'subagent' && prior?.type === 'subagent') {
-    if (sameNativeSubagent(prior, incoming)) {
-      if (!incoming.children?.length && prior.children?.length)
-        incoming = { ...incoming, children: prior.children }
-    } else if (prior.agentThreadId || incoming.agentThreadId) {
-      // Flat children still refer to this block ID, even if its owner changed.
-      return blocks.flatMap((block, i) =>
-        i === index ? incoming : block.parentToolUseId === incoming.id ? [] : block
-      )
-    }
-  }
-  return blocks.map((block, blockIndex) => (blockIndex === index ? incoming : block))
 }
 
 function clearError(message: ChatMessage): ChatMessage {

@@ -262,6 +262,53 @@ describe('streaming assistant timeline', () => {
     })
     expect(single.segments.at(-1)).toMatchObject({ blocks: [{ id: 'a' }] })
     expect(reads).toBe(0)
+
+    // A command and the next draft can arrive in the same render. A retry
+    // can revoke either the visible draft or its reclassified process text.
+    // The first paragraph ID anchors the visible reply on every render.
+    for (const item of [state[0].blocks![0], state[0].runtimeDisplayItems![2]]) {
+      const id = item.id
+      Object.defineProperty(item, 'id', {
+        get() {
+          reads++
+          return id
+        },
+      })
+    }
+    const emit = (name: string, data: Record<string, unknown>) => {
+      state = stream(state, { name, payload: { subtaskId: 'turn', data } })
+    }
+    append('d')
+    for (const text of ['First', 'Second']) {
+      emit('response.output_text.delta', { itemId: 'draft', delta: text })
+      const visible = projectAssistantTimeline(state[0])
+      expect(visible.segments.at(-2)).toMatchObject({
+        blocks: ['a', 'b', 'c', 'd'].map(id => ({ id })),
+      })
+      expect(visible.segments.at(-1)).toMatchObject({ id: 'draft', content: text })
+      emit('response.output_text.discarded', { item_ids: ['draft'] })
+      expect(projectAssistantTimeline(state[0]).segments.at(-1)).toMatchObject({
+        kind: 'processing',
+      })
+      emit('response.output_text.delta', { itemId: 'draft', delta: text })
+      expect(projectAssistantTimeline(state[0]).segments.at(-1)).toMatchObject({ content: text })
+      const correction = `Corrected ${text}`
+      emit('response.output_text.done', { itemId: 'reply', text: correction })
+      emit('response.block.created', {
+        replacesItemId: 'draft',
+        block: { id: 'draft', type: 'text', content: text, status: 'done' },
+      })
+      expect(projectAssistantTimeline(state[0]).blocks.at(-1)).toMatchObject({
+        id: 'draft',
+        content: text,
+      })
+      emit('response.output_text.discarded', { item_ids: ['draft'] })
+      const restored = projectAssistantTimeline(state[0])
+      expect(restored.blocks.at(-1)?.id).toBe('d')
+      expect(restored.segments.at(-2)).toMatchObject({ content: correction })
+      expect(visible.segments.at(-1)).toMatchObject({ content: text })
+      expect(reads).toBe(0)
+    }
   })
 
   it('keeps PC prose boundaries across batched corrections, CRLF and marker lines', () => {
