@@ -63,7 +63,20 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
     assert!(
         matches!(conversation.candidate(&redis).await?, Candidate::Mirrored(id) if id == task_id)
     );
+    let mirrored = Candidate::Mirrored(task_id);
+    let lease = conversation.claim_recovery(&redis, mirrored).await?;
+    lease.stage(123).await?;
+    assert_eq!(
+        redis.get::<_, i64>(lease.pending_key.as_str()).await?,
+        Some(123)
+    );
+    assert!(conversation.claim_recovery(&redis, mirrored).await.is_err());
     conversation.forget(&redis).await?;
+    assert!(lease.stage(124).await.is_err());
+    conversation
+        .remember(&redis, task_id + 1, now, Some(&lease))
+        .await?;
+    lease.release().await;
     assert!(matches!(
         conversation.candidate(&redis).await?,
         Candidate::New
@@ -78,7 +91,9 @@ async fn mirrors_private_chat_without_changing_mode_or_rounding_task_ids() -> Re
             task_id.to_string(),
         )
         .await?;
-    let recovery = conversation.claim_recovery(&redis, task_id).await?;
+    let recovery = conversation
+        .claim_recovery(&redis, Candidate::Cached(task_id))
+        .await?;
     let replacement = task_id + 1;
     conversation
         .remember(&redis, replacement, now, Some(&recovery))

@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use brz_mysql::{MysqlTransaction, MysqlTransactionService};
 use brz_redis::{Redis, RedisBytes, RedisService, SetExpiration, SetOptions};
 use chrono::NaiveDateTime;
 use serde_json::{Value, json};
@@ -22,9 +23,23 @@ const CONVERSATION_TTL: u64 = 7 * 24 * 60 * 60;
 const NO_RESTORE_TTL: u64 = 5 * 60;
 const UPDATE_LEASE_TTL: u64 = 60;
 
+const RESET_PRIVATE: &str = "
+redis.call('set', KEYS[3], ARGV[1], 'EX', ARGV[2])
+return redis.call('del', KEYS[1], KEYS[2])
+";
+
+const STAGE_RECOVERY: &str = "
+if redis.call('get', KEYS[2]) ~= ARGV[1] then return 0 end
+if (redis.call('get', KEYS[1]) or '') ~= ARGV[2] then return 0 end
+redis.call('set', KEYS[3], ARGV[3], 'EX', ARGV[4])
+return 1
+";
+
 const REPLACE_MAPPING: &str = "
-if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end
-redis.call('set', KEYS[1], ARGV[2], 'EX', ARGV[3])
+if redis.call('get', KEYS[2]) ~= ARGV[1] then return 0 end
+if (redis.call('get', KEYS[1]) or '') ~= ARGV[2] then return 0 end
+redis.call('set', KEYS[1], ARGV[3], 'EX', ARGV[4])
+redis.call('del', KEYS[3])
 return 1
 ";
 
@@ -56,6 +71,7 @@ enum SessionUpdate {
     Recover(i64),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Candidate {
     New,
     Cached(i64),
@@ -119,18 +135,7 @@ impl<'a> Conversation<'a> {
         };
         let key = self.conversation_key(conversation_id);
         let update = if let Some(recovery) = recovery {
-            let previous = recovery
-                .previous
-                .as_ref()
-                .context("Missing DingTalk recovery mapping")?;
-            let replaced: i64 = redis
-                .eval(
-                    REPLACE_MAPPING,
-                    [key.as_str()],
-                    (previous.as_ref(), task_id.to_string(), CONVERSATION_TTL),
-                )
-                .await?;
-            if replaced == 0 {
+            if !recovery.write(REPLACE_MAPPING, task_id).await? {
                 return Ok(());
             }
             SessionUpdate::Recover(task_id)
@@ -163,12 +168,16 @@ impl<'a> Conversation<'a> {
     pub(super) async fn claim_recovery(
         &self,
         redis: &RedisService,
-        previous_task_id: i64,
+        candidate: Candidate,
     ) -> Result<RecoveryLease> {
         let conversation = self
             .conversation_id
             .context("Missing DingTalk conversation")?;
         let key = self.conversation_key(conversation);
+        let prior = match candidate {
+            Candidate::New => bail!("Missing DingTalk recovery task"),
+            Candidate::Cached(id) | Candidate::Mirrored(id) => id,
+        };
         let lease_key = format!("{key}:recovery-lease");
         let token = lock_token();
         let options = SetOptions::default()
@@ -176,6 +185,8 @@ impl<'a> Conversation<'a> {
             .if_absent();
         let mut lease = RecoveryLease {
             redis: redis.clone(),
+            pending_key: format!("{key}:recovery:{prior}"),
+            key: key.clone(),
             ownership: Some((lease_key.clone(), token.clone())),
             previous: None,
         };
@@ -183,14 +194,15 @@ impl<'a> Conversation<'a> {
             lease.ownership = None;
             bail!("DingTalk conversation recovery is in progress");
         }
-        let raw = primary_value(redis, &key)
-            .await?
-            .context("DingTalk conversation changed during recovery")?;
-        ensure!(
-            task_id(&serde_json::from_slice(raw.as_ref())?) == Some(previous_task_id),
-            "DingTalk conversation changed during recovery"
-        );
-        lease.previous = Some(raw);
+        lease.previous = primary_value(redis, &key).await?;
+        let unchanged = match (&lease.previous, candidate) {
+            (Some(raw), Candidate::Cached(id)) => {
+                task_id(&serde_json::from_slice(raw.as_ref())?) == Some(id)
+            }
+            (None, Candidate::Mirrored(_)) => self.candidate(redis).await? == candidate,
+            _ => false,
+        };
+        ensure!(unchanged, "DingTalk conversation changed during recovery");
         Ok(lease)
     }
 
@@ -231,24 +243,35 @@ impl<'a> Conversation<'a> {
         let Some(conversation) = self.conversation_id else {
             return Ok(());
         };
-        redis.del(self.conversation_key(conversation)).await?;
-        if let Some(key) = self.session_key()
-            && let Err(error) = self
-                .save_session(
-                    redis,
-                    conversation,
-                    &key,
-                    SessionUpdate::Forget,
-                    chrono::Local::now().naive_local(),
-                )
-                .await
+        let key = self.conversation_key(conversation);
+        let lease = format!("{key}:recovery-lease");
+        let Some(session) = self.session_key() else {
+            redis.del_many([lease, key]).await?;
+            return Ok(());
+        };
+        // Do not restore the old mirror while /new waits for its write lock.
+        let fence = self.no_restore_key(conversation);
+        let token = serde_json::to_string(&lock_token())?;
+        let _: i64 = redis
+            .eval(
+                RESET_PRIVATE,
+                [&key, &lease, &fence],
+                (&token, NO_RESTORE_TTL),
+            )
+            .await?;
+        if let Err(error) = self
+            .save_session(
+                redis,
+                conversation,
+                &session,
+                SessionUpdate::Forget,
+                chrono::Local::now().naive_local(),
+            )
+            .await
         {
             tracing::warn!(%error, "Could not clear DingTalk private chat mirror");
-            let options =
-                SetOptions::default().with_expiration(SetExpiration::Seconds(NO_RESTORE_TTL));
-            redis
-                .set_with(self.no_restore_key(conversation), "true", options)
-                .await?;
+        } else {
+            release_recovery(redis, &fence, &token).await;
         }
         Ok(())
     }
@@ -366,11 +389,85 @@ impl<'a> Conversation<'a> {
 
 pub(super) struct RecoveryLease {
     redis: RedisService,
+    key: String,
+    pending_key: String,
     ownership: Option<(String, String)>,
     previous: Option<RedisBytes>,
 }
 
 impl RecoveryLease {
+    async fn write(&self, script: &str, id: i64) -> Result<bool> {
+        let (lock, token) = self.ownership.as_ref().context("Inactive recovery lease")?;
+        let previous = self.previous.as_ref().map_or(&[][..], |raw| raw.as_ref());
+        let changed: i64 = self
+            .redis
+            .eval(
+                script,
+                [&self.key, lock, &self.pending_key],
+                (token.as_str(), previous, id.to_string(), CONVERSATION_TTL),
+            )
+            .await?;
+        Ok(changed == 1)
+    }
+
+    // Publish the receipt ID before commit. If the subsequent mapping write
+    // fails, the next lease holder can distinguish a commit from a rollback.
+    pub(super) async fn stage(&self, delivery_id: i64) -> Result<()> {
+        // The channel row is locked until commit. Bound only this Redis write,
+        // so a timeout can still roll back the entire submission.
+        let staged = tokio::time::timeout(
+            Duration::from_secs(1),
+            self.write(STAGE_RECOVERY, delivery_id),
+        )
+        .await
+        .context("DingTalk recovery staging timed out")??;
+        ensure!(staged, "DingTalk recovery lost ownership before commit");
+        Ok(())
+    }
+
+    pub(super) async fn committed_task(
+        &self,
+        tx: &mut MysqlTransactionService,
+        conversation: &Conversation<'_>,
+    ) -> Result<Option<i64>> {
+        let Some(receipt) = task_id(&cache_value(&self.redis, &self.pending_key).await?) else {
+            return Ok(None);
+        };
+        // A locking read waits for a previous writer. Settled receipts are
+        // inactive but still prove that the replacement transaction committed.
+        let row: Option<(i64,)> = tx
+            .fetch_optional(
+                "SELECT CAST(json->>'$.plan.task_id' AS SIGNED) FROM kinds WHERE id=? AND user_id=0
+             AND kind='DingTalkDelivery' AND namespace='internal'
+             AND json->>'$.plan.channel_id'=? AND json->>'$.plan.user_id'=?
+             AND CAST(json->>'$.plan.card.address.conversationId' AS BINARY)=? FOR UPDATE",
+                (
+                    receipt,
+                    conversation.channel_id.to_string(),
+                    conversation.user_id.to_string(),
+                    conversation
+                        .conversation_id
+                        .context("Missing conversation")?,
+                ),
+            )
+            .await?;
+        let Some((id,)) = row else {
+            return Ok(None);
+        };
+        // A locking read can see a receipt newer than the task lookup's
+        // repeatable-read snapshot. Retry with a fresh snapshot in that case.
+        let visible: Option<(i64,)> = tx.fetch_optional(
+            "SELECT id FROM kinds WHERE id=? AND user_id=0 AND kind='DingTalkDelivery' AND namespace='internal'",
+            (receipt,),
+        ).await?;
+        ensure!(
+            visible.is_some(),
+            "DingTalk recovery committed during this transaction"
+        );
+        ensure!(id > 0, "Invalid DingTalk recovery task");
+        Ok(Some(id))
+    }
+
     pub(super) async fn release(mut self) {
         if let Some((key, token)) = &self.ownership {
             release_recovery(&self.redis, key, token).await;
@@ -481,15 +578,14 @@ pub(super) async fn resume(
         expired: false,
         stale_mapping: None,
     };
-    let (task_id, cached) = match candidate {
+    let task_id = match candidate {
         Candidate::New => return Ok(resumed),
-        Candidate::Cached(id) => (id, true),
-        Candidate::Mirrored(id) => (id, false),
+        Candidate::Cached(id) | Candidate::Mirrored(id) => id,
     };
     let owner = user_id.try_into()?;
     let row = store.get_active_task_owned_on(tx, task_id, owner).await?;
     let Some(row) = row else {
-        resumed.stale_mapping = cached.then_some(task_id);
+        resumed.stale_mapping = Some(task_id);
         return Ok(resumed);
     };
     if !timeout.is_zero()

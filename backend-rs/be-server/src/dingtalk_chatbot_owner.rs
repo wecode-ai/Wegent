@@ -191,6 +191,7 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
         let now = chrono::Local::now().naive_local();
         let ids = media.persist(self.state, message.user_id(), 0).await;
         let options = TurnOptions {
+            now,
             image_turn: media.is_image_turn(),
             task_mode: device.is_some(),
             device_id,
@@ -203,7 +204,6 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
                 &turn,
                 &conversation,
                 &selection,
-                now,
                 options,
                 &mut recovery,
             )
@@ -245,16 +245,16 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
         turn: &LegacyDingTalkTurn<'_>,
         conversation: &Conversation<'_>,
         selection: &Selection,
-        now: chrono::NaiveDateTime,
         options: TurnOptions<'_>,
         recovery: &mut Option<RecoveryLease>,
     ) -> Result<Option<(i64, bool, i64)>> {
+        let now = options.now;
         let timestamp = now.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
         let candidate = conversation.candidate(self.redis).await?;
         transaction_outcome::run(
             &self.state.mysql,
             async |tx| {
-                let resumed = conversation::resume(
+                let mut resumed = conversation::resume(
                     self.state.task_store.as_ref(),
                     tx,
                     candidate,
@@ -265,14 +265,28 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
                 )
                 .await?;
                 if let Some(old_task_id) = resumed.stale_mapping {
-                    *recovery = Some(conversation.claim_recovery(self.redis, old_task_id).await?);
+                    let lease = conversation.claim_recovery(self.redis, candidate).await?;
+                    if let Some(replacement) = lease.committed_task(tx, conversation).await? {
+                        resumed = conversation::resume(
+                            self.state.task_store.as_ref(),
+                            tx,
+                            conversation::Candidate::Cached(replacement),
+                            message.user_id(),
+                            self.conversation_timeout,
+                            now,
+                            &timestamp,
+                        )
+                        .await?;
+                    }
+                    *recovery = Some(lease);
                     tracing::info!(
                         channel_id = message.message().channel_id(),
                         task_id = old_task_id,
-                        "DingTalk conversation task unavailable; starting a new conversation"
+                        "Recovering unavailable DingTalk conversation task"
                     );
                 }
-                let project_id = if resumed.continuation.is_some() {
+                let creating = resumed.continuation.is_none();
+                let project_id = if !creating {
                     0
                 } else {
                     get_or_create_task_source_group_on(
@@ -331,6 +345,11 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
                     // A concurrent delivery already committed. Discard this entire turn.
                     return Ok(Completion::Rollback(None));
                 };
+                if let Some(lease) = recovery.as_ref()
+                    && creating
+                {
+                    lease.stage(delivery_id).await?;
+                }
                 Ok(Completion::Commit(Some((
                     setup.task_id,
                     resumed.expired,
@@ -344,6 +363,7 @@ impl<M: ChatbotUserMapper, D: LegacyDingTalkDelivery> DingTalkChatbotOwner<'_, M
 }
 
 struct TurnOptions<'a> {
+    now: chrono::NaiveDateTime,
     image_turn: bool,
     task_mode: bool,
     device_id: Option<&'a str>,

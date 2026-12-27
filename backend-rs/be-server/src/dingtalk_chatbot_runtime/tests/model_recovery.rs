@@ -183,11 +183,16 @@ async fn group_callback_replaces_an_unavailable_conversation_task() -> Result<()
         assert_eq!(native_delivery_id(&receipts[0])?, Some(id));
         runtime.run_card_action(group_channel, &inbox, &receipts[0]).await?;
         assert!(inbox.outstanding().await?.is_empty());
+        // Recreate a committed receipt whose post-commit mapping write was lost.
+        redis.set_ex(cache_key.as_str(), 600, stale_task.to_string()).await?;
+        let pending = format!("{cache_key}:recovery:{stale_task}");
+        redis.set_ex(pending.as_str(), 600, id.to_string()).await?;
         let next = format!("{group}-next");
         assert!(matches!(callback(&next, "continued message").await?,
             CallbackOutcome::DeliveryEnqueued { response, .. } if response.code == 200));
         assert_eq!(redis.get::<_, i64>(cache_key.as_str()).await?, Some(task));
         assert_user_turns(mysql, task, &["first message", "continued message"]).await?;
+        assert_eq!(redis.get::<_, i64>(pending.as_str()).await?, None);
 
         redis.set_ex(cache_key.as_str(), 600, "8102").await?;
         let foreign = format!("{group}-foreign");
