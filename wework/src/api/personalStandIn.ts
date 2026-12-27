@@ -30,6 +30,8 @@ export interface StandInSourceConnection {
   profile: string
   name: string
   kind: string
+  /** Reviewed query fields only. The connector owns credentials separately. */
+  arguments?: Record<string, string | number | boolean>
   accountId?: string
   paused?: boolean
   delegated?: boolean

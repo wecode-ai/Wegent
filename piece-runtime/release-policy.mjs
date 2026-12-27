@@ -211,6 +211,36 @@ export function validateRelease({ bundleSha256, info, policy }) {
   }
 }
 
+function pointer(value) {
+  return (
+    typeof value === 'string' &&
+    value.length <= 128 &&
+    value.startsWith('/') &&
+    value.slice(1).split('/').every(identifier)
+  )
+}
+
+// A change detector may use only a projected output of a reviewed action.
+// No npm metadata or client input can grant access or select an event source.
+export function toolsWithChanges(tools, changes = {}, outputs) {
+  assert.ok(record(changes))
+  const selected = new Set(tools.map(tool => tool.name))
+  for (const [name, change] of Object.entries(changes)) {
+    assert.ok(selected.has(name) && record(change) && pointer(change.path), 'Invalid observation')
+    assert.ok(Object.keys(change).every(key => ['path', 'id', 'version'].includes(key)))
+    assert.ok(outputs[name]?.includes(change.path.split('/')[1]), 'Unselected observation field')
+    if (change.id !== undefined || change.version !== undefined) {
+      assert.ok(pointer(change.id) && (change.version === undefined || pointer(change.version)))
+    }
+  }
+  return tools.map(({ name, displayName, description }) => ({
+    name,
+    ...(displayName ? { title: displayName } : {}),
+    description: description ?? '',
+    ...(Object.hasOwn(changes, name) ? { change: changes[name] } : {}),
+  }))
+}
+
 export function releaseSummary(digest, info) {
   const { piece, version, name, description, tools, fields } = info
   return {

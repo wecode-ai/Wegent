@@ -7,8 +7,9 @@ import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { identity, indexDirectory } from './directory.mjs'
 import { compileReview, createCatalog, publishRelease } from './import.mjs'
-import { readBounded, readVerified } from './library.mjs'
+import { readBounded, readRelease, readVerified } from './library.mjs'
 import { MAX_BUNDLE_BYTES } from './load.mjs'
+import { personalDirectory } from './personal.mjs'
 import { bundledDirectory, directoryPath } from './snapshot.mjs'
 import { checkIdentity, names } from './release-policy.mjs'
 import { downloadPiece, validIdentity, validListing } from './registry.mjs'
@@ -165,10 +166,10 @@ async function load(path, id) {
 
 // Only publish jobs run the CLI's blocking fsync and hard-link transaction.
 // The installer caps these jobs independently of downloads and search.
-function publishInWorker(library, path, id, request) {
+function publishInWorker(workerData) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./publish-worker.mjs', import.meta.url), {
-      workerData: { library, path, id, request },
+      workerData,
       env: {},
       execArgv: [],
     })
@@ -263,12 +264,39 @@ async function search(index, root, { query, offset, installed }) {
   return { total: page.total, items }
 }
 
-export async function createMarketplace(library, snapshotPath = directoryPath) {
+export async function createMarketplace(
+  library,
+  snapshotPath = directoryPath,
+  reviewPath,
+  personalDir
+) {
   const root = join(library, '.installed')
   await mkdir(root, { recursive: true })
   const directory = bundledDirectory(snapshotPath)
+  const personal = personalDirectory(directory, reviewPath, personalDir)
+  const privateLibrary = join(library, '.personal')
   const local = localDirectory(root)
   const pending = new Map()
+
+  // All members share one immutable publication per policy. Never add
+  // personal downloads to either administrative installation index.
+  async function ensureRelease({ entry, digest, release }) {
+    if (!(await readRelease(privateLibrary, digest))) {
+      const bytes = await downloadPiece(entry)
+      requireValid(sha256(bytes) === release.bundleSha256, 409)
+      const saved = await publishInWorker({ library: privateLibrary, release, bytes })
+      requireValid(saved.digest === digest, 502)
+    }
+  }
+
+  function share(key, operation) {
+    if (!pending.has(key))
+      pending.set(
+        key,
+        operation().finally(() => pending.delete(key))
+      )
+    return pending.get(key)
+  }
 
   async function install(request, path, id) {
     try {
@@ -296,27 +324,34 @@ export async function createMarketplace(library, snapshotPath = directoryPath) {
   }
 
   return async (operation, request) => {
-    if (operation === 'search') {
+    if (operation === 'personal/resolve') {
+      const { piece, version } = request
+      requireValid(Object.keys(request).length === 2 && typeof version === 'string')
+      const offer = (await personal()).offers.get(piece)
+      requireValid(offer)
+      requireValid(version === offer.item.version, 409)
+      if (!offer.digest) return offer.item
+      if (offer.current) requireValid(await offer.current().catch(() => false), 409)
+      else await share('personal/' + offer.digest, () => ensureRelease(offer))
+      return { ...offer.item, digest: offer.digest }
+    }
+    if (operation === 'search' || operation === 'personal/search') {
       const { offset, query } = request
       requireValid(typeof query === 'string' && query.length <= 100)
-      requireValid(
-        Number.isSafeInteger(offset) && offset >= 0 && typeof request.installed === 'boolean'
-      )
+      requireValid(Number.isSafeInteger(offset) && offset >= 0)
+      if (operation === 'personal/search') {
+        requireValid(Object.keys(request).length === 2)
+        const { total, items } = (await personal()).search(query, offset)
+        return { total, items: items.map(entry => entry.item) }
+      }
+      requireValid(typeof request.installed === 'boolean')
       return search(request.installed ? await local.get() : await directory(), root, request)
     }
     requireValid(validIdentity(request.package, request.version))
     const id = sha256(identity(request))
     const path = join(root, id)
-    if (operation === 'install') {
-      if (!pending.has(id)) {
-        pending.set(
-          id,
-          install(request, path, id).finally(() => pending.delete(id))
-        )
-      }
-      return pending.get(id)
-    }
+    if (operation === 'install') return share(id, () => install(request, path, id))
     requireValid(operation === 'publish', 404)
-    return publishInWorker(library, path, id, request)
+    return publishInWorker({ library, path, id, request })
   }
 }

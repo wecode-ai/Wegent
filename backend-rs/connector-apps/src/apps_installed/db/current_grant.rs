@@ -11,24 +11,61 @@ use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlRow, MysqlTransacti
 use serde_json::Value;
 use wegent_python_compat::json_compat::{python_str, python_truthy};
 
-/// Validate an anonymous piece action against the writer without inventing a
-/// grant. The immutable activation pins the endpoint, selected tools and roles.
+/// The actor is authenticated by the users join in both activation reads.
+/// Private installations never match a system row, even with the same slug.
+fn activation_owner(app: &crate::ConnectorApp) -> std::borrow::Cow<'static, str> {
+    match crate::profiles::assistant_id(app) {
+        Some(id) => {
+            let namespace = crate::profiles::assistant_store::namespace(id);
+            format!("app.kind = 'AssistantConnectorApp' AND app.namespace = {} AND app.user_id = users.id",
+                quote_sql_literal(&namespace)).into()
+        }
+        None => "app.kind = 'ConnectorApp' AND app.namespace = 'system' AND app.user_id = 0".into(),
+    }
+}
+
+/// The immutable activation pins the endpoint, selected tools and roles.
+/// After a personal call, read only its generation alongside the activation.
+/// Both rows are addressed by primary key, without reloading schemas or secrets.
 pub(in crate::apps_installed) async fn visible_activation(
     mysql: &impl Mysql,
     app: &crate::ConnectorApp,
     user_id: i64,
+    credential: Option<(i64, &str)>,
 ) -> MysqlResult<bool> {
-    let sql = "SELECT users.`role` AS actor_role FROM kinds app
-        JOIN users ON users.id = ? AND users.is_active = 1
-        WHERE app.id = ? AND app.kind = 'ConnectorApp' AND app.name = ?
-        AND app.namespace = 'system' AND app.user_id = 0 AND app.is_active = 1
+    let owner = activation_owner(app);
+    let (projection, join) = match credential {
+        Some((id, _)) => (
+            ", CAST(c.json->>'$.spec.oauthDisconnectId' AS CHAR CHARACTER SET utf8mb4) AS generation",
+            format!(
+                "JOIN kinds c ON c.id = {id} AND c.user_id = users.id AND c.is_active = 1
+                 AND c.kind = 'ConnectorConnection' AND c.namespace = 'system' AND BINARY c.name = app.name
+                 AND BINARY c.json->>'$.spec.status' = 'connected' AND BINARY c.json->>'$.spec.tokenType' = 'personal'
+                 AND JSON_TYPE(c.json->'$.spec.oauthDisconnectId') = 'STRING'"
+            ),
+        ),
+        None => ("", String::new()),
+    };
+    let sql = format!(
+        "SELECT users.`role` AS actor_role{projection} FROM kinds app
+        JOIN users ON users.id = ? AND users.is_active = 1 {join}
+        WHERE app.id = ? AND {owner} AND app.name = ? AND app.is_active = 1
         AND JSON_EXTRACT(app.json, '$.spec.enabled') = TRUE
-        AND BINARY JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.oauthClientEpoch')) = ?";
+        AND BINARY JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.oauthClientEpoch')) = ?"
+    );
     let args = (user_id, app.id, app.slug.as_str(), app.oauth_epoch.as_str());
     let row: Option<MysqlRow> = mysql
         .with_transaction(async move |tx| tx.fetch_optional(sql, args).await)
         .await?;
     let Some(row) = row else { return Ok(false) };
+    if let Some((_, expected)) = credential {
+        let generation: String = row.get_required("generation")?;
+        if generation.is_empty()
+            || crate::personal_credentials::revision(app, user_id, Some(&generation)) != expected
+        {
+            return Ok(false);
+        }
+    }
     let role: String = row.get_required("actor_role")?;
     Ok(super::super::service::is_visible_for_role(app, &role))
 }
@@ -56,12 +93,13 @@ pub(in crate::apps_installed) async fn load_managed(
         _ => return Ok(None),
     };
     let columns = KIND_COLUMNS.replace("kinds.", "app.");
+    let owner = activation_owner(app);
     let statement = format!(
         "SELECT c.id, c.user_id, c.kind, c.name, c.namespace, c.json, c.is_active, c.created_at, c.updated_at, \
          {columns}, users.`role` AS actor_role FROM kinds app JOIN users ON users.id = ? AND users.is_active = 1 \
          JOIN kinds c ON c.kind = 'ConnectorConnection' AND c.namespace = 'system' \
          AND c.name = app.name AND c.user_id = users.id AND c.is_active = 1 {registration} \
-         WHERE app.kind = 'ConnectorApp' AND app.namespace = 'system' AND app.user_id = 0 \
+         WHERE {owner} \
          AND app.name = ? AND app.id = ? AND app.is_active = 1 LIMIT 1"
     );
     let args = (user_id, app.slug.as_str(), app.id);

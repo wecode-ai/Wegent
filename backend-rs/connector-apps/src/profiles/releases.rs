@@ -4,7 +4,7 @@
 //! Browse an operator's reviewed releases. Only the pinned runtime manifest
 //! supplies schemas, credential fields and action paths for activation.
 
-mod marketplace;
+pub(super) mod marketplace;
 
 use std::collections::BTreeSet;
 
@@ -66,22 +66,22 @@ struct Detail {
 }
 
 // The publisher limits text in JS string units, including for localized names.
-fn text(value: &str, limit: usize) -> bool {
+pub(super) fn text(value: &str, limit: usize) -> bool {
     value.encode_utf16().count() <= limit
         && value
             .chars()
             .all(|c| !c.is_control() || matches!(c, '\r' | '\n' | '\t'))
 }
 
-fn label(value: &str) -> bool {
+pub(super) fn label(value: &str) -> bool {
     !value.trim().is_empty() && text(value, 128)
 }
 
-fn valid_key(value: &str) -> bool {
+pub(super) fn valid_key(value: &str) -> bool {
     identifier(value) && !matches!(value, "__proto__" | "prototype" | "constructor")
 }
 
-fn valid_identity(piece: &str, version: &str, max_length: usize) -> bool {
+pub(super) fn valid_identity(piece: &str, version: &str, max_length: usize) -> bool {
     (1..=max_length).contains(&piece.len())
         && !piece.starts_with('-')
         && piece
@@ -134,6 +134,19 @@ async fn release_detail(
 }
 
 pub(super) async fn fetch(digest: &str) -> Result<Release, FastApiError> {
+    let mut release = artifact(digest).await?;
+    if release.manifest.oauth
+        && let Some(client) = super::live_oauth::configured(digest).await?
+    {
+        release.client = Some(client);
+        release.credential_fields.clear();
+    }
+    Ok(release)
+}
+
+// An administrator can separately publish the same bytes with a deployment
+// OAuth client. That registration is not part of the private installation.
+pub(super) async fn artifact(digest: &str) -> Result<Release, FastApiError> {
     if !valid_digest(digest) {
         return Err(FastApiError::detail(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -145,16 +158,10 @@ pub(super) async fn fetch(digest: &str) -> Result<Release, FastApiError> {
     if base.is_empty() {
         return Err(missing());
     }
-    let mut release: Release = catalog::get(&format!("{base}/v1/releases/{digest}"))
+    let release: Release = catalog::get(&format!("{base}/v1/releases/{digest}"))
         .await?
         .ok_or_else(missing)?;
     release.validate(digest)?;
-    if release.manifest.oauth
-        && let Some(client) = super::live_oauth::configured(digest).await?
-    {
-        release.client = Some(client);
-        release.credential_fields.clear();
-    }
     Ok(release)
 }
 
@@ -242,6 +249,7 @@ impl Release {
             fields: self.credential_fields.clone(),
             oauth: self.client.clone(),
             release: Some(self.reference()),
+            assistant: None,
             endpoint: String::new(),
             revision: String::new(),
         };

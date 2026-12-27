@@ -12,6 +12,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -28,6 +29,7 @@ import {
   inputSchema,
   MAX_RELEASES,
   names,
+  toolsWithChanges,
   releaseSummary,
   validateRelease,
 } from './release-policy.mjs'
@@ -322,9 +324,31 @@ function checkCapacity(library, scope) {
   }
 }
 
-export function publish(directory, review, library) {
+// Offline publication can also make an immutable private release available
+// for personal installs. Only the metadata directory is mounted on the installer.
+export function publish(directory, review, library, personalDir, changes = {}) {
   const { bytes, catalog } = readPackage(directory, review)
-  return publishRelease(bytes, compileReview(catalog, review), library)
+  const manifest = compileReview(catalog, review)
+  if (!personalDir) return publishRelease(bytes, manifest, library)
+  toolsWithChanges(manifest.info.tools, changes, manifest.policy.outputs)
+  mkdirSync(personalDir, { recursive: true })
+  mkdirSync(library, { recursive: true })
+  const target = realpathSync(personalDir) + sep
+  const source = realpathSync(library) + sep
+  assert.ok(
+    !source.startsWith(target) && !target.startsWith(source),
+    'Use a separate metadata directory'
+  )
+  const summary = publishRelease(bytes, manifest, library)
+  const descriptor = JSON.stringify({ digest: summary.digest, manifest, changes })
+  const temp = join(target, randomUUID() + '.pending')
+  try {
+    writeFileSync(temp, descriptor, { flag: 'wx', flush: true })
+    renameSync(temp, join(target, summary.piece + '.json'))
+  } finally {
+    rmSync(temp, { force: true })
+  }
+  return summary
 }
 
 export function publishRelease(bytes, release, library) {
@@ -349,14 +373,15 @@ export function publishRelease(bytes, release, library) {
   return releaseSummary(digest, release.info)
 }
 
-function main([command, directory, reviewPath, library, extra]) {
+function main([command, directory, reviewPath, library, personalDir, changesPath, extra]) {
   if (command === 'inspect' && directory && !reviewPath) return inspect(directory)
   if (command === 'publish' && directory && reviewPath && library && !extra) {
     const review = JSON.parse(readFile(reviewPath, MAX_MANIFEST_BYTES))
-    return publish(directory, review, library)
+    const changes = changesPath ? JSON.parse(readFile(changesPath, MAX_MANIFEST_BYTES)) : undefined
+    return publish(directory, review, library, personalDir, changes)
   }
   throw new Error(
-    'Usage: node import.mjs inspect <packageDir> | publish <packageDir> <reviewFile> <libraryDir>'
+    'Usage: node import.mjs inspect <packageDir> | publish <packageDir> <reviewFile> <libraryDir> [<personalDir> [<changesFile>]]'
   )
 }
 

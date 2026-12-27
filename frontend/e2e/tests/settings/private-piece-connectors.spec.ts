@@ -53,6 +53,17 @@ test.beforeAll(async () => {
   })
   // Run the standalone Node unit and protocol suite once. Its pretest builds the catalog.
   execFileSync('npm', ['test'], { cwd, stdio: 'inherit', timeout: 50_000 })
+  const example = resolve(cwd, '../examples/activepieces/browser-approvals')
+  execFileSync('npm', ['ci', '--include=dev', '--ignore-scripts', '--no-audit', '--no-fund'], {
+    cwd: example,
+    stdio: 'inherit',
+    timeout: 30_000,
+  })
+  execFileSync(
+    process.execPath,
+    ['--test', '../piece-browser/test/*.test.mjs', resolve(example, 'test/*.test.mjs')],
+    { cwd, stdio: 'inherit', timeout: 20_000 }
+  )
   temporaryLibrary = mkdtempSync(resolve(tmpdir(), 'wegent-piece-library-'))
   marketplaceLibrary = mkdtempSync(resolve(tmpdir(), 'wegent-piece-marketplace-'))
   await Promise.all([
@@ -226,6 +237,104 @@ async function deactivateProfiles(
     expect(result.status).toBe(200)
   }
 }
+
+test('a member connects a single assistant without publishing a system app', async ({
+  request,
+}) => {
+  const member = createApiClient(request)
+  const other = createApiClient(request)
+  expect((await member.login(REGULAR_USER.username, REGULAR_USER.password, 1)).status).toBe(200)
+  expect((await other.login(ADMIN_USER.username, ADMIN_USER.password, 1)).status).toBe(200)
+  const base = '/api/assistant-connectors'
+  const owner = (await member.get<{ id: number }>('/api/users/me')).data!.id
+  const assistant_id = randomUUID()
+  const scope = { assistant_id, user_id: owner }
+  const runtime = await runtimeClient(request, member)
+  const installed: string[] = []
+
+  async function install(piece: string, action: string) {
+    const page = await member.post<{
+      items: { piece: string; available: boolean; version: string; revision: string }[]
+    }>(`${base}/search`, { query: piece, offset: 0 })
+    expect(page.status).toBe(200)
+    const offer = page.data!.items.find(item => item.piece === piece)
+    expect(offer?.available).toBe(true)
+    const selection = {
+      assistant_id,
+      piece,
+      version: offer!.version,
+      revision: offer!.revision,
+      tools: [action],
+    }
+    if (piece === 'math-helper') {
+      const stale = await member.post(`${base}/install`, { ...selection, revision: '0'.repeat(64) })
+      expect(stale.status).toBe(409)
+    }
+    const result = await member.post<{
+      app: { slug: string; credential_revision: string }
+      watches: { name: string }[]
+    }>(`${base}/install`, selection)
+    expect(result.status).toBe(200)
+    installed.push(result.data!.app.slug)
+    return result.data!
+  }
+
+  try {
+    const { app } = await install('math-helper', 'addition_math')
+    const call = {
+      ...scope,
+      name: `${app.slug}__addition_math`,
+      arguments: { first_number: 19, second_number: 23 },
+    }
+    expect((await member.post(`${base}/call`, call)).data).toMatchObject({
+      is_error: false,
+      content: [{ type: 'text', text: '42' }],
+    })
+    expect((await runtime.discover(app.slug)).status()).toBe(404)
+    expect(
+      (await member.post(`${base}/call`, { ...call, assistant_id: randomUUID() })).status
+    ).toBe(404)
+    expect((await other.post(`${base}/call`, call)).status).toBe(403)
+    expect((await other.post(`${base}/list`, { assistant_id })).data).toEqual({ items: [] })
+    expect(
+      (await member.post(`${base}/call`, { ...call, name: `${app.slug}__subtraction_math` })).status
+    ).toBe(403)
+
+    // The real grant is exercised through discovery. No synthetic credential leaves Wegent.
+    const git = await install('github', 'get_issue_ai')
+    expect(git.watches).toMatchObject([{ name: 'get_issue_ai' }])
+    const path = `/api/connector-apps/${git.app.slug}`
+    const credentials = { fields: { token: randomUUID() }, revision: git.app.credential_revision }
+    expect((await member.put(`${path}/credentials`, credentials)).status).toBe(200)
+    const tools = () => member.post<{ tools: { name: string }[] }>(`${base}/tools`, scope)
+    expect((await tools()).data!.tools.map(tool => tool.name)).toContain(
+      `${git.app.slug}__get_issue_ai`
+    )
+    expect((await member.delete(`${path}/connection`)).status).toBe(204)
+    expect((await tools()).data!.tools.map(tool => tool.name)).toEqual([call.name])
+    expect((await member.put(`${path}/credentials`, credentials)).status).toBe(409)
+
+    // The selected package isn't a compiled runtime preset. The member must
+    // be able to install and invoke the reviewed npm version independently.
+    const parser = await install('json', 'convert_text_to_json')
+    const parse = {
+      ...scope,
+      name: `${parser.app.slug}__convert_text_to_json`,
+      arguments: { text: '42' },
+    }
+    expect((await member.post(`${base}/call`, parse)).data).toMatchObject({
+      is_error: false,
+      content: [{ type: 'text', text: '42' }],
+    })
+    expect((await member.post(`${base}/observe`, parse)).status).toBe(422)
+    expect((await runtime.discover(parser.app.slug)).status()).toBe(404)
+  } finally {
+    for (const slug of installed) {
+      expect((await member.post(`${base}/remove`, { assistant_id, slug })).status).toBe(200)
+    }
+  }
+  expect((await member.post(`${base}/tools`, scope)).data).toEqual({ tools: [] })
+})
 
 test('a private deployment shares selected actions while keeping grants personal', async ({
   page,

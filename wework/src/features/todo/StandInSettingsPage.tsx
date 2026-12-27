@@ -41,6 +41,7 @@ import { StandInRequirements } from './StandInRequirements'
 import { StandInSelfLearningSetting } from './StandInSelfLearningSetting'
 import { StandInTaskPermissionSettings } from './StandInTaskPermissionSettings'
 import {
+  ASSISTANT_MARKET_VIEW,
   connectionConfigurationChanges,
   hasConnectionDraft,
   rebaseConnectionDraft,
@@ -326,7 +327,10 @@ function StandInSettingsEditor({
     setPermissionEdit(undefined)
     state.reload()
   }
-  const scopeView = view === 'connections' && connectionScopeTitle ? connectionView : null
+  const marketplace =
+    view === 'connections' && connectionView === ASSISTANT_MARKET_VIEW && !!savedRole
+  const scopeView =
+    marketplace || (view === 'connections' && connectionScopeTitle) ? connectionView : null
   const [pendingTeamCopy, setPendingTeamCopy] = useState(false)
   const save = async (copyTeam = false) => {
     if (!draft || !role || moving || connectionDraftDirty) return
@@ -563,11 +567,13 @@ function StandInSettingsEditor({
             ? 'standIn.saving'
             : view === 'create'
               ? 'standIn.personal.create_title'
-              : scopeView
-                ? 'standIn.personal.save_receive_scope'
-                : view === 'connections'
-                  ? 'standIn.personal.save_connections'
-                  : 'standIn.save'
+              : marketplace
+                ? 'standIn.market.saveWatches'
+                : scopeView
+                  ? 'standIn.personal.save_receive_scope'
+                  : view === 'connections'
+                    ? 'standIn.personal.save_connections'
+                    : 'standIn.save'
         )}
       >
         {view === 'connections' && !scopeView ? (
@@ -584,7 +590,9 @@ function StandInSettingsEditor({
       onClose={close}
       active={!inDrawer && Boolean(initialCreate || initialProfileId) && !confirmDiscard}
       calendarOpen={calendarOpen}
-      actions={actions}
+      actions={
+        marketplace && role && !hasConnectionDraft(role, savedRole, scopeView) ? null : actions
+      }
     >
       <StandInSettingsHeader
         path={[

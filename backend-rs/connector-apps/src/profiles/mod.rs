@@ -4,6 +4,8 @@
 //! Private deployment policy. Only an activated, unchanged manifest may use
 //! the private runtime. User grants are additionally bound to an activation.
 mod admin;
+mod assistant;
+pub(crate) mod assistant_store;
 mod catalog;
 mod live_oauth;
 mod releases;
@@ -74,6 +76,17 @@ fn valid_digest(digest: &str) -> bool {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+struct AssistantBinding {
+    id: String,
+    version: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    changes: BTreeMap<String, assistant::Change>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    titles: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Profile {
     slug: String,
     piece: String,
@@ -90,6 +103,8 @@ pub(crate) struct Profile {
     oauth: Option<OAuthClient>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     release: Option<ReleaseRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assistant: Option<AssistantBinding>,
     #[serde(skip)]
     revision: String,
     #[serde(skip)]
@@ -107,9 +122,12 @@ impl std::fmt::Debug for Profile {
 
 impl Profile {
     pub(crate) fn action_path(&self, action: &str) -> Option<String> {
-        self.release
+        let version = self
+            .release
             .as_ref()
-            .map(|reference| format!("/{}/{action}", reference.version))
+            .map(|r| &r.version)
+            .or_else(|| self.assistant.as_ref().map(|a| &a.version))?;
+        Some(format!("/{version}/{action}"))
     }
 
     fn auth_type(&self) -> &'static str {
@@ -123,6 +141,23 @@ impl Profile {
     }
 
     fn prepare(&mut self, base: &str) -> Result<(), ()> {
+        if let Some(binding) = &self.assistant
+            && (!assistant::valid_id(&binding.id)
+                || !crate::personal_credentials::assistant_slug(&self.slug)
+                || !catalog::valid_version(&binding.version)
+                || self
+                    .release
+                    .as_ref()
+                    .is_some_and(|r| r.version != binding.version)
+                || binding
+                    .changes
+                    .iter()
+                    .any(|(tool, change)| !self.tools.contains(tool) || !change.valid())
+                || self.oauth.is_some()
+                || !self.allowed_roles.is_empty())
+        {
+            return Err(());
+        }
         if !identifier(&self.slug)
             || !self.slug.starts_with("ap-")
             || !identifier(&self.piece)
@@ -297,7 +332,13 @@ impl Deployment {
             }
             let valid = serde_json::from_value::<Profile>(entry)
                 .ok()
-                .filter(|p| p.release.is_none())
+                .filter(|p| {
+                    p.release.is_none()
+                        && p.assistant.is_none()
+                        && !crate::personal_credentials::assistant_slug(
+                            &p.slug.to_ascii_lowercase(),
+                        )
+                })
                 .and_then(|mut profile| {
                     profile.prepare(base).ok()?;
                     Some(profile)
@@ -329,7 +370,9 @@ pub(crate) fn managed(app: &ConnectorApp) -> bool {
 }
 
 pub(crate) fn reserved(slug: &str) -> bool {
-    deployment().is_ok_and(|service| service.reserved.contains(&slug.to_ascii_lowercase()))
+    let canonical = slug.to_ascii_lowercase();
+    crate::personal_credentials::assistant_slug(&canonical)
+        || deployment().is_ok_and(|service| service.reserved.contains(&canonical))
 }
 
 fn active_profile(slug: &str, epoch: &str) -> Option<&'static Profile> {
@@ -340,14 +383,22 @@ fn active_profile(slug: &str, epoch: &str) -> Option<&'static Profile> {
 
 /// Imported profiles travel with the application row. Never trust a persisted
 /// endpoint or resolve a deployment secret from a database field.
-pub(crate) fn snapshot(value: &brz_json::OpaqueJson) -> Option<Arc<Profile>> {
+pub(crate) fn snapshot(value: &brz_json::OpaqueJson, kind: &str) -> Option<Arc<Profile>> {
     let service = deployment().ok()?;
     let mut profile = value.project::<Profile>()?;
-    if service.base.is_empty() || profile.release.is_none() {
+    let private = kind == "AssistantConnectorApp";
+    if service.base.is_empty()
+        || private != profile.assistant.is_some()
+        || (!private && profile.release.is_none())
+    {
         return None;
     }
     profile.prepare(&service.base).ok()?;
     Some(Arc::new(profile))
+}
+
+pub(crate) fn assistant_id(app: &ConnectorApp) -> Option<&str> {
+    Some(&app.imported.as_ref()?.assistant.as_ref()?.id)
 }
 
 pub(crate) fn binding(app: &ConnectorApp) -> Option<&Profile> {

@@ -8,6 +8,7 @@ use crate::task_runtime::personal_stand_in::{
 };
 use crate::workbench_control::ControlContext;
 
+mod assistant_connectors;
 mod execution_selection;
 
 #[derive(Clone, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -236,6 +237,11 @@ impl RuntimeWorkRpcHandler {
         if identity.is_project_inquiry() {
             return self
                 .project_inquiry_operation(&identity, name, &args, caller_command)
+                .await;
+        }
+        if crate::task_runtime::mcp::stand_in_connectors::handles(name) {
+            return self
+                .assistant_connector_operation(&identity, name, args, caller_command)
                 .await;
         }
         if name == "list_models" {

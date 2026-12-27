@@ -1,5 +1,6 @@
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
-import type { StandInRole } from '@/api/personalStandIn'
+import type { StandInRole, StandInSourceConnection } from '@/api/personalStandIn'
+import type { TFunction } from 'i18next'
 import type { ConnectionProviderDescriptor, StandInExecutorApi } from '@/api/standIn'
 import { getStandInErrorMessage, reportStandInError } from '@/lib/stand-in-error-message'
 import { dequal } from 'dequal'
@@ -8,6 +9,36 @@ import { GIT_CONNECTION_PREFIX } from './standInGitConnectionsModel'
 import { effectiveProjectSource } from './standInProjects'
 
 type ConnectionConfiguration = Pick<StandInRole, 'connections' | 'collaboration' | 'calendar'>
+
+export const ASSISTANT_MARKET_VIEW = 'connector-marketplace'
+
+export function connectorToolLabel(t: TFunction<'common'>, name: string, title?: string) {
+  const words = name
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[-_.]+/g, ' ')
+    .trim()
+  return t(`standIn.market.tools.${name}`, {
+    defaultValue: title || words.charAt(0).toUpperCase() + words.slice(1) || name,
+  })
+}
+
+// Share a single index across installed apps for each immutable settings draft.
+const byDraft = new WeakMap<StandInSourceConnection[], Map<string, StandInSourceConnection[]>>()
+export function connectorWatchIndex(connections: StandInRole['connections']) {
+  if (!connections) return
+  let index = byDraft.get(connections)
+  if (!index) {
+    index = new Map()
+    for (const source of connections) {
+      if (source.providerId !== ASSISTANT_MARKET_VIEW) continue
+      const group = index.get(source.profile)
+      if (group) group.push(source)
+      else index.set(source.profile, [source])
+    }
+    byDraft.set(connections, index)
+  }
+  return index
+}
 
 export function hasConnectionDraft(
   draft: ConnectionConfiguration,
@@ -244,6 +275,7 @@ export interface ConnectionSettingsInput {
   deviceId: string
   locale: string
   timeTitle?: string
+  marketTitle?: string
   projectsTitle?: string
   unavailableTitle: string
   onScheduleDirtyChange?(dirty: boolean): void
@@ -401,12 +433,15 @@ export function createConnectionSettingsModel(
     const failed = (detailQuery ? [detailQuery, accountQuery, candidateQuery] : queries).find(
       query => query?.status === 'error'
     )
+    const independent = view === 'time' || view === ASSISTANT_MARKET_VIEW
     const title =
-      view === 'time'
-        ? (input.timeTitle ?? null)
-        : view === 'projects'
-          ? (input.projectsTitle ?? null)
-          : (provider?.displayName ?? (view ? input.unavailableTitle : null))
+      view === ASSISTANT_MARKET_VIEW
+        ? (input.marketTitle ?? null)
+        : view === 'time'
+          ? (input.timeTitle ?? null)
+          : view === 'projects'
+            ? (input.projectsTitle ?? null)
+            : (provider?.displayName ?? (view ? input.unavailableTitle : null))
     const devicePendingOperations =
       pendingOperationsByDevice.get(input.deviceId) ?? EMPTY_PENDING_OPERATIONS
     const currentPending = view ? devicePendingOperations.get(view) : undefined
@@ -430,7 +465,7 @@ export function createConnectionSettingsModel(
       enabling: currentPending === 'enabling',
       pendingOperations: devicePendingOperations,
       loading:
-        view !== 'time' &&
+        !independent &&
         (Boolean(currentPending) ||
           Boolean(
             input.api &&
@@ -438,10 +473,9 @@ export function createConnectionSettingsModel(
               ? busy(detailQuery) || (!installedProvider && candidateQuery && busy(candidateQuery))
               : queries.some(busy))
           )),
-      error:
-        view === 'time'
-          ? null
-          : (mutationError ?? (failed ? getStandInErrorMessage(failed.error) : null)),
+      error: independent
+        ? null
+        : (mutationError ?? (failed ? getStandInErrorMessage(failed.error) : null)),
     }
   }
   let snapshot = readSnapshot()
@@ -529,7 +563,12 @@ export function createConnectionSettingsModel(
     stopAccountCandidate?.()
     stopAccountCandidate = undefined
     accountCandidate = undefined
-    if (view && view !== 'time' && view !== 'projects' && input.api && listeners.size) {
+    if (
+      view &&
+      !['time', 'projects', ASSISTANT_MARKET_VIEW].includes(view) &&
+      input.api &&
+      listeners.size
+    ) {
       const providerId = view
       const owner = input
       const source = detailSource

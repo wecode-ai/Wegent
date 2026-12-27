@@ -9,6 +9,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { pieceInfo, toolsFor } from '../catalog.mjs'
 import { inspect, publish } from '../import.mjs'
+import { personalDirectory } from '../personal.mjs'
+import { bundledDirectory, directoryPath } from '../snapshot.mjs'
 
 const token = 'private-fixture-value'
 const auth = { token }
@@ -113,9 +115,16 @@ test('discovery and execution require an approved action and reject malformed pa
   }
 })
 
-test('bundled actions map credentials, constrain destinations and project provider results', () => {
+test('bundled actions map credentials, constrain destinations and project provider results', async () => {
+  const { offers } = await personalDirectory(bundledDirectory(directoryPath))()
+  const updated = '2026-12-26T13:15:05Z'
   const cases = [
-    [issue, ghUrl, { title: 'Demo', number: 21 }, { title: 'Demo', number: 21 }],
+    [
+      issue,
+      ghUrl,
+      { title: 'Demo', number: 21, updated_at: updated },
+      { title: 'Demo', number: 21, updated_at: updated },
+    ],
     [
       { piece: 'gitlab', name: 'get_current_user', arguments: {}, auth },
       'https://gitlab.com/api/v4/user',
@@ -137,8 +146,8 @@ test('bundled actions map credentials, constrain destinations and project provid
         auth,
       },
       'https://api.notion.com/v1/pages/fa52ac2d38264cc3bddb51331960291a',
-      { object: 'page' },
-      { object: 'page' },
+      { object: 'page', last_edited_time: updated },
+      { object: 'page', last_edited_time: updated },
     ],
     [
       {
@@ -152,8 +161,8 @@ test('bundled actions map credentials, constrain destinations and project provid
         },
       },
       'https://demo.atlassian.net/rest/api/3/issue/ABC-14',
-      { key: 'ABC-14' },
-      { key: 'ABC-14' },
+      { key: 'ABC-14', fields: { updated } },
+      { key: 'ABC-14', fields: { updated } },
       { authorization: 'Basic ' + Buffer.from('user@example.invalid:' + token).toString('base64') },
     ],
     [
@@ -170,6 +179,16 @@ test('bundled actions map credentials, constrain destinations and project provid
   ]
   for (const [payload, url, response, result, extra] of cases) {
     assert.deepEqual(run(payload, { url, response, ...extra }), { ok: true, result }, payload.piece)
+    const { item } = offers.get(payload.piece)
+    const path = item.tools.find(t => t.name === payload.name).change?.path
+    if (path)
+      assert.equal(
+        path
+          .slice(1)
+          .split('/')
+          .reduce((data, key) => data[key], result),
+        updated
+      )
   }
 })
 

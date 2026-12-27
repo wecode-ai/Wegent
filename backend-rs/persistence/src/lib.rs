@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod assistant_account;
 pub mod request_sql;
 pub mod sql_support;
 pub mod task_routing;
