@@ -8,12 +8,13 @@ import { Field, FieldLabel } from '@wegent/collaboration/controls/Field'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { LoaderCircle, Plus } from 'lucide-react'
-import { useRef, useState, useSyncExternalStore } from 'react'
+import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 import { MenuSelect } from '@/components/common/MenuSelect'
 import { CloudTodoModal } from '@/features/todo/CloudTodoModal'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
+import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { isSupportedModelFamily } from '@/lib/model-ui'
 
 import {
@@ -62,9 +63,7 @@ function createRuntimeSettingsResources({
     ),
     models: createAsyncResource('settings/runtime-models', async () => {
       const response = await (modelApi?.listModels() ?? Promise.resolve({ data: [] }))
-      return response.data
-        .filter(isSupportedModelFamily)
-        .map(item => ({ name: item.name, type: item.type }))
+      return response.data.filter(isSupportedModelFamily)
     }),
   }
 }
@@ -156,10 +155,11 @@ function RuntimeSettingsContent(
     selectedDevice?.device_type === 'cloud' || selectedDevice?.device_type === 'remote'
       ? 'cloud'
       : 'local'
-  const modelOptions = models
-    .filter(candidate => environment === 'local' || candidate.type !== 'runtime')
-    .map(candidate => ({ value: candidate.name, label: candidate.name }))
-  const model = modelDraft ?? modelOptions[0]?.value ?? ''
+  const modelOptions = useMemo(
+    () => models.filter(candidate => environment === 'local' || candidate.type !== 'runtime'),
+    [models, environment]
+  )
+  const model = modelDraft ?? modelOptions[0]?.name ?? ''
   const profileOptions = profiles.map(profile => ({ value: profile.id, label: profile.name }))
 
   const openCreate = () => {
@@ -357,16 +357,25 @@ function RuntimeSettingsContent(
                 } · ${device.status ?? 'unknown'}`,
               }))}
             />
-            <MenuSelect
-              testId="runtime-profile-model"
-              field
-              label={t('workbench.task_activity_execution_model')}
-              description={!modelSnapshot.settled ? t('common.loading') : undefined}
-              error={modelSnapshot.error ? String(modelSnapshot.error) : undefined}
-              value={model}
-              onChange={setModel}
-              options={modelOptions}
-            />
+            <Field>
+              <FieldLabel>{t('workbench.task_activity_execution_model')}</FieldLabel>
+              <ModelSelector
+                buttonTestId="runtime-profile-model"
+                buttonAriaLabel={t('workbench.task_activity_execution_model')}
+                disabled={false}
+                models={modelOptions}
+                selectedModel={modelOptions.find(item => item.name === model) ?? null}
+                selectedModelOptions={{}}
+                field={{
+                  value: model,
+                  getValue: item => item.name,
+                  placeholder: model || undefined,
+                }}
+                onSelectModel={item => setModel(item?.name ?? null)}
+              />
+              {!modelSnapshot.settled && <span role="status">{t('common.loading')}</span>}
+              {modelSnapshot.error ? <span role="alert">{String(modelSnapshot.error)}</span> : null}
+            </Field>
             {error ? <p className="text-xs text-destructive">{error}</p> : null}
             {failures}
             <div className="flex justify-end gap-2">

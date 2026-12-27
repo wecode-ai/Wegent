@@ -24,6 +24,8 @@ import {
 
 interface MobileModelSelectorProps {
   translate: CollaborationTranslate
+  defaultChoice?: ReactNode
+  field?: import('./model-selector-types').ModelSelectorProps['field']
   buttonLabel: string
   mobileQuery: string
   setMobileQuery(value: string): void
@@ -48,6 +50,8 @@ interface MobileModelSelectorProps {
 
 export function MobileModelSelector({
   translate: t,
+  defaultChoice,
+  field,
   buttonLabel,
   mobileQuery,
   setMobileQuery,
@@ -135,7 +139,8 @@ export function MobileModelSelector({
         <div className="flex min-h-0 flex-1 flex-col px-5 pb-5 pt-5">
           <div className="mb-5 shrink-0 space-y-4">
             {controlsAboveFamilies.map(renderMobileControlSection)}
-            {!supportsReasoningControl && (
+            {defaultChoice}
+            {!field && !supportsReasoningControl && (
               <ModelAutomaticReasoningOption translate={t} persistentMode={persistentMode} />
             )}
           </div>
@@ -177,7 +182,9 @@ export function MobileModelSelector({
                 className="scrollbar-none min-h-0 flex-1 space-y-2 overflow-y-auto pb-2"
               >
                 {mobileModels.map(model => {
-                  const selected = isSameModelSelection(model, selectedModel)
+                  const selected = field
+                    ? field.getValue(model) === field.value
+                    : isSameModelSelection(model, selectedModel)
                   const modelDisabled = Boolean(model.compatibilityDisabled)
                   const disabledMessage = modelDisabled
                     ? modelCompatibilityDisabledMessage(
@@ -188,9 +195,13 @@ export function MobileModelSelector({
                   return (
                     <ControlButton
                       variant="unstyled"
-                      key={modelSelectionKey(model)}
+                      key={field?.getValue(model) ?? modelSelectionKey(model)}
                       type="button"
-                      data-testid={`model-option-${getModelOptionId?.(model) ?? model.name}`}
+                      data-value={field?.getValue(model)}
+                      data-testid={
+                        field?.optionTestId?.(model) ??
+                        `model-option-${getModelOptionId?.(model) ?? model.name}`
+                      }
                       data-model-provider-id={modelProviderId(model)}
                       aria-disabled={modelDisabled}
                       tooltip={disabledMessage}

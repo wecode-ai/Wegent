@@ -132,6 +132,31 @@ export async function selectDesktopControlChoice(
     await waitForSelection(element, '', expected, timeoutMs, replacementSelected)
     return label
   }
+  if (element.hasAttribute('data-model-field')) {
+    const root = element.ownerDocument
+    const deadline = performance.now() + timeoutMs
+    if (element.getAttribute('aria-expanded') !== 'true') element.click()
+    while (element.isConnected) {
+      const popup = root.getElementById(element.getAttribute('aria-controls') ?? '')
+      const option = Array.from(popup?.querySelectorAll<HTMLElement>('[data-value]') ?? []).find(
+        item =>
+          mode === 'label'
+            ? item.textContent?.trim() === selection.trim()
+            : item.dataset.value === selection
+      )
+      if (option) {
+        if (!desktopControlElementEnabled(option)) throw new Error('Model option is disabled')
+        const expected = option.dataset.value!
+        const label = option.textContent?.trim() ?? ''
+        option.click()
+        await waitForSelection(element, '', expected, timeoutMs, replacementSelected)
+        return label
+      }
+      if (performance.now() >= deadline) break
+      await waitForDomChange(root.documentElement)
+    }
+    throw new Error(`Unable to find model option by ${mode} "${selection}"`)
+  }
   const target = await registeredSelection(element)
   if (!target) throw new Error('Selection target is not a registered SDK select or combobox')
   if (target.disabled || !target.actions.includes('setValue'))
