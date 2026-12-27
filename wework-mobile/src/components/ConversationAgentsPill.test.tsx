@@ -629,8 +629,17 @@ describe('conversation subagent entry and isolated child view', () => {
     }
   })
 
-  it('cancels on complete address changes and ignores late results from the previous parent scope', async () => {
+  it('keeps the child read across turn updates and cancels it when the parent scope changes', async () => {
     currentMessages = messages(agent('child', 'done'))
+    let historyReads = 0
+    const handle = (turn: string) => ({
+      threadId: 'parent-thread',
+      get turnIdsBySubtask() {
+        historyReads++
+        return { task: turn }
+      },
+    })
+    address = { ...address!, runtimeHandle: handle('one') }
     let finish!: (value: unknown) => void
     api.getSubagentTranscript.mockImplementationOnce(
       () =>
@@ -642,6 +651,14 @@ describe('conversation subagent entry and isolated child view', () => {
     await press('conversation-agents')
     await press('subagent-open-child')
     const signal = api.getSubagentTranscript.mock.calls[0]![2] as AbortSignal
+    for (const turn of ['two', 'three']) {
+      address = { ...address!, runtimeHandle: handle(turn) }
+      await act(() => renderer.update(tree()))
+      expect(signal.aborted).toBe(false)
+      expect(renderer.root.findByType('Modal' as never).props.visible).toBe(true)
+    }
+    expect(historyReads).toBe(0)
+    expect(api.getSubagentTranscript).toHaveBeenCalledTimes(1)
     address = { ...address!, runtimeHandle: { threadId: 'new-parent-thread' } }
     await act(() => renderer.update(tree()))
     expect(signal.aborted).toBe(true)

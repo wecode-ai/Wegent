@@ -11,7 +11,7 @@ import {
   thinkingAfterBlock,
   updateNestedChild,
 } from './mobileSubagents'
-import { changedStreamIndex, retainMessageOrder } from './transcriptRows'
+import { changedStreamIndex, retainMessageOrder, type InFlightRows } from './transcriptRows'
 import {
   appendDisplayBlock,
   displayItems,
@@ -105,7 +105,7 @@ export type ChatAction =
     }
   | {
       type: 'merge-latest'
-      inFlightMessages?: ChatMessage[]
+      inFlight?: InFlightRows
       historyPrefix?: number
       missingInputs?: ReadonlyMap<string, string>
       messages: RuntimeTranscriptMessage[]

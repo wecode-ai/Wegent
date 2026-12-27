@@ -19,6 +19,8 @@ import {
   getSubagentStatus,
 } from '../../../packages/collaboration/src/conversation/blocks/subagentPresentation'
 import { chatReducer } from '@/domain/chatReducer'
+import { runtimeAddressThreadId } from '@/domain/conversationActions'
+import { runtimeTranscriptKey } from '@/domain/runtimeTaskLifecycle'
 import { liveMessages } from '@/domain/transcriptRows'
 import {
   mobileSubagentActive,
@@ -78,6 +80,21 @@ function mainAgentState(messages: ChatMessage[], running?: boolean) {
   return { label: '已完成', active: false, failed: false }
 }
 
+function agentMenuKey(address: RuntimeTaskAddress) {
+  // The handle also contains growing turn history. Only parent scope changes retire the child view.
+  const { runtimeHandle } = address
+  const runtime = address.runtime ?? runtimeHandle?.runtime
+  return JSON.stringify([
+    runtimeTranscriptKey(address),
+    typeof runtime === 'string' ? runtime : undefined,
+    address.workspacePath,
+    address.workspaceKind,
+    address.worktreeId,
+    address.threadId,
+    runtimeAddressThreadId({ runtimeHandle }),
+  ])
+}
+
 export function ConversationAgentsPill(props: ConversationAgentsPillProps) {
   if (!props.address) return null
   const summary = mobileSubagentSummary(liveMessages(props.messages))
@@ -85,7 +102,7 @@ export function ConversationAgentsPill(props: ConversationAgentsPillProps) {
   // A cleared transcript must also retire the sheet and its selected child.
   return (
     <AgentMenu
-      key={JSON.stringify(props.address)}
+      key={agentMenuKey(props.address)}
       {...props}
       address={props.address}
       summary={summary}

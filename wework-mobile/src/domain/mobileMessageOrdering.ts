@@ -10,6 +10,7 @@ import {
   retainGeneratedImages,
   sameMessageTurn,
   sameNativeSession,
+  type InFlightRows,
 } from './transcriptRows'
 import {
   appendedDisplayId,
@@ -437,7 +438,7 @@ function recoverProcessingBlocks(
   next: ChatMessage,
   page: 'latest' | 'retained',
   exits?: CommandExits,
-  inFlight?: ChatMessage[]
+  inFlight?: InFlightRows
 ) {
   if (!next.blocks?.length) return next
   const commands = next.subtaskId && exits?.get(next.subtaskId)
@@ -474,11 +475,11 @@ function recoverProcessingBlocks(
     // Keep progress already accepted by the live reducer without reopening the agent.
     let children = block.children?.length ? undefined : prior.children
     if (inFlight && next.subtaskId && block.status === 'done' && next.status !== 'failed') {
-      const { index } = streamAssistantTarget(inFlight, {
-        subtaskId: next.subtaskId,
-        itemId: block.id,
-      })
-      const row = inFlight[index]
+      const { messages, positions } = inFlight
+      const slot =
+        positions.get(next.id) ??
+        streamAssistantTarget(messages, { subtaskId: next.subtaskId, itemId: block.id }).index
+      const row = messages[slot]
       if (row && sameNativeSession(row, next) && sameMessageTurn(row, next))
         children = nativeAgentForRow(row, block)?.children ?? children
     }
@@ -524,7 +525,7 @@ export function mergeLatestMessages(
     splitReply,
     missingInputs,
     commandExits,
-    inFlightMessages,
+    inFlight,
     beforeLive,
   }: {
     running?: boolean
@@ -532,7 +533,7 @@ export function mergeLatestMessages(
     splitReply?: SplitReply
     missingInputs?: ReadonlyMap<string, string>
     commandExits?: CommandExits
-    inFlightMessages?: ChatMessage[]
+    inFlight?: InFlightRows
     beforeLive?: boolean
   }
 ): ChatMessage[] {
@@ -546,7 +547,7 @@ export function mergeLatestMessages(
     // A late command exit is independent of the already completed reply.
     if (active && live && (live.status === 'completed' || live.status === 'failed'))
       return recoverProcessingBlocks(next, live, 'retained')
-    next = recoverProcessingBlocks(live, next, 'latest', commandExits, inFlightMessages)
+    next = recoverProcessingBlocks(live, next, 'latest', commandExits, inFlight)
     if (!live) return next
     if (active) {
       // Across a gap only positioned text beyond a matching page can survive.

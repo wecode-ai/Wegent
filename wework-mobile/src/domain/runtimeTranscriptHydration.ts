@@ -195,6 +195,10 @@ export function hydrateRuntimeTranscript(
     )
   }
   const retained: ChatMessage[] = []
+  const inFlight = options.inFlightMessages && {
+    messages: options.inFlightMessages,
+    positions: new Map<string, number>(),
+  }
   let historyPrefix = 0
   previous.forEach((message, index) => {
     const turn = activeTurn(message)
@@ -214,6 +218,16 @@ export function hydrateRuntimeTranscript(
         prompts.set(message.id, message)
     }
     if (!keep(message, index, turn)) return
+    // Appends can invalidate the stream index without moving the owning row.
+    // Record its verified slot during retention so only moved rows need a lookup.
+    if (
+      inFlight &&
+      turn &&
+      message.role === 'assistant' &&
+      snapshotIds.has(message.id) &&
+      inFlight.messages[index]?.id === message.id
+    )
+      inFlight.positions.set(message.id, index)
     if (updates)
       message = refreshRetainedParent(message, updates, latest.edges, latest.preserved, superseded)
     if (historyPrefix === retained.length && message.sessionOffset) historyPrefix++
@@ -226,7 +240,7 @@ export function hydrateRuntimeTranscript(
     retained,
     {
       type: 'merge-latest',
-      inFlightMessages: options.inFlightMessages,
+      inFlight,
       historyPrefix,
       missingInputs,
       messages: restored ? excludeSupersededMessages(restored, superseded) : incoming,

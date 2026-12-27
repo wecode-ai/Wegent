@@ -15,6 +15,11 @@ interface TranscriptRows {
 
 const rows = new WeakMap<ChatMessage[], TranscriptRows>()
 
+export interface InFlightRows {
+  messages: ChatMessage[]
+  positions: ReadonlyMap<string, number>
+}
+
 // Keep the initial page's linear-time index. Only new IDs need a persistent
 // tree so a forked stream never changes the positions of an older snapshot.
 export class AppendablePositions<T, K extends string | number = string> {
