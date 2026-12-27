@@ -168,6 +168,8 @@ Use the supplied Codex capture as the composition target for home.
 - File paths, terminals, permissions, and external applications reflect the
   actual current environment.
 - Keep pane resize and open/close motion stable under window zoom.
+- Keep the active workspace tab visible on selection, resize and tab insertion
+  or removal. Allow manual horizontal scrolling without snapping back.
 
 ## Terminal and editors
 

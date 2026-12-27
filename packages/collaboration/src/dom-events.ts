@@ -767,6 +767,27 @@ function quantizeSize(size: number) {
   return Math.round(size * 64) / 64;
 }
 
+/** Track a child's size, its container size and direct sibling changes without watching scroll. */
+export function observeChildLayout(
+  child: HTMLElement,
+  onChange: (parent: HTMLElement) => void,
+) {
+  const parent = child.parentElement;
+  if (!parent) return;
+  const update = () => onChange(parent);
+  const resize =
+    typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+  resize?.observe(parent);
+  resize?.observe(child);
+  if (!resize) update();
+  const siblings = new MutationObserver(update);
+  siblings.observe(parent, { childList: true });
+  return () => {
+    resize?.disconnect();
+    siblings.disconnect();
+  };
+}
+
 /** Width-only consumers have no dependency on scrolling or subtree layout. */
 export function useElementWidth<T extends HTMLElement>(
   enabled = true,
