@@ -34,7 +34,8 @@ import {
   runtimeWorkForDevices,
 } from '@/domain/work'
 import type { RuntimeSessionConfig } from '@/services/backendConfig'
-import { isUndispatchedSend } from '@/services/mobileAbort'
+import { isUndispatchedSend, MobileTransportError } from '@/services/mobileAbort'
+import { userMessageIndices } from '@/domain/editableGuidance'
 import type { RuntimeCacheSnapshot } from '@/services/runtimeCache'
 import { useMobileRuntimeSession, type MobileLocalRuntimeOptions } from './useMobileRuntimeSession'
 import { useMobileProjectCreation } from './useMobileProjectCreation'
@@ -209,14 +210,16 @@ export function useMobileRuntime(
           : (flattenConversations(workRef.current).find(
               item => runtimeTranscriptKey(item.address) === key
             )?.title ?? '历史消息')
+      const id = `transcript${older ? '-older' : ''}:${key}`
       reportFailure({
-        id: `transcript${older ? '-older' : ''}:${key}`,
+        id,
         label: `${phoneOwned ? '本机' : '云设备'}会话 · ${title}${older ? ' · 更早消息' : ''}`,
         error,
         phoneOwned,
         ...(page === 'revoked' && { accessRevoked: true }),
         retry: retry ?? (() => transcriptRetry.current(address)),
       })
+      if (older) return () => clearFailure(id)
     },
     [clearFailure, local, reportFailure]
   )
@@ -883,7 +886,7 @@ export function useMobileRuntime(
         await subscription.ready
         subscription.requireCurrent()
 
-        const response = await api.createConversation({
+        const creation = api.createConversation({
           schemaVersion: 2,
           deviceId,
           ...(workspacePath ? { workspacePath } : {}),
@@ -912,17 +915,34 @@ export function useMobileRuntime(
               }
             : {}),
         })
-        if (!response.accepted) throw new Error(response.error || '新会话未被执行器接受')
+        let resolvedAddress = provisionalAddress
+        try {
+          const response = await creation
+          if (!response?.accepted) throw new Error(response?.error || '新会话未被执行器接受')
+          resolvedAddress = {
+            ...provisionalAddress,
+            taskId: response.taskId,
+            workspacePath: response.workspacePath,
+          }
+        } catch (cause) {
+          // A live event or history can bind the opening prompt before the
+          // HTTP connection drops. Only that subscription can confirm it.
+          if (
+            !(cause instanceof TypeError || cause instanceof MobileTransportError) ||
+            !subscription.current()
+          )
+            throw cause
+          const rows = readMessages(provisionalAddress)
+          const index = userMessageIndices.get(rows)?.position(userMessageId)
+          const prompt = index === undefined ? undefined : rows[index]
+          if (!prompt || prompt.id !== userMessageId || !(prompt.turnId || prompt.subtaskId))
+            throw cause
+        }
         pendingCreation = false
         draftOwner.provisional = false
         // Never restore revoked history or overwrite a reopened conversation with the same IDs.
         if (atDraftAddress() && !subscription.current()) return true
-        const resolvedAddress = {
-          ...provisionalAddress,
-          taskId: response.taskId,
-          workspacePath: response.workspacePath,
-        }
-        if (response.taskId !== taskId) {
+        if (resolvedAddress.taskId !== taskId) {
           renameTranscript(provisionalAddress, resolvedAddress)
           recordMobileTaskAddressRename(provisionalAddress, resolvedAddress)
           sendTransition = lifecycle.renameSend(sendTransition, resolvedAddress)
@@ -934,7 +954,7 @@ export function useMobileRuntime(
           currentAddressRef.current = resolvedAddress
           setCurrentAddress(resolvedAddress)
           activateTranscript(resolvedAddress, { createdFrom: provisionalAddress })
-          if (response.taskId !== taskId) await subscribeAndRead(resolvedAddress, true)
+          if (resolvedAddress.taskId !== taskId) await subscribeAndRead(resolvedAddress, true)
         }
         void reloadWork(resolvedAddress.deviceId).catch(readFailureRecorded)
         return true
@@ -1004,6 +1024,7 @@ export function useMobileRuntime(
       subscribe,
       stream,
       currentTaskRunning,
+      readMessages,
       dispatchMessages,
       dispatchToAddress,
     ]

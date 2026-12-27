@@ -78,6 +78,20 @@ interface ConversationSnapshot {
   recovering?: boolean
   pending?: { threadId?: string | null; request: Promise<RuntimeTranscriptResponse | null> }
   older?: Promise<void>
+  clearOlderFailure?: () => void
+}
+
+function retirePagination(entry: ConversationSnapshot) {
+  entry.paginationGeneration++
+  entry.older = undefined
+  entry.clearOlderFailure?.()
+  entry.clearOlderFailure = undefined
+}
+
+function removeSnapshot(entries: Map<string, ConversationSnapshot>, key: string) {
+  const entry = entries.get(key)
+  if (entry) retirePagination(entry)
+  entries.delete(key)
 }
 
 type SegmentEvent = NonNullable<ReturnType<typeof transcriptEventIdentity>>
@@ -118,8 +132,7 @@ function closeSegment(entry: ConversationSnapshot, previous: string, identity: S
   entry.messages = []
   entry.beforeCursor = null
   entry.edges = undefined
-  entry.paginationGeneration++
-  entry.older = undefined
+  retirePagination(entry)
   // A pending read can still return the new page. Only replay its segment.
   if (entry.hydrationMessages) {
     entry.hydrationMessages = entry.messages
@@ -172,7 +185,7 @@ export function useMobileTranscript(
     address: RuntimeTaskAddress,
     page?: 'older' | 'revoked',
     retry?: () => Promise<unknown>
-  ) => void,
+  ) => void | (() => void),
   observeRead?: (
     address: RuntimeTaskAddress,
     page?: 'older'
@@ -217,7 +230,7 @@ export function useMobileTranscript(
       while (entries.current.size > MAX_CONVERSATIONS) {
         const oldest = entries.current.keys().next().value
         if (oldest === undefined) break
-        entries.current.delete(oldest)
+        removeSnapshot(entries.current, oldest)
       }
     }
     return entry
@@ -256,7 +269,7 @@ export function useMobileTranscript(
         const key = runtimeTaskKey(provisional)
         const entry = entries.current.get(key)
         if (entry && !entry.loaded && entry.messages[0]?.id === messageId)
-          entries.current.delete(key)
+          removeSnapshot(entries.current, key)
       }
       if (!currentAddress.current && messagesRef.current[0]?.id === messageId) reset()
     },
@@ -269,7 +282,7 @@ export function useMobileTranscript(
     (removed: Set<string>, source: TranscriptRevocation | 'account' = 'remote') => {
       if (!removed.size) return
       for (const [key, entry] of entries.current) {
-        if (removed.has(entry.deviceId)) entries.current.delete(key)
+        if (removed.has(entry.deviceId)) removeSnapshot(entries.current, key)
       }
       const active = currentAddress.current
       if (active && removed.has(active.deviceId)) {
@@ -291,7 +304,7 @@ export function useMobileTranscript(
         } else {
           void entry?.store?.write([])
           const key = runtimeTaskKey(address)
-          entries.current.delete(key)
+          removeSnapshot(entries.current, key)
           if (currentAddress.current && runtimeTaskKey(currentAddress.current) === key) {
             onRevoked?.(currentAddress.current, address)
             reset()
@@ -328,10 +341,10 @@ export function useMobileTranscript(
             message => message.status === 'pending' || message.status === 'streaming'
           )
         )
-          entries.current.delete(candidate)
+          removeSnapshot(entries.current, candidate)
       }
       // A new send cannot inherit an old task's history, cursor or in-flight reads.
-      if (options?.adoptDraft) entries.current.delete(key)
+      if (options?.adoptDraft) removeSnapshot(entries.current, key)
       const existing = entries.current.get(key)
       const createdFrom = options?.createdFrom
       const store = options?.adoptDraft
@@ -358,7 +371,7 @@ export function useMobileTranscript(
           existing.previewOverlay = undefined
           existing.store = store
           if (existing.loaded) void previous.write([])
-        } else entries.current.delete(key)
+        } else removeSnapshot(entries.current, key)
       }
       const entry = entryFor(address)
       // Returning after an unsubscribe can miss a withdrawal even if the
@@ -437,7 +450,8 @@ export function useMobileTranscript(
     if (previousKey === nextKey) return
     const entry = entries.current.get(previousKey)
     if (!entry) return
-    entries.current.delete(previousKey)
+    removeSnapshot(entries.current, previousKey)
+    removeSnapshot(entries.current, nextKey)
     entries.current.set(nextKey, {
       ...entry,
       buffered: [],
@@ -705,8 +719,7 @@ export function useMobileTranscript(
             entry.edges.oldest = hydrated.firstTurn
             entry.edges.olderChildren = undefined
             entry.beforeCursor = transcript.beforeCursor ?? null
-            entry.paginationGeneration += 1
-            entry.older = undefined
+            retirePagination(entry)
           }
           entry.previewRead = undefined
           entry.previewOverlay = undefined
@@ -769,6 +782,7 @@ export function useMobileTranscript(
           if (entry.threadId && transcript.threadId && entry.threadId !== transcript.threadId)
             return
           receive?.(transcript)
+          entry.clearOlderFailure = undefined
           const superseded = entry.supersededTurnIds
           const previousSize = superseded.size
           for (const id of transcript.supersededTurnIds ?? []) superseded.add(id)
@@ -810,10 +824,18 @@ export function useMobileTranscript(
           if (
             currentAddress.current &&
             runtimeTaskKey(currentAddress.current) === runtimeTaskKey(address)
-          )
-            onError(cause instanceof Error ? cause.message : String(cause), address, 'older', () =>
-              readOlder(address)
-            )
+          ) {
+            const retry = async () => {
+              if (isCurrentPage() && entry.beforeCursor === beforeCursor) await readOlder(address)
+            }
+            entry.clearOlderFailure =
+              onError(
+                cause instanceof Error ? cause.message : String(cause),
+                address,
+                'older',
+                retry
+              ) || undefined
+          }
         })
         .finally(() => {
           if (!isCurrentPage() || entry.older !== request) return
@@ -836,7 +858,7 @@ export function useMobileTranscript(
     (address: RuntimeTaskAddress) => {
       const key = runtimeTaskKey(address)
       const entry = entries.current.get(key)
-      entries.current.delete(key)
+      removeSnapshot(entries.current, key)
       void (entry?.store ?? cache?.preview(address))?.write([])
     },
     [cache]

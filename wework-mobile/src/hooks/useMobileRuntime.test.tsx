@@ -1434,6 +1434,48 @@ describe('creating a conversation on the only computer', () => {
     }
   )
 
+  it.each(['complete', 'rotated'] as const)(
+    'retires an older retry when the history is %s',
+    async kind => {
+      mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+      await mount()
+      const item = state.conversations[0]!
+      const page = {
+        taskId: item.address.taskId,
+        threadId: 'a',
+        beforeCursor: 'previous',
+        messages: [{ id: 'current', role: 'user', content: 'current' }],
+      }
+      mocks.transcript.mockResolvedValueOnce(page)
+      await act(() => state.openConversation(item))
+      mocks.transcript.mockRejectedValueOnce(new Error('older offline'))
+      await act(() => state.loadMoreMessagesBefore())
+      const failure = state.failures.find(item => item.id.startsWith('transcript-older:'))!
+      expect(failure.error).toBe('older offline')
+      mocks.transcript.mockResolvedValueOnce(
+        kind === 'complete'
+          ? { ...page, hasMoreBefore: false, beforeCursor: null }
+          : { ...page, threadId: 'b' }
+      )
+      await act(() => mocks.conversationSubscribe.mock.lastCall![2]())
+      await act(async () => {
+        await failure.retry()
+      })
+      expect(mocks.transcript).toHaveBeenCalledTimes(3)
+      expect(state.failures.some(item => item.id === failure.id)).toBe(false)
+      if (kind === 'rotated') {
+        mocks.transcript.mockResolvedValueOnce({
+          ...page,
+          threadId: 'b',
+          beforeCursor: null,
+          messages: [{ id: 'older', role: 'user', content: 'older' }],
+        })
+        await act(() => state.loadMoreMessagesBefore())
+        expect(state.messages.map(m => m.content)).toEqual(['older', 'current'])
+      }
+    }
+  )
+
   it('retries from the latest page when access is revoked during an older-page retry', async () => {
     mocks.listWork.mockResolvedValue(workFor('app-record-11'))
     await mount()
@@ -1910,6 +1952,75 @@ describe('creating a conversation on the only computer', () => {
       expect.objectContaining({ deviceId: 'app-record-11' })
     )
   })
+
+  it.each(['live', 'history', 'unrelated', 'rejected'] as const)(
+    'keeps only a confirmed first message when creation settles after %s',
+    async source => {
+      await mount()
+      const receipt = deferred<{ accepted: boolean }>()
+      mocks.create.mockReturnValueOnce(receipt.promise)
+      let send!: Promise<boolean>
+      await act(() => {
+        send = state.send('Question')
+      })
+      const { deviceId, taskId, clientUserMessageId } = mocks.create.mock.lastCall![0]
+      const [, event, reconnect] = mocks.conversationSubscribe.mock.lastCall!
+      const payload = {
+        deviceId,
+        taskId,
+        subtaskId: 'turn',
+        clientUserMessageId: source === 'unrelated' ? 'another' : clientUserMessageId,
+      }
+      const emit = (delta: string, offset: number) =>
+        event({
+          name: 'response.output_text.delta',
+          payload: { ...payload, data: { item_id: 'answer', delta, item_offset_chars: offset } },
+        })
+      if (source === 'history') {
+        mocks.transcript.mockResolvedValueOnce({
+          taskId,
+          running: true,
+          messages: [
+            { id: clientUserMessageId, role: 'user', content: 'Question', subtaskId: 'turn' },
+            {
+              id: 'answer',
+              role: 'assistant',
+              content: 'Yes',
+              subtaskId: 'turn',
+              status: 'streaming',
+            },
+          ],
+        })
+        await act(reconnect)
+      } else {
+        await act(() => {
+          event({ name: 'response.created', payload })
+          emit('Yes', 0)
+        })
+      }
+      const accepted = source === 'live' || source === 'history'
+      await act(async () => {
+        if (source === 'rejected') receipt.resolve({ accepted: false })
+        else receipt.reject(new TypeError('Network request failed'))
+        expect(await send).toBe(accepted)
+      })
+      expect(state.sending).toBe(false)
+      if (!accepted) {
+        expect(state.currentAddress).toBeNull()
+        expect(state.messages).toEqual([])
+        return
+      }
+      expect(state.currentAddress).toMatchObject({ deviceId, taskId })
+      expect(state.messages.map(row => row.content)).toEqual(['Question', 'Yes'])
+      expect(state.messages[0]?.pendingDelivery).toBeFalsy()
+      expect(state.error).toBeNull()
+      if (source === 'live') {
+        await act(() => emit('!', 3))
+        expect(state.messages.at(-1)?.content).toBe('Yes!')
+      }
+      expect(mocks.create).toHaveBeenCalledOnce()
+    }
+  )
 
   it('moves the draft to the canonical task ID before its first live event', async () => {
     await mount()
