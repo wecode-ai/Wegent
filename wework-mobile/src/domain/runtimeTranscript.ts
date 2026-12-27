@@ -1,7 +1,6 @@
 import { projectRuntimePaneTranscript } from '../../../packages/chat-core/src/runtime-transcript-page'
 import { projectRuntimeConversationTurns } from '../../../packages/chat-core/src/runtime-turn-projection'
 import {
-  isTerminalTurnStatus,
   mergeRuntimeConversationTurn,
   mergeRuntimeConversationItems,
 } from '../../../packages/chat-core/src/runtime-turn-merge'
@@ -197,7 +196,7 @@ export function latestTranscriptPage(
   let latest = native?.byId ?? new Map<string | null, Turn>()
   let first = native?.first
   let olderChildren = previous?.olderChildren
-  let preserved: Set<string> | undefined =
+  let preserved: ReadonlySet<string> | undefined =
     native && !page.beforeCursor && !page.hasMoreBefore ? new Set<string>() : undefined
   let verifiedOverlap = false
   let gap: 'new-turn' | 'missing-items' | undefined
@@ -234,25 +233,29 @@ export function latestTranscriptPage(
 
 // A running page can lag the event stream. Absence alone cannot retract
 // a turn. A different prompt occupying the same native position can.
-export function reconcileRunningTail(
+export function reconcileNativeTail(
   previous: TranscriptEdges,
-  page: TranscriptEdges,
-  preserved: Set<string>,
-  superseded: ReadonlySet<string>
+  latest: ReturnType<typeof latestTranscriptPage>,
+  superseded: ReadonlySet<string>,
+  retainMissing: boolean
 ) {
+  const { edges: page, preserved } = latest
   const replaced = new Set<string>()
+  if (!preserved) return { replaced }
   const omitted = new Map<string, number | undefined>()
   function consider(id: string, position?: number) {
-    if (position === undefined && !previous.latestChildren?.links.size) return
-    if (!page.latest.has(id) && !preserved.has(id) && !superseded.has(id)) omitted.set(id, position)
+    if (page.latest.has(id) || preserved?.has(id) || superseded.has(id)) return
+    if (position !== undefined || (retainMissing && previous.latestChildren?.flatTurns.has(id)))
+      omitted.set(id, position)
   }
   for (const [id, turn] of previous.latest) {
     if (!id || turn.sessionOffset || turn.orderOnly) continue
-    const settled = turn.clientUserMessageId && isTerminalTurnStatus(turn.status)
-    consider(id, settled ? turn.position : undefined)
+    // A live completion can supersede an in-progress native status. The
+    // persisted opening slot remains authoritative across that transition.
+    consider(id, turn.clientUserMessageId ? turn.position : undefined)
   }
   for (const [id, position] of previous.omitted ?? []) consider(id, position)
-  if (!omitted.size) return replaced
+  if (!omitted.size) return { replaced }
   const openings = new Set<number>()
   for (const turn of page.latest.values()) {
     if (
@@ -266,24 +269,32 @@ export function reconcileRunningTail(
     )
       openings.add(turn.position)
   }
+  const links = previous.latestChildren
+  let carryLinks = false
   for (const [id, position] of omitted) {
     if (position !== undefined && openings.has(position)) {
       replaced.add(id)
       omitted.delete(id)
-    } else preserved.add(id)
+    } else if (links?.flatTurns.has(id)) carryLinks = true
   }
-  if (omitted.size) page.omitted = omitted
-  return replaced
+  if (!retainMissing || !omitted.size) return { replaced }
+  page.omitted = omitted
+  if (!links || !carryLinks) return { replaced }
+  page.latestChildren = moveChildLinks(links, page.latestChildren, omitted, 'merge')
+  return { replaced, restored: withOmittedChildren(latest.page, page, superseded) }
 }
 
-export function retainOmittedLinks(previous: TranscriptEdges | undefined, page: TranscriptEdges) {
-  if (page.omitted && previous?.latestChildren?.links.size)
-    page.latestChildren = moveChildLinks(
-      previous.latestChildren,
-      page.latestChildren,
-      page.omitted,
-      'prepend'
-    )
+// A refreshed owner can already have children of its own. Feed it the
+// same ordered links as an owner fetched later through pagination.
+function withOmittedChildren(
+  page: RuntimeTranscriptResponse,
+  edges: TranscriptEdges,
+  superseded: ReadonlySet<string>
+) {
+  const turns = pageTurns.get(page.messages)?.turns
+  if (!turns) return
+  const view = attachLaterChildren(turns, undefined, edges.latestChildren, superseded)
+  if (view !== turns) return mobileRows(page, view)
 }
 
 // An older page can end inside the first loaded turn. Join native items before

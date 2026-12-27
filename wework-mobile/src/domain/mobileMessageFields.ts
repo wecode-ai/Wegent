@@ -73,6 +73,7 @@ export function transcriptEventIdentity(
 export interface TranscriptEventScope {
   threadId?: string | null
   supersededTurnIds: ReadonlySet<string>
+  segmentReplacements?: ReadonlySet<string>
 }
 
 export function transcriptEventRoute(
@@ -82,13 +83,11 @@ export function transcriptEventRoute(
 ) {
   if (!identity || (identity.taskId && identity.taskId !== address.taskId)) return 'discard'
   const current = scope?.threadId ?? address.threadId
-  if (
-    identity.threadId &&
-    current &&
-    identity.threadId !== current &&
-    identity.previousThreadId !== current
-  )
-    return 'other-thread'
+  if (identity.threadId && current && identity.threadId !== current) {
+    if (identity.previousThreadId !== current) return 'other-thread'
+    // Only an inferred replacement expires with its native segment.
+    if (identity.subtaskId && scope?.segmentReplacements?.has(identity.subtaskId)) return 'current'
+  }
   if (identity.subtaskId && scope?.supersededTurnIds.has(identity.subtaskId)) return 'discard'
   return 'current'
 }

@@ -1,4 +1,5 @@
 import BTree, { EmptyBTree } from 'sorted-btree'
+import { insertMissingOrderedEntries } from '../../../packages/chat-core/src/ordered-conversation-entries'
 import {
   appendHistory,
   prependHistory,
@@ -16,6 +17,7 @@ import type { TranscriptEdges } from './runtimeTranscript'
 // Track flat links even after their owner arrives. A later read can replace
 // the child turn without returning the earlier owner on the same page.
 interface Child {
+  id: string
   turnId: string
   block: ProcessingBlock
   agent?: string
@@ -24,7 +26,7 @@ interface Child {
 export interface PendingChildren {
   links: BTree<string, Child[]>
   parents: BTree<string, string>
-  hasFlat: boolean
+  flatTurns: BTree<string, boolean>
 }
 
 function key(session: number | undefined, id: string) {
@@ -33,7 +35,7 @@ function key(session: number | undefined, id: string) {
 
 export function pendingChildren(turns: Turn[], later?: PendingChildren): PendingChildren {
   const page = new Map<string, Child[]>()
-  let hasFlat = later?.hasFlat ?? false
+  let flatTurns: BTree<string, boolean> = later?.flatTurns ?? EmptyBTree
   let parents: BTree<string, string> = later?.parents ?? EmptyBTree
   function index(
     block: ProcessingBlock,
@@ -44,8 +46,8 @@ export function pendingChildren(turns: Turn[], later?: PendingChildren): Pending
     const parentId = block.parentToolUseId ?? nestedParent
     if (parentId && parentId !== block.id) {
       const parent = key(session, parentId)
-      const child: Child = { turnId, block, embedded: nestedParent !== undefined }
-      if (!child.embedded) hasFlat = true
+      const child: Child = { id: block.id, turnId, block, embedded: nestedParent !== undefined }
+      if (!child.embedded && !flatTurns.has(turnId)) flatTurns = flatTurns.with(turnId, true)
       if (block.type === 'subagent') {
         child.agent = key(session, block.id)
         parents = parents.with(child.agent, parent, true)
@@ -72,7 +74,7 @@ export function pendingChildren(turns: Turn[], later?: PendingChildren): Pending
   for (const [parent, children] of page) {
     links = links.with(parent, prependHistory(children, links.get(parent) ?? [], 0), true)
   }
-  return { links, parents, hasFlat }
+  return { links, parents, flatTurns }
 }
 
 // A verified overlap preserves the older cursor. The prefix leaving the
@@ -96,25 +98,40 @@ export function moveChildLinks(
   source: PendingChildren,
   target: PendingChildren | undefined,
   turns: Pick<ReadonlySet<string>, 'has'>,
-  order: 'append' | 'prepend'
+  order: 'append' | 'merge'
 ) {
   let links: BTree<string, Child[]> = target?.links ?? EmptyBTree
   let parents: BTree<string, string> = target?.parents ?? EmptyBTree
-  let hasFlat = target?.hasFlat ?? false
+  let flatTurns: BTree<string, boolean> = target?.flatTurns ?? EmptyBTree
   for (const [parent, children] of source.links.entries()) {
     const prefix = children.filter(child => {
       if (!turns.has(child.turnId)) return false
-      if (!child.embedded) hasFlat = true
+      if (!child.embedded && !flatTurns.has(child.turnId))
+        flatTurns = flatTurns.with(child.turnId, true)
       if (child.agent) parents = parents.with(child.agent, parent, true)
       return true
     })
     if (!prefix.length) continue
     const current = links.get(parent) ?? []
     const joined =
-      order === 'append' ? appendHistory(current, prefix) : prependHistory(prefix, current, 0)
+      order === 'append'
+        ? appendHistory(current, prefix)
+        : restoreLinkOrder(children, current, prefix)
     links = links.with(parent, joined, true)
   }
-  return { links, parents, hasFlat }
+  return { links, parents, flatTurns }
+}
+
+// Only the latest page can omit active output. Keep its previous neighbors
+// as ordering witnesses, without restoring withdrawn siblings.
+function restoreLinkOrder(previous: Child[], current: Child[], missing: Child[]) {
+  if (!current.length) return missing
+  const kept = new Set(missing)
+  const present = new Set(current.map(link => link.id))
+  const anchors = previous.filter(link => kept.has(link) || present.has(link.id))
+  return anchors.length === missing.length
+    ? prependHistory(missing, current, 0)
+    : insertMissingOrderedEntries(current, anchors)
 }
 
 // Follow only reachable owners. Set iteration visits newly discovered
@@ -175,7 +192,7 @@ interface ParentSlot {
 export function parentUpdates(edges: TranscriptEdges | undefined, latest?: PendingChildren) {
   const previous = edges?.latestChildren
   const earlier = edges?.olderChildren
-  const watchRetained = !!(previous?.hasFlat || latest?.hasFlat)
+  const watchRetained = !!(previous?.flatTurns.size || latest?.flatTurns.size)
   if (!edges || (!previous?.links.size && !latest?.links.size && !earlier?.links.size)) return
   const ancestors = new Set<string>()
   const parents = edges.olderChildren?.parents

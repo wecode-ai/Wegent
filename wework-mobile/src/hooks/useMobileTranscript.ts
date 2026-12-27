@@ -63,6 +63,7 @@ interface ConversationSnapshot {
   buffered: ChatAction[]
   paginationGeneration: number
   supersededTurnIds: Set<string>
+  segmentReplacements?: Set<string>
   settledInputs: Map<string, MobileInputSettlement>
   hydrationMessages?: ChatMessage[]
   recovering?: boolean
@@ -71,6 +72,13 @@ interface ConversationSnapshot {
 }
 
 type SegmentEvent = NonNullable<ReturnType<typeof transcriptEventIdentity>>
+
+function recordSupersededTurns(entry: ConversationSnapshot, ids?: string[]) {
+  for (const id of ids ?? []) {
+    entry.supersededTurnIds.add(id)
+    entry.segmentReplacements?.delete(id)
+  }
+}
 
 function changeReceiptOwner(entry: ConversationSnapshot, opening?: SegmentEvent) {
   entry.openingReceipt = opening
@@ -97,6 +105,8 @@ function acceptsReceipt(entry: ConversationSnapshot | undefined, owner: symbol, 
 // must stop owning live updates before the first event of the new segment.
 function closeSegment(entry: ConversationSnapshot, previous: string, identity: SegmentEvent) {
   changeReceiptOwner(entry, identity)
+  for (const id of entry.segmentReplacements ?? []) entry.supersededTurnIds.delete(id)
+  entry.segmentReplacements = undefined
   const preview = previewRows(entry.messages).map(row => ({
     ...row,
     threadId: previous,
@@ -663,8 +673,9 @@ export function useMobileTranscript(
           if (changedThread) {
             changeReceiptOwner(entry)
             entry.supersededTurnIds.clear()
+            entry.segmentReplacements = undefined
           }
-          for (const id of transcript.supersededTurnIds ?? []) entry.supersededTurnIds.add(id)
+          recordSupersededTurns(entry, transcript.supersededTurnIds)
           const previous = changedThread ? [] : (entry.hydrationMessages ?? entry.messages)
           const hydrated = hydrateRuntimeTranscript(previous, transcript, buffered, entry.loaded, {
             superseded: entry.supersededTurnIds,
@@ -675,6 +686,11 @@ export function useMobileTranscript(
             edges: entry.edges,
           })
           const firstPage = !entry.edges
+          for (const id of hydrated.replaced ?? []) {
+            entry.supersededTurnIds.add(id)
+            entry.segmentReplacements ??= new Set()
+            entry.segmentReplacements.add(id)
+          }
           entry.messages = hydrated.messages
           entry.edges = hydrated.edges
           const reachedStart = transcript.hasMoreBefore === false && !transcript.beforeCursor
@@ -748,7 +764,7 @@ export function useMobileTranscript(
           receive?.(transcript)
           const superseded = entry.supersededTurnIds
           const previousSize = superseded.size
-          for (const id of transcript.supersededTurnIds ?? []) superseded.add(id)
+          recordSupersededTurns(entry, transcript.supersededTurnIds)
           const page = olderTranscriptPage(
             transcript,
             entry.edges,

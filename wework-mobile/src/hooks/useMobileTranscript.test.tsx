@@ -2055,6 +2055,33 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       }
     )
 
+    it.each(['same page', 'before', 'after'])(
+      'orders omitted output with its native siblings when the owner loads %s',
+      async timing => {
+        const a = turn('A', 2, owner)
+        const m = turn('M', 4, output('m', 3))
+        const b = turn('B', 6, output('b', 5))
+        const cursor = timing === 'same page' ? null : 'before-M'
+        const loadOwner = async () => {
+          read([a], null)
+          await act(() => state.loadMoreMessagesBefore())
+        }
+        read(cursor ? [m, b] : [a, m, b], cursor)
+        await load()
+        if (timing === 'before') await loadOwner()
+        for (const reason of ['reconnect', 'refresh'] as const) {
+          const d = { ...turn('D', 7), status: 'inProgress' }
+          const updated = turn('M', 4, output('m', 3, reason))
+          read(cursor ? [updated, d] : [a, updated, d], cursor, [], true)
+          await act(async () => {
+            await state.reloadTranscript(first, reason)
+          })
+          if (timing === 'after' && reason === 'reconnect') await loadOwner()
+          expect(children()).toEqual([reason, 'b'])
+        }
+      }
+    )
+
     it.each([false, true])('keeps the replacement question actionable (paged=%s)', async paged => {
       const prompt = (id: string, position: number) => ({
         id: 'u-' + id,
@@ -2071,8 +2098,26 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       const b = turn('B', 6, { ...owner, position: 5 })
       const start = { ...a, items: [prompt('A', 1), ...a.items] }
       const cursor = paged ? 'prior' : null
-      read([start, { ...b, items: [prompt('B', 4), ...b.items] }], cursor)
+      const send = (name: string, data: Record<string, unknown>, threadId = 'root') =>
+        state.dispatchMessages({
+          type: 'stream',
+          event: { name, payload: { ...first, threadId, subtaskId: 'B', data } },
+        })
+      read(
+        [
+          start,
+          { ...b, status: paged ? 'completed' : 'inProgress', items: [prompt('B', 4), ...b.items] },
+        ],
+        cursor,
+        [],
+        !paged
+      )
       await load()
+      if (!paged) {
+        expect(state.messages.at(-1)?.status).toBe('streaming')
+        await act(() => send('response.completed', {}))
+        expect(state.messages.at(-1)?.status).toBe('completed')
+      }
       if (paged) {
         read([turn('previous', 0)], null)
         await act(() => state.loadMoreMessagesBefore())
@@ -2121,6 +2166,10 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         await act(async () => {
           await state.reloadTranscript(first, 'reconnect')
         })
+        await act(() => {
+          send('response.output_text.delta', { item_id: 'reply-B', delta: 'Stale' })
+          send('response.completed', {})
+        })
         expect(pendingMobileUserInput(state.readMessages(first)).size).toBe(1)
         expect(state.messages.map(row => row.content)).toEqual([
           ...(paged ? ['previous'] : []),
@@ -2131,6 +2180,16 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         ])
         expect(collectMobileSubagents(state.messages)).toEqual([])
       }
+      const task = {
+        taskId: first.taskId,
+        threadId: 'next',
+        runtimeHandle: { threadId: 'next', conversationSessions: [{ threadId: 'root' }] },
+      }
+      await act(() => {
+        send('response.created', { task }, 'next')
+        send('response.output_text.delta', { item_id: 'reply-B', delta: 'New segment' }, 'next')
+      })
+      expect(liveMessages(state.messages).map(row => row.content)).toEqual(['New segment'])
     })
 
     it('keeps local output before a later child-only page through reconnects', async () => {
