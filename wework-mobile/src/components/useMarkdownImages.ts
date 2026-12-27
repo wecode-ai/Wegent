@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useReducer } from 'react'
+import type { Attachment } from '@/types/runtime'
 import { createAsyncResource } from '../../../packages/chat-core/src/async-resource'
 import type { CodexInlineVisualization } from '../../../packages/chat-core/src/codex-directives'
 import { mimeTypeForFileName } from '../../../packages/chat-core/src/workspace-file-types'
+import { resolveWorkspaceFilePath } from '../../../packages/chat-core/src/workspace-file-paths'
 import { extractMarkdownImageOccurrences } from '../../../packages/collaboration/src/markdown/assistantMarkdownImages'
 import {
   classifyMarkdownLink,
@@ -10,12 +12,16 @@ import {
 } from '../../../packages/collaboration/src/markdown/assistantMarkdownLinks'
 import { useMobileFilePreview, type MobileFilePreviewActions } from './files/FilePreviewContext'
 
-function imageResource(url: string, acquire: MobileFilePreviewActions['acquireImage'] | undefined) {
+export function imageResource(
+  key: string,
+  acquire: MobileFilePreviewActions['acquireImage'] | undefined,
+  source: string | Attachment = key
+) {
   return createAsyncResource(
-    url,
+    key,
     async signal => {
       if (!acquire) throw new Error('当前页面没有可用的文件工作空间。')
-      return acquire(url, signal)
+      return acquire(source, signal)
     },
     { release: lease => lease.release() }
   )
@@ -38,9 +44,12 @@ export type MarkdownSection = { content: string; images?: ImageRange[] }
 export function useMarkdownSections(
   chunks: (string | CodexInlineVisualization)[],
   streaming: boolean,
-  hasDefinitions: boolean
+  hasDefinitions: boolean,
+  galleryPaths?: ReadonlySet<string>
 ) {
-  const acquire = useMobileFilePreview()?.acquireImage
+  const preview = useMobileFilePreview()
+  const acquire = preview?.acquireImage
+  const target = preview?.target
   return useMemo(() => {
     const resources = new Map<string, ImageResource>()
     const sections: (MarkdownSection | { visualization: CodexInlineVisualization; key: string })[] =
@@ -67,24 +76,32 @@ export function useMarkdownSections(
       }
       for (const { url, alt, start, end, embedded } of extractMarkdownImageOccurrences(content)) {
         if (!ownedImage(url)) continue
-        let resource = resources.get(url)
-        if (!resource) {
-          resource = imageResource(url, acquire)
-          resources.set(url, resource)
-        }
         const standalone =
           !hasDefinitions &&
           !embedded &&
           (start === 0 || content[start - 1] === '\n') &&
           (end === content.length || content[end] === '\n' || content[end] === '\r')
         if (standalone) flush(start)
+        if (standalone && galleryPaths?.size && target) {
+          const link = classifyMarkdownLink(url)
+          const path = link.kind === 'file' && resolveWorkspaceFilePath(target, link.path)
+          if (path && galleryPaths.has(path)) {
+            cursor = end
+            continue
+          }
+        }
+        let resource = resources.get(url)
+        if (!resource) {
+          resource = imageResource(url, acquire)
+          resources.set(url, resource)
+        }
         images.push({ start: start - cursor, end: end - cursor, alt, resource })
         if (standalone) flush(end)
       }
       flush(content.length)
     }
     return sections
-  }, [chunks, streaming, hasDefinitions, acquire])
+  }, [chunks, streaming, hasDefinitions, acquire, target, galleryPaths])
 }
 
 export function useMarkdownImages({ content, images }: MarkdownSection) {

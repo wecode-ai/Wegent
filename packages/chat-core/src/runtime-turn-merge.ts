@@ -137,7 +137,7 @@ export function mergeRuntimeConversationTurn(
 }
 
 /** Optional artifact references omitted by a snapshot cannot retract a completed image. */
-function preserveCompletedImageArtifact(
+export function preserveCompletedImageArtifact(
   previous: RuntimeConversationItem | undefined,
   incoming: RuntimeConversationItem,
 ): RuntimeConversationItem {

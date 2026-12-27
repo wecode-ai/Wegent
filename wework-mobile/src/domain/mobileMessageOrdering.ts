@@ -1,19 +1,43 @@
 import { runtimeAssistantViewId } from '../../../packages/chat-core/src/runtime-turn-projection'
-import type { ChatMessage } from '@/types/runtime'
+import { preserveCompletedImageArtifact } from '../../../packages/chat-core/src/runtime-turn-merge'
+import type { ChatMessage, ChatProcessingBlock } from '@/types/runtime'
 import { insertMissingOrderedEntries } from '../../../packages/chat-core/src/ordered-conversation-entries'
+import { UserMessageIndex, userMessageIndices } from './editableGuidance'
+
+export function insertLocalUser(state: ChatMessage[], message: ChatMessage): ChatMessage[] {
+  const users = userMessageIndices.get(state)
+  const index = users?.position(message.id)
+  if (index === undefined) {
+    // A queued send is displayed on acceptance, which may follow its first reply.
+    const reply = users?.replyBeforeReceipt(message.id)
+    const turn = reply === undefined ? undefined : state[reply].subtaskId
+    if (reply === undefined || !turn) return [...state, message]
+    const next = state.slice()
+    next.splice(reply, 0, { ...message, turnId: turn, subtaskId: turn })
+    return next
+  }
+  // A buffered send can replay after its native item. Keep the native identity and order.
+  const current = state[index]
+  const attachments = current.attachments ?? message.attachments
+  const questionReplies = current.questionReplies ?? message.questionReplies
+  if (attachments === current.attachments && questionReplies === current.questionReplies)
+    return state
+  const next = state.slice()
+  next[index] = { ...current, attachments, questionReplies }
+  return next
+}
 
 export function bindStreamUser(
   state: ChatMessage[],
   identity: { subtaskId: string; clientUserMessageId?: string }
 ): ChatMessage[] {
   if (!identity.clientUserMessageId) return state
-  const userIndex = state.findIndex(
-    message => message.role === 'user' && message.id === identity.clientUserMessageId
-  )
-  if (userIndex < 0) return state
+  const userIndex = userMessageIndices.get(state)?.position(identity.clientUserMessageId)
+  if (userIndex === undefined) return state
   // A continuation can echo its originating client ID without owning that user.
   const boundTurn = state[userIndex].turnId ?? state[userIndex].subtaskId
   if (boundTurn && boundTurn !== identity.subtaskId) return state
+  if (state[userIndex].turnId && state[userIndex].subtaskId) return state
   const user = { ...state[userIndex], subtaskId: identity.subtaskId, turnId: identity.subtaskId }
   const assistantIndex = state.findIndex(
     message => message.role === 'assistant' && message.subtaskId === identity.subtaskId
@@ -25,14 +49,13 @@ export function bindStreamUser(
       .some(message => message.role === 'user' && message.subtaskId === identity.subtaskId)
   const target =
     assistantIndex < 0 || hasEarlierUser ? userIndex : Math.min(userIndex, assistantIndex)
-  if (
-    target === userIndex &&
-    state[userIndex].subtaskId === identity.subtaskId &&
-    state[userIndex].turnId === identity.subtaskId
-  )
-    return state
-  const otherMessages = state.filter((_, index) => index !== userIndex)
-  return [...otherMessages.slice(0, target), user, ...otherMessages.slice(target)]
+  const next = state.slice()
+  if (target === userIndex) next[userIndex] = user
+  else {
+    next.splice(userIndex, 1)
+    next.splice(target, 0, user)
+  }
+  return next
 }
 
 export function uniqueMessages(messages: ChatMessage[]): ChatMessage[] {
@@ -41,19 +64,62 @@ export function uniqueMessages(messages: ChatMessage[]): ChatMessage[] {
 
 function indexMessages(messages: ChatMessage[], unique = new Map<string, ChatMessage>()) {
   for (const message of messages) {
-    const attachments = unique.get(message.id)?.attachments
-    unique.set(
-      message.id,
-      !message.attachments && attachments ? { ...message, attachments } : message
-    )
+    const previous = unique.get(message.id)
+    const next = previous ? retainGeneratedImages(previous, message) : message
+    const attachments = previous?.attachments
+    unique.set(message.id, !next.attachments && attachments ? { ...next, attachments } : next)
   }
   return unique
 }
 
-export function mergeLatestMessages(state: ChatMessage[], snapshot: ChatMessage[]): ChatMessage[] {
-  const canonical = uniqueMessages(snapshot)
+// A thin page can omit the file on a completed tool. Only inspect overlapping replies.
+function retainGeneratedImages(previous: ChatMessage, next: ChatMessage) {
+  if (!previous.blocks?.length || !next.blocks?.length || previous.blocks === next.blocks)
+    return next
+  let local: Map<string, ChatProcessingBlock> | undefined
+  let blocks: ChatMessage['blocks']
+  for (const [index, block] of next.blocks.entries()) {
+    if (block.type !== 'tool' || block.toolName !== 'image_generation') continue
+    local ??= new Map(previous.blocks.map(item => [item.id, item]))
+    const old = local.get(block.id)
+    if (old?.type !== 'tool' || old.subtaskId !== block.subtaskId) continue
+    const merged = preserveCompletedImageArtifact(
+      { type: 'block', id: block.id, block: old },
+      { type: 'block', id: block.id, block }
+    )
+    if (merged.type !== 'block' || merged.block.type !== 'tool' || merged.block === block) continue
+    blocks ??= next.blocks.slice()
+    blocks[index] = merged.block
+  }
+  return blocks ? { ...next, blocks } : next
+}
+
+export function mergeLatestMessages(
+  state: ChatMessage[],
+  snapshot: ChatMessage[],
+  missingInputs?: ReadonlyMap<string, string>
+): ChatMessage[] {
   const merged = indexMessages(state)
-  const canonicalIds = new Set(canonical.map(message => message.id))
+  const page = indexMessages(snapshot)
+  const canonical: ChatMessage[] = []
+  const canonicalIds = new Set<string>()
+  for (const message of page.values()) {
+    // A reply may reach history before either the prompt or the first live event.
+    const turn = message.subtaskId
+    const id = (turn && missingInputs?.get(turn)) ?? message.runtimeClientUserMessageId
+    if (message.role === 'assistant' && turn && id && !page.has(id) && !canonicalIds.has(id)) {
+      const local = merged.get(id)
+      if (
+        local?.role === 'user' &&
+        (local.subtaskId === turn || (local.pendingDelivery !== undefined && !local.subtaskId))
+      ) {
+        canonical.push(local.subtaskId ? local : { ...local, turnId: turn, subtaskId: turn })
+        canonicalIds.add(id)
+      }
+    }
+    canonical.push(message)
+    canonicalIds.add(message.id)
+  }
   const ordered = insertSnapshotEntries(state, canonical, canonicalIds, merged)
   indexMessages(canonical, merged)
   let canonicalIndex = 0
@@ -101,6 +167,16 @@ export interface StreamIdentity {
   itemId?: string
 }
 
+// Preserve the pre-read index for hydration. A delta can be the first event
+// carrying the client ID, even when the reply already exists.
+function indexEarlyReply(state: ChatMessage[], next: ChatMessage[], position: number) {
+  const id = next[position].runtimeClientUserMessageId
+  if (!id) return
+  const users = userMessageIndices.get(state) ?? new UserMessageIndex()
+  if (users.position(id) === undefined && users.replyBeforeReceipt(id) === undefined)
+    userMessageIndices.set(next, users.withReply(id, position))
+}
+
 export function updateStreamAssistant(
   state: ChatMessage[],
   identity: StreamIdentity,
@@ -132,18 +208,27 @@ export function updateStreamAssistant(
       ),
       taskId: identity.taskId,
       subtaskId: identity.subtaskId,
+      runtimeClientUserMessageId: identity.clientUserMessageId,
       role: 'assistant',
       content: '',
       status: 'pending',
       createdAt: Date.now(),
     })
     const position = boundary < 0 ? state.length : boundary + 1
-    return [...state.slice(0, position), message, ...state.slice(position)]
+    const next = state.slice()
+    next.splice(position, 0, message)
+    if (position === state.length) indexEarlyReply(state, next, position)
+    return next
   }
 
-  return state.map((message, messageIndex) =>
-    messageIndex === index
-      ? update({ ...message, taskId: identity.taskId ?? message.taskId })
-      : message
-  )
+  const message = state[index]
+  const next = state.slice()
+  next[index] = update({
+    ...message,
+    taskId: identity.taskId ?? message.taskId,
+    runtimeClientUserMessageId: message.runtimeClientUserMessageId ?? identity.clientUserMessageId,
+  })
+  if (!message.runtimeClientUserMessageId && identity.clientUserMessageId)
+    indexEarlyReply(state, next, index)
+  return next
 }

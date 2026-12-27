@@ -10,7 +10,7 @@ sidebar_position: 2
 
 不知道某个功能在哪里时，先从本页查找入口，再阅读对应使用指南。本页描述桌面主窗口；弹窗、窄窗口和不同操作系统的布局可能不同。这里的路径是点击顺序，不是需要输入的命令。
 
-iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework 手机版](./mobile.md)。
+iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework 手机版](./mobile.md)。在已有会话的聊天记录顶部下拉，可[刷新当前会话](./mobile.md#mobile-conversation-refresh)。
 
 手机会话的空输入框显示建议时，按空格或点 **采纳** 可填入草稿。开关在主页 **Wework ▾ → 设置 → 输入 → 预测下一条回复**，详见[回复建议](./mobile.md#mobile-reply-suggestions)。
 

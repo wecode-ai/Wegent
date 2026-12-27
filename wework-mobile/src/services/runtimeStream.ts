@@ -10,6 +10,7 @@ import {
 import {
   createWorkbenchDeviceResolver,
   AmbiguousExecutorIdentityError,
+  workbenchDevicesShareRuntimeIdentity,
 } from '../../../packages/chat-core/src/runtime-device-identity'
 
 import type { RuntimeStreamEvent } from '@/domain/chatReducer'
@@ -19,6 +20,7 @@ import type { RuntimeTranscriptResponse as CoreTranscript } from '../../../packa
 import type {
   RuntimeTaskAddress,
   RuntimeTranscriptResponse,
+  TranscriptPageOptions,
   RuntimeWorkListResponse,
   DeviceInfo,
 } from '@/types/runtime'
@@ -61,7 +63,19 @@ interface RuntimeRequestAck<T> {
 
 let nextRequestId = 1
 
+function deviceDirectory(devices: DeviceInfo[]) {
+  const records = new Map<string, DeviceInfo>()
+  const targets = new Map<string, DeviceInfo>()
+  for (const device of devices) {
+    records.set(device.device_id, device)
+    if (device.execution_target_id) targets.set(device.execution_target_id, device)
+  }
+  const { resolve } = createWorkbenchDeviceResolver(devices)
+  return { devices, records, targets, resolve }
+}
+
 export class RuntimeStream {
+  private directory?: ReturnType<typeof deviceDirectory>
   private client: AuthenticatedSocketClient | null = null
   private backendIdentity: string | null = null
   private backendRevision = 0
@@ -97,12 +111,30 @@ export class RuntimeStream {
       )
   }
 
+  private deviceDirectory() {
+    const inventory = this.getDevices()
+    if (this.directory?.devices !== inventory) this.directory = deviceDirectory(inventory)
+    return this.directory
+  }
+
   isAppDevice(deviceId: string): boolean {
-    return this.getDevices().some(
-      device =>
-        device.device_type === 'app' &&
-        (device.execution_target_id === deviceId || device.device_id === deviceId)
-    )
+    const { targets, records } = this.deviceDirectory()
+    return (targets.get(deviceId) ?? records.get(deviceId))?.device_type === 'app'
+  }
+
+  // An executor can report its installation alias inside a nested workspace reference.
+  // Explicit Backend routes always win, including two registrations of one installation.
+  resolveFileDeviceId(deviceId: string, selected?: string): string {
+    if (isPhoneLocalDeviceId(deviceId)) return deviceId
+    const { targets, records, resolve } = this.deviceDirectory()
+    if (targets.has(deviceId)) return deviceId
+    const device = resolve(deviceId)
+    if (device?.device_type !== 'app') return deviceId
+    const record = records.get(deviceId)
+    if (record?.device_type === 'app') return record.execution_target_id ?? record.device_id
+    const owner = selected && targets.get(selected)
+    if (owner && workbenchDevicesShareRuntimeIdentity(device, owner)) return selected
+    return device.execution_target_id ?? device.device_id
   }
 
   updateBackend(config: RuntimeSessionConfig | null, userId = 0): void {
@@ -247,7 +279,7 @@ export class RuntimeStream {
 
   async getTranscript(
     address: RuntimeTaskAddress,
-    options: { beforeCursor?: string } = {}
+    options: TranscriptPageOptions = {}
   ): Promise<RuntimeTranscriptResponse> {
     const local = this.local?.ownsDevice(address.deviceId) ? this.local : undefined
     const revision = this.backendRevision
@@ -380,12 +412,11 @@ export class RuntimeStream {
     )
       return
     let deviceId = rawDeviceId
-    const devices = this.getDevices()
     // Backend execution targets are routing addresses, not preferred aliases
     // for a runtime that can have multiple persisted registrations.
-    if (rawDeviceId && !devices.some(device => device.execution_target_id === rawDeviceId)) {
+    if (rawDeviceId && !this.deviceDirectory().targets.has(rawDeviceId)) {
       try {
-        const device = createWorkbenchDeviceResolver(devices).resolve(rawDeviceId)
+        const device = this.deviceDirectory().resolve(rawDeviceId)
         deviceId =
           device?.device_type === 'app'
             ? (device.execution_target_id ?? device.device_id)

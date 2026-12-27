@@ -1,14 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { memo, useMemo, useRef, useState, type ComponentProps } from 'react'
-import {
-  ActivityIndicator,
-  Image,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  View,
-} from 'react-native'
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native'
 import { Text, useTheme } from 'react-native-paper'
 
 import {
@@ -20,7 +12,6 @@ import {
   processingSegmentTitle,
   projectAssistantTimeline,
   shouldCollapseCompletedProcessing,
-  type GeneratedImageArtifact,
   type MessageDisplayRow,
   type MessageDisplaySegment,
   type ToolActivityKind,
@@ -31,6 +22,8 @@ import type {
   ChatProcessingBlock,
   ChatToolBlock,
 } from '@/types/runtime'
+import { GeneratedImageGallery } from './GeneratedImageGallery'
+import { getGeneratedImagePathAliases } from '../../../packages/chat-core/src/generated-images'
 import { AssistantMarkdown } from './AssistantMarkdown'
 import { ErrorNotice } from './errors/ErrorNotice'
 import { isRequestUserInputBlock, requestUserInputPayloadKey } from '@/domain/requestUserInput'
@@ -80,6 +73,17 @@ export function ProcessingTimeline({
   )
   const hidden = collapsed && !expanded
   const streaming = !cancelled && message.status === 'streaming'
+  const preview = useMobileFilePreview()
+  const galleryPaths = useMemo(() => {
+    if (!images.length || streaming || !preview?.target) return
+    const paths = new Set<string>()
+    for (const image of images) {
+      if (!image.workspaceFile || !preview.isCurrentFileDevice(image.workspaceFile.device_id))
+        continue
+      for (const path of getGeneratedImagePathAliases(image)) paths.add(path)
+    }
+    return paths
+  }, [images, streaming, preview])
   const duration =
     !streaming && rows.some(row => row.type !== 'tool' || !row.background)
       ? processingDurationLabel(
@@ -108,6 +112,7 @@ export function ProcessingTimeline({
             <AssistantMarkdown
               key={segment.id}
               fileChanges={message.fileChanges?.source}
+              galleryPaths={galleryPaths}
               streaming={streaming}
               onOutputCopied={onOutputCopied}
             >
@@ -161,7 +166,7 @@ export function ProcessingTimeline({
           </View>
         )
       })}
-      {images.length ? <GeneratedImageGallery images={images} /> : null}
+      {images.length ? <GeneratedImageGallery messageId={message.id} images={images} /> : null}
     </>
   )
 }
@@ -364,57 +369,6 @@ function isProcessingRowRunning(row: MessageDisplayRow): boolean {
 
 function isRequestUserInputRow(row: MessageDisplayRow): boolean {
   return row.type === 'tool' && isRequestUserInputBlock(row.block)
-}
-
-function GeneratedImageGallery({ images }: { images: GeneratedImageArtifact[] }) {
-  const preview = useMobileFilePreview()
-  const theme = useTheme()
-  return (
-    <View style={styles.generatedImageGallery} testID="generated-image-gallery">
-      {images.map((image, index) => (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`预览 ${image.alt}`}
-          disabled={!preview}
-          key={image.id}
-          onPress={() => {
-            const name = `generated-image-${index + 1}${image.fileExtension}`
-            if (image.workspaceFile)
-              preview?.openAttachment({
-                id: index + 1,
-                filename: name,
-                file_size: image.size,
-                mime_type: image.mimeType,
-                status: 'ready',
-                file_extension: image.fileExtension,
-                created_at: '',
-                workspace_file: image.workspaceFile,
-                image_width: image.width,
-                image_height: image.height,
-              })
-            else if (image.src) preview?.openFile({ kind: 'image', dataUri: image.src, name })
-          }}
-          testID={`generated-image-preview-${image.id}`}
-        >
-          {image.src ? (
-            <Image
-              accessibilityLabel={image.alt}
-              resizeMode="contain"
-              source={{ uri: image.src }}
-              style={styles.generatedImage}
-              testID="generated-image"
-            />
-          ) : (
-            <View style={[styles.generatedImage, styles.generatedImagePlaceholder]}>
-              <Ionicons color={theme.colors.onSurfaceVariant} name="image-outline" size={36} />
-              <Text numberOfLines={2}>{image.alt}</Text>
-              <Text variant="labelMedium">查看生成图片</Text>
-            </View>
-          )}
-        </Pressable>
-      ))}
-    </View>
-  )
 }
 
 function ProcessingRow({ row }: { row: MessageDisplayRow }) {
@@ -790,14 +744,6 @@ const styles = StyleSheet.create({
   fileStats: { flexDirection: 'row', gap: 7 },
   additions: { color: '#00a86b' },
   deletions: { color: '#ef4444' },
-  generatedImageGallery: { width: '100%', gap: 10, marginBottom: 12 },
-  generatedImage: { width: '100%', height: 280, borderRadius: 12 },
-  generatedImagePlaceholder: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 12,
-    padding: 16,
-  },
   contextCompaction: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingVertical: 4 },
   contextDivider: { height: StyleSheet.hairlineWidth, flex: 1 },
   contextLabel: { flexShrink: 1, fontWeight: '600' },

@@ -105,6 +105,8 @@ interface ConversationScreenProps {
   onBack: () => void
   onLoadApps: () => Promise<RuntimeComposerApp[]>
   onLoadMoreMessagesBefore: () => Promise<void>
+  onRefreshConversation: () => Promise<void>
+  refreshingConversation: boolean
   conversationActions: ConversationMenuActions
   onNewConversation: () => void
   onOpenAdvancedModel: () => void
@@ -466,6 +468,8 @@ export function ConversationScreen(props: ConversationScreenProps) {
             ) : undefined
           }
           onLoadMoreBefore={props.onLoadMoreMessagesBefore}
+          onRefresh={props.currentAddress ? props.onRefreshConversation : undefined}
+          refreshing={props.refreshingConversation}
           topInset={messageTopInset}
         />
       </KeyboardGestureArea>

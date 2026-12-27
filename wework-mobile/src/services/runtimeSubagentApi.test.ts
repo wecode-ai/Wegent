@@ -220,6 +220,7 @@ describe('Mobile transcript routing', () => {
     ])
     expect(latest.beforeCursor).toBe('offset:5')
     await api.getTranscript(appAddress, { beforeCursor: latest.beforeCursor! })
+    await api.getTranscript(appAddress, { refresh: true })
 
     expect(fetch.mock.calls.map(([url, init]) => [url, JSON.parse(init.body)])).toEqual([
       [
@@ -229,6 +230,10 @@ describe('Mobile transcript routing', () => {
       [
         `${config.apiBaseUrl}/runtime-work/transcript`,
         { ...appAddress, limit: 5, beforeCursor: 'offset:5', transcriptProtocolVersion: 2 },
+      ],
+      [
+        `${config.apiBaseUrl}/runtime-work/transcript`,
+        { ...appAddress, limit: 5, refresh: true, transcriptProtocolVersion: 2 },
       ],
     ])
     expect(socketRead).not.toHaveBeenCalled()

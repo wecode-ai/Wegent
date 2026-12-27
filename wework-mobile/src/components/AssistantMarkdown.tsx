@@ -36,6 +36,7 @@ import type { RecordOutputCopy } from '@/telemetry/outputCopyContext'
 
 interface AssistantMarkdownProps {
   children: string
+  galleryPaths?: ReadonlySet<string>
   fileChanges?: TurnFileChangesSummary
   onOutputCopied?: RecordOutputCopy
   muted?: boolean
@@ -67,6 +68,7 @@ const SELECTION_MENU: TextSelectionMenuConfig = {
 
 export const AssistantMarkdown = memo(function AssistantMarkdown({
   children,
+  galleryPaths,
   fileChanges,
   onOutputCopied,
   muted = false,
@@ -90,7 +92,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
       }),
     [content, hasDefinitions, streaming, splitVisualizations]
   )
-  const sections = useMarkdownSections(chunks, streaming, hasDefinitions)
+  const sections = useMarkdownSections(chunks, streaming, hasDefinitions, galleryPaths)
   const copyMessage = useCallback(() => {
     const text = latestContent.current
     void Clipboard.setStringAsync(text).then(
