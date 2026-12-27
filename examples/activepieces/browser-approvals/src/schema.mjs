@@ -41,6 +41,8 @@ export function decodePage(data, query) {
   check(data?.state === 'ready' && data.filter === statuses[query.status])
   const { filter, total, page, pageSize, rows } = data
   check(Number.isSafeInteger(total) && total >= 0 && Number.isSafeInteger(pageSize) && pageSize > 0)
+  // Chat and change detection must accept the same complete pages.
+  check(pageSize <= 128)
   check(page === query.page && page <= Math.max(1, Math.ceil(total / pageSize)))
   const offset = (page - 1) * pageSize
   check(Array.isArray(rows) && rows.length === Math.min(pageSize, total - offset))

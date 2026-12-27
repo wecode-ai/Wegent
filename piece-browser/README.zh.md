@@ -18,7 +18,14 @@ sidebar_position: 1
 
 ## 平台一次性准备
 
-使用 Node.js 24、仓库中的 Electron 43 和受保护的 Unix 套接字。先运行 `pnpm --filter @wegent/wework-electron build` 生成浏览器脚本。平台提供隔离的图形会话和访问控制，本组件不提供远程桌面。仅当浏览器、运行时和助理执行器都在常在线主机上时，个人电脑关机后才能继续监听。
+使用 Node.js 24、仓库中的 Electron 43 和受保护的 Unix 套接字。平台负责提供隔离的图形会话和访问控制。仅当浏览器、运行时和助理执行器都在常在线主机上时，个人电脑关机后才能继续监听。
+
+以下命令均从仓库根目录开始。Electron 有独立的 pnpm 工作区，首次构建时先安装该工作区的依赖，再生成浏览器脚本。
+
+```sh
+pnpm --dir wework/electron install --frozen-lockfile
+pnpm --dir wework/electron run build
+```
 
 1. 用独立服务账号创建专用套接字目录，权限 0750，所属组仅包含获准的浏览器工作进程。组成员只能访问套接字，不能替换路径。保护所有上级目录。主机管理工具注入下列变量。证书与私钥仅服务进程可读。将受信任内网域名的 443 端口通过 TCP 转发至本机 8443。防火墙仅允许 Piece Runtime 访问。勿记录授权头、页面或响应正文。
 
@@ -36,7 +43,7 @@ export PIECE_BROWSER_SOCKET=/run/wegent-reader/session.sock
 export PIECE_BROWSER_ORIGIN=https://work.example.internal
 export PIECE_BROWSER_LOGIN_ORIGINS=https://sso.example.internal
 export PIECE_BROWSER_OWNER_LABEL='本人显示名'
-pnpm --filter @wegent/wework-electron exec electron ../../piece-browser/main.mjs
+pnpm --dir wework/electron exec electron ../../piece-browser/main.mjs
 ```
 
 3. 在受信构建环境中制作私有 Activepieces 包。以下命令在仓库根目录开始，使用默认 Compose 挂载。先审查代码、目标主机、版本、只读操作和输出字段。域名需替换为运行时能解析并验证其证书的服务地址。
@@ -56,4 +63,6 @@ node ../../../piece-runtime/import.mjs publish dist dist/review.json \
 
 两端可配置相同的 `PIECE_BROWSER_PROFILE`，指向平台审核的本地模块绝对路径。[默认适配器](profiles/approvals.mjs) 仅用于演示审批页面。实际站点的页面路径、选择器和账号校验规则只保存在部署方的私有模块中，不提交到仓库。模块默认导出名称、固定路径、登录入口、核对参数和解析、只读查询、刷新确认、字段提取函数。每个站点用独立的服务地址与套接字。新站点需要适配页面和对应的 Activepieces 动作，无需改助理或授权框架。
 
-示例仅接受受审查的读取请求。页面结构改变、缺少刷新完成信号、额外域名或业务站点依赖写请求时，查询会失败。不会把失败当作空列表。单个会话一次处理一条查询。401 表示密钥无效，403 表示身份不匹配，429 表示繁忙。登录过期返回 `login_required`，监听保留检查点。请在实际部署前使用目标站点和真实登录流程验收。
+合成审批示例每页最多读取 128 条，与监听上限一致。超限时整页拒绝，数据不会被截断。页面结构改变、缺少刷新完成信号、额外域名或业务站点依赖写请求时，查询会失败。失败不会被当作空列表。
+
+单个会话一次处理一条查询。401 表示密钥无效，403 表示身份不匹配，409 表示查询期间会话已更换或断开，429 表示繁忙。登录过期返回 `login_required`，监听保留检查点。请在实际部署前使用目标站点和真实登录流程验收。

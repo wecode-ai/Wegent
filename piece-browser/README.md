@@ -20,7 +20,14 @@ Disconnecting in WeWork revokes that installation. In the browser, **更新个�
 
 ## Platform setup
 
-Use Node.js 24, the repository's Electron 43 and a protected Unix socket. Run `pnpm --filter @wegent/wework-electron build` to prepare the built-in browser scripts. The host must provide private graphical sessions and access control. The browser, runtime and assistant executor must all run on always-on hosts to keep monitoring while the user's computer is off.
+Use Node.js 24, the repository's Electron 43 and a protected Unix socket. The host must provide private graphical sessions and access control. The browser, runtime and assistant executor must all run on always-on hosts to keep monitoring while the user's computer is off.
+
+Start each command block at the repository root. Electron has its own pnpm workspace. Install its dependencies before the first build, then build the browser scripts.
+
+```sh
+pnpm --dir wework/electron install --frozen-lockfile
+pnpm --dir wework/electron run build
+```
 
 1. Prepare a broker-owned directory with mode 0750. Restrict group access to authorized workers. Protect all parent directories and allow only the broker to read its TLS key. Forward TCP port 443 on the trusted private DNS name to port 8443 on loopback. Allow inbound connections only from the Piece Runtime. Disable logging of credentials, pages and response bodies.
 
@@ -38,7 +45,7 @@ export PIECE_BROWSER_SOCKET=/run/wegent-reader/session.sock
 export PIECE_BROWSER_ORIGIN=https://work.example.internal
 export PIECE_BROWSER_LOGIN_ORIGINS=https://sso.example.internal
 export PIECE_BROWSER_OWNER_LABEL='Your display name'
-pnpm --filter @wegent/wework-electron exec electron ../../piece-browser/main.mjs
+pnpm --dir wework/electron exec electron ../../piece-browser/main.mjs
 ```
 
 3. Build in a trusted environment. Start at the repository root. Use a host whose TLS certificate and DNS name the runtime can verify. Review the code, host, version, read-only operation and selected outputs before publishing.
@@ -58,4 +65,6 @@ The runtime reads the library. The installer reads the directory including the p
 
 Set `PIECE_BROWSER_PROFILE` on both sides to the absolute path of a local module reviewed by the operator. The [default reader](profiles/approvals.mjs) targets a synthetic approvals page. Keep site routes, selectors and account checks in the private deployment module outside the repository. Export a default object with a display name, fixed path, sign-in route, verification parameters, query parser, read operation, refresh checks and field extraction. Give each site a distinct service address and socket. Supply a corresponding Activepieces action. No assistant or authorization code changes are necessary.
 
-The example rejects unsupported request methods, unexpected origins, unrecognized layouts and ambiguous refreshes. An unsuccessful read never counts as an empty page. Each session serves one read at a time. An invalid key returns 401, identity mismatch 403 and overload 429. An expired login returns `login_required` and leaves the watch checkpoint intact. Validate the actual site and sign-in flow before deployment.
+The synthetic approvals example accepts up to 128 rows per page, matching the watch limit. It rejects an oversized page in full without truncating the data. It also rejects unsupported request methods, unexpected origins, unrecognized layouts and ambiguous refreshes. An unsuccessful read never counts as an empty page.
+
+Each session serves one read at a time. An invalid key returns 401, an identity mismatch returns 403, a session replaced or disconnected during a read returns 409, and overload returns 429. An expired login returns `login_required` and leaves the watch checkpoint intact. Validate the actual site and sign-in flow before deployment.

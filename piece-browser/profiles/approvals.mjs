@@ -80,8 +80,9 @@ function view(report) {
   const table = one('#sample-approvals thead tr')
   const pager = one('#sample-pages')
   if (!table || !pager) return { loading: true }
-  const raw = visible('#sample-approvals tbody tr')
-  if (raw.length > 200) return { denied: true }
+  // Reject oversized tables before requesting layout or copying any cells.
+  const raw = document.querySelectorAll('#sample-approvals tbody tr')
+  if (raw.length > 128) return { denied: true }
   const rows = []
   for (const row of raw) {
     if (row.cells.length !== 5) return { denied: true }

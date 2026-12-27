@@ -134,8 +134,29 @@ test(
     const renewed = await register(first)
     assert(renewed.key && renewed.key !== key)
     assert.equal((await query(key))[0], 401)
+    const reading = Promise.withResolvers()
+    const page = Promise.withResolvers()
+    first.replace({
+      query() {
+        reading.resolve()
+        return page.promise
+      },
+      close() {
+        page.reject(new Error('Page closed'))
+      },
+    })
+    const interrupted = query(renewed.key)
+    await reading.promise
     first.replace(select(ready('first')))
+    assert.deepEqual(await interrupted, [409, { error: 'session_changed' }])
     assert.deepEqual(await query(renewed.key), [200, ready('first')])
+    first.replace({
+      async query() {
+        throw new Error('Page unavailable')
+      },
+      close() {},
+    })
+    assert.deepEqual(await query(renewed.key), [502, { error: 'page_unavailable' }])
     first.replace({
       async query() {
         throw new LoginRequired()

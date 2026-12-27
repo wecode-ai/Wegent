@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
+import { requestExecutor } from './executor-rpc.mjs'
 import { testId } from './plugin-regression-fixture.mjs'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
 import { isNativeApprovalReviewRequest } from './native-approval-model.mjs'
@@ -65,7 +66,7 @@ export function assistantConnectorReply(body, response, sequence) {
   return true
 }
 
-function marketplaceControls(control, uiTimeoutMs, captureScreenshot) {
+function marketplaceControls(control, uiTimeoutMs, capture) {
   const click = id => control.command('clickWhenEnabled', testId(id), { timeoutMs: uiTimeoutMs })
   const wait = (id, visible = true) =>
     control.command('waitFor', testId(id), { visible, timeoutMs: uiTimeoutMs })
@@ -78,21 +79,84 @@ function marketplaceControls(control, uiTimeoutMs, captureScreenshot) {
     await fill('assistant-market-search', piece)
     await click('assistant-market-choose-' + piece)
     await click(`assistant-market-tool-${piece}-${action}`)
-    await captureScreenshot(control, 'assistant-market-choose-' + piece + '.png')
+    await capture('choose-' + piece)
     await click('assistant-market-install-' + piece)
     await wait('assistant-market-app-' + piece)
   }
   return { openConnections, install, click, wait, fill }
 }
 
-async function askAssistant(control, modelResponseTimeoutMs, captureScreenshot) {
+async function askAssistant(control, modelResponseTimeoutMs, capture) {
   const chat =
     '[data-workspace-tab-content][aria-hidden="false"] [data-testid="stand-in-conversation"]'
   await selectE2EModel(control, undefined, undefined, chat)
   await control.command('fill', chat + ' ' + testId('chat-message-input'), { value: prompt })
   await control.command('clickWhenEnabled', chat + ' ' + testId('send-message-button'))
   await control.command('waitFor', chat, { text: answer(42), timeoutMs: modelResponseTimeoutMs })
-  await captureScreenshot(control, 'assistant-market-conversation.png')
+  await capture('conversation')
+}
+
+// Saving just the marketplace scope must not commit or erase an unrelated edit.
+async function verifySavedWatch({ control, userId, uiTimeoutMs, capture, post }) {
+  const { click, fill, install, wait } = marketplaceControls(control, uiTimeoutMs, capture)
+  const piece = 'local-records'
+  const action = 'convert_text_to_json'
+  const records = [{ id: 42 }]
+  const text = JSON.stringify({ records })
+  const preferences = testId('stand-in-preferences')
+  const readProfile = async () =>
+    (await requestExecutor(control, 'runtime.stand_in.personal.get', { userId }, uiTimeoutMs))
+      .primary
+  const save = async () => {
+    await click('stand-in-primary-save')
+    await wait('stand-in-primary-save', false)
+    return readProfile()
+  }
+  await click('stand-in-primary-back-to-settings')
+  await wait('stand-in-preferences')
+  const original = await control.command('getValue', preferences)
+  const draft = original + ' Unsaved preference'
+  const before = await readProfile()
+  await fill('stand-in-preferences', draft)
+  await click('stand-in-primary-connections-open')
+  await click('stand-in-add-marketplace-connection')
+  await wait('assistant-market-search')
+  await install(piece, action)
+  await click('assistant-watch-open-' + piece)
+  await fill('assistant-watch-field-' + piece + '-text', text)
+  await click('assistant-watch-add-' + piece)
+  await wait('assistant-watch-targets-' + piece)
+  const saved = await save()
+  const watch = saved.connections.find(source => source.kind === action)
+  assert.deepEqual(watch?.arguments, { text })
+  assert.equal(saved.preferences ?? '', before?.preferences ?? '')
+  await click('stand-in-connections-back')
+  await click('stand-in-primary-back-to-settings')
+  await wait('stand-in-preferences')
+  assert.equal(await control.command('getValue', preferences), draft)
+  await click('stand-in-primary-profile-close')
+  await click('stand-in-primary-discard')
+  await wait('stand-in-profile-panel', false)
+  await openStandInSettings(control)
+  await wait('stand-in-preferences')
+  assert.equal(await control.command('getValue', preferences), original)
+  await click('stand-in-primary-connections-open')
+  await click('assistant-market-manage-' + piece)
+  await control.command('waitFor', testId('assistant-watch-targets-' + piece), { text })
+  await capture('saved-watch')
+  // Query the saved target directly. CI need not wait for the scheduler's next cycle.
+  const query = { name: watch.profile + '__' + watch.kind, arguments: watch.arguments }
+  const result = await post('call', query)
+  assert.equal(result.is_error, false)
+  assert.deepEqual(JSON.parse(result.content[0].text), { records })
+  const snapshot = await post('observe', query)
+  assert.equal(Object.keys(snapshot.items).length, records.length)
+  await click('assistant-watch-remove-' + watch.id)
+  const cleared = await save()
+  assert.ok(!cleared.connections?.some(source => source.id === watch.id))
+  await click('assistant-market-remove-' + piece)
+  await click('assistant-market-confirm-remove')
+  await wait('assistant-market-app-' + piece, false)
 }
 
 export async function verifyAssistantConnectors({
@@ -104,23 +168,30 @@ export async function verifyAssistantConnectors({
   modelResponseTimeoutMs,
   captureScreenshot,
 }) {
+  // Personal settings and conversations must stay out of uploaded CI artifacts.
+  const capture = name => {
+    if (
+      !process.env.CI &&
+      !process.env.GITHUB_ACTIONS &&
+      process.env.WEWORK_E2E_SCREENSHOTS === 'all'
+    ) {
+      return captureScreenshot(control, 'assistant-market-' + name + '.png')
+    }
+  }
   const member = await api('/api/users/me', { authToken })
   assert.equal(member.role, 'user')
   const { openConnections, install, click, wait, fill } = marketplaceControls(
     control,
     uiTimeoutMs,
-    captureScreenshot
+    capture
   )
-  const tools = async () =>
-    (
-      await api('/api/assistant-connectors/tools', {
-        method: 'POST',
-        authToken,
-        body: { user_id: member.id, assistant_id: '@primary' },
-      })
-    ).tools
-      .map(tool => tool.raw_tool_name)
-      .sort()
+  const post = (operation, query = {}) =>
+    api('/api/assistant-connectors/' + operation, {
+      method: 'POST',
+      authToken,
+      body: { user_id: member.id, assistant_id: '@primary', ...query },
+    })
+  const tools = async () => (await post('tools')).tools.map(tool => tool.raw_tool_name).sort()
   await prepareStandInOnboardingFixture(control, backend, uiTimeoutMs, authToken)
   await control.command('navigate', 'body', { value: '/stand-in' })
   await click('stand-in-primary-open')
@@ -133,22 +204,22 @@ export async function verifyAssistantConnectors({
   assert.deepEqual(await tools(), ['addition_math'])
   await click('assistant-market-credentials-github')
   await wait('connector-credential-token')
-  await captureScreenshot(control, 'assistant-market-authorization.png')
+  await capture('authorization')
   // The credential is local to this grant. We never call an external account.
   await fill('connector-credential-token', randomBytes(24).toString('hex'))
   await click('save-connector-credentials')
   await wait('assistant-market-disconnect-github')
   await click('assistant-watch-open-github')
   await wait('assistant-watch-field-github-issue_number')
-  await captureScreenshot(control, 'assistant-market-watch.png')
+  await capture('watch')
   await click('assistant-watch-cancel-github')
   await click('stand-in-primary-profile-close')
-  await askAssistant(control, modelResponseTimeoutMs, captureScreenshot)
+  await askAssistant(control, modelResponseTimeoutMs, capture)
   await openConnections()
   await wait('assistant-market-summary')
   await wait('assistant-market-app-math-helper')
   await wait('assistant-market-disconnect-github')
-  await captureScreenshot(control, 'assistant-market-summary.png')
+  await capture('summary')
   await click('assistant-market-disconnect-github')
   await click('assistant-market-confirm-disconnect')
   await wait('assistant-market-disconnect-github', false)
@@ -158,5 +229,7 @@ export async function verifyAssistantConnectors({
     await click('assistant-market-confirm-remove')
     await wait('assistant-market-app-' + piece, false)
   }
+  assert.deepEqual(await tools(), [])
+  await verifySavedWatch({ control, userId: member.id, uiTimeoutMs, capture, post })
   assert.deepEqual(await tools(), [])
 }

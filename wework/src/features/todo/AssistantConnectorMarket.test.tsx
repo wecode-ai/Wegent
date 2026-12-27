@@ -110,6 +110,59 @@ test('opening the installed tab while a summary is in flight keeps the watch edi
   }
 })
 
+test('finishing an install on the installed tab keeps existing watch controls available', async () => {
+  const installing = Promise.withResolvers<Response>()
+  const loading = Promise.withResolvers<Response>()
+  const existing = installation('Existing', [
+    { name: 'read', description: 'Read', mode: 'updated', input_schema: { properties: {} } },
+  ])
+  const added = {
+    ...installation('Another', []),
+    piece: 'another',
+    app: { ...existing.app, slug: 'another', name: 'Another' },
+  }
+  let installed = false
+  const request = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+    if (String(url).endsWith('/search'))
+      return Response.json({
+        items: [
+          {
+            ...added,
+            name: 'Another',
+            available: true,
+            auth_type: 'none',
+            revision: 'a'.repeat(64),
+            tools: [{ name: 'read', description: 'Read' }],
+          },
+        ],
+        total: 1,
+      })
+    if (String(url).endsWith('/install')) return installing.promise
+    if (!JSON.parse(String(options?.body)).include_watches) return installationList('Existing')
+    if (!installed) return loading.promise
+    return Response.json({ items: [existing, added] })
+  })
+  try {
+    render(connectionPanel('@primary'))
+    fireEvent.click(screen.getByTestId('stand-in-add-marketplace-connection'))
+    const choose = await screen.findByTestId('assistant-market-choose-another')
+    await waitFor(() => expect(choose).toBeEnabled())
+    fireEvent.click(choose)
+    fireEvent.click(screen.getByTestId('assistant-market-tool-another-read'))
+    fireEvent.click(screen.getByTestId('assistant-market-install-another'))
+    fireEvent.click(screen.getByTestId('assistant-market-installed'))
+    await act(async () => {
+      installed = true
+      installing.resolve(Response.json(added))
+    })
+    await act(async () => loading.resolve(Response.json({ items: [existing] })))
+    expect(await screen.findByTestId('assistant-market-app-another')).toBeInTheDocument()
+    expect(await screen.findByTestId('assistant-watch-open-sample')).toBeEnabled()
+  } finally {
+    request.mockRestore()
+  }
+})
+
 test.each([false, true])(
   'a removed installation’s watches can be deleted individually after the full list loads (reinstalled: %s)',
   async reinstalled => {

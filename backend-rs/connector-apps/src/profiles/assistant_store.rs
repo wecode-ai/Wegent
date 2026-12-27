@@ -189,6 +189,7 @@ fn same_install(previous: &Profile, requested: &Profile) -> bool {
         && previous.release == requested.release
         && previous.piece == requested.piece
         && previous.tools == requested.tools
+        && previous.fields == requested.fields
 }
 
 pub(super) async fn install(
@@ -381,6 +382,13 @@ pub(crate) mod tests {
     fn only_identical_requests_reuse_a_private_activation() {
         let first = request("@primary", "1.0.0", "read");
         assert!(same_install(&first, &request("@primary", "1.0.0", "read")));
+        let mut with_form = request("@primary", "1.0.0", "read");
+        with_form.fields.push(crate::profiles::CredentialField {
+            key: "credential".into(),
+            label: "Personal credential".into(),
+            secret: true,
+        });
+        assert!(!same_install(&first, &with_form));
         assert!(!same_install(&first, &request("other", "1.0.0", "read")));
         assert!(!same_install(&first, &request("@primary", "2.0.0", "read")));
         assert!(!same_install(&first, &request("@primary", "1.0.0", "list")));

@@ -139,6 +139,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     async fn poll_connection_stand_ins(&self) -> Result<(), AppIpcError> {
+        self.reconcile_watch_account();
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         for settings in store
             .all_personal_stand_ins(&self.device_id)
@@ -165,7 +166,7 @@ impl RuntimeWorkRpcHandler {
             }
             let store_ref = &store;
             let version = &settings["version"];
-            self.schedule_watches(user, version, &mut sources)?;
+            self.schedule_watches(&store, user, version, &mut sources)?;
             let mut collection = stream::iter(sources.into_values())
                 .map(|(source, roles)| async move {
                     self.poll_stand_in_connection_source(store_ref, user, &source, &roles, version)
@@ -263,6 +264,11 @@ impl RuntimeWorkRpcHandler {
         let outcome = self
             .collect_connection_source(store, user, source, roles, &state, version)
             .await;
+        if source_provider(source) == CONNECTOR_MARKET_PROVIDER
+            && self.watch_account() != Some(user)
+        {
+            return Ok(None);
+        }
         save_collection_result(store, user, source, version, &state, outcome)
     }
 

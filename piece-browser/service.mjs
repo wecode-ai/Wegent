@@ -35,6 +35,8 @@ export function personalSession(onLoginRequired) {
       lifetime.throwIfAborted()
       return result
     } catch (error) {
+      // Closing a replaced view can reject its query before it observes the abort.
+      controller.signal.throwIfAborted()
       if (
         current === selected &&
         (error instanceof LoginRequired || error instanceof OwnerMismatch)
@@ -92,7 +94,10 @@ export async function connectWorker({ socketPath, profile, session }) {
             channel.send({ status: 200, result })
           }
         },
-        error => channel.send({ status: error instanceof OwnerMismatch ? 403 : 502 })
+        error => {
+          if (error instanceof OwnerMismatch) return channel.send({ status: 403 })
+          channel.send({ status: selected !== session.selected() ? 409 : 502 })
+        }
       )
       .finally(() => {
         active = undefined

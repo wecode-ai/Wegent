@@ -58,6 +58,10 @@ test('the published action distinguishes a site sign-in prompt from an invalid p
 
 test('deny inconsistent pages, malformed login responses and invalid filters', () => {
   const query = parseQuery({})
+  const records = Array.from({ length: 129 }, (_, i) => [String(i), ...row.slice(1)])
+  const full = size => ({ ...page, total: size, pageSize: size, rows: records.slice(0, size) })
+  assert.equal(decodePage(full(128), query).items.length, 128)
+  assert.throws(() => decodePage(full(129), query))
   assert.throws(() => parseQuery({ status: 'unknown' }))
   assert.throws(() => parseQuery({ page: 1.5 }))
   assert.throws(() => decodePage({ state: 'login_required', rows: [] }, query))

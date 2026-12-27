@@ -569,7 +569,7 @@ The conversation header shows the selected team and lead. **Automatic project ev
 
 The execution device checks about every five minutes while online. The first check and the first check after a credential change establish a baseline. A watch compares the results returned by each query. It may miss transient changes between checks. It does not subscribe to provider webhooks or authorize other actions.
 
-**Connections** shows the installed versions for this assistant. Choose **Manage** to replace credentials or disconnect. To remove an app, delete its watches, save those changes, then choose **Remove**. This also revokes the credentials for that installation.
+**Connections** shows the installed versions for this assistant. Choose **Manage** to replace credentials or disconnect. To remove an app, delete its watches, save those changes, then choose **Remove**. Removal clears the credentials saved for this installation. To invalidate the token or key itself, revoke it at the issuing service.
 
 ## Connect GitHub and GitLab
 

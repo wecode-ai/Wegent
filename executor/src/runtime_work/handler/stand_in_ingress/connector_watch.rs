@@ -17,11 +17,22 @@ const MAX_BACKOFF_MS: i64 = 60 * 60 * 1000;
 
 // One active account per executor. Cache scheduling metadata only. Durable
 // state and event replay always use the store, including after a restart.
-#[derive(Default)]
 pub(super) struct Schedule {
     owner: Option<(i64, i64)>,
     deadlines: BTreeMap<String, Option<i64>>,
-    job: Option<tokio::task::JoinHandle<()>>,
+    jobs: BTreeMap<String, tokio::task::JoinHandle<()>>,
+    slots: Arc<Semaphore>,
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Self {
+            owner: None,
+            deadlines: BTreeMap::new(),
+            jobs: BTreeMap::new(),
+            slots: Arc::new(Semaphore::new(OBSERVATION_CONCURRENCY)),
+        }
+    }
 }
 
 pub(super) fn recipient(identity: &Value, source: &Value) -> Value {
@@ -44,32 +55,37 @@ pub(super) fn validate_version(
     {
         Ok(())
     } else {
-        Err(AppIpcError::new(
-            "connection_configuration_changed",
-            "Assistant watch settings changed",
-        ))
+        Err(configuration_changed())
     }
 }
 
 impl Schedule {
+    fn reset(&mut self) {
+        for job in std::mem::take(&mut self.jobs).into_values() {
+            job.abort();
+        }
+        self.owner = None;
+        self.deadlines.clear();
+    }
+
     fn take_due(&mut self, owner: (i64, i64), mut watches: Sources, now: i64) -> Sources {
         if self.owner != Some(owner) {
-            if let Some(job) = self.job.take() {
-                job.abort();
-            }
+            self.reset();
             self.owner = Some(owner);
-            self.deadlines.clear();
         }
-        if self.job.as_ref().is_some_and(|job| !job.is_finished()) {
-            return Sources::new();
-        }
+        self.jobs.retain(|_, job| !job.is_finished());
         self.deadlines.retain(|key, due| {
-            watches.contains_key(key)
-                && due.is_some_and(|at| at > now && at <= now + MAX_BACKOFF_MS)
+            watches.contains_key(key) && due.is_none_or(|at| at > now && at <= now + MAX_BACKOFF_MS)
         });
-        watches.retain(|key, _| !self.deadlines.contains_key(key));
-        // A retry may arrive after a failure is saved but before this batch
-        // finishes. Only cache a deadline if its in-flight slot is still here.
+        // Bound pending work to one job per installation, even when a
+        // queued or running request spans several maintenance ticks.
+        watches.retain(|key, (source, _)| {
+            self.deadlines.get(key).is_none_or(Option::is_none)
+                && !source["profile"]
+                    .as_str()
+                    .is_some_and(|p| self.jobs.contains_key(p))
+        });
+        // Manual retry removes the slot, so a late completion cannot reset it.
         self.deadlines
             .extend(watches.keys().map(|key| (key.clone(), None)));
         watches
@@ -77,6 +93,28 @@ impl Schedule {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn watch_account(&self) -> Option<i64> {
+        self.backend_connection
+            .lock()
+            .ok()?
+            .as_ref()?
+            .authenticated_user_id
+    }
+
+    // Run before filtering out other owners. The active account may not
+    // have any assistants, so no replacement schedule is guaranteed.
+    pub(super) fn reconcile_watch_account(&self) {
+        let current = self.watch_account();
+        let mut subscribers = self
+            .connection_subscribers
+            .lock()
+            .expect("connection subscriber lock");
+        let schedule = &mut subscribers.watches;
+        if schedule.owner.is_some_and(|(id, _)| Some(id) != current) {
+            schedule.reset();
+        }
+    }
+
     pub(in crate::runtime_work::handler) fn invalidate_watch_deadline(
         &self,
         user: i64,
@@ -97,6 +135,7 @@ impl RuntimeWorkRpcHandler {
     // Keep long vendor requests outside the plugin polling budget.
     pub(super) fn schedule_watches(
         &self,
+        store: &LocalTaskStore,
         user: i64,
         version: &Value,
         sources: &mut Sources,
@@ -106,25 +145,15 @@ impl RuntimeWorkRpcHandler {
                 source_provider(source) == CONNECTOR_MARKET_PROVIDER
             })
             .collect();
-        if watches.is_empty() {
+        if watches.is_empty() || self.watch_account() != Some(user) {
             let mut subscribers = self
                 .connection_subscribers
                 .lock()
                 .expect("connection subscriber lock");
             let schedule = &mut subscribers.watches;
             if schedule.owner.is_some_and(|(id, _)| id == user) {
-                if let Some(job) = schedule.job.take() {
-                    job.abort();
-                }
-                *schedule = Schedule::default();
+                schedule.reset();
             }
-            return Ok(());
-        }
-        if self
-            .backend_connection_snapshot()?
-            .and_then(|c| c.authenticated_user_id)
-            != Some(user)
-        {
             return Ok(());
         }
         let owner = (user, version.as_i64().ok_or_else(denied)?);
@@ -134,20 +163,6 @@ impl RuntimeWorkRpcHandler {
             .expect("connection subscriber lock");
         let schedule = &mut subscribers.watches;
         let due = schedule.take_due(owner, watches, chrono::Utc::now().timestamp_millis());
-        if !due.is_empty() {
-            let handler = self.clone();
-            schedule.job = Some(tokio::spawn(async move {
-                if let Err(error) = handler.collect_watches(owner, due).await {
-                    log_executor_event("Assistant watches deferred", &[("code", error.code)]);
-                }
-            }));
-        }
-        Ok(())
-    }
-
-    async fn collect_watches(&self, owner: (i64, i64), due: Sources) -> Result<(), AppIpcError> {
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
-        let version = json!(owner.1);
         // One installation may share a single browser session across all
         // query parameters. Serialize it without blocking other profiles.
         let mut profiles = BTreeMap::<String, Sources>::new();
@@ -158,23 +173,18 @@ impl RuntimeWorkRpcHandler {
                 .or_default()
                 .insert(key, (source, roles));
         }
-        let mut pending = stream::iter(profiles.into_values())
-            .map(|watches| self.collect_profile(&store, owner.0, &version, watches))
-            .buffer_unordered(OBSERVATION_CONCURRENCY);
-        while let Some(deadlines) = pending.next().await {
-            let mut subscribers = self
-                .connection_subscribers
-                .lock()
-                .expect("connection subscriber lock");
-            let schedule = &mut subscribers.watches;
-            if schedule.owner != Some(owner) {
-                break;
-            }
-            for (key, at) in deadlines {
-                if let Some(slot) = schedule.deadlines.get_mut(&key) {
-                    *slot = Some(at);
-                }
-            }
+        for (profile, watches) in profiles {
+            let handler = self.clone();
+            let store = store.clone();
+            let slots = schedule.slots.clone();
+            schedule.jobs.insert(
+                profile,
+                tokio::spawn(async move {
+                    handler
+                        .collect_profile(&store, owner, &slots, watches)
+                        .await;
+                }),
+            );
         }
         Ok(())
     }
@@ -182,24 +192,43 @@ impl RuntimeWorkRpcHandler {
     async fn collect_profile(
         &self,
         store: &LocalTaskStore,
-        user: i64,
-        version: &Value,
+        owner: (i64, i64),
+        slots: &Semaphore,
         watches: Sources,
-    ) -> Vec<(String, i64)> {
-        let mut deadlines = Vec::with_capacity(watches.len());
+    ) {
+        let version = json!(owner.1);
         for (key, (source, roles)) in watches {
-            match self
-                .poll_stand_in_connection_source(store, user, &source, &roles, version)
+            // Queue a single read at a time so a large installation cannot
+            // monopolize the runtime while other installations are waiting.
+            let Ok(_slot) = slots.acquire().await else {
+                return;
+            };
+            // A queued read may outlive a logout between maintenance ticks.
+            if self.watch_account() != Some(owner.0) {
+                return;
+            }
+            let at = match self
+                .poll_stand_in_connection_source(store, owner.0, &source, &roles, &version)
                 .await
             {
-                Ok(Some(at)) => deadlines.push((key, at)),
-                Ok(None) => {}
+                Ok(at) => at,
                 Err(error) => {
-                    log_executor_event("Assistant watch deferred", &[("code", error.code)])
+                    log_executor_event("Assistant watch deferred", &[("code", error.code)]);
+                    continue;
                 }
+            };
+            let mut subscribers = self
+                .connection_subscribers
+                .lock()
+                .expect("connection subscriber lock");
+            let schedule = &mut subscribers.watches;
+            if schedule.owner != Some(owner) {
+                return;
+            }
+            if let Some(slot) = schedule.deadlines.get_mut(&key) {
+                *slot = at;
             }
         }
-        deadlines
     }
 }
 
@@ -234,6 +263,13 @@ fn denied() -> AppIpcError {
     AppIpcError::new(
         "permission_denied",
         "Connector watch requires the owning assistant and account",
+    )
+}
+
+fn configuration_changed() -> AppIpcError {
+    AppIpcError::new(
+        "connection_configuration_changed",
+        "Assistant watch settings or connection changed",
     )
 }
 
@@ -296,13 +332,20 @@ impl RuntimeWorkRpcHandler {
         .json(&json!({"user_id":user,"assistant_id":assistant,"name":name,
                 "arguments":source["arguments"]}))
         .send()
-        .await
-        .map_err(|_| unavailable())?;
-        let observation = Observation::read(response).await?;
-        if self.backend_connection_snapshot()?.as_ref() != Some(&connection) || stopped()? {
+        .await;
+        let observation = match response {
+            Ok(response) => Observation::read(response).await,
+            Err(_) => Err(unavailable()),
+        };
+        // Even a failed read belongs to the connection that started it.
+        // Never back off a replacement credential on a stale rejection.
+        if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
+            return Err(configuration_changed());
+        }
+        if stopped()? {
             return Err(denied());
         }
-        observation.page(source, checkpoint)
+        observation?.page(source, checkpoint)
     }
 }
 
@@ -461,6 +504,7 @@ async fn private_watch_rebaselines_and_enqueues_only_owned_changes() {
 
     let requests = Arc::new(AtomicUsize::new(0));
     let count = requests.clone();
+    let backend = handler.backend_connection.clone();
     let server = serve_watch_api(&handler, post(move |headers: HeaderMap, Json(body): Json<Value>| async move {
             assert_eq!(headers["authorization"],"Bearer desktop-session");
             assert_eq!(body, json!({"user_id":7,"assistant_id":"review",
@@ -474,6 +518,21 @@ async fn private_watch_rebaselines_and_enqueues_only_owned_changes() {
                 7 => return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"detail":"private-report"}))),
                 8 => ("c","4"),
                 9 => ("c","5"),
+                10 | 11 => {
+                    backend.lock().unwrap().as_mut().unwrap().authenticated_user_id = Some(8);
+                    if index == 10 {
+                        return (StatusCode::BAD_GATEWAY, Json(Value::Null));
+                    }
+                    ("c","6")
+                }
+                12 | 13 => {
+                    backend.lock().unwrap().as_mut().unwrap().auth_token = "replacement-session".into();
+                    if index == 12 {
+                        return (StatusCode::FORBIDDEN, Json(Value::Null));
+                    }
+                    ("c","6")
+                }
+                14 => return (StatusCode::FORBIDDEN, Json(Value::Null)),
                 _ => ("b","?"),
             };
             (StatusCode::OK,Json(json!({"revision":revision.repeat(64),"digest":digest.repeat(64),"result":"private-report"})))
@@ -509,7 +568,7 @@ async fn private_watch_rebaselines_and_enqueues_only_owned_changes() {
     let schedule = || {
         let mut sources = collection_sources(&stand_in_identities(&settings));
         handler
-            .schedule_watches(7, &settings["version"], &mut sources)
+            .schedule_watches(&store, 7, &settings["version"], &mut sources)
             .unwrap();
         assert!(sources.is_empty());
         handler
@@ -517,8 +576,8 @@ async fn private_watch_rebaselines_and_enqueues_only_owned_changes() {
             .lock()
             .unwrap()
             .watches
-            .job
-            .take()
+            .jobs
+            .remove(slug)
     };
     schedule().unwrap().await.unwrap();
     assert!(pending(&source, &read()));
@@ -582,11 +641,88 @@ async fn private_watch_rebaselines_and_enqueues_only_owned_changes() {
     advance();
     poll().await.unwrap();
     assert_eq!(store.stand_in_events(7).unwrap().len(), 2);
+    // Hold all permits so the old account still has queued work while the
+    // new account has no saved assistants and will never call schedule_watches.
+    let slots = handler
+        .connection_subscribers
+        .lock()
+        .unwrap()
+        .watches
+        .slots
+        .clone();
+    let held = slots.acquire_many(3).await.unwrap();
+    let prior = advance();
+    handler.invalidate_watch_deadline(7, &source);
+    let mut sources = collection_sources(&stand_in_identities(&settings));
+    handler
+        .schedule_watches(&store, 7, &settings["version"], &mut sources)
+        .unwrap();
+    let original = handler.backend_connection_snapshot().unwrap();
+    handler
+        .backend_connection
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .authenticated_user_id = Some(8);
+    handler.poll_connection_stand_ins().await.unwrap();
+    assert!(handler
+        .connection_subscribers
+        .lock()
+        .unwrap()
+        .watches
+        .jobs
+        .is_empty());
+    drop(held);
+    // Both a late failure and a late success must leave the cursor, retry
+    // state and event queue untouched when the account or credential changes.
+    for expected in 11..=14 {
+        *handler.backend_connection.lock().unwrap() = original.clone();
+        poll().await.unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), expected);
+        assert_eq!(read(), prior);
+        assert_eq!(store.stand_in_events(7).unwrap().len(), 2);
+    }
+    *handler.backend_connection.lock().unwrap() = original;
+    poll().await.unwrap();
+    assert_eq!(read()["error"]["code"], "permission_denied");
+    assert!(collection_retry_pending(&read(), &settings["version"]));
+    assert_eq!(read()["checkpoint"], prior["checkpoint"]);
     let mut updated = settings.clone();
     updated["roles"][0]["connections"] = json!([]);
     store.save_personal_stand_in(7, "device", updated).unwrap();
     assert!(validate_version(&store, 7, &settings["version"]).is_err());
     server.abort();
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn pending_installation_does_not_block_another_due_watch() {
+    let owner = (7, 12);
+    let watches = || {
+        Sources::from([
+            ("a".into(), (json!({"profile":"slow"}), vec![])),
+            ("b".into(), (json!({"profile":"ready"}), vec![])),
+        ])
+    };
+    let mut schedule = Schedule::default();
+    let _ = schedule.take_due(owner, watches(), 0);
+    let (held, canceled) = oneshot::channel::<()>();
+    let slow = tokio::spawn(async move {
+        let _held = held;
+        std::future::pending::<()>().await;
+    });
+    schedule.jobs.insert("slow".into(), slow);
+    let due = INTERVAL_MS as i64;
+    schedule.deadlines.insert("b".into(), Some(due));
+    assert!(schedule.take_due(owner, watches(), due - 1).is_empty());
+    let ready = schedule.take_due(owner, watches(), due);
+    assert_eq!(ready.keys().collect::<Vec<_>>(), ["b"]);
+    assert_eq!(schedule.take_due((7, 13), watches(), due).len(), 2);
+    tokio::time::timeout(std::time::Duration::from_secs(1), canceled)
+        .await
+        .expect("a new activation must cancel pending reads")
+        .unwrap_err();
 }
 
 #[cfg(test)]
@@ -745,20 +881,16 @@ async fn watches_serialize_each_installation_but_different_profiles_overlap() {
     )
     .await;
     handler
-        .schedule_watches(7, &settings["version"], &mut sources)
+        .schedule_watches(&store, 7, &settings["version"], &mut sources)
         .unwrap();
-    let job = handler
-        .connection_subscribers
-        .lock()
-        .unwrap()
-        .watches
-        .job
-        .take()
-        .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), job)
-        .await
-        .expect("three distinct connector profiles should reach the server together")
-        .unwrap();
+    let jobs = std::mem::take(&mut handler.connection_subscribers.lock().unwrap().watches.jobs);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        futures_util::future::try_join_all(jobs.into_values()),
+    )
+    .await
+    .expect("three distinct connector profiles should reach the server together")
+    .unwrap();
     for source in settings["roles"][0]["connections"].as_array().unwrap() {
         let state = store.stand_in_source(7, source).unwrap();
         assert_eq!(state["checkpoint"]["digest"], "d".repeat(64));

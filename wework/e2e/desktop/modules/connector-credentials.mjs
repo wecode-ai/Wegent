@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { cp, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -29,7 +29,7 @@ async function buildCatalog(source, stage) {
   const run = promisify(execFile)
   await run(
     'npm',
-    ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline'],
+    ['ci', '--include=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline'],
     {
       cwd: stage,
       timeout: 45_000,
@@ -42,6 +42,23 @@ async function buildCatalog(source, stage) {
   const fixture = new URL('../fixtures/jira-credential-catalog.json', import.meta.url)
   const { 'jira-cloud': jira } = JSON.parse(await readFile(fixture, 'utf8'))
   assert.deepEqual({ info: pieceInfo('jira-cloud'), tools: toolsFor('jira-cloud') }, jira)
+}
+
+// Publish the lockfile's real JSON parser as a private, local-only release.
+// A saved watch can run immediately, so never arm one against a vendor account.
+async function publishLocalRecords(stage, library) {
+  const { inspect, publish } = await import(pathToFileURL(join(stage, 'import.mjs')).href)
+  const pkg = join(stage, 'local-records')
+  await cp(join(stage, 'node_modules/@activepieces/piece-json'), pkg, { recursive: true })
+  const path = join(pkg, 'package.json')
+  const metadata = JSON.parse(await readFile(path, 'utf8'))
+  metadata.name = '@activepieces/piece-local-records'
+  await writeFile(path, JSON.stringify(metadata))
+  const tool = 'convert_text_to_json'
+  const review = { ...inspect(pkg).review, tools: [tool], outputs: { [tool]: ['records'] } }
+  publish(pkg, review, library, join(stage, 'directory/private'), {
+    [tool]: { path: '/records', id: '/id' },
+  })
 }
 
 // Share production discovery, installation and execution across both stories.
@@ -67,6 +84,7 @@ export async function startCredentialCatalog() {
     const { createRuntime } = await import(pathToFileURL(join(stage, 'server.mjs')).href)
     const { createInstaller } = await import(pathToFileURL(join(stage, 'installer.mjs')).href)
     const marketplaceDir = join(stage, 'market')
+    await publishLocalRecords(stage, marketplaceDir)
     const installer = await createInstaller({ key, libraryDir: marketplaceDir })
     return {
       backendEnv: {

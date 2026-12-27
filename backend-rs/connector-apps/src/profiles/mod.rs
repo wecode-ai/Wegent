@@ -26,7 +26,7 @@ use crate::{apps_installed::service::ConnectorApp, config, http_compat::FastApiE
 const PREFIX: &str = "piece-v1:";
 const CONFIG_ERROR: &str = "Private connector deployment configuration is unavailable";
 
-#[derive(Deserialize, Serialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CredentialField {
     pub key: String,

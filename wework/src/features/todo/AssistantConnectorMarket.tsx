@@ -70,16 +70,25 @@ type Section = 'all' | 'installed'
 function createInstallations(client: AssistantConnectorClient) {
   let editing = false
   const list = createAsyncResource('assistant-connectors', signal => client.list(signal, editing))
+  const ensureWatches = () => {
+    const { data, status } = list.getSnapshot()
+    if (editing && status === 'ready' && !data?.includeWatches) void list.reload()
+  }
   return {
     ...list,
     subscribe(listener: () => void, showWatches: boolean) {
       editing = showWatches
       const stop = list.subscribe(listener)
-      const { data, status } = list.getSnapshot()
-      if (editing && status === 'ready' && !data?.includeWatches) {
-        void list.reload()
-      }
+      ensureWatches()
       return stop
+    },
+    add(item: AssistantConnector, hasDraftWatches: boolean) {
+      list.update(previous => ({
+        items: new Map(previous?.items).set(item.piece, item),
+        includeWatches: (!previous?.items.size && !hasDraftWatches) || !!previous?.includeWatches,
+      }))
+      // A mutation cancels an in-flight list request, including a tab's schema upgrade.
+      ensureWatches()
     },
   }
 }
@@ -131,10 +140,7 @@ function Market({
       return
     const item = await client.install(offer, tools)
     if (!list.hasSubscribers()) return
-    list.update(previous => ({
-      items: new Map(previous?.items).set(item.piece, item),
-      includeWatches: (!previous?.items.size && !draft?.size) || !!previous?.includeWatches,
-    }))
+    list.add(item, !!draft?.size)
     setLatest(item.piece)
     setSection('installed')
   }

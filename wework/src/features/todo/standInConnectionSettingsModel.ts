@@ -1,5 +1,9 @@
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
-import type { StandInRole, StandInSourceConnection } from '@/api/personalStandIn'
+import {
+  connectionChangeEnablesIdentity,
+  type StandInRole,
+  type StandInSourceConnection,
+} from '@/api/personalStandIn'
 import type { TFunction } from 'i18next'
 import type { ConnectionProviderDescriptor, StandInExecutorApi } from '@/api/standIn'
 import { getStandInErrorMessage, reportStandInError } from '@/lib/stand-in-error-message'
@@ -77,6 +81,24 @@ export function connectionConfigurationChanges(
       ...(updated.connections ?? []).filter(scope => scope.providerId === view),
     ],
   }
+}
+
+/** Choose one commit boundary for the submitted fields and the device operation. */
+export function planRoleSave(
+  saved: StandInRole | undefined,
+  draft: StandInRole,
+  view: string | null,
+  changingDevice: boolean
+) {
+  // Market watches are assistant-owned. Native providers can read accounts
+  // on the draft device, so their settings must travel with a pending move.
+  const scopeOnSavedDevice = view === ASSISTANT_MARKET_VIEW || !changingDevice
+  if (view && saved && scopeOnSavedDevice) {
+    const role = { ...saved, ...connectionConfigurationChanges(saved, draft, view) }
+    role.enabled = saved.enabled || connectionChangeEnablesIdentity(saved, role)
+    return { kind: 'scope', role } as const
+  }
+  return { kind: changingDevice ? 'move' : 'settings', role: draft } as const
 }
 
 /** Rebase unsaved edits on the receipt without reviving old values for untouched sources. */

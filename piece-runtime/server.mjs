@@ -197,7 +197,7 @@ export function createRuntime({ key, concurrency = 4, libraryDir, marketplaceDir
         if (input.digest) return discover(res, input.digest)
         return respond(res, 200, { ...pieceInfo(input.piece), tools: toolsFor(input.piece) })
       }
-      // Keep the last slot available to interactive requests across all schedulers.
+      // Reserve one interactive slot when capacity permits. A single slot is shared.
       const background = req.headers['x-wegent-observation'] === '1'
       const limit = background ? Math.max(1, concurrency - 1) : concurrency
       if (active >= limit) return busy(res)
