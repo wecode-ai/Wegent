@@ -14,7 +14,7 @@ import {
   validChildToolSnapshot,
 } from './mobileProcessingBlocks'
 import { blockUpdates, chatReducer, type ChatAction } from './chatReducer'
-import { continuesCurrentSession } from './mobileSessionCursor'
+import { retainedSessionBoundary } from './mobileSessionCursor'
 import { resolveMobileUserInput, type MobileInputSettlement } from './requestUserInput'
 import {
   latestPageSource,
@@ -124,19 +124,13 @@ export function hydrateRuntimeTranscript(
     edges !== undefined &&
     transcript.historyPrunedThrough != null &&
     transcript.historyPrunedThrough !== edges.historyPrunedThrough
-  // Only closed sessions expire. Keep the active prefix if even its oldest
-  // cursor still points inside the same native thread.
-  const resetPagination =
-    loaded &&
-    (disjoint ||
-      edges?.invalidCursor === true ||
-      (pruned &&
-        !(
-          latest.verifiedOverlap &&
-          edges.oldest &&
-          !edges.oldest.sessionOffset &&
-          continuesCurrentSession(transcript, options.beforeCursor)
-        )))
+  const invalidated = pruned || edges?.invalidCursor !== undefined
+  const boundary =
+    invalidated && edges && !disjoint && latest.verifiedOverlap
+      ? retainedSessionBoundary(transcript, edges, options.beforeCursor)
+      : undefined
+  const resetPagination = loaded && (disjoint || (invalidated && !boundary))
+  const rewind = boundary === 'active' ? undefined : boundary
   const disjointRecovery = recovering && disjoint
   const snapshotTurns = new Set<string>()
   const questions = new Set<string>()
@@ -233,6 +227,7 @@ export function hydrateRuntimeTranscript(
   const retained: ChatMessage[] = []
   let historyPrefix = 0
   previous.forEach((message, index) => {
+    if (rewind && message.sessionOffset) return
     const turn = activeTurn(message)
     // Find the first replaced row during retention, not in a second history scan.
     if (hiddenTail) {
@@ -406,7 +401,7 @@ export function hydrateRuntimeTranscript(
   return {
     messages,
     resetPagination,
-    pruned,
+    rewind,
     edges: latest.edges,
     firstTurn: latest.first,
     replaced,

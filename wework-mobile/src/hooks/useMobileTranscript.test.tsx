@@ -3824,18 +3824,25 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       running: false,
       hasMoreBefore: true,
     }
-    const cursor = (native: string) =>
+    const cursor = (native: string | null, thread = 'current') =>
       'wework-session:v1:' +
       Buffer.from(
-        JSON.stringify({ task: first.taskId, thread: 'current', native, ascending: false })
+        JSON.stringify({ task: first.taskId, thread, native, ascending: false })
       ).toString('base64url')
-    const history = (id: string, through: number | null) =>
+    const history = (id: string, through: number | null, before = cursor(id), closed = false) =>
       projectMobileRuntimeTranscript({
-        ...page('', cursor(id)),
-        ...session,
+        ...page('', before),
+        ...(closed ? { ...session, sessionThreadId: 'closed' } : session),
         historyPrunedThrough: through,
         messages: [],
-        turns: [{ id, status: 'completed', items: [{ id, type: 'assistant_text', content: id }] }],
+        turns: [
+          {
+            id,
+            status: 'completed',
+            sessionOffset: closed ? -1 : 0,
+            items: [{ id, type: 'assistant_text', content: id }],
+          },
+        ],
       })
     getTranscript.mockResolvedValueOnce(history('latest', null))
     await load(target)
@@ -3881,6 +3888,49 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       await retry()
     })
     expect(getTranscript.mock.calls).toHaveLength(reads)
+
+    // A concurrent older read from the same retention generation remains valid.
+    const adjacent = cursor(null, 'closed')
+    const opening = deferred<RuntimeTranscriptResponse>()
+    getTranscript.mockReturnValueOnce(opening.promise)
+    await act(() => {
+      read = state.loadMoreMessagesBefore()
+    })
+    getTranscript.mockResolvedValueOnce(history('latest', 30))
+    await act(async () => {
+      await state.reloadTranscript(target, 'reconnect')
+    })
+    await act(async () => {
+      opening.resolve(history('opening', 30, adjacent))
+      await read
+    })
+    for (const through of [40, 50, 60]) {
+      expect(state.messages.map(row => row.content)).toEqual(['opening', 'latest'])
+      expect(state.beforeCursor).toBe(adjacent)
+      if (through > 40) {
+        getTranscript.mockResolvedValueOnce(
+          history('old', through - 10, cursor(null, 'earlier'), true)
+        )
+        await act(() => state.loadMoreMessagesBefore())
+        expect(state.messages.map(row => row.content)).toEqual(['old', 'opening', 'latest'])
+      }
+      getTranscript.mockResolvedValueOnce(history('latest', through))
+      await act(async () => {
+        await state.reloadTranscript(target, 'reconnect')
+      })
+    }
+    expect(state.messages.map(row => row.content)).toEqual(['opening', 'latest'])
+    expect(state.beforeCursor).toBe(adjacent)
+    getTranscript.mockRejectedValueOnce(
+      new Error('Session cursor does not belong to this conversation')
+    )
+    await act(() => state.loadMoreMessagesBefore())
+    getTranscript.mockResolvedValueOnce(history('latest', 70))
+    await act(async () => {
+      await onError.mock.lastCall![3]()
+    })
+    expect(state.messages.map(row => row.content)).toEqual(['opening', 'latest'])
+    expect(state.beforeCursor).toBeNull()
   })
 
   it('keeps a reused turn separate through native rotation, refresh and older pages', async () => {

@@ -27,7 +27,10 @@ import {
 
 export interface TranscriptEdges {
   historyPrunedThrough?: number | null
-  invalidCursor?: true
+  invalidCursor?: string
+  // Save exactly one boundary when paging out of the active session. Closed
+  // rows and their child links can then be retired without replaying active pages.
+  closed?: { cursor: string; thread: string; activeOldest?: Turn; children?: PendingChildren }
   oldest?: Turn
   latest: ReadonlyMap<string | null, Turn>
   latestChildren?: PendingChildren
@@ -434,6 +437,7 @@ export function latestTranscriptPage(
   const oldest = previous?.oldest
   const edges: TranscriptEdges = {
     historyPrunedThrough: page.historyPrunedThrough,
+    closed: previous?.closed,
     latest,
     oldest: sameTurn(oldest, first) ? first : oldest,
     latestChildren,
@@ -514,6 +518,7 @@ export function olderTranscriptPage(
   page: RuntimeTranscriptResponse,
   previous: TranscriptEdges | undefined,
   superseded: ReadonlySet<string>,
+  beforeCursor: string,
   live?: ChatMessage[]
 ) {
   const turns = pageTurns.get(page.messages)?.turns ?? []
@@ -523,20 +528,31 @@ export function olderTranscriptPage(
   // Both fragments of a split turn must be replaced by the next complete
   // read, even if its prefix arrived on an older page.
   const inLatest = split && sameTurn(previous?.latest.get(last.id), last)
+  const thread = 'sessionThreadId' in page ? page.sessionThreadId : undefined
+  const closed: TranscriptEdges['closed'] =
+    previous?.closed ??
+    (typeof thread === 'string' && thread !== page.threadId
+      ? { cursor: beforeCursor, thread, activeOldest: current }
+      : undefined)
+  const children = pendingChildren(
+    inLatest ? turns.slice(0, -1) : turns,
+    closed ? closed.children : previous?.olderChildren
+  )
   const edges: TranscriptEdges = {
     ...previous,
     // A valid older cursor also proves that all more recent sessions survived.
     historyPrunedThrough: page.historyPrunedThrough,
     oldest: turns[0] ?? current,
     latest: previous?.latest ?? new Map(),
-    olderChildren: pendingChildren(inLatest ? turns.slice(0, -1) : turns, previous?.olderChildren),
+    closed: closed && { ...closed, children },
+    olderChildren: closed ? previous?.olderChildren : children,
     latestChildren: inLatest
       ? pendingChildren([last], previous?.latestChildren)
       : previous?.latestChildren,
   }
   // Keep native edges flat. Only the view gets children from later turns.
   const project = (source: Turn[]) =>
-    attachLaterChildren(source, edges.olderChildren, edges.latestChildren, superseded)
+    attachLaterChildren(source, children, closed ? undefined : edges.latestChildren, superseded)
   const view = project(turns)
   const messages = view !== turns ? mobileRows(page, view) : page.messages
   if (!split) return { edges, messages }

@@ -22,6 +22,7 @@ import { resolveVisualizationPath } from '../../../packages/chat-core/src/inline
 import {
   createStreamingVisualizationSplitter,
   type CodexInlineVisualization,
+  type CodexInlineVisualizationPart,
 } from '../../../packages/chat-core/src/codex-directives'
 import type { TurnFileChangesSummary } from '../../../packages/chat-core/src/runtime'
 import {
@@ -68,6 +69,27 @@ const SELECTION_MENU: TextSelectionMenuConfig = {
   },
 }
 
+// Directive metadata is not Markdown. Parse each text run independently so
+// brackets in a chart title cannot become part of a later link label.
+function createLinkReader() {
+  let sources: string[] = []
+  let links: ReturnType<typeof extractMarkdownLinks> = []
+  return (parts: CodexInlineVisualizationPart[]) => {
+    const next: string[] = []
+    for (const part of parts) {
+      if (part.kind !== 'markdown') continue
+      const end = part.content.lastIndexOf(')')
+      if (end >= 0) next.push(part.content.slice(0, end + 1))
+    }
+    // Appended prose after the last complete destination needs no new parse.
+    if (next.length !== sources.length || next.some((source, index) => source !== sources[index])) {
+      links = next.flatMap(extractMarkdownLinks)
+      sources = next
+    }
+    return links
+  }
+}
+
 export const AssistantMarkdown = memo(function AssistantMarkdown({
   children,
   galleryPaths,
@@ -85,14 +107,15 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
   )
   const hasDefinitions = useMemo(() => hasMarkdownReferenceDefinitions(content), [content])
   const splitVisualizations = useMemo(createStreamingVisualizationSplitter, [])
-  const chunks = useMemo(
-    () =>
-      splitVisualizations(content, streaming).flatMap<string | CodexInlineVisualization>(part => {
-        if (part.kind === 'visualization') return [part]
-        return hasDefinitions ? [part.content] : splitStaticMarkdownChunks(part.content)
-      }),
-    [content, hasDefinitions, streaming, splitVisualizations]
-  )
+  const readLinks = useMemo(createLinkReader, [])
+  const { chunks, links } = useMemo(() => {
+    const parts = splitVisualizations(content, streaming)
+    const chunks = parts.flatMap<string | CodexInlineVisualization>(part => {
+      if (part.kind === 'visualization') return [part]
+      return hasDefinitions ? [part.content] : splitStaticMarkdownChunks(part.content)
+    })
+    return { chunks, links: readLinks(parts) }
+  }, [content, hasDefinitions, streaming, splitVisualizations, readLinks])
   const sections = useMarkdownSections(chunks, streaming, hasDefinitions, galleryPaths)
   const copyMessage = useCallback(() => {
     const text = latestContent.current
@@ -104,13 +127,10 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     )
   }, [onOutputCopied])
   const copyCode = useCallback(() => onOutputCopied?.('code_block'), [onOutputCopied])
-  // extractMarkdownLinks only accepts destinations ending in ')'. Reuse the parsed
-  // links when a stream appends prose after the last complete destination.
-  const linkSource = useMemo(() => content.slice(0, content.lastIndexOf(')') + 1), [content])
   const { imageFileLinks, githubLinks } = useMemo(() => {
     const images = new Map<string, { href: string; title: string }>()
     const github = new Map<string, { href: string; label: string }>()
-    for (const link of extractMarkdownLinks(linkSource)) {
+    for (const link of links) {
       const target = classifyMarkdownLink(link.href)
       if (
         target.kind === 'file' &&
@@ -130,7 +150,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
       }
     }
     return { imageFileLinks: [...images.values()], githubLinks: [...github.values()] }
-  }, [linkSource])
+  }, [links])
   const markdownStyle = useMarkdownStyle({ muted, variant: 'conversation' })
 
   return (

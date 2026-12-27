@@ -722,8 +722,14 @@ export function useMobileTranscript(
             entry.edges.oldest = hydrated.firstTurn
             entry.edges.olderChildren = undefined
             entry.beforeCursor = transcript.beforeCursor ?? null
+          } else if (hydrated.rewind) {
+            entry.edges.oldest = hydrated.rewind.oldest
+            entry.beforeCursor = hydrated.rewind.cursor
           }
-          if (reset || hydrated.pruned) retirePagination(entry)
+          if (reset || hydrated.rewind) {
+            entry.edges.closed = undefined
+            retirePagination(entry)
+          }
           entry.previewRead = undefined
           entry.previewOverlay = undefined
           entry.loaded = true
@@ -818,6 +824,7 @@ export function useMobileTranscript(
             admitted,
             entry.edges,
             superseded,
+            beforeCursor,
             entry.hydrationMessages ? undefined : entry.messages
           )
           if (page.next) entry.messages = page.next
@@ -853,7 +860,7 @@ export function useMobileTranscript(
           const expired = invalidHistoryCursor(cause)
           if (expired) {
             entry.beforeCursor = null
-            if (entry.edges) entry.edges.invalidCursor = true
+            if (entry.edges) entry.edges.invalidCursor = beforeCursor
           }
           if (
             currentAddress.current &&

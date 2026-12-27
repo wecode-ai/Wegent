@@ -1,7 +1,7 @@
 import { base64urlnopad } from '@scure/base'
 import type { RuntimeTranscriptResponse } from '@/types/runtime'
 import { parseRecord } from './mobileMessageFields'
-import { firstActivePrompt } from './runtimeTranscript'
+import { firstActivePrompt, type TranscriptEdges } from './runtimeTranscript'
 
 // RuntimeWorkRpcHandler::read_conversation_transcript wraps an intra-session
 // cursor with its native offset. A null offset identifies the adjacent thread.
@@ -31,14 +31,31 @@ function startsAfterSession(page: RuntimeTranscriptResponse, previous: string) {
   return boundary?.thread === previous && boundary.native === null
 }
 
-export function continuesCurrentSession(page: RuntimeTranscriptResponse, cursor?: string | null) {
-  const boundary = sessionBoundary(page, cursor)
-  return Boolean(
-    page.threadId &&
-    boundary?.thread === page.threadId &&
-    typeof boundary.native === 'string' &&
-    boundary.native.length > 0
-  )
+// The executor reclaims the oldest closed session first. A cursor at the
+// adjacent thread is also proof that the entire active session was loaded.
+export function retainedSessionBoundary(
+  page: RuntimeTranscriptResponse,
+  edges: TranscriptEdges,
+  cursor?: string | null
+) {
+  const oldest = edges.closed ? edges.closed.activeOldest : edges.oldest
+  if (!oldest || oldest.sessionOffset || !page.threadId) return
+  const boundary = sessionBoundary(page, edges.closed?.cursor ?? edges.invalidCursor ?? cursor)
+  if (!boundary || typeof boundary.thread !== 'string' || !boundary.thread) return
+  if (boundary.thread === page.threadId) {
+    if (
+      !edges.closed &&
+      !edges.invalidCursor &&
+      typeof boundary.native === 'string' &&
+      boundary.native
+    )
+      return 'active'
+    return
+  }
+  if (boundary.native !== null || (edges.closed && boundary.thread !== edges.closed.thread)) return
+  if (!edges.closed && !edges.invalidCursor) return 'active'
+  // An explicitly retired immediate neighbor leaves no older session.
+  return { oldest, cursor: edges.closed?.cursor ?? null }
 }
 
 // Only a native opening with an explicit client ID can stand in for a lost start.
