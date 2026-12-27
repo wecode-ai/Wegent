@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { promisify } from 'node:util'
 import { gunzip } from 'node:zlib'
 import { unpackTar } from 'modern-tar'
-import { MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES } from './load.mjs'
+import { MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES, UnsupportedBundleError } from './load.mjs'
 
 const registry = 'https://registry.npmjs.org'
 const maxMetadata = 4 * 1024 * 1024
@@ -72,7 +72,7 @@ async function readJson(url, limit, signal) {
 }
 
 function unsupported() {
-  throw Object.assign(new Error('Unsupported Activepieces bundle'), { code: 'unsupported_bundle' })
+  throw new UnsupportedBundleError('Unsupported Activepieces bundle')
 }
 
 function verifyPackage(pkg, name, version) {

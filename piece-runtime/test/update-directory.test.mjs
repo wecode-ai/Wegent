@@ -7,6 +7,7 @@ import { mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
+import { inspectBundle } from '../import.mjs'
 import { readSnapshot } from '../snapshot.mjs'
 import { updateDirectory } from '../update-directory.mjs'
 
@@ -20,6 +21,7 @@ function pin(name, version) {
 
 const inode = path => statSync(path, { bigint: true }).ino
 const metadata = { name: 'Example', description: '', auth: [], actions: [] }
+const incompatible = () => inspectBundle(Buffer.from('module.exports = {}'))
 const original = { ...pin(example, '1.9.0'), ...metadata }
 const next = pin(example, '1.10.0')
 
@@ -92,11 +94,37 @@ test('missing entries, supply changes and failed inspections never replace the s
     [{ npmRelease: async () => null }, /no longer supported/],
     [{ downloadPiece: fail('Registry unavailable') }, /Registry unavailable/],
     [{ inspectBundle: fail('Inspection failed') }, /Inspection failed/],
+    [{ inspectBundle: incompatible }, /Expected a self-contained/],
   ]) {
     await assert.rejects(updateDirectory({ path, source: { ...source, ...overrides } }), reason)
     assert.equal(inode(path), before)
   }
   assert.deepEqual(await readSnapshot(path), [original])
+})
+
+test('only a confirmed incompatible new package may be skipped during an upgrade', async t => {
+  const { path, source } = fixture(t)
+  const before = inode(path)
+  const added = pin('@activepieces/piece-another', '1.0.0')
+  source.npmPackages = async () => [example, added.package]
+  source.npmRelease = async name => (name === example ? next : added)
+  for (const inspectNew of [
+    () => {
+      throw Object.assign(new Error('Timed out'), { code: 'ETIMEDOUT' })
+    },
+    () => inspectBundle(Buffer.from('process.exit(1)')),
+    () => inspectBundle(Buffer.from('process.exit(0)')),
+    () => ({}),
+  ]) {
+    source.inspectBundle = bytes => (bytes.toString() === example ? metadata : inspectNew())
+    await assert.rejects(updateDirectory({ path, source }), /piece-another/)
+    assert.equal(inode(path), before)
+    assert.deepEqual(await readSnapshot(path), [original])
+  }
+  source.inspectBundle = bytes => (bytes.toString() === example ? metadata : incompatible())
+  const result = await updateDirectory({ path, source })
+  assert.deepEqual(result.skipped, [added.package])
+  assert.deepEqual(await readSnapshot(path), [{ ...next, ...metadata }])
 })
 
 test('a concurrent replacement wins over an older refresh and leaves no staging file', async t => {

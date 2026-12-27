@@ -5,6 +5,7 @@ import { open, rename, rm, stat } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { inspectBundle } from './import.mjs'
+import { UnsupportedBundleError } from './load.mjs'
 import { downloadPiece, npmPackages, npmRelease } from './registry.mjs'
 import { directoryPath, maxDirectoryBytes, readSnapshot, validateRows } from './snapshot.mjs'
 
@@ -32,23 +33,16 @@ async function refresh(name, previous, source, deadline) {
   }
 
   deadline.throwIfAborted()
-  let bytes
   try {
-    bytes = await source.downloadPiece(pin)
-  } catch (error) {
-    if (!previous && error.code === 'unsupported_bundle') return
-    throw error
-  }
-  deadline.throwIfAborted()
-  try {
+    const bytes = await source.downloadPiece(pin)
+    deadline.throwIfAborted()
     const { name: title, description, auth, actions } = source.inspectBundle(bytes)
     const row = { ...pin, name: title, description, auth, actions }
     validateRows([row])
     return row
   } catch (error) {
-    if (previous) throw error
-    // An npm organization also contains development and retired pieces.
-    return undefined
+    if (!previous && error instanceof UnsupportedBundleError) return
+    throw error
   }
 }
 

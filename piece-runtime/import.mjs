@@ -19,7 +19,7 @@ import {
 import { hostname, tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES } from './load.mjs'
+import { MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES, UnsupportedBundleError } from './load.mjs'
 import {
   annotations,
   checkIdentity,
@@ -49,7 +49,7 @@ function packagedFile(dir, file, limit) {
 
 export function inspectBundle(bytes) {
   const scripts = ['inspect-worker', 'metadata', 'load', 'policies', 'release-policy', 'transport']
-  const { status, stdout } = spawnSync(
+  const { error, signal, status, stdout } = spawnSync(
     process.execPath,
     [
       '--permission',
@@ -66,8 +66,15 @@ export function inspectBundle(bytes) {
       stdio: ['pipe', 'pipe', 'ignore'],
     }
   )
-  assert.ok(status === 0, 'Expected a self-contained, non-deprecated Activepieces v2 bundle')
-  return JSON.parse(stdout)
+  if (error) throw error
+  if (status !== 0) throw new Error(`Bundle inspector failed (${signal ?? status})`)
+  const result = JSON.parse(stdout)
+  if (result?.problem === 'unsupported_bundle') {
+    throw new UnsupportedBundleError(
+      'Expected a self-contained, non-deprecated Activepieces v2 bundle'
+    )
+  }
+  return result
 }
 
 function checkPins(review, { piece, version, bundleSha256 }) {
