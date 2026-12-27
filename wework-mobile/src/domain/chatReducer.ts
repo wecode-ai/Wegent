@@ -20,6 +20,7 @@ import {
 import { applyGuidanceEvent, projectMobileGuidance } from './mobileGuidance'
 import {
   appendTextDelta,
+  codePointLength,
   streamTextLength,
   textDeltaTarget,
   transcriptEventIdentity,
@@ -925,10 +926,6 @@ function mergeBlock(
 function clearError(message: ChatMessage): ChatMessage {
   const { error: _error, errorType: _errorType, ...clear } = message
   return clear
-}
-
-function codePointLength(value: string): number {
-  return Array.from(value).length
 }
 
 function terminalStatus(status: string | null | undefined): ChatMessage['status'] {

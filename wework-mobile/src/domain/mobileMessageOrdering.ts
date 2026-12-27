@@ -6,7 +6,7 @@ import { retainPendingMobileUserInput } from './requestUserInput'
 import { indexMessages, ItemRows, replaceStreamRow } from './transcriptRows'
 import { displayItems, sameDisplayOrder, withDisplayItems } from './mobileDisplayItems'
 import type { JoinedReply } from './runtimeTranscript'
-import { hasTextGap, hasTextOrigin, recoverInterruptedText } from './mobileMessageFields'
+import { hasTextGap, recoverInterruptedText } from './mobileMessageFields'
 import { fileChangesFromBlocks } from './mobileFileChanges'
 import {
   blockPosition,
@@ -25,6 +25,7 @@ import type { ChatChunkPayload } from '../../../packages/chat-core/src/runtime-s
 import type { ProcessingBlock } from '../../../packages/chat-core/src/runtime-conversation'
 import type { ChatBlockStatus, ChatMessage, ChatProcessingBlock } from '@/types/runtime'
 import {
+  hasFullBlockText,
   isActiveStatus,
   isTerminalBlockStatus,
   mergeToolSnapshot,
@@ -341,8 +342,8 @@ function preserveLiveProgress(live: ChatMessage, next: ChatMessage, recovery?: I
         !recovery &&
         !restored &&
         local.content.length > block.content.length &&
-        hasTextOrigin(local) &&
-        hasTextOrigin(block) &&
+        hasFullBlockText(local) &&
+        hasFullBlockText(block) &&
         local.content.startsWith(block.content)
       )
         return local

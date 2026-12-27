@@ -8,6 +8,7 @@ import {
 } from '../../../packages/chat-core/src/workbench-message-reducer'
 import {
   appendTextDelta,
+  codePointLength,
   finiteNumber,
   hasTextOrigin,
   idValue,
@@ -20,6 +21,7 @@ import {
 import type {
   ChatBlockStatus,
   ChatFileChangesSummary,
+  ChatNarrativeBlock,
   ChatProcessingBlock,
   ChatSubagentBlock,
 } from '@/types/runtime'
@@ -290,6 +292,14 @@ export interface BlockUpdates {
   agentStatus?: 'running' | 'done' | 'interrupted'
 }
 
+// The shared plan reducer keeps a native character count even for complete
+// text. Only a continuous append from a full block proves the origin.
+const completePlans = new WeakSet<ChatProcessingBlock>()
+
+export function hasFullBlockText(block: ChatNarrativeBlock) {
+  return completePlans.has(block) || hasTextOrigin(block)
+}
+
 export function applyMobileBlockUpdate(
   block: ChatProcessingBlock,
   updates: BlockUpdates
@@ -346,13 +356,25 @@ export function applyMobileBlockUpdate(
     updates.contentDelta !== undefined &&
     (block.type === 'thinking' || block.type === 'text' || block.type === 'plan')
   ) {
+    const planChars =
+      block.type === 'plan' &&
+      (block.contentOriginalChars === undefined || completePlans.has(block))
+        ? (block.contentOriginalChars ?? codePointLength(block.content))
+        : undefined
     const merged = mergeProcessingBlockUpdate(
-      { ...block, type: block.type },
+      { ...block, type: block.type, contentOriginalChars: planChars ?? block.contentOriginalChars },
       { contentDelta: updates.contentDelta, contentOffset: updates.contentOffset }
     )
-    return { ...merged, ...timing, status } as ChatProcessingBlock
+    const next = { ...merged, ...timing, status } as ChatProcessingBlock
+    const offset = updates.contentOffset
+    if (
+      planChars !== undefined &&
+      (offset === undefined || (Number.isSafeInteger(offset) && offset >= 0 && offset <= planChars))
+    )
+      completePlans.add(next)
+    return next
   }
-  return {
+  const next = {
     ...block,
     ...timing,
     status,
@@ -364,4 +386,7 @@ export function applyMobileBlockUpdate(
       content: `${block.content}${updates.contentDelta}`,
     }),
   }
+  if (block.type === 'plan' && updates.content === undefined && completePlans.has(block))
+    completePlans.add(next)
+  return next
 }

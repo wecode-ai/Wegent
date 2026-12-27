@@ -244,6 +244,11 @@ export function recoverInterruptedText<T extends TextSnapshot>(
   return restored
 }
 
+// A scalar length does not need the positional index used for text edits.
+export function codePointLength(value: string) {
+  return /[\uD800-\uDBFF]/.test(value) ? Array.from(value).length : value.length
+}
+
 export function streamTextLength(item: TextSnapshot) {
   return interrupted.get(item)?.end ?? item.content.length - pairsOf(item).size
 }
