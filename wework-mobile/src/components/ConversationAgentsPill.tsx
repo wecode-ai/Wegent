@@ -1,3 +1,4 @@
+import { InlineBack } from './InlineBack'
 import { ErrorNotice } from './errors/ErrorNotice'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
@@ -112,6 +113,7 @@ function AgentMenu({
   const mounted = open || presented
   const selected = mounted && selectedId !== null ? owners.latest(selectedId) : undefined
   const mainState = mainAgentState(mounted && !selected ? messages : [], running)
+  const back = () => (selected ? setSelectedId(null) : setOpen(false))
   return (
     <>
       <View style={styles.touchArea}>
@@ -141,132 +143,135 @@ function AgentMenu({
       <Modal
         visible={open}
         presentationStyle="pageSheet"
+        allowSwipeDismissal
         animationType="slide"
         onShow={() => {
           if (Platform.OS === 'ios') setPresented(true)
         }}
         onDismiss={() => setPresented(false)}
-        onRequestClose={() => setOpen(false)}
+        onRequestClose={Platform.OS === 'ios' ? () => setOpen(false) : back}
       >
         <SafeAreaProvider>
-          <SafeAreaView
-            style={[styles.sheet, { backgroundColor: tokens.canvasMist }]}
-            edges={
-              Platform.OS === 'android'
-                ? ['top', 'left', 'right', 'bottom']
-                : ['left', 'right', 'bottom']
-            }
-          >
-            <View style={styles.grabberRow}>
-              <View style={[styles.grabber, { backgroundColor: tokens.sheetHandle }]} />
-            </View>
-            <View style={styles.header}>
+          <InlineBack onBack={open ? back : undefined}>
+            <SafeAreaView
+              style={[styles.sheet, { backgroundColor: tokens.canvasMist }]}
+              edges={
+                Platform.OS === 'android'
+                  ? ['top', 'left', 'right', 'bottom']
+                  : ['left', 'right', 'bottom']
+              }
+            >
+              <View style={styles.grabberRow}>
+                <View style={[styles.grabber, { backgroundColor: tokens.sheetHandle }]} />
+              </View>
+              <View style={styles.header}>
+                {selected ? (
+                  <Pressable
+                    testID="subagent-panel-back"
+                    accessibilityRole="button"
+                    accessibilityLabel="返回智能体列表"
+                    style={styles.action}
+                    onPress={back}
+                  >
+                    <Ionicons name="chevron-back" size={22} color={theme.colors.onSurface} />
+                  </Pressable>
+                ) : (
+                  <View style={styles.headerSideSpacer} />
+                )}
+                <View style={styles.headerTitleBlock}>
+                  <Text numberOfLines={1} style={styles.title}>
+                    {selected ? getSubagentName(selected, translate) : '智能体'}
+                  </Text>
+                  {!selected ? (
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.subtitle, { color: theme.colors.onSurfaceVariant }]}
+                      variant="bodySmall"
+                    >
+                      {`1 个主智能体 · ${owners.size} 个子智能体`}
+                    </Text>
+                  ) : null}
+                </View>
+                <View style={styles.headerSideSpacer}>
+                  <LiquidGlassButton
+                    testID={selected ? 'subagent-panel-close' : 'subagent-panel-back'}
+                    accessibilityLabel="关闭智能体"
+                    colorScheme={theme.dark ? 'dark' : 'light'}
+                    contentStyle={styles.doneContent}
+                    fallbackStyle={{
+                      backgroundColor: tokens.cardSurface,
+                      borderColor: tokens.cardBorder,
+                    }}
+                    style={styles.doneButton}
+                    onPress={() => setOpen(false)}
+                  >
+                    <Text style={[styles.doneLabel, { color: theme.colors.onSurface }]}>完成</Text>
+                  </LiquidGlassButton>
+                </View>
+              </View>
               {selected ? (
-                <Pressable
-                  testID="subagent-panel-back"
-                  accessibilityRole="button"
-                  accessibilityLabel="返回智能体列表"
-                  style={styles.action}
-                  onPress={() => setSelectedId(null)}
-                >
-                  <Ionicons name="chevron-back" size={22} color={theme.colors.onSurface} />
-                </Pressable>
-              ) : (
-                <View style={styles.headerSideSpacer} />
-              )}
-              <View style={styles.headerTitleBlock}>
-                <Text numberOfLines={1} style={styles.title}>
-                  {selected ? getSubagentName(selected, translate) : '智能体'}
-                </Text>
-                {!selected ? (
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.subtitle, { color: theme.colors.onSurfaceVariant }]}
-                    variant="bodySmall"
-                  >
-                    {`1 个主智能体 · ${owners.size} 个子智能体`}
-                  </Text>
-                ) : null}
-              </View>
-              <View style={styles.headerSideSpacer}>
-                <LiquidGlassButton
-                  testID={selected ? 'subagent-panel-close' : 'subagent-panel-back'}
-                  accessibilityLabel="关闭智能体"
-                  colorScheme={theme.dark ? 'dark' : 'light'}
-                  contentStyle={styles.doneContent}
-                  fallbackStyle={{
-                    backgroundColor: tokens.cardSurface,
-                    borderColor: tokens.cardBorder,
-                  }}
-                  style={styles.doneButton}
-                  onPress={() => setOpen(false)}
-                >
-                  <Text style={[styles.doneLabel, { color: theme.colors.onSurface }]}>完成</Text>
-                </LiquidGlassButton>
-              </View>
-            </View>
-            {selected ? (
-              <SubagentConversation
-                key={selectedId}
-                open={open}
-                block={selected}
-                address={address}
-                api={api}
-                onSelect={setSelectedId}
-              />
-            ) : mounted ? (
-              <ScrollView testID="subagent-overview" contentContainerStyle={styles.list}>
-                <View style={styles.group} testID="subagent-main-group">
-                  <Text
-                    variant="labelMedium"
-                    style={[styles.sectionLabel, { color: theme.colors.onSurfaceVariant }]}
-                  >
-                    主智能体
-                  </Text>
-                  <View
-                    style={[
-                      styles.groupCard,
-                      { backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder },
-                    ]}
-                  >
-                    <View style={styles.agentRow}>
-                      <View style={[styles.iconBadge, { backgroundColor: tokens.accentTint }]}>
-                        <Ionicons name="people-outline" size={18} color={tokens.accentInk} />
-                      </View>
-                      <View style={styles.grow}>
-                        <Text numberOfLines={1} variant="titleSmall">
-                          主智能体
-                        </Text>
+                <SubagentConversation
+                  key={selectedId}
+                  open={open}
+                  block={selected}
+                  address={address}
+                  api={api}
+                  onSelect={setSelectedId}
+                />
+              ) : mounted ? (
+                <ScrollView testID="subagent-overview" contentContainerStyle={styles.list}>
+                  <View style={styles.group} testID="subagent-main-group">
+                    <Text
+                      variant="labelMedium"
+                      style={[styles.sectionLabel, { color: theme.colors.onSurfaceVariant }]}
+                    >
+                      主智能体
+                    </Text>
+                    <View
+                      style={[
+                        styles.groupCard,
+                        { backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder },
+                      ]}
+                    >
+                      <View style={styles.agentRow}>
+                        <View style={[styles.iconBadge, { backgroundColor: tokens.accentTint }]}>
+                          <Ionicons name="people-outline" size={18} color={tokens.accentInk} />
+                        </View>
+                        <View style={styles.grow}>
+                          <Text numberOfLines={1} variant="titleSmall">
+                            主智能体
+                          </Text>
+                          <Text
+                            numberOfLines={1}
+                            variant="bodySmall"
+                            style={{ color: theme.colors.onSurfaceVariant }}
+                          >
+                            协调当前对话与子任务执行
+                          </Text>
+                        </View>
                         <Text
-                          numberOfLines={1}
-                          variant="bodySmall"
-                          style={{ color: theme.colors.onSurfaceVariant }}
+                          testID="subagent-main-status"
+                          variant="labelSmall"
+                          style={{
+                            color: mainState.failed
+                              ? tokens.danger
+                              : mainState.active
+                                ? tokens.accentInk
+                                : theme.colors.onSurfaceVariant,
+                          }}
                         >
-                          协调当前对话与子任务执行
+                          {mainState.label}
                         </Text>
                       </View>
-                      <Text
-                        testID="subagent-main-status"
-                        variant="labelSmall"
-                        style={{
-                          color: mainState.failed
-                            ? tokens.danger
-                            : mainState.active
-                              ? tokens.accentInk
-                              : theme.colors.onSurfaceVariant,
-                        }}
-                      >
-                        {mainState.label}
-                      </Text>
                     </View>
                   </View>
-                </View>
 
-                <AgentGroups agents={mobileSubagentOverview(summary)} onSelect={setSelectedId} />
-              </ScrollView>
-            ) : null}
-            {open && selected ? <SheetFilePreview /> : null}
-          </SafeAreaView>
+                  <AgentGroups agents={mobileSubagentOverview(summary)} onSelect={setSelectedId} />
+                </ScrollView>
+              ) : null}
+              {open && selected ? <SheetFilePreview /> : null}
+            </SafeAreaView>
+          </InlineBack>
         </SafeAreaProvider>
       </Modal>
     </>

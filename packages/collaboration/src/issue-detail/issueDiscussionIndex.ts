@@ -1,9 +1,6 @@
-import { issueActivitySender } from '@wegent/collaboration'
-import type {
-  IssueActivity,
-  IssueActivityRow,
-  IssueActivityThreadModel,
-} from '@wegent/collaboration'
+import { issueActivitySender } from './activityMessageUtils'
+import type { IssueActivity, IssueActivityRow } from './issueActivityTimeline'
+import type { IssueActivityThreadModel } from './issueThreads'
 
 type Discussion = Extract<IssueActivity, { kind: 'comment' }>
 type Message = Discussion['card']['root']
@@ -101,6 +98,7 @@ export function indexIssueDiscussion(
     { authors: Map<string, string>; mentionsMe: boolean; latestUnread: number }
   >()
   const unreadSequences: number[] = []
+  const mentioned = new Set<string>()
   let latestSequence = 0
 
   for (const activity of activities) {
@@ -113,7 +111,10 @@ export function indexIssueDiscussion(
       const metadata = discussionMetadata(message)
       const author = issueActivitySender(message, delegatedLabel, memberNames)
       authors.set(author.key, author.label)
-      mentionsMe ||= metadata.mentionedUsers.some(id => ownIds.has(id))
+      if (metadata.mentionedUsers.some(id => ownIds.has(id))) {
+        mentioned.add(message.messageId)
+        mentionsMe = true
+      }
       if (Number.isFinite(message.sequenceNumber) && message.sequenceNumber > latestSequence) {
         latestSequence = message.sequenceNumber
       }
@@ -128,7 +129,11 @@ export function indexIssueDiscussion(
     inspect(activity.card.root)
     for (const message of activity.card.displayReplies ?? activity.card.replies) inspect(message)
 
-    threads.set(activity.card.root.messageId, { authors, mentionsMe, latestUnread })
+    threads.set(activity.card.root.messageId, {
+      authors,
+      mentionsMe,
+      latestUnread,
+    })
   }
 
   unreadSequences.sort((a, b) => a - b)
@@ -157,6 +162,7 @@ export function indexIssueDiscussion(
   let order = initialOrder
   return {
     ...initialOrder,
+    mentioned,
     projectOrder(ordered: readonly IssueActivity[]) {
       if (
         ordered.length !== order.groups.all.length ||

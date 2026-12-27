@@ -11,21 +11,17 @@ import { LinearGradient } from 'expo-linear-gradient'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   AccessibilityInfo,
-  Animated,
   BackHandler,
   Keyboard,
-  PanResponder,
   Platform,
   Pressable,
   RefreshControl,
-  StyleSheet,
   TextInput,
-  useWindowDimensions,
   View,
   VirtualizedList,
 } from 'react-native'
 import { KeyboardAvoidingView, useKeyboardState } from 'react-native-keyboard-controller'
-import { ActivityIndicator, Portal, Text, useTheme, type MD3Theme } from 'react-native-paper'
+import { ActivityIndicator, Portal, Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { buildConversationList, workspaceKey } from '@/domain/conversationList'
@@ -39,20 +35,13 @@ import {
 import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
 import {
   DRAWER_DOCK_HEIGHT,
-  DRAWER_DOCK_HORIZONTAL_INSET,
   DRAWER_EDGE_INSET,
   DRAWER_HEADER_HEIGHT,
-  DRAWER_HEADER_HORIZONTAL_INSET,
   drawerBottomOffset,
   drawerTopPadding,
-  sidebarDrawerWidth,
 } from '@/domain/drawerLayout'
-import {
-  mobileCreatableDevices,
-  mobileProjectCreatableDevices,
-  onlineDevicesFirst,
-} from '@/domain/deviceOrdering'
-import { mobileTokens, type MobileTokens } from '@/mobileTokens'
+import { mobileCreatableDevices, mobileProjectCreatableDevices } from '@/domain/deviceOrdering'
+import { mobileTokens } from '@/mobileTokens'
 import type {
   ConversationItem,
   DeviceInfo,
@@ -67,7 +56,8 @@ import {
   WorkbenchMenuGlyph,
 } from './WorkbenchGlassControls'
 import { WorkbenchTabContent } from './WorkbenchTabContent'
-import { WorkbenchSidebar } from './WorkbenchSidebar'
+import { conversationListStyles } from './conversationListStyles'
+import { useDrawer } from './workspaceContext'
 import {
   beginMobileDiagnostic,
   diagnosticsEnabled,
@@ -79,9 +69,7 @@ import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 interface ConversationListScreenProps {
   active?: boolean
   bottomDockOffset?: number
-  userLabel?: string
   failures: RuntimeFailureAction[]
-  onRetryFailure: (failure: RuntimeFailureAction) => Promise<void>
   devicePinScope: string
   showDeviceFilters?: boolean
   conversations: ConversationItem[]
@@ -100,9 +88,6 @@ interface ConversationListScreenProps {
   refreshing: boolean
   onSearch: (value: string) => void
   onRefresh: () => Promise<void>
-  onRefreshDevices?: () => Promise<unknown>
-  onSelectDevice: (deviceId: string) => void
-  onSelectAllDevices: () => void
   onSelectConversation: (item: ConversationItem) => void
   onNewConversation: (workspace?: RuntimeDeviceWorkspace) => void
   onNewProject: () => void
@@ -221,9 +206,6 @@ function drawerKey(item: DrawerItem) {
   }
 }
 
-const SEARCH_LINE_HEIGHT = 22
-const searchVerticalInset = (44 - SEARCH_LINE_HEIGHT) / 2
-
 export function ConversationListScreen(props: ConversationListScreenProps) {
   const theme = useTheme()
   const tokens = mobileTokens(theme.dark)
@@ -232,37 +214,15 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
   const focused = navigationFocused && (props.active ?? true)
   const recording = useSyncExternalStore(subscribeDiagnostics, diagnosticsEnabled)
   const keyboardVisible = useKeyboardState(state => state.isVisible)
-  const styles = useMemo(() => createStyles(theme.colors, tokens), [theme.colors, tokens])
+  const styles = useMemo(() => conversationListStyles(theme.colors, tokens), [theme.colors, tokens])
   const glassColorScheme: GlassColorScheme = theme.dark ? 'dark' : 'light'
   const [actionsVisible, setActionsVisible] = useState(false)
   const [openSwipeKey, setOpenSwipeKey] = useState<string | null>(null)
   useEffect(() => {
     setOpenSwipeKey(null)
   }, [props.selectedDeviceId, props.allDevicesSelected, props.search, focused])
-  const [refreshingDevices, setRefreshingDevices] = useState(false)
-  const deviceRefreshPending = useRef(false)
-  const refreshDevices = async () => {
-    if (!props.onRefreshDevices || deviceRefreshPending.current) return
-    deviceRefreshPending.current = true
-    setRefreshingDevices(true)
-    try {
-      await props.onRefreshDevices()
-    } catch {
-      // Discovery records its own source-specific avatar retry.
-    } finally {
-      deviceRefreshPending.current = false
-      setRefreshingDevices(false)
-    }
-  }
-  const [sidebarVisible, setSidebarVisible] = useState(false)
-  const [sidebarDragging, setSidebarDragging] = useState(false)
-  const sidebarProgress = useRef(new Animated.Value(0)).current
-  const sidebarDragOrigin = useRef(0)
-  const sidebarReleaseVelocity = useRef(0)
-  const { width: windowWidth } = useWindowDimensions()
-  const drawerWidth = sidebarDrawerWidth(windowWidth)
+  const drawer = useDrawer()
   const [searchVisible, setSearchVisible] = useState(Boolean(props.search))
-  const [showAllDevices, setShowAllDevices] = useState(false)
   const [collapsedSections, setCollapsedSections] = useState<Set<DrawerSection>>(
     () => new Set(['pinned'])
   )
@@ -273,10 +233,6 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
   const onlineDeviceIds = useMemo(
     () => new Set(onlineDevices.map(device => device.device_id)),
     [onlineDevices]
-  )
-  const displayedDevices = useMemo(
-    () => (showAllDevices ? onlineDevicesFirst(props.devices) : onlineDevices),
-    [showAllDevices, props.devices, onlineDevices]
   )
   const creatableDeviceIds = useMemo(
     () => new Set(mobileCreatableDevices(props.devices).map(device => device.device_id)),
@@ -301,17 +257,11 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
     if (props.showDeviceFilters === false) return null
     if (props.allDevicesSelected) return '全部设备'
     return (
-      displayedDevices.find(device => device.device_id === selectedDeviceId)?.name ??
+      onlineDevices.find(device => device.device_id === selectedDeviceId)?.name ??
       onlineDevices[0]?.name ??
       null
     )
-  }, [
-    displayedDevices,
-    onlineDevices,
-    props.allDevicesSelected,
-    props.showDeviceFilters,
-    selectedDeviceId,
-  ])
+  }, [onlineDevices, props.allDevicesSelected, props.showDeviceFilters, selectedDeviceId])
   const query = props.search.trim().toLocaleLowerCase()
   const { groups, conversationCount } = useMemo(() => {
     const matches = new Set<string>()
@@ -452,11 +402,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
   }
 
   useEffect(() => {
-    if (!focused) {
-      setActionsVisible(false)
-      setSidebarVisible(false)
-      setSidebarDragging(false)
-    }
+    if (!focused) setActionsVisible(false)
   }, [focused])
 
   useEffect(() => {
@@ -479,64 +425,15 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
     Keyboard.dismiss()
   }
 
-  const sidebarSwipeResponder = useMemo(
-    () =>
-      PanResponder.create({
-        onMoveShouldSetPanResponderCapture: (_, gesture) =>
-          focused &&
-          !sidebarVisible &&
-          !searchVisible &&
-          !actionsVisible &&
-          openSwipeKey === null &&
-          gesture.dx > 12 &&
-          gesture.dx > Math.abs(gesture.dy) * 1.4,
-        onPanResponderGrant: (_, gesture) => {
-          Keyboard.dismiss()
-          sidebarProgress.stopAnimation()
-          sidebarDragOrigin.current = gesture.dx
-          sidebarProgress.setValue(0)
-          setSidebarDragging(true)
-        },
-        onPanResponderMove: (_, gesture) => {
-          const delta = Math.max(0, gesture.dx - sidebarDragOrigin.current)
-          sidebarProgress.setValue(Math.min(1, delta / drawerWidth))
-        },
-        onPanResponderRelease: (_, gesture) => {
-          const delta = Math.max(0, gesture.dx - sidebarDragOrigin.current)
-          const current = Math.min(1, delta / drawerWidth)
-          if (current > 0.28 || (delta > 16 && gesture.vx > 0.3)) {
-            sidebarReleaseVelocity.current = Math.max(0, gesture.vx) * 2.5
-            setSidebarVisible(true)
-            setSidebarDragging(false)
-            return
-          }
-          sidebarReleaseVelocity.current = Math.min(0, gesture.vx) * 2
-          setSidebarDragging(false)
-        },
-        onPanResponderTerminate: () => {
-          sidebarReleaseVelocity.current = 0
-          setSidebarDragging(false)
-        },
-        onPanResponderTerminationRequest: () => true,
-      }),
-    [actionsVisible, drawerWidth, focused, openSwipeKey, searchVisible, sidebarProgress, sidebarVisible]
-  )
-
-  const listParallaxX = sidebarProgress.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0, Math.round(drawerWidth * 0.28)],
-  })
-
   return (
     <KeyboardAvoidingView
+      {...(focused && !actionsVisible && !searchVisible && !openSwipeKey && drawer?.panHandlers)}
       automaticOffset
       behavior="height"
       enabled={focused}
       style={[styles.panel, { paddingTop: drawerTopPadding(insets.top) }]}
       testID="conversation-list-keyboard"
-      {...sidebarSwipeResponder.panHandlers}
     >
-      <Animated.View style={[styles.panelInner, { transform: [{ translateX: listParallaxX }] }]}>
       <View style={styles.header}>
         {searchVisible ? (
           <LiquidGlassSurface
@@ -561,11 +458,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
           </LiquidGlassSurface>
         ) : (
           <>
-            <WorkbenchGlassButton
-              label="打开侧边栏"
-              onPress={() => setSidebarVisible(true)}
-              testID="drawer-close"
-            >
+            <WorkbenchGlassButton label="打开侧边栏" onPress={drawer?.open} testID="drawer-close">
               <WorkbenchMenuGlyph />
             </WorkbenchGlassButton>
             <Pressable
@@ -611,26 +504,6 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
           />
         </WorkbenchGlassButton>
       </View>
-
-      <WorkbenchSidebar
-        devicePinScope={props.devicePinScope}
-        allDevicesSelected={props.allDevicesSelected}
-        devices={props.showDeviceFilters === false ? undefined : displayedDevices}
-        dragging={focused && sidebarDragging}
-        failures={props.failures}
-        onDismiss={() => setSidebarVisible(false)}
-        onRefreshDevices={props.onRefreshDevices ? refreshDevices : undefined}
-        onRetryFailure={props.onRetryFailure}
-        onSelectAllDevices={props.onSelectAllDevices}
-        onSelectDevice={props.onSelectDevice}
-        onSettings={props.onSettings}
-        progress={sidebarProgress}
-        refreshingDevices={refreshingDevices}
-        releaseVelocityRef={sidebarReleaseVelocity}
-        selectedDeviceId={selectedDeviceId}
-        userLabel={props.userLabel ?? ''}
-        visible={focused && sidebarVisible}
-      />
 
       {focused && actionsVisible ? (
         <Portal>
@@ -688,24 +561,24 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
                   }}
                   testID="drawer-settings"
                 />
-                {props.showDeviceFilters !== false && props.onRefreshDevices && (
+                {props.showDeviceFilters !== false && drawer?.refreshDevices && (
                   <ConversationDrawerAction
                     icon="refresh-outline"
-                    label={refreshingDevices ? '正在刷新设备列表' : '刷新设备列表'}
-                    disabled={refreshingDevices}
+                    label={drawer.refreshingDevices ? '正在刷新设备列表' : '刷新设备列表'}
+                    disabled={drawer.refreshingDevices}
                     onPress={() => {
-                      void refreshDevices()
+                      void drawer.refreshDevices?.()
                     }}
                     testID="drawer-refresh-devices"
                   />
                 )}
-                {props.showDeviceFilters !== false && (
+                {props.showDeviceFilters !== false && drawer && (
                   <ConversationDrawerAction
-                    icon={showAllDevices ? 'eye-off-outline' : 'eye-outline'}
-                    label={showAllDevices ? '仅显示在线设备' : '显示全部设备'}
+                    icon={drawer.showAllDevices ? 'eye-off-outline' : 'eye-outline'}
+                    label={drawer.showAllDevices ? '仅显示在线设备' : '显示全部设备'}
                     onPress={() => {
                       setActionsVisible(false)
-                      setShowAllDevices(current => !current)
+                      drawer.toggleOfflineDevices()
                     }}
                     testID="drawer-toggle-offline-devices"
                   />
@@ -976,197 +849,6 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
           </View>
         </>
       ) : null}
-      </Animated.View>
     </KeyboardAvoidingView>
   )
-}
-
-function createStyles(colors: MD3Theme['colors'], tokens: MobileTokens) {
-  return StyleSheet.create({
-    panel: { flex: 1, backgroundColor: tokens.canvasMist },
-    panelInner: { flex: 1 },
-    header: {
-      height: DRAWER_HEADER_HEIGHT,
-      paddingHorizontal: DRAWER_HEADER_HORIZONTAL_INSET,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: 12,
-    },
-    titleButton: {
-      flex: 1,
-      minHeight: 44,
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 1,
-    },
-    titleRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 5,
-    },
-    headerTitle: {
-      fontSize: 18,
-      fontWeight: '600',
-      letterSpacing: -0.35,
-      color: colors.onBackground,
-      includeFontPadding: false,
-    },
-    headerDeviceRow: {
-      maxWidth: 190,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 5,
-    },
-    headerDeviceDot: { width: 5.5, height: 5.5, borderRadius: 3 },
-    headerDeviceLabel: {
-      fontSize: 11.5,
-      lineHeight: 15,
-      color: colors.onSurfaceVariant,
-      letterSpacing: -0.1,
-      includeFontPadding: false,
-    },
-    glassFallback: { backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder },
-    actionsBackdrop: { position: 'absolute', inset: 0 },
-    actionsPositioner: { position: 'absolute', alignSelf: 'center', width: 240 },
-    actionsGlass: { padding: 8, borderRadius: 28, overflow: 'hidden' },
-    loader: { flex: 1 },
-    list: { paddingTop: 6, paddingBottom: 104, flexGrow: 1 },
-    sectionRow: {
-      minHeight: 34,
-      marginHorizontal: 12,
-      marginBottom: 2,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-    sectionRowSpaced: { marginTop: 14 },
-    sectionHeader: {
-      minHeight: 32,
-      paddingHorizontal: 8,
-      borderRadius: 10,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 4,
-    },
-    sectionTitle: {
-      color: colors.onSurfaceVariant,
-      fontSize: 13.5,
-      lineHeight: 18,
-      letterSpacing: -0.05,
-      fontWeight: '400',
-    },
-    sectionAction: {
-      minHeight: 32,
-      paddingHorizontal: 8,
-      borderRadius: 10,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 3,
-    },
-    sectionActionLabel: {
-      color: colors.onSurfaceVariant,
-      fontSize: 13,
-      fontWeight: '500',
-    },
-    projectCardRow: {
-      marginHorizontal: 10,
-      backgroundColor: 'transparent',
-    },
-    cardSeparator: {
-      height: StyleSheet.hairlineWidth ?? 1,
-      marginLeft: 42,
-      marginRight: 10,
-      backgroundColor: tokens.separator,
-    },
-    projectRow: {
-      minHeight: 48,
-      paddingLeft: 0,
-      paddingRight: 2,
-      flexDirection: 'row',
-      alignItems: 'center',
-    },
-    projectMain: {
-      minHeight: 44,
-      marginVertical: 2,
-      paddingHorizontal: 10,
-      flex: 1,
-      minWidth: 0,
-      borderRadius: 12,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-    },
-    projectIconSlot: {
-      width: 22,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    projectLabel: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
-    projectName: {
-      flexShrink: 1,
-      color: colors.onBackground,
-      fontSize: 17.5,
-      lineHeight: 23,
-      letterSpacing: -0.4,
-      fontWeight: '600',
-      includeFontPadding: false,
-    },
-    projectDetail: {
-      flexShrink: 2,
-      color: colors.onSurfaceVariant,
-      fontSize: 13,
-      letterSpacing: -0.1,
-      opacity: 0.78,
-    },
-    projectComposeGlass: {
-      width: 36,
-      height: 36,
-      marginLeft: 2,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    rowSelected: { backgroundColor: tokens.rowHighlight },
-    rowPressed: { backgroundColor: tokens.rowHighlight },
-    rowTitle: { flex: 1, color: colors.onBackground, fontSize: 17, fontWeight: '400' },
-    empty: {
-      flex: 1,
-      minHeight: 220,
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 8,
-      padding: 32,
-    },
-    muted: { color: colors.onSurfaceVariant, textAlign: 'center' },
-    bottomFade: {
-      position: 'absolute',
-      left: 0,
-      right: 0,
-      bottom: 0,
-    },
-    bottomDock: {
-      position: 'absolute',
-      left: DRAWER_DOCK_HORIZONTAL_INSET,
-      right: DRAWER_DOCK_HORIZONTAL_INSET,
-    },
-    searchGlass: { height: 44, borderRadius: 22, flex: 1 },
-    searchBox: {
-      height: 44,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-      paddingHorizontal: 14,
-    },
-    searchInput: {
-      flex: 1,
-      color: colors.onBackground,
-      fontSize: 17,
-      lineHeight: SEARCH_LINE_HEIGHT,
-      paddingVertical: searchVerticalInset,
-      paddingHorizontal: 0,
-      includeFontPadding: false,
-    },
-  })
 }

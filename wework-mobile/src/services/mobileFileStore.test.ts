@@ -4,6 +4,7 @@ import { installReactNativeAbortGlobals } from '../../test/reactNativeAbortContr
 import type { Attachment } from '../../../packages/chat-core/src/runtime'
 import type { WorkspaceFileChunkResponse } from '../../../packages/chat-core/src/workspace-files'
 import type { MobileFileRequest } from '@/types/files'
+import { isPhoneLocalFile } from '@/domain/mobileFiles'
 import { copyWorkspaceFileChunks, MobileFileStore, type FileLoadOptions } from './mobileFileStore'
 import type { RuntimeApi } from './runtimeApi'
 
@@ -195,7 +196,11 @@ function setup() {
     readFileChangesDiff: vi.fn(),
     getWorkspaceGitDiff: vi.fn(),
     downloadAttachment: vi.fn(
-      async (_id: number, destination: string, _options?: { signal?: AbortSignal }) => {
+      async (
+        _id: Parameters<RuntimeApi['downloadAttachment']>[0],
+        destination: string,
+        _options?: { signal?: AbortSignal }
+      ) => {
         native.files.set(destination, new TextEncoder().encode('pdf'))
         return {} as { filename?: string; mimeType?: string }
       }
@@ -465,9 +470,25 @@ describe('MobileFileStore', () => {
     const remote = workspace()
     const localLease = await store.acquire(phone, options())
     const cloudFile = await load(store, remote, options())
-    store.retain(
-      request => request.kind === 'workspace' && request.target.deviceId.startsWith('mobile-local:')
+    const chat = await load(store, attachment({ id: 7 }), options())
+    const issue = await load(
+      store,
+      {
+        kind: 'issue-attachment',
+        issueId: 'issue',
+        id: '7',
+        name: 'document.pdf',
+        mimeType: 'application/pdf',
+      },
+      options()
     )
+    expect(issue.uri).not.toBe(chat.uri)
+    expect(api.downloadAttachment).toHaveBeenCalledWith({ issueAttachmentId: '7' }, issue.uri, {
+      signal: expect.any(AbortSignal),
+    })
+    store.retain(isPhoneLocalFile)
+    expect(native.files.has(issue.uri)).toBe(false)
+    expect(native.files.has(chat.uri)).toBe(false)
     expect(native.files.has(cloudFile.uri)).toBe(false)
     expect(native.files.has(localLease.document.uri)).toBe(true)
     const localAgain = await load(store, phone, options())
@@ -953,7 +974,7 @@ describe('MobileFileStore', () => {
   it('does not cache or retain cancelled native downloads and starts a fresh download on retry', async () => {
     const { api, store } = setup()
     const controller = new AbortController()
-    api.downloadAttachment.mockImplementationOnce(async (_id: number, destination: string) => {
+    api.downloadAttachment.mockImplementationOnce(async (_id, destination) => {
       native.files.set(destination, new Uint8Array([1]))
       controller.abort()
       return {}

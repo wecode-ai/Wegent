@@ -1,3 +1,4 @@
+import { useMarkdownStyle } from './useMarkdownStyle'
 import { useDiagramParts } from './useDiagramParts'
 import { MermaidDiagram } from './MermaidDiagram'
 import { ErrorNotice } from './errors/ErrorNotice'
@@ -75,7 +76,6 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
   muted = false,
   streaming = false,
 }: AssistantMarkdownProps) {
-  const theme = useTheme()
   const latestContent = useRef(children)
   latestContent.current = children
   const content = useBufferedStreamingText(
@@ -131,156 +131,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     }
     return { imageFileLinks: [...images.values()], githubLinks: [...github.values()] }
   }, [linkSource])
-  const tokens = mobileTokens(theme.dark)
-  const markdownStyle = useMemo<MarkdownStyle>(() => {
-    const textColor = muted ? theme.colors.onSurfaceVariant : theme.colors.onBackground
-    const subtleSurface = theme.colors.elevation.level2
-    const inlineCodeBg = theme.dark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(15, 23, 42, 0.055)'
-    return {
-      paragraph: {
-        color: textColor,
-        fontSize: muted ? 14 : 15.5,
-        lineHeight: muted ? 21 : 23.5,
-        marginTop: 0,
-        marginBottom: muted ? 8 : 11,
-      },
-      h1: {
-        color: textColor,
-        fontSize: muted ? 17 : 20,
-        lineHeight: muted ? 24 : 27,
-        fontWeight: '700',
-        marginTop: 8,
-        marginBottom: 10,
-      },
-      h2: {
-        color: textColor,
-        fontSize: muted ? 16 : 18,
-        lineHeight: muted ? 23 : 25,
-        fontWeight: '700',
-        marginTop: 8,
-        marginBottom: 9,
-      },
-      h3: {
-        color: textColor,
-        fontSize: muted ? 15 : 16.5,
-        lineHeight: muted ? 22 : 23.5,
-        fontWeight: '700',
-        marginTop: 6,
-        marginBottom: 7,
-      },
-      h4: { color: textColor, fontSize: 15.5, lineHeight: 22, fontWeight: '700' },
-      h5: { color: textColor, fontSize: 15, lineHeight: 21, fontWeight: '600' },
-      h6: {
-        color: theme.colors.onSurfaceVariant,
-        fontSize: 14,
-        lineHeight: 20,
-        fontWeight: '600',
-      },
-      strong: { color: textColor },
-      em: { color: textColor },
-      list: {
-        color: textColor,
-        fontSize: muted ? 14 : 15.5,
-        lineHeight: muted ? 21 : 23.5,
-        marginTop: 0,
-        marginBottom: muted ? 8 : 11,
-        marginLeft: 14,
-        markerMinWidth: 14,
-        gapWidth: 8,
-        itemSpacing: muted ? 3 : 8,
-        bulletSize: muted ? 3 : 3.2,
-        bulletColor: textColor,
-        markerColor: theme.colors.onSurfaceVariant,
-      },
-      code: {
-        color: theme.colors.onSurface,
-        backgroundColor: inlineCodeBg,
-        borderColor: 'transparent',
-        fontSize: muted ? 12.5 : 13.5,
-      },
-      codeBlock: {
-        color: theme.colors.onSurface,
-        backgroundColor: subtleSurface,
-        borderColor: theme.colors.outlineVariant,
-        borderWidth: StyleSheet.hairlineWidth,
-        borderRadius: 12,
-        padding: 12,
-        fontSize: 13.5,
-        lineHeight: 20,
-        marginTop: 2,
-        marginBottom: 12,
-        syntaxColors: theme.dark
-          ? {
-              keyword: '#c792ea',
-              string: '#c3e88d',
-              number: '#f78c6c',
-              constant: '#ffcb6b',
-              comment: '#8a9aa9',
-              function: '#82aaff',
-              type: '#ffcb6b',
-              property: '#89ddff',
-              tag: '#f07178',
-              attribute: '#c3e88d',
-            }
-          : {
-              keyword: '#7c3aed',
-              string: '#15803d',
-              number: '#c2410c',
-              constant: '#a16207',
-              comment: '#64748b',
-              function: '#1d4ed8',
-              type: '#a16207',
-              property: '#0369a1',
-              tag: '#be123c',
-              attribute: '#15803d',
-            },
-      },
-      blockquote: {
-        color: theme.colors.onSurfaceVariant,
-        borderColor: theme.colors.outline,
-        borderWidth: 3,
-        gapWidth: 10,
-        backgroundColor: theme.colors.elevation.level1,
-        borderRadius: 10,
-        padding: 10,
-        marginTop: 0,
-        marginBottom: 11,
-        fontSize: muted ? 14 : 15.5,
-        lineHeight: muted ? 21 : 23.5,
-      },
-      link: { color: tokens.accentInk, underline: false },
-      thematicBreak: {
-        color: theme.colors.outlineVariant,
-        height: StyleSheet.hairlineWidth,
-        marginTop: 8,
-        marginBottom: 12,
-      },
-      table: {
-        color: textColor,
-        fontSize: 14,
-        lineHeight: 20,
-        headerBackgroundColor: subtleSurface,
-        headerTextColor: textColor,
-        rowEvenBackgroundColor: theme.colors.background,
-        rowOddBackgroundColor: theme.colors.elevation.level1,
-        borderColor: theme.colors.outlineVariant,
-        borderWidth: StyleSheet.hairlineWidth,
-        borderRadius: 8,
-        cellPaddingHorizontal: 10,
-        cellPaddingVertical: 8,
-        marginBottom: 14,
-      },
-      taskList: {
-        checkedColor: theme.colors.primary,
-        borderColor: theme.colors.outline,
-        checkmarkColor: theme.colors.onPrimary,
-        checkedTextColor: theme.colors.onSurfaceVariant,
-        checkboxSize: 17,
-        checkboxBorderRadius: 4,
-      },
-      image: { maxHeight: 320, resizeMode: 'contain', borderRadius: 10, marginBottom: 14 },
-    }
-  }, [muted, theme.colors, theme.dark, tokens.accentInk])
+  const markdownStyle = useMarkdownStyle({ muted, variant: 'conversation' })
 
   return (
     <>

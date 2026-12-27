@@ -136,6 +136,21 @@ export function mergeRuntimeConversationTurn(
   };
 }
 
+/** An explicit replacement or removal takes precedence even when its value is null. */
+export function isThinImagePayload(
+  payload: unknown,
+): payload is { kind: "image_generation" } | undefined {
+  return (
+    payload === undefined ||
+    (payload !== null &&
+      typeof payload === "object" &&
+      !Array.isArray(payload) &&
+      Reflect.get(payload, "kind") === "image_generation" &&
+      !Object.hasOwn(payload, "source") &&
+      !Object.hasOwn(payload, "imageBase64"))
+  );
+}
+
 /** Optional artifact references omitted by a snapshot cannot retract a completed image. */
 export function preserveCompletedImageArtifact(
   previous: RuntimeConversationItem | undefined,
@@ -162,16 +177,7 @@ export function preserveCompletedImageArtifact(
     Reflect.get(artifact, "kind") !== "image_generation"
   )
     return incoming;
-  if (
-    payload !== undefined &&
-    (!payload ||
-      typeof payload !== "object" ||
-      Array.isArray(payload) ||
-      Reflect.get(payload, "kind") !== "image_generation" ||
-      Object.hasOwn(payload, "source") ||
-      Object.hasOwn(payload, "imageBase64"))
-  )
-    return incoming;
+  if (!isThinImagePayload(payload)) return incoming;
   if (!hasGeneratedImageArtifact(artifact)) return incoming;
   return {
     ...incoming,

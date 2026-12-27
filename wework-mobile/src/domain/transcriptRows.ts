@@ -1,7 +1,11 @@
 import BTree, { EmptyBTree } from 'sorted-btree'
 import { appendHistory } from '../../../packages/chat-core/src/runtime-history-pages'
-import { preserveCompletedImageArtifact } from '../../../packages/chat-core/src/runtime-turn-merge'
-import type { ChatMessage, ChatProcessingBlock } from '@/types/runtime'
+import {
+  isThinImagePayload,
+  preserveCompletedImageArtifact,
+} from '../../../packages/chat-core/src/runtime-turn-merge'
+import type { ChatMessage } from '@/types/runtime'
+import type { blockPosition } from './mobileSubagents'
 
 interface TranscriptRows {
   order: ChatMessage[]
@@ -431,7 +435,11 @@ export function sameMessageTurn(a: ChatMessage, b: ChatMessage) {
 
 // A thin page can omit the file on a completed image. Only a matching native
 // reply and tool can supply it. An explicit replacement or removal always wins.
-export function retainGeneratedImages(previous: ChatMessage, next: ChatMessage) {
+export function retainGeneratedImages(
+  previous: ChatMessage,
+  next: ChatMessage,
+  lookup: typeof blockPosition
+) {
   if (
     !previous.blocks?.length ||
     !next.blocks?.length ||
@@ -439,12 +447,18 @@ export function retainGeneratedImages(previous: ChatMessage, next: ChatMessage) 
     !sameMessageTurn(previous, next)
   )
     return next
-  let local: Map<string, ChatProcessingBlock> | undefined
   let blocks: ChatMessage['blocks']
   for (const [index, block] of next.blocks.entries()) {
-    if (block.type !== 'tool' || block.toolName !== 'image_generation') continue
-    local ??= new Map(previous.blocks.map(item => [item.id, item]))
-    const old = local.get(block.id)
+    if (
+      block.type !== 'tool' ||
+      block.toolName !== 'image_generation' ||
+      block.status !== 'done' ||
+      !isThinImagePayload(block.renderPayload)
+    )
+      continue
+    const at = lookup(previous.blocks, block.id)
+    if (!at || at.parent) continue
+    const old = previous.blocks[at.index]
     if (
       old?.type !== 'tool' ||
       old.subtaskId !== block.subtaskId ||
@@ -462,10 +476,14 @@ export function retainGeneratedImages(previous: ChatMessage, next: ChatMessage) 
   return blocks ? { ...next, blocks } : next
 }
 
-export function indexMessages(messages: ChatMessage[], unique = new Map<string, ChatMessage>()) {
+export function indexMessages(
+  messages: ChatMessage[],
+  lookup: typeof blockPosition | undefined,
+  unique = new Map<string, ChatMessage>()
+) {
   for (const message of messages) {
     const previous = unique.get(message.id)
-    const next = previous ? retainGeneratedImages(previous, message) : message
+    const next = previous && lookup ? retainGeneratedImages(previous, message, lookup) : message
     const attachments = previous?.attachments
     unique.set(message.id, !next.attachments && attachments ? { ...next, attachments } : next)
   }
@@ -473,7 +491,8 @@ export function indexMessages(messages: ChatMessage[], unique = new Map<string, 
 }
 
 export function createPreviewOverlay(preview: ChatMessage[]): PreviewOverlay {
-  const byId = indexMessages(preview)
+  // The bounded disk preview has no processing blocks.
+  const byId = indexMessages(preview, undefined)
   // Once the stream has owned an ID it must never fall back to a disk draft,
   // even if a retry removes the entire live segment.
   const remaining = new Map(byId)

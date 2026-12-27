@@ -349,13 +349,18 @@ export class FollowUpQueue {
       }
       if (result.accepted === false || result.success === false)
         throw deliveryError(mode, result.error || '引导未被执行器接受', result.code)
-      if (!this.busy || revision !== this.revision || lifecycle.isOtherTurn(address, subtaskId)) {
+      const native = result.turnId ?? result.turn_id
+      const active = lifecycle.activeSubtaskId(address)
+      // The executor can correct a stale target. Only an observed start
+      // matching the receipt confirms that the request moved to this turn.
+      const target = active && native === active ? active : subtaskId
+      if (!this.busy || revision !== this.revision || lifecycle.isOtherTurn(address, target)) {
         // A late receipt can enrich an applied steer, never open a pending turn.
-        if (attachmentIds.length) confirmed(subtaskId)
+        if (attachmentIds.length) confirmed(target)
         return
       }
       // Live events use the request subtask ID. The receipt identifies the native Codex turn.
-      turnId = lifecycle.activeSubtaskId(address) ?? result.turnId ?? result.turn_id ?? undefined
+      turnId = active ?? native
     } else {
       if (!message.modelId) throw new Error('请选择可用模型')
       const selection = {

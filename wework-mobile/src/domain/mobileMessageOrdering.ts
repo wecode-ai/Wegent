@@ -275,7 +275,7 @@ export function uniqueMessages(
   newer?: ChatMessage[],
   boundary?: JoinedReply
 ): ChatMessage[] {
-  const indexed = indexMessages(messages)
+  const indexed = indexMessages(messages, blockPosition)
   // Only index the incoming page. The current list already has unique IDs.
   if (!newer || !indexed.size) return newer ?? [...indexed.values()]
   const reply = boundary && indexed.get(boundary.targetId)
@@ -315,7 +315,11 @@ export function uniqueMessages(
       previous.role === 'assistant' &&
       sameMessageTurn(row, previous)
     ) {
-      merged = recoverProcessingBlocks(previous, retainGeneratedImages(previous, row), 'retained')
+      merged = recoverProcessingBlocks(
+        previous,
+        retainGeneratedImages(previous, row, blockPosition),
+        'retained'
+      )
       if (join) merged = prependReplyItems(previous, merged, join)
     }
     if (!join && !merged.attachments && previous.attachments)
@@ -530,7 +534,7 @@ export function mergeLatestMessages(
     beforeLive?: boolean
   }
 ): ChatMessage[] {
-  const merged = beforeLive ? new Map<string, ChatMessage>() : indexMessages(state)
+  const merged = beforeLive ? new Map<string, ChatMessage>() : indexMessages(state, blockPosition)
   const page = uniqueMessages(snapshot).map(next => {
     const prior = merged.get(next.id)
     if (prior?.role === 'user' && next.role === 'user') return withUploadPreviews(prior, next)
@@ -572,7 +576,7 @@ export function mergeLatestMessages(
       !message.sessionOffset &&
       !canonicalIds.has(id)
     ) {
-      if (beforeLive && !merged.size) indexMessages(state, merged)
+      if (beforeLive && !merged.size) indexMessages(state, blockPosition, merged)
       const user = merged.get(id)
       if (
         user?.role === 'user' &&
@@ -597,7 +601,7 @@ export function mergeLatestMessages(
     return canonical.concat(moved ? state.filter(row => !canonicalIds.has(row.id)) : state)
   }
   const ordered = insertSnapshotEntries(state, canonical, canonicalIds, merged)
-  indexMessages(canonical, merged)
+  indexMessages(canonical, blockPosition, merged)
   let canonicalIndex = 0
   // Keep cached neighbors in place, then correct the snapshot-owned slots to native order.
   return ordered.map(message => {

@@ -510,8 +510,11 @@ export class MobileFileStore {
       throwIfAborted(options.signal)
       await new File(request.uri).copy(file)
     } else {
-      const localPath = localAttachmentPath(request.attachment)
-      if (!Number.isSafeInteger(request.attachment.id) || request.attachment.id <= 0) {
+      if (
+        request.kind === 'attachment' &&
+        (!Number.isSafeInteger(request.attachment.id) || request.attachment.id <= 0)
+      ) {
+        const localPath = localAttachmentPath(request.attachment)
         if (
           localPath &&
           request.deviceId &&
@@ -550,7 +553,11 @@ export class MobileFileStore {
           throw new Error('该附件仅保存在桌面端本地目录，暂不支持在手机端直接预览')
         }
       }
-      const downloaded = await this.api.downloadAttachment(request.attachment.id, file.uri, {
+      const id =
+        request.kind === 'issue-attachment'
+          ? { issueAttachmentId: request.id }
+          : request.attachment.id
+      const downloaded = await this.api.downloadAttachment(id, file.uri, {
         signal: options.signal,
       })
       name = downloaded.filename ?? name

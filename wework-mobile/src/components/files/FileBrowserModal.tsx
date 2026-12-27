@@ -1,3 +1,4 @@
+import { InlineBack } from '../InlineBack'
 import { resolveMarkdownResource } from '@/services/markdownImages'
 import { showErrorAlert } from '@/services/errorAlerts'
 import * as Clipboard from 'expo-clipboard'
@@ -65,54 +66,56 @@ export function FileBrowserModal(props: FileBrowserModalProps) {
       onRequestClose={Platform.OS === 'ios' ? props.onClose : props.onBack}
     >
       <SafeAreaProvider style={styles.screen}>
-        <Portal.Host>
-          <SafeAreaView
-            testID="file-browser-safe-area"
-            edges={
-              Platform.OS === 'ios' && location.kind !== 'visualization'
-                ? ['right', 'bottom', 'left']
-                : ['top', 'right', 'bottom', 'left']
-            }
-            style={[
-              styles.screen,
-              {
-                backgroundColor:
-                  location.kind === 'file' ? theme.colors.background : tokens.canvasMist,
-              },
-            ]}
-          >
-            {location.kind === 'visualization' ? (
-              <>
-                <FileBrowserHeader
-                  title={location.title}
-                  path={location.path}
+        <InlineBack onBack={props.onBack}>
+          <Portal.Host>
+            <SafeAreaView
+              testID="file-browser-safe-area"
+              edges={
+                Platform.OS === 'ios' && location.kind !== 'visualization'
+                  ? ['right', 'bottom', 'left']
+                  : ['top', 'right', 'bottom', 'left']
+              }
+              style={[
+                styles.screen,
+                {
+                  backgroundColor:
+                    location.kind === 'file' ? theme.colors.background : tokens.canvasMist,
+                },
+              ]}
+            >
+              {location.kind === 'visualization' ? (
+                <>
+                  <FileBrowserHeader
+                    title={location.title}
+                    path={location.path}
+                    onClose={props.onClose}
+                    actions={[]}
+                  />
+                  <MobileVisualizationPreview location={location} />
+                </>
+              ) : location.kind !== 'file' ? (
+                <FileDirectoryBrowser
+                  key={`${location.target.deviceId}:${location.target.path}`}
+                  api={props.api}
+                  target={location.target}
+                  initialTab={location.kind === 'changes' ? 'changes' : location.tab}
+                  initialSelection={location.kind === 'changes' ? location.selection : undefined}
+                  recent={props.recent}
+                  onNavigate={props.onNavigate}
+                  onPath={path => props.onLink(path, location.target)}
+                  onBack={props.onBack}
                   onClose={props.onClose}
-                  actions={[]}
                 />
-                <MobileVisualizationPreview location={location} />
-              </>
-            ) : location.kind !== 'file' ? (
-              <FileDirectoryBrowser
-                key={`${location.target.deviceId}:${location.target.path}`}
-                api={props.api}
-                target={location.target}
-                initialTab={location.kind === 'changes' ? 'changes' : location.tab}
-                initialSelection={location.kind === 'changes' ? location.selection : undefined}
-                recent={props.recent}
-                onNavigate={props.onNavigate}
-                onPath={path => props.onLink(path, location.target)}
-                onBack={props.onBack}
-                onClose={props.onClose}
-              />
-            ) : (
-              <FilePreviewContent
-                key={`${mobileFileKey(location.request)}:${location.request.kind === 'workspace' ? (location.request.lineStart ?? '') : ''}`}
-                {...props}
-                request={location.request}
-              />
-            )}
-          </SafeAreaView>
-        </Portal.Host>
+              ) : (
+                <FilePreviewContent
+                  key={`${mobileFileKey(location.request)}:${location.request.kind === 'workspace' ? (location.request.lineStart ?? '') : ''}`}
+                  {...props}
+                  request={location.request}
+                />
+              )}
+            </SafeAreaView>
+          </Portal.Host>
+        </InlineBack>
       </SafeAreaProvider>
     </Modal>
   )

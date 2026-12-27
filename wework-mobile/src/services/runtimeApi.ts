@@ -1,3 +1,4 @@
+import type { PersonalIssueTransport } from '../../../packages/collaboration/src/platform/personalIssuesApi'
 import {
   assertDeviceCommandSucceeded,
   browseProjectDirectory,
@@ -173,7 +174,11 @@ export class RuntimeApi {
       Partial<
         Pick<
           RuntimeStream,
-          'getTranscript' | 'isAppDevice' | 'notifyAccessRevoked' | 'resolveFileDeviceId'
+          | 'getTranscript'
+          | 'isAppDevice'
+          | 'notifyAccessRevoked'
+          | 'resolveFileDeviceId'
+          | 'projectChat'
         >
       >,
     private readonly local?: LocalRuntimeApi
@@ -200,6 +205,26 @@ export class RuntimeApi {
   private requireBackend(): RuntimeSessionConfig {
     if (!this.config) throw new MobileRequestNotSentError('请先登录 Wegent 以使用云端功能')
     return this.config
+  }
+
+  projectChat() {
+    this.requireBackend()
+    if (!this.runtime?.projectChat) throw new Error('当前项目讨论暂不可用')
+    return this.runtime.projectChat()
+  }
+
+  collaborationTransport(): PersonalIssueTransport {
+    const generation = this.backendGeneration
+    const request = async <T>(endpoint: string, init: RequestInit) => {
+      this.assertBackendGeneration(generation)
+      return this.request<T>(endpoint, init)
+    }
+    return {
+      get: (path, options) => request(path, options ?? {}),
+      post: (path, input) => request(path, { method: 'POST', body: JSON.stringify(input) }),
+      patch: (path, input) => request(path, { method: 'PATCH', body: JSON.stringify(input) }),
+      delete: (path, input) => request(path, { method: 'DELETE', body: JSON.stringify(input) }),
+    }
   }
 
   async testConnection(): Promise<void> {
@@ -642,14 +667,21 @@ export class RuntimeApi {
   }
 
   async downloadAttachment(
-    id: number,
+    id: number | { issueAttachmentId: string },
     destinationUri: string,
     options: { signal?: AbortSignal } = {}
   ): Promise<RuntimeAttachmentDownload> {
-    if (!Number.isSafeInteger(id) || id <= 0) throw new Error('附件标识无效')
+    const issue = typeof id === 'object'
+    if (
+      issue ? !/^[A-Za-z0-9_-]+$/.test(id.issueAttachmentId) : !Number.isSafeInteger(id) || id <= 0
+    )
+      throw new Error('附件标识无效')
+    const path = issue
+      ? '/v1/loop-item-attachments/' + encodeURIComponent(id.issueAttachmentId) + '/content'
+      : '/attachments/' + id + '/download'
     const generation = this.backendGeneration
     const result = await downloadRuntimeAttachment(
-      `${this.requireBackend().apiBaseUrl}/attachments/${id}/download`,
+      this.requireBackend().apiBaseUrl + path,
       destinationUri,
       this.getAccessToken(),
       options.signal
@@ -1112,6 +1144,26 @@ export class RuntimeApi {
     )
   }
 
+  async collaborationTask(deviceId: string, taskId: string, signal?: AbortSignal) {
+    const generation = this.backendGeneration
+    type Result = {
+      success: boolean
+      task?: import('@/types/runtime').RuntimeTaskSummary
+      code?: string
+    }
+    const method = 'runtime.tasks.get'
+    const local = this.local?.runtime
+    if (isPhoneLocalDeviceId(deviceId) && !local?.ownsDevice(deviceId))
+      throw new Error('当前账号的本机执行环境尚未就绪')
+    const result = local?.ownsDevice(deviceId)
+      ? await local.request<Result>(method, { taskId }, undefined, signal)
+      : await this.requestRuntime<Result>(method, { taskId }, deviceId, signal)
+    this.assertBackendGeneration(generation)
+    if (!result.success)
+      throw new Error(result.code === 'task_archived' ? '任务已归档' : '关联任务不可用')
+    return result.task
+  }
+
   assistantModels(deviceId: string) {
     return this.requestRuntime<{ models: RunnerModel[] }>('runtime.runner.catalog', {}, deviceId)
   }
@@ -1119,11 +1171,14 @@ export class RuntimeApi {
   private async requestRuntime<T>(
     method: string,
     params: Record<string, unknown>,
-    deviceId: string
+    deviceId: string,
+    signal?: AbortSignal
   ): Promise<T> {
     if (!deviceId.trim()) throw new Error('Runtime target device is required')
     if (!this.runtime) throw new Error('Runtime connection is unavailable')
-    return this.runtime.request<T>(method, params, deviceId)
+    return signal
+      ? this.runtime.request<T>(method, params, deviceId, undefined, { signal })
+      : this.runtime.request<T>(method, params, deviceId)
   }
 
   async getTranscript(

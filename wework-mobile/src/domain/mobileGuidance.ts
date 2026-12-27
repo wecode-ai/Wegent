@@ -8,7 +8,8 @@ import {
   runtimeAssistantViewId,
 } from '../../../packages/chat-core/src/runtime-turn-projection'
 import type { ChatMessage, ChatToolBlock } from '@/types/runtime'
-import { userMessageIndices } from './editableGuidance'
+import { userMessageIndex, userMessageIndices } from './editableGuidance'
+import { displayItems, withDisplayItems } from './mobileDisplayItems'
 import { sameMessageTurn } from './transcriptRows'
 
 // A steer receipt, an applied event and a restored prompt all carry the
@@ -50,19 +51,68 @@ export function applyGuidanceEvent(messages: ChatMessage[], payload: Record<stri
   return result
 }
 
+// A receipt may have split the old turn before the executor corrected the
+// target. Rejoin that turn's output, removing only the provisional steer.
+function removePendingSplit(rows: ChatMessage[], index: number, blockId: string) {
+  const steer = rows[index]!
+  const after = rows[index + 1]
+  if (
+    after?.role !== 'assistant' ||
+    after.blocks?.[0]?.id !== blockId ||
+    !sameMessageTurn(steer, after)
+  ) {
+    rows.splice(index, 1)
+    return
+  }
+  const before = rows[index - 1]
+  const prefix = before?.role === 'assistant' && sameMessageTurn(before, after) ? before : undefined
+  const items = displayItems(after).filter(item => item.type !== 'block' || item.id !== blockId)
+  const blocks = after.blocks.slice(1)
+  rows.splice(index, 2)
+  if (
+    !items.length &&
+    !blocks.length &&
+    !after.fileChanges &&
+    !after.error &&
+    !after.streamingThinkingContent &&
+    !after.stoppedNotice
+  ) {
+    if (prefix)
+      rows[index - 1] = { ...prefix, runtimeGuidanceSplitBefore: after.runtimeGuidanceSplitBefore }
+    return
+  }
+  const joined = {
+    ...prefix,
+    ...after,
+    id: prefix?.id ?? mobileAssistantViewId(steer.subtaskId!),
+    createdAt: prefix?.createdAt ?? after.createdAt,
+    status: prefix && activeMessage(after) ? prefix.status : after.status,
+    runtimeClientUserMessageId:
+      prefix?.runtimeClientUserMessageId ?? after.runtimeClientUserMessageId,
+    runtimeGuidanceSplitBefore: after.runtimeGuidanceSplitBefore,
+    runtimeGuidanceContinuation: prefix?.runtimeGuidanceContinuation,
+    blocks: [...(prefix?.blocks ?? []), ...blocks],
+    ...withDisplayItems(prefix ? [...displayItems(prefix), ...items] : items),
+  }
+  if (prefix) rows[index - 1] = joined
+  else rows.splice(index, 0, joined)
+}
+
 export function projectMobileGuidance(
   messages: ChatMessage[],
   incoming: ChatMessage
 ): ChatMessage[] {
-  const index = userMessageIndices.get(messages)?.position(incoming.id) ?? messages.length
+  let index = userMessageIndices.get(messages)?.position(incoming.id) ?? messages.length
   const existing = messages[index]
   if (existing && (!existing.runtimeGuidance || existing.status === 'completed')) return messages
   const user = { ...existing, ...incoming, content: existing?.content || incoming.content }
   const next = messages.slice()
-  next[index] = user
   const turn = user.subtaskId
   let delta = activeMessage(user) - activeMessage(existing)
-  if (!turn) return applyActivityDelta(messages, next, delta)
+  if (!turn) {
+    next[index] = user
+    return applyActivityDelta(messages, next, delta)
+  }
   const block = projectedGuidanceBlock(
     {
       id: user.id,
@@ -73,6 +123,13 @@ export function projectMobileGuidance(
     },
     turn
   ) as ChatToolBlock
+  const moved =
+    existing?.subtaskId && existing.subtaskId !== turn && incoming.status === 'completed'
+  if (moved) {
+    removePendingSplit(next, index, block.id)
+    index = next.length
+  }
+  next[index] = user
   // A steer creates a new row in the same session. A pending receipt can name
   // a different turn, so validate its owner again when the steer applies.
   const before = next[index - 1]
@@ -113,5 +170,10 @@ export function projectMobileGuidance(
     blocks: [block],
     runtimeDisplayItems: [{ type: 'block', id: block.id }],
   })
+  if (moved) {
+    // Even a same-length correction can move the user past the new turn's opening.
+    userMessageIndex(next)
+    return next
+  }
   return applyActivityDelta(messages, next, delta + activeMessage(next[index + 1]))
 }

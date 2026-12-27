@@ -1,3 +1,6 @@
+import { InterfaceIcon } from './InterfaceIcon'
+import workbenchLogo from '../../assets/wework-logo-transparent.png'
+import { useWorkspace } from './workspaceContext'
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import {
@@ -13,7 +16,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native'
-import { Portal, Text, useTheme } from 'react-native-paper'
+import { Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import {
@@ -35,6 +38,7 @@ interface WorkbenchSidebarProps {
   releaseVelocityRef?: MutableRefObject<number>
   userLabel: string
   onDismiss: () => void
+  onClosed?: () => void
   onSettings: () => void
   failures: RuntimeFailureAction[]
   onRetryFailure: (failure: RuntimeFailureAction) => Promise<void>
@@ -63,6 +67,7 @@ export function WorkbenchSidebar({
   releaseVelocityRef,
   userLabel,
   onDismiss,
+  onClosed,
   onSettings,
   failures,
   onRetryFailure,
@@ -75,12 +80,17 @@ export function WorkbenchSidebar({
   onRefreshDevices,
   refreshingDevices = false,
 }: WorkbenchSidebarProps) {
+  const workspace = useWorkspace()
+  const choose = (collaboration: boolean) => {
+    onDismiss()
+    workspace?.select(collaboration)
+  }
   const theme = useTheme()
   const tokens = mobileTokens(theme.dark)
   const insets = useSafeAreaInsets()
   const { width: windowWidth } = useWindowDimensions()
   const drawerWidth = sidebarDrawerWidth(windowWidth)
-  const internalProgress = useRef(new Animated.Value(visible ? 1 : 0)).current
+  const [internalProgress] = useState(() => new Animated.Value(visible ? 1 : 0))
   const progress = externalProgress ?? internalProgress
   const [rendered, setRendered] = useState(visible || dragging)
   const [deviceSheetOpen, setDeviceSheetOpen] = useState(false)
@@ -117,10 +127,13 @@ export function WorkbenchSidebar({
       velocity,
     })
     anim.start(({ finished }) => {
-      if (finished) setRendered(false)
+      if (finished) {
+        setRendered(false)
+        onClosed?.()
+      }
     })
     return () => anim.stop()
-  }, [dragging, progress, releaseVelocityRef, rendered, visible])
+  }, [dragging, onClosed, progress, releaseVelocityRef, rendered, visible])
 
   useEffect(() => {
     if (Platform.OS !== 'android' || !visible) return
@@ -187,6 +200,7 @@ export function WorkbenchSidebar({
 
   if (!rendered && !visible && !dragging) return null
 
+  const selectedStyle = { backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder }
   const glassFallback = {
     backgroundColor: theme.colors.surface,
     borderColor: theme.colors.outlineVariant,
@@ -197,199 +211,233 @@ export function WorkbenchSidebar({
   })
 
   return (
-    <Portal>
-      <View
-        pointerEvents={visible ? 'auto' : dragging ? 'none' : 'box-only'}
-        style={styles.layer}
-        {...closeSwipeResponder.panHandlers}
+    <View
+      accessibilityViewIsModal
+      onAccessibilityEscape={() => (deviceSheetOpen ? setDeviceSheetOpen(false) : onDismiss())}
+      pointerEvents={visible ? 'auto' : dragging ? 'none' : 'box-only'}
+      style={styles.layer}
+      {...closeSwipeResponder.panHandlers}
+    >
+      <Animated.View
+        style={[
+          styles.dismissOverlay,
+          {
+            backgroundColor: theme.dark ? 'rgba(0, 0, 0, 0.48)' : 'rgba(15, 23, 42, 0.22)',
+            opacity: progress,
+          },
+        ]}
       >
-        <Animated.View
-          style={[
-            styles.dismissOverlay,
-            {
-              backgroundColor: theme.dark ? 'rgba(0, 0, 0, 0.48)' : 'rgba(15, 23, 42, 0.22)',
-              opacity: progress,
-            },
-          ]}
+        <Pressable
+          accessibilityLabel="关闭侧边栏"
+          accessibilityRole="button"
+          onPress={onDismiss}
+          style={styles.dismissTouch}
+          testID="workbench-sidebar-dismiss"
+        />
+      </Animated.View>
+      <Animated.View
+        style={[
+          styles.panel,
+          {
+            width: drawerWidth,
+            backgroundColor: tokens.canvasMist,
+            paddingTop: insets.top + 8,
+            paddingBottom: Math.max(insets.bottom, 16),
+            shadowOpacity: theme.dark ? 0.45 : 0.14,
+            transform: [{ translateX: panelTranslateX }],
+          },
+        ]}
+        testID="workbench-sidebar"
+      >
+        <View style={styles.header}>
+          <Text style={[styles.title, { color: theme.colors.onBackground }]}>Wework</Text>
+          <LiquidGlassButton
+            accessibilityLabel="关闭侧边栏"
+            colorScheme={theme.dark ? 'dark' : 'light'}
+            contentStyle={styles.glassCircleContent}
+            fallbackStyle={glassFallback}
+            onPress={onDismiss}
+            style={styles.glassCircle}
+            testID="workbench-sidebar-close"
+          >
+            <Ionicons name="close" size={22} color={theme.colors.onBackground} />
+          </LiquidGlassButton>
+        </View>
+        <ScrollView
+          bounces={false}
+          contentContainerStyle={styles.bodyContent}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+          style={styles.body}
         >
           <Pressable
-            accessibilityLabel="关闭侧边栏"
             accessibilityRole="button"
-            onPress={onDismiss}
-            style={styles.dismissTouch}
-            testID="workbench-sidebar-dismiss"
-          />
-        </Animated.View>
-        <Animated.View
-          accessibilityViewIsModal
-          style={[
-            styles.panel,
-            {
-              width: drawerWidth,
-              backgroundColor: tokens.canvasMist,
-              paddingTop: insets.top + 8,
-              paddingBottom: Math.max(insets.bottom, 16),
-              shadowOpacity: theme.dark ? 0.45 : 0.14,
-              transform: [{ translateX: panelTranslateX }],
-            },
-          ]}
-          testID="workbench-sidebar"
-        >
-          <View style={styles.header}>
-            <Text style={[styles.title, { color: theme.colors.onBackground }]}>Wework</Text>
-          </View>
-          <ScrollView
-            bounces={false}
-            contentContainerStyle={styles.bodyContent}
-            keyboardShouldPersistTaps="handled"
-            showsVerticalScrollIndicator={false}
-            style={styles.body}
+            accessibilityState={{ selected: !workspace?.collaboration }}
+            onPress={() => choose(false)}
+            style={[styles.entry, !workspace?.collaboration && selectedStyle]}
+            testID="workbench-sidebar-home"
           >
+            <Image source={workbenchLogo} style={styles.logo} />
+            <Text variant="bodyLarge" style={styles.entryTitle}>
+              Wework
+            </Text>
+          </Pressable>
+          {workspace && (
             <Pressable
-              accessibilityLabel="返回 Wework，关闭侧边栏"
               accessibilityRole="button"
-              accessibilityState={{ selected: true }}
-              onPress={onDismiss}
-              style={[
-                styles.entry,
-                { backgroundColor: tokens.cardSurface, borderColor: tokens.cardBorder },
-              ]}
-              testID="workbench-sidebar-home"
+              accessibilityState={{ selected: workspace.collaboration }}
+              accessibilityLabel={
+                workspace.count ? '协作，待我处理 ' + workspace.count + ' 项' : '协作'
+              }
+              onPress={() => choose(true)}
+              style={[styles.entry, workspace.collaboration && selectedStyle]}
+              testID="workbench-sidebar-collaboration"
             >
-              <Image
-                source={require('../../assets/wework-logo-transparent.png')}
-                style={styles.logo}
+              <InterfaceIcon
+                name="people-outline"
+                size={24}
+                color={theme.dark ? '#66aeff' : '#1466d4'}
               />
-              <Text variant="bodyLarge" style={styles.entryTitle} testID="workbench-sidebar-close">
-                Wework
+              <Text variant="bodyLarge" style={[styles.entryTitle, styles.body]}>
+                协作
               </Text>
-            </Pressable>
-          </ScrollView>
-          <View collapsable={false} ref={deviceDockRef} style={styles.bottomDock}>
-            <LiquidGlassGroup spacing={8} style={styles.bottomDockGroup}>
-              {devices && devicePinScope && onSelectDevice && onSelectAllDevices ? (
-                <View style={styles.deviceTriggerSlot}>
-                  <ConversationDeviceTrigger
-                    allDevicesSelected={allDevicesSelected}
-                    devices={devices}
-                    onPress={openDevicePicker}
-                    selectedDeviceId={selectedDeviceId}
-                  />
-                </View>
-              ) : (
-                <Pressable
-                  accessibilityLabel="设置"
-                  accessibilityRole="button"
-                  onPress={() => {
-                    onDismiss()
-                    onSettings()
+              {!!workspace.count && (
+                <Text
+                  style={{
+                    paddingHorizontal: 7,
+                    paddingVertical: 2,
+                    borderRadius: 14,
+                    overflow: 'hidden',
+                    backgroundColor: theme.colors.surfaceVariant,
+                    color: theme.colors.onSurfaceVariant,
                   }}
-                  style={styles.accountFallback}
-                  testID="workbench-sidebar-account-settings"
                 >
-                  <Text numberOfLines={1} style={styles.accountName} variant="bodyLarge">
-                    {userLabel || 'Wework'}
-                  </Text>
-                </Pressable>
+                  {workspace.count}
+                </Text>
               )}
-              <View style={styles.bottomActions}>
-                {failures.length ? (
-                  <ConversationMenuNative
-                    actions={failures.map(failure => ({
-                      id: failure.id,
-                      title: failure.label,
-                      icon: 'arrow.clockwise',
-                      disabled: failure.retrying,
-                      section: 'settings',
-                    }))}
-                    colorScheme={theme.dark ? 'dark' : 'light'}
-                    disabled={false}
-                    onSelect={id => {
-                      const failure = failures.find(item => item.id === id)
-                      if (failure) void onRetryFailure(failure)
-                    }}
-                    title="选择重试项目"
-                    width={44}
-                    height={44}
-                    testID="workbench-sidebar-retry-menu"
-                    triggerTestID="workbench-sidebar-avatar"
-                    accessibilityLabel="查看连接与读取状态，选择重试项目"
-                  >
-                    <View style={styles.avatarTouchArea}>
-                      <LiquidGlassSurface
-                        colorScheme={theme.dark ? 'dark' : 'light'}
-                        fallbackStyle={glassFallback}
-                        style={styles.glassCircle}
-                      >
-                        <Ionicons
-                          color={theme.colors.error}
-                          name="alert-circle-outline"
-                          size={21}
-                        />
-                      </LiquidGlassSurface>
-                      <View
-                        pointerEvents="none"
-                        style={[
-                          styles.connectionBadge,
-                          {
-                            backgroundColor: theme.colors.error,
-                            borderColor: tokens.canvasMist,
-                          },
-                        ]}
-                        testID="workbench-sidebar-connection-badge"
-                      >
-                        {failures.some(failure => failure.retrying) ? (
-                          <ActivityIndicator size={11} color={theme.colors.onError} />
-                        ) : (
-                          <Ionicons name="alert" size={11} color={theme.colors.onError} />
-                        )}
-                      </View>
-                    </View>
-                  </ConversationMenuNative>
-                ) : null}
-                <LiquidGlassButton
-                  accessibilityLabel="设置"
-                  colorScheme={theme.dark ? 'dark' : 'light'}
-                  contentStyle={styles.glassCircleContent}
-                  fallbackStyle={glassFallback}
-                  onPress={() => {
-                    onDismiss()
-                    onSettings()
-                  }}
-                  style={styles.glassCircle}
-                  testID="workbench-sidebar-settings"
-                >
-                  <Ionicons color={theme.colors.onSurface} name="settings-outline" size={20} />
-                </LiquidGlassButton>
+            </Pressable>
+          )}
+        </ScrollView>
+        <View collapsable={false} ref={deviceDockRef} style={styles.bottomDock}>
+          <LiquidGlassGroup spacing={8} style={styles.bottomDockGroup}>
+            {devices && devicePinScope && onSelectDevice && onSelectAllDevices ? (
+              <View style={styles.deviceTriggerSlot}>
+                <ConversationDeviceTrigger
+                  allDevicesSelected={allDevicesSelected}
+                  devices={devices}
+                  onPress={openDevicePicker}
+                  selectedDeviceId={selectedDeviceId}
+                />
               </View>
-            </LiquidGlassGroup>
-          </View>
-        </Animated.View>
-        {deviceSheetOpen && devices && devicePinScope && onSelectDevice && onSelectAllDevices ? (
-          <ConversationDeviceStrip
-            key={devicePinScope}
-            pinScope={devicePinScope}
-            allDevicesSelected={allDevicesSelected}
-            anchor={deviceAnchor}
-            devices={devices}
-            onDismiss={() => setDeviceSheetOpen(false)}
-            onRefreshDevices={onRefreshDevices}
-            onSelectAllDevices={() => {
-              setDeviceSheetOpen(false)
-              onSelectAllDevices()
-              onDismiss()
-            }}
-            onSelectDevice={deviceId => {
-              setDeviceSheetOpen(false)
-              onSelectDevice(deviceId)
-              onDismiss()
-            }}
-            refreshingDevices={refreshingDevices}
-            selectedDeviceId={selectedDeviceId}
-          />
-        ) : null}
-      </View>
-    </Portal>
+            ) : (
+              <Pressable
+                accessibilityLabel="设置"
+                accessibilityRole="button"
+                onPress={() => {
+                  onDismiss()
+                  onSettings()
+                }}
+                style={styles.accountFallback}
+                testID="workbench-sidebar-account-settings"
+              >
+                <Text numberOfLines={1} style={styles.accountName} variant="bodyLarge">
+                  {userLabel || 'Wework'}
+                </Text>
+              </Pressable>
+            )}
+            <View style={styles.bottomActions}>
+              {failures.length ? (
+                <ConversationMenuNative
+                  actions={failures.map(failure => ({
+                    id: failure.id,
+                    title: failure.label,
+                    icon: 'arrow.clockwise',
+                    disabled: failure.retrying,
+                    section: 'settings',
+                  }))}
+                  colorScheme={theme.dark ? 'dark' : 'light'}
+                  disabled={false}
+                  onSelect={id => {
+                    const failure = failures.find(item => item.id === id)
+                    if (failure) void onRetryFailure(failure)
+                  }}
+                  title="选择重试项目"
+                  width={44}
+                  height={44}
+                  testID="workbench-sidebar-retry-menu"
+                  triggerTestID="workbench-sidebar-avatar"
+                  accessibilityLabel="查看连接与读取状态，选择重试项目"
+                >
+                  <View style={styles.avatarTouchArea}>
+                    <LiquidGlassSurface
+                      colorScheme={theme.dark ? 'dark' : 'light'}
+                      fallbackStyle={glassFallback}
+                      style={styles.glassCircle}
+                    >
+                      <Ionicons color={theme.colors.error} name="alert-circle-outline" size={21} />
+                    </LiquidGlassSurface>
+                    <View
+                      pointerEvents="none"
+                      style={[
+                        styles.connectionBadge,
+                        {
+                          backgroundColor: theme.colors.error,
+                          borderColor: tokens.canvasMist,
+                        },
+                      ]}
+                      testID="workbench-sidebar-connection-badge"
+                    >
+                      {failures.some(failure => failure.retrying) ? (
+                        <ActivityIndicator size={11} color={theme.colors.onError} />
+                      ) : (
+                        <Ionicons name="alert" size={11} color={theme.colors.onError} />
+                      )}
+                    </View>
+                  </View>
+                </ConversationMenuNative>
+              ) : null}
+              <LiquidGlassButton
+                accessibilityLabel="设置"
+                colorScheme={theme.dark ? 'dark' : 'light'}
+                contentStyle={styles.glassCircleContent}
+                fallbackStyle={glassFallback}
+                onPress={() => {
+                  onDismiss()
+                  onSettings()
+                }}
+                style={styles.glassCircle}
+                testID="workbench-sidebar-settings"
+              >
+                <Ionicons color={theme.colors.onSurface} name="settings-outline" size={20} />
+              </LiquidGlassButton>
+            </View>
+          </LiquidGlassGroup>
+        </View>
+      </Animated.View>
+      {deviceSheetOpen && devices && devicePinScope && onSelectDevice && onSelectAllDevices ? (
+        <ConversationDeviceStrip
+          key={devicePinScope}
+          pinScope={devicePinScope}
+          allDevicesSelected={allDevicesSelected}
+          anchor={deviceAnchor}
+          devices={devices}
+          onDismiss={() => setDeviceSheetOpen(false)}
+          onRefreshDevices={onRefreshDevices}
+          onSelectAllDevices={() => {
+            setDeviceSheetOpen(false)
+            onSelectAllDevices()
+            onDismiss()
+          }}
+          onSelectDevice={deviceId => {
+            setDeviceSheetOpen(false)
+            onSelectDevice(deviceId)
+            onDismiss()
+          }}
+          refreshingDevices={refreshingDevices}
+          selectedDeviceId={selectedDeviceId}
+        />
+      ) : null}
+    </View>
   )
 }
 
@@ -420,6 +468,7 @@ const styles = StyleSheet.create({
     minHeight: 50,
     borderRadius: 16,
     borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'transparent',
     paddingHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'center',
@@ -428,7 +477,7 @@ const styles = StyleSheet.create({
   logo: { width: 24, height: 24, resizeMode: 'contain' },
   entryTitle: { fontSize: 15.5, fontWeight: '600', letterSpacing: -0.15 },
   body: { flex: 1 },
-  bodyContent: { gap: 18, paddingBottom: 16 },
+  bodyContent: { gap: 4, paddingBottom: 16 },
   bottomDock: {
     marginTop: 8,
   },

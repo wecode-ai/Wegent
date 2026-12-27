@@ -16,9 +16,9 @@ import { Animated, ScrollView } from 'react-native'
 import type { DeviceInfo } from '@/types/runtime'
 const scrollDeviceStrip = vi.hoisted(() => vi.fn())
 import React from 'react'
-import { createRequire } from 'node:module'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { WorkspaceContext } from './workspaceContext'
 import { WorkbenchSidebar } from './WorkbenchSidebar'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -79,17 +79,6 @@ vi.mock('./LiquidGlass', () => ({
   LiquidGlassGroup: 'LiquidGlassGroup',
   LiquidGlassSurface: 'LiquidGlassSurface',
 }))
-const require = createRequire(import.meta.url)
-const assetPath = require.resolve('../../assets/wework-logo-transparent.png')
-const originalAsset = require.cache[assetPath]
-beforeAll(() => {
-  require.cache[assetPath] = { exports: 1 } as NodeJS.Module
-})
-afterAll(() => {
-  if (originalAsset) require.cache[assetPath] = originalAsset
-  else delete require.cache[assetPath]
-})
-
 const computer: DeviceInfo = {
   id: 11,
   device_id: 'app-record-11',
@@ -111,10 +100,42 @@ describe('sidebar connection retry', () => {
     storedPins.clear()
     scrollDeviceStrip.mockClear()
   })
+  it('switches the selected workspace, closes the drawer and hides a cleared count', async () => {
+    const select = vi.fn()
+    const onDismiss = vi.fn()
+    const drawer = (collaboration: boolean, count: string) => (
+      <WorkspaceContext.Provider value={{ collaboration, count, select, setCount: vi.fn() }}>
+        <WorkbenchSidebar
+          visible
+          userLabel="Me"
+          failures={[]}
+          onSettings={vi.fn()}
+          onDismiss={onDismiss}
+          onRetryFailure={vi.fn()}
+        />
+      </WorkspaceContext.Provider>
+    )
+    await act(() => {
+      renderer = create(drawer(false, '3+'))
+    })
+    const item = (id: string) =>
+      renderer.root.findByProps({ testID: 'workbench-sidebar-' + id }).props
+    expect(item('collaboration').accessibilityLabel).toContain('3+')
+    expect(item('home').accessibilityState.selected).toBe(true)
+    await act(() => item('collaboration').onPress())
+    expect(onDismiss).toHaveBeenCalledOnce()
+    expect(select).toHaveBeenCalledWith(true)
+    await act(() => renderer.update(drawer(true, '')))
+    expect(item('home').accessibilityState.selected).toBe(false)
+    expect(item('collaboration').accessibilityState.selected).toBe(true)
+    expect(item('collaboration').accessibilityLabel).toBe('协作')
+    await act(() => item('home').onPress())
+    expect(select).toHaveBeenLastCalledWith(false)
+  })
   it('shows failures only as an alert badge, retries once per tap, and retains access to settings', async () => {
     const props = {
-      visible: true,
       userLabel: 'User',
+      visible: true,
       onDismiss: vi.fn(),
       onSettings: vi.fn(),
       onRetryFailure: vi.fn(async (_failure: unknown) => {}),
@@ -269,7 +290,9 @@ describe('sidebar connection retry', () => {
     expect(onSelectDevice).toHaveBeenCalledWith('cloud-2')
     expect(onDismiss).toHaveBeenCalledTimes(1)
     await act(() => renderer.root.findByProps({ testID: 'device-picker-trigger' }).props.onPress())
-    await act(() => renderer.root.findByProps({ testID: 'device-option-all' }).props.onPress())
+    const all = renderer.root.findByProps({ testID: 'device-option-all' })
+    expect(all.props.accessibilityLabel).toBe('显示所有设备任务')
+    await act(() => all.props.onPress())
     expect(onSelectAllDevices).toHaveBeenCalledOnce()
     expect(onDismiss).toHaveBeenCalledTimes(2)
     const layer = renderer.root.findAll(

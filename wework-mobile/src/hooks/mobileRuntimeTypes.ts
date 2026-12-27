@@ -33,6 +33,7 @@ export interface MobileRuntimeState {
   work: RuntimeWorkListResponse
   taskRunningByKey: ReadonlyMap<string, boolean>
   devices: DeviceInfo[]
+  cloudModels: UnifiedModel[]
   cloudConnected: boolean
   failures: RuntimeFailureAction[]
   retryFailure: (failure: RuntimeFailureAction) => Promise<void>

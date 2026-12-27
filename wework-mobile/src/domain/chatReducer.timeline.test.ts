@@ -1,16 +1,151 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { projectRuntimeAssistantDisplay } from '../../../packages/chat-core/src/runtime-turn-projection'
 import { PLUGIN_WORKSPACE_RESULT_MARKER } from '../../../packages/chat-core/src/plugin-workspace-result'
 import { chatReducer, type RuntimeStreamEvent } from './chatReducer'
+import { FollowUpQueue, FollowUpRegistry, pendingMessage } from './followUpQueue'
 import { projectAssistantTimeline } from './messagePresentation'
 import { projectMobileRuntimeTranscript } from './runtimeTranscript'
 import { hydrateRuntimeTranscript } from './runtimeTranscriptHydration'
+import { RuntimeTaskLifecycleProjection } from './runtimeTaskLifecycle'
 
 function stream(state: ReturnType<typeof chatReducer>, event: RuntimeStreamEvent) {
   return chatReducer(state, { type: 'stream', event })
 }
 
 describe('streaming assistant timeline', () => {
+  it.each(['before start', 'after start', 'before receipt'])(
+    'keeps the live reply when the executor applies guidance to another turn %s',
+    async timing => {
+      const address = { deviceId: 'desktop', taskId: 'task' }
+      const lifecycle = new RuntimeTaskLifecycleProjection()
+      let rows: ReturnType<typeof chatReducer> = []
+      const emit = (subtaskId: string, name: string, data: Record<string, unknown>) => {
+        rows = stream(rows, { name, payload: { ...address, subtaskId, data } })
+      }
+      const start = (turn: string) => {
+        lifecycle.executorStarted(address, { id: turn })
+        emit(turn, 'response.created', { task: { ...address, threadId: 'root' } })
+      }
+      const write = (turn: string, itemId: string, delta: string) =>
+        emit(turn, 'response.output_text.delta', { itemId, delta })
+      const apply = () =>
+        emit('B', 'response.guidance.applied', {
+          clientGuidanceId: 'guide',
+          guidanceId: 'native',
+          message: 'Steer',
+        })
+      const receipt = Promise.withResolvers<{ accepted: boolean; turnId: string }>()
+      const queue = new FollowUpQueue(
+        {
+          api: { sendMessage: vi.fn(), guideTask: () => receipt.promise },
+          lifecycle,
+          publish: vi.fn(),
+          captureReceipt: () => action => {
+            if (action.type === 'confirm-delivery') return false
+            rows = chatReducer(rows, action)
+            return true
+          },
+        },
+        new FollowUpRegistry(),
+        address
+      )
+      start('A')
+      write('A', 'one', 'First')
+      const files = [
+        {
+          id: 1,
+          filename: 'note.txt',
+          file_extension: 'txt',
+          mime_type: 'text/plain',
+          file_size: 2,
+          created_at: '2026-01-01T00:00:00Z',
+          status: 'ready' as const,
+        },
+      ]
+      const sending = queue.submit('guide', pendingMessage('guide', 'Steer', files, null))
+      const openNext = () => {
+        start('B')
+        write('B', 'two', 'Second')
+      }
+      if (timing === 'before receipt') {
+        openNext()
+        apply()
+      }
+      receipt.resolve({ accepted: true, turnId: 'B' })
+      expect(await sending).toBe('已发送引导')
+      const earlier = rows
+      if (timing === 'after start') {
+        write('A', 'tail', 'Tail')
+        openNext()
+      }
+      if (timing !== 'before receipt') apply()
+      write('B', 'answer', 'live')
+      const expected = [
+        timing === 'after start' ? 'First\n\nTail' : 'First',
+        ...(timing === 'before start' ? [] : ['Second']),
+        'Steer',
+        'live',
+      ]
+      expect(rows.map(row => row.content)).toEqual(expected)
+      expect(rows.at(-2)).toMatchObject({
+        id: 'guide',
+        subtaskId: 'B',
+        status: 'completed',
+        attachments: files,
+      })
+      expect(rows.at(-1)).toMatchObject({ subtaskId: 'B', blocks: [{ status: 'done' }] })
+      const delivered = rows
+      apply()
+      expect(rows).toBe(delivered)
+      if (timing !== 'before receipt') expect(earlier.at(-2)?.status).toBe('pending')
+      const text = (id: string, content: string) => ({
+        type: 'assistant_text' as const,
+        id,
+        content,
+      })
+      const page = projectMobileRuntimeTranscript({
+        taskId: address.taskId,
+        threadId: 'root',
+        runtime: 'codex',
+        workspacePath: '/repo',
+        messages: [],
+        running: true,
+        turns: [
+          {
+            id: 'A',
+            status: 'completed',
+            items: [
+              text('one', 'First'),
+              ...(timing === 'after start' ? [text('tail', 'Tail')] : []),
+            ],
+          },
+          {
+            id: 'B',
+            status: 'inProgress',
+            items: [
+              ...(timing === 'before start' ? [] : [text('two', 'Second')]),
+              {
+                id: 'native',
+                type: 'user_message',
+                message: {
+                  id: 'native',
+                  clientUserMessageId: 'guide',
+                  role: 'user',
+                  content: 'Steer',
+                  runtimeGuidance: true,
+                },
+              },
+              text('answer', 'l'),
+            ],
+          },
+        ],
+      })
+      const refreshed = hydrateRuntimeTranscript(rows, page, [], true).messages
+      expect(refreshed.map(row => row.content)).toEqual(expected)
+      expect(refreshed.at(-1)?.id).toBe(delivered.at(-1)?.id)
+    }
+  )
+
   it.each([8, 128, 512])('does not reread prose interleaved with %i tools on a delta', count => {
     const items = Array.from({ length: count }, (_, i) => {
       const block = { id: `tool-${i}`, type: 'tool', tool_name: 'bash', status: 'done' } as const
