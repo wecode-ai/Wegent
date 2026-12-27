@@ -400,7 +400,11 @@ export class MobileFileStore {
       throwIfAborted(options.signal)
       await new File(request.uri).copy(file)
     } else {
-      const downloaded = await this.api.downloadAttachment(request.attachment.id, file.uri, {
+      const id =
+        request.kind === 'issue-attachment'
+          ? { issueAttachmentId: request.id }
+          : request.attachment.id
+      const downloaded = await this.api.downloadAttachment(id, file.uri, {
         signal: options.signal,
       })
       name = downloaded.filename ?? name

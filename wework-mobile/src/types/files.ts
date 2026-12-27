@@ -11,6 +11,7 @@ export type MobileFileRequest =
       lineEnd?: number
     }
   | { kind: 'attachment'; attachment: Attachment }
+  | { kind: 'issue-attachment'; issueId: string; id: string; name: string; mimeType: string }
   | { kind: 'local'; uri: string; name: string; mimeType: string }
   | { kind: 'image'; dataUri: string; name: string }
   | { kind: 'diff'; summary: TurnFileChangesSummary; path?: string; taskId?: string }

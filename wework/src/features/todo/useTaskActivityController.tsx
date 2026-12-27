@@ -90,7 +90,7 @@ import {
   indexIssueDiscussion,
   projectDiscussionRows,
   type DiscussionMode,
-} from './issueDiscussionIndex'
+} from '@wegent/collaboration/issue-detail/issueDiscussionIndex'
 
 const EMPTY_ACTIVITY_ENTRIES: ReturnType<typeof issueActivityTimeline> = []
 const EMPTY_COMMENT_CARDS: IssueActivityThreadModel<ProjectChatMessage>[] = []

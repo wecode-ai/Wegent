@@ -6,7 +6,7 @@ import { StatusBar } from 'expo-status-bar'
 import { NavigationContainer } from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Keyboard, StyleSheet, useColorScheme } from 'react-native'
+import { Keyboard, Platform, StyleSheet, useColorScheme } from 'react-native'
 import { KeyboardProvider } from 'react-native-keyboard-controller'
 import { Dialog, PaperProvider, Portal, Text, useTheme } from 'react-native-paper'
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
@@ -14,9 +14,12 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
 import { useWegentAuth } from '@/auth/useWegentAuth'
 import type { WegentAuthState } from '@/auth/useWegentAuth'
 import { ConversationListScreen } from '@/components/ConversationListScreen'
+import { WorkbenchWorkspace } from '@/components/WorkbenchWorkspace'
 import { MobileWorkbenchTabs } from '@/components/MobileWorkbenchTabs'
 import { WorkbenchAppsScreen } from '@/components/WorkbenchTabPages'
 import { MobileAssistantWorkspace } from '@/components/MobileAssistantWorkspace'
+import { AssistantSessionProvider } from '@/components/AssistantSession'
+import { AssistantConversationRoute } from '@/components/AssistantConversationRoute'
 import { ConversationScreen } from '@/components/ConversationScreen'
 import { ModelPickerScreen } from '@/components/ModelPickerDialog'
 import { ProjectDialog } from '@/components/ProjectDialog'
@@ -55,6 +58,7 @@ type RuntimeStackParamList = {
   conversationList: undefined
   archives: undefined
   conversation: undefined
+  assistantConversation: { entry: string }
   modelPicker: undefined
   settings: undefined
   localExecution: undefined
@@ -69,6 +73,12 @@ type RuntimeStackParamList = {
 }
 
 const RuntimeStack = createNativeStackNavigator<RuntimeStackParamList>()
+const conversationTransition = {
+  animation: 'slide_from_right',
+  animationMatchesGesture: true,
+  gestureDirection: 'horizontal',
+  gestureEnabled: true,
+} as const
 const mountDiagnostic = beginMobileDiagnostic('app-mount')
 
 const recordOutputCopy: RecordOutputCopy = outputKind =>
@@ -108,6 +118,7 @@ export default function App() {
 function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
   const config = auth.config
   const userId = auth.user?.id ?? 0
+  const assistantScope = config ? `${config.apiBaseUrl}\0${userId}` : 'local'
   const userLabel = auth.user?.full_name || auth.user?.user_name || ''
   const local = useLocalRuntime()
   const runtime = useMobileRuntime(
@@ -189,101 +200,134 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
           }}
         >
           <RuntimeStack.Navigator
-            screenOptions={{ headerShown: false, keyboardHandlingEnabled: true }}
+            layout={({ children, state }) => {
+              const current = state.routes[state.index].name
+              return (
+                <AssistantSessionProvider
+                  scope={assistantScope}
+                  directoryVisible={
+                    current === 'conversationList' ||
+                    current === 'assistantConversation' ||
+                    (current === 'modelPicker' &&
+                      state.routes[state.index - 1]?.name === 'assistantConversation')
+                  }
+                >
+                  {children}
+                </AssistantSessionProvider>
+              )
+            }}
+            screenOptions={{
+              headerShown: false,
+              keyboardHandlingEnabled: true,
+              gestureEnabled: true,
+            }}
           >
             <RuntimeStack.Screen name="conversationList" options={{ animation: 'none' }}>
               {({ navigation }) => (
-                <MobileWorkbenchTabs
-                  renderAssistant={bottomDockOffset => (
-                    <MobileAssistantWorkspace
-                      key={config ? `${config.apiBaseUrl}\0${userId}` : 'local'}
-                      accountScope={config ? `${config.apiBaseUrl}\0${userId}` : 'local'}
-                      userId={userId}
-                      runtime={runtime}
-                      bottomDockOffset={bottomDockOffset}
-                      onModelPicker={() => navigation.navigate('modelPicker')}
-                      onOpenTask={item => {
-                        enterConversation()
-                        void runtime.openConversation(item)
-                        navigation.navigate('conversation')
-                      }}
-                    />
-                  )}
-                  renderApps={bottomDockOffset => (
-                    <WorkbenchAppsScreen
-                      bottomDockOffset={bottomDockOffset}
-                      failures={runtime.failures}
-                      onRetryFailure={runtime.retryFailure}
-                      onSettings={() => openSettings(navigation)}
-                      userLabel={userLabel}
-                    />
-                  )}
-                  renderHome={(active, bottomDockOffset) => (
-                    <ConversationListScreen
-                      active={active}
-                      bottomDockOffset={bottomDockOffset}
-                      onArchives={() => navigation.navigate('archives')}
-                      projectActions={{
-                        onPin: runtime.setProjectPinned,
-                        onRename: runtime.renameProject,
-                        onRemove: runtime.removeProject,
-                        onArchive: async project => {
-                          for (const workspace of project.deviceWorkspaces)
-                            for (const task of workspace.tasks)
-                              await runtime.archiveConversation(taskAddress(workspace, task))
-                        },
-                      }}
-                      conversationActions={item => {
-                        return {
-                          threadId: item.pinThreadId ?? item.address.threadId ?? null,
-                          canPin: Boolean(item.pinThreadId),
-                          pinned: Boolean(item.pinThreadId && item.pinned),
-                          onPin: () => runtime.setConversationPinned(item.address, !item.pinned),
-                          onRename: title => runtime.renameConversation(item.address, title),
-                          onArchive: () => runtime.archiveConversation(item.address),
-                          onSettings: () => openSettings(navigation),
+                <WorkbenchWorkspace
+                  accountScope={JSON.stringify([
+                    config?.apiBaseUrl,
+                    userId,
+                    local.runtime?.accountScope,
+                  ])}
+                  userId={userId}
+                  userLabel={userLabel}
+                  phone={local.runtime}
+                  runtime={runtime}
+                  onSettings={() => openSettings(navigation)}
+                  onLogin={() => navigation.navigate('backendLogin')}
+                  openTask={item => {
+                    enterConversation()
+                    void runtime.openConversation(item)
+                    navigation.navigate('conversation')
+                  }}
+                >
+                  <MobileWorkbenchTabs
+                    renderAssistant={bottomDockOffset => (
+                      <MobileAssistantWorkspace
+                        key={assistantScope}
+                        navigation={navigation}
+                        userId={userId}
+                        runtime={runtime}
+                        bottomDockOffset={bottomDockOffset}
+                        onOpenTask={item => {
+                          enterConversation()
+                          void runtime.openConversation(item)
+                          navigation.navigate('conversation')
+                        }}
+                      />
+                    )}
+                    renderApps={bottomDockOffset => (
+                      <WorkbenchAppsScreen
+                        bottomDockOffset={bottomDockOffset}
+                        onSettings={() => openSettings(navigation)}
+                      />
+                    )}
+                    renderHome={(active, bottomDockOffset) => (
+                      <ConversationListScreen
+                        active={active}
+                        bottomDockOffset={bottomDockOffset}
+                        onArchives={() => navigation.navigate('archives')}
+                        projectActions={{
+                          onPin: runtime.setProjectPinned,
+                          onRename: runtime.renameProject,
+                          onRemove: runtime.removeProject,
+                          onArchive: async project => {
+                            for (const workspace of project.deviceWorkspaces)
+                              for (const task of workspace.tasks)
+                                await runtime.archiveConversation(taskAddress(workspace, task))
+                          },
+                        }}
+                        conversationActions={item => {
+                          return {
+                            threadId: item.pinThreadId ?? item.address.threadId ?? null,
+                            canPin: Boolean(item.pinThreadId),
+                            pinned: Boolean(item.pinThreadId && item.pinned),
+                            onPin: () => runtime.setConversationPinned(item.address, !item.pinned),
+                            onRename: title => runtime.renameConversation(item.address, title),
+                            onArchive: () => runtime.archiveConversation(item.address),
+                            onSettings: () => openSettings(navigation),
+                          }
+                        }}
+                        failures={runtime.failures}
+                        devicePinScope={
+                          config ? JSON.stringify([config.apiBaseUrl, userId]) : 'local'
                         }
-                      }}
-                      userLabel={userLabel}
-                      failures={runtime.failures}
-                      onRetryFailure={runtime.retryFailure}
-                      devicePinScope={
-                        config ? JSON.stringify([config.apiBaseUrl, userId]) : 'local'
-                      }
-                      showDeviceFilters={runtime.cloudConnected}
-                      allDevicesSelected={runtime.allDevicesSelected}
-                      conversations={runtime.conversations}
-                      currentAddress={runtime.currentAddress}
-                      devices={runtime.devices}
-                      loading={runtime.loading}
-                      snapshotReady={runtime.listSnapshotReady}
-                      onNewConversation={workspace => {
-                        pendingComposerFocus.current = enterConversation()
-                        runtime.startNewConversation(workspace)
-                        navigation.navigate('conversation')
-                      }}
-                      onNewProject={() => {
-                        Keyboard.dismiss()
-                        setProjectVisible(true)
-                      }}
-                      onSearch={setSearch}
-                      onRefresh={runtime.refresh}
-                      onRefreshDevices={runtime.refreshDevices}
-                      onSelectAllDevices={runtime.selectAllDevices}
-                      onSelectConversation={item => {
-                        enterConversation()
-                        void runtime.openConversation(item)
-                        navigation.navigate('conversation')
-                      }}
-                      onSelectDevice={runtime.selectDevice}
-                      onSettings={() => openSettings(navigation)}
-                      search={search}
-                      refreshing={runtime.refreshing}
-                      selectedDeviceId={runtime.selectedDeviceId}
-                      workspaces={workspaces}
-                    />
-                  )}
-                />
+                        showDeviceFilters={runtime.cloudConnected}
+                        allDevicesSelected={runtime.allDevicesSelected}
+                        conversations={runtime.conversations}
+                        currentAddress={runtime.currentAddress}
+                        devices={runtime.devices}
+                        loading={runtime.loading}
+                        snapshotReady={runtime.listSnapshotReady}
+                        onNewConversation={workspace => {
+                          pendingComposerFocus.current = enterConversation()
+                          runtime.startNewConversation(workspace)
+                          navigation.navigate('conversation')
+                        }}
+                        onNewProject={() => {
+                          Keyboard.dismiss()
+                          setProjectVisible(true)
+                        }}
+                        onSearch={setSearch}
+                        onRefresh={runtime.refresh}
+                        onRefreshDevices={runtime.refreshDevices}
+                        onSelectAllDevices={runtime.selectAllDevices}
+                        onSelectConversation={item => {
+                          enterConversation()
+                          void runtime.openConversation(item)
+                          navigation.navigate('conversation')
+                        }}
+                        onSelectDevice={runtime.selectDevice}
+                        onSettings={() => openSettings(navigation)}
+                        search={search}
+                        refreshing={runtime.refreshing}
+                        selectedDeviceId={runtime.selectedDeviceId}
+                        workspaces={workspaces}
+                      />
+                    )}
+                  />
+                </WorkbenchWorkspace>
               )}
             </RuntimeStack.Screen>
             <RuntimeStack.Screen name="archives">
@@ -302,6 +346,26 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                   refreshWork={runtime.refreshWork}
                   onBack={() => navigation.goBack()}
                 />
+              )}
+            </RuntimeStack.Screen>
+            <RuntimeStack.Screen
+              name="assistantConversation"
+              navigationKey={assistantScope}
+              options={conversationTransition}
+            >
+              {({ navigation, route }) => (
+                <SafeAreaView
+                  edges={['left', 'right']}
+                  style={[styles.app, { backgroundColor: theme.colors.background }]}
+                >
+                  <AssistantConversationRoute
+                    key={route.params.entry}
+                    entry={route.params.entry}
+                    navigation={navigation}
+                    runtime={runtime}
+                    userId={userId}
+                  />
+                </SafeAreaView>
               )}
             </RuntimeStack.Screen>
             <RuntimeStack.Screen
@@ -324,12 +388,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                   setComposerFocusRequest(request)
                 },
               })}
-              options={{
-                animation: 'slide_from_right',
-                animationMatchesGesture: true,
-                gestureDirection: 'horizontal',
-                gestureEnabled: true,
-              }}
+              options={conversationTransition}
             >
               {({ navigation }) => (
                 <SafeAreaView
@@ -420,6 +479,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                 animation: 'fade',
                 contentStyle: styles.transparentScreen,
                 presentation: 'transparentModal',
+                gestureEnabled: false,
               }}
             >
               {({ navigation }) => (
@@ -437,7 +497,11 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
             </RuntimeStack.Screen>
             <RuntimeStack.Screen
               name="settings"
-              options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }}
+              options={
+                Platform.OS === 'ios'
+                  ? { presentation: 'card' }
+                  : { presentation: 'fullScreenModal', animation: 'slide_from_bottom' }
+              }
             >
               {({ navigation }) => (
                 <SettingsScreen

@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./project-chat": {
+      "types": "./src/project-chat.ts",
+      "import": "./src/project-chat.ts"
+    },
     "./git-access": {
       "types": "./src/git-access.ts",
       "import": "./src/git-access.ts"

@@ -37,6 +37,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ConversationItem, DeviceInfo, RuntimeDeviceWorkspace } from '@/types/runtime'
 import { ConversationListScreen } from './ConversationListScreen'
+import { WorkbenchDrawer } from './WorkbenchDrawer'
+import { WorkspaceContext } from './workspaceContext'
+import { CollaborationViewport } from './collaboration/CollaborationViewport'
 import { setDiagnosticRecording } from '@/services/mobileDiagnostics'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -71,6 +74,27 @@ vi.mock('react-native', () => ({
     },
   },
   Keyboard: { dismiss: vi.fn() },
+  useWindowDimensions: () => ({ width: 390 }),
+  PanResponder: { create: (panHandlers: object) => ({ panHandlers }) },
+  Animated: {
+    View: 'AnimatedView',
+    Value: class {
+      value = 0
+      setValue(value: number) {
+        this.value = value
+      }
+      interpolate() {
+        return this
+      }
+    },
+    spring: (value: { value: number }, { toValue }: { toValue: number }) => ({
+      start: (end: (result: { finished: boolean }) => void) => {
+        value.value = toValue
+        end({ finished: true })
+      },
+      stop: vi.fn(),
+    }),
+  },
   StyleSheet: {
     create: (styles: unknown) => styles,
     absoluteFillObject: {},
@@ -129,6 +153,7 @@ vi.mock('react-native-paper', () => ({
     colors: { primary: 'blue', onSurfaceVariant: 'gray', elevation: { level2: 'white' } },
   }),
 }))
+vi.mock('./collaboration/controls', () => ({ styles: { page: {} } }))
 vi.mock('./WorkbenchSidebar', () => ({ WorkbenchSidebar: 'WorkbenchSidebar' }))
 vi.mock('react-native-keyboard-controller', () => ({
   KeyboardAvoidingView: 'KeyboardAvoidingView',
@@ -177,7 +202,6 @@ describe('new conversation controls', () => {
     const element = (
       <ConversationListScreen
         failures={[]}
-        onRetryFailure={vi.fn()}
         devicePinScope="user-a"
         devices={devices}
         conversations={conversations}
@@ -200,11 +224,22 @@ describe('new conversation controls', () => {
         {...overrides}
       />
     )
+    const page = (patch: Partial<React.ComponentProps<typeof ConversationListScreen>> = {}) => (
+      <WorkbenchDrawer
+        accountScope="user-a"
+        userLabel="Me"
+        onSettings={onSettings}
+        failures={[]}
+        onRetryFailure={vi.fn()}
+      >
+        {React.cloneElement(element, patch)}
+      </WorkbenchDrawer>
+    )
     await act(() => {
-      renderer = create(element)
+      renderer = create(page())
     })
     const rerender = (patch: Partial<React.ComponentProps<typeof ConversationListScreen>> = {}) =>
-      act(() => renderer.update(React.cloneElement(element, patch)))
+      act(() => renderer.update(page(patch)))
     const pressable = (testID: string) =>
       renderer.root.findAll(
         node => node.type === ('Pressable' as React.ElementType) && node.props.testID === testID
@@ -492,15 +527,90 @@ describe('new conversation controls', () => {
   it('opens the Wework sidebar even before a conversation is selected', async () => {
     const { onSettings, pressable } = await render([computer])
     await act(() => pressable('drawer-close').props.onPress())
-    let sidebar = renderer.root.findByType('WorkbenchSidebar' as never)
-    expect(sidebar.props.visible).toBe(true)
+    const sidebar = renderer.root.findByType('WorkbenchSidebar' as never)
     await act(() => {
       sidebar.props.onDismiss()
       sidebar.props.onSettings()
     })
-    sidebar = renderer.root.findByType('WorkbenchSidebar' as never)
-    expect(sidebar.props.visible).toBe(false)
+    expect(renderer.root.findAllByType('WorkbenchSidebar' as never)).toHaveLength(0)
     expect(onSettings).toHaveBeenCalledOnce()
+  })
+
+  const edge = () => renderer.root.findByType('KeyboardAvoidingView' as never).props
+  const sidebarOpen = () => renderer.root.findAllByType('WorkbenchSidebar' as never).length === 1
+  const touch = (pageX: number) => ({ nativeEvent: { pageX, touches: [{}] } })
+  async function dragFromEdge() {
+    const pan = edge()
+    expect(pan.onStartShouldSetPanResponderCapture(touch(10))).toBe(false)
+    expect(
+      pan.onMoveShouldSetPanResponderCapture(null, {
+        dx: 12,
+        dy: 2,
+        numberActiveTouches: 1,
+      })
+    ).toBe(true)
+    await act(() => pan.onPanResponderGrant(touch(22)))
+    await act(() => pan.onPanResponderMove(null, { moveX: 90, numberActiveTouches: 1 }))
+    const scrim = renderer.root.findByProps({ testID: 'workbench-sidebar-dismiss' }).parent!
+    expect(scrim.props.style[1].opacity.value).toBeCloseTo(80 / (390 * 0.78))
+    return pan
+  }
+
+  it('tracks an edge drag, cancels interruptions and opens the home sidebar on release', async () => {
+    const { rerender, pressable } = await render([computer])
+    const interrupted = await dragFromEdge()
+    await act(() => interrupted.onPanResponderTerminate())
+    expect(sidebarOpen()).toBe(false)
+    const short = await dragFromEdge()
+    await act(() => short.onPanResponderRelease(touch(60), { vx: 0 }))
+    expect(sidebarOpen()).toBe(false)
+    const multi = await dragFromEdge()
+    await act(() => multi.onPanResponderStart(null, { numberActiveTouches: 2 }))
+    await act(() => multi.onPanResponderRelease(touch(220), { vx: 0.7 }))
+    expect(sidebarOpen()).toBe(false)
+    const swipe = await dragFromEdge()
+    await act(() => swipe.onPanResponderRelease(touch(165), { vx: 0 }))
+    expect(sidebarOpen()).toBe(true)
+    await act(() => pressable('workbench-sidebar-dismiss').props.onPress())
+    expect(sidebarOpen()).toBe(false)
+    await act(() => pressable('drawer-actions').props.onPress())
+    expect(edge().onPanResponderGrant).toBeUndefined()
+    await act(() => pressable('drawer-actions-backdrop').props.onPress())
+    await rerender({ active: false })
+    expect(edge().onPanResponderGrant).toBeUndefined()
+  })
+
+  it('opens from collaboration overview, leaves detail navigation alone and handles Android back', async () => {
+    environment.platform = 'android'
+    const page = (screen: 'overview' | 'project', collaboration = true) => (
+      <WorkspaceContext.Provider
+        value={{ collaboration, count: '', select: vi.fn(), setCount: vi.fn() }}
+      >
+        <WorkbenchDrawer
+          accountScope="a"
+          userLabel="Me"
+          failures={[]}
+          onSettings={vi.fn()}
+          onRetryFailure={vi.fn()}
+        >
+          <CollaborationViewport screen={screen}>{null}</CollaborationViewport>
+        </WorkbenchDrawer>
+      </WorkspaceContext.Provider>
+    )
+    await act(() => {
+      renderer = create(page('overview'))
+    })
+    const swipe = await dragFromEdge()
+    await act(() => swipe.onPanResponderRelease(touch(92), { vx: 0.8 }))
+    expect(sidebarOpen()).toBe(true)
+    await act(() => {
+      expect([...environment.backHandlers].at(-1)?.()).toBe(true)
+    })
+    expect(sidebarOpen()).toBe(false)
+    await act(() => renderer.update(page('project')))
+    expect(edge().onPanResponderGrant).toBeUndefined()
+    await act(() => renderer.update(page('overview', false)))
+    expect(edge().onPanResponderGrant).toBeUndefined()
   })
 
   it('expands large sections without rereading offscreen tasks or rebuilding unchanged menus', async () => {

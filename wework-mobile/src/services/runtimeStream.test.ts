@@ -105,6 +105,18 @@ describe('RuntimeStream', () => {
     expect(io).toHaveBeenCalledOnce()
   })
 
+  it('shares the runtime connection with discussions and retires it across accounts', async () => {
+    const stream = await createStream(config)
+    const chat = stream.projectChat()
+    stream.updateAccessToken('refreshed')
+    expect(stream.projectChat()).toBe(chat)
+    expect(io).toHaveBeenCalledOnce()
+    stream.updateBackend(null)
+    expect(() => stream.projectChat()).toThrow('请先连接云端')
+    stream.updateBackend(config, 8)
+    expect(stream.projectChat()).not.toBe(chat)
+  })
+
   it('keeps phone RPC and events isolated from the remote socket', async () => {
     const deviceId = 'mobile-local:phone:account'
     let nativeEvent: (event: Record<string, unknown>) => void = () => {}

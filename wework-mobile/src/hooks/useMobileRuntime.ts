@@ -938,6 +938,7 @@ export function useMobileRuntime(
     work,
     taskRunningByKey,
     devices: visibleDevices,
+    cloudModels,
     listSnapshotReady,
     cloudConnected: cloudConnection.connected,
     failures,

@@ -9,7 +9,7 @@ declare global {
   }
 }
 
-const sources = import.meta.glob('./AssistantMarkdown.tsx', {
+const sources = import.meta.glob(['./AssistantMarkdown.tsx', './useMarkdownStyle.ts'], {
   eager: true,
   import: 'default',
   query: '?raw',
@@ -23,8 +23,9 @@ describe('assistant markdown presentation contract', () => {
     expect(markdown).toContain('flavor="github"')
     expect(markdown).toContain('enableTaskListItemToggle={false}')
     expect(markdown).toContain('streamingAnimation={streaming}')
-    expect(markdown).toContain('codeBlock: {')
-    expect(markdown).toContain('itemSpacing: muted ? 2 : 6')
+    const style = sources['./useMarkdownStyle.ts']
+    expect(style).toContain('codeBlock: {')
+    expect(style).toContain('itemSpacing: muted ? 2 : 6')
     expect(markdown).not.toContain('react-native-markdown-display')
   })
 })

@@ -6,6 +6,7 @@ export interface UnassignedIssueSource {
   api?: Pick<PersonalIssuesApi, 'list'> | null
   userId: number
   revision: number
+  pageSize?: number
 }
 
 export function usePersonalIssueSources(
@@ -16,6 +17,7 @@ export function usePersonalIssueSources(
   const api = unassigned?.api
   const userId = unassigned?.userId
   const revision = unassigned?.revision
+  const pageSize = unassigned?.pageSize
   const source = useMemo<PersonalHomeIssueSource | null>(
     () =>
       api
@@ -27,7 +29,8 @@ export function usePersonalIssueSources(
                   input?.includeCompleted ?? false,
                   input?.cursor,
                   archived,
-                  input?.order === 'recent' ? 'activity' : input?.order
+                  input?.order === 'recent' ? 'activity' : input?.order,
+                  pageSize
                 )
                 return {
                   items: page.items,
@@ -37,7 +40,7 @@ export function usePersonalIssueSources(
             },
           }
         : null,
-    [api, userId, revision, archived]
+    [api, userId, revision, archived, pageSize]
   )
   return [...(archived ? [] : sources), ...(source ? [source] : [])]
 }

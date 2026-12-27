@@ -564,6 +564,10 @@ describe('RuntimeApi file protocols', () => {
     await api.downloadAttachment(42, 'file:///cache/first.pdf')
     token = 'refreshed'
     await api.downloadAttachment(43, 'file:///cache/second.pdf')
+    await api.downloadAttachment({ issueAttachmentId: 'gitlab-abc_1' }, 'file:///cache/photo.png')
+    await expect(
+      api.downloadAttachment({ issueAttachmentId: '../other' }, 'file:///cache/unsafe')
+    ).rejects.toThrow('附件标识无效')
     expect(native.download.mock.calls.map(call => [call[0], call[1], call[2].headers])).toEqual([
       [
         `${config.apiBaseUrl}/attachments/42/download`,
@@ -573,6 +577,11 @@ describe('RuntimeApi file protocols', () => {
       [
         `${config.apiBaseUrl}/attachments/43/download`,
         'file:///cache/second.pdf',
+        { Authorization: 'Bearer refreshed' },
+      ],
+      [
+        `${config.apiBaseUrl}/v1/loop-item-attachments/gitlab-abc_1/content`,
+        'file:///cache/photo.png',
         { Authorization: 'Bearer refreshed' },
       ],
     ])
