@@ -12,7 +12,7 @@ import {
 import { userMessageIndices } from '@/domain/editableGuidance'
 import type { CaptureReceipt } from '@/domain/followUpQueue'
 import { inputOwners, resolveMobileUserInput } from '@/domain/requestUserInput'
-import { confirmedSegmentOpening } from '@/domain/mobileSessionCursor'
+import { confirmedSegmentOpening, cursorTargetsSession } from '@/domain/mobileSessionCursor'
 import {
   admitTranscriptPage,
   isTurnStart,
@@ -157,6 +157,7 @@ export function useMobileTranscript(
   const [loading, setLoading] = useState(false)
   const [historyLoaded, setHistoryLoaded] = useState(false)
   const [beforeCursor, setBeforeCursor] = useState<string | null>(null)
+  const [historyPrunedThrough, setHistoryPrunedThrough] = useState<number | null>(null)
   const [loadingMoreMessagesBefore, setLoadingMoreMessagesBefore] = useState(false)
   const [refreshingConversation, setRefreshingConversation] = useState(false)
   const readRevision = useRef(0)
@@ -195,6 +196,7 @@ export function useMobileTranscript(
       setMessages(entry.previewOverlay?.rows(entry.messages) ?? entry.messages)
       setHistoryLoaded(entry.loaded)
       setBeforeCursor(entry.beforeCursor)
+      setHistoryPrunedThrough(entry.edges?.historyPrunedThrough ?? null)
       setLoadingMoreMessagesBefore(Boolean(entry.older))
       setRefreshingConversation(Boolean(entry.refresh))
     },
@@ -207,6 +209,7 @@ export function useMobileTranscript(
     setLoading(false)
     setHistoryLoaded(false)
     setBeforeCursor(null)
+    setHistoryPrunedThrough(null)
     setLoadingMoreMessagesBefore(false)
     setRefreshingConversation(false)
   }, [])
@@ -706,6 +709,7 @@ export function useMobileTranscript(
               recovering,
               edges: entry.edges,
               beforeCursor: entry.beforeCursor,
+              readingOlder: !!entry.older,
             }
           )
           const firstPage = !entry.edges
@@ -728,7 +732,9 @@ export function useMobileTranscript(
           }
           if (reset || hydrated.rewind) {
             entry.edges.closed = undefined
-            retirePagination(entry)
+            if (!reset && entry.older && hydrated.suspended)
+              entry.older.suspended = hydrated.suspended
+            else retirePagination(entry)
           }
           entry.previewRead = undefined
           entry.previewOverlay = undefined
@@ -800,7 +806,7 @@ export function useMobileTranscript(
   const loadOlder = useCallback(
     async function readOlder(address: RuntimeTaskAddress): Promise<void> {
       const entry = entryFor(address)
-      if (entry.older) return entry.older
+      if (entry.older) return entry.older.request
       if (!entry.beforeCursor) return
       const beforeCursor = entry.beforeCursor
       const generation = entry.paginationGeneration
@@ -815,6 +821,17 @@ export function useMobileTranscript(
           if (entry.threadId && transcript.threadId && entry.threadId !== transcript.threadId)
             return
           if (predatesPruning(entry, transcript)) return
+          const suspended = entry.older?.suspended
+          if (
+            suspended &&
+            (!entry.edges ||
+              transcript.taskId !== address.taskId ||
+              transcript.threadId !== entry.threadId ||
+              !('sessionThreadId' in transcript) ||
+              typeof transcript.sessionThreadId !== 'string' ||
+              !cursorTargetsSession(address.taskId, beforeCursor, transcript.sessionThreadId))
+          )
+            return
           receive?.(transcript)
           entry.clearOlderFailure = undefined
           const superseded = entry.supersededTurnIds
@@ -822,10 +839,12 @@ export function useMobileTranscript(
           const admitted = admitTranscriptPage(transcript, entry)
           const page = olderTranscriptPage(
             admitted,
-            entry.edges,
+            suspended && entry.edges
+              ? { ...entry.edges, closed: suspended.closed, oldest: suspended.oldest }
+              : entry.edges,
             superseded,
             beforeCursor,
-            entry.hydrationMessages ? undefined : entry.messages
+            entry.hydrationMessages || suspended ? undefined : entry.messages
           )
           if (page.next) entry.messages = page.next
           else {
@@ -835,12 +854,12 @@ export function useMobileTranscript(
               boundary: page.boundary,
               superseded,
             }
-            const prependHistory = (rows: ChatMessage[]) =>
-              chatReducer(
-                superseded.size === previousSize ? rows : withdrawHistory(rows, superseded),
-                prepend,
-                entry.settledInputs
-              )
+            const prependHistory = (rows: ChatMessage[]) => {
+              if (suspended?.rows.length) rows = suspended.rows.concat(rows)
+              if (superseded.size && (suspended || superseded.size !== previousSize))
+                rows = withdrawHistory(rows, superseded)
+              return chatReducer(rows, prepend, entry.settledInputs)
+            }
             entry.messages = prependHistory(entry.messages)
             if (entry.hydrationMessages) {
               entry.hydrationMessages = prependHistory(entry.hydrationMessages)
@@ -850,6 +869,7 @@ export function useMobileTranscript(
           entry.edges = page.edges
           entry.beforeCursor = transcript.beforeCursor ?? null
           entry.touchedAt = Date.now()
+          if (suspended) void entry.store?.write(entry.messages)
         })
         .catch(cause => {
           if (!isCurrentPage()) return
@@ -858,6 +878,12 @@ export function useMobileTranscript(
             return
           }
           const expired = invalidHistoryCursor(cause)
+          const suspended = entry.older?.suspended
+          if (suspended && expired) {
+            if (cursorTargetsSession(address.taskId, beforeCursor, suspended.closed.thread))
+              entry.beforeCursor = null
+            return
+          }
           if (expired) {
             entry.beforeCursor = null
             if (entry.edges) entry.edges.invalidCursor = beforeCursor
@@ -866,10 +892,11 @@ export function useMobileTranscript(
             currentAddress.current &&
             runtimeTaskKey(currentAddress.current) === runtimeTaskKey(address)
           ) {
+            const retryCursor = entry.beforeCursor
             const retry = async () => {
               if (!isCurrentPage()) return
               if (expired) await reloadTranscript(address, 'manual')
-              else if (entry.beforeCursor === beforeCursor) await readOlder(address)
+              else if (entry.beforeCursor === retryCursor) await readOlder(address)
             }
             entry.clearOlderFailure =
               onError(
@@ -881,13 +908,13 @@ export function useMobileTranscript(
           }
         })
         .finally(() => {
-          if (!isCurrentPage() || entry.older !== request) return
+          if (!isCurrentPage() || entry.older?.request !== request) return
           entry.older = undefined
           publish(address, entry)
         })
-      entry.older = request
+      entry.older = { request }
       publish(address, entry)
-      return entry.older
+      return request
     },
     [currentAddress, failRead, entryFor, observeRead, onError, publish, reader, reloadTranscript]
   )
@@ -930,6 +957,7 @@ export function useMobileTranscript(
     loading,
     historyLoaded,
     beforeCursor,
+    historyPrunedThrough,
     loadingMoreMessagesBefore,
     activate,
     reset,

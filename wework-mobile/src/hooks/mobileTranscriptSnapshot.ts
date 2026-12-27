@@ -4,6 +4,7 @@ import { userMessageIndices } from '@/domain/editableGuidance'
 import type { transcriptEventIdentity } from '@/domain/mobileMessageFields'
 import type { MobileInputSettlement } from '@/domain/requestUserInput'
 import { TurnClients, type TranscriptEdges } from '@/domain/runtimeTranscript'
+import type { PendingClosedHistory } from '@/domain/runtimeTranscriptHydration'
 import { createPreviewOverlay, previewRows, type PreviewOverlay } from '@/domain/transcriptRows'
 import type { TranscriptPreview } from '@/services/transcriptPreview'
 import type { ChatMessage, RuntimeTaskAddress, RuntimeTranscriptResponse } from '@/types/runtime'
@@ -61,7 +62,7 @@ export interface ConversationSnapshot {
   }
   refresh?: Promise<void>
   clearRefreshFailure?: () => void
-  older?: Promise<void>
+  older?: { request: Promise<void>; suspended?: PendingClosedHistory }
   clearOlderFailure?: () => void
 }
 

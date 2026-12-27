@@ -64,6 +64,7 @@ interface MessageListProps extends RequestUserInputHandlers {
   keyboardOffset: number
   listRef: RefObject<LegendListRef | null>
   beforeCursor: string | null
+  historyPrunedThrough?: number | null
   messages: ChatMessage[]
   loading: boolean
   historyLoaded: boolean
@@ -85,14 +86,9 @@ const configurationItems: ConfigurationListItem[] = [
   { kind: 'configuration', id: 'new-conversation-configuration' },
 ]
 
-function paginationState(dataKey: string) {
-  return {
-    dataKey,
-    loading: false,
-    ready: false,
-    userScrolled: false,
-    attemptedCursor: null as string | null,
-  }
+function paginationState(dataKey: string, through: number | null, ready = false) {
+  const attemptedCursor = null as string | null
+  return { dataKey, through, ready, loading: false, userScrolled: false, attemptedCursor }
 }
 
 export function MessageList({
@@ -103,6 +99,7 @@ export function MessageList({
   keyboardOffset,
   listRef,
   beforeCursor,
+  historyPrunedThrough: through = null,
   messages,
   loading,
   historyLoaded,
@@ -123,8 +120,15 @@ export function MessageList({
   const pending = pendingMobileUserInput(live)
   const pendingInputKeys = useMemo(() => new Set(pending.keys()), [pending])
   const previousRef = useRef({ dataKey, order, live, loading, refreshing })
-  const paginationRef = useRef(paginationState(dataKey))
-  if (paginationRef.current.dataKey !== dataKey) paginationRef.current = paginationState(dataKey)
+  const paginationRef = useRef(paginationState(dataKey, through))
+  const page = paginationRef.current
+  // Pruning can restore a used cursor without remounting the measured list.
+  if (page.dataKey !== dataKey || page.through !== through)
+    paginationRef.current = paginationState(
+      dataKey,
+      through,
+      page.dataKey === dataKey && page.ready
+    )
   const { freeze, scrollMessageToEnd } = useKeyboardScrollToEnd({ listRef })
   const reading = useConversationFollowing(listRef, dataKey)
   const gallery = useGalleryViewport(listRef, topInset)
@@ -162,6 +166,7 @@ export function MessageList({
       const pagination = paginationRef.current
       if (
         pagination.dataKey !== dataKey ||
+        pagination.through !== through ||
         loading ||
         refreshing ||
         !beforeCursor ||
@@ -178,7 +183,7 @@ export function MessageList({
         pagination.loading = false
       }
     },
-    [beforeCursor, dataKey, loading, refreshing, loadingMoreBefore, onLoadMoreBefore]
+    [beforeCursor, dataKey, through, loading, refreshing, loadingMoreBefore, onLoadMoreBefore]
   )
 
   const fillViewport = useCallback(() => {

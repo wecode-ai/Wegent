@@ -72,20 +72,31 @@ const SELECTION_MENU: TextSelectionMenuConfig = {
 // Directive metadata is not Markdown. Parse each text run independently so
 // brackets in a chart title cannot become part of a later link label.
 function createLinkReader() {
-  let sources: string[] = []
-  let links: ReturnType<typeof extractMarkdownLinks> = []
+  let through = 0
+  let anchor: CodexInlineVisualizationPart | undefined
+  let confirmed: ReturnType<typeof extractMarkdownLinks> = []
+  let tail = ''
+  let links: typeof confirmed = []
   return (parts: CodexInlineVisualizationPart[]) => {
-    const next: string[] = []
-    for (const part of parts) {
-      if (part.kind !== 'markdown') continue
-      const end = part.content.lastIndexOf(')')
-      if (end >= 0) next.push(part.content.slice(0, end + 1))
+    // The splitter reuses confirmed objects only while the entire prefix matches.
+    const last = parts.at(-1)
+    const end = parts.length - (last?.kind === 'markdown' ? 1 : 0)
+    const text = last?.kind === 'markdown' ? last.content : ''
+    const source = text.slice(0, text.lastIndexOf(')') + 1)
+    if (anchor === parts[end - 1] && through === end && source === tail) return links
+    if (through > end || (through && parts[through - 1] !== anchor)) {
+      through = 0
+      confirmed = []
     }
-    // Appended prose after the last complete destination needs no new parse.
-    if (next.length !== sources.length || next.some((source, index) => source !== sources[index])) {
-      links = next.flatMap(extractMarkdownLinks)
-      sources = next
+    for (; through < end; through++) {
+      const part = parts[through]!
+      if (part.kind === 'markdown') {
+        for (const link of extractMarkdownLinks(part.content)) confirmed.push(link)
+      }
     }
+    anchor = parts[end - 1]
+    tail = source
+    links = confirmed.concat(extractMarkdownLinks(source))
     return links
   }
 }

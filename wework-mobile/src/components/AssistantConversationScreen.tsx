@@ -126,6 +126,7 @@ export function AssistantConversationScreen(props: Props) {
         keyboardOffset={bottom}
         listRef={listRef}
         beforeCursor={activeTask ? runtime.beforeCursor : null}
+        historyPrunedThrough={activeTask ? runtime.historyPrunedThrough : null}
         loading={deviceAvailable && Boolean(item && (!activeTask || runtime.conversationLoading))}
         historyLoaded={!item || !deviceAvailable || Boolean(activeTask && runtime.historyLoaded)}
         historyFailure={activeTask && deviceAvailable ? runtime.historyFailure : undefined}

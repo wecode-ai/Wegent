@@ -103,6 +103,7 @@ interface ConversationScreenProps {
   devices: DeviceInfo[]
   entryRevision: number
   beforeCursor: string | null
+  historyPrunedThrough?: number | null
   historyLoaded: boolean
   historyFailure?: MobileRuntimeState['historyFailure']
   isNew: boolean
@@ -472,6 +473,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
           keyboardOffset={insets.bottom}
           listRef={listRef}
           beforeCursor={props.beforeCursor}
+          historyPrunedThrough={props.historyPrunedThrough}
           loading={props.loading}
           historyLoaded={props.historyLoaded}
           historyFailure={props.historyFailure}

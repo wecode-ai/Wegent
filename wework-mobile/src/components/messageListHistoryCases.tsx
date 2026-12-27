@@ -437,7 +437,7 @@ export function messageListHistoryCases(fixture: HistoryFixture) {
     expect(onLoadMoreBefore).toHaveBeenCalledOnce()
   })
 
-  it('fills a short latest page once per cursor, including pages without visible messages', async () => {
+  it('fills a short page once per cursor and pruning version, even without new rows', async () => {
     const onLoadMoreBefore = vi.fn(async () => {})
     const layout = {
       dataKey: 'device:task:1',
@@ -462,6 +462,31 @@ export function messageListHistoryCases(fixture: HistoryFixture) {
     layout.contentLength = 620
     await render([user, ...tail], { beforeCursor: 'older-3', onLoadMoreBefore })
     expect(onLoadMoreBefore).toHaveBeenCalledTimes(2)
+
+    // Pruning can rewind to a cursor that already filled this same viewport.
+    layout.contentLength = 180
+    const options = { beforeCursor: 'older-2', onLoadMoreBefore }
+    await render(tail, { ...options, historyPrunedThrough: null })
+    expect(onLoadMoreBefore).toHaveBeenCalledTimes(2)
+    let finish!: () => void
+    const retired = new Promise<void>(resolve => {
+      finish = resolve
+    })
+    onLoadMoreBefore.mockReturnValueOnce(retired)
+    try {
+      await render(tail, { ...options, historyPrunedThrough: 10 })
+      expect(onLoadMoreBefore).toHaveBeenCalledTimes(3)
+      const current = { ...options, historyPrunedThrough: 20 }
+      await render(tail, { ...current, refreshing: true })
+      expect(onLoadMoreBefore).toHaveBeenCalledTimes(3)
+      await render(tail, current)
+      expect(onLoadMoreBefore).toHaveBeenCalledTimes(4)
+    } finally {
+      finish()
+      await retired
+    }
+    await act(() => list().onContentSizeChange(320, 180))
+    expect(onLoadMoreBefore).toHaveBeenCalledTimes(4)
     expect(boundary.scrollMessageToEnd).not.toHaveBeenCalled()
   })
 

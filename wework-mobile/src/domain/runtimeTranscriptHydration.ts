@@ -56,6 +56,14 @@ function activeTurn(message: ChatMessage) {
   return message.sessionOffset ? undefined : message.subtaskId
 }
 
+// Detached rows are private to the outstanding read. A successful page in
+// the same session chain proves that all newer sessions still exist.
+export interface PendingClosedHistory {
+  closed: NonNullable<TranscriptEdges['closed']>
+  oldest: TranscriptEdges['oldest']
+  rows: ChatMessage[]
+}
+
 export function hydrateRuntimeTranscript(
   previous: ChatMessage[],
   transcript: RuntimeTranscriptResponse,
@@ -72,6 +80,7 @@ export function hydrateRuntimeTranscript(
     settledInputs?: ReadonlyMap<string, MobileInputSettlement>
     edges?: TranscriptEdges
     beforeCursor?: string | null
+    readingOlder?: boolean
   } = {}
 ) {
   const superseded = options.superseded ?? new Set(transcript.supersededTurnIds)
@@ -131,6 +140,10 @@ export function hydrateRuntimeTranscript(
       : undefined
   const resetPagination = loaded && (disjoint || (invalidated && !boundary))
   const rewind = boundary === 'active' ? undefined : boundary
+  const suspended: PendingClosedHistory | undefined =
+    rewind && options.readingOlder && edges?.closed
+      ? { closed: edges.closed, oldest: edges.oldest, rows: [] }
+      : undefined
   const disjointRecovery = recovering && disjoint
   const snapshotTurns = new Set<string>()
   const questions = new Set<string>()
@@ -227,7 +240,10 @@ export function hydrateRuntimeTranscript(
   const retained: ChatMessage[] = []
   let historyPrefix = 0
   previous.forEach((message, index) => {
-    if (rewind && message.sessionOffset) return
+    if (rewind && message.sessionOffset) {
+      suspended?.rows.push(message)
+      return
+    }
     const turn = activeTurn(message)
     // Find the first replaced row during retention, not in a second history scan.
     if (hiddenTail) {
@@ -402,6 +418,7 @@ export function hydrateRuntimeTranscript(
     messages,
     resetPagination,
     rewind,
+    suspended,
     edges: latest.edges,
     firstTurn: latest.first,
     replaced,

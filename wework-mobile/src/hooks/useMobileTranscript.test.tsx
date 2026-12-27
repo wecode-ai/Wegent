@@ -3921,11 +3921,31 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     }
     expect(state.messages.map(row => row.content)).toEqual(['opening', 'latest'])
     expect(state.beforeCursor).toBe(adjacent)
+    // A surviving closed session can have several pages of its own. The
+    // outstanding page proves its prefix is still valid after a newer refresh.
+    getTranscript.mockResolvedValueOnce(history('old', 60, cursor('more', 'closed'), true))
+    await act(() => state.loadMoreMessagesBefore())
+    const prior = deferred<RuntimeTranscriptResponse>()
+    getTranscript.mockReturnValueOnce(prior.promise)
+    await act(() => {
+      read = state.loadMoreMessagesBefore()
+    })
+    getTranscript.mockResolvedValueOnce(history('latest', 70))
+    await act(async () => {
+      await state.reloadTranscript(target, 'reconnect')
+    })
+    expect(state.messages.map(row => row.content)).toEqual(['opening', 'latest'])
+    await act(async () => {
+      prior.resolve(history('oldest', 70, cursor('start', 'closed'), true))
+      await read
+    })
+    expect(state.messages.map(row => row.content)).toEqual(['oldest', 'old', 'opening', 'latest'])
+    expect(state.beforeCursor).toBe(cursor('start', 'closed'))
     getTranscript.mockRejectedValueOnce(
       new Error('Session cursor does not belong to this conversation')
     )
     await act(() => state.loadMoreMessagesBefore())
-    getTranscript.mockResolvedValueOnce(history('latest', 70))
+    getTranscript.mockResolvedValueOnce(history('latest', 80))
     await act(async () => {
       await onError.mock.lastCall![3]()
     })

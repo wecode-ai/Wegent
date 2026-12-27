@@ -64,6 +64,7 @@ export interface MobileRuntimeState {
   historyLoaded: boolean
   historyFailure?: Pick<RuntimeFailureAction, 'error' | 'retrying' | 'retry'>
   beforeCursor: string | null
+  historyPrunedThrough?: number | null
   loadingMoreMessagesBefore: boolean
   refreshing: boolean
   refreshingConversation: boolean

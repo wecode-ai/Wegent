@@ -5,12 +5,9 @@ import { firstActivePrompt, type TranscriptEdges } from './runtimeTranscript'
 
 // RuntimeWorkRpcHandler::read_conversation_transcript wraps an intra-session
 // cursor with its native offset. A null offset identifies the adjacent thread.
-function sessionBoundary(page: RuntimeTranscriptResponse, cursor: string | null | undefined) {
+function decodeCursor(task: string, cursor: string | null | undefined) {
   const prefix = 'wework-session:v1:'
   if (
-    page.hasMoreBefore !== true ||
-    !('sessionThreadId' in page) ||
-    page.sessionThreadId !== page.threadId ||
     typeof cursor !== 'string' ||
     !cursor.startsWith(prefix) ||
     cursor.length - prefix.length > 16384
@@ -19,11 +16,32 @@ function sessionBoundary(page: RuntimeTranscriptResponse, cursor: string | null 
   try {
     const bytes = base64urlnopad.decode(cursor.slice(prefix.length))
     const boundary = parseRecord(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
-    if (boundary?.task === page.taskId && boundary.ascending === false) return boundary
+    if (
+      boundary?.task === task &&
+      boundary.ascending === false &&
+      typeof boundary.thread === 'string' &&
+      boundary.thread &&
+      (boundary.native === null || (typeof boundary.native === 'string' && boundary.native))
+    )
+      return boundary
   } catch {
     // Malformed cursors prove neither receipt ownership nor history continuity.
     return
   }
+}
+
+function sessionBoundary(page: RuntimeTranscriptResponse, cursor: string | null | undefined) {
+  if (
+    page.hasMoreBefore !== true ||
+    !('sessionThreadId' in page) ||
+    page.sessionThreadId !== page.threadId
+  )
+    return
+  return decodeCursor(page.taskId, cursor)
+}
+
+export function cursorTargetsSession(task: string, cursor: string, thread: string) {
+  return decodeCursor(task, cursor)?.thread === thread
 }
 
 function startsAfterSession(page: RuntimeTranscriptResponse, previous: string) {
@@ -41,21 +59,19 @@ export function retainedSessionBoundary(
   const oldest = edges.closed ? edges.closed.activeOldest : edges.oldest
   if (!oldest || oldest.sessionOffset || !page.threadId) return
   const boundary = sessionBoundary(page, edges.closed?.cursor ?? edges.invalidCursor ?? cursor)
-  if (!boundary || typeof boundary.thread !== 'string' || !boundary.thread) return
+  if (!boundary) return
   if (boundary.thread === page.threadId) {
-    if (
-      !edges.closed &&
-      !edges.invalidCursor &&
-      typeof boundary.native === 'string' &&
-      boundary.native
-    )
-      return 'active'
+    if (!edges.closed && !edges.invalidCursor && boundary.native !== null) return 'active'
     return
   }
   if (boundary.native !== null || (edges.closed && boundary.thread !== edges.closed.thread)) return
   if (!edges.closed && !edges.invalidCursor) return 'active'
   // An explicitly retired immediate neighbor leaves no older session.
-  return { oldest, cursor: edges.closed?.cursor ?? null }
+  const retired =
+    edges.invalidCursor &&
+    edges.closed &&
+    cursorTargetsSession(page.taskId, edges.invalidCursor, edges.closed.thread)
+  return { oldest, cursor: retired ? null : (edges.closed?.cursor ?? null) }
 }
 
 // Only a native opening with an explicit client ID can stand in for a lost start.

@@ -430,6 +430,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                     entryRevision={conversationEntryRevision}
                     isNew={isNewConversation}
                     beforeCursor={runtime.beforeCursor}
+                    historyPrunedThrough={runtime.historyPrunedThrough}
                     loading={runtime.conversationLoading}
                     historyLoaded={runtime.historyLoaded}
                     historyFailure={runtime.historyFailure}
