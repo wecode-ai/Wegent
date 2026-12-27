@@ -209,18 +209,20 @@ fn task_project(
     root_index: usize,
 ) -> Result<Option<String>, AppIpcError> {
     let workspace = item.workspace.as_deref().ok_or_else(invalid)?;
-    if !std::path::Path::new(workspace).is_dir()
-        || item
-            .project
-            .as_deref()
-            .and_then(|key| index.project_for_key(key))
-            .is_some_and(|p| p.remote_host_id.is_some())
+    if item
+        .project
+        .as_deref()
+        .and_then(|key| index.project_for_key(key))
+        .is_some_and(|p| p.remote_host_id.is_some())
     {
         return Err(invalid());
     }
     let Some(key) = destination else {
         return Ok(item.project);
     };
+    if !std::path::Path::new(workspace).is_dir() {
+        return Err(invalid());
+    }
     let project = index
         .project_for_key(&key)
         .filter(|p| p.key == key && p.remote_host_id.is_none())
@@ -243,6 +245,7 @@ fn task_project(
             "Could not verify task project",
         ));
     }
+    emit_runtime_work_changed(&handler.event_tx, &handler.device_id, &item.local);
     Ok(Some(key))
 }
 
