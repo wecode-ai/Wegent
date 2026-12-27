@@ -228,10 +228,11 @@ export function MobileModelSelector({
                           ].join(' ')}
                         >
                           <span className="truncate">
-                            {getModelDisplayLabel(model, selectedModelOptions, resolveControlLabel)}
+                            {field?.getLabel?.(model) ?? getModelDisplayLabel(model, selectedModelOptions, resolveControlLabel)}
                           </span>
                           {isCloudModel(model) && (
                             <Cloud
+                              aria-hidden={field?.getLabel ? true : undefined}
                               aria-label={t('workbench.environment_cloud', '云端')}
                               className="h-3.5 w-3.5 shrink-0 text-text-muted"
                             />

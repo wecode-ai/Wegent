@@ -14,6 +14,7 @@ export interface ModelSelectorProps {
   field?: {
     value: string
     getValue(model: UnifiedModel): string
+    getLabel?(model: UnifiedModel): string
     placeholder?: string
     defaultOption?: { label: string; value: string; testId?: string }
     optionTestId?(model: UnifiedModel): string | undefined

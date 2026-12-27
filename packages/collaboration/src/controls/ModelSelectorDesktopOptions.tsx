@@ -48,6 +48,7 @@ export function DesktopModelOption({
   const disabledMessage = modelDisabled
     ? modelCompatibilityDisabledMessage(model.compatibilityDisabledReason, resolveControlLabel)
     : undefined
+  const fieldLabel = field?.getLabel?.(model)
   const Option = field ? ListboxItem<string> : Radio
   return (
     <Option
@@ -77,19 +78,13 @@ export function DesktopModelOption({
       ].join(' ')}
     >
       <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate font-normal">
-        {disabledMessage ? (
-          <span className="min-w-0 flex-1 truncate">
-            {getModelDisplayLabel(model, selectedModelOptions, resolveControlLabel)}
-          </span>
-        ) : isCloudModel(model) ? (
-          <span className="min-w-0 flex-1 truncate">
-            {getModelDisplayLabel(model, {}, resolveControlLabel)}
-          </span>
-        ) : (
-          getModelDisplayLabel(model, {}, resolveControlLabel)
-        )}
+        <span className="min-w-0 truncate">
+          {fieldLabel ??
+            getModelDisplayLabel(model, disabledMessage ? selectedModelOptions : {}, resolveControlLabel)}
+        </span>
         {isCloudModel(model) && (
           <Cloud
+            aria-hidden={fieldLabel ? true : undefined}
             aria-label={t('workbench.environment_cloud', '云端')}
             className="h-3.5 w-3.5 shrink-0 text-text-muted"
           />

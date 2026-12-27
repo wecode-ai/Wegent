@@ -122,7 +122,11 @@ export async function selectDesktopControlChoice(
   replacementSelected?: () => boolean
 ): Promise<string> {
   if (!element.isConnected) throw new Error('Selection target is no longer mounted')
-  if (!desktopControlElementEnabled(element)) throw new Error('Selection target is disabled')
+  // An open modal makes its trigger inert. Only the option needs to be actionable then.
+  const modelField = element.hasAttribute('data-model-field')
+  const popupOpen = modelField && element.getAttribute('aria-expanded') === 'true'
+  if (!popupOpen && !desktopControlElementEnabled(element))
+    throw new Error('Selection target is disabled')
   if (element instanceof HTMLSelectElement) {
     const expected =
       Array.from(element.options).find(option =>
@@ -132,10 +136,10 @@ export async function selectDesktopControlChoice(
     await waitForSelection(element, '', expected, timeoutMs, replacementSelected)
     return label
   }
-  if (element.hasAttribute('data-model-field')) {
+  if (modelField) {
     const root = element.ownerDocument
     const deadline = performance.now() + timeoutMs
-    if (element.getAttribute('aria-expanded') !== 'true') element.click()
+    if (!popupOpen) element.click()
     while (element.isConnected) {
       const popup = root.getElementById(element.getAttribute('aria-controls') ?? '')
       const option = Array.from(popup?.querySelectorAll<HTMLElement>('[data-value]') ?? []).find(

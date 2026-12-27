@@ -2,7 +2,7 @@ import { useRunnerUi } from './runnerUi'
 import { modelFieldCatalog } from '../controls/model-selector-utils'
 import { ModelSelector } from '../controls/ModelSelector'
 import { useMediaQuery } from '../media-query'
-import { runnerModelCatalog } from './runnerModelCatalog'
+import { runnerModelCatalog, runnerModelDisplayName } from './runnerModelCatalog'
 import { useMemo } from 'react'
 import { runnerModelIdentity, runnerModelKey, type RunnerEnvironment } from './runnerRouting'
 
@@ -206,6 +206,28 @@ export function AgentModelFields({
       entry => runnerModelKey(entry.identity)
     )
   }, [models, modelsByKey, cloudCatalogModels, runtime])
+  const getLabel = useMemo(() => {
+    type Model = (typeof catalog.models)[number]
+    const labels = new WeakMap<Model, string>()
+    return (model: Model) => {
+      const cached = labels.get(model)
+      if (cached !== undefined) return cached
+      const runner = modelsByKey.get(catalog.getValue(model))!
+      const provider =
+        runner.runtime === 'acp' ? (runner.account_label || runner.provider) + ' · ' : ''
+      const name = runnerModelDisplayName(runner, (key, fallback) =>
+        t(key, { defaultValue: fallback })
+      )
+      const source = t(
+        runner.source === 'cloud'
+          ? 'workbench.runner_model_cloud'
+          : 'workbench.runner_model_native'
+      )
+      const label = provider + name + ' · ' + source
+      labels.set(model, label)
+      return label
+    }
+  }, [catalog, modelsByKey, t])
   const unavailable = !routing.persistedModelSupported && !routing.loading && !routing.nativeLoading
   return (
     <div className="min-w-0 space-y-1.5 text-sm text-text-secondary">
@@ -224,6 +246,7 @@ export function AgentModelFields({
           field={{
             value: modelValue,
             getValue: catalog.getValue,
+            getLabel,
             placeholder: routing.model
               ? routing.model.model_id +
                 (unavailable ? ' · ' + t('workbench.runner_model_unavailable') : '')

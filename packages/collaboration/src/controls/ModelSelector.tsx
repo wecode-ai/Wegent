@@ -286,10 +286,14 @@ export function ModelSelector({
       (familyGroups.length === 0
         ? (emptyTriggerLabel ?? emptyModelLabel)
         : t('workbench.model_picker_title', 'Select model')))
+  const resolveControlLabel = useCallback(
+    (key: string, fallback: string) => t(key, fallback),
+    [t],
+  )
+  const getFieldLabel = field?.getLabel
   const selectedModelName = selectedModel
-    ? getModelDisplayLabel(selectedModel, {}, (key, fallback) =>
-        t(key, fallback),
-      )
+    ? (getFieldLabel?.(selectedModel) ??
+      getModelDisplayLabel(selectedModel, {}, resolveControlLabel))
     : unselectedLabel
   const selectedModelLabel =
     selectedModel && !field
@@ -367,10 +371,6 @@ export function ModelSelector({
       : tooltipLabel
 
   const normalizedMobileQuery = mobileQuery.trim().toLowerCase()
-  const resolveControlLabel = useCallback(
-    (key: string, fallback: string) => t(key, fallback),
-    [t],
-  )
   const mobileModels = useMemo(() => {
     const modelsToFilter = activeGroup?.models ?? []
     if (!normalizedMobileQuery) return modelsToFilter
@@ -380,6 +380,7 @@ export function ModelSelector({
         model.name,
         model.displayName,
         model.modelId,
+        getFieldLabel?.(model),
         getModelDisplayLabel(model, selectedModelOptions, resolveControlLabel),
       ]
         .filter(Boolean)
@@ -390,6 +391,7 @@ export function ModelSelector({
   }, [
     activeGroup,
     normalizedMobileQuery,
+    getFieldLabel,
     resolveControlLabel,
     selectedModelOptions,
   ])
