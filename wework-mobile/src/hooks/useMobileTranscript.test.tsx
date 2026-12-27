@@ -4498,6 +4498,10 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         await act(async () => {
           const read = state.reloadTranscript(first, 'reconnect')
           send(previous, 'response.output_text.discarded', { item_ids: ['text'] })
+          send(previous, 'response.guidance.applied', {
+            clientGuidanceId: 'buffered-' + previous,
+            message: 'Earlier session',
+          })
           createProcess(current, 'process')
           createProcess(previous, 'obsolete')
           appendProcess(previous)
@@ -4515,6 +4519,10 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         ])
         await act(() => {
           appendProcess(current)
+          send(previous, 'response.guidance.applied', {
+            clientGuidanceId: 'late-' + previous,
+            message: 'Earlier session',
+          })
           createProcess(previous, 'obsolete')
           send(previous, 'response.block.updated', {
             block_id: 'process',
@@ -4527,7 +4535,8 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
             block: { id: 'text', type: 'text', content: 'Process', status: 'done' },
           })
         })
-        expect(state.messages.at(-1)?.content).toBe('Live!')
+        expect(state.messages.map(row => row.content)).toEqual(['Question', 'Live!'])
+        expect(state.messages.at(-1)?.status).toBe('streaming')
         expect(state.messages.at(-1)?.blocks).toMatchObject([
           { id: 'process', content: current + ' live from ' + current, status: 'streaming' },
         ])

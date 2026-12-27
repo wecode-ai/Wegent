@@ -83,8 +83,8 @@ function explicitOpening(source: CoreTranscript['turns'][number]) {
   }
 }
 
-// Codex text and block events carry the opening request's client. Even a
-// status-only block update belongs to that request. Guidance has its own ID.
+// The envelope identifies the opening request even for guidance. Its separate
+// data.clientGuidanceId identifies the steer, never the owning conversation.
 export function conflictsWithOpening(
   { name }: RuntimeStreamEvent,
   identity: NonNullable<ReturnType<typeof transcriptEventIdentity>>,
@@ -97,6 +97,7 @@ export function conflictsWithOpening(
     !subtaskId ||
     !clientUserMessageId ||
     (!name.startsWith('response.output_text.') &&
+      name !== 'response.guidance.applied' &&
       name !== 'response.block.created' &&
       name !== 'response.block.updated')
   )
