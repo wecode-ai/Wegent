@@ -118,7 +118,66 @@ export async function verifyLocalAndCloudProjectIdentity(control, projectTitle, 
     expected,
     'Same-path projects must remain under separate device headings with this device first'
   )
+  await assertSidebarGrid(control, local.device_id, localProjectId)
   return localProjectId
+}
+
+async function assertSidebarGrid(control, deviceId, projectId) {
+  const root = '[data-testid="desktop-sidebar"]:not([inert], [inert] *, [aria-hidden="true"] *)'
+  const project = `[data-testid="project-row-${projectId}"]`
+  const toolbar = '[data-testid="desktop-sidebar-header-actions"]'
+  const children = [
+    `${toolbar} [data-testid="collapse-sidebar-button"]`,
+    `${toolbar} [data-testid="runtime-search-button"]`,
+    `${toolbar} [data-testid="runtime-priority-filter-button"] svg`,
+    `${toolbar} [data-testid="runtime-task-view-menu-button"] svg`,
+    '[data-testid="new-chat-button"]',
+    '[data-testid="projects-section-toggle"]',
+    '[data-testid="projects-create-button"]',
+    `[data-testid="project-device-heading-${deviceId}"]`,
+    project,
+    `${project} [data-testid="project-folder-anchor"]`,
+    `${project} [data-testid="project-title-${projectId}"]`,
+  ]
+  const selectors = [root, ...children.map(selector => `${root} ${selector}`)]
+  const metrics = JSON.parse(await control.command('getElementMetrics', selectors.join(', ')))
+  assert.equal(
+    metrics.length,
+    selectors.length,
+    'Expected one active sidebar with a grouped project'
+  )
+  const [sidebar, toggle, search, view, chevron, nav, heading, add, device, row, icon, title] =
+    metrics
+  const center = item => item.left + item.width / 2
+  const brandSize = await control.command(
+    'getComputedStyleValue',
+    `${root} span:has(+ ${toolbar})`,
+    {
+      value: 'font-size',
+    }
+  )
+  assert.equal(brandSize, '16px', 'Use the default sidebar brand size')
+  assert.equal(
+    toggle.top - sidebar.top,
+    4,
+    'Align the sidebar toolbar with the conversation header'
+  )
+  assert.equal(toggle.width, 28, 'The collapse button must match the toolbar density')
+  assert.equal(search.width, 28, 'Search must match the toolbar density')
+  assert.equal(center(search) - center(toggle), 32, 'Toolbar peers must be 32px apart')
+  assert.equal(center(view) - center(search), 32, 'The main view icon must align with its peers')
+  assert.equal(chevron.width, 12, 'The view menu chevron must use the smaller icon box')
+  assert.equal(center(chevron) - center(view), 20, 'Keep the two split-button icons together')
+  assert.equal(sidebar.right - center(chevron), 20, 'Anchor the menu on the trailing axis')
+  assert.equal(center(add), center(chevron), 'The section action must share the trailing axis')
+  assert.equal(nav.height, 32, 'Primary navigation must occupy one sidebar row')
+  assert.equal(heading.height, 24, 'Section headings must be 24px high')
+  assert.equal(device.height, 32, 'Device headings must occupy one sidebar row')
+  assert.equal(row.height, 32, 'Projects must occupy one sidebar row')
+  assert.equal(device.top - heading.bottom, 8, 'Leave 8px below the project section heading')
+  assert.equal(row.top, device.bottom, 'Do not add a gap between a device and its first project')
+  assert.equal(icon.left - sidebar.left, 12, 'Project icons must start at the sidebar inset')
+  assert.equal(title.left - icon.right, 8, 'Leave 8px between the project icon and its title')
 }
 
 export async function verifySamePathCloudProjectTask(

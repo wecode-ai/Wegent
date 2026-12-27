@@ -133,7 +133,7 @@ recipe uses them for hairlines, optical alignment, or compact internals.
 | `4px`  | tight icon/control gap, compact inset             |
 | `6px`  | menu icon-label gap, attachment bottom inset      |
 | `8px`  | row padding, control gap, compact surface padding |
-| `10px` | sidebar row horizontal padding or radius          |
+| `10px` | sidebar row corner radius                         |
 | `12px` | compact panel padding, composer input padding     |
 | `16px` | ordinary group gap, conversation item gap         |
 | `20px` | desktop page/panel gutter                         |
@@ -362,8 +362,9 @@ relationships as content wraps or a pane opens.
 ### 5.2 Toolbars, panes, and tabs
 
 The desktop reference uses a `46px` main title bar, `40px` pane toolbar,
-`36px` small menu bar and `30px` sidebar rows. Tabs and composer actions
-are `28px` tall. Compact icons use the shared control size, typically `28px`.
+`36px` small menu bar and `32px` single-line workbench sidebar rows.
+Tabs and composer actions are `28px` tall. Compact icons use the shared
+control size, typically `28px`.
 
 Use one height within an action group. A visible icon can remain `16px` inside
 a larger hit area. Mobile targets remain at least `44px × 44px` even though the
@@ -386,6 +387,49 @@ handles and transient controls above the frame. Start at `300px`, preserve
 the user's width within `240px–520px` and float or collapse before squeezing
 the work area.
 
+Use the `4px` grid for spacing in the main desktop sidebar. Measure in CSS
+pixels from the rail edge. Row height includes the entire hit area and is
+independent of the text line height.
+
+| Element                                                             | Layout                                                                                            |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Single-line destinations, pinned items, projects, devices and tasks | `32px` row, no sibling gap. Include cloud status, local sessions and delegated tasks.             |
+| Section heading                                                     | `24px` before the section, `24px` heading, `8px` to the first row. Center actions on the heading. |
+| Device group                                                        | `8px` between groups, no extra space after the device row.                                        |
+| Leading edge                                                        | `4px` outer gutter plus `8px` row padding. Align plain pinned titles and headings at `12px`.      |
+| Icon and label                                                      | `16px` icon box plus `8px` gap. Align icon labels and project task titles at `36px`.              |
+
+Use `sidebar-row` and `sidebar-section-heading` from the shared stylesheet.
+Keep margins off sortable items and list wrappers. Check that adjacent row
+centers stay `32px` apart across fixed and scrolling navigation, and that
+delegation branches meet their row centers. Fit the task action group to
+its contents. Center each `16px` icon in a `24px` target so adjacent glyph
+boxes stay `8px` apart even when queue actions appear. Preserve the two-line
+priority and account layouts and native window safe areas.
+
+#### Header and trailing action alignment
+
+Start the desktop sidebar header directly below the tab strip so its controls
+line up with the conversation toolbar. Do not add a second top inset.
+Use `text-lg` (16px by default) at medium weight for the brand. Inset it
+`12px` from the rail edge and reserve at least `16px` before the actions.
+Truncate the brand before shrinking the actions. Use the secondary text
+color for resting toolbar icons. Preserve hover, selection and focus feedback.
+
+- Center a `16px` icon in each `28px` square target. Leave `4px` between
+  adjacent targets for a `16px` gap between SVG boxes and a `32px` center
+  distance. Apply this to both ends of the conversation header as well as
+  sidebar header, section and project actions.
+- Center the last icon `20px` from the right edge, leaving a `12px` visible
+  inset for a standard icon. The `4px` rail gutter, `2px` optical inset and
+  half of the `28px` button establish that axis. Keep it through hover,
+  focus, selection and resizing.
+- Treat the view action and menu as one split button. Give each half a
+  separate `24px × 28px` target. Move the `16px` action icon and `12px`
+  chevron inward by `2px` each. Their centers are `20px` apart. Keep the
+  main icon `32px` from Search and the chevron on the trailing axis.
+- Keep mobile targets at least `44px × 44px`.
+
 Reserve icon and trailing columns so labels stay aligned across mixed rows.
 Keep required decisions discoverable when actions replace secondary metadata.
 The [shell and sidebar contract](../docs/specs/wework/workbench.md#shell-and-sidebar)
@@ -401,8 +445,23 @@ for wording, icon order, proportions, narrow widths and drill-down.
 
 ### 5.5 Active conversation baseline
 
-- Keep the same sidebar and use a `46px` top title bar with the task title at
-  the left, an adjacent overflow action, and panel/window controls at the right.
+- In the desktop workbench, keep the `38px` conversation header inside the
+  pane. Place the sidebar toggle and title on the left and panel controls
+  on the right.
+- Use medium `text-base` (14px by default) for the desktop conversation
+  title. Keep the folder in the same secondary color as the resting panel
+  controls. Use primary text for the title.
+- Follow the [header alignment rules](#header-and-trailing-action-alignment).
+  Inset outer icon boxes `12px` from the pane edges. Keep a `32px` center
+  distance between the expand and folder icons, matching panel toggles.
+  Keep the last icon fixed when another panel action appears.
+- Measure from the left edge of the pane. With the sidebar expanded, start
+  the folder at `12px` and title at `36px`. With it collapsed, start the
+  expand icon at `12px`, folder at `44px` and title at `68px`. Without a
+  folder, start the title where the folder would be.
+- Share `workbench-icon-label` with the sidebar. Include button padding in
+  the `8px` gap between the folder SVG and title. Keep the project and
+  rename targets separate even when the title truncates.
 - The thread reads in a centered `48rem` column. Code blocks and user bubbles
   are neutral gray. Inline code uses a slightly darker neutral chip. Links or
   code syntax may use restrained semantic accent colors.
@@ -511,7 +570,7 @@ for draft replacement, comments, export and dispatch.
 
 ### 6.3 Navigation and list rows
 
-- A compact navigation row follows the `30px` sidebar recipe.
+- A compact workbench navigation row follows the [sidebar grid](#53-sidebar).
 - A standard selectable data row is at least `40px`, uses `12px` horizontal
   padding and an `8px` radius, and may use `12px` vertical padding when it has
   multiple lines.
