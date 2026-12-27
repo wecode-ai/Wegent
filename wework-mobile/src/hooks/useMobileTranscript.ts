@@ -18,6 +18,7 @@ import {
 import { confirmedSegmentOpening } from '@/domain/mobileSessionCursor'
 import {
   admitTranscriptPage,
+  isTurnStart,
   matchTurnOpening,
   olderTranscriptPage,
   recordLiveOpening,
@@ -31,7 +32,6 @@ import {
   hydrateRuntimeTranscript,
   withdrawHistory,
 } from '@/domain/runtimeTranscriptHydration'
-import { eventResult } from '../../../packages/chat-core/src/response-api-decoder'
 import { requestUserInputResponseKey } from '../../../packages/chat-core/src/runtime-user-input'
 import { MobileTransportError } from '@/services/mobileAbort'
 import type { RuntimeApi } from '@/services/runtimeApi'
@@ -552,18 +552,11 @@ export function useMobileTranscript(
         }
         if (identity?.threadId) {
           const current = entry.threadId ?? runtimeAddressThreadId(address)
-          const { name, payload } = action.event
           // The route verifies rotations. Only a task-scoped start can bind a new address.
           if (current && current !== identity.threadId) {
             closeSegment(entry, current, identity)
             bindThread(entry, identity.threadId)
-          } else if (
-            !current &&
-            identity.taskId === address.taskId &&
-            (name === 'response.created' ||
-              name === 'response.in_progress' ||
-              (name === 'runtime.turn.updated' && eventResult(payload).status === 'started'))
-          )
+          } else if (!current && identity.taskId === address.taskId && isTurnStart(action.event))
             bindThread(entry, identity.threadId)
           if (identity.clientUserMessageId) {
             recordLiveOpening(entry.turnClients, action.event, identity, entry.threadId ?? current)

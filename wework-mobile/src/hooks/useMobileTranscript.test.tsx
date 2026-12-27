@@ -4689,9 +4689,11 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       })
       expect(state.messages.at(-1)?.content).toBe('Live?')
       // The next reply is already streaming but the read still ends on the first turn.
-      for (const [previous, current, buffered] of [
-        ['E', 'F', false],
-        ['F', 'G', true],
+      for (const [previous, current, buffered, start] of [
+        ['E', 'native-1', false, 'runtime.turn.updated'],
+        ['native-1', 'native-2', true, 'runtime.turn.updated'],
+        ['native-2', 'F', false, 'response.created'],
+        ['F', 'G', true, 'response.created'],
       ] as const) {
         const next = (client: string, event: string, data: Record<string, unknown>) =>
           send('next-' + client, event, data, 'next')
@@ -4699,7 +4701,11 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
         await act(async () => {
           const read = state.reloadTranscript(first, 'reconnect')
           if (!buffered) await read
-          next(current, 'response.created', { task: { taskId: first.taskId, threadId: current } })
+          const task = { taskId: first.taskId, threadId: current }
+          if (start === 'runtime.turn.updated') {
+            next(previous, start, { status: 'settled', threadId: current, turnId: 'next', task })
+            next(current, start, { status: 'started', threadId: current, turnId: 'next', task })
+          } else next(current, start, { task })
           next(current, 'response.output_text.delta', {
             item_id: 'answer',
             delta: 'New',

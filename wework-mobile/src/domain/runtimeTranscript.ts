@@ -1,4 +1,5 @@
 import { projectRuntimePaneTranscript } from '../../../packages/chat-core/src/runtime-transcript-page'
+import { eventResult } from '../../../packages/chat-core/src/response-api-decoder'
 import { projectRuntimeConversationTurns } from '../../../packages/chat-core/src/runtime-turn-projection'
 import {
   mergeRuntimeConversationTurn,
@@ -133,21 +134,30 @@ function explicitOpening(source: CoreTranscript['turns'][number]) {
 
 type EventIdentity = NonNullable<ReturnType<typeof transcriptEventIdentity>>
 
+export function isTurnStart({ name, payload }: RuntimeStreamEvent) {
+  return (
+    name === 'response.created' ||
+    name === 'response.in_progress' ||
+    (name === 'runtime.turn.updated' && eventResult(payload).status === 'started')
+  )
+}
+
 // A fresh page can still end before a later turn that has already started.
 // Keep only starts explicitly admitted to this segment, never infer ownership
 // from the first threadless token to arrive.
 export function recordLiveOpening(
   clients: TurnClients,
-  { name }: RuntimeStreamEvent,
-  { threadId, subtaskId, clientUserMessageId }: EventIdentity,
+  event: RuntimeStreamEvent,
+  { taskId, threadId, subtaskId, clientUserMessageId }: EventIdentity,
   currentThread?: string | null
 ) {
   if (
-    (name === 'response.created' || name === 'response.in_progress') &&
+    taskId &&
     threadId &&
     threadId === currentThread &&
     subtaskId &&
-    clientUserMessageId
+    clientUserMessageId &&
+    isTurnStart(event)
   )
     clients.record(subtaskId, clientUserMessageId, 'start')
 }
