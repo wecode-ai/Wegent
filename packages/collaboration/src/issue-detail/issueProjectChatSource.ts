@@ -1,5 +1,6 @@
 import {
   acceptsProjectChatMessage,
+  losesProjectChatSource,
   mergeVerifiedProjectChatSource,
   type ProjectChatClient,
   type ProjectChatMessage,
@@ -45,6 +46,7 @@ export function createIssueProjectChatSource(
 ) {
   const owner = { client, projectId, issueId }
   let store = new IssueMessageIndex()
+  let visibilityRevision = 0
   const empty = {
     owner,
     loading: Boolean(client),
@@ -55,6 +57,7 @@ export function createIssueProjectChatSource(
   function view(fields: typeof empty, read = store.snapshot(), discussion = read) {
     return {
       ...fields,
+      visibilityRevision,
       get messages() {
         return read()
       },
@@ -66,7 +69,7 @@ export function createIssueProjectChatSource(
   let revoked = false
   let activeRevision: number | undefined
   let invalidatesSnapshot = invalidate
-  let connection: { detach(): (() => void) | undefined } | undefined
+  let connection: ReturnType<typeof connect>
   const listeners = new Set<() => void>()
   const statusListeners = new Set<() => void>()
   const statusOf = ({ owner, loading, ready, currentUserId, error }: typeof snapshot) => ({
@@ -93,6 +96,7 @@ export function createIssueProjectChatSource(
     const previous = store.get(message.messageId)
     const next = reconcile(previous, message, kind)
     if (next === previous) return false
+    if (losesProjectChatSource(previous, next)) visibilityRevision += 1
     store.set(next)
     return true
   }
@@ -136,8 +140,12 @@ export function createIssueProjectChatSource(
           const previous = store.get(chunk.messageId)
           const delta = chunk.metadata.contentMode !== 'snapshot'
           if (previous && !acceptsProjectChatMessage(previous, chunk, delta)) return
+          const lostSource = losesProjectChatSource(previous, chunk)
+          if (lostSource) visibilityRevision += 1
           store.set(
-            delta ? { ...chunk, content: (previous?.content ?? '') + chunk.content } : chunk
+            delta && !lostSource
+              ? { ...chunk, content: (previous?.content ?? '') + chunk.content }
+              : chunk
           )
           if (!authorized) return
           // Preserve thread membership during a turn. Terminal events and
@@ -245,6 +253,9 @@ export function createIssueProjectChatSource(
     })
     subscribe()
     return {
+      get pending() {
+        return subscribing
+      },
       detach() {
         active = false
         stopReconnect?.()
@@ -255,17 +266,22 @@ export function createIssueProjectChatSource(
       },
     }
   }
-  function refresh() {
+  function replaceConnection() {
     if (!connection) return
     // Preserve the room lease until the refresh has acquired its replacement.
     connection = connect(connection.detach())
   }
   return {
     getSnapshot: () => snapshot,
-    refresh,
+    refresh() {
+      if (!connection || connection.pending) return
+      replaceConnection()
+      publish(view({ ...status, loading: true, error: null }, store.snapshot(), snapshot.discussion))
+    },
     streamingBody(message: ProjectChatMessage) {
       if (message.status !== 'streaming') return message.content
       const current = store.get(message.messageId)
+      if (current && losesProjectChatSource(message, current)) return ''
       return current?.status === 'streaming' &&
         current.projectId === message.projectId &&
         current.taskId === message.taskId &&
@@ -301,7 +317,8 @@ export function createIssueProjectChatSource(
       invalidatesSnapshot = invalidate
       if (activeRevision !== revision) {
         activeRevision = revision
-        refresh()
+        // An authority revision supersedes even a pending read.
+        replaceConnection()
       }
       return () => {
         statusListeners.delete(listener)

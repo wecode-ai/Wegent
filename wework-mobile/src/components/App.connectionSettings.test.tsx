@@ -6,7 +6,9 @@ import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../../App'
+import { MobileWorkbenchTabs } from './MobileWorkbenchTabs'
 import { MobileWorkbenchTabs as IosWorkbenchTabs } from './MobileWorkbenchTabs.ios'
+import { WorkspaceContext } from './workspaceContext'
 import { WorkbenchAppsScreen } from './WorkbenchTabPages'
 import { AssistantSessionProvider } from './AssistantSession'
 import { MobileAssistantWorkspace } from './MobileAssistantWorkspace'
@@ -644,6 +646,47 @@ it('keeps the home screen mounted and exposes the same tabs on assistant and app
   expect(home.props.bottomDockOffset).toBeUndefined()
   keyboard.visible = false
   await act(() => renderer.unmount())
+})
+
+it('pauses Android assistant directory reads while collaboration covers the tab', async () => {
+  const assistantAccount = vi.fn(async () => ({ definitions: [] }))
+  const render = (collaboration: boolean) => (
+    <WorkspaceContext.Provider
+      value={{ collaboration, select: vi.fn(), count: '', setCount: vi.fn() }}
+    >
+      <AssistantSessionProvider scope="account" directoryVisible>
+        <MobileWorkbenchTabs
+          renderHome={() => null}
+          renderApps={() => null}
+          renderAssistant={() => (
+            <MobileAssistantWorkspace
+              userId={1}
+              navigation={navigation}
+              onOpenTask={() => {}}
+              runtime={{ devices: [], api: { assistantAccount } } as unknown as MobileRuntimeState}
+            />
+          )}
+        />
+      </AssistantSessionProvider>
+    </WorkspaceContext.Provider>
+  )
+  let renderer!: ReactTestRenderer
+  await act(() => {
+    renderer = create(render(false))
+  })
+  const find = (testID: string) => renderer.root.findByProps({ testID })
+  try {
+    await act(() => find('workbench-tab-assistant').props.onPress())
+    const list = find('workbench-assistant')
+    expect(assistantAccount).toHaveBeenCalledOnce()
+    await act(() => renderer.update(render(true)))
+    expect(assistantAccount).toHaveBeenCalledOnce()
+    await act(() => renderer.update(render(false)))
+    expect(find('workbench-assistant')).toBe(list)
+    expect(assistantAccount).toHaveBeenCalledTimes(2)
+  } finally {
+    await act(() => renderer.unmount())
+  }
 })
 
 it('keeps one iOS tab bar mounted and gives the three docks the same screen offset', async () => {

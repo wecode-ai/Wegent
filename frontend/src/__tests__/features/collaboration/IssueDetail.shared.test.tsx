@@ -316,7 +316,7 @@ describe('shared IssueDetail', () => {
       0,
       expect.any(Function),
       expect.any(Function),
-      { onVerifiedMessage: expect.any(Function) }
+      { onVerifiedMessage: expect.any(Function), onVerifiedPage: expect.any(Function) }
     )
     expect(screen.queryByTestId('collaboration-current-assignment')).not.toBeInTheDocument()
     writeComposer('collaboration-chat-reply-input-chat-root', 'Follow up')
@@ -332,6 +332,24 @@ describe('shared IssueDetail', () => {
       )
     )
     expect(await screen.findByTestId('collaboration-chat-replies-chat-root')).toHaveTextContent(
+      'Follow up'
+    )
+    const missed = {
+      ...message,
+      messageId: 'chat-missed',
+      sequenceNumber: 3,
+      content: 'Posted while offline',
+    }
+    const { onVerifiedPage } = subscribe.mock.calls[0][5]
+    act(() => {
+      onVerifiedPage([
+        { message, kind: 'page' },
+        { message: missed, kind: 'page' },
+      ])
+    })
+    expect(await screen.findByText(missed.content)).toBeInTheDocument()
+    expect(screen.getAllByText(message.content)).toHaveLength(1)
+    expect(screen.getByTestId('collaboration-chat-replies-chat-root')).toHaveTextContent(
       'Follow up'
     )
     expect(createComment).not.toHaveBeenCalled()

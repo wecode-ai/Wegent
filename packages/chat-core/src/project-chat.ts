@@ -53,6 +53,17 @@ function runtimeSequence(message: ProjectChatMessage): bigint {
     : BigInt(0)
 }
 
+/** Private stream text belongs only to the viewer's currently authorized source. */
+export function losesProjectChatSource(
+  previous: ProjectChatMessage | undefined,
+  next: ProjectChatMessage,
+): boolean {
+  return (
+    previous?.traceState === 'available' &&
+    (next.traceState !== 'available' || previous.traceRef !== next.traceRef)
+  )
+}
+
 export function acceptsProjectChatMessage(
   previous: ProjectChatMessage,
   incoming: ProjectChatMessage,
@@ -527,7 +538,7 @@ export function bindProjectChatClient(
         liveDuringPage?.add(message.messageId)
         latestMessages.set(message.messageId, {
           ...latest,
-          content: isDelta
+          content: isDelta && !losesProjectChatSource(previous, latest)
             ? `${previous?.content ?? ''}${latest.content}`
             : latest.content,
         })

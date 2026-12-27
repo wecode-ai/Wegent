@@ -2,6 +2,7 @@ import { InlineBack } from '../InlineBack'
 import { ConversationEdgeMask } from '../ConversationEdgeMask'
 import { useNavigationInset } from './FloatingHeader'
 import { createIssueDiscussion } from '@/services/issueDiscussion'
+import { subscribeIdleResource } from '../../../../packages/chat-core/src/async-resource'
 import type { ProjectChatMessage } from '../../../../packages/chat-core/src/project-chat'
 import { useDiscussion, DiscussionBar, DiscussionRow, RelatedInfo, type Reply } from './Discussion'
 import { randomUUID } from 'expo-crypto'
@@ -122,15 +123,26 @@ function IssueContent({
     [service, runtime.api, target]
   )
   const messages = useSyncExternalStore(comments.subscribe, comments.getSnapshot)
+  const active = useIsFocused()
+  useLayoutEffect(() => {
+    comments.setActive?.(active)
+  }, [active, comments])
+  const live = useMemo(
+    () =>
+      active || !messages.live
+        ? messages.live
+        : { streamingBody: messages.live.streamingBody, subscribe: subscribeIdleResource },
+    [active, messages.live]
+  )
   const [reply, setReply] = useState<Reply>()
   const files = useMemo(() => service.attachments(target), [service, target])
   useEffect(() => files.invalidate(), [files, issue.version])
   useEffect(() => () => files.dispose(), [files])
   function refreshComments() {
+    if (comments.getSnapshot().status === 'loading') return
     files.invalidate()
     return comments.reload()
   }
-  const active = useIsFocused()
   const top = useNavigationInset()
   const selectingOwner = mode === 'owner'
   const cancelOwner = () => setMode(undefined)
@@ -418,7 +430,7 @@ function IssueContent({
                     item.card.root.messageId === discussion.first
                   }
                   viewer={userId}
-                  live={messages.live}
+                  live={live}
                   reply={
                     permissions.canComment && (project || target.projectId) ? setReply : undefined
                   }

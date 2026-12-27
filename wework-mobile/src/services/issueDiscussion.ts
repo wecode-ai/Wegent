@@ -34,6 +34,8 @@ export function createIssueDiscussion(
   }
   const issueId = target.id
   const listeners = new Set<() => void>()
+  let active = true
+  let visibilityRevision = 0
   let source: ReturnType<typeof createIssueProjectChatSource> | undefined
   let release: (() => void) | undefined
   let snapshot: Snapshot = { status: 'loading', settled: false, data: undefined, error: null }
@@ -41,38 +43,46 @@ export function createIssueDiscussion(
     snapshot = next
     listeners.forEach(listener => listener())
   }
+  function syncDiscussion() {
+    if (!source) return
+    const state = source.getSnapshot()
+    // Keep the room and index live while covered, but never defer access loss.
+    if (!active && state.ready && state.visibilityRevision === visibilityRevision) return
+    visibilityRevision = state.visibilityRevision
+    const data = state.ready ? state.discussion() : undefined
+    const status = state.error ? 'error' : state.loading ? 'loading' : 'ready'
+    if (
+      snapshot.data === data &&
+      snapshot.currentUserId === state.currentUserId &&
+      snapshot.status === status &&
+      snapshot.error === state.error
+    )
+      return
+    publish({
+      data,
+      currentUserId: state.currentUserId,
+      status,
+      settled: state.ready,
+      error: state.error,
+      live: source,
+    })
+  }
   function start() {
     try {
-      const feed = createIssueProjectChatSource(api.projectChat(), projectId!, issueId, () => true)
-      source = feed
-      const changed = () => {
-        const state = feed.getSnapshot()
-        const data = state.ready ? state.discussion() : undefined
-        const status = state.error ? 'error' : state.loading ? 'loading' : 'ready'
-        if (
-          snapshot.data === data &&
-          snapshot.currentUserId === state.currentUserId &&
-          snapshot.status === status &&
-          snapshot.error === state.error
-        )
-          return
-        publish({
-          data,
-          currentUserId: state.currentUserId,
-          status,
-          settled: state.ready,
-          error: state.error,
-          live: feed,
-        })
-      }
-      release = feed.subscribe(changed)
-      changed()
+      source = createIssueProjectChatSource(api.projectChat(), projectId!, issueId, () => true)
+      release = source.subscribe(syncDiscussion)
+      syncDiscussion()
     } catch (error) {
       publish({ status: 'error', settled: true, data: undefined, error })
     }
   }
   return {
     getSnapshot: () => snapshot,
+    setActive(visible: boolean) {
+      if (active === visible) return
+      active = visible
+      if (visible) syncDiscussion()
+    },
     subscribe(notify: () => void) {
       listeners.add(notify)
       if (listeners.size === 1) start()

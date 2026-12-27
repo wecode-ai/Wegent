@@ -57,6 +57,9 @@ describe('mobile collaboration transport and ownership', () => {
       messageId: 'm',
       sequenceNumber: 1,
       content: 'a',
+      traceRef: 'trace',
+      traceState: 'available',
+      runtimeAddress: { deviceId: 'desktop', taskId: 'run' },
       metadata: {},
       sender: { type: 'agent', id: 'qa', name: 'QA' },
       status: 'streaming',
@@ -65,6 +68,7 @@ describe('mobile collaboration transport and ownership', () => {
       updatedAt: '2026-12-27',
     }
     let chunk!: (message: ProjectChatMessage) => void
+    let denyRefresh!: (reason: Error) => void
     let page!: NonNullable<
       NonNullable<Parameters<ProjectChatClient['subscribe']>[5]>['onVerifiedPage']
     >
@@ -78,7 +82,12 @@ describe('mobile collaboration transport and ownership', () => {
           unsubscribe: vi.fn(),
         }
       })
-      .mockRejectedValueOnce(new Error('denied'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            denyRefresh = reject
+          })
+      )
     vi.spyOn(api, 'projectChat').mockReturnValue({ subscribe } as unknown as ProjectChatClient)
     const feed = createIssueDiscussion(service, api, { id: issue.id, project })
     const changed = vi.fn()
@@ -98,8 +107,46 @@ describe('mobile collaboration transport and ownership', () => {
       ])
       expect(changed).toHaveBeenCalledOnce()
       expect(feed.getSnapshot().data?.map(item => item.content)).toEqual(['done', 'a'])
+      if (!feed.setActive) throw new Error('Expected a live project discussion')
+      feed.setActive(false)
+      const covered = feed.getSnapshot()
+      changed.mockClear()
+      for (const sequenceNumber of [3, 4]) {
+        page([
+          { kind: 'page', message: { ...row, messageId: 'm' + sequenceNumber, sequenceNumber } },
+        ])
+      }
+      expect(feed.getSnapshot()).toBe(covered)
+      expect(changed).not.toHaveBeenCalled()
+      feed.setActive(true)
+      expect(changed).toHaveBeenCalledOnce()
+      expect(subscribe).toHaveBeenCalledOnce()
+      feed.setActive(false)
+      const restricted = {
+        ...row,
+        traceState: 'restricted' as const,
+        runtimeAddress: null,
+        content: '',
+      }
+      page([{ kind: 'source', message: restricted }])
+      expect(feed.getSnapshot().data?.[0]).toMatchObject({ content: '', runtimeAddress: null })
+      chunk({ ...restricted, messageId: 'm2', sequenceNumber: 2, content: 'public' })
+      expect(feed.getSnapshot().data?.[1]).toMatchObject({
+        content: 'public',
+        runtimeAddress: null,
+      })
+      feed.setActive(true)
+      const latest = feed.getSnapshot().data
+      expect(latest?.map(item => item.sequenceNumber)).toEqual([1, 2, 3, 4])
       feed.reload()
+      expect(feed.getSnapshot().status).toBe('loading')
+      expect(feed.getSnapshot().data).toBe(latest)
+      await vi.waitFor(() => expect(subscribe).toHaveBeenCalledTimes(2))
+      feed.reload()
+      feed.setActive(false)
+      denyRefresh(new Error('denied'))
       await vi.waitFor(() => expect(feed.getSnapshot().status).toBe('error'))
+      expect(subscribe).toHaveBeenCalledTimes(2)
       expect(feed.getSnapshot().data).toBeUndefined()
       chunk({ ...row, content: 'late' })
       expect(feed.getSnapshot().data).toBeUndefined()

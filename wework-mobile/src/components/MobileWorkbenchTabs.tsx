@@ -7,6 +7,7 @@ import { useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import {
+  WorkbenchTabActiveContext,
   WorkbenchTabBarVisibilityContext,
   workbenchTabs,
   type WorkbenchTab,
@@ -44,12 +45,14 @@ export function MobileWorkbenchTabs({
       <View style={[styles.page, tab !== 'home' && styles.hidden]}>
         {renderHome(!hidden && tab === 'home', keyboardVisible ? undefined : 0)}
       </View>
-      {tab === 'assistant' ? (
-        <WorkbenchTabBarVisibilityContext.Provider value={setAssistantDetail}>
-          {renderAssistant()}
-        </WorkbenchTabBarVisibilityContext.Provider>
-      ) : null}
-      {tab === 'apps' ? renderApps() : null}
+      <WorkbenchTabActiveContext.Provider value={!hidden}>
+        {tab === 'assistant' ? (
+          <WorkbenchTabBarVisibilityContext.Provider value={setAssistantDetail}>
+            {renderAssistant()}
+          </WorkbenchTabBarVisibilityContext.Provider>
+        ) : null}
+        {tab === 'apps' ? renderApps() : null}
+      </WorkbenchTabActiveContext.Provider>
       {keyboardVisible || (tab === 'assistant' && assistantDetail) ? null : (
         <View
           accessibilityRole="tablist"
