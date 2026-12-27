@@ -71,7 +71,7 @@ export function ProcessingTimeline({
     [message, showThinkingBlocks]
   )
   const images = useMemo(() => generatedImagesFromBlocks(message.blocks), [message.blocks])
-  const position = timelineAnchors(message)
+  const anchors = timelineAnchors(message)
   const displayGroups = useCallback(
     (source: typeof blocks) =>
       buildMessageDisplaySegments(source, '', showThinkingBlocks, turnEnded),
@@ -136,7 +136,7 @@ export function ProcessingTimeline({
     : null
 
   const renderGroup = useCallback(
-    (group: MessageDisplaySegment, live: boolean) => (
+    (group: MessageDisplaySegment, live: boolean, position: typeof anchors) => (
       <ProcessingSegment
         key={group.id}
         segment={group}
@@ -147,19 +147,13 @@ export function ProcessingTimeline({
         onRequestUserInputSkip={onRequestUserInputSkip}
       />
     ),
-    [
-      message.sessionOffset,
-      pendingInputKeys,
-      onRequestUserInputSubmit,
-      onRequestUserInputSkip,
-      position,
-    ]
+    [message.sessionOffset, pendingInputKeys, onRequestUserInputSubmit, onRequestUserInputSkip]
   )
   const messageId = message.id
   const fileChanges = message.fileChanges?.source
   const { onSurface, onSurfaceVariant } = theme.colors
   const renderSegment = useCallback(
-    (segment: (typeof segments)[number], last: boolean) => {
+    (segment: (typeof segments)[number], last: boolean, position: typeof anchors) => {
       if (segment.kind === 'content') {
         return (
           <AssistantMarkdown
@@ -212,6 +206,7 @@ export function ProcessingTimeline({
           >
             {renderItems(groups, renderGroup, {
               live: streaming && last,
+              anchors: position,
               position: group => (position?.(group.anchor) ?? origin) - origin,
             })}
           </View>
@@ -234,7 +229,6 @@ export function ProcessingTimeline({
       onSurfaceVariant,
       hidden,
       renderGroup,
-      position,
     ]
   )
 
@@ -251,9 +245,11 @@ export function ProcessingTimeline({
         </Text>
       ) : null}
       {renderItems(segments, renderSegment, {
-        position: interleaved ? segment => position?.(segment.id) : undefined,
-        keyOf: segment =>
-          segment.kind === 'content' && !interleaved ? 'content:' + messageId : segment.id,
+        anchors,
+        position: interleaved ? segment => anchors?.(segment.id) : undefined,
+        keyOf: interleaved
+          ? undefined
+          : segment => (segment.kind === 'content' ? 'content:' + messageId : segment.id),
       })}
       {images.length ? <GeneratedImageGallery images={images} /> : null}
     </>
@@ -268,18 +264,6 @@ function renderDetail(block: ChatToolBlock) {
   return <ToolActivityDetail block={block} key={block.id} />
 }
 
-function toolSections(rows: MessageDisplayRow[]) {
-  if (!processingActivity(rows).hasInput) return [rows]
-  const groups: MessageDisplayRow[][] = []
-  for (const row of rows) {
-    const current = groups.at(-1)
-    if (!current || isRequestUserInputRow(row) || isRequestUserInputRow(current[0]!))
-      groups.push([row])
-    else current.push(row)
-  }
-  return groups
-}
-
 const ProcessingSegment = memo(
   function ProcessingSegment({
     segment,
@@ -292,33 +276,20 @@ const ProcessingSegment = memo(
     position: ReturnType<typeof timelineAnchors>
   } & UserInputPresentation) {
     if (segment.kind === 'tool') {
-      const groups = toolSections(segment.rows)
-      return (
-        <>
-          {groups.map((rows, index) => {
-            const first = rows[0]!
-            if (first.type === 'tool' && isRequestUserInputBlock(first.block)) {
-              const key = requestUserInputPayloadKey(first.block.renderPayload)
-              return (
-                <RequestUserInputCard
-                  key={key ?? first.id}
-                  block={first.block}
-                  active={Boolean(key && userInput.pendingInputKeys?.has(key))}
-                  onRequestUserInputSubmit={userInput.onRequestUserInputSubmit}
-                  onRequestUserInputSkip={userInput.onRequestUserInputSkip}
-                />
-              )
-            }
-            return (
-              <ToolProcessingSegment
-                key={`${segment.id}:${index}`}
-                rows={rows}
-                live={live && index === groups.length - 1}
-              />
-            )
-          })}
-        </>
-      )
+      const first = segment.rows[0]!
+      if (first.type === 'tool' && isRequestUserInputBlock(first.block)) {
+        const key = requestUserInputPayloadKey(first.block.renderPayload)
+        return (
+          <RequestUserInputCard
+            key={key ?? first.id}
+            block={first.block}
+            active={Boolean(key && userInput.pendingInputKeys?.has(key))}
+            onRequestUserInputSubmit={userInput.onRequestUserInputSubmit}
+            onRequestUserInputSkip={userInput.onRequestUserInputSkip}
+          />
+        )
+      }
+      return <ToolProcessingSegment rows={segment.rows} live={live} />
     }
     const origin = position?.(segment.anchor) ?? 0
     return (
@@ -453,7 +424,11 @@ function isRequestUserInputRow(row: MessageDisplayRow): boolean {
   return row.type === 'tool' && isRequestUserInputBlock(row.block)
 }
 
-function GeneratedImageGallery({ images }: { images: GeneratedImageArtifact[] }) {
+const GeneratedImageGallery = memo(function GeneratedImageGallery({
+  images,
+}: {
+  images: GeneratedImageArtifact[]
+}) {
   const preview = useMobileFilePreview()
   const theme = useTheme()
   return (
@@ -502,7 +477,7 @@ function GeneratedImageGallery({ images }: { images: GeneratedImageArtifact[] })
       ))}
     </View>
   )
-}
+})
 
 const ProcessingRow = memo(function ProcessingRow({ row }: { row: MessageDisplayRow }) {
   if (row.type === 'tool-group') {

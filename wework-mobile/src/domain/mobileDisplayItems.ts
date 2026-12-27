@@ -46,7 +46,7 @@ const orders = new WeakMap<Items, Order>()
 // New child blocks can move an immutable paragraph without changing its text.
 const paragraphs = new WeakMap<DisplayItem, ReturnType<typeof projectProse>>()
 const edit = createIndexedEditor<DisplayItem>()
-const editSegment = createIndexedEditor<Timeline['segments'][number]>()
+const editSegment = createIndexedEditor<Timeline['segments'][number]>({ stablePositions: true })
 
 function joinVisible(left: string, right: string) {
   return left && right ? left + '\n\n' + right : left || right

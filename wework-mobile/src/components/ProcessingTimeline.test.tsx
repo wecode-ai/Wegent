@@ -273,15 +273,47 @@ describe('ProcessingTimeline streaming ownership', () => {
     })
   }
 
+  function stream(state: ChatMessage[] = []) {
+    const preview = createPreviewOverlay(
+      chatReducer([], {
+        type: 'replace',
+        messages: [{ id: 'question', role: 'user', content: 'Run' }],
+      })
+    )
+    const send = (name: string, data: Record<string, unknown>) => {
+      state = chatReducer(state, {
+        type: 'stream',
+        event: { name, payload: { subtaskId: 'turn', data } },
+      })
+    }
+    return { send, current: () => preview.rows(state).at(-1)!, live: () => state[0]! }
+  }
+
+  const command = (id: string, status: string) => ({
+    id,
+    type: 'tool',
+    tool_name: 'exec_command',
+    tool_input: { cmd: 'pwd' },
+    status,
+  })
+
+  function trackReads<T>(entries: T[], field: keyof T) {
+    let count = 0
+    for (const item of entries) {
+      const value = item[field]
+      Object.defineProperty(item, field, {
+        get() {
+          count++
+          return value
+        },
+      })
+    }
+    return () => count
+  }
+
   it.each([8, 128, 512])(
     'updates a live processing note without rereading %i tools',
     async count => {
-      const preview = createPreviewOverlay(
-        chatReducer([], {
-          type: 'replace',
-          messages: [{ id: 'draft', role: 'user', content: 'Ask' }],
-        })
-      )
       const blocks = [
         ...Array.from({ length: count }, (_, index) => ({
           id: `tool-${index}`,
@@ -291,7 +323,7 @@ describe('ProcessingTimeline streaming ownership', () => {
         })),
         { id: 'note', type: 'text', content: 'Inspect', status: 'streaming' },
       ]
-      let state = chatReducer([], {
+      const state = chatReducer([], {
         type: 'replace',
         messages: [
           {
@@ -307,13 +339,7 @@ describe('ProcessingTimeline streaming ownership', () => {
           },
         ],
       })
-      const dispatch = (name: string, data: Record<string, unknown>) => {
-        state = chatReducer(state, {
-          type: 'stream',
-          event: { name, payload: { subtaskId: 'turn', data } },
-        })
-      }
-      const current = () => preview.rows(state).at(-1)!
+      const { send: dispatch, current } = stream(state)
       const markdown = () =>
         renderer!.root.findAllByType('Markdown' as never).map(node => node.props.children)
       dispatch('response.in_progress', {})
@@ -322,16 +348,10 @@ describe('ProcessingTimeline streaming ownership', () => {
       await act(() => nodes('processing-segment-toggle')[0]!.props.onPress())
       const viewport = nodes('processing-segment-scroll')[0]
       expect(viewport).toBeDefined()
-      let reads = 0
-      for (const block of first.blocks!) {
-        if (block.type !== 'tool') continue
-        Object.defineProperty(block, 'type', {
-          get() {
-            reads++
-            return 'tool'
-          },
-        })
-      }
+      const reads = trackReads(
+        first.blocks!.filter(b => b.type === 'tool'),
+        'type'
+      )
       let intro = 'Starting'
       for (const [content_delta, text] of [
         [' files', 'Inspect files'],
@@ -340,13 +360,13 @@ describe('ProcessingTimeline streaming ownership', () => {
         dispatch('response.block.updated', { block_id: 'note', updates: { content_delta } })
         await update(current())
         expect(markdown()).toEqual([intro, text])
-        expect(reads).toBe(0)
+        expect(reads()).toBe(0)
         dispatch('response.output_text.delta', { item_id: 'intro', delta: '!' })
         intro += '!'
         await update(current())
         expect(markdown()).toEqual([intro, text])
         expect(nodes('processing-segment-scroll')[0] === viewport).toBe(true)
-        expect(reads).toBe(0)
+        expect(reads()).toBe(0)
       }
       expect(first.blocks!.at(-1)).toHaveProperty('content', 'Inspect')
       await update(first)
@@ -359,49 +379,20 @@ describe('ProcessingTimeline streaming ownership', () => {
   it.each([16, 256])(
     'updates the visible command group without rescanning %i earlier tools',
     async count => {
-      const preview = createPreviewOverlay(
-        chatReducer([], {
-          type: 'replace',
-          messages: [{ id: 'question', role: 'user', content: 'Run' }],
-        })
-      )
-      let state: ChatMessage[] = []
-      const send = (name: string, data: Record<string, unknown>) => {
-        state = chatReducer(state, {
-          type: 'stream',
-          event: { name, payload: { subtaskId: 'turn', data } },
-        })
-      }
-      const command = (id: string, status: string) => ({
-        id,
-        type: 'tool',
-        tool_name: 'exec_command',
-        tool_input: { cmd: 'pwd' },
-        status,
-      })
+      const { send, current } = stream()
       send('response.output_text.delta', { item_id: 'intro', delta: 'Working' })
       for (let i = 0; i < count; i++)
         send('response.block.created', { block: command('done-' + i, 'done') })
-      const current = () => preview.rows(state).at(-1)!
       const initial = current()
       await update(initial)
       const viewport = nodes('processing-segment-scroll')[0]
       expect(viewport).toBeDefined()
-      let reads = 0
-      for (const block of initial.blocks!) {
-        const type = block.type
-        Object.defineProperty(block, 'type', {
-          get() {
-            reads++
-            return type
-          },
-        })
-      }
+      const reads = trackReads(initial.blocks!, 'type')
       for (const id of ['a', 'b']) {
         send('response.block.created', { block: command(id, 'streaming') })
         await update(current())
         expect(nodes('tool-running-toggle-' + id)).toHaveLength(1)
-        expect(reads).toBe(0)
+        expect(reads()).toBe(0)
       }
       // Finishing b first leaves a between two completed groups.
       for (const id of ['b', 'a']) {
@@ -413,7 +404,7 @@ describe('ProcessingTimeline streaming ownership', () => {
         await update(current())
         expect(nodes('tool-running-toggle-' + id)).toHaveLength(0)
         expect(nodes('processing-segment-scroll')[0] === viewport).toBe(true)
-        expect(reads).toBe(0)
+        expect(reads()).toBe(0)
       }
       const labels = () =>
         renderer!.root.findAllByType('Text' as never).map(node => node.props.children)
@@ -424,38 +415,103 @@ describe('ProcessingTimeline streaming ownership', () => {
     }
   )
 
-  it('keeps expanded commands mounted while earlier completions merge rows', async () => {
-    let state: ChatMessage[] = []
-    const send = (name: string, data: Record<string, unknown>) => {
-      state = chatReducer(state, {
-        type: 'stream',
-        event: { name, payload: { subtaskId: 'turn', data } },
-      })
-    }
-    for (let i = 0; i <= 64; i++) {
-      send('response.block.created', {
-        block: {
-          id: 't' + i,
-          type: 'tool',
-          tool_name: 'exec_command',
-          tool_input: { cmd: 'pwd' },
-          status: 'streaming',
-        },
-      })
-    }
-    await update(state[0]!)
-    const expanded = ['t8', 't64'].map(id => nodes('tool-running-toggle-' + id)[0]!)
-    await act(() => expanded.forEach(button => button.props.onPress()))
-    for (const block_id of ['t0', 't1', 't3', 't2']) {
-      send('response.block.updated', { block_id, updates: { status: 'done' } })
-      await update(state[0]!)
-      for (const button of expanded) {
-        expect(nodes(button.props.testID)[0] === button).toBe(true)
-        expect(button.props.accessibilityState.expanded).toBe(true)
+  it.each([false, true])(
+    'keeps expanded commands mounted while earlier completions merge rows (question %s)',
+    async withQuestion => {
+      const { send, live } = stream()
+      if (withQuestion) {
+        send('response.block.created', {
+          block: {
+            id: 'question',
+            type: 'tool',
+            tool_name: 'request_user_input',
+            status: 'pending',
+            render_payload: {
+              kind: 'request_user_input',
+              requestId: 'question',
+              itemId: 'question',
+              delivery: 'async',
+              questions: [],
+            },
+          },
+        })
       }
+      for (let i = 0; i <= 64; i++)
+        send('response.block.created', { block: command('t' + i, 'streaming') })
+      await update(live())
+      expect(renderer!.root.findAllByType('Input' as never)).toHaveLength(withQuestion ? 1 : 0)
+      const expanded = ['t8', 't64'].map(id => nodes('tool-running-toggle-' + id)[0]!)
+      await act(() => expanded.forEach(button => button.props.onPress()))
+      for (const block_id of ['t0', 't1', 't3', 't2']) {
+        send('response.block.updated', { block_id, updates: { status: 'done' } })
+        await update(live())
+        for (const button of expanded) {
+          expect(nodes(button.props.testID)[0] === button).toBe(true)
+          expect(button.props.accessibilityState.expanded).toBe(true)
+        }
+      }
+      expect(nodes('tool-running-toggle-t1')).toHaveLength(0)
     }
-    expect(nodes('tool-running-toggle-t1')).toHaveLength(0)
-  })
+  )
+
+  it.each([8, 64, 256])(
+    'appends tools without revisiting %i earlier prose and command pairs',
+    async count => {
+      const blocks = Array.from({ length: count }, (_, i) => command('old-' + i, 'done'))
+      // The first two text items share one visible region, leaving a gap in the slots.
+      const prose = Array.from({ length: count + 2 }, (_, i) => ({
+        id: 'part-' + i,
+        type: 'assistant_text' as const,
+        content: 'Note ' + i,
+      }))
+      const state = chatReducer([], {
+        type: 'replace',
+        messages: [
+          {
+            id: 'reply',
+            role: 'assistant',
+            subtaskId: 'turn',
+            content: prose.map(item => item.content).join('\n\n'),
+            blocks,
+            runtimeItems: [
+              prose[0]!,
+              ...blocks.flatMap((block, i) => [
+                prose[i + 1]!,
+                { type: 'block' as const, id: block.id },
+              ]),
+              prose.at(-1)!,
+            ],
+          },
+        ],
+      })
+      const { send, current } = stream(state)
+      send('response.in_progress', {})
+      const initial = current()
+      await update(initial)
+      const { interleaved, segments } = projectAssistantTimeline(initial)
+      expect(interleaved).toBe(true)
+      expect(segments).toHaveLength(count * 2 + 1)
+      const reads = trackReads(segments.slice(0, -1), 'id')
+      for (const id of ['a', 'b']) {
+        send('response.block.created', { block: command(id, 'streaming') })
+        await update(current())
+        expect(nodes('tool-running-toggle-' + id)).toHaveLength(1)
+        expect(reads()).toBe(0)
+      }
+      const last = prose.at(-1)!
+      send('response.output_text.delta', { item_id: last.id, delta: '!' })
+      const lastNote = () =>
+        renderer!.root.findAllByType('Markdown' as never).at(-1)!.props.children
+      await update(current())
+      expect(lastNote()).toBe(last.content + '!')
+      await update(initial)
+      expect(lastNote()).toBe(last.content)
+      expect(nodes('tool-running-toggle-a')).toHaveLength(0)
+      await update(current())
+      expect(nodes('tool-running-toggle-b')).toHaveLength(1)
+      expect(reads()).toBe(0)
+    }
+  )
 
   it.each(['groups', 'rows'])('updates only changed processing %s', async mode => {
     const count = 128
@@ -501,22 +557,13 @@ describe('ProcessingTimeline streaming ownership', () => {
     const groups = buildMessageDisplaySegments(projected.blocks, '')
     const entries = mode === 'groups' ? groups : groups[0]!.rows
     expect(entries).toHaveLength(mode === 'rows' ? count + 1 : count * 2)
-    let reads = 0
-    for (const entry of entries.slice(0, -1)) {
-      const id = entry.id
-      Object.defineProperty(entry, 'id', {
-        get() {
-          reads++
-          return id
-        },
-      })
-    }
+    const reads = trackReads<{ id: string }>(entries.slice(0, -1), 'id')
     for (const suffix of ['!', '?']) {
       await send('response.block.updated', {
         block_id: 'progress',
         updates: { content_delta: suffix },
       })
-      expect(reads).toBe(0)
+      expect(reads()).toBe(0)
       const tail = renderer!.root.findAllByType('Markdown' as never).at(-1)!
       expect(tail.props.children).toBe(suffix === '!' ? 'Checking!' : 'Checking!?')
     }
@@ -528,7 +575,9 @@ describe('ProcessingTimeline streaming ownership', () => {
     expect(renderer!.root.findAllByType('Markdown' as never).at(-1)!.props.children).toBe(
       'Checking!?'
     )
-    expect(reads).toBe(0)
+    await send('response.block.created', { block: command('next', 'streaming') })
+    expect(nodes('tool-running-toggle-next')).toHaveLength(1)
+    expect(reads()).toBe(0)
   })
 
   it('retains a later tool viewport when an earlier thinking block appears and disappears', async () => {

@@ -227,6 +227,13 @@ describe('messagePresentation', () => {
         block: { fileChanges: { files: [{ path: 'abc.txt', changeType: 'created' }] } },
       },
     ])
+    const question = tool('question', 'request_user_input')
+    question.renderPayload = { kind: 'request_user_input', questions: [] }
+    const acrossQuestion = buildMessageDisplaySegments([blocks[0]!, question, blocks[1]!], '')
+    expect(acrossQuestion.map(group => group.rows.map(row => row.id))).toEqual([
+      ['question'],
+      ['files-1'],
+    ])
   })
 
   it('collapses completed processing while keeping only the final answer outside', () => {

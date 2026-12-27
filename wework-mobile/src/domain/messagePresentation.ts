@@ -138,6 +138,7 @@ export function buildMessageDisplayRows(
   finalContent: string,
   options: {
     groupCompletedTools?: boolean
+    hasFileChanges?: boolean
     showThinkingBlocks?: boolean
     turnEnded?: boolean
     onNarrative?: (blockIndex: number, rowIndex: number) => void
@@ -147,7 +148,8 @@ export function buildMessageDisplayRows(
   const source = blocks ?? []
   const groupCompletedTools = options.groupCompletedTools ?? true
   const rows: MessageDisplayRow[] = []
-  const hasFileChanges = source.some(block => block.type === 'file_changes')
+  const hasFileChanges =
+    options.hasFileChanges ?? source.some(block => block.type === 'file_changes')
   let completedTools: ChatToolBlock[] = []
   let completedGroupKey: string | null = null
   let consecutiveFileChanges: ChatFileChangesBlock[] = []
@@ -397,10 +399,11 @@ interface ToolSpan {
   anchor: string
   group: number
   hasFileChanges: boolean
+  input?: boolean
   start: number
 }
 const groupLayouts = new WeakMap<ChatProcessingBlock[], GroupLayout>()
-const editGroup = createIndexedEditor<MessageDisplaySegment>()
+const editGroup = createIndexedEditor<MessageDisplaySegment>({ stablePositions: true })
 const editRow = createIndexedEditor<MessageDisplayRow>()
 
 function adjacentGroup(row: MessageDisplayRow | undefined, key: string) {
@@ -446,18 +449,20 @@ function retainToolGroup(
   block: ChatToolBlock,
   append: boolean
 ) {
-  if (layout.turnEnded || !isCollapsibleToolBlock(block)) return
+  if (layout.turnEnded || !isCollapsibleToolBlock(block) || isRequestUserInputBlock(block)) return
   const span = append
-    ? (layout.tail ?? {
-        anchor: block.id,
-        group: layout.groups.length,
-        hasFileChanges: false,
-        start: index,
-      })
+    ? layout.tail && !layout.tail.input
+      ? layout.tail
+      : {
+          anchor: block.id,
+          group: layout.groups.length,
+          hasFileChanges: layout.tail?.hasFileChanges ?? false,
+          start: index,
+        }
     : layout.tail && index >= layout.tail.start
       ? layout.tail
       : layout.activeTools.get(index)
-  if (!span) return
+  if (!span || span.input) return
   const previous = layout.groups[span.group]?.rows ?? []
   const rows = updateToolRows(previous, index - span.start, append, block, span.hasFileChanges)
   if (!rows) return
@@ -515,15 +520,30 @@ export function buildMessageDisplaySegments(
     (cached.turnEnded === undefined || cached.turnEnded === turnEnded)
   )
     return cached.groups
-  const segments: Array<{ kind: MessageDisplaySegment['kind']; blocks: ChatProcessingBlock[] }> = []
+  const segments: Array<{
+    kind: MessageDisplaySegment['kind']
+    blocks: ChatProcessingBlock[]
+    input: boolean
+    scope: { hasFileChanges: boolean }
+  }> = []
   let hasActiveTool = false
 
   for (const block of source) {
     if (block.type === 'tool' && isActiveStatus(block.status)) hasActiveTool = true
     const kind = isCollapsibleToolBlock(block) ? 'tool' : 'narrative'
     const previous = segments.at(-1)
-    if (previous?.kind === kind) previous.blocks.push(block)
-    else segments.push({ kind, blocks: [block] })
+    // A question owns its own card. Split before indexing rows so commands
+    // on either side retain their source slots when earlier rows coalesce.
+    const input =
+      kind === 'tool' &&
+      block.type === 'tool' &&
+      isRequestUserInputBlock(block) &&
+      !isHiddenTool(block)
+    const scope = previous?.kind === kind ? previous.scope : { hasFileChanges: false }
+    // File summaries still replace patches across the whole tool sequence.
+    if (block.type === 'file_changes') scope.hasFileChanges = true
+    if (previous?.kind === kind && !previous.input && !input) previous.blocks.push(block)
+    else segments.push({ kind, blocks: [block], input, scope })
   }
 
   const groups: MessageDisplaySegment[] = []
@@ -536,6 +556,7 @@ export function buildMessageDisplaySegments(
     const rows = buildMessageDisplayRows(segment.blocks, finalContent, {
       slots,
       groupCompletedTools: segment.kind === 'tool',
+      hasFileChanges: segment.scope.hasFileChanges,
       showThinkingBlocks,
       turnEnded,
       onNarrative: (offset, index) =>
@@ -546,7 +567,8 @@ export function buildMessageDisplaySegments(
       const span = {
         group: groups.length,
         anchor: segment.blocks[0]!.id,
-        hasFileChanges: segment.blocks.some(block => block.type === 'file_changes'),
+        hasFileChanges: segment.scope.hasFileChanges,
+        input: segment.input,
         start,
       }
       if (segment === segments.at(-1)) tail = span
@@ -578,7 +600,6 @@ export function buildMessageDisplaySegments(
 interface Activity {
   stats: ProcessingActivityStats
   active: number
-  hasInput: boolean
 }
 const rowActivity = new WeakMap<MessageDisplayRow[], Activity>()
 
@@ -601,7 +622,6 @@ function extendActivity(
     ? { ...previous.stats }
     : { command: 0, file: 0, search: 0, edit: 0, other: 0 }
   let active = previous?.active ?? 0
-  let hasInput = previous?.hasInput ?? false
   const countTool = (kind: ToolActivityKind, amount: number) => {
     if (kind === 'command') stats.command += amount
     else if (kind === 'file') stats.file += amount
@@ -615,7 +635,6 @@ function extendActivity(
     if (row.type === 'tool-group')
       row.blocks.forEach(block => countTool(getToolActivityKind(block), 1))
     else if (row.type === 'tool') {
-      hasInput ||= isRequestUserInputBlock(row.block)
       if (row.background) stats.backgroundCommands = (stats.backgroundCommands ?? 0) + 1
       countTool(row.kind, 1)
     } else if (row.type === 'file-changes') {
@@ -626,7 +645,7 @@ function extendActivity(
     countTool(removed.kind, -1)
     if (isProcessingRowRunning(removed)) active--
   }
-  return { stats, active, hasInput }
+  return { stats, active }
 }
 
 export function processingActivity(rows: MessageDisplayRow[]) {

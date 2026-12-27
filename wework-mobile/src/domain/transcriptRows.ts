@@ -131,6 +131,7 @@ export type ItemRange<T> = { first: number; slot: number; key: string } & (
 const RANGE_SIZE = 8
 const ranges = new WeakMap<unknown[], ItemRange<unknown>[]>()
 const customRanges = new WeakMap<unknown[], ItemRange<unknown>[]>()
+const positionedRanges = new WeakMap<unknown[], { roots: ItemRange<unknown>[]; length: number }>()
 
 function itemKey<T extends { id: string }>(item: T, keyOf?: (item: T) => string) {
   return `item:${keyOf?.(item) ?? item.id}`
@@ -154,7 +155,24 @@ export function itemRanges<T extends { id: string }>(
   source?: (item: T) => number | undefined,
   keyOf?: (item: T) => string
 ): ItemRange<T>[] {
-  const cache = source || keyOf ? customRanges : ranges
+  if (source && !keyOf) {
+    // A single render can follow multiple edits. Resolve only the suffix
+    // against the new immutable position lookup, keeping sparse slots intact.
+    const prior = positionedRanges.get(items)
+    if (prior?.length === items.length) return prior.roots as ItemRange<T>[]
+    let roots = prior ? (prior.roots as ItemRange<T>[]) : buildRanges(items, source)
+    if (prior) {
+      let slot = prior.length ? toolLeaf(roots, prior.length - 1).slot : -1
+      for (let i = prior.length; i < items.length; i++) {
+        const item = items[i]!
+        slot = Math.max(slot + 1, source(item) ?? i)
+        roots = appendRange(roots, i, item, slot)
+      }
+    }
+    positionedRanges.set(items, { roots, length: items.length })
+    return roots
+  }
+  const cache = keyOf ? customRanges : ranges
   const cached = cache.get(items)
   if (cached) return cached as ItemRange<T>[]
   const roots = buildRanges(items, source, keyOf)
@@ -221,14 +239,19 @@ function updateRange<T>(
   return updated
 }
 
-function appendRange<T>(roots: ItemRange<T>[], first: number, item: T & { id: string }) {
+function appendRange<T>(
+  roots: ItemRange<T>[],
+  first: number,
+  item: T & { id: string },
+  slot = first
+) {
   // Clearing the old tail copies the entire right edge. Only those copies
   // and newly created parents can receive the new leaf.
   const updated = roots.length ? updateRange(roots, first - 1, { last: false }) : []
-  const leaf = { first, slot: first, key: itemKey(item), item, last: true }
+  const leaf = { first, slot, key: itemKey(item), item, last: true }
   let nodes = updated
   let width = 1
-  while (width * RANGE_SIZE <= first) width *= RANGE_SIZE
+  while (width * RANGE_SIZE <= slot) width *= RANGE_SIZE
   for (; width > 1; width /= RANGE_SIZE) nodes = rangeChildren(nodes, leaf, width)
   nodes.push(leaf)
   return updated
@@ -316,7 +339,7 @@ export function editToolRows<T extends { id: string }>(
   return view
 }
 
-export function createIndexedEditor<T extends { id: string }>() {
+export function createIndexedEditor<T extends { id: string }>({ stablePositions = false } = {}) {
   const versions = new WeakMap<T[], { base: T[]; edits: BTree<number, T> }>()
   return (items: T[], index: number, value: T) => {
     const previous = versions.get(items)
@@ -340,7 +363,19 @@ export function createIndexedEditor<T extends { id: string }>() {
           ? appendRange(rendered, index, value)
           : updateRange(rendered, index, { item: value, key: itemKey(value) })
       )
-    // Custom positions and keys for an append belong to the next render.
+    const prior = (!append || stablePositions) && positionedRanges.get(items)
+    if (prior) {
+      positionedRanges.set(
+        view,
+        index >= prior.length
+          ? prior
+          : {
+              length: prior.length,
+              roots: updateRange(prior.roots, index, { item: value, key: itemKey(value) }),
+            }
+      )
+    }
+    // An append can switch the presentation mode and its custom keys.
     const custom = !append && customRanges.get(items)
     if (custom) customRanges.set(view, updateRange(custom, index, { item: value }))
     return view
