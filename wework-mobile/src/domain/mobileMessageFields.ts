@@ -158,6 +158,19 @@ interface InterruptedText {
 }
 const interrupted = new WeakMap<TextSnapshot, InterruptedText>()
 
+// A timing/status change creates a new block, but keeps the same native text positions.
+export function withTextMetadata<T extends TextSnapshot>(
+  item: T,
+  fields: Partial<Omit<T, 'content'>>
+): T {
+  const next = { ...item, ...fields }
+  const gap = interrupted.get(item)
+  const pairs = textIndexes.get(item)
+  if (gap) interrupted.set(next, gap)
+  if (pairs) textIndexes.set(next, pairs)
+  return next
+}
+
 function fillRange(
   range: TextRange | undefined,
   width: number,
@@ -235,6 +248,13 @@ export function streamTextLength(item: TextSnapshot) {
   return interrupted.get(item)?.end ?? item.content.length - pairsOf(item).size
 }
 
+// The executor sends only the tail of an oversized narrative. Its native
+// character count can exceed the visible UTF-16 length even before decoding.
+export function hasTextOrigin(item: TextSnapshot & { contentOriginalChars?: number }) {
+  const count = item.contentOriginalChars
+  return count === undefined || (count <= item.content.length && count === streamTextLength(item))
+}
+
 export function appendTextDelta<T extends TextSnapshot>(
   item: T,
   delta: string,
@@ -242,6 +262,12 @@ export function appendTextDelta<T extends TextSnapshot>(
   mode: 'delta' | 'positioned' = 'delta'
 ): T {
   if (!delta) return item
+  if (
+    mode === 'positioned' &&
+    offset !== undefined &&
+    (!Number.isSafeInteger(offset) || offset < 0)
+  )
+    return item
   const state = interrupted.get(item)
   // Hydration can supply the observed cursor for an unpositioned continuation.
   if (state && (mode === 'positioned' || offset === undefined || offset === state.end))

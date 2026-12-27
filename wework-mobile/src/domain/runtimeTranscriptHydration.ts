@@ -22,6 +22,7 @@ import { activeMessage, recordMessageActivity, unboundLocalPrompt } from './mess
 import {
   appendTextDelta,
   hasTextGap,
+  hasTextOrigin,
   streamTextLength,
   textDeltaTarget,
   transcriptEventIdentity,
@@ -456,13 +457,7 @@ interface ReplayText {
 }
 
 function isWholeParentText(item?: ReplayItem): item is ReplayItem {
-  return (
-    !!item &&
-    !item.parentToolUseId &&
-    !hasTextGap(item) &&
-    (item.contentOriginalChars === undefined ||
-      item.contentOriginalChars === streamTextLength(item))
-  )
+  return !!item && !item.parentToolUseId && !hasTextGap(item) && hasTextOrigin(item)
 }
 
 // Native retries reuse the item ID and restart at zero. The page must differ
@@ -529,13 +524,17 @@ function positionBufferedProcess(
   if (!content) return action
   const { name, payload } = action.event
   const data = eventResult(payload)
-  // The executor creates the first process chunk at zero and sends all
-  // subsequent chunks with a character offset.
-  const update =
-    name === 'response.block.created'
-      ? { block: { ...recordField(data, 'block'), content } }
-      : { updates: { ...recordField(data, 'updates'), contentDelta: content, contentOffset: 0 } }
-  return { ...action, event: { name, payload: { ...payload, data: { ...data, ...update } } } }
+  // Deliver the verified page as a snapshot, preserving the native status.
+  const field = name === 'response.block.created' ? 'block' : 'updates'
+  const snapshot: Record<string, unknown> = { ...recordField(data, field), content }
+  delete snapshot.contentDelta
+  delete snapshot.content_delta
+  delete snapshot.contentOffset
+  delete snapshot.content_offset
+  return {
+    ...action,
+    event: { name, payload: { ...payload, data: { ...data, [field]: snapshot } } },
+  }
 }
 
 function positionBufferedTextDelta(

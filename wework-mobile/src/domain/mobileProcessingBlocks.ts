@@ -7,12 +7,15 @@ import {
   settleWorkbenchProcessingBlock,
 } from '../../../packages/chat-core/src/workbench-message-reducer'
 import {
+  appendTextDelta,
   finiteNumber,
+  hasTextOrigin,
   idValue,
   parseRecord,
   record,
   stringValue,
   timestamp,
+  withTextMetadata,
 } from './mobileMessageFields'
 import type {
   ChatBlockStatus,
@@ -321,6 +324,23 @@ export function applyMobileBlockUpdate(
       status,
       ...(updates.fileChanges && { fileChanges: updates.fileChanges }),
     }
+  }
+  // Only full parent text can be indexed by native character offsets. Truncated
+  // snapshots retain the shared reducer's original count instead of using the preview.
+  if (
+    block.type === 'text' &&
+    !block.parentToolUseId &&
+    !updates.parentToolUseId &&
+    updates.content === undefined &&
+    hasTextOrigin(block)
+  ) {
+    const text = appendTextDelta(
+      block,
+      updates.contentDelta ?? '',
+      updates.contentOffset,
+      'positioned'
+    )
+    return withTextMetadata(text, { ...timing, status, contentOriginalChars: undefined })
   }
   if (
     updates.contentDelta !== undefined &&

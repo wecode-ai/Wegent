@@ -994,6 +994,51 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       }
     })
 
+    it.each(['stream', 'reconnect'])(
+      'fills a process gap via %s without losing its suffix',
+      async source => {
+        getTranscript.mockResolvedValueOnce(history(true, '检查旧内容'))
+        await load()
+        const update = (content_offset: number, content_delta: string) =>
+          dispatchTurnEvent('response.block.updated', {
+            block_id: 'process',
+            updates: { content_offset, content_delta },
+          })
+        getTranscript.mockResolvedValueOnce(history(true, '检查'))
+        await act(async () => {
+          const read = state.reloadTranscript(first, 'reconnect')
+          dispatchTurnEvent('response.output_text.discarded', { item_ids: ['process'] })
+          dispatchTurnEvent('response.block.created', { block: process('检查', 'streaming') })
+          update(3, '文件')
+          dispatchTurnEvent('response.block.updated', {
+            block_id: 'process',
+            updates: { status: 'streaming' },
+          })
+          await read
+        })
+        const blocks = () => projectAssistantTimeline(state.messages.at(-1)!).blocks
+        expect(blocks()).toMatchObject([{ content: '检查文件', status: 'streaming' }])
+        if (source === 'reconnect') {
+          getTranscript.mockResolvedValueOnce(history(true, '检查🙂'))
+          await act(async () => {
+            await state.reloadTranscript(first, 'reconnect')
+          })
+        } else {
+          await act(() => update(2, '🙂'))
+        }
+        expect(blocks()).toMatchObject([{ content: '检查🙂文件' }])
+        await act(() => {
+          update(3, '文件')
+          update(5, '完成')
+          dispatchTurnEvent('response.block.updated', {
+            block_id: 'process',
+            updates: { status: 'done' },
+          })
+        })
+        expect(blocks()).toMatchObject([{ content: '检查🙂文件完成', status: 'done' }])
+      }
+    )
+
     it('restores the last retry of process text and prose even when their prefixes repeat', async () => {
       getTranscript.mockResolvedValueOnce(history(true))
       await load()
