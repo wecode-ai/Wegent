@@ -32,6 +32,7 @@ import {
   reloadMainWindow,
   inCollaborationSidebar,
   selectProjectRunnerModel,
+  waitForNativeCollaborationPlatform,
   waitForTestIdByText,
 } from '../modules/workspace-flows.mjs'
 import {
@@ -181,6 +182,7 @@ async function verifyProjectLeader(control, timeoutMs, captureScreenshot) {
       'The workbench did not reconnect after saving the project leader'
     )
     await click('[data-testid="workspace-tab-select-fixed-board"]')
+    await waitForNativeCollaborationPlatform(control, CONTENT, timeoutMs)
     await click(inCollaborationSidebar(`[data-testid="${projectNavId}"]`, CONTENT))
     await selectCollaborationProjectView(control, CONTENT, 'manage')
     await click(scoped('[data-testid="collaboration-project-settings-members"]'))
