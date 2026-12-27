@@ -16,6 +16,7 @@ import {
   resolveMobileUserInput,
 } from '@/domain/requestUserInput'
 import {
+  confirmedSegmentOpening,
   conflictsWithOpening,
   olderTranscriptPage,
   withoutSegmentReplacements,
@@ -104,7 +105,10 @@ function removeSnapshot(entries: Map<string, ConversationSnapshot>, key: string)
 
 type SegmentEvent = NonNullable<ReturnType<typeof transcriptEventIdentity>>
 
-function changeReceiptOwner(entry: ConversationSnapshot, opening?: SegmentEvent) {
+function changeReceiptOwner(
+  entry: ConversationSnapshot,
+  opening?: Pick<SegmentEvent, 'subtaskId'>
+) {
   entry.openingReceipt = opening
     ? {
         owner: entry.receiptOwner,
@@ -174,7 +178,11 @@ function closeSegment(entry: ConversationSnapshot, previous: string, identity: S
 
 // runtime.turn.updated can announce the segment before response.created
 // identifies its opening prompt. Never restore an unrelated pending send.
-function admitOpeningPrompt(entry: ConversationSnapshot, identity: SegmentEvent) {
+function admitOpeningPrompt(
+  entry: ConversationSnapshot,
+  identity: Pick<SegmentEvent, 'threadId' | 'subtaskId' | 'clientUserMessageId'>,
+  fromHistory = false
+) {
   const opening = entry.openingReceipt
   const client = identity.clientUserMessageId
   if (
@@ -187,14 +195,20 @@ function admitOpeningPrompt(entry: ConversationSnapshot, identity: SegmentEvent)
     identity.subtaskId !== opening.turn
   )
     return
+  if (fromHistory) {
+    const index = userMessageIndices.get(entry.messages)?.position(client)
+    const row = index === undefined ? undefined : entry.messages[index]
+    if (!row || row.runtimeGuidance || row.subtaskId !== identity.subtaskId) return
+  }
   opening.client = client
   const prompt = opening.prompts.get(client)
   opening.prompts = EmptyBTree
   if (!prompt) return
-  const restore: ChatAction = prompt.pendingDelivery
-    ? { ...prompt, type: 'optimistic-user' }
-    : { type: 'follow-up', message: prompt }
-  if (entry.hydrationMessages) entry.buffered.push(restore)
+  const restore: ChatAction =
+    prompt.pendingDelivery && !fromHistory
+      ? { ...prompt, type: 'optimistic-user' }
+      : { type: 'follow-up', message: prompt }
+  if (!fromHistory && entry.hydrationMessages) entry.buffered.push(restore)
   entry.messages = chatReducer(entry.messages, restore, entry.settledInputs)
 }
 
@@ -730,8 +744,13 @@ export function useMobileTranscript(
           const changedThread = Boolean(
             previousThread && transcript.threadId && previousThread !== transcript.threadId
           )
+          const opening =
+            transcript.taskId === address.taskId &&
+            (changedThread || (entry.openingReceipt && !entry.openingReceipt.client))
+              ? confirmedSegmentOpening(transcript)
+              : undefined
           if (changedThread) {
-            changeReceiptOwner(entry)
+            changeReceiptOwner(entry, opening)
             entry.supersededTurnIds.clear()
             entry.segmentReplacements = undefined
           }
@@ -771,6 +790,7 @@ export function useMobileTranscript(
           entry.loaded = true
           entry.title = transcript.title
           bindThread(entry, transcript.threadId)
+          if (opening) admitOpeningPrompt(entry, opening, true)
           entry.touchedAt = Date.now()
           diagnostic('Hydrated', { buffered: entry.buffered.length })
           publish(address, entry)

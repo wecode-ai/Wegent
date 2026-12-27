@@ -37,12 +37,33 @@ export interface TranscriptEdges {
 // Native item positions belong to this read, never to the persisted disk preview.
 const pageTurns = new WeakMap<
   RuntimeTranscriptMessage[],
-  { first: Turn; turns: Turn[]; byId: TranscriptEdges['latest'] }
+  { first: Turn; firstActive?: Turn; turns: Turn[]; byId: TranscriptEdges['latest'] }
 >()
 
 // The shared projection also uses the provider's item ID when a prompt
 // lacks a client ID. Only an explicit client binding can contradict a stream.
 const confirmedOpenings = new WeakSet<Turn>()
+
+// A page can start in a preceding segment, or partway through this one.
+// Only a native opening with an explicit client ID can stand in for a lost start.
+export function confirmedSegmentOpening(page: RuntimeTranscriptResponse) {
+  const native = pageTurns.get(page.messages)
+  const turn = native?.firstActive
+  if (
+    !page.threadId ||
+    !turn?.id ||
+    !turn.clientUserMessageId ||
+    turn.orderOnly ||
+    !confirmedOpenings.has(turn) ||
+    (turn === native?.first && (page.beforeCursor || page.hasMoreBefore))
+  )
+    return
+  return {
+    threadId: page.threadId,
+    subtaskId: turn.id,
+    clientUserMessageId: turn.clientUserMessageId,
+  }
+}
 
 function openingClient(edges: TranscriptEdges | undefined, id: string) {
   const turn = edges?.latest.get(id)
@@ -123,7 +144,12 @@ function mobileRows(
   turns: Turn[],
   messages = projectRuntimeConversationTurns(turns)
 ): RuntimeTranscriptMessage[] {
-  const turnById = new Map(turns.map(turn => [turn.id, turn]))
+  const turnById = new Map<string | null, Turn>()
+  let firstActive: Turn | undefined
+  for (const turn of turns) {
+    if (!turn.sessionOffset) firstActive ??= turn
+    turnById.set(turn.id, turn)
+  }
   const rows = messages.map((message, index) => {
     const before = messages[index - 1]
     const turn = message.turnId ? turnById.get(message.turnId) : undefined
@@ -170,7 +196,7 @@ function mobileRows(
       durationMs,
     }
   })
-  if (turns.length) pageTurns.set(rows, { first: turns[0]!, turns, byId: turnById })
+  if (turns.length) pageTurns.set(rows, { first: turns[0]!, firstActive, turns, byId: turnById })
   return rows
 }
 

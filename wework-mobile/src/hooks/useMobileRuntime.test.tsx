@@ -214,6 +214,149 @@ describe('creating a conversation on the only computer', () => {
     }
   )
 
+  it.each([
+    'queue',
+    'announced',
+    'direct',
+    'retry',
+    'item-only',
+    'archived',
+    'second-switch',
+    'later-turn',
+    'partial',
+    'reopened',
+  ])('uses only the next explicit opening client to recover a lost receipt (%s)', async mode => {
+    mocks.listWork.mockResolvedValue(workFor('app-record-11'))
+    await mount()
+    const item = state.conversations[0]!
+    const { address } = item
+    const reconnect = () =>
+      act(async () => {
+        mocks.conversationSubscribe.mock.lastCall![2]()
+      })
+    const history = {
+      taskId: address.taskId,
+      threadId: 'previous',
+      running: mode !== 'direct',
+      messages: [],
+    }
+    mocks.transcript.mockResolvedValueOnce(history)
+    await act(() => state.openConversation(item))
+    const actions = state.followUp!
+    const receipt = deferred<{ accepted: boolean }>()
+    mocks.sendMessage.mockReturnValueOnce(receipt.promise)
+    let direct: Promise<boolean> | undefined
+    try {
+      if (mode === 'direct') {
+        await act(async () => {
+          direct = state.send('Open', { attachmentIds: [42], attachments: [attachment] })
+        })
+      } else {
+        await act(async () => {
+          await actions.submit('queue', 'Open', [attachment])
+          mocks.lifecycleSubscribe.mock.lastCall![0](address, {
+            name: 'response.completed',
+            payload: {},
+          })
+        })
+      }
+      expect(mocks.sendMessage).toHaveBeenCalledOnce()
+      const client = mocks.sendMessage.mock.lastCall![2]
+      const loseReceipt = () =>
+        act(async () => {
+          receipt.reject(new TypeError('Network request failed'))
+          if (direct) expect(await direct).toBe(true)
+        })
+      if (mode === 'retry') {
+        await loseReceipt()
+        expect(actions.queue!.getSnapshot()).toMatchObject([{ id: client, status: 'failed' }])
+      }
+      if (mode === 'announced') {
+        const task = {
+          taskId: address.taskId,
+          threadId: 'current',
+          runtimeHandle: { threadId: 'current', conversationSessions: [{ threadId: 'previous' }] },
+        }
+        await act(() =>
+          mocks.conversationSubscribe.mock.lastCall![1]({
+            name: 'runtime.turn.updated',
+            payload: { taskId: address.taskId, subtaskId: 'turn', data: { task } },
+          })
+        )
+      }
+      if (mode === 'second-switch') {
+        mocks.transcript.mockResolvedValueOnce({ ...history, threadId: 'between' })
+        await reconnect()
+      }
+      if (mode === 'reopened') {
+        await denyOnReconnect()
+        mocks.transcript.mockResolvedValueOnce(history)
+        await act(() => state.openConversation(item))
+      }
+      mocks.transcript.mockResolvedValueOnce(
+        projectMobileRuntimeTranscript({
+          ...history,
+          workspacePath: '/workspace',
+          runtime: 'codex',
+          running: false,
+          threadId: 'current',
+          hasMoreBefore: mode === 'partial',
+          turns: [
+            ...(mode === 'later-turn' || mode === 'queue'
+              ? [
+                  {
+                    id: 'prior',
+                    status: 'completed',
+                    sessionOffset: mode === 'queue' ? -1 : 0,
+                    items: [
+                      { type: 'assistant_text' as const, id: 'prior-reply', content: 'Earlier' },
+                    ],
+                  },
+                ]
+              : []),
+            {
+              id: 'turn',
+              sessionOffset: mode === 'archived' ? -1 : 0,
+              status: 'completed',
+              items: [
+                {
+                  type: 'user_message',
+                  id: 'native',
+                  message: {
+                    role: 'user',
+                    id: mode === 'item-only' ? client : 'native',
+                    clientUserMessageId: mode === 'item-only' ? undefined : client,
+                    content: 'Open',
+                  },
+                },
+                { type: 'assistant_text', id: 'answer', content: 'Done' },
+              ],
+            },
+          ],
+        })
+      )
+      await reconnect()
+      expect(state.messages.slice(-2).map(message => message.content)).toEqual(['Open', 'Done'])
+      if (mode === 'queue' || mode === 'later-turn')
+        expect(state.messages[0]?.content).toBe('Earlier')
+      if (mode === 'retry') {
+        await act(async () => {
+          await actions.queue!.expedite(client, 'queue')
+        })
+      } else await loseReceipt()
+      if (['direct', 'queue', 'announced', 'retry'].includes(mode)) {
+        expect(actions.queue!.getSnapshot()).toEqual([])
+        expect(state.messages.at(-2)).toMatchObject({ id: client, attachments: [attachment] })
+      } else {
+        expect(actions.queue!.getSnapshot()).toMatchObject([{ id: client, status: 'failed' }])
+        expect(state.messages.at(-2)?.attachments).toBeUndefined()
+      }
+      expect(mocks.sendMessage).toHaveBeenCalledOnce()
+    } finally {
+      await act(async () => receipt.resolve({ accepted: true }))
+    }
+  })
+
   it.each([true, false])(
     'holds a direct receipt between thread rollover and prompt confirmation (accepted=%s)',
     async accepted => {
@@ -632,68 +775,125 @@ describe('creating a conversation on the only computer', () => {
     await expect(actions.submit('queue', 'stale', [])).rejects.toThrow('会话已切换')
   })
 
-  it.each([false, true])(
-    'only a matching queued revision can use restored delivery (edited=%s)',
-    async edited => {
-      const { actions, address, complete } = await openRunning()
-      const queue = actions.queue!
-      const disconnect = new TypeError('Network request failed')
-      mocks.sendMessage.mockRejectedValueOnce(disconnect)
-      await actions.submit('queue', 'Original', [attachment])
-      const id = queue.getSnapshot()[0]!.id
-      await act(complete)
-      expect(queue.getSnapshot()).toMatchObject([{ id, status: 'failed' }])
-      expect(mocks.sendMessage.mock.lastCall?.[2]).toBe(id)
-      mocks.transcript.mockResolvedValueOnce({
-        taskId: address.taskId,
-        running: false,
-        messages: [
-          {
-            id: 'native',
-            clientUserMessageId: id,
-            role: 'user',
-            content: 'Original',
-            subtaskId: 'first',
-          },
-          { id: 'reply', role: 'assistant', content: 'Done', subtaskId: 'first' },
-        ],
-      })
-      await act(async () => {
-        mocks.conversationSubscribe.mock.lastCall![2]()
-      })
-      expect(state.messages.map(row => row.content)).toEqual(['Original', 'Done'])
-      if (edited) {
-        const sentIds = new Set([id])
-        for (const content of ['Edited', 'Original', 'Edited']) {
-          expect(queue.startEdit(id, 0)).toBe(true)
-          mocks.sendMessage.mockRejectedValueOnce(disconnect)
-          await act(() => queue.finishEdit(id, content))
-          expect(queue.getSnapshot()).toMatchObject([{ id, content, status: 'failed' }])
-          expect(state.running).toBe(false)
-          const call = mocks.sendMessage.mock.lastCall!
-          expect(call[1]).toBe(content)
-          expect(sentIds.has(call[2])).toBe(false)
-          sentIds.add(call[2])
-          expect(call[4]).toEqual({ attachmentIds: [42] })
-        }
-        const client = mocks.sendMessage.mock.lastCall![2]
-        await act(async () => {
-          await queue.expedite(id, 'queue')
+  async function restoreDisconnectedDraft(interrupt = false) {
+    const { actions, address, complete } = await openRunning()
+    const queue = actions.queue!
+    const disconnect = new TypeError('Network request failed')
+    mocks.sendMessage.mockRejectedValueOnce(disconnect)
+    await actions.submit('queue', 'Original', [attachment])
+    const id = queue.getSnapshot()[0]!.id
+    if (interrupt) {
+      await act(() =>
+        mocks.lifecycleSubscribe.mock.lastCall![0](address, {
+          name: 'response.created',
+          payload: { ...address, subtaskId: 'previous' },
         })
-        expect(mocks.sendMessage.mock.lastCall?.[2]).toBe(client)
-        expect(state.messages.map(row => row.content)).toEqual(['Original', 'Done', 'Edited'])
-        expect(state.messages.at(-1)).toMatchObject({ id: client, attachments: [attachment] })
-        expect(mocks.sendMessage).toHaveBeenCalledTimes(5)
-      } else {
-        expect(queue.startEdit(id, 0)).toBe(true)
-        await act(() => queue.finishEdit(id, 'Original'))
-        expect(mocks.sendMessage).toHaveBeenCalledOnce()
-        expect(state.running).toBe(false)
-        expect(state.messages[0]).toMatchObject({ id, attachments: [attachment] })
+      )
+      await act(async () => {
+        await queue.expedite(id, 'interrupt')
+      })
+      expect(mocks.sendMessage.mock.lastCall?.[4]).toMatchObject({ interrupt: true })
+    }
+    await act(complete)
+    expect(queue.getSnapshot()).toMatchObject([{ id, status: 'failed' }])
+    expect(mocks.sendMessage.mock.lastCall?.[2]).toBe(id)
+    mocks.transcript.mockResolvedValueOnce({
+      taskId: address.taskId,
+      running: false,
+      messages: [
+        {
+          id: 'native',
+          clientUserMessageId: id,
+          role: 'user',
+          content: 'Original',
+          subtaskId: 'first',
+        },
+        { id: 'reply', role: 'assistant', content: 'Done', subtaskId: 'first' },
+      ],
+    })
+    await act(async () => {
+      mocks.conversationSubscribe.mock.lastCall![2]()
+    })
+    expect(state.messages.map(row => row.content)).toEqual(['Original', 'Done'])
+    return { queue, address, id, disconnect }
+  }
+
+  it.each(['guide', 'interrupt'] as const)(
+    'targets the new turn when a restored draft is sent with %s',
+    async action => {
+      const { queue, address, id } = await restoreDisconnectedDraft(action === 'interrupt')
+      const emit = (name: string, data: Record<string, unknown>) => {
+        const event = { name, payload: { ...address, subtaskId: 'other', data } }
+        mocks.lifecycleSubscribe.mock.lastCall![0](address, event)
+        mocks.conversationSubscribe.mock.lastCall![1](event)
       }
+      await act(() => {
+        emit('response.created', {})
+        emit('response.output_text.delta', { item_id: 'next', delta: 'Working' })
+      })
+      expect(state.messages.at(-1)?.content).toBe('Working')
+      await act(async () => {
+        await queue.expedite(id, action)
+      })
+      if (action === 'guide') {
+        expect(mocks.guideTask).toHaveBeenCalledExactlyOnceWith(
+          address,
+          'Original',
+          expect.any(String),
+          { attachmentIds: [42] }
+        )
+      } else {
+        expect(mocks.sendMessage).toHaveBeenCalledTimes(2)
+        expect(mocks.sendMessage.mock.lastCall?.[4]).toEqual({
+          attachmentIds: [42],
+          interrupt: true,
+        })
+      }
+      const client = (action === 'guide' ? mocks.guideTask : mocks.sendMessage).mock.lastCall![2]
+      expect(client).not.toBe(id)
+      expect(state.messages.filter(row => row.role === 'user').map(row => row.id)).toEqual([
+        id,
+        client,
+      ])
       expect(queue.getSnapshot()).toEqual([])
     }
   )
+
+  it('keeps the queue position but isolates every submitted edit from prior deliveries', async () => {
+    const { queue, id, disconnect } = await restoreDisconnectedDraft()
+    const sentIds = new Set([id])
+    for (const content of ['Edited', 'Original', 'Edited']) {
+      expect(queue.startEdit(id, 0)).toBe(true)
+      mocks.sendMessage.mockRejectedValueOnce(disconnect)
+      await act(() => queue.finishEdit(id, content))
+      expect(queue.getSnapshot()).toMatchObject([{ id, content, status: 'failed' }])
+      expect(state.running).toBe(false)
+      const call = mocks.sendMessage.mock.lastCall!
+      expect(call[1]).toBe(content)
+      expect(sentIds.has(call[2])).toBe(false)
+      sentIds.add(call[2])
+      expect(call[4]).toEqual({ attachmentIds: [42] })
+    }
+    const client = mocks.sendMessage.mock.lastCall![2]
+    await act(async () => {
+      await queue.expedite(id, 'queue')
+    })
+    expect(mocks.sendMessage.mock.lastCall?.[2]).toBe(client)
+    expect(state.messages.map(row => row.content)).toEqual(['Original', 'Done', 'Edited'])
+    expect(state.messages.at(-1)).toMatchObject({ id: client, attachments: [attachment] })
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(5)
+    expect(queue.getSnapshot()).toEqual([])
+  })
+
+  it('restores the attachments of an unchanged draft without sending it twice', async () => {
+    const { queue, id } = await restoreDisconnectedDraft()
+    expect(queue.startEdit(id, 0)).toBe(true)
+    await act(() => queue.finishEdit(id, 'Original'))
+    expect(mocks.sendMessage).toHaveBeenCalledOnce()
+    expect(state.running).toBe(false)
+    expect(state.messages[0]).toMatchObject({ id, attachments: [attachment] })
+    expect(queue.getSnapshot()).toEqual([])
+  })
 
   it('drains one follow-up per turn when a background completion precedes acceptance', async () => {
     const { actions, complete } = await openRunning()

@@ -28,6 +28,8 @@ type Mode = 'queue' | 'guide' | 'interrupt'
 interface QueuedAttempt {
   content: string
   version: number
+  mode: Mode
+  target?: string
   recover?: () => boolean
 }
 
@@ -242,15 +244,19 @@ export class FollowUpQueue {
   }
 
   private async sendQueued(message: RuntimePaneQueuedMessage, mode: Mode) {
-    // The draft keeps its place in the queue. A changed payload needs its own
-    // wire ID once an earlier version could have reached the executor.
+    // Keep the draft's place. A retry can recover an earlier delivery, but
+    // editing or targeting another active turn creates a distinct request.
     const { id, content } = message
     const prior = this.attempts.get(id)
-    if (prior?.content === content && prior.recover?.()) {
+    const target = mode === 'queue' ? undefined : this.host.lifecycle.activeSubtaskId(this.address)
+    const retargeted =
+      prior?.recover && mode !== 'queue' && (prior.mode !== mode || prior.target !== target)
+    const changed = prior && (prior.content !== content || retargeted)
+    if (!changed && prior?.recover?.()) {
       this.revision++
     } else {
-      const version = prior ? prior.version + Number(prior.content !== content) : 0
-      const attempt = { content, version }
+      const version = (prior?.version ?? 0) + (changed ? 1 : 0)
+      const attempt = { content, version, mode, target }
       const outgoing = version ? { ...message, id: `${id}-v${version}` } : message
       this.attempts.set(id, attempt)
       await this.send(outgoing, mode, attempt)
@@ -333,7 +339,10 @@ export class FollowUpQueue {
         if (!isReceiptDisconnect(cause)) throw cause
         const target = subtaskId ?? lifecycle.activeSubtaskId(address)
         if (!confirmed(target)) {
-          if (attempt) attempt.recover = () => confirmed(target)
+          if (attempt) {
+            attempt.target = target
+            attempt.recover = () => confirmed(target)
+          }
           throw cause
         }
         return
