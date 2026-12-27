@@ -1,7 +1,9 @@
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import {
   CONNECTOR_AUTHORIZATION_CHANGED_EVENT,
+  CONNECTOR_TOOLS_READY_EVENT,
   type ConnectorAuthorizationChange,
+  type ConnectorToolsReady,
   hasPersonalCredentials,
 } from '@/api/cloud/connectorApps'
 import {
@@ -32,11 +34,21 @@ export function ConnectorConnectionsSection(props: ConnectorConnectionsProps) {
 function ConnectorConnectionsSession({ apiBaseUrl, token }: { apiBaseUrl: string; token: string }) {
   const { t } = useTranslation('common')
   const [source] = useState(() => createConnectorConnectionsSource({ apiBaseUrl, token }))
-  const { data: rows, status } = useSyncExternalStore(
+  const { data, status } = useSyncExternalStore(
     source.subscribe,
     source.getSnapshot,
     source.getSnapshot
   )
+  const rows = data?.rows
+  useDOMEvent<CustomEvent<ConnectorToolsReady>>('window', CONNECTOR_TOOLS_READY_EVENT, event => {
+    if (!data?.waiting.size) return
+    const ready = event.detail
+    // Scoped updates touch one app. Full publications visit only pending rows.
+    const candidates = ready.scope ? [ready.scope] : data.waiting
+    for (const slug of candidates) {
+      if (ready.has(slug)) data.rows.get(slug)?.toolsReady()
+    }
+  })
   useDOMEvent<CustomEvent<ConnectorAuthorizationChange>>(
     'window',
     CONNECTOR_AUTHORIZATION_CHANGED_EVENT,
@@ -85,7 +97,11 @@ function ConnectorConnectionsSession({ apiBaseUrl, token }: { apiBaseUrl: string
       ) : (
         <div className="divide-y divide-border/60">
           {Array.from(rows, ([slug, row]) => (
-            <Connection key={slug} source={row} />
+            <Connection
+              key={slug}
+              source={row}
+              reloadCatalog={status === 'loading' ? undefined : source.reload}
+            />
           ))}
         </div>
       )}
@@ -93,14 +109,40 @@ function ConnectorConnectionsSession({ apiBaseUrl, token }: { apiBaseUrl: string
   )
 }
 
-function Connection({ source }: { source: ConnectionRow }) {
+function Connection({
+  source,
+  reloadCatalog,
+}: {
+  source: ConnectionRow
+  reloadCatalog?: () => Promise<void>
+}) {
   const { t } = useTranslation('common')
   const { app, pending, error, syncPending, reading } = useSyncExternalStore(
     source.subscribe,
     source.getSnapshot,
     source.getSnapshot
   )
-  if (!app) return null
+  // A scoped read can lose the app when the administrator withdraws access.
+  // Replace the form with a retry that refreshes membership, including the empty state.
+  if (!app)
+    return (
+      <div
+        role="alert"
+        className="flex items-center justify-between gap-3 py-3 text-sm text-destructive"
+      >
+        {t('workbench.connector_credentials_changed')}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          data-testid={`reload-connector-catalog-${source.slug}`}
+          disabled={!reloadCatalog}
+          onClick={reloadCatalog}
+        >
+          {t('workbench.retry')}
+        </Button>
+      </div>
+    )
   const expired = app.connection.status === 'expired'
   const personal = hasPersonalCredentials(app)
   const busy = reading || pending !== null

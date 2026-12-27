@@ -125,6 +125,14 @@ export function connectorAuthorizationErrorMessage(
 
 export const CONNECTOR_AUTHORIZATION_CHANGED_EVENT = 'wegent:connector-authorization-changed'
 
+// Announce only callable slugs, after the current executor has accepted a publication.
+export const CONNECTOR_TOOLS_READY_EVENT = 'wegent:connector-tools-ready'
+
+export interface ConnectorToolsReady {
+  scope?: string
+  has: (slug: string) => boolean
+}
+
 export interface ConnectorAuthorizationChange {
   slug?: string
   sync?: Promise<boolean>

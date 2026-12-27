@@ -142,10 +142,10 @@ After authorization completes, select **Close window** on the result page to ret
 
 ## Using Apps In Wework
 
-Once an administrator publishes the app in Wegent Web, users can work entirely in Wework.
+Once an administrator publishes the app in Wegent Web, users can connect without opening Wegent Web.
 
 1. Connect to the same server and find the app under **Settings → Integrations → External systems → App connections**.
-2. Select **Add credentials**, fill in the fields, and select **Save**. **Credentials saved** means the server has encrypted and stored your credentials. To update or remove them, return to the app and choose **Replace credentials** or **Disconnect**.
+2. If you see **OAuth Authorization**, select it and approve in the browser. If you see **Add credentials**, select it, fill in the fields, and select **Save**. **Credentials saved** means the server has encrypted and stored your credentials. To update or remove them, return to the app and choose **Replace credentials** or **Disconnect**.
 3. After synchronization, select **New chat** and name the app and task. The provider validates your credentials when the tool runs. Keep passwords and tokens out of chat.
 
 After Wework connects to the Wegent server, it synchronizes Connector Apps that are visible and callable for the current user:
@@ -153,7 +153,7 @@ After Wework connects to the Wegent server, it synchronizes Connector Apps that 
 - Executor registers the local MCP server `wegent_apps`.
 - Each app gets a Wegent-managed local Skill.
 - Codex only receives tool names and schemas. It never sees administrator-managed fixed headers.
-- Authorize OAuth apps through the authorization card or connection settings. The interrupted step continues after local capability synchronization completes.
+- If an authorization card appears in a conversation, select **Connect app** and follow the prompt to save credentials or authorize in the browser. The task resumes after synchronization.
 - Renewable OAuth connections can refresh automatically after expiration. Revoked grants require reconnection. Temporary upstream failures or credential-decryption configuration faults are not treated as missing authorization.
 
 When the server connection is removed, Wework removes the connector short credential, the `wegent_apps` MCP configuration, and generated Connector Skills.

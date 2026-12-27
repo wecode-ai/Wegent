@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { dirname, join } from 'node:path'
 import { pathExists, requestPluginExecutor, until } from './plugin-regression-fixture.mjs'
 import { switchPersonalPluginAccount } from './plugin-personal-uninstall-flow.mjs'
-import { activateCredentialProfile, verifyPersonalCredentials } from './connector-credentials.mjs'
+import { setCredentialProfileEnabled, verifyPersonalCredentials } from './connector-credentials.mjs'
 
 /** Release an old account's real queued sync only after the new catalog is applied. */
 export async function verifyConnectorAccountSwitch({
@@ -75,7 +75,7 @@ export async function verifyConnectorAccountSwitch({
       },
     })
     restrictedId = restricted.id
-    await activateCredentialProfile(api)
+    await setCredentialProfileEnabled(api, true)
     await api(`/api/connector-apps/${slug}/connection`, { method: 'DELETE' })
     await control.command('navigate', 'body', { value: '/settings/external-systems' })
     await authorizeFromSettings()

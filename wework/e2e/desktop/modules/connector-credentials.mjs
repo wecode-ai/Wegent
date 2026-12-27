@@ -47,18 +47,18 @@ export async function startCredentialCatalog() {
   }
 }
 
-export async function activateCredentialProfile(api) {
+export async function setCredentialProfileEnabled(api, enabled) {
   const profiles = await api('/api/admin/connector-profiles')
   const profile = profiles.find(app => app.slug === slug)
   assert.ok(profile, 'The deployment did not expose the multi-field Jira profile')
   const active = await api(`/api/admin/connector-profiles/${slug}`, {
     method: 'PUT',
-    body: { enabled: true, revision: profile.revision },
+    body: { enabled, revision: profile.revision },
   })
-  assert.equal(active.enabled, true)
+  assert.equal(active.enabled, enabled)
 }
 
-async function saveCredentials(control) {
+async function saveCredentials(control, beforeSave) {
   await control.command('clickWhenEnabled', testId(`connector-credentials-${slug}`))
   const secret = testId('connector-credential-apiToken')
   await control.command('waitFor', secret)
@@ -71,6 +71,7 @@ async function saveCredentials(control) {
     value: 'member@example.invalid',
   })
   await control.command('fill', secret, { value: randomBytes(24).toString('hex') })
+  await beforeSave?.()
   await control.command('clickWhenEnabled', testId('save-connector-credentials'))
   await control.command('waitFor', testId('connector-credentials-dialog'), { visible: false })
 }
@@ -121,5 +122,17 @@ export async function verifyPersonalCredentials({ control, status, api, authToke
     localAccess,
     callable => callable === false,
     'Disconnecting left the personal connector callable in the local catalog'
+  )
+
+  // The form was valid when opened. An administrator withdraws access before submit.
+  await saveCredentials(control, () => setCredentialProfileEnabled(api, false))
+  const retry = testId(`reload-connector-catalog-${slug}`)
+  await control.command('waitFor', retry, { visible: true })
+  assert.equal(await readGrant(), undefined)
+  await control.command('clickWhenEnabled', retry)
+  await control.command('waitFor', retry, { visible: false })
+  assert.equal(
+    Number(await control.command('getElementCount', testId(`connector-connection-${slug}`))),
+    0
   )
 }

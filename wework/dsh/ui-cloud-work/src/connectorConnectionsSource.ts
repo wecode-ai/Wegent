@@ -31,13 +31,19 @@ type Translate = ReturnType<typeof useTranslation>['t']
 export function createConnectorConnectionsSource(owner: Owner) {
   return createAsyncResource('connector-settings', async signal => {
     const apps = await listWegentConnectorApps(owner.apiBaseUrl, owner.token, signal)
-    return new Map(apps.map(app => [app.slug, createConnectionRow(owner, app)]))
+    const waiting = new Set<string>()
+    const rows = new Map(apps.map(app => [app.slug, createConnectionRow(owner, app, waiting)]))
+    return { rows, waiting }
   })
 }
 
 export type ConnectionRow = ReturnType<typeof createConnectionRow>
 
-function createConnectionRow({ apiBaseUrl, token }: Owner, initial: WegentConnectorApp) {
+function createConnectionRow(
+  { apiBaseUrl, token }: Owner,
+  initial: WegentConnectorApp,
+  waiting: Set<string>
+) {
   let snapshot = {
     app: initial as WegentConnectorApp | undefined,
     error: null as ((t: Translate) => string) | null,
@@ -50,6 +56,8 @@ function createConnectionRow({ apiBaseUrl, token }: Owner, initial: WegentConnec
   let readRevision = 0
   let actionRevision = 0
   const publish = (patch: Partial<typeof snapshot>) => {
+    if (patch.syncPending === true) waiting.add(initial.slug)
+    if (patch.syncPending === false) waiting.delete(initial.slug)
     snapshot = { ...snapshot, ...patch }
     listeners.forEach(listener => listener())
   }
@@ -61,8 +69,14 @@ function createConnectionRow({ apiBaseUrl, token }: Owner, initial: WegentConnec
     const { slug } = initial
     try {
       const catalog = await listWegentConnectorApps(apiBaseUrl, token, undefined, slug)
-      if (active() && current === readRevision)
-        publish({ app: catalog.find(item => item.slug === slug), reading: false, error: null })
+      if (!active() || current !== readRevision) return
+      const app = catalog.find(item => item.slug === slug)
+      publish({
+        app,
+        reading: false,
+        error: null,
+        syncPending: snapshot.syncPending && app?.connection.status === 'connected',
+      })
     } catch {
       if (active() && current === readRevision)
         publish({ reading: false, error: t => t('workbench.connector_connections_load_failed') })
@@ -75,6 +89,7 @@ function createConnectionRow({ apiBaseUrl, token }: Owner, initial: WegentConnec
       publish({ syncPending: synced === false })
   }
   return {
+    slug: initial.slug,
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
       listeners.add(listener)
@@ -88,6 +103,9 @@ function createConnectionRow({ apiBaseUrl, token }: Owner, initial: WegentConnec
     },
     reload,
     synchronize,
+    toolsReady() {
+      if (snapshot.syncPending) publish({ syncPending: false })
+    },
     cancelAuthorization() {
       if (snapshot.pending !== 'authorize') return
       actionRevision++
