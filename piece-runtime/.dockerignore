@@ -11,3 +11,11 @@
 !server.mjs
 !transport.mjs
 !worker.mjs
+!directory.mjs
+!import.mjs
+!installer.mjs
+!marketplace.mjs
+!metadata.mjs
+!protocol.mjs
+!registry.mjs
+!publish-worker.mjs

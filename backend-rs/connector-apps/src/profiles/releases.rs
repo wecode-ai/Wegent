@@ -4,6 +4,8 @@
 //! Browse an operator's reviewed releases. Only the pinned runtime manifest
 //! supplies schemas, credential fields and action paths for activation.
 
+mod marketplace;
+
 use std::collections::BTreeSet;
 
 use brz_http_server::StatusCode;
@@ -79,17 +81,20 @@ fn valid_key(value: &str) -> bool {
     identifier(value) && !matches!(value, "__proto__" | "prototype" | "constructor")
 }
 
+fn valid_identity(piece: &str, version: &str, max_length: usize) -> bool {
+    (1..=max_length).contains(&piece.len())
+        && !piece.starts_with('-')
+        && piece
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && version.len() <= 32
+        && catalog::valid_version(version)
+}
+
 impl Metadata {
     fn valid(&self, version: &str, tool_count: usize) -> bool {
         valid_digest(&self.digest)
-            && (1..=77).contains(&self.piece.len())
-            && !self.piece.starts_with('-')
-            && self
-                .piece
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            && version.len() <= 32
-            && catalog::valid_version(version)
+            && valid_identity(&self.piece, version, 77)
             && label(&self.name)
             && text(&self.description, 512)
             && (1..=128).contains(&tool_count)
@@ -107,7 +112,8 @@ async fn list_releases(#[auth] admin: SessionUser) -> Result<Option<Vec<Summary>
         .await?
         .ok_or_else(unavailable)?;
     let mut seen = BTreeSet::new();
-    if summaries.len() > 128
+    // The runtime combines two read-only libraries, each capped at 128 releases.
+    if summaries.len() > 256
         || summaries.iter().any(|entry| {
             !entry.metadata.valid(&entry.version, entry.tool_count)
                 || !seen.insert(&entry.metadata.digest)

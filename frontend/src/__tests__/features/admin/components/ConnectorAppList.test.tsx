@@ -131,6 +131,9 @@ jest.mock('@/components/ui/alert-dialog', () => {
 
 jest.mock('@/apis/admin', () => ({
   adminApis: {
+    searchConnectorMarketplace: jest.fn(),
+    installConnectorPackage: jest.fn(),
+    publishConnectorPackage: jest.fn(),
     getConnectorReleases: jest.fn(),
     getConnectorRelease: jest.fn(),
     importConnectorRelease: jest.fn(),
@@ -486,6 +489,88 @@ describe('ConnectorAppList', () => {
       allowed_roles: [],
       revision: null,
     })
+  })
+
+  test('isolates installed results and never enables a pending publication under another account', async () => {
+    const entry = {
+      package: '@activepieces/piece-docs',
+      version: '1.0.0',
+      name: 'Docs',
+      description: '',
+      installed: true,
+    }
+    let rejectSearch!: (error: Error) => void
+    mockedAdminApis.searchConnectorMarketplace
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectSearch = reject
+          })
+      )
+      .mockResolvedValueOnce({ total: 1, items: [entry] })
+    mockedAdminApis.installConnectorPackage.mockResolvedValueOnce({
+      ...entry,
+      sha256: 'a'.repeat(64),
+      auth: [],
+      actions: [
+        {
+          name: 'read',
+          display_name: 'Read',
+          description: '',
+          require_auth: false,
+          outputs: ['id', 'title'],
+        },
+      ],
+    })
+    let finishPublish!: () => void
+    mockedAdminApis.publishConnectorPackage.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          finishPublish = () =>
+            resolve({
+              ...entry,
+              digest: 'b'.repeat(64),
+              piece: 'docs',
+              auth_type: 'none',
+              tool_count: 1,
+            })
+        })
+    )
+    const { unmount } = render(<ConnectorAppList />)
+    try {
+      await screen.findByText('connector_apps.empty')
+      expect(mockedAdminApis.searchConnectorMarketplace).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByTestId('open-connector-marketplace'))
+      fireEvent.click(screen.getByTestId('marketplace-installed'))
+      const configure = await screen.findByTestId('marketplace-install-docs')
+      await act(async () => rejectSearch(new ApiError('Offline', 502)))
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      fireEvent.click(configure)
+      const enable = await screen.findByTestId('marketplace-publish')
+      expect(mockedAdminApis.publishConnectorPackage).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByTestId('marketplace-outputs-read-local'))
+      const fields = screen.getByTestId('marketplace-outputs-read')
+      fireEvent.change(fields, { target: { value: 'unlisted' } })
+      expect(enable).toBeDisabled()
+      fireEvent.click(screen.getByTestId('marketplace-outputs-read-options'))
+      fireEvent.click(await screen.findByTestId('marketplace-field-read-title'))
+      expect(fields).toHaveValue('title')
+      fireEvent.click(enable)
+      expect(mockedAdminApis.publishConnectorPackage).toHaveBeenCalledWith(
+        expect.objectContaining({ tools: ['read'], outputs: { read: ['title'] } })
+      )
+      expect(enable).toBeDisabled()
+      act(() => {
+        localStorage.setItem('auth_token', 'new-session')
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      })
+      await act(async () => finishPublish())
+      expect(enable).not.toBeInTheDocument()
+      expect(mockedAdminApis.importConnectorRelease).not.toHaveBeenCalled()
+    } finally {
+      unmount()
+      removeToken()
+    }
   })
 
   test('revokes a previous activation and clears the catalog on an account change', async () => {

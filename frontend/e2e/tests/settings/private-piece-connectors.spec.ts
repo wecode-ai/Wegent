@@ -20,11 +20,14 @@ import { buildStorageState, getJwtExpiryMs } from '../../utils/auth-state'
 const API = process.env.E2E_API_URL || 'http://localhost:8000'
 const PROFILES = '/api/admin/connector-profiles'
 const RELEASES = '/api/admin/connector-releases'
+const MARKETPLACE = '/api/admin/connector-marketplace'
 const RUNTIME_DIR = resolve(__dirname, '../../../../piece-runtime')
 const MATH = 'ap-e2e-math'
 const GITHUB = 'ap-e2e-github'
 const CREDENTIALS = `/api/connector-apps/${GITHUB}/credentials`
 const TIMEOUT = 5000
+// The installer bounds public directory and package downloads at 15s and 16s.
+const DOWNLOAD_TIMEOUT = 20_000
 
 interface Profile {
   slug: string
@@ -32,15 +35,17 @@ interface Profile {
   revision: string
 }
 
-// Keep both stories on one Playwright worker and one runtime port, even with fullyParallel.
+// Keep these stories on one Playwright worker and one pair of ports, even with fullyParallel.
 test.describe.configure({ mode: 'default' })
-let runtime: ChildProcess | undefined
+const services: ChildProcess[] = []
 let temporaryLibrary: string | undefined
+let marketplaceLibrary: string | undefined
 test.beforeAll(async () => {
   if (process.env.E2E_START_PIECE_RUNTIME !== '1') return
   test.setTimeout(120_000)
   const cwd = RUNTIME_DIR
   const url = new URL(process.env.PIECE_RUNTIME_URL!)
+  const installer = new URL(process.env.PIECE_INSTALLER_URL!)
   execFileSync('npm', ['ci', '--include=dev', '--ignore-scripts', '--no-audit', '--no-fund'], {
     cwd,
     stdio: 'inherit',
@@ -49,39 +54,54 @@ test.beforeAll(async () => {
   // Run the standalone Node unit and protocol suite once. Its pretest builds the catalog.
   execFileSync('npm', ['test'], { cwd, stdio: 'inherit', timeout: 50_000 })
   temporaryLibrary = mkdtempSync(resolve(tmpdir(), 'wegent-piece-library-'))
-  runtime = spawn(process.execPath, ['server.mjs'], {
-    cwd,
+  marketplaceLibrary = mkdtempSync(resolve(tmpdir(), 'wegent-piece-marketplace-'))
+  await Promise.all([
+    startService('server.mjs', url, temporaryLibrary, marketplaceLibrary),
+    startService('installer.mjs', installer, marketplaceLibrary),
+  ])
+})
+
+async function startService(script: string, url: URL, library: string, marketplace?: string) {
+  const service = spawn(process.execPath, [script], {
+    cwd: RUNTIME_DIR,
     env: {
       NODE_ENV: 'test',
       PORT: url.port,
       PIECE_RUNTIME_KEY: process.env.PIECE_RUNTIME_KEY,
-      PIECE_LIBRARY_DIR: temporaryLibrary,
+      PIECE_LIBRARY_DIR: library,
+      PIECE_MARKETPLACE_DIR: marketplace,
     },
     stdio: 'inherit',
   })
+  services.push(service)
   await expect
     .poll(
       async () => {
-        if (runtime?.exitCode !== null) throw new Error('Piece runtime exited before readiness')
+        if (service.exitCode !== null || service.signalCode !== null)
+          throw new Error(`${script} exited before readiness`)
         const response = await fetch(new URL('/healthz', url), {
           signal: AbortSignal.timeout(1000),
         }).catch(() => undefined)
         return response?.ok
       },
-      { timeout: TIMEOUT, message: 'waiting for the local Piece runtime health check' }
+      { timeout: TIMEOUT, message: `waiting for the local ${script} health check` }
     )
     .toBe(true)
-})
+}
 
 test.afterAll(async () => {
-  if (!runtime) return
   try {
-    if (runtime.exitCode !== null || runtime.signalCode !== null) return
-    const closed = once(runtime, 'close', { signal: AbortSignal.timeout(TIMEOUT) })
-    runtime.kill('SIGTERM')
-    await closed
+    await Promise.all(
+      services.map(async service => {
+        if (service.exitCode !== null || service.signalCode !== null) return
+        const closed = once(service, 'close', { signal: AbortSignal.timeout(TIMEOUT) })
+        service.kill('SIGTERM')
+        await closed
+      })
+    )
   } finally {
     if (temporaryLibrary) rmSync(temporaryLibrary, { recursive: true })
+    if (marketplaceLibrary) rmSync(marketplaceLibrary, { recursive: true })
   }
 })
 
@@ -196,7 +216,7 @@ async function deactivateProfiles(
   admin: ApiClient,
   member: ApiClient,
   activated: Map<string, string>,
-  github: string
+  github?: string
 ) {
   for (const [slug, revision] of activated) {
     if (slug === github) {
@@ -464,6 +484,147 @@ async function importRelease(
   await expect(card).toContainText(version, { timeout: TIMEOUT })
   await expect(card).toContainText(tool, { timeout: TIMEOUT })
 }
+
+async function findMarketplaceJson(page: Page, installed: boolean) {
+  const dialog = page.getByTestId('connector-marketplace-dialog')
+  const query = 'JSON'
+  const [result] = await Promise.all([
+    page.waitForResponse(
+      res => {
+        if (
+          new URL(res.url()).pathname !== `${MARKETPLACE}/search` ||
+          res.request().method() !== 'POST'
+        )
+          return false
+        // Opening the catalog and going back both start an independent All request.
+        const body = res.request().postDataJSON()
+        return body.query === query && body.installed === installed
+      },
+      { timeout: installed ? TIMEOUT : DOWNLOAD_TIMEOUT }
+    ),
+    installed
+      ? dialog.getByTestId('marketplace-installed').click({ timeout: TIMEOUT })
+      : dialog.getByTestId('marketplace-search').fill(query, { timeout: TIMEOUT }),
+  ])
+  expect(
+    result.status(),
+    installed ? 'list installed packages' : 'search the official catalog'
+  ).toBe(200)
+  const { items }: { items: { package: string; version: string; installed: boolean }[] } =
+    await result.json()
+  const pkg = '@activepieces/piece-json'
+  const entry = items.find(item => item.package === pkg)
+  expect(entry).toMatchObject({ installed, version: expect.any(String) })
+  const version = entry!.version
+  const item = dialog.getByTestId(`marketplace-item-json-${version}`)
+  await expect(item).toContainText(pkg, { timeout: TIMEOUT })
+  return {
+    identity: { package: pkg, version },
+    button: item.getByTestId('marketplace-install-json'),
+  }
+}
+
+// Run before the CLI story so the runtime cannot serve a matching release from its other library.
+test('an administrator installs JSON from the official catalog and a member runs it', async ({
+  page,
+  browser,
+  request,
+  baseURL,
+}) => {
+  const { admin, member, client, memberPage } = await participants(browser, request, baseURL!)
+  const active = new Map<string, string>()
+  const slug = `ap-market-${randomUUID().slice(0, 8)}`
+  const tool = 'convert_text_to_json'
+  const search = { query: 'JSON', installed: false, offset: 0 }
+  const dialog = page.getByTestId('connector-marketplace-dialog')
+
+  try {
+    const installed = await test.step('Only an administrator can search and install', async () => {
+      expect((await member.post(`${MARKETPLACE}/search`, search)).status).toBe(403)
+      await page.goto('/admin?tab=connector-apps', { waitUntil: 'domcontentloaded' })
+      await page.getByTestId('open-connector-marketplace').click({ timeout: TIMEOUT })
+      const { identity, button } = await findMarketplaceJson(page, false)
+      expect((await member.post(`${MARKETPLACE}/install`, identity)).status).toBe(403)
+      await screenshot(page, '20-admin-marketplace-json')
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          res =>
+            new URL(res.url()).pathname === `${MARKETPLACE}/install` &&
+            res.request().method() === 'POST',
+          { timeout: DOWNLOAD_TIMEOUT }
+        ),
+        button.click({ timeout: TIMEOUT }),
+      ])
+      expect(response.status(), 'download the official JSON package').toBe(200)
+      const detail = await response.json()
+      expect(detail).toMatchObject({ ...identity, sha256: expect.stringMatching(/^[0-9a-f]{64}$/) })
+      await expect(dialog.getByTestId(`marketplace-tool-${tool}`)).toBeVisible({ timeout: TIMEOUT })
+      return { ...identity, sha256: detail.sha256 }
+    })
+
+    await test.step('Reopen the installed version and enable only text-to-JSON', async () => {
+      const review = { ...installed, tools: [tool], outputs: {} }
+      expect((await member.post(`${MARKETPLACE}/publish`, review)).status).toBe(403)
+      expect((await client.discover(slug)).status()).toBe(404)
+      await dialog.getByTestId('marketplace-back').click({ timeout: TIMEOUT })
+      const { identity, button } = await findMarketplaceJson(page, true)
+      expect(installed).toMatchObject(identity)
+      await screenshot(page, '21-admin-marketplace-installed')
+      await button.click({ timeout: TIMEOUT })
+      // The first action is preselected, but the provider controls the action order.
+      await dialog.getByRole('checkbox', { checked: true }).uncheck({ timeout: TIMEOUT })
+      await dialog.getByTestId(`marketplace-tool-${tool}`).check({ timeout: TIMEOUT })
+      await dialog.getByTestId('marketplace-advanced').click({ timeout: TIMEOUT })
+      await dialog.getByTestId('import-connector-slug').fill(slug, { timeout: TIMEOUT })
+      await screenshot(page, '22-admin-marketplace-enable')
+      const [activation, publication] = await Promise.all([
+        page.waitForResponse(
+          res =>
+            new URL(res.url()).pathname.startsWith(`${RELEASES}/`) &&
+            res.request().method() === 'POST' &&
+            res.request().postDataJSON().slug === slug,
+          { timeout: TIMEOUT }
+        ),
+        mutate(page, 'marketplace-publish', `${MARKETPLACE}/publish`, 'POST'),
+      ])
+      expect(activation.status(), 'activate the published JSON tool').toBe(200)
+      const profile = await activation.json()
+      active.set(slug, profile.revision)
+      expect(publication.request().postDataJSON()).toEqual(review)
+      const release = await publication.json()
+      expect(new URL(activation.url()).pathname).toBe(`${RELEASES}/${release.digest}/import`)
+      expect(profile).toMatchObject({
+        slug,
+        enabled: true,
+        tools: [tool],
+        revision: expect.any(String),
+        release: { piece: 'json', version: installed.version, digest: release.digest },
+      })
+      await expect(dialog).toBeHidden({ timeout: TIMEOUT })
+      await expect(page.getByTestId(`connector-profile-${slug}`)).toContainText(tool, {
+        timeout: TIMEOUT,
+      })
+      await screenshot(page, '23-admin-marketplace-enabled', `connector-profile-${slug}`)
+    })
+
+    await test.step('A member can use the newly enabled tool without restarting the runtime', async () => {
+      await memberPage.goto('/settings?tab=integrations', { waitUntil: 'domcontentloaded' })
+      await expect(memberPage.getByTestId(`connector-app-connection-${slug}`)).toBeVisible({
+        timeout: TIMEOUT,
+      })
+      await screenshot(memberPage, '24-member-marketplace-json', `connector-app-connection-${slug}`)
+      const result = await client.call(`${slug}__${tool}`, { text: '42' })
+      expect(result.status()).toBe(200)
+      expect(await result.json()).toMatchObject({
+        is_error: false,
+        content: [{ type: 'text', text: '42' }],
+      })
+    })
+  } finally {
+    await memberPage.close()
+    await deactivateProfiles(admin, member, active)
+  }
+})
 
 test('an administrator imports, upgrades and rolls back live pieces for a member', async ({
   page,

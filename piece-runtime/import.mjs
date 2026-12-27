@@ -48,7 +48,7 @@ function packagedFile(dir, file, limit) {
 }
 
 function inspectBundle(bytes) {
-  const scripts = ['inspect-worker', 'load', 'policies', 'release-policy', 'transport']
+  const scripts = ['inspect-worker', 'metadata', 'load', 'policies', 'release-policy', 'transport']
   const { status, stdout } = spawnSync(
     process.execPath,
     [
@@ -103,10 +103,12 @@ function readPackage(directory, review) {
   const bundleSha256 = sha256(bytes)
   const template = { piece, version: pkg.version, bundleSha256, tools: [] }
   if (review !== undefined) checkPins(review, template)
-  const metadata = inspectBundle(bytes)
+  return { bytes, catalog: createCatalog(template, inspectBundle(bytes)) }
+}
+
+export function createCatalog(template, metadata) {
   const auth = metadata.auth.map(choice => ({ ...choice, ...credentialFields(choice) }))
-  const catalog = { ...metadata, auth, piece, version: pkg.version, review: template }
-  return { bytes, catalog }
+  return { ...metadata, auth, piece: template.piece, version: template.version, review: template }
 }
 
 export function inspect(directory) {
@@ -315,7 +317,11 @@ function checkCapacity(library, scope) {
 
 export function publish(directory, review, library) {
   const { bytes, catalog } = readPackage(directory, review)
-  const release = compileReview(catalog, review)
+  return publishRelease(bytes, compileReview(catalog, review), library)
+}
+
+export function publishRelease(bytes, release, library) {
+  assert.equal(sha256(bytes), release.bundleSha256, 'Changed bundle')
   const manifest = Buffer.from(JSON.stringify(release))
   assert.ok(manifest.length <= MAX_MANIFEST_BYTES, 'Release manifest too large')
   const digest = sha256(manifest)

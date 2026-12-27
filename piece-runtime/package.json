@@ -19,7 +19,8 @@
     "@activepieces/piece-jira-cloud": "0.7.4",
     "@activepieces/piece-math-helper": "0.2.4",
     "@activepieces/piece-notion": "0.8.9",
-    "@activepieces/piece-slack": "0.24.4"
+    "@activepieces/piece-slack": "0.24.4",
+    "modern-tar": "0.8.7"
   },
   "devDependencies": {
     "@activepieces/piece-json": "0.2.3",

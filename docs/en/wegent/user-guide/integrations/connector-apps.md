@@ -21,13 +21,22 @@ Fixed headers are never returned in plaintext by the administrator API or UI. Le
 
 ## Self-hosted Activepieces connectors
 
-All users and tasks in a Wegent deployment can share one `piece-runtime` service. It runs pinned Activepieces packages from its image or an operator-managed release library. You can use it without deploying the Activepieces platform or connecting to its cloud. Wegent imports the action catalog at activation, manages grants and passes the credentials needed for each call to the runtime. Remote actions still contact the corresponding providers.
+All users and tasks can share one `piece-runtime` service. Administrators install connectors in Wegent and members connect their accounts and start tasks in Wework. You do not need to run Activepieces. Browsing the public catalog and downloading a new package require access to Activepieces and npm. Enabled tools load from local storage and contact their configured providers as needed.
+
+### Install a connector and use it in Wework
+
+1. In **System Administration → App Connections → Browse Activepieces**, search by app or package name, for example `WordPress`.
+2. Select **Install**. Wegent downloads the selected version from npm, checks its identity and integrity and keeps it locally. Reopen it under **Installed**. Members have no access until you enable tools.
+3. Enter the exact API host, such as `blog.example.com`. Select only the required tools and output fields. For example, choose **Get Post by ID** and keep `id, title`. Review the audience and HTTP method in advanced settings and select **Confirm and enable**.
+4. In Wework, members open **Settings → External systems**, find WordPress and add their own site URL, username and application password. In a new task, ask “Look up the title of WordPress post 4.” Each account can only read posts it has permission to access.
+
+Search covers the public official directory. The package, authentication and read-only action requirements below determine which connectors can be enabled. The dialog explains incompatibilities. Before enabling a release, check that you trust its code and destination. Enter the host that receives the API request. Leave it blank only for local tools. Installed versions stay pinned until you choose to change them.
 
 ### Start and verify
 
 1. Use Wegent backend and frontend images that include private connectors. Use Docker Compose 2.24 or newer and keep your existing Wegent configuration, including the encryption keys described below. Set `PIECE_RUNTIME_KEY` in the repository root `.env` file. Generate an independent random value with `openssl rand -hex 32`. Keep it out of source control and logs.
 2. The default profile file is `piece-runtime/profiles.example.json`. For production, copy it to your configuration directory and set `PIECE_PROFILES_PATH` to the absolute host path. Keep only the apps and `tools` you need. Use a unique slug starting with `ap-`. Optionally restrict `allowed_roles`, for example to `["admin"]`. If omitted or empty, all signed-in users can see the enabled app.
-3. Run the following command from the repository root. The overlay connects only the backend and the runtime to a dedicated network and publishes no runtime port on the host.
+3. Run the following command from the repository root. The overlay connects the backend, installer and runtime to a dedicated network without publishing installer or runtime ports on the host.
 
    ```bash
    docker compose -f docker-compose.yml -f docker-compose.pieces.yml up -d --build
@@ -38,9 +47,11 @@ All users and tasks in a Wegent deployment can share one `piece-runtime` service
 
 The example includes reviewed read-only actions. GitHub and GitLab can read specific issues and requests on GitHub.com and GitLab.com. Slack returns channel details, Notion reads page properties, Jira Cloud looks up issues and Google Sheets reads spreadsheet metadata. Self-managed GitLab endpoints, arbitrary API calls and write actions are currently unsupported.
 
-### Import, upgrade and roll back without restarting
+Compose creates a persistent `piece-marketplace` volume. The installer can write to it and the runtime mounts it read-only. Outside Compose, point the backend's `PIECE_INSTALLER_URL` to the private installer and mount the same storage as `PIECE_LIBRARY_DIR` on the installer and `PIECE_MARKETPLACE_DIR` on each runtime replica. All three services share `PIECE_RUNTIME_KEY`. Allow the installer to reach only `cloud.activepieces.com` and `registry.npmjs.org`. It receives no user credentials and never executes downloaded code. Tool calls run third-party code in a dedicated subprocess after activation. Apply container egress controls as well.
 
-Once the deployment has a release library, adding a compatible connector needs no Wegent code changes, image rebuild or service restart. Operators review and publish packages. Administrators select the tools and audience. Users connect their own accounts.
+### Optional offline import, upgrades and rollback
+
+Marketplace users can skip manual publication. For air-gapped deployments or an independent review process, use the separate local library. Each library supports up to 128 published releases.
 
 **1. Prepare the library.** Compose mounts `piece-runtime/library` read-only in the runtime by default. Set `PIECE_LIBRARY_PATH` to use a different absolute host path. Outside Compose, set `PIECE_LIBRARY_DIR` on the runtime. Restrict writes to trusted publishers and ensure all runtime replicas can read the same files. The filesystem must support hard links. Keep the manifests and bundles together, up to 128 releases.
 
@@ -74,7 +85,7 @@ The command returns a release `digest` covering both package and policy. Publish
 }
 ```
 
-**4. Enable the app.** Go to **System Administration → App Connections → Import Activepieces**. Choose a release, verify its digest, set a name and unique `ap-` slug, choose the audience and tools, then select **Import and enable**. Users can find the app or connect their account in **Settings → Integrations → App Connections**. With the slug `ap-json`, call `ap-json__convert_text_to_json` with `{"text":"42"}` and check for `42`.
+**4. Enable the app.** Go to **System Administration → App Connections → Import local release**. Choose a release, verify its digest, set a name and unique `ap-` slug, choose the audience and tools, then select **Import and enable**. Users can find the app or connect their account in **Settings → Integrations → App Connections**. With the slug `ap-json`, call `ap-json__convert_text_to_json` with `{"text":"42"}` and check for `42`.
 
 **5. Switch releases.** Select **Manage**, choose a newer or older release of the same package, review the tools and authentication, then confirm. Changing the published configuration, upgrading, rolling back or disabling the app invalidates old grants. Users must reconnect. Keep older releases available for rollback. Disable all apps referencing a release before removing its manifest and bundle. Disabling works while the runtime is offline.
 

@@ -32,7 +32,7 @@ function regularFile(stat, limit) {
   return stat.isFile() && stat.size > 0 && stat.size <= limit
 }
 
-async function readVerified(path, digest, limit) {
+export async function readBounded(path, limit) {
   const file = await open(path, flags)
   try {
     const stat = await file.stat()
@@ -45,12 +45,17 @@ async function readVerified(path, digest, limit) {
       if (!bytesRead) throw new InvalidRelease('Truncated release file')
       offset += bytesRead
     }
-    if (createHash('sha256').update(bytes).digest('hex') !== digest)
-      throw new InvalidRelease('Release digest mismatch')
     return bytes
   } finally {
     await file.close()
   }
+}
+
+export async function readVerified(path, digest, limit) {
+  const bytes = await readBounded(path, limit)
+  if (createHash('sha256').update(bytes).digest('hex') !== digest)
+    throw new InvalidRelease('Release digest mismatch')
+  return bytes
 }
 
 async function readManifest(path, digest) {
