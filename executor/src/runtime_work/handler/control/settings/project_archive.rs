@@ -7,40 +7,57 @@ impl RuntimeWorkRpcHandler {
         thread: Option<&str>,
         project: &str,
         index: &CodexGlobalProjectIndex,
+        catalog: Option<&RuntimeTaskLink>,
         resolve: impl FnOnce(&str) -> String,
     ) -> Result<bool, AppIpcError> {
-        let (cloud, path) = self
-            .store
-            .read_loaded_retained_task(id, |link| {
-                if restricted_execution(link) {
-                    return Err(control_target_restriction(
-                        &self.device_id,
-                        id,
-                        link.runtime_handle.get("origin"),
-                    ));
-                }
-                if link.thread_id.as_deref() != thread
-                    || link.status == "archived"
-                    || thread.is_some_and(|id| index.is_projectless_thread(id))
+        let validate = |link: &RuntimeTaskLink| {
+            if restricted_execution(link) {
+                return Err(control_target_restriction(
+                    &self.device_id,
+                    id,
+                    link.runtime_handle.get("origin"),
+                ));
+            }
+            if link.thread_id.as_deref() != thread
+                || link.status == "archived"
+                || thread.is_some_and(|id| index.is_projectless_thread(id))
+            {
+                return Err(invalid());
+            }
+            let assigned = Self::assigned_sidebar_project(link, index);
+            if assigned.is_none()
+                && (link.workspace_kind() == "chat"
+                    || thread.is_some_and(|id| index.sidebar_project_key_for_thread(id).is_some()))
+            {
+                return Err(invalid());
+            }
+            let path = match assigned.or_else(|| Self::direct_task_project(link, index)) {
+                Some(p) if p.key == project && p.remote_host_id.is_none() => None,
+                Some(_) => return Err(invalid()),
+                None => Some(link.workspace_path.clone()),
+            };
+            Ok((cloud_bound(link), path))
+        };
+        let (cloud, path) = match self.store.read_loaded_retained_task(id, validate) {
+            Some(result) => result?,
+            None => {
+                let link = catalog.ok_or_else(invalid)?;
+                if thread != Some(id)
+                    || link.local_task_id != id
+                    || link.ephemeral
+                    || !is_codex_runtime(&link.runtime)
+                    || self.store.has_loaded_tombstone(id)
+                    || !matches!(
+                        self.store
+                            .loaded_public_catalog_thread(id, RuntimeTaskLink::list_summary),
+                        Some(None)
+                    )
                 {
                     return Err(invalid());
                 }
-                let assigned = Self::assigned_sidebar_project(link, index);
-                if assigned.is_none()
-                    && (link.workspace_kind() == "chat"
-                        || thread
-                            .is_some_and(|id| index.sidebar_project_key_for_thread(id).is_some()))
-                {
-                    return Err(invalid());
-                }
-                let path = match assigned.or_else(|| Self::direct_task_project(link, index)) {
-                    Some(p) if p.key == project && p.remote_host_id.is_none() => None,
-                    Some(_) => return Err(invalid()),
-                    None => Some(link.workspace_path.clone()),
-                };
-                Ok((cloud_bound(link), path))
-            })
-            .ok_or_else(invalid)??;
+                validate(link)?
+            }
+        };
         if let Some(path) = path {
             let group = resolve(&path);
             if index
@@ -57,15 +74,16 @@ impl RuntimeWorkRpcHandler {
     // Recheck the approved binding at execution, including after that wait.
     pub(in crate::runtime_work::handler) fn check_project_archive(
         &self,
-        id: &str,
+        link: &RuntimeTaskLink,
         expected: &Value,
     ) -> Result<(), AppIpcError> {
         let index = CodexGlobalProjectIndex::load();
         let cloud = self.archive_binding(
-            id,
+            &link.local_task_id,
             expected["threadId"].as_str(),
             expected["project"].as_str().ok_or_else(invalid)?,
             &index,
+            Some(link),
             |path| {
                 self.worktrees.source_path_resolver()(path)
                     .unwrap_or_else(|| crate::runtime_work::util::workspace_group_path(path))
@@ -81,9 +99,9 @@ impl RuntimeWorkRpcHandler {
         &self,
         selection: &Value,
         project: &str,
+        catalog: &BTreeMap<String, RuntimeTaskLink>,
     ) -> Result<Vec<String>, AppIpcError> {
         let tasks = selection["tasks"].as_array().ok_or_else(invalid)?;
-        self.store.refresh_index_from_disk_if_changed();
         let index = CodexGlobalProjectIndex::load();
         let mut cloud_tasks = Vec::new();
         let resolver = std::cell::OnceCell::new();
@@ -99,7 +117,14 @@ impl RuntimeWorkRpcHandler {
         };
         for task in tasks {
             let id = task[0].as_str().ok_or_else(invalid)?;
-            if self.archive_binding(id, task[1].as_str(), project, &index, &mut resolve)? {
+            if self.archive_binding(
+                id,
+                task[1].as_str(),
+                project,
+                &index,
+                catalog.get(id),
+                &mut resolve,
+            )? {
                 cloud_tasks.push(id.to_owned());
             }
         }
@@ -118,8 +143,50 @@ impl RuntimeWorkRpcHandler {
         let project = args["target"].as_str().ok_or_else(invalid)?.to_owned();
         let handler = self.clone();
         let selection = selection.take();
+        // Desktop discovery can include threads beyond the first native catalog page.
+        let (selection, missing) = tokio::task::spawn_blocking(move || {
+            handler.store.refresh_index_from_disk_if_changed();
+            let missing = selection["tasks"]
+                .as_array()
+                .ok_or_else(invalid)?
+                .iter()
+                .filter_map(|entry| {
+                    entry[0]
+                        .as_str()
+                        .filter(|id| entry[1].as_str() == Some(*id))
+                })
+                .filter(|id| {
+                    handler
+                        .store
+                        .read_loaded_retained_task(id, |_| ())
+                        .is_none()
+                })
+                .map(str::to_owned)
+                .collect::<std::collections::BTreeSet<_>>();
+            Ok::<_, AppIpcError>((selection, missing))
+        })
+        .await
+        .map_err(|_| invalid())??;
+        let handler = self.clone();
+        let mut catalog = BTreeMap::new();
+        let mut native = stream::iter(missing)
+            .map(|id: String| async move {
+                let link = self.native_archive_link(&id).await?;
+                Ok::<_, AppIpcError>((id, link))
+            })
+            .buffer_unordered(4);
+        while let Some(result) = native.next().await {
+            let (id, link) = result?;
+            catalog.insert(id, link);
+        }
         let (mut selection, cloud_tasks) = tokio::task::spawn_blocking(move || {
-            let ids = handler.archive_cloud_targets(&selection, &project)?;
+            if !catalog.is_empty() {
+                handler
+                    .store
+                    .refresh_catalog_visibility()
+                    .map_err(|_| invalid())?;
+            }
+            let ids = handler.archive_cloud_targets(&selection, &project, &catalog)?;
             Ok::<_, AppIpcError>((selection, ids))
         })
         .await

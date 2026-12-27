@@ -1114,6 +1114,7 @@ export function createWorkbenchDataRefreshSource(
     const results = await Promise.allSettled([devicesRequest, runtimeRequest])
     if (!isCurrent() || refreshRevision !== workListRefreshRevision) return
     const devicesResult = results[0]
+    if (results[1].status === 'fulfilled' && results[1].value) options?.onRuntimeWorkRefreshed?.()
     if (
       options?.syncCloud !== false &&
       devicesResult.status === 'fulfilled' &&

@@ -193,12 +193,18 @@ export async function manageProject(
       name,
       beforeRegister: check,
     })
-    const refreshed = await read()
-      .refreshWorkLists({ syncCloud: false, refreshDevices: false })
-      .then(
-        () => true,
-        () => false
-      )
+    let refreshed = false
+    await read()
+      .refreshWorkLists({
+        syncCloud: false,
+        refreshDevices: false,
+        onRuntimeWorkRefreshed: () => {
+          refreshed = true
+        },
+      })
+      .catch(() => {
+        refreshed = false
+      })
     return { schema, settings: { project_id: target, permanentWorktree: name, refreshed } }
   }
   if ('archiveConversations' in patch) {

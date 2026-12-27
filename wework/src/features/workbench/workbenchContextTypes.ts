@@ -102,6 +102,7 @@ export type ArchiveRuntimeTaskResult = {
 }
 
 export type RefreshWorkLists = (options?: {
+  onRuntimeWorkRefreshed?: () => void
   syncCloud?: boolean
   refreshDevices?: boolean
   unarchivedTasks?: RuntimeTaskAddress[]
