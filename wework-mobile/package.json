@@ -66,7 +66,8 @@
     "react-native-webview": "13.16.1",
     "react-native-worklets": "0.10.1",
     "socket.io-client": "^4.8.3",
-    "sorted-btree": "2.1.0"
+    "sorted-btree": "2.1.0",
+    "yaml": "2.9.0"
   },
   "devDependencies": {
     "@types/node": "^26.4.0",

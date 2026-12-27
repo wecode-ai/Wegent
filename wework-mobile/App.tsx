@@ -39,6 +39,7 @@ import {
 import { PhoneStandaloneModelEditorScreen } from '@/components/PhoneStandaloneModelEditorScreen'
 import { PhoneProviderScreen } from '@/components/PhoneProviderScreen'
 import { PhoneProviderEditorScreen } from '@/components/PhoneProviderEditorScreen'
+import { PhoneToolsScreen } from '@/components/PhoneToolsScreen'
 import { phoneLocalModels } from '@/services/phoneLocalModels'
 import { useMobileDiagnostics } from '@/hooks/useMobileDiagnostics'
 import { darkTheme, lightTheme } from '@/theme'
@@ -56,6 +57,7 @@ import { TelemetryConsentDialog } from '@/components/TelemetryConsentDialog'
 type SettingsStackParamList = {
   settingsHome: undefined
   localExecution: undefined
+  localTools: { section: 'skills' | 'environment' | 'mcp' }
   localModels: undefined
   provider: { providerId: string }
   providerEditor: { providerId?: string } | undefined
@@ -537,11 +539,25 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                         auth={auth}
                         status={local.status}
                         localError={local.error}
+                        devices={runtime.devices}
+                        cloudConnected={runtime.cloudConnected}
                         onClose={rootNavigation.goBack}
+                        onLocalSettings={section => navigation.navigate('localTools', { section })}
                         onModels={() => navigation.navigate('localModels')}
                         onExecution={() => navigation.navigate('localExecution')}
                         onBackend={() => navigation.navigate('backendLogin')}
                         onPrivacy={() => navigation.navigate('privacyPolicy')}
+                      />
+                    )}
+                  </SettingsStack.Screen>
+                  <SettingsStack.Screen name="localTools">
+                    {({ navigation, route }) => (
+                      <PhoneToolsScreen
+                        section={route.params.section}
+                        runtime={local.runtime}
+                        status={local.status}
+                        onBack={navigation.goBack}
+                        onExecution={() => navigation.navigate('localExecution')}
                       />
                     )}
                   </SettingsStack.Screen>
@@ -551,6 +567,10 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                         runtime={local.runtime}
                         status={local.status}
                         onBack={navigation.goBack}
+                        onChanged={refreshLocal}
+                        onConnection={providerId =>
+                          navigation.navigate('providerEditor', { providerId })
+                        }
                         onAdd={() => navigation.navigate('providerEditor')}
                         onEdit={id => navigation.navigate('provider', { providerId: id })}
                         onAddStandalone={() => navigation.navigate('standaloneModelEditor')}
@@ -631,6 +651,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                   <SettingsStack.Screen name="codexAccount">
                     {({ navigation }) => (
                       <CodexAccountScreen
+                        onExecution={() => navigation.navigate('localExecution')}
                         runtime={local.runtime}
                         status={local.status}
                         error={local.error}

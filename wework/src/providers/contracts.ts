@@ -1,3 +1,4 @@
+import type { RuntimeProviderAccounts } from './accountContracts'
 import type {
   ModelOptions,
   ModelSelectionConfig,
@@ -278,19 +279,7 @@ export type LocalExecutorRequest = <T>(
   params?: Record<string, unknown>
 ) => Promise<T>
 
-export interface RuntimeProviderAccount {
-  id: string
-  accountType: string
-  email: string | null
-  planType: string | null
-  createdAt: number
-  lastUsedAt: number
-}
-
-export interface RuntimeProviderAccounts {
-  activeAccountId: string | null
-  accounts: RuntimeProviderAccount[]
-}
+export type { RuntimeProviderAccount, RuntimeProviderAccounts } from './accountContracts'
 
 export interface RuntimeProviderLoginStart {
   type: string

@@ -1,7 +1,6 @@
-import { StyleSheet, View } from 'react-native'
-import { Button, Text, useTheme } from 'react-native-paper'
+import { Pressable, StyleSheet, View } from 'react-native'
+import { Text, useTheme } from 'react-native-paper'
 import { mobileTokens } from '@/mobileTokens'
-import { MODEL_DATA_SHARING_NOTICE } from '@/services/privacyPolicy'
 
 export function ModelPrivacyNotice({
   testID,
@@ -21,17 +20,18 @@ export function ModelPrivacyNotice({
       ]}
     >
       <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant, lineHeight: 19 }}>
-        {MODEL_DATA_SHARING_NOTICE}
+        发送任务时，所选模型服务会处理消息、附件、相关文件和工具输出。
       </Text>
-      <Button
-        testID={`${testID}-read`}
+      <Pressable
+        testID={testID + '-read'}
+        accessibilityRole="link"
         onPress={onReadPolicy}
-        textColor={theme.colors.onSurface}
         style={styles.link}
-        contentStyle={styles.linkContent}
       >
-        阅读隐私政策
-      </Button>
+        <Text variant="bodyMedium" style={{ color: tokens.accentInk }}>
+          阅读隐私政策
+        </Text>
+      </Pressable>
     </View>
   )
 }
@@ -45,6 +45,5 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  link: { alignSelf: 'flex-start', marginLeft: -12 },
-  linkContent: { minHeight: 44 },
+  link: { alignSelf: 'flex-start', justifyContent: 'center', minHeight: 48 },
 })

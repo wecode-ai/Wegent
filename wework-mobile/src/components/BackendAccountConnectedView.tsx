@@ -162,13 +162,10 @@ export function BackendAccountConnectedView({
             ]}
           >
             <View
-              style={[
-                styles.statusDot,
-                { backgroundColor: theme.dark ? '#4ADE80' : '#16A34A' },
-              ]}
+              style={[styles.statusDot, { backgroundColor: theme.dark ? '#4ADE80' : '#16A34A' }]}
             />
             <Text style={[styles.statusText, { color: theme.dark ? '#4ADE80' : '#15803D' }]}>
-              已连接云端工作台
+              已登录 Wegent
             </Text>
           </View>
         </View>
@@ -228,19 +225,13 @@ export function BackendAccountConnectedView({
               styles.disconnectPill,
               {
                 backgroundColor: tokens.cardSurface,
-                borderColor: theme.dark
-                  ? 'rgba(248, 113, 113, 0.28)'
-                  : 'rgba(220, 38, 38, 0.2)',
+                borderColor: theme.dark ? 'rgba(248, 113, 113, 0.28)' : 'rgba(220, 38, 38, 0.2)',
               },
               pressed && styles.pressed,
             ]}
             testID="disconnect-backend"
           >
-            <Ionicons
-              color={theme.dark ? '#F87171' : '#DC2626'}
-              name="log-out-outline"
-              size={18}
-            />
+            <Ionicons color={theme.dark ? '#F87171' : '#DC2626'} name="log-out-outline" size={18} />
             <Text style={[styles.disconnectLabel, { color: theme.dark ? '#F87171' : '#DC2626' }]}>
               退出 Wegent 登录
             </Text>

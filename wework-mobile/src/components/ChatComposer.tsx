@@ -18,6 +18,7 @@ import { Image, Keyboard, Platform, Pressable, StyleSheet, TextInput, View } fro
 import { ActivityIndicator, Menu, Text, useTheme } from 'react-native-paper'
 
 import { composerLogoUrl, composerMessage } from '@/domain/composerApps'
+import { appendComposerAttachments } from '@/domain/composerAttachment'
 import { chatComposerPresentation } from '@/domain/chatComposerPresentation'
 import { predictionEdit } from '@/domain/replyPrediction'
 import { useReplyPrediction } from '@/hooks/useReplyPrediction'
@@ -36,7 +37,7 @@ import {
   mimeTypeFromName,
   submittedAttachment,
 } from '@/domain/mobileUploadPreview'
-import { ComposerAttachmentStrip, type ComposerAttachmentItem } from './ComposerAttachmentStrip'
+import { ComposerAttachmentStrip } from './ComposerAttachmentStrip'
 import { ComposerContextMenu, type ComposerMenuAnchor } from './ComposerContextMenu'
 import { VoiceGlyph, VoiceInputBar } from './VoiceInputBar'
 import { useMobileFilePreview } from './files/FilePreviewContext'
@@ -430,24 +431,7 @@ export function ChatComposer({
     setUploading(true)
     try {
       await uploadAttachmentBatch(assets, signal, onUploadAttachment, uploaded => {
-        const composerAttachments = uploaded.map<ComposerAttachmentItem>((attachment, index) => ({
-          id: attachment.id,
-          filename: assets[index]?.name || attachment.filename,
-          file_size: attachment.fileSize,
-          mime_type: attachment.mimeType,
-          status: 'ready',
-          file_extension: /\.[^.]+$/.exec(assets[index]?.name || attachment.filename)?.[0] ?? '',
-          created_at: new Date().toISOString(),
-          ...(attachment.localPath ? { local_path: attachment.localPath } : {}),
-          ...(attachment.workspaceFile ? { workspace_file: attachment.workspaceFile } : {}),
-          ...(assets[index]?.mimeType.startsWith('image/')
-            ? { previewUri: assets[index]?.uri, local_preview_url: assets[index]?.uri }
-            : {}),
-        }))
-        setAttachments(current => {
-          const ids = new Set(current.map(item => item.id))
-          return [...current, ...composerAttachments.filter(item => !ids.has(item.id))]
-        })
+        setAttachments(current => appendComposerAttachments(current, uploaded, assets))
       })
     } catch (cause) {
       if (!signal.aborted) {

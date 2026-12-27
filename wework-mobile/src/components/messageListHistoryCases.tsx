@@ -603,7 +603,93 @@ export function messageListHistoryCases(fixture: HistoryFixture) {
     expect(JSON.stringify(fixture.renderer.toJSON())).not.toMatch(/已缓存|待加载|未加载/)
   })
 
-  it('paginates stacked image attachments and reflects real leased MobileFileStore cache state', async () => {
+  function attachmentViewport() {
+    const layout = {
+      scroll: 0,
+      scrollLength: 240,
+      positionByKey: () => 20,
+      listen: () => () => {},
+      listenToPosition: () => () => {},
+    }
+    fixture.listRef.current = { getState: () => layout } as unknown as LegendListRef
+    return {
+      place(id: string, y: number) {
+        const strip = fixture.renderer.root.findByProps({ testID: 'message-attachments-' + id })
+        const row = strip.props.horizontal ? strip.parent! : strip
+        return act(() => row.props.onLayout({ nativeEvent: { layout: { y } } }))
+      },
+      swipe(index: number) {
+        const strip = fixture.renderer.root.findByProps({ testID: 'message-attachments-user' })
+        return act(() => strip.props.onViewableItemsChanged({ viewableItems: [{ index }] }))
+      },
+      scroll(offset: number) {
+        layout.scroll = offset
+        return act(() => list().onScroll({}))
+      },
+    }
+  }
+
+  function cacheStatus(id: string) {
+    const tile = button('message-attachment-' + id)
+    expect(tile.findByProps({ testID: 'message-image-cache-state-' + id })).toBeDefined()
+    return tile.props.accessibilityValue.text
+  }
+
+  it('loads only visible history tiles and releases reads interrupted by scrolling', async () => {
+    const viewport = attachmentViewport()
+    const attachments = Array.from({ length: 10 }, (_, id) => ({
+      id: id + 1,
+      filename: id + '.png',
+      file_size: 42,
+      mime_type: 'image/png',
+      status: 'ready' as const,
+      file_extension: '.png',
+      created_at: '',
+    }))
+    const pending = Promise.withResolvers<void>()
+    const release = vi.fn()
+    const acquireAttachmentImage = vi.fn(async (image: { id: number }, signal: AbortSignal) => {
+      await pending.promise
+      return { release: () => release(image.id, signal.aborted) }
+    })
+    preview.current = {
+      target: null,
+      cachedAttachmentUri: () => null,
+      isAttachmentPreviewable: () => true,
+      acquireAttachmentImage,
+    } as unknown as MobileFilePreviewActions
+    await render([{ ...user, attachments }])
+    try {
+      await viewport.swipe(0)
+      await viewport.place(user.id, 900)
+      expect(acquireAttachmentImage).not.toHaveBeenCalled()
+      await viewport.scroll(900)
+      expect(cacheStatus('user-1')).toBe('加载中')
+      await viewport.swipe(9)
+      expect(acquireAttachmentImage.mock.calls[0]![1].aborted).toBe(true)
+      expect(cacheStatus('user-10')).toBe('加载中')
+      await viewport.scroll(0)
+      expect(acquireAttachmentImage.mock.calls[1]![1].aborted).toBe(true)
+      await viewport.scroll(900)
+      await viewport.swipe(0)
+      expect(acquireAttachmentImage.mock.calls.map(([image]) => image.id)).toEqual([1, 10, 10, 1])
+      expect(acquireAttachmentImage.mock.calls[2]![1].aborted).toBe(true)
+      expect(acquireAttachmentImage.mock.calls[3]![1].aborted).toBe(false)
+    } finally {
+      await act(() => pending.resolve())
+    }
+    expect(release.mock.calls).toEqual([
+      [1, true],
+      [10, true],
+      [10, true],
+    ])
+    await viewport.scroll(0)
+    expect(release).toHaveBeenCalledTimes(4)
+    expect(release).toHaveBeenLastCalledWith(1, true)
+  })
+
+  it('swipes through image attachments and reflects leased MobileFileStore cache state', async () => {
+    const viewport = attachmentViewport()
     const first = {
       id: 101,
       filename: 'first.png',
@@ -679,12 +765,11 @@ export function messageListHistoryCases(fixture: HistoryFixture) {
       openChanges: vi.fn(),
     }
     await render([{ ...user, attachments: [first, second] }])
+    await viewport.place(user.id, 68)
+    expect(acquireCachedAttachment).not.toHaveBeenCalled()
+    await viewport.swipe(0)
     expect(acquireCachedAttachment).toHaveBeenCalledTimes(1)
-    expect(
-      fixture.renderer.root
-        .findByProps({ testID: 'message-image-cache-state-user-101' })
-        .findByType('Text' as never).props.children
-    ).toBe('已缓存')
+    expect(cacheStatus('user-101')).toBe('已缓存')
     expect(
       fixture.renderer.root.findByProps({ testID: 'message-image-cached-user-101' }).props.source
     ).toEqual({ uri: 'file:///cache/first.png' })
@@ -694,14 +779,10 @@ export function messageListHistoryCases(fixture: HistoryFixture) {
     expect(acquireCachedAttachment).toHaveBeenCalledTimes(1)
     expect(releases.get(101)).not.toHaveBeenCalled()
 
-    // Paging to an uncached image releases the previous lease and shows uncached immediately.
-    await act(() => button('message-image-next-user').props.onPress())
+    // Swiping to an uncached image releases the previous lease immediately.
+    await viewport.swipe(1)
     expect(releases.get(101)).toHaveBeenCalledOnce()
-    expect(
-      fixture.renderer.root
-        .findByProps({ testID: 'message-image-cache-state-user-102' })
-        .findByType('Text' as never).props.children
-    ).toBe('未加载')
+    expect(cacheStatus('user-102')).toBe('未加载')
     expect(
       fixture.renderer.root.findAllByProps({ testID: 'message-image-cached-user-102' })
     ).toHaveLength(0)
@@ -711,11 +792,7 @@ export function messageListHistoryCases(fixture: HistoryFixture) {
       cache.set(102, 'file:///cache/second.png')
       notify(102)
     })
-    expect(
-      fixture.renderer.root
-        .findByProps({ testID: 'message-image-cache-state-user-102' })
-        .findByType('Text' as never).props.children
-    ).toBe('已缓存')
+    expect(cacheStatus('user-102')).toBe('已缓存')
     expect(
       fixture.renderer.root.findByProps({ testID: 'message-image-cached-user-102' }).props.source
     ).toEqual({ uri: 'file:///cache/second.png' })
@@ -726,11 +803,7 @@ export function messageListHistoryCases(fixture: HistoryFixture) {
     )
     expect(releases.get(102)).toHaveBeenCalledOnce()
     expect(invalidateAttachmentCache).toHaveBeenCalledWith(second, 'file:///cache/second.png')
-    expect(
-      fixture.renderer.root
-        .findByProps({ testID: 'message-image-cache-state-user-102' })
-        .findByType('Text' as never).props.children
-    ).toBe('未加载')
+    expect(cacheStatus('user-102')).toBe('未加载')
 
     await act(() => button('message-attachment-user-102').props.onPress())
     expect(openAttachment).toHaveBeenCalledWith(second)
@@ -803,14 +876,17 @@ export function messageListHistoryCases(fixture: HistoryFixture) {
       openChanges: vi.fn(),
     }
 
+    const viewport = attachmentViewport()
     const submitted = submittedAttachment({ ...image, previewUri: 'file:///photo.png' })
     await render([{ ...user, id: 'img-only', content: '   ', attachments: [submitted] }])
+    await viewport.place('img-only', 0)
     const picked = fixture.renderer.root.findByProps({
       testID: 'message-image-cached-img-only-201',
     })
     expect(picked.props.source).toEqual({ uri: 'file:///photo.png' })
     expect(acquireAttachmentImage).not.toHaveBeenCalled()
     await act(() => picked.props.onError())
+    expect(acquireAttachmentImage).not.toHaveBeenCalled()
     await render([{ ...user, id: 'img-only', content: '   ', attachments: [image] }])
     // Outer user container keeps message-img-only without rendering an empty Pressable bubble.
     expect(fixture.renderer.root.findByProps({ testID: 'message-img-only' }).type).toBe('View')
@@ -822,12 +898,9 @@ export function messageListHistoryCases(fixture: HistoryFixture) {
 
     // Unpreviewable desktop-local attachment does not trigger remote fetch and labels clearly.
     await render([{ ...user, id: 'desktop-img', content: '', attachments: [desktopOnly] }])
+    await viewport.place('desktop-img', 0)
     expect(acquireAttachmentImage).toHaveBeenCalledTimes(1)
-    expect(
-      fixture.renderer.root
-        .findByProps({ testID: 'message-image-cache-state-desktop-img--1' })
-        .findByType('Text' as never).props.children
-    ).toBe('仅桌面端可见')
+    expect(cacheStatus('desktop-img--1')).toBe('仅桌面端可见')
   })
 
   it('halts automatic re-downloads when a freshly fetched image fails to decode and invalidates cache', async () => {
@@ -895,7 +968,9 @@ export function messageListHistoryCases(fixture: HistoryFixture) {
       openChanges: vi.fn(),
     }
 
+    const viewport = attachmentViewport()
     await render([{ ...user, id: 'broken-img', content: '', attachments: [corruptImage] }])
+    await viewport.place('broken-img', 0)
     expect(acquireAttachmentImage).toHaveBeenCalledTimes(1)
     expect(
       fixture.renderer.root.findByProps({ testID: 'message-image-cached-broken-img-301' }).props
@@ -913,10 +988,6 @@ export function messageListHistoryCases(fixture: HistoryFixture) {
       'file:///cache/run-1/broken.svg'
     )
     expect(acquireAttachmentImage).toHaveBeenCalledTimes(1)
-    expect(
-      fixture.renderer.root
-        .findByProps({ testID: 'message-image-cache-state-broken-img-301' })
-        .findByType('Text' as never).props.children
-    ).toBe('未加载')
+    expect(cacheStatus('broken-img-301')).toBe('未加载')
   })
 }

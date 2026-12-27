@@ -6,6 +6,16 @@ struct RuntimeProfile: Equatable {
 }
 
 enum RuntimeProfiles {
+  static func matchesVersion(_ stamp: Data, manifest: [String: Any]) -> Bool {
+    guard let expected = manifest["rootfsSha256"] as? String, !expected.isEmpty else { return false }
+    if stamp == Data(expected.utf8) { return true }
+    guard let installed = try? JSONDecoder().decode([String: String].self, from: stamp) else { return false }
+    return ["rootfsSha256", "baseRootfsSha256", "executorSha256"].allSatisfy { key in
+      guard let digest = manifest[key] as? String, !digest.isEmpty else { return false }
+      return installed[key] == digest
+    }
+  }
+
   enum Failure: Error {
     case symbolicLink
     case notDirectory

@@ -4,7 +4,7 @@ import { Button, Text, useTheme } from 'react-native-paper'
 import policies from '@/content/mobilePrivacyPolicy.json'
 import { mobileTokens } from '@/mobileTokens'
 import { openPrivacyPolicy } from '@/services/privacyPolicy'
-import { SettingsPage } from './SettingsScreen'
+import { Page as SettingsPage, Segment } from './LocalSettingsUI'
 
 export function PrivacyPolicyScreen({ onBack }: { onBack: () => void }) {
   const theme = useTheme()
@@ -12,27 +12,19 @@ export function PrivacyPolicyScreen({ onBack }: { onBack: () => void }) {
   const [language, setLanguage] = useState<'zh' | 'en'>('zh')
   const policy = policies[language]
   return (
-    <SettingsPage title={language === 'zh' ? '隐私政策' : 'Privacy Policy'} onBack={onBack}>
-      <View style={styles.languages}>
-        {(['zh', 'en'] as const).map(value => {
-          const selected = language === value
-          return (
-            <Button
-              key={value}
-              testID={`privacy-language-${value}`}
-              accessibilityState={{ selected }}
-              mode={selected ? 'contained' : 'contained-tonal'}
-              buttonColor={selected ? tokens.primaryFill : tokens.compactTagBg}
-              textColor={selected ? tokens.primaryInk : theme.colors.onSurface}
-              onPress={() => setLanguage(value)}
-              contentStyle={styles.action}
-              style={styles.pill}
-            >
-              {value === 'zh' ? '中文' : 'English'}
-            </Button>
-          )
-        })}
-      </View>
+    <SettingsPage
+      title={language === 'zh' ? '隐私政策' : 'Privacy Policy'}
+      onBack={onBack}
+      tabs={
+        <Segment
+          id="privacy-language"
+          items={['zh', 'en'] as const}
+          value={language}
+          labels={{ zh: '中文', en: 'English' }}
+          onChange={setLanguage}
+        />
+      }
+    >
       <View
         style={[
           styles.card,
@@ -79,7 +71,6 @@ export function PrivacyPolicyScreen({ onBack }: { onBack: () => void }) {
 }
 
 const styles = StyleSheet.create({
-  languages: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   card: {
     borderRadius: 20,
     borderWidth: StyleSheet.hairlineWidth,
@@ -87,7 +78,7 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   pill: { borderRadius: 22 },
-  action: { minHeight: 46 },
+  action: { minHeight: 48 },
   section: { gap: 10 },
   paragraph: { lineHeight: 26 },
 })

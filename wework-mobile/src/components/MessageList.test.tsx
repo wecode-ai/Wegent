@@ -4,12 +4,14 @@ import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
 import { KeyboardAwareLegendList } from '@legendapp/list/keyboard'
 import type { LegendListRef } from '@legendapp/list/react-native'
 import React, { type ComponentProps, type ReactNode, type RefObject } from 'react'
-import { Keyboard, Platform, StyleSheet, View } from 'react-native'
+import { Image, Keyboard, Platform, StyleSheet, View } from 'react-native'
 import { ActivityIndicator } from 'react-native-paper'
 import type { SharedValue } from 'react-native-reanimated'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { composerAttachment } from '@/domain/composerAttachment'
+import { submittedAttachment } from '@/domain/mobileUploadPreview'
 import { requestUserInputPayloadKey } from '@/domain/requestUserInput'
 import { useMobileTranscript } from '@/hooks/useMobileTranscript'
 import { useMobileUserInput } from '@/hooks/useMobileUserInput'
@@ -53,6 +55,13 @@ vi.mock('react-native', () => ({
       Array.isArray(style) ? Object.assign({}, ...style.flat(Infinity).filter(Boolean)) : style,
   },
   View: 'View',
+  FlatList: ({ data, renderItem, ...props }: ListBoundaryProps) => (
+    <View {...props}>
+      {data.map((item, index) => (
+        <React.Fragment key={item.id}>{renderItem({ item, index, data })}</React.Fragment>
+      ))}
+    </View>
+  ),
   Image: 'Image',
   ScrollView: 'ScrollView',
   Pressable: 'Pressable',
@@ -332,6 +341,76 @@ describe('conversation waiting, streaming and native list integration (PC contra
       expect(button(`message-attachment-${user.id}-42`).props.disabled).toBe(true)
     }
   )
+
+  it('keeps ten files in send order and opens each original even if a picker thumbnail expires', async () => {
+    const openAttachment = vi.fn()
+    const acquireImage = vi.fn()
+    preview.current = {
+      target: null,
+      openAttachment,
+      acquireImage,
+      acquireAttachmentImage: acquireImage,
+    } as unknown as MobileFilePreviewActions
+    const attachments = Array.from({ length: 10 }, (_, id) => {
+      const name = `IMG_${5286 + id}.png`
+      const mimeType = 'image/png'
+      return submittedAttachment(
+        composerAttachment(
+          { id, filename: name, fileSize: 100, mimeType },
+          { name, mimeType, uri: `file:///picker/${name}` }
+        )
+      )
+    })
+    const messages = chatReducer([], {
+      type: 'optimistic-user',
+      id: user.id,
+      content: '看',
+      createdAt: 1,
+      attachments,
+    })
+    await render(messages)
+    const strip = renderer!.root.findByProps({ testID: 'message-attachments-user' })
+    expect(strip.props.horizontal).toBe(true)
+    expect(strip.props.keyboardShouldPersistTaps).toBe('handled')
+    expect(strip.findAllByType('Text' as never)).toHaveLength(0)
+    const tiles = strip.findAllByProps({ accessibilityRole: 'button' })
+    expect(tiles.map(tile => tile.props.accessibilityLabel)).toEqual(
+      attachments.map(file => `预览 ${file.filename}`)
+    )
+    const image = tiles[0].findByType(Image)
+    expect(image.props.source.uri).toBe(attachments[0].local_preview_url)
+    await act(() => image.props.onError())
+    expect(tiles[0].findByType('Icon' as never).props.name).toBe('image-outline')
+    expect(tiles[1].findByType(Image).props.source.uri).toBe(attachments[1].local_preview_url)
+    expect(acquireImage).not.toHaveBeenCalled()
+    for (const tile of tiles) await act(() => tile.props.onPress())
+    expect(openAttachment.mock.calls.map(([file]) => file)).toEqual(attachments)
+  })
+
+  it('keeps attachment-only guidance editable without loading device URLs from history', async () => {
+    const attachment = {
+      id: 1,
+      filename: 'photo.png',
+      file_size: 123,
+      mime_type: 'image/png',
+      file_extension: '.png',
+      status: 'ready' as const,
+      created_at: '',
+      local_preview_url: 'file:///other-device/photo.png',
+    }
+    const followUp = { canGuide: true, submit: vi.fn(), correct: vi.fn() }
+    await render([{ ...user, content: '', runtimeGuidance: true, attachments: [attachment] }], {
+      followUp,
+    })
+    const row = renderer!.root.findByProps({ testID: 'message-user' })
+    expect(row.findAllByType('Text' as never)).toHaveLength(0)
+    expect(row.findAllByType(Image)).toHaveLength(0)
+    const file = button('message-attachment-user-1')
+    await act(() => file.props.onLongPress({ nativeEvent: { pageX: 12, pageY: 20 } }))
+    expect(renderer!.root.findByType('MessageContextMenu' as never).props.correction.label).toBe(
+      '追加纠正'
+    )
+  })
 
   it.each([true, false])(
     'opens genuine change artifacts, and ordinary file summaries only when a workspace exists (source=%s)',

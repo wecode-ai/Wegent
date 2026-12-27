@@ -108,6 +108,27 @@ function journalEvent(sequence: number, generation = 1): LocalRuntimeEvent {
 type JournalPage = Awaited<ReturnType<NativeLocalRuntime['getEventsAsync']>>
 
 describe('phone-local runtime ownership and lifecycle', () => {
+  it('shares account reads within one generation and prevents late lists from reversing a switch', async () => {
+    const { runtime, native, emit } = fixture()
+    await runtime.initialize()
+    const previous = deferred<unknown>()
+    const entry = (id: string) => ({
+      type: 'response',
+      ok: true,
+      result: { activeAccountId: id, accounts: [{ id, accountType: 'chatgpt' }] },
+    })
+    native.requestAsync.mockReturnValueOnce(previous.promise).mockResolvedValueOnce(entry('new'))
+    const read = runtime.readAccounts()
+    const other = runtime.readAccounts()
+    await runtime.switchAccount('new')
+    previous.resolve(entry('old'))
+    await Promise.all([read, other])
+    expect(runtime.accounts()?.activeAccountId).toBe('new')
+    expect(native.requestAsync).toHaveBeenCalledTimes(2)
+    emit('onRuntimeStatus', { ...runtime.status, generation: 2 })
+    expect(runtime.accounts()).toBeUndefined()
+    expect(runtime.activeAccountType()).toBeUndefined()
+  })
   it('keeps a missing native runtime isolated and rejects local operations explicitly', async () => {
     const runtime = new LocalRuntime(null, scope)
     await runtime.initialize()

@@ -631,7 +631,7 @@ describe('ChatComposer', () => {
       const openAttachment = vi.fn()
       if (enabled)
         preview.current = { target: null, openAttachment } as unknown as MobileFilePreviewActions
-      vi.mocked(getDocumentAsync).mockResolvedValueOnce({
+      vi.mocked(getDocumentAsync).mockResolvedValue({
         canceled: false,
         assets: [
           {
@@ -641,6 +641,14 @@ describe('ChatComposer', () => {
             size: 12,
             lastModified: 1,
           },
+          {
+            name: 'image.png',
+            uri: 'file:///image.png',
+            mimeType: 'image/png',
+            size: 30,
+            lastModified: 1,
+          },
+          // A picker can also repeat an upload ID within a single batch.
           {
             name: 'image.png',
             uri: 'file:///image.png',
@@ -659,9 +667,11 @@ describe('ChatComposer', () => {
           mimeType: asset.mimeType,
         })),
       })
-      await act(() =>
+      const pickDocuments = () =>
         renderer.root.findByType('ComposerContextMenu' as never).props.onPickDocument()
-      )
+      await act(pickDocuments)
+      // Picking the same upload IDs again must keep a single preview for each file.
+      await act(pickDocuments)
       for (const id of [7, 8]) {
         expect(element(`composer-attachment-preview-${id}`).props.disabled).toBe(!enabled)
         if (enabled) await act(() => element(`composer-attachment-preview-${id}`).props.onPress())
@@ -701,6 +711,7 @@ describe('ChatComposer', () => {
         0
       )
       const picked = vi.mocked(props.onSend).mock.calls[0]![1].attachments[1]!
+      expect(picked).not.toHaveProperty('previewUri')
       expect(uploadedImagePreview(picked)).toBe('file:///image.png')
       expect(uploadedImagePreview({ ...picked })).toBeUndefined()
       expect(vi.mocked(props.onSend).mock.calls[0]?.[1].attachments[0]).not.toHaveProperty(

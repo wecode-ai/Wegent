@@ -273,7 +273,7 @@ export function AuthorizationScreen(props: AuthorizationScreenProps) {
 
           <Text style={[styles.footnote, { color: theme.colors.onSurfaceVariant }]}>
             {authorizing
-              ? '请在打开的 Wework 页面中完成授权'
+              ? '请在浏览器里完成授权，然后返回 Wework。'
               : '可随时在设置中切换服务器或管理已连接设备'}
           </Text>
         </View>
