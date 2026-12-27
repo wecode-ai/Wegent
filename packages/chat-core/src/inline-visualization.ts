@@ -2,6 +2,43 @@ import { joinDevicePath } from './device-workspace-path'
 import type { TurnFileChangeItem, TurnFileChangesSummary } from './runtime'
 
 export const MAX_INLINE_VISUALIZATION_BYTES = 1024 * 1024
+export const INITIAL_VISUALIZATION_HEIGHT = 480
+export const MIN_VISUALIZATION_HEIGHT = 120
+export const MAX_VISUALIZATION_HEIGHT = 1200
+export const VISUALIZATION_RESIZE_TYPE = 'wework-inline-visualization-resize'
+
+export function visualizationFrameHeight(height: number) {
+  return Math.min(MAX_VISUALIZATION_HEIGHT, Math.max(MIN_VISUALIZATION_HEIGHT, Math.ceil(height)))
+}
+
+// Measure the standards-mode body, not the root, whose scrollHeight cannot
+// shrink below the current viewport. Overflow inside a scrollable panel stays local.
+// Ignore a viewport-height rule echoing the host's own resize (100vh + padding)
+// or a height breakpoint cycling between two sizes. Width changes always reflow.
+export function visualizationResizeObserver(token: string) {
+  return `(()=>{
+    const body=document.body;
+    let width=innerWidth, viewport=innerHeight, previous;
+    const report=()=>{
+      const measured=Math.ceil(Math.max(body.getBoundingClientRect().height,body.scrollHeight));
+      const height=Math.min(${MAX_VISUALIZATION_HEIGHT + 1},Math.max(${MIN_VISUALIZATION_HEIGHT},measured));
+      const sameWidth=width===innerWidth;
+      const feedback=sameWidth && viewport!==innerHeight && previous===innerHeight &&
+        (height-innerHeight===innerHeight-viewport || (height===viewport && height<innerHeight));
+      width=innerWidth;
+      viewport=innerHeight;
+      if(sameWidth && previous===height) return;
+      previous=height;
+      if(feedback) return;
+      parent.postMessage({type:${JSON.stringify(VISUALIZATION_RESIZE_TYPE)},token:${JSON.stringify(token)},height},'*');
+    };
+    new ResizeObserver(report).observe(body);
+    addEventListener('resize',report);
+    addEventListener('load',report);
+    report();
+    return report;
+  })()`
+}
 
 // Codex visualization files are fragments that consume this host contract.
 export const CODEX_VISUALIZATION_HOST_STYLES = `

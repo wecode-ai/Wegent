@@ -17,8 +17,12 @@ import { localHtmlBrowserUrl } from './assistantMarkdownLinks'
 import { forwardVisualizationWheel, withVisualizationWheel } from './inlineVisualizationScroll'
 import {
   CODEX_VISUALIZATION_HOST_STYLES,
+  INITIAL_VISUALIZATION_HEIGHT,
+  VISUALIZATION_RESIZE_TYPE,
   escapeHtmlAttribute,
   resolveVisualizationPath,
+  visualizationFrameHeight,
+  visualizationResizeObserver,
 } from '@wegent/chat-core/inline-visualization'
 import { readInlineVisualizationHtml } from '@/desktop/inlineVisualization'
 import { useOptionalAppearance } from '@/features/appearance'
@@ -31,10 +35,6 @@ import {
   VISUALIZATION_THEME_PROPERTIES,
 } from '@/lib/visualization-theme'
 
-const MIN_FRAME_HEIGHT = 120
-const MAX_FRAME_HEIGHT = 1200
-const DEFAULT_FRAME_HEIGHT = 480
-const RESIZE_MESSAGE_TYPE = 'wework-inline-visualization-resize'
 const THEME_MESSAGE_TYPE = 'wework-inline-visualization-theme'
 
 // Publish files that finish in separate IPC tasks together. Deferring measurement
@@ -79,7 +79,7 @@ export function CodexInlineVisualizationHost({
   const sourcePath = resolveVisualizationPath(file, fileChanges)
   const sourceUrl = sourcePath ? localHtmlBrowserUrl(sourcePath) : null
   const [attempt, setAttempt] = useState(0)
-  const [frameHeight, setFrameHeight] = useState(DEFAULT_FRAME_HEIGHT)
+  const [frameHeight, setFrameHeight] = useState(INITIAL_VISUALIZATION_HEIGHT)
   const frameRef = useRef<HTMLIFrameElement>(null)
   const [resizeToken] = useState(() => crypto.randomUUID())
 
@@ -152,10 +152,7 @@ export function CodexInlineVisualizationHost({
       const unsubscribe = subscribeFrameMessages(source, event => {
         if (isResizeMessage(event.data, resizeToken)) {
           // Let React commit sibling card resizes together before measuring their row.
-          pendingHeight = Math.min(
-            MAX_FRAME_HEIGHT,
-            Math.max(MIN_FRAME_HEIGHT, Math.ceil(event.data.height))
-          )
+          pendingHeight = visualizationFrameHeight(event.data.height)
           if (resizeFrame !== undefined) return
           resizeFrame = requestAnimationFrame(() => {
             resizeFrame = undefined
@@ -245,7 +242,7 @@ function isResizeMessage(
   if (typeof value !== 'object' || value === null) return false
   const message = value as Record<string, unknown>
   return (
-    message.type === RESIZE_MESSAGE_TYPE &&
+    message.type === VISUALIZATION_RESIZE_TYPE &&
     message.token === token &&
     typeof message.height === 'number' &&
     Number.isFinite(message.height)
@@ -270,11 +267,7 @@ function buildVisualizationDocument(
     const properties=${JSON.stringify(VISUALIZATION_THEME_PROPERTIES)};
     const originalProperties=new Map();
     const themeStyle=document.getElementById(${JSON.stringify(themeStyleId)});
-    const height=()=>{
-      const body=document.body,top=body.getBoundingClientRect().top;
-      return Math.max(body.getBoundingClientRect().height,...Array.from(body.children,child=>child.getBoundingClientRect().bottom-top));
-    };
-    const send=()=>parent.postMessage({type:${JSON.stringify(RESIZE_MESSAGE_TYPE)},token:token,height:height()},'*');
+    const send=${visualizationResizeObserver(token)};
     addEventListener('message',event=>{
       const data=event.data;
       if(event.source!==parent||!data||data.type!==${JSON.stringify(THEME_MESSAGE_TYPE)}||data.token!==token) return;
@@ -298,9 +291,6 @@ function buildVisualizationDocument(
       }
       send();
     });
-    new ResizeObserver(send).observe(document.body);
-    addEventListener('load',send);
-    send();
   })()</script>`
   return withVisualizationWheel(
     `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${base}${styles}</head><body>${fragment}${resizeScript}</body></html>`,
