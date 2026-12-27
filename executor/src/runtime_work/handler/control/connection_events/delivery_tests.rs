@@ -381,6 +381,32 @@ async fn delegated_ci_scope_is_explicit_and_cannot_expand_to_the_workspace() {
         "name":"org/repo","profile":"[\"https://github.com\",\"7\"]",
         "monitoredObjects":[{"entityKind":"change_request","number":1}]});
     assert!(ci::check_repository(&link, &source).is_err());
+    // Listing mixed providers must apply the same case rules as a single delivery.
+    {
+        let mut scoped = link.clone();
+        scoped.local_task_id = "caller".into();
+        scoped.runtime_handle["origin"]["deviceId"] = json!("device");
+        scoped.runtime_handle["changeRequests"] = json!([GITHUB_PR, GITLAB_MR]);
+        let access = ci::SubscriptionAccess::new(&scoped);
+        let mut wait = json!({"task_id":"caller","device_id":"device",
+            "ci_binding":ci::binding(&scoped),"source":source});
+        for (provider, instance, repo, expected) in [
+            ("github", "github.com", "Org/Repo", true),
+            ("gitlab", "git.example", "Group/sub/repo", false),
+            ("gitlab", "git.example", "group/sub/repo", true),
+            ("github", "github.com", "other/repo", false),
+        ] {
+            wait["source"]["providerId"] = json!(format!("@wegent/dsh-connection-git/{provider}"));
+            wait["source"]["profile"] =
+                json!(json!([format!("https://{instance}"), "7"]).to_string());
+            wait["source"]["name"] = json!(repo);
+            assert_eq!(access.can_read(&wait), expected);
+            assert_eq!(ci::can_read_subscription(&wait, &scoped), expected);
+        }
+        wait["source"] = source.clone();
+        wait["device_id"] = json!("other");
+        assert!(!access.can_read(&wait));
+    }
     let root = tempfile::tempdir().unwrap();
     let config = root.path().join(".git/config");
     std::fs::create_dir(config.parent().unwrap()).unwrap();

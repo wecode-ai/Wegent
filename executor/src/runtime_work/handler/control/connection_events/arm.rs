@@ -202,6 +202,11 @@ impl RuntimeWorkRpcHandler {
             "intent":intent,"source":source,"match":intent["match"],"continuation":intent["continuation"],
             "wait_for_event":intent["wait_for_event"],"observation_id":observation_id,"after_sequence":after_sequence,"initial_sequence":after_sequence,"status":if waiting_goal.is_some() { "preparing" } else { "armed" },
             "waiting_goal":waiting_goal});
+        if timer && link.runtime == "acp" {
+            if let Some(turn) = timer::acp_generation(link) {
+                record["timer_turn"] = turn;
+            }
+        }
         if let Some(binding) = ci_binding {
             record["ci_binding"] = binding;
             // Discovery and activation may outlive the Issue assignment.

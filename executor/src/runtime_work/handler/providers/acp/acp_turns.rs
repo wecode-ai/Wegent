@@ -596,6 +596,8 @@ impl RuntimeWorkRpcHandler {
                                 && previous["pendingSideBoundary"].is_string());
                         let mut binding = json!({
                             "sessionId": session.session_id(),
+                            // A resumed session can reuse both client and command IDs.
+                            "turnGeneration": uuid::Uuid::new_v4().to_string(),
                             "modelId": model,
                             "availableCommands": initial_commands,
                         });

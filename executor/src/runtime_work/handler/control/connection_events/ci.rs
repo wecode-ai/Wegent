@@ -2,6 +2,12 @@
 use super::*;
 use crate::runtime_work::handler::{stand_in, stand_in_role_delegation as roles};
 
+mod access;
+pub(in crate::runtime_work::handler) use access::bound;
+pub(super) use access::{
+    can_read_subscription, check_repository, matches_task_scope, SubscriptionAccess,
+};
+
 const GITHUB: &str = "@wegent/dsh-connection-git/github";
 const GITLAB: &str = "@wegent/dsh-connection-git/gitlab";
 
@@ -273,28 +279,6 @@ pub(in crate::runtime_work::handler) fn pending_result(
 
 pub(super) fn same_scope(record: &Value, link: &RuntimeTaskLink) -> bool {
     record.get("ci_binding") == binding(link).as_ref()
-}
-
-pub(super) fn matches_task_scope(record: &Value, link: &RuntimeTaskLink) -> bool {
-    if record.get("ci_binding").is_some() {
-        bound(record, link)
-    } else {
-        binding(link).is_none() || is_issue_timer_record(record, link)
-    }
-}
-
-// Removing the last trusted PR must hide its observations while leaving
-// the task owner able to cancel the obsolete wait.
-pub(super) fn can_read_subscription(record: &Value, link: &RuntimeTaskLink) -> bool {
-    matches_task_scope(record, link)
-        && (record.get("ci_binding").is_none() || check_repository(link, &record["source"]).is_ok())
-}
-
-pub(in crate::runtime_work::handler) fn bound(record: &Value, link: &RuntimeTaskLink) -> bool {
-    record["task_id"] == link.local_task_id
-        && record["device_id"] == link.runtime_handle["origin"]["deviceId"]
-        && record["ci_binding"].is_string()
-        && same_scope(record, link)
 }
 
 // refresh_stand_in_confirmation can tighten confirmation on a continuation.
@@ -868,56 +852,6 @@ pub(in crate::runtime_work::handler) fn canonical_target(
         target.make_ascii_lowercase();
     }
     Ok(target)
-}
-
-pub(super) fn check_repository(link: &RuntimeTaskLink, source: &Value) -> Result<(), AppIpcError> {
-    let object = &source["monitoredObjects"][0];
-    let mode = if object["entityKind"] == "change_request" {
-        "checks"
-    } else {
-        "run"
-    };
-    let (topic, _, github) = conditions::selection(source, mode)?;
-    let profile: Value = serde_json::from_str(source["profile"].as_str().ok_or_else(denied)?)
-        .map_err(|_| denied())?;
-    let instance = profile[0].as_str().ok_or_else(denied)?;
-    let repo = source["name"].as_str().ok_or_else(denied)?;
-    if object.as_object().is_none_or(|fields| fields.len() != 2)
-        || !instance.starts_with("https://")
-        || github != (instance == "https://github.com")
-        || !topic.starts_with(&format!("{instance}/{repo}/"))
-    {
-        return Err(denied());
-    }
-    let matches_topic = |url: &Value| {
-        url.as_str().is_some_and(|url| {
-            if github {
-                url.eq_ignore_ascii_case(&topic)
-            } else {
-                url == topic
-            }
-        })
-    };
-    let origin = &link.runtime_handle["origin"];
-    if let Some(target) = origin["roleDelegation"].get(TARGET) {
-        // An explicit target also narrows a role that happens to have a workspace.
-        if origin["type"] != "stand_in_task" || mode != "checks" || !matches_topic(target) {
-            return Err(denied());
-        }
-        return Ok(());
-    }
-    if link.runtime_handle["changeRequests"]
-        .as_array()
-        .is_some_and(|urls| urls.iter().any(matches_topic))
-    {
-        return Ok(());
-    }
-    let key = repository_key(instance, repo);
-    link.runtime_handle[REPOSITORIES]
-        .get(&key)
-        .filter(|v| **v == true)
-        .map(|_| ())
-        .ok_or_else(denied)
 }
 
 // Capture only canonical repository fingerprints before the first model turn.

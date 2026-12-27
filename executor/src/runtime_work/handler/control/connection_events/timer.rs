@@ -47,35 +47,59 @@ pub(super) fn duration(args: &Value, filter: &Value) -> Result<u32, AppIpcError>
     Ok(seconds)
 }
 
+pub(super) fn acp_generation(link: &RuntimeTaskLink) -> Option<Value> {
+    let generation = link.runtime_handle["executorSession"]["turnGeneration"]
+        .as_str()
+        .filter(|value| !value.is_empty())?;
+    let request = &link.runtime_handle["executionRequest"];
+    Some(json!([
+        generation,
+        request["user_id"],
+        request["runtime_command_id"],
+        request["client_user_message_id"]
+    ]))
+}
+
 impl RuntimeWorkRpcHandler {
-    // A timer armed before a delegation change can lose its event grant.
-    // Surface the same policy failure as turn preparation without admitting input.
-    pub(super) fn reject_denied_timer(
+    // Report a policy rejection without admitting input. A different native
+    // session must still follow the normal cancellation path.
+    pub(super) fn reject_unsupported_acp_timer(
         &self,
         id: &str,
-        mut record: Value,
+        record: &mut Value,
         link: &RuntimeTaskLink,
-        mut request: ExecutionRequest,
-        denied: AppIpcError,
-    ) -> Result<(), AppIpcError> {
+    ) -> Result<bool, AppIpcError> {
         let task = &link.local_task_id;
         let handle = &link.runtime_handle;
+        let origin = &handle["origin"];
+        let grant = &handle["executionRequest"]["standInDelegation"];
         if record["status"] != "pending"
             || record["wake_reason"] != "timer"
             || record["device_id"] != self.device_id
+            || record["task_id"] != *task
             || record.get("ci_binding").is_some()
             || !record["operation_id"].is_null()
             || !record["waiting_goal"].is_null()
             || link.runtime != "acp"
             || acp_turns::is_protected_opencode_task(link)
-            || handle["origin"]["type"] != "stand_in_task"
-            || handle["origin"]["initiatedBy"] != "stand_in"
-            || !handle["executionRequest"]["standInDelegation"].is_object()
-            || request.extra.get("standInDelegation")
-                != handle["executionRequest"].get("standInDelegation")
+            || origin["type"] != "stand_in_task"
+            || origin["initiatedBy"] != "stand_in"
+            || origin
+                .get("deviceId")
+                .is_some_and(|device| device != &record["device_id"])
+            || grant["sourceTaskId"].as_str().is_none_or(str::is_empty)
+            || origin
+                .get("sourceTaskId")
+                .is_some_and(|source| source != &grant["sourceTaskId"])
+            || session::binding(link)? != record["session"]
+        {
+            return Ok(false);
+        }
+        let mut request = runtime_event_request_from_link(link);
+        if request.extra.get("standInDelegation") != Some(grant)
             || !crate::runtime_work::stand_in_requires_confirmation(&request)
         {
-            return Err(denied);
+            return Ok(false);
         }
         request.subtask_id = format!("connection-event:{id}");
         request.extra.insert(
@@ -83,20 +107,25 @@ impl RuntimeWorkRpcHandler {
             record["resource_event_keys"].clone(),
         );
         let Err(policy) = acp_turns::validate_acp_execution_policy(&request, false, false) else {
-            return Err(denied);
+            return Ok(false);
         };
-        // Only the unchanged, idle task can own this failure. A newer turn wins.
-        if !self.is_busy_for_message_sequence(task) {
+        // A legacy timer without a turn identity can only settle its own receipt.
+        if record["timer_turn"].is_array() && !self.is_busy_for_message_sequence(task) {
             self.with_reservation_owner(task, None, || {
-                self.store.try_update_task_when(
+                self.store.try_settle_task_when(
                     task,
                     |current| {
                         current.status == "done"
                             && !current.running
                             && current.interaction_status.is_none()
                             && current.snapshot_revision == link.snapshot_revision
+                            && acp_generation(current).as_ref() == record.get("timer_turn")
                     },
-                    |current| turns::fail_unlaunched_turn(current, &request, &policy),
+                    |current| {
+                        turns::fail_unlaunched_turn(current, &request, &policy);
+                        (false, None)
+                    },
+                    || (),
                 )
             })
             .transpose()
@@ -104,7 +133,8 @@ impl RuntimeWorkRpcHandler {
         }
         record["status"] = json!("needs_attention");
         record["error_code"] = json!(policy.code);
-        self.save_event_subscription(id, &record)
+        self.save_event_subscription(id, record)?;
+        Ok(true)
     }
 }
 
@@ -115,4 +145,145 @@ fn reject_invalid_delays_and_conflicting_deadlines() {
     }
     let args = json!({"source":source(60),"timeout_seconds":30});
     assert!(duration(&args, &json!({})).is_err());
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // Hold the isolated executor home across restart.
+async fn delegated_acp_timer_rejection_finishes_without_admitting_a_turn() {
+    use super::super::tests::{context, EnvGuard};
+
+    let _guard = crate::test_env::lock();
+    for case in [
+        "delegated",
+        "full",
+        "rotated",
+        "later_turn",
+        "new_command",
+        "legacy",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let _env = EnvGuard::home(root.path().to_str().unwrap());
+        let open = || RuntimeWorkRpcHandler::new("control-test-device", "unused");
+        let handler = open();
+        let mut link = RuntimeTaskLink::new_pending_with_runtime(
+            "caller".into(),
+            root.path().display().to_string(),
+            "Timer".into(),
+            "acp",
+        );
+        link.status = "done".into();
+        link.running = false;
+        link.runtime_handle = json!({
+            "runtime":"acp","providerInstanceId":"antigravity","providerRevision":"r1",
+            "executorSession":{"sessionId":"original"},"lastTurnId":"previous",
+            "messages":[{"id":"armed","role":"assistant","status":"done","completedAt":100,"content":"Armed"}],
+            "executionRequest":{"user_id":7,"client_user_message_id":"client"}
+        });
+        if case != "legacy" {
+            link.runtime_handle["executorSession"]["turnGeneration"] = json!("first");
+        }
+        handler.store.upsert_task(link);
+        let caller = context("caller");
+        let resources = handler
+            .control_operation(
+                &caller,
+                "list_connection_event_resources",
+                json!({"provider_id":ID,"kind":"delay","query":"5"}),
+            )
+            .await
+            .unwrap();
+        let armed = handler
+            .control_operation(
+                &caller,
+                "subscribe_connection_events",
+                json!({"subscription_key":"delay","source":resources["items"][0],
+                "wait_for_event":true,"continuation":"Resume"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(armed["subscription"]["status"], "armed");
+        assert!(armed["subscription"].get("timer_turn").is_none());
+        let id = handler.subscription_id("caller", "delay");
+        handler.store.update_task("caller", |link| {
+            let handle = &mut link.runtime_handle;
+            let mut origin = json!({"type":"stand_in_task","initiatedBy":"stand_in","askBeforeAct":true,"userId":7});
+            if matches!(case, "full" | "rotated") {
+                origin["sourceTaskId"] = json!("owner");
+                origin["standInId"] = json!("@primary");
+                origin["deviceId"] = json!("control-test-device");
+            }
+            handle["origin"] = origin.clone();
+            handle["executionRequest"]["origin"] = origin;
+            handle["executionRequest"]["standInDelegation"] = json!({"sourceTaskId":"owner","askBeforeAct":true});
+            match case {
+                "rotated" => handle["executorSession"]["sessionId"] = json!("other"),
+                "later_turn" => handle["executorSession"]["turnGeneration"] = json!("second"),
+                "new_command" => handle["executionRequest"]["runtime_command_id"] = json!("next"),
+                _ => {}
+            }
+        }).unwrap();
+        event_store::transact(&handler.event_subscription_path(), |state| {
+            state["operations"][&id]["source"]["enabledAfter"] = json!("2020-01-01T00:00:00Z");
+            Ok(())
+        })
+        .unwrap();
+        drop(handler);
+        if case == "delegated" {
+            let handler = open();
+            let mut persisted =
+                runtime_event_request_from_link(&handler.store.get_task("caller").unwrap());
+            crate::runtime_work::api_context::inject_current_session(
+                &mut persisted,
+                &handler.device_id,
+                "caller",
+            );
+            let delegated = ControlContext::for_connection_events(&persisted).unwrap();
+            assert_eq!(
+                handler
+                    .control_operation(&delegated, "list_connection_event_subscriptions", json!({}))
+                    .await
+                    .unwrap_err()
+                    .code,
+                "permission_denied"
+            );
+        }
+        let mut failure = None;
+        for _ in 0..2 {
+            let handler = open();
+            Box::pin(handler.dispatch_conversation_connection_events(true, false))
+                .await
+                .unwrap();
+            let saved = event_store::read(
+                &handler.event_subscription_path(),
+                event_store::Scope::Row("operations", &id),
+                |state| Ok(state["operations"][&id].clone()),
+            )
+            .unwrap();
+            let task = handler.store.get_task("caller").unwrap();
+            if case == "rotated" {
+                assert_eq!(saved["status"], "cancelled");
+                assert_eq!(saved["error_code"], "native_session_changed");
+            } else {
+                assert_eq!(
+                    saved["error_code"], "unsupported_execution_policy",
+                    "{case}"
+                );
+                assert_eq!(saved["status"], "needs_attention", "{case}");
+            }
+            assert!(saved["operation_id"].is_null());
+            let diagnostic = &task.runtime_handle["startupFailure"];
+            if matches!(case, "delegated" | "full") {
+                assert_eq!(task.status, "failed", "{case}");
+                assert_eq!(diagnostic["code"], "unsupported_execution_policy");
+                assert_eq!(
+                    failure.get_or_insert_with(|| diagnostic.clone()),
+                    diagnostic
+                );
+            } else {
+                assert_eq!(task.status, "done", "{case}");
+                assert!(diagnostic.is_null());
+            }
+            assert!(handler.command_journal.lock().unwrap().is_empty());
+        }
+    }
 }

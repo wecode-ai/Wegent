@@ -211,6 +211,7 @@ impl RuntimeWorkRpcHandler {
         let task = task.to_owned();
         let thread = thread.to_owned();
         let snapshot = tokio::task::spawn_blocking(move || {
+            let access = restricted.as_ref().map(ci::SubscriptionAccess::new);
             event_store::read(&path, event_store::Scope::AwaitingEvent(&task), |state| {
                 let subscriptions = state["operations"]
                     .as_object()
@@ -219,9 +220,9 @@ impl RuntimeWorkRpcHandler {
                     .filter(|record| {
                         record["session"]["engine"] == "Codex"
                             && record["session"]["id"] == thread
-                            && restricted.as_ref().map_or_else(
+                            && access.as_ref().map_or_else(
                                 || !delegated && record.get("ci_binding").is_none(),
-                                |link| ci::can_read_subscription(record, link),
+                                |scope| scope.can_read(record),
                             )
                     })
                     .map(|record| {
@@ -778,13 +779,14 @@ impl RuntimeWorkRpcHandler {
             }
         }
         if listing {
-            let binding = ci::binding(&link);
+            let access = ci::SubscriptionAccess::new(&link);
+            let binding = access.binding();
             if binding.is_some() != ci_only {
                 return Err(ci::denied());
             }
             let scope = match (
                 ci::allows_issue_timer(&link),
-                binding.as_ref().and_then(Value::as_str),
+                binding.and_then(Value::as_str),
             ) {
                 (true, _) if timers_only => event_store::Scope::TaskBinding(task, None),
                 (true, Some(scope)) => event_store::Scope::TaskBindingWithTimers(task, scope),
@@ -798,7 +800,7 @@ impl RuntimeWorkRpcHandler {
                     .filter(|record| if timers_only {
                         ci::is_issue_timer_record(record, &link)
                     } else {
-                        ci::can_read_subscription(record, &link)
+                        access.can_read(record)
                     })
                     .map(public_subscription)
                     .collect::<Vec<_>>()}))
@@ -1405,6 +1407,12 @@ impl RuntimeWorkRpcHandler {
             record["status"] = json!("cancelled");
             return self.save_event_subscription(id, &record);
         };
+        // Tightening delegation can revoke a timer without rotating its native session.
+        if record["source"]["providerId"] == timer::ID
+            && self.reject_unsupported_acp_timer(id, &mut record, &link)?
+        {
+            return Ok(());
+        }
         if let Err(error) = session::validate(&record, &link) {
             if record["ci_binding"].is_string() || error.code != "native_session_changed" {
                 return Err(error);
@@ -1429,15 +1437,7 @@ impl RuntimeWorkRpcHandler {
             &self.device_id,
             &task,
         );
-        let context = match self.event_context(&request, &link) {
-            Err(error)
-                if error.code == "permission_denied"
-                    && record["source"]["providerId"] == timer::ID =>
-            {
-                return self.reject_denied_timer(id, record, &link, request, error);
-            }
-            result => result?,
-        };
+        let context = self.event_context(&request, &link)?;
         if record["status"] == "preparing" {
             if record["ci_binding"].is_string() {
                 Box::pin(self.authorize_ci_task(&context, &link)).await?;

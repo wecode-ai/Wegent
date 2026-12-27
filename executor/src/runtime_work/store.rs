@@ -3118,11 +3118,22 @@ impl RuntimeWorkStore {
         update: impl FnMut(&mut RuntimeTaskLink) -> (bool, Option<String>),
         committed: impl FnOnce(),
     ) -> Option<()> {
-        self.write_task_rows_incrementally(
+        self.try_settle_task_when(task_id, |_| true, update, committed)
+            .unwrap_or_else(log_incremental_task_write_error)
+    }
+
+    pub(super) fn try_settle_task_when(
+        &self,
+        task_id: &str,
+        guard: impl Fn(&RuntimeTaskLink) -> bool,
+        update: impl FnMut(&mut RuntimeTaskLink) -> (bool, Option<String>),
+        committed: impl FnOnce(),
+    ) -> io::Result<Option<()>> {
+        self.write_task_rows_incrementally_result(
             task_id,
             PendingTurnWrite {
                 turn_id: "",
-                guard: &|_| true,
+                guard: &guard,
                 message: None,
                 revision: None,
                 presentation: None,
