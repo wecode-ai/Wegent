@@ -223,6 +223,7 @@ export function hydrateRuntimeTranscript(
     page: indexAssistantText(snapshot),
     cursors: new Map(),
     retries: new Map(),
+    processes: new Map(),
     recovering,
   }
   const currentThread = transcript.threadId ?? options.previousThreadId
@@ -264,7 +265,7 @@ export function hydrateRuntimeTranscript(
           continue
         }
         // A live retry can reuse an item ID without emitting a new offset.
-        for (const id of ids) resetRetryCursor(replayText, textKey(subtaskId, id))
+        for (const id of ids) resetRetryCursor(replayText, subtaskId, id)
         messages = reconcileRetryOutput(messages, subtaskId, withdrawOutput(ids))
         continue
       }
@@ -287,6 +288,14 @@ export function hydrateRuntimeTranscript(
         const replay = positionBufferedTextDelta(action, subtaskId, replayText)
         if (replay) messages = chatReducer(messages, replay, settledInputs)
         continue
+      }
+      if (subtaskId && (name === 'response.block.created' || name === 'response.block.updated')) {
+        const pending = replayText.processes.get(subtaskId)
+        if (pending) {
+          const replay = positionBufferedProcess(action, subtaskId, pending, replayText)
+          messages = chatReducer(messages, replay, settledInputs)
+          continue
+        }
       }
     }
     messages = chatReducer(messages, action, settledInputs)
@@ -383,11 +392,13 @@ function recordRetryText(
     )
       return
     if (name === 'response.block.created') {
-      if (block.type === 'text' && typeof block.content === 'string' && block.content)
+      if (block.type === 'text' && typeof block.content === 'string' && block.content) {
         pending.set(id, {
           content: block.content,
           complete: isTerminalBlockStatus(normalizeBlockStatus(stringField(block, 'status'))),
         })
+        return id
+      }
       return
     }
     const update = blockUpdates(recordField(data, 'updates'))
@@ -400,6 +411,7 @@ function recordRetryText(
         : prior
     const completed = update.status && isTerminalBlockStatus(update.status) && !hasTextGap(next)
     pending.set(id, completed ? { content: next.content, complete: true } : next)
+    if (update.contentOffset !== undefined && update.contentDelta) return id
     return
   }
   const id = idField(data, 'itemId') ?? idField(data, 'item_id')
@@ -427,26 +439,45 @@ function recordRetryText(
   pending.set(id, appendTextDelta(prior ?? { content: '' }, chunk.content, offset, mode))
 }
 
+interface ReplayItem {
+  content: string
+  type?: string
+  parentToolUseId?: string
+  contentOriginalChars?: number
+}
+
 interface ReplayText {
-  before: ReadonlyMap<string, { content: string }>
-  page: Map<string, { content: string }>
+  before: ReadonlyMap<string, ReplayItem>
+  page: Map<string, ReplayItem>
   cursors: Map<string, { content: string } | null>
   retries: Map<string, { divergence: number; checked: boolean }>
+  processes: Map<string, RetryItems>
   recovering: boolean
+}
+
+function isWholeParentText(item?: ReplayItem): item is ReplayItem {
+  return (
+    !!item &&
+    !item.parentToolUseId &&
+    !hasTextGap(item) &&
+    (item.contentOriginalChars === undefined ||
+      item.contentOriginalChars === streamTextLength(item))
+  )
 }
 
 // Native retries reuse the item ID and restart at zero. The page must differ
 // from every withdrawn attempt at a position actually observed in both.
-function resetRetryCursor(text: ReplayText, key: string) {
-  const prior = text.cursors.get(key) ?? text.before.get(key)
+function resetRetryCursor(text: ReplayText, turn: string, id: string) {
+  const key = textKey(turn, id)
+  const processes = text.processes.get(turn)
+  const prior = processes?.get(id) ?? text.cursors.get(key) ?? text.before.get(key)
+  processes?.delete(id)
   const page = text.page.get(key)
   text.cursors.set(key, { content: '' })
   if (
-    prior &&
-    !hasTextGap(prior) &&
-    page &&
-    'type' in page &&
-    page.type === 'assistant_text' &&
+    isWholeParentText(prior) &&
+    isWholeParentText(page) &&
+    (page.type === 'assistant_text' || page.type === 'text') &&
     prior.content !== page.content
   ) {
     const end = Math.min(prior.content.length, page.content.length)
@@ -455,11 +486,56 @@ function resetRetryCursor(text: ReplayText, key: string) {
     if (index < end) {
       const divergence = Math.max(index, text.retries.get(key)?.divergence ?? 0)
       text.retries.set(key, { divergence, checked: false })
+      if (page.type === 'text') {
+        const pending: RetryItems = processes ?? new Map()
+        pending.set(id, null)
+        text.processes.set(turn, pending)
+      }
       return
     }
   }
   text.page.delete(key)
   text.retries.delete(key)
+}
+
+// Compare once per attempt. Only positioned continuations can deduplicate a
+// page suffix that arrives again after replay has finished.
+function retryPageContent(
+  text: ReplayText,
+  key: string,
+  next: ReplayItem,
+  type: 'text' | 'assistant_text'
+) {
+  const retry = text.retries.get(key)
+  if (!retry || retry.checked || next.content.length <= retry.divergence || hasTextGap(next)) return
+  const page = text.page.get(key)
+  if (page?.type !== type) return
+  retry.checked = true
+  if (page.content.length > next.content.length && page.content.startsWith(next.content))
+    return page.content
+}
+
+function positionBufferedProcess(
+  action: Extract<ChatAction, { type: 'stream' }>,
+  turn: string,
+  pending: RetryItems,
+  text: ReplayText
+) {
+  const id = recordRetryText(action, turn, pending)
+  if (!id) return action
+  const next = pending.get(id)
+  if (!next || next.complete) return action
+  const content = retryPageContent(text, textKey(turn, id), next, 'text')
+  if (!content) return action
+  const { name, payload } = action.event
+  const data = eventResult(payload)
+  // The executor creates the first process chunk at zero and sends all
+  // subsequent chunks with a character offset.
+  const update =
+    name === 'response.block.created'
+      ? { block: { ...recordField(data, 'block'), content } }
+      : { updates: { ...recordField(data, 'updates'), contentDelta: content, contentOffset: 0 } }
+  return { ...action, event: { name, payload: { ...payload, data: { ...data, ...update } } } }
 }
 
 function positionBufferedTextDelta(
@@ -483,25 +559,15 @@ function positionBufferedTextDelta(
   if (observed || offset === 0) {
     const next = appendTextDelta(observed ?? { content: '' }, delta, offset, mode)
     text.cursors.set(key, next)
-    const retry = text.retries.get(key)
-    if (retry && !retry.checked && next.content.length > retry.divergence && !hasTextGap(next)) {
-      // Compare the assembled prefix only once. Keep the event cursor separate
-      // from the longer page so later buffered deltas still deduplicate.
-      retry.checked = true
-      if (
-        page &&
-        page.content.length > next.content.length &&
-        page.content.startsWith(next.content) &&
-        (idField(data, 'itemId') ?? idField(data, 'item_id')) === itemId
-      )
-        return {
-          type: 'stream',
-          event: {
-            name,
-            payload: { ...payload, data: { ...data, delta: page.content, item_offset_chars: 0 } },
-          },
-        }
-    }
+    const content = mode === 'positioned' && retryPageContent(text, key, next, 'assistant_text')
+    if (content)
+      return {
+        type: 'stream',
+        event: {
+          name,
+          payload: { ...payload, data: { ...data, delta: content, item_offset_chars: 0 } },
+        },
+      }
   }
   if (offset !== undefined || !page) return action
   if (!observed) return undefined
@@ -524,7 +590,7 @@ function indexAssistantText(
   updates?: ReturnType<typeof parentUpdates>,
   page?: { turns: TranscriptEdges['latest']; commandExits: CommandExits }
 ) {
-  const index = new Map<string, { content: string }>()
+  const index = new Map<string, ReplayItem>()
   for (const message of messages) {
     const turn = activeTurn(message)
     if (message.role !== 'assistant' || !turn) continue

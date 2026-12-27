@@ -928,7 +928,7 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
     ])
   })
 
-  it('restores the last retry of process text and prose even when their prefixes repeat', async () => {
+  describe('process text retries', () => {
     const process = (content: string, status: 'streaming' | 'done') => ({
       id: 'process',
       type: 'text' as const,
@@ -936,7 +936,7 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       content,
       status,
     })
-    const history = (running: boolean) =>
+    const history = (running: boolean, note = running ? 'Checking old' : 'Checking new') =>
       projectMobileRuntimeTranscript({
         ...page(''),
         threadId: 'root',
@@ -950,10 +950,7 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
               {
                 id: 'process',
                 type: 'block',
-                block: process(
-                  running ? 'Checking old' : 'Checking new',
-                  running ? 'streaming' : 'done'
-                ),
+                block: process(note, running ? 'streaming' : 'done'),
               },
               { id: 'text', type: 'assistant_text', content: 'Hello old' },
               ...(!running
@@ -963,45 +960,81 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
           },
         ],
       })
-    getTranscript.mockResolvedValueOnce(history(true))
-    await load()
-    const pending = deferred<RuntimeTranscriptResponse>()
-    getTranscript.mockReturnValueOnce(pending.promise)
-    let read!: Promise<unknown>
-    await act(() => {
-      read = state.reloadTranscript(first, 'reconnect')
-      dispatchTurnEvent('response.output_text.discarded', { item_ids: ['process', 'text'] })
-      dispatchTurnEvent('response.block.created', { block: process('Checking', 'streaming') })
-      dispatchTurnEvent('response.block.updated', {
-        block_id: 'process',
-        updates: { content_delta: ' new', content_offset: 8, status: 'done' },
-      })
-      dispatchTurnEvent('response.output_text.delta', {
-        item_id: 'text',
-        delta: 'Hello',
-        item_offset_chars: 0,
-      })
-      dispatchTurnEvent('response.output_text.done', { item_id: 'text', text: 'Hello new' })
-      dispatchTurnEvent('response.output_text.done', { item_id: 'final', text: 'Answer' })
-      dispatchTurnEvent('response.completed', {
-        itemId: 'final',
-        value: 'Answer',
-        valueOrigin: 'final',
-      })
+    it('restores the positioned process suffix once a retry differs from its withdrawn text', async () => {
+      getTranscript.mockResolvedValueOnce(history(true))
+      await load()
+      for (const [opening, extra, note] of [
+        ['New', '', 'New answer'],
+        ['New', ' final', 'New final 🙂answer'],
+      ] as const) {
+        getTranscript.mockResolvedValueOnce(history(true, note))
+        await act(async () => {
+          const read = state.reloadTranscript(first, 'reconnect')
+          dispatchTurnEvent('response.output_text.discarded', { item_ids: ['process'] })
+          dispatchTurnEvent('response.block.created', { block: process(opening, 'streaming') })
+          if (extra)
+            dispatchTurnEvent('response.block.updated', {
+              block_id: 'process',
+              updates: { content_offset: opening.length, content_delta: extra },
+            })
+          await read
+        })
+        expect(projectAssistantTimeline(state.messages.at(-1)!).blocks).toMatchObject([
+          { id: 'process', content: note },
+        ])
+        await act(() =>
+          dispatchTurnEvent('response.block.updated', {
+            block_id: 'process',
+            updates: { content_offset: Array.from(note).length, content_delta: '!' },
+          })
+        )
+        expect(projectAssistantTimeline(state.messages.at(-1)!).blocks).toMatchObject([
+          { id: 'process', content: note + '!' },
+        ])
+      }
     })
-    const check = () => {
-      const row = state.messages.at(-1)!
-      expect(projectAssistantTimeline(row).blocks).toMatchObject([
-        { id: 'process', content: 'Checking new', status: 'done' },
-      ])
-      expect(row).toMatchObject({ content: 'Hello new\n\nAnswer', status: 'completed' })
-    }
-    check()
-    await act(async () => {
-      pending.resolve(history(false))
-      await read
+
+    it('restores the last retry of process text and prose even when their prefixes repeat', async () => {
+      getTranscript.mockResolvedValueOnce(history(true))
+      await load()
+      const pending = deferred<RuntimeTranscriptResponse>()
+      getTranscript.mockReturnValueOnce(pending.promise)
+      let read!: Promise<unknown>
+      await act(() => {
+        read = state.reloadTranscript(first, 'reconnect')
+        dispatchTurnEvent('response.output_text.discarded', { item_ids: ['process', 'text'] })
+        dispatchTurnEvent('response.block.created', { block: process('Checking', 'streaming') })
+        dispatchTurnEvent('response.block.updated', {
+          block_id: 'process',
+          updates: { content_delta: ' new', content_offset: 8, status: 'done' },
+        })
+        dispatchTurnEvent('response.output_text.delta', {
+          item_id: 'text',
+          delta: 'Hello',
+          item_offset_chars: 0,
+        })
+        dispatchTurnEvent('response.output_text.done', { item_id: 'text', text: 'Hello new' })
+        dispatchTurnEvent('response.output_text.done', { item_id: 'final', text: 'Answer' })
+        dispatchTurnEvent('response.completed', {
+          itemId: 'final',
+          value: 'Answer',
+          valueOrigin: 'final',
+        })
+      })
+      const check = () => {
+        const row = state.messages.at(-1)!
+        expect(projectAssistantTimeline(row).blocks).toMatchObject([
+          { id: 'process', content: 'Checking new', status: 'done' },
+        ])
+        expect(row).toMatchObject({ content: 'Hello new\n\nAnswer', status: 'completed' })
+      }
+      check()
+      await act(async () => {
+        pending.resolve(history(false))
+        await read
+      })
+      check()
     })
-    check()
   })
 
   it('recovers only a running page proven to belong to the latest retry', async () => {
@@ -1065,9 +1098,11 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       })
     getTranscript.mockResolvedValueOnce(current('old text'))
     await load()
-    for (const [old, replacement] of [
+    for (const [pageText, replacement] of [
       ['old', 'New 🙂'],
       ['New', 'Again'],
+      ['Next text!', 'Next'],
+      ['Last text!', 'Last'],
     ] as const) {
       const pending = deferred<RuntimeTranscriptResponse>()
       getTranscript.mockReturnValueOnce(pending.promise)
@@ -1081,7 +1116,7 @@ describe('mobile conversation snapshots (PC hydration and cache contract)', () =
       const expected = replacement + ' text'
       expect(state.messages.at(-1)?.content).toBe(expected)
       await act(async () => {
-        pending.resolve(current(old))
+        pending.resolve(current(pageText))
         await reconnect
       })
       expect(state.messages.at(-1)?.content).toBe(expected)
